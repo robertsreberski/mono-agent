@@ -1,3 +1,4 @@
+import { fixtureEndpointRefusal } from "./fixture-checkout.js";
 import type { GitRunner } from "./git.js";
 import { isExactSemver } from "./semver.js";
 import { DEFAULT_TRUSTED_UPSTREAMS, matchTrustedRemote } from "./upstream.js";
@@ -74,13 +75,29 @@ export function parseHandoffLsRemote(output: string, installedVersion: string): 
 }
 
 /**
- * One `git ls-remote` (30 s) for main and the installed release tag. `cwd` is
- * any private directory (no repository config is read: system and global
- * config are disabled for every git child).
+ * `/`: no repository is discovered from it (a git-managed home directory's
+ * config could otherwise rewrite the URL or change the transport). System
+ * and global config are disabled for every git child.
+ */
+const ISOLATED_CWD = "/";
+
+/**
+ * The URL git would actually contact for `url`, after any `insteadOf`
+ * rewriting (`ls-remote --get-url`, no contact). Undefined when git cannot say.
+ */
+export async function expandedRemoteUrl(git: GitRunner, url: string, cwd = ISOLATED_CWD): Promise<string | undefined> {
+  const expanded = await git(["ls-remote", "--get-url", "--end-of-options", url], { cwd, timeoutMs: 10_000, maxOutputBytes: 4_096 });
+  return expanded.code === 0 && !expanded.timedOut ? expanded.stdout.replace(/\n$/u, "") : undefined;
+}
+
+/**
+ * One `git ls-remote` (30 s) for main and the installed release tag, run
+ * isolated from repository discovery, and only after proving git would
+ * contact exactly the approved endpoint (no URL rewrite) and, under the
+ * fixture seam, that it is the fixture's own repository.
  */
 export async function resolveHandoffTips(input: {
   readonly git: GitRunner;
-  readonly cwd: string;
   readonly trustedUpstreams: readonly string[] | undefined;
   readonly installedVersion: string | null;
   readonly timeoutMs?: number;
@@ -90,9 +107,14 @@ export async function resolveHandoffTips(input: {
   }
   const endpoint = handoffEndpoint(input.trustedUpstreams);
   if (endpoint === undefined) return { code: "upstream-untrusted", detail: "the first trusted upstream is not a supported remote" };
+  const outsideFixture = await fixtureEndpointRefusal(endpoint.url, input.git);
+  if (outsideFixture !== undefined) return { code: "upstream-untrusted", detail: outsideFixture.replace(/\.$/u, "") };
+  if (await expandedRemoteUrl(input.git, endpoint.url) !== endpoint.url) {
+    return { code: "upstream-untrusted", detail: "git configuration rewrites the trusted upstream's URL" };
+  }
   const tagRef = `refs/tags/v${input.installedVersion}`;
   const listed = await input.git(["ls-remote", "--end-of-options", endpoint.url, "refs/heads/main", tagRef, `${tagRef}^{}`], {
-    cwd: input.cwd,
+    cwd: ISOLATED_CWD,
     timeoutMs: input.timeoutMs ?? HANDOFF_LS_REMOTE_TIMEOUT_MS,
     maxOutputBytes: MAX_LS_REMOTE_BYTES,
     transport: { kind: endpoint.transport, disableCredentials: endpoint.publicDefault },

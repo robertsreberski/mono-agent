@@ -598,7 +598,7 @@ async function fixtureLocalNpmNightly(env: HostUpdateEnvironment): Promise<boole
   const install = await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir });
   const endpoint = handoffEndpoint(read.policy.trustedUpstreams)?.url;
   return install.kind === "npm-install" && read.policy.packageRoot === install.packageRoot
-    && endpoint !== undefined && await fixtureEndpointRefusal(endpoint) === undefined;
+    && endpoint !== undefined && await fixtureEndpointRefusal(endpoint, env.git) === undefined;
 }
 
 function operationError(code: UpdateCheckErrorCode, detail: string, at: Date, message = publicErrorMessage(code)): OperationError {
@@ -694,7 +694,6 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
           registry: trust.registry,
           git: env.git,
           metadata: env.metadata,
-          workDir: paths.directory,
           ...(trust.upstream === undefined ? {} : { upstream: trust.upstream }),
         });
         const checkedAt = env.now().toISOString();

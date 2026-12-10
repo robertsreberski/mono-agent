@@ -340,7 +340,8 @@ trust model:
 - **Trust and pins.** The move uses exactly one endpoint: the built-in HTTPS
   upstream, or the first `trustedUpstreams` entry of the owner-private
   policy, never a fallback. Status and admission only `ls-remote` trusted
-  `main` and the installed release's tag; the updater fetches them into one
+  `main` and the installed release's tag, outside any repository and only
+  after proving no git configuration rewrites the URL; the updater fetches them into one
   object store and must find exactly the pinned objects, proves the
   installed release is that tag on trusted `main` and refuses a lower
   target version. The browser never chooses a channel, path or upstream.

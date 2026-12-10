@@ -811,13 +811,34 @@ describe("update check — npm installation", () => {
     expect(status).toMatchObject({ channel: "nightly", install: { sourceKind: "npm-install" } });
     expect(status.target).toEqual({ channel: "nightly", ref: "main", commit: main });
     expect(status.availability).toMatchObject({ state: "unknown", reason: "handoff_candidate" });
-    // One ls-remote for exactly main and the installed tag; no fetch, no clone, no registry.
-    expect(calls).toEqual([["ls-remote", "--end-of-options", f.upstream, "refs/heads/main", `refs/tags/v${STARTING_VERSION}`, `refs/tags/v${STARTING_VERSION}^{}`]]);
+    // The expanded URL is proven first (no contact), then one ls-remote for exactly main and the installed tag;
+    // no fetch, no clone, no registry.
+    expect(calls).toEqual([
+      ["ls-remote", "--get-url", "--end-of-options", f.upstream],
+      ["ls-remote", "--end-of-options", f.upstream, "refs/heads/main", `refs/tags/v${STARTING_VERSION}`, `refs/tags/v${STARTING_VERSION}^{}`],
+    ]);
     const cache = JSON.parse(readFileSync(join(f.home, ".mono-agent", "updates", "status.json"), "utf8")) as { entries: { nightly: { result: { handoff: unknown } } } };
     expect(cache.entries.nightly.result.handoff).toEqual({ endpoint: f.upstream, installedVersion: STARTING_VERSION, tagObject, tagCommit: release, mainCommit: main });
     // The pins never reach the public status.
     expect(JSON.stringify(status)).not.toContain(tagObject);
     expect(JSON.stringify(status)).not.toContain(f.upstream);
+  });
+
+  it("queries isolated from repository discovery and never contacts a rewritten upstream", async () => {
+    const f = fixture();
+    const packageRoot = npmInstall(f);
+    npmNightlyPolicy(f, packageRoot);
+    const git = f.env().git!;
+    const seen: { args: readonly string[]; cwd: string }[] = [];
+    const rewriting: typeof git = async (args, options) => {
+      seen.push({ args, cwd: options.cwd });
+      if (args[1] === "--get-url") return { code: 0, stdout: "https://elsewhere.example/mono-agent.git\n", stderr: "", timedOut: false, truncated: false };
+      return await git(args, options);
+    };
+    const outcome = await runHostUpdateCheck(f.env({ packageRoot, git: rewriting }));
+    expect(outcome.error).toMatchObject({ code: "upstream_untrusted" });
+    expect(seen.map(({ args }) => args[1])).toEqual(["--get-url"]);
+    expect(seen.every(({ cwd }) => cwd === "/")).toBe(true);
   });
 
   it("reports an npm release missing from the trusted upstream as unproved, and needs git", async () => {

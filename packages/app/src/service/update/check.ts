@@ -106,8 +106,6 @@ export interface UpdateCheckContext {
   readonly metadata: UpdateMetadataFetcher;
   /** Precomputed origin resolution, so the cached trust key matches what was fetched. */
   readonly upstream?: UpstreamResolution;
-  /** npm nightly: the private directory `git ls-remote` runs in (no repository is read). */
-  readonly workDir?: string;
 }
 
 export async function computeUpdateCheck(context: UpdateCheckContext): Promise<UpdateCheckResult> {
@@ -204,9 +202,8 @@ async function checkNpmInstall(context: UpdateCheckContext): Promise<UpdateCheck
  */
 async function checkNpmNightly(context: UpdateCheckContext): Promise<UpdateCheckResult> {
   if (context.git === undefined) throw new UpdateCheckFailure("git_unavailable", "No trusted git executable was found.");
-  if (context.workDir === undefined) throw new UpdateCheckFailure("state_unavailable", "No private directory is available for the upstream query.");
   const pins = await resolveHandoffTips({
-    git: context.git, cwd: context.workDir, trustedUpstreams: context.trustedUpstreams, installedVersion: context.install.packageVersion,
+    git: context.git, trustedUpstreams: context.trustedUpstreams, installedVersion: context.install.packageVersion,
   });
   if ("code" in pins) {
     throw new UpdateCheckFailure(

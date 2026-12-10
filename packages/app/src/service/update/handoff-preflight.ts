@@ -155,12 +155,12 @@ export async function runHandoffPreflight(
     return { kind: "refused", refusals };
   }
   // Under the fixture seam, only a fixture-local upstream is ever asked or fetched.
-  const outsideFixture = await fixtureEndpointRefusal(handoffEndpoint(policy.trustedUpstreams)?.url ?? "");
+  const outsideFixture = await fixtureEndpointRefusal(handoffEndpoint(policy.trustedUpstreams)?.url ?? "", git);
   if (outsideFixture !== undefined) {
     refusals.push({ code: "upstream-untrusted", message: outsideFixture });
     return { kind: "refused", refusals };
   }
-  const pins = await resolveHandoffTips({ git, cwd: paths.directory, trustedUpstreams: policy.trustedUpstreams, installedVersion: install.packageVersion });
+  const pins = await resolveHandoffTips({ git, trustedUpstreams: policy.trustedUpstreams, installedVersion: install.packageVersion });
   if ("code" in pins) refusals.push(refusal(pins.code, `${pins.detail}.`));
   const node = await realpath(process.execPath).catch(() => undefined);
   const gitCandidate = await resolveGitExecutable();

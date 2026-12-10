@@ -1,6 +1,7 @@
 import { isAncestor, packageVersionAt } from "./check.js";
 import { fixtureEndpointRefusal } from "./fixture-checkout.js";
 import type { GitRunner } from "./git.js";
+import { expandedRemoteUrl } from "./handoff-tips.js";
 import type { HandoffPins } from "./handoff-tips.js";
 import { compareSemver, isExactSemver } from "./semver.js";
 import { DEFAULT_TRUSTED_UPSTREAMS, matchTrustedRemote } from "./upstream.js";
@@ -66,7 +67,7 @@ export async function cloneInto(input: {
   const { git, checkout, pins } = input;
   const endpoint = matchTrustedRemote(pins.endpoint, input.trustedUpstreams ?? DEFAULT_TRUSTED_UPSTREAMS);
   if (endpoint === undefined || endpoint.url !== pins.endpoint) fail("upstream-untrusted", "the pinned upstream is no longer trusted by the update policy");
-  const outsideFixture = await fixtureEndpointRefusal(pins.endpoint);
+  const outsideFixture = await fixtureEndpointRefusal(pins.endpoint, git);
   if (outsideFixture !== undefined) fail("upstream-untrusted", outsideFixture);
   const local = { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 64 * 1024 };
   const run = async (args: readonly string[], what: string, options = local): Promise<string> => {
@@ -77,6 +78,8 @@ export async function cloneInto(input: {
   // No templates (no sample hooks), main as the initial branch, own .git directory.
   await run(["init", "--quiet", "--template=", "--initial-branch=main", "--end-of-options", checkout], "git init");
   await run(["remote", "add", "--end-of-options", "origin", endpoint!.url], "setting origin");
+  // Exactly the approved URL is contacted: no configuration rewrites it.
+  if (await expandedRemoteUrl(git, endpoint!.url, checkout) !== endpoint!.url) fail("upstream-untrusted", "git configuration rewrites the trusted upstream's URL");
   const tagRef = `refs/tags/v${pins.installedVersion}`;
   const fetched = await git([
     "fetch", "--quiet", "--no-tags", "--no-prune", "--no-prune-tags", "--refmap=", "--no-write-fetch-head",
