@@ -620,6 +620,29 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     expect(older.host.main.loaded).toBe(true);
   });
 
+  it("a move with nothing to restart still stages the base closure and proves its capability", async () => {
+    const idle = (capabilities: readonly string[], alwaysStage: boolean) => {
+      const host = fakeAgentHost(ALPHA);
+      host.main.loaded = false;
+      const read: string[] = [];
+      const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), {
+        requireCapability: "managed-clone-guard-1",
+        readCapabilities: async (runtime) => { read.push(runtime.launchProof); return capabilities; },
+      });
+      return { deps: { ...cutover.deps, alwaysStage }, read };
+    };
+    // An in-place update with every service stopped stages nothing.
+    const update = idle([], false);
+    expect(await runApplyCutover(update.deps)).toMatchObject({ ok: true, restarted: 0, notRunning: 1 });
+    expect(update.read).toEqual([]);
+    // A move does, and refuses a candidate that does not declare the clone's controls.
+    const capable = idle(["managed-clone-guard-1"], true);
+    expect(await runApplyCutover(capable.deps)).toMatchObject({ ok: true, restarted: 0, notRunning: 1 });
+    expect(capable.read).toEqual(["target-proof"]);
+    const older = idle(["source-guard-1"], true);
+    expect(await runApplyCutover(older.deps)).toMatchObject({ ok: false, detail: expect.stringMatching(/does not declare managed-clone-guard-1/u) });
+  });
+
   it("parks the startup approval during a successful restart and discards it at commit", async () => {
     const host = fakeAgentHost(ALPHA);
     const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));

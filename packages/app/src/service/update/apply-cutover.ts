@@ -94,6 +94,12 @@ export interface ApplyCutoverDeps {
    * on the npm installation instead.
    */
   readonly notRunningDetail?: string;
+  /**
+   * Stage the candidate even when nothing needs a restart (a move: the
+   * staged closure must prove the clone's controls before the policy can
+   * bind it, also on a host whose services are all stopped).
+   */
+  readonly alwaysStage?: boolean;
   /** Aborted on SIGTERM/SIGINT/SIGHUP: no new restart starts after it. */
   readonly signal?: AbortSignal;
   readonly inspectAgent: (label: string) => Promise<CutoverAgentState>;
@@ -265,7 +271,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     prepared.set(service.label, result);
   }
   const restartable = toRestart.filter(({ service }) => !changed.has(service.label));
-  if (restartable.length > 0) {
+  if (restartable.length > 0 || deps.alwaysStage === true) {
     let staged: string | undefined;
     try {
       staged = await deps.stageCandidate([...prepared.values()]);

@@ -482,7 +482,7 @@ async function cutoverRun(input: {
   });
   return await runApplyCutover({
     plan: move?.plan ?? plan!, expectedBuild, now: () => new Date(), mutate: input.mutate, note, signal: input.signal,
-    ...(move === undefined ? {} : { notRunningDetail: MOVE_NOT_RUNNING_DETAIL }),
+    ...(move === undefined ? {} : { notRunningDetail: MOVE_NOT_RUNNING_DETAIL, alwaysStage: true }),
     ...lifecycle,
     processStartedAt,
     isAlive: processIsAlive,
