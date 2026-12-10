@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { realpath, rm } from "node:fs/promises";
 
 import { activeFixtureAccountScope, fixtureScopeEnvironment, scopedFixedServiceLabel } from "../../host/fixture-account-home.js";
 import { buildEnvironmentArguments, escapeXml } from "../launchd/launchd.js";
@@ -180,7 +180,7 @@ export interface AdmissionInput {
 
 export type AdmissionResult =
   | { readonly kind: "submitted"; readonly reconciled: boolean }
-  | { readonly kind: "refused"; readonly reason: "pending-operation" | "journal-unreadable" | "live-job" | "job-state-unknown" | "busy" | "bootstrap-refused" | "submission-failed" | "hold-foreign" | "handoff-recovery-required" | "resume-stale" | "policy-changed"; readonly detail: string }
+  | { readonly kind: "refused"; readonly reason: "pending-operation" | "journal-unreadable" | "live-job" | "job-state-unknown" | "busy" | "bootstrap-refused" | "submission-failed" | "hold-foreign" | "handoff-recovery-required" | "resume-stale" | "policy-changed" | "managed-clone-path-unsafe"; readonly detail: string }
   | { readonly kind: "ambiguous"; readonly detail: string };
 
 /**
@@ -255,12 +255,20 @@ export async function admitUpdaterJob(input: AdmissionInput): Promise<AdmissionR
           updater: { label: UPDATER_LAUNCHD_LABEL },
         }, "handoff:resumed", at);
       } else {
+        if (resumable !== undefined) {
+          return { kind: "refused", reason: "handoff-recovery-required", detail: `the move ${resumable.operationId} to the managed clone must be resumed first` };
+        }
         if (input.handoff !== undefined) {
           const policy = await handoffPolicyRefusal(paths, input.handoff);
           if (policy !== undefined) return policy;
-        }
-        if (resumable !== undefined) {
-          return { kind: "refused", reason: "handoff-recovery-required", detail: `the move ${resumable.operationId} to the managed clone must be resumed first` };
+          const { prepareSourceLocation, reservationPaths } = await import("./handoff-reservation.js");
+          try {
+            const reservation = reservationPaths(await realpath(paths.home));
+            if (reservation.repo !== input.handoff.clone.repo) throw new Error("the managed checkout path changed");
+            await prepareSourceLocation(reservation);
+          } catch (error) {
+            return { kind: "refused", reason: "managed-clone-path-unsafe", detail: boundedDetail(error instanceof Error ? error.message : String(error)) };
+          }
         }
         const target = input.plan !== undefined
           ? { channel: input.plan.channel, commit: input.plan.targetCommit, ...(input.plan.targetVersion === undefined ? {} : { version: input.plan.targetVersion }) }
@@ -418,7 +426,7 @@ async function reconcileEndedUpdaterLocked(input: {
  * A move whose attempt launchd proves ended: finish an interrupted commit
  * (needs the policy lock), keep a move that may have stopped a service
  * `resumable`, and end one that provably stopped nothing after setting its
- * own recorded checkout aside (never deleting it). Returns a reason when it cannot decide.
+ * own recorded checkout aside. Returns a reason when it cannot decide.
  */
 async function reconcileEndedHandoffLocked(
   paths: UpdatePaths,
@@ -440,8 +448,7 @@ async function reconcileEndedHandoffLocked(
     return resumable;
   }
   const { retireReservation } = await import("./handoff-reservation.js");
-  const retired = await retireReservation(handoffReservationPaths(record.plan), record.progress.reservation, journal.operationId)
-    .catch((error: unknown) => ({ kind: "left" as const, detail: error instanceof Error ? error.message : String(error) }));
+  const retired = await retireReservation(handoffReservationPaths(record.plan), record.progress.reservation, journal.operationId);
   const cleanup = retired.kind === "left" || retired.kind === "set-aside" ? ` ${retired.detail}.` : "";
   const ended = withApplyPhase(journal, "terminal", at, {
     state: "terminal",

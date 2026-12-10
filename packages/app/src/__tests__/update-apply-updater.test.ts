@@ -33,8 +33,12 @@ import { managedWebPaths } from "../service/web/web-maintenance-paths.js";
 import { buildWebLaunchdProgramArguments, WEB_LAUNCHD_LABEL } from "../service/launchd/launchd.js";
 import { installedLauncherFixture } from "./fixtures/installed-launcher.js";
 import type { WebReplacementDeps } from "../service/update/apply-runner.js";
-import { updatePaths } from "../service/update/policy.js";
+import { ensurePrivateUpdatesDirectory, updatePaths, writeUpdatePolicyLocked } from "../service/update/policy.js";
 import type { UpdatePaths } from "../service/update/policy.js";
+import { HANDOFF_PLAN_SCHEMA } from "../service/update/handoff-plan.js";
+import type { HandoffPlan } from "../service/update/handoff-plan.js";
+import { reservationPaths } from "../service/update/handoff-reservation.js";
+import { managedClonePaths } from "../service/update/managed-clone.js";
 import { renderApplyOperation } from "../cli/commands/update-command.js";
 
 const LAUNCH = { nodePath: "/opt/example/node", entryPath: "/opt/example/dist/update-apply-runner-entry.js", launchProof: "cHJvb2Y" };
@@ -975,6 +979,43 @@ describe("runner log", () => {
     expect(renderApplyOperation({ state: "terminal", operationId: "op-0123456789", result: "failed", lastPhase: "terminal", updatedAt: AT.toISOString(), services: [] })).toContain(hint);
     expect(renderApplyOperation({ state: "terminal", operationId: "op-0123456789", result: "succeeded", lastPhase: "terminal", updatedAt: AT.toISOString(), services: [] })).not.toContain(hint);
     expect(renderApplyOperation({ state: "running", operationId: "op-0123456789", lastPhase: "running", updatedAt: AT.toISOString(), services: [] })).not.toContain(hint);
+  });
+});
+
+describe("first move admission", () => {
+  it.each([false, true])("rechecks the legacy layout under the apply lock (mixed: %s)", async (mixed) => {
+    const paths = await freshPaths();
+    const reservation = reservationPaths(paths.home);
+    const packageRoot = "/opt/example/lib/node_modules/@mono-agent/app";
+    await ensurePrivateUpdatesDirectory(paths);
+    await writeUpdatePolicyLocked(paths, {
+      schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot,
+      channel: "nightly", allowConsoleApply: true, trustedUpstreams: ["https://example.com/mono-agent.git"], updatedAt: AT.toISOString(),
+    });
+    const legacy = "discarded-op-0123456789";
+    await mkdir(join(reservation.source, legacy), { recursive: true, mode: 0o700 });
+    await writeFile(join(reservation.source, legacy, "proof.txt"), "keep this");
+    if (mixed) await writeFile(join(reservation.source, "owner-notes.txt"), "keep this too");
+    const managed = managedClonePaths(paths.home);
+    const handoff: HandoffPlan = {
+      schema: HANDOFF_PLAN_SCHEMA, operationId: "op-9876543210", clone: { repo: managed.repo, cliPath: managed.cliPath, packageRoot: managed.packageRoot },
+      npm: { packageRoot, cliPath: `${packageRoot}/dist/cli.js`, version: "0.28.0" },
+      pins: { endpoint: "https://example.com/mono-agent.git", installedVersion: "0.28.0", tagObject: "b".repeat(40), tagCommit: "a".repeat(40), mainCommit: "c".repeat(40) },
+      tools: { node: LAUNCH.nodePath, git: "/usr/bin/git" }, cohort: [], managedElsewhere: [], notRunning: [],
+    };
+    const { runner, calls } = fakeLaunchctl({ print: () => ABSENT });
+    const result = await admitUpdaterJob({ paths, runner, uid: 501, now: () => AT, policyLocked: true,
+      operationId: handoff.operationId, checkoutPath: managed.repo, launch: LAUNCH, handoff });
+    if (mixed) {
+      expect(result).toMatchObject({ kind: "refused", reason: "managed-clone-path-unsafe" });
+      expect(calls.some(([command]) => command === "bootstrap")).toBe(false);
+      expect(await readFile(join(reservation.source, legacy, "proof.txt"), "utf8")).toBe("keep this");
+    } else {
+      expect(result).toMatchObject({ kind: "submitted" });
+      await expect(stat(reservation.source)).rejects.toMatchObject({ code: "ENOENT" });
+      const [group] = await readdir(reservation.discarded);
+      expect(await readFile(join(reservation.discarded, group!, "source", legacy, "proof.txt"), "utf8")).toBe("keep this");
+    }
   });
 });
 

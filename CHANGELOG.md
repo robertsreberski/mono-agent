@@ -7,6 +7,10 @@
 - Fix builds from source when your npm configuration uses a custom registry.
 - Show retired config settings and values together in `mono-agent validate`
   and `mono-agent config`, with a fix for each and no automatic edits.
+- Let `mono-agent update` retry a failed or abandoned first move to the
+  managed clone without clearing the checkout location by hand. Keep the
+  newest verified partial checkout and move older-layout leftovers out of the
+  way when they are the only contents of the checkout location.
 
 ## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
 

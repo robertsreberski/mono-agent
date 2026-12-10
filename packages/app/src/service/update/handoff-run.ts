@@ -5,7 +5,8 @@ import { appBuildStampRefusal } from "./app-build-stamp.js";
 import { abandonedBuildLockNote, APPLY_TIMEOUTS_MS, attestTarget, buildChildEnvironment, noteTail } from "./apply-build.js";
 import type { BuildCommandRunner } from "./apply-build.js";
 import type { CutoverResult } from "./apply-cutover.js";
-import { boundedDetail, readApplyJournal, withApplyPhase } from "./apply-journal.js";
+import { clearUpdateHold } from "./apply-hold.js";
+import { applyPaths, boundedDetail, readApplyJournal, withApplyPhase, writeApplyJournal } from "./apply-journal.js";
 import type { ApplyJournal, ApplyPhaseName } from "./apply-journal.js";
 import type { ApplyPlanTools } from "./apply-plan.js";
 import { defaultResolveTools, pnpmPinAt } from "./apply-preflight.js";
@@ -15,11 +16,12 @@ import { cloneInto, HandoffStepError } from "./handoff-clone.js";
 import type { HandoffStepCode } from "./handoff-clone.js";
 import { MIN_FREE_HANDOFF_BYTES } from "./handoff-plan.js";
 import type { HandoffPlan, HandoffProgress, HandoffRecord } from "./handoff-plan.js";
-import { handoffReservationPaths, handoffRetryLabels, handoffTouchedServices } from "./handoff-commit.js";
+import { endedMoveDisposition, handoffReservationPaths, handoffRetryLabels } from "./handoff-commit.js";
 import { claimRepo, claimSourceContainer, identityOf, retireReservation, verifyReservation } from "./handoff-reservation.js";
 import type { ReservationPaths } from "./handoff-reservation.js";
 import { packageVersionAt } from "./check.js";
 import { managedCloneLayoutRefusal } from "./managed-clone.js";
+import { withUpdateLock } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
 
 /**
@@ -38,8 +40,8 @@ import type { UpdatePaths } from "./policy.js";
  * 4. commit: journal the intent, bind the policy to the clone, end.
  *
  * A failure that the journal proves precedes every stop sets the recorded
- * checkout aside (renamed, never deleted) and ends the move without changing
- * the policy; the owner removes `source/` before the next move. A
+ * checkout aside, frees `source/` and ends the move without changing the
+ * policy. A
  * failure after a stop leaves the move `resumable`: only an explicit resume
  * (same pin, cohort and evidence) continues it. A durable commit intent is
  * never undone (reconciliation finishes it), and an unreadable journal never
@@ -111,7 +113,7 @@ export async function runHandoff(deps: HandoffRunDeps): Promise<ApplyJournal> {
         git: deps.git, checkout: reservation.repo, pins: plan.pins, nodeVersion: deps.nodeVersion,
         ...(deps.trustedUpstreams === undefined ? {} : { trustedUpstreams: deps.trustedUpstreams }),
       });
-      await verifyReservation(reservation, { source, repo });
+      verifyReservation(reservation, { source, repo });
       const gitDir = identityOf(await lstat(join(reservation.repo, ".git")));
       await save({ ...progress, stage: "published", reservation: { source, repo, gitDir } }, "handoff:published");
     }
@@ -165,7 +167,7 @@ function isReservationError(error: unknown): boolean {
  * a durable commit intent is left for reconciliation to finish; a move that
  * may have stopped a service (or whose commit failed) becomes `resumable`;
  * otherwise nothing was stopped, so the recorded checkout is set aside
- * (never deleted) and the move ends with the policy untouched. An unreadable journal
+ * and the move ends with the policy untouched. An unreadable journal
  * authorizes nothing: the error propagates and reconciliation decides later.
  */
 async function afterFailure(
@@ -177,36 +179,42 @@ async function afterFailure(
   const detail = boundedDetail(`${failure.code}: ${failure.message}`);
   deps.note?.(`move failed (${where}): ${detail}`);
   const at = deps.now().toISOString();
-  const current = await readApplyJournal(deps.paths).catch(() => undefined);
-  if (current?.kind !== "valid" || current.journal.operationId !== deps.record.plan.operationId || current.journal.handoff === undefined) {
-    throw new HandoffStepError(failure.code, `${failure.message}; the apply journal could not be read, so nothing was cleaned up`);
-  }
-  const durable = current.journal.handoff.progress;
-  if (durable.stage === "commit-intent") {
-    deps.note?.("move: the commit intent is durable; reconciliation finishes it");
-    return current.journal;
-  }
-  if (handoffTouchedServices(current.journal) || where === "commit") {
-    return await deps.mutate((journal) => withApplyPhase(
-      { ...journal, state: "resumable", updater: { label: journal.updater.label } },
-      "handoff:resumable", at, {}, detail,
-    ));
-  }
-  const retired = await retireReservation(reservation, durable.reservation, deps.record.plan.operationId)
-    .catch((error: unknown) => ({ kind: "left" as const, detail: errorText(error) }));
-  const cleanup = retired.kind === "left" || retired.kind === "set-aside" ? ` ${retired.detail}.` : "";
-  return await deps.mutate((journal) => withApplyPhase(withApplyPhase(journal, "handoff:failed", at, {}, detail), "terminal", at, {
-    state: "terminal",
-    // The owner's next step first: a long cause is what the bound truncates.
-    outcome: { result: "failed", at, detail: boundedDetail(`The move to the managed clone failed before any service was stopped. Nothing was moved and the update policy is unchanged.${cleanup} Cause: ${detail}`) },
-  }));
+  return await withUpdateLock(applyPaths(deps.paths).operationLockPath, "The update apply operation", async () => {
+    const current = await readApplyJournal(deps.paths);
+    if (current.kind !== "valid" || current.journal.operationId !== deps.record.plan.operationId
+      || current.journal.handoff === undefined || current.journal.state !== "running") {
+      throw new HandoffStepError(failure.code, `${failure.message}; the running move could not be proved, so nothing was cleaned up`);
+    }
+    const { journal } = current;
+    const durable = journal.handoff!.progress;
+    if (durable.stage === "commit-intent") {
+      deps.note?.("move: the commit intent is durable; reconciliation finishes it");
+      return journal;
+    }
+    if (endedMoveDisposition(journal) === "resume" || where === "commit") {
+      const resumable = withApplyPhase({ ...journal, state: "resumable", updater: { label: journal.updater.label } },
+        "handoff:resumable", at, {}, detail);
+      await writeApplyJournal(deps.paths, resumable);
+      return resumable;
+    }
+    const retired = await retireReservation(reservation, durable.reservation, journal.operationId);
+    const cleanup = retired.kind === "left" || retired.kind === "set-aside" ? ` ${retired.detail}.` : "";
+    const ended = withApplyPhase(withApplyPhase(journal, "handoff:failed", at, {}, detail), "terminal", at, {
+      state: "terminal",
+      // The owner's next step first: a long cause is what the bound truncates.
+      outcome: { result: "failed", at, detail: boundedDetail(`The move to the managed clone failed before any service was stopped. Nothing was moved and the update policy is unchanged.${cleanup} Cause: ${detail}`) },
+    });
+    await writeApplyJournal(deps.paths, ended);
+    await clearUpdateHold(deps.paths, journal.operationId).catch(() => false);
+    return ended;
+  });
 }
 
 /** The published checkout is still the one this operation created, inside the proven private layout. */
 async function proveClone(deps: HandoffRunDeps, progress: HandoffProgress): Promise<void> {
   const recorded = progress.reservation;
   if (recorded?.repo === undefined || recorded.gitDir === undefined) throw step("managed-clone-path-unsafe", "the move recorded no managed checkout");
-  await verifyReservation(handoffReservationPaths(deps.record.plan), { source: recorded.source, repo: recorded.repo });
+  verifyReservation(handoffReservationPaths(deps.record.plan), { source: recorded.source, repo: recorded.repo });
   const gitDir = await lstat(join(deps.record.plan.clone.repo, ".git")).catch(() => undefined);
   if (gitDir === undefined || identityOf(gitDir) !== recorded.gitDir) {
     throw step("managed-clone-path-unsafe", "the managed checkout is not the one this move created");

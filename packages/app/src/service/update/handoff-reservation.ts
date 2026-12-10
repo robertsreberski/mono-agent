@@ -1,36 +1,17 @@
+import { randomUUID } from "node:crypto";
+import { lstatSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync } from "node:fs";
 import type { Stats } from "node:fs";
-import { lstat, mkdir, rename, rmdir } from "node:fs/promises";
+import { mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
 import process from "node:process";
 
+import { readBoundedOwnerOnlyFile, syncDirectory } from "../../durable-state/private-files.js";
+import { isApplyOperationId } from "./apply-journal.js";
 import { managedClonePaths } from "./managed-clone.js";
-import { isErrno } from "./policy.js";
+import { isErrno, updatePaths, verifyUpdateStateChain } from "./policy.js";
+import type { UpdatePaths } from "./policy.js";
 
-/**
- * The managed clone's private reservation. The updater, never a request or a
- * preflight, creates `~/.mono-agent/updates/source` and then `source/repo`,
- * each with an exclusive `mkdir` (owner only), records each directory's
- * `dev:ino` in the journal, and clones into `repo` in place.
- *
- * `mkdir` is the exclusive primitive here: it fails on ANY existing entry
- * (a directory, an empty directory, a file or a symlink) and never replaces
- * anything. There is no rename: Node has no binding for macOS's exclusive
- * rename (`renameatx_np` with `RENAME_EXCL`), and plain `rename` silently
- * replaces an empty directory, so publishing a scratch checkout could
- * clobber one that appeared at `repo`.
- *
- * Cleanup never deletes recursively through the fixed path (a directory
- * can be swapped between any check and a recursive delete). A recorded
- * `repo` (re-proved by identity immediately before) is only renamed aside,
- * inside the recorded `source/`, to `discarded-<operation>`; nothing of it
- * is deleted. `source/` then stays, so the next move refuses until the owner
- * removes it. Only a recorded `source/` holding nothing (the move failed
- * before creating `repo`) is removed, with a non-recursive `rmdir`, which
- * cannot remove anything that has content. A directory created but not yet
- * recorded (the updater stopped in between) is never touched: it is
- * reported, with the same move-aside guidance.
- */
-
+/** An unproved reservation is never adopted, replaced or recursively removed. */
 export class HandoffReservationError extends Error {
   constructor(readonly code: "managed-clone-path-unsafe", message: string) {
     super(message);
@@ -39,13 +20,16 @@ export class HandoffReservationError extends Error {
 }
 
 export interface ReservationPaths {
+  readonly state: UpdatePaths;
   readonly source: string;
   readonly repo: string;
+  readonly discarded: string;
 }
 
 export function reservationPaths(canonicalHome: string): ReservationPaths {
+  const state = updatePaths(canonicalHome);
   const paths = managedClonePaths(canonicalHome);
-  return { source: paths.container, repo: paths.repo };
+  return { state, source: paths.container, repo: paths.repo, discarded: join(state.directory, "discarded") };
 }
 
 export function identityOf(stats: Pick<Stats, "dev" | "ino">): string {
@@ -54,16 +38,27 @@ export function identityOf(stats: Pick<Stats, "dev" | "ino">): string {
 
 const unsafe = (message: string): HandoffReservationError => new HandoffReservationError("managed-clone-path-unsafe", message);
 
-async function ownedPrivateDirectory(path: string, what: string): Promise<Stats> {
-  const details = await lstat(path, { bigint: false });
-  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
-  if (!details.isDirectory() || details.isSymbolicLink() || (uid !== undefined && details.uid !== uid) || (details.mode & 0o077) !== 0) {
-    throw unsafe(`${what} is not an owner-only directory created by the updater`);
-  }
-  return details;
+function statIfPresent(path: string): Stats | undefined {
+  try { return lstatSync(path); } catch (error) { if (!isErrno(error, "ENOENT")) throw error; }
+  return undefined;
 }
 
-/** Exclusive `mkdir` (0700) of a path that must not exist in any form. */
+function privateIdentity(details: Stats, what: string): string {
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  if (!details.isDirectory() || (uid !== undefined && details.uid !== uid) || (details.mode & 0o077) !== 0) {
+    throw unsafe(`${what} is not an owner-only directory`);
+  }
+  return identityOf(details);
+}
+
+function verifyDirectory(path: string, expected: string, what: string): void {
+  const details = statIfPresent(path);
+  if (details === undefined || privateIdentity(details, what) !== expected) {
+    throw unsafe(`${what} is gone or was replaced`);
+  }
+}
+
+/** Node's rename can replace an empty directory; reserve with exclusive mkdir instead. */
 async function createExclusively(path: string, what: string): Promise<string> {
   try {
     await mkdir(path, { mode: 0o700 });
@@ -71,93 +66,261 @@ async function createExclusively(path: string, what: string): Promise<string> {
     if (isErrno(error, "EEXIST")) throw unsafe(`${what} already exists; the updater never adopts or replaces it`);
     throw unsafe(`${what} could not be created: ${(error as Error).message}`);
   }
-  return identityOf(await ownedPrivateDirectory(path, what));
+  return privateIdentity(lstatSync(path), what);
 }
 
-/** Step 1 of the move: create `source/` exclusively. Any existing entry (directory, file or symlink) refuses. */
+/** Step 1 of the move: create `source/` exclusively. */
 export async function claimSourceContainer(paths: ReservationPaths): Promise<string> {
   return await createExclusively(paths.source, "the managed checkout location");
 }
 
-/** Step 2: inside the recorded `source/`, create `repo` exclusively (the checkout is cloned into it in place). */
+/** Step 2: create `repo` exclusively inside the recorded `source/` and clone in place. */
 export async function claimRepo(paths: ReservationPaths, source: string): Promise<string> {
-  await verifyDirectory(paths.source, source, "the managed checkout location");
+  verifyDirectory(paths.source, source, "the managed checkout location");
   return await createExclusively(paths.repo, "the managed checkout path");
 }
 
-/** Re-prove both recorded directories (and, once recorded, `.git`) are the ones this operation created. */
-export async function verifyReservation(paths: ReservationPaths, recorded: { readonly source: string; readonly repo: string }): Promise<void> {
-  await verifyDirectory(paths.source, recorded.source, "the managed checkout location");
-  await verifyDirectory(paths.repo, recorded.repo, "the managed checkout");
+export function verifyReservation(paths: ReservationPaths, recorded: { readonly source: string; readonly repo: string }): void {
+  verifyDirectory(paths.source, recorded.source, "the managed checkout location");
+  verifyDirectory(paths.repo, recorded.repo, "the managed checkout");
 }
 
-async function verifyDirectory(path: string, expected: string, what: string): Promise<void> {
-  let details: Stats;
-  try {
-    details = await ownedPrivateDirectory(path, what);
-  } catch (error) {
-    if (error instanceof HandoffReservationError) throw error;
-    throw unsafe(`${what} is gone or unreadable`);
+type SourceLocation = { readonly kind: "free" | "blocked" }
+  | { readonly kind: "legacy"; readonly source: string; readonly entries: readonly (readonly [string, string])[] };
+
+function inspectLocation(paths: ReservationPaths): SourceLocation {
+  const source = statIfPresent(paths.source);
+  if (source === undefined) return { kind: "free" };
+  const identity = privateIdentity(source, "the managed checkout location");
+  const names = readdirSync(paths.source).sort();
+  if (names.length === 0 || !names.every((name) => name.startsWith("discarded-op-") && isApplyOperationId(name.slice("discarded-".length)))) {
+    return { kind: "blocked" };
   }
-  if (identityOf(details) !== expected) throw unsafe(`${what} was replaced since the updater created it`);
+  const entries = names.map((name) => {
+    const path = join(paths.source, name);
+    const entry = privateIdentity(lstatSync(path), "a legacy discard");
+    readdirSync(path); // An unreadable legacy discard is manual, too.
+    verifyDirectory(path, entry, "a legacy discard");
+    return [name, entry] as const;
+  });
+  verifyDirectory(paths.source, identity, "the managed checkout location");
+  return { kind: "legacy", source: identity, entries };
 }
 
-/** What cleanup did with an operation's reservation. */
+/** Status and preflight share this read-only classification. */
+export async function classifySourceLocation(paths: ReservationPaths): Promise<SourceLocation> {
+  try {
+    await verifyUpdateStateChain(paths.state);
+  } catch (error) {
+    return { kind: isErrno(error, "ENOENT") ? "free" : "blocked" };
+  }
+  try { return inspectLocation(paths); } catch { return { kind: "blocked" }; }
+}
+
+interface DiscardRoot {
+  readonly updates: string;
+  readonly discarded: string;
+}
+
+async function openDiscardRoot(paths: ReservationPaths): Promise<DiscardRoot> {
+  await verifyUpdateStateChain(paths.state);
+  const updates = privateIdentity(lstatSync(paths.state.directory), "the update state directory");
+  try { await mkdir(paths.discarded, { mode: 0o700 }); } catch (error) { if (!isErrno(error, "EEXIST")) throw error; }
+  const discarded = privateIdentity(lstatSync(paths.discarded), "the discard directory");
+  await syncDirectory(paths.state.directory);
+  return { updates, discarded };
+}
+
+function verifyDiscardRoot(paths: ReservationPaths, root: DiscardRoot): void {
+  verifyStatePath(paths);
+  verifyDirectory(paths.state.directory, root.updates, "the update state directory");
+  verifyDirectory(paths.discarded, root.discarded, "the discard directory");
+}
+
+/** Confirmed admission only (operation lock). Move the entire old layout in one rename, never prune it. */
+export async function prepareSourceLocation(paths: ReservationPaths): Promise<void> {
+  await verifyUpdateStateChain(paths.state);
+  const location = inspectLocation(paths);
+  if (location.kind === "free") return;
+  if (location.kind === "blocked") throw unsafe("the managed checkout location is occupied; check its contents and move it aside first");
+  const root = await openDiscardRoot(paths);
+  const parent = join(paths.discarded, `legacy.${randomUUID()}`);
+  verifyDiscardRoot(paths, root);
+  const reserved = await createExclusively(parent, "the legacy discard destination");
+  // Re-prove the entire snapshot immediately before the single rename. An empty or
+  // mixed source, substituted entry, or new child in the destination is manual.
+  verifyDiscardRoot(paths, root);
+  const current = inspectLocation(paths);
+  if (JSON.stringify(current) !== JSON.stringify(location)) throw unsafe("the legacy discard layout changed");
+  verifyDirectory(parent, reserved, "the legacy discard destination");
+  const destination = join(parent, "source");
+  if (statIfPresent(destination) !== undefined) throw unsafe("the legacy discard destination is occupied");
+  renameSync(paths.source, destination);
+}
+
+const RECEIPT = "reservation.json";
+const MAX_RECEIPT_BYTES = 1024;
+const RECEIPT_SCHEMA = "mono-agent.handoff-discard.v1";
+const IDENTITY = /^\d{1,20}:\d{1,20}$/u;
+
+interface DiscardReceipt {
+  readonly schema: typeof RECEIPT_SCHEMA;
+  readonly operationId: string;
+  readonly source: string;
+  readonly repo: string;
+  readonly directory: string;
+  readonly root: string;
+}
+
+async function recordDiscard(directory: string, receipt: DiscardReceipt): Promise<void> {
+  const file = await open(join(directory, RECEIPT), "wx", 0o600);
+  try {
+    await file.writeFile(`${JSON.stringify(receipt)}\n`);
+    await file.sync();
+  } finally { await file.close(); }
+  await syncDirectory(directory);
+}
+
+async function readReceipt(paths: ReservationPaths, root: DiscardRoot, operationId: string): Promise<DiscardReceipt> {
+  verifyDiscardRoot(paths, root);
+  const directory = join(paths.discarded, operationId);
+  const identity = privateIdentity(lstatSync(directory), "the discard reservation");
+  const data = JSON.parse(await readBoundedOwnerOnlyFile(join(directory, RECEIPT), MAX_RECEIPT_BYTES, "Discard receipt")) as Partial<DiscardReceipt> | null;
+  if (data?.schema !== RECEIPT_SCHEMA || data.operationId !== operationId || data.root !== root.discarded || data.directory !== identity
+    || typeof data.source !== "string" || !IDENTITY.test(data.source) || typeof data.repo !== "string" || !IDENTITY.test(data.repo)) {
+    throw unsafe("the discard destination does not have a matching updater receipt");
+  }
+  return { ...data, schema: RECEIPT_SCHEMA, operationId, directory: identity, root: root.discarded, source: data.source, repo: data.repo };
+}
+
+/** Retire only old, receipt-proven checkouts. Legacy layouts and foreign entries are never pruned. */
+async function pruneOlderDiscards(paths: ReservationPaths, root: DiscardRoot, latest: string): Promise<void> {
+  verifyDiscardRoot(paths, root);
+  for (const id of readdirSync(paths.discarded)) {
+    if (id === latest || !isApplyOperationId(id)) continue;
+    try {
+      const receipt = await readReceipt(paths, root, id);
+      const directory = join(paths.discarded, id);
+      const repo = join(directory, "repo");
+      verifyDiscardRoot(paths, root);
+      verifyDirectory(directory, receipt.directory, "the previous discard reservation");
+      const entries = readdirSync(directory);
+      if (!entries.includes(RECEIPT) || entries.some((entry) => entry !== RECEIPT && entry !== "repo")) continue;
+      if (entries.includes("repo")) {
+        verifyDirectory(repo, receipt.repo, "the previous discard checkout");
+        // Synchronous final checks and removal, so no updater await can intervene.
+        rmSync(repo, { recursive: true });
+      }
+      verifyDiscardRoot(paths, root);
+      verifyDirectory(directory, receipt.directory, "the previous discard reservation");
+      unlinkSync(join(directory, RECEIPT));
+      rmdirSync(directory);
+    } catch {
+      // A collision, replacement or unreadable receipt is not ours to clean.
+    }
+  }
+}
+
 export type ReservationCleanup =
-  | { readonly kind: "absent" }
-  /** The recorded, still empty `source/` was removed (non-recursive). */
-  | { readonly kind: "removed" }
-  /** The recorded checkout was renamed aside; `source/` stays until the owner removes it. */
-  | { readonly kind: "set-aside"; readonly detail: string }
-  | { readonly kind: "left"; readonly detail: string };
+  | { readonly kind: "absent" | "removed" }
+  | { readonly kind: "set-aside" | "left"; readonly detail: string };
+
+type RecordedReservation = { readonly source?: string; readonly repo?: string };
+
+function checkRecordedSource(paths: ReservationPaths, recorded: RecordedReservation | undefined): { source: string | undefined; hasRepo: boolean } {
+  if (statIfPresent(paths.source) === undefined) return { source: undefined, hasRepo: false };
+  if (recorded?.source === undefined) throw unsafe("the move did not record creating the managed checkout location");
+  verifyDirectory(paths.source, recorded.source, "the managed checkout location");
+  const repo = statIfPresent(paths.repo);
+  if (repo !== undefined && (recorded.repo === undefined || privateIdentity(repo, "the checkout") !== recorded.repo)) {
+    throw unsafe("this is not the checkout this move recorded");
+  }
+  if (readdirSync(paths.source).some((entry) => entry !== "repo")) {
+    throw unsafe("the managed checkout location contains unrecorded entries");
+  }
+  return { source: recorded.source, hasRepo: repo !== undefined };
+}
+
+/** Read-only offer for a launchd-proven ended move; cleanup repeats the proof under the lock. */
+export async function canRetireSource(paths: ReservationPaths, recorded: RecordedReservation | undefined): Promise<boolean> {
+  try {
+    await verifyUpdateStateChain(paths.state);
+    checkRecordedSource(paths, recorded);
+    return true;
+  } catch { return false; }
+}
 
 /**
- * Retire exactly what the journal proves this operation created, deleting
- * nothing that can hold content; anything else stays and is reported.
- * `recorded` comes from the journal only.
+ * Caller holds the operation lock and supplies the durable journal's identities.
+ * Record the exclusive destination before renaming: either side of the rename
+ * (or removal of the emptied source) can be retried against the same evidence.
+ * A directory created but not recorded, at either location, stays manual.
  */
 export async function retireReservation(
   paths: ReservationPaths,
   recorded: { readonly source?: string; readonly repo?: string } | undefined,
   operationId: string,
 ): Promise<ReservationCleanup> {
-  const exists = async (path: string): Promise<Stats | undefined | "unreadable"> => {
-    try { return await lstat(path); } catch (error) { return isErrno(error, "ENOENT") ? undefined : "unreadable"; }
-  };
-  const ownerRemoves = `Remove ${paths.source} (after checking its contents) before moving again`;
-  const source = await exists(paths.source);
-  if (recorded?.source === undefined) {
-    return source === undefined ? { kind: "absent" } : {
-      kind: "left",
-      detail: `${paths.source} exists but this move did not record creating it (the updater may have stopped right after creating it); it was left in place. ${ownerRemoves}`,
-    };
-  }
-  if (source === undefined) return { kind: "absent" };
-  if (source === "unreadable" || !source.isDirectory() || identityOf(source) !== recorded.source) {
-    return { kind: "left", detail: `the managed checkout location is not the one this move created; it was left in place. ${ownerRemoves}` };
-  }
-  const repo = await exists(paths.repo);
-  if (repo === undefined) {
-    try {
-      await rmdir(paths.source);
-      return { kind: "removed" };
-    } catch (error) {
-      if (isErrno(error, "ENOENT")) return { kind: "removed" };
-      return { kind: "left", detail: `the managed checkout location holds something this move did not create; it was left in place. ${ownerRemoves}` };
-    }
-  }
-  if (recorded.repo === undefined || repo === "unreadable" || !repo.isDirectory() || identityOf(repo) !== recorded.repo) {
-    return { kind: "left", detail: `${paths.repo} is not the checkout this move recorded; it was left in place. ${ownerRemoves}` };
-  }
-  const aside = join(paths.source, `discarded-${operationId}`);
-  if (await exists(aside) !== undefined) {
-    return { kind: "left", detail: `${aside} already exists, so the partial checkout was left at ${paths.repo}. ${ownerRemoves}` };
-  }
-  // Proved by identity immediately before: the checkout this move created. Renamed, never deleted.
   try {
-    await rename(paths.repo, aside);
+    await verifyUpdateStateChain(paths.state);
+    if (!isApplyOperationId(operationId)) throw unsafe("invalid discard operation id");
+    const { source, hasRepo } = checkRecordedSource(paths, recorded);
+    let destination: string | undefined;
+    if (recorded?.source !== undefined && recorded.repo !== undefined && (hasRepo || statIfPresent(paths.discarded) !== undefined)) {
+      const root = await openDiscardRoot(paths);
+      const directory = join(paths.discarded, operationId);
+      const target = join(directory, "repo");
+      verifyDiscardRoot(paths, root);
+      if (hasRepo && statIfPresent(directory) === undefined) {
+        const identity = await createExclusively(directory, "the discard destination");
+        verifyDiscardRoot(paths, root);
+        verifyDirectory(directory, identity, "the discard reservation");
+        await recordDiscard(directory, {
+          schema: RECEIPT_SCHEMA, operationId, directory: identity, root: root.discarded, source: recorded.source, repo: recorded.repo,
+        });
+        await syncDirectory(paths.discarded);
+      }
+      if (statIfPresent(directory) !== undefined) {
+        const receipt = await readReceipt(paths, root, operationId);
+        if (receipt.source !== recorded.source || receipt.repo !== recorded.repo) throw unsafe("the discard receipt does not match this move");
+        verifyDiscardRoot(paths, root);
+        verifyDirectory(directory, receipt.directory, "the discard reservation");
+        if (readdirSync(directory).some((entry) => entry !== RECEIPT && entry !== "repo")) {
+          throw unsafe("the discard reservation contains unrecorded entries");
+        }
+        if (hasRepo) {
+          verifyReservation(paths, { source: recorded.source, repo: recorded.repo });
+          if (statIfPresent(target) !== undefined) throw unsafe("the discard destination is already occupied");
+          renameSync(paths.repo, target);
+        }
+        verifyDirectory(target, recorded.repo, "the discarded checkout");
+        await syncDirectory(directory);
+        destination = target;
+      } else if (hasRepo) {
+        throw unsafe("the discard destination was replaced");
+      }
+      if (destination !== undefined) {
+        if (source !== undefined) removeSource(paths, source);
+        // Only after the new discard is in place; a retry after rmdir also gets here.
+        await pruneOlderDiscards(paths, root, operationId).catch(() => undefined);
+        return { kind: "set-aside", detail: `The partial checkout was moved aside to ${destination}. Retry the move with \`mono-agent update\`` };
+      }
+    }
+    if (source === undefined) return { kind: "absent" };
+    removeSource(paths, source);
+    return { kind: "removed" };
   } catch (error) {
-    return { kind: "left", detail: `the partial checkout could not be moved aside (${(error as Error).message}); it was left at ${paths.repo}. ${ownerRemoves}` };
+    const detail = error instanceof Error ? error.message : String(error);
+    return { kind: "left", detail: `The checkout location could not be cleared (${detail}). Check ${paths.source} and the discard destination before retrying` };
   }
-  return { kind: "set-aside", detail: `The partial checkout was moved aside to ${aside}, and nothing was deleted. ${ownerRemoves}` };
+}
+
+function verifyStatePath(paths: ReservationPaths): void {
+  if (realpathSync(paths.state.directory) !== paths.state.directory) throw unsafe("the update state path was replaced");
+}
+
+function removeSource(paths: ReservationPaths, identity: string): void {
+  verifyStatePath(paths);
+  verifyDirectory(paths.source, identity, "the managed checkout location");
+  rmdirSync(paths.source); // Non-recursive: even an unexpected entry that just appeared is kept.
 }

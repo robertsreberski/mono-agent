@@ -375,8 +375,10 @@ If the move stops after it began moving services, the view shows **Move not
 finished** and an explicit **Resume move**: the confirmation binds the same
 frozen target and the host's current revision of the move, so a stale or
 repeated confirmation is refused and nothing else can be applied until the
-move is resumed. A move that fails before any service stopped removes its
-partial clone and changes nothing.
+move is resumed. If a move fails or is abandoned before any service stops,
+its partial clone is set aside on the host without changing the services or
+policy. Check again and confirm a new move. If the checkout location contains
+mixed or unrecognized files, inspect it on the host first.
 
 A current successful check is required to apply. If the target changed or the
 check expired, use **Check now** and confirm again. A foreground `web run`,

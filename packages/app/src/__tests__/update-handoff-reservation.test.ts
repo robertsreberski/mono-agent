@@ -1,16 +1,23 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  claimRepo, claimSourceContainer, identityOf, reservationPaths, retireReservation, verifyReservation,
+  claimRepo, claimSourceContainer, classifySourceLocation, identityOf, prepareSourceLocation, reservationPaths, retireReservation, verifyReservation,
 } from "../service/update/handoff-reservation.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>();
+  return { ...actual, renameSync: vi.fn(actual.renameSync), rmdirSync: vi.fn(actual.rmdirSync) };
+});
 
 const OP = "op-0123456789abcdef";
 const roots: string[] = [];
 afterEach(() => {
+  vi.clearAllMocks();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -39,7 +46,7 @@ describe("managed clone reservation — exclusive creation, proven cleanup", () 
     expect(lstatSync(paths.source).mode & 0o777).toBe(0o700);
     expect(lstatSync(paths.repo).mode & 0o777).toBe(0o700);
     expect(identityOf(lstatSync(paths.repo))).toBe(repo);
-    await expect(verifyReservation(paths, { source, repo })).resolves.toBeUndefined();
+    expect(() => verifyReservation(paths, { source, repo })).not.toThrow();
   });
 
   it.each(OCCUPIERS)("never adopts or replaces an occupied source (%s), and cleanup leaves it", async (_name, occupy) => {
@@ -48,7 +55,7 @@ describe("managed clone reservation — exclusive creation, proven cleanup", () 
     const before = identityOf(lstatSync(paths.source));
     await expect(claimSourceContainer(paths)).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
     // Nothing recorded: the cleanup path never removes it, and says so.
-    expect(await retireReservation(paths, undefined, OP)).toMatchObject({ kind: "left", detail: expect.stringMatching(/did not record creating it/u) });
+    expect(await retireReservation(paths, undefined, OP)).toMatchObject({ kind: "left", detail: expect.stringMatching(/did not record creating the managed checkout location/u) });
     expect(identityOf(lstatSync(paths.source))).toBe(before);
   });
 
@@ -72,7 +79,7 @@ describe("managed clone reservation — exclusive creation, proven cleanup", () 
     renameSync(paths.repo, `${paths.repo}.replaced`);
     mkdirSync(paths.repo, { mode: 0o700 });
     writeFileSync(join(paths.repo, "theirs.txt"), "x");
-    await expect(verifyReservation(paths, { source, repo })).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
+    expect(() => verifyReservation(paths, { source, repo })).toThrow(/replaced/u);
     expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "left", detail: expect.stringMatching(/not the checkout this move recorded/u) });
     expect(existsSync(join(paths.repo, "theirs.txt"))).toBe(true);
   });
@@ -89,36 +96,38 @@ describe("managed clone reservation — exclusive creation, proven cleanup", () 
     expect(existsSync(paths.source)).toBe(true);
   });
 
-  it("removes only an empty recorded container, and sets a recorded checkout aside without deleting anything", async () => {
+  it("frees the clone path and retains only the newest proved discard", async () => {
     // Container only (the move failed before creating repo): a non-recursive rmdir.
     let paths = reservationPaths(home());
     let source = await claimSourceContainer(paths);
     expect(await retireReservation(paths, { source }, OP)).toEqual({ kind: "removed" });
     expect(existsSync(paths.source)).toBe(false);
-    // Container and its populated checkout: renamed aside inside source, every byte kept; source stays.
     paths = reservationPaths(home());
-    source = await claimSourceContainer(paths);
-    let repo = await claimRepo(paths, source);
-    mkdirSync(join(paths.repo, ".git"));
-    writeFileSync(join(paths.repo, "file.txt"), "built\n");
-    const retired = await retireReservation(paths, { source, repo }, OP);
-    expect(retired).toMatchObject({ kind: "set-aside", detail: expect.stringContaining(`discarded-${OP}`) });
-    expect((retired as { detail: string }).detail).toContain(`Remove ${paths.source}`);
-    expect(existsSync(paths.repo)).toBe(false);
-    expect(readFileSync(join(paths.source, `discarded-${OP}`, "file.txt"), "utf8")).toBe("built\n");
-    expect(identityOf(lstatSync(join(paths.source, `discarded-${OP}`)))).toBe(repo);
-    // The next move refuses until the owner removes source.
-    await expect(claimSourceContainer(paths)).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
-    // Something foreign beside the checkout: the checkout is set aside, the foreign entry stays.
-    paths = reservationPaths(home());
-    source = await claimSourceContainer(paths);
-    repo = await claimRepo(paths, source);
+    const next = "op-fedcba9876543210";
+    for (const id of [OP, next]) {
+      source = await claimSourceContainer(paths);
+      const repo = await claimRepo(paths, source);
+      writeFileSync(join(paths.repo, "file.txt"), id);
+      const aside = join(paths.discarded, id, "repo");
+      expect(await retireReservation(paths, { source, repo }, id)).toMatchObject({ kind: "set-aside", detail: expect.stringContaining(aside) });
+      expect(existsSync(paths.source)).toBe(false);
+      expect(readFileSync(join(aside, "file.txt"), "utf8")).toBe(id);
+      expect(identityOf(lstatSync(aside))).toBe(repo);
+    }
+    expect(readdirSync(paths.discarded)).toEqual([next]);
+  });
+
+  it("leaves mixed and replaced source locations alone", async () => {
+    const paths = reservationPaths(home());
+    let source = await claimSourceContainer(paths);
+    const repo = await claimRepo(paths, source);
     writeFileSync(join(paths.source, "foreign.txt"), "x");
-    expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "set-aside" });
-    expect(existsSync(join(paths.source, "foreign.txt"))).toBe(true);
-    // A container holding something this move did not create: rmdir cannot remove it.
-    paths = reservationPaths(home());
+    expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "left" });
+    expect(existsSync(paths.repo)).toBe(true);
+    expect(readFileSync(join(paths.source, "foreign.txt"), "utf8")).toBe("x");
+    rmSync(paths.source, { recursive: true });
     source = await claimSourceContainer(paths);
+    // A container holding something this move did not create: rmdir cannot remove it.
     writeFileSync(join(paths.source, "foreign.txt"), "x");
     expect(await retireReservation(paths, { source }, OP)).toMatchObject({ kind: "left" });
     expect(existsSync(join(paths.source, "foreign.txt"))).toBe(true);
@@ -138,9 +147,79 @@ describe("managed clone reservation — exclusive creation, proven cleanup", () 
     const source = await claimSourceContainer(paths);
     const repo = await claimRepo(paths, source);
     writeFileSync(join(paths.repo, "file.txt"), "built\n");
-    mkdirSync(join(paths.source, `discarded-${OP}`));
-    expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "left", detail: expect.stringContaining("already exists") });
+    mkdirSync(join(paths.discarded, OP), { recursive: true, mode: 0o700 });
+    expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "left" });
     expect(existsSync(join(paths.repo, "file.txt"))).toBe(true);
+    expect(readdirSync(join(paths.discarded, OP))).toEqual([]);
+  });
+
+  it.each(["rename", "rmdir"])("retries a recorded discard after interruption at %s", async (boundary) => {
+    const paths = reservationPaths(home());
+    const source = await claimSourceContainer(paths);
+    const repo = await claimRepo(paths, source);
+    writeFileSync(join(paths.repo, "file.txt"), "built");
+    const action = boundary === "rename" ? fs.renameSync : fs.rmdirSync;
+    vi.mocked(action).mockImplementationOnce(() => { throw new Error(`interrupted before ${boundary}`); });
+    expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "left", detail: expect.stringContaining("interrupted") });
+    expect(existsSync(paths.repo)).toBe(boundary === "rename");
+    const aside = join(paths.discarded, OP, "repo");
+    expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "set-aside" });
+    expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "set-aside" });
+    expect(readFileSync(join(aside, "file.txt"), "utf8")).toBe("built");
+    expect(existsSync(paths.source)).toBe(false);
+  });
+
+  it("never prunes a replaced checkout or an unrecorded destination", async () => {
+    const paths = reservationPaths(home());
+    const source = await claimSourceContainer(paths);
+    const repo = await claimRepo(paths, source);
+    expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "set-aside" });
+    const aside = join(paths.discarded, OP, "repo");
+    renameSync(aside, join(paths.state.directory, "original"));
+    mkdirSync(aside, { mode: 0o700 });
+    writeFileSync(join(aside, "foreign.txt"), "mine");
+    const stranger = join(paths.discarded, "op-stranger");
+    mkdirSync(stranger, { mode: 0o700 });
+    writeFileSync(join(stranger, "foreign.txt"), "mine too");
+    const again = await claimSourceContainer(paths);
+    const next = await claimRepo(paths, again);
+    expect(await retireReservation(paths, { source: again, repo: next }, "op-newest")).toMatchObject({ kind: "set-aside" });
+    expect(readFileSync(join(aside, "foreign.txt"), "utf8")).toBe("mine");
+    expect(readFileSync(join(stranger, "foreign.txt"), "utf8")).toBe("mine too");
+  });
+
+  it("relocates only an all-legacy layout and does not prune those checkouts", async () => {
+    const paths = reservationPaths(home());
+    mkdirSync(paths.source, { mode: 0o700 });
+    const legacy = [`discarded-${OP}`, "discarded-op-another"];
+    for (const name of legacy) {
+      mkdirSync(join(paths.source, name), { mode: 0o700 });
+      writeFileSync(join(paths.source, name, "file.txt"), name);
+    }
+    expect(await classifySourceLocation(paths)).toMatchObject({ kind: "legacy" });
+    expect(existsSync(paths.discarded)).toBe(false);
+    await prepareSourceLocation(paths);
+    expect(existsSync(paths.source)).toBe(false);
+    const [group] = readdirSync(paths.discarded);
+    const source = await claimSourceContainer(paths);
+    const repo = await claimRepo(paths, source);
+    expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "set-aside" });
+    for (const name of legacy) expect(readFileSync(join(paths.discarded, group!, "source", name, "file.txt"), "utf8")).toBe(name);
+  });
+
+  it.each(["mixed", "wrong-mode", "symlink", "invalid-id"])("leaves %s legacy-like contents alone", async (kind) => {
+    const paths = reservationPaths(home());
+    mkdirSync(paths.source, { mode: 0o700 });
+    const legacy = join(paths.source, `discarded-${OP}`);
+    if (kind === "symlink") symlinkSync(paths.state.directory, legacy);
+    else mkdirSync(legacy, { mode: kind === "wrong-mode" ? 0o755 : 0o700 });
+    if (kind === "mixed") writeFileSync(join(paths.source, "foreign.txt"), "keep");
+    if (kind === "invalid-id") renameSync(legacy, join(paths.source, "discarded-op-x"));
+    const before = readdirSync(paths.source);
+    expect(await classifySourceLocation(paths)).toMatchObject({ kind: "blocked" });
+    await expect(prepareSourceLocation(paths)).rejects.toThrow();
+    expect(readdirSync(paths.source)).toEqual(before);
+    expect(existsSync(paths.discarded)).toBe(false);
   });
 
   it("relies on mkdir never replacing anything", async () => {

@@ -462,7 +462,7 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   if (detail.enrollmentDetail !== undefined) lines.push(`Policy: ${detail.enrollmentDetail}`);
   if (detail.moveBlockedBy !== undefined) {
     const { path, earlierMove } = detail.moveBlockedBy;
-    lines.push(`Move blocked: ${path} is occupied${earlierMove === undefined ? "" : ` (the failed move ${earlierMove} created it and set its partial checkout aside inside it)`}.`
+    lines.push(`Move blocked: ${path} is occupied${earlierMove === undefined ? "" : ` (the failed move ${earlierMove} created it)`}.`
       + " Inspect it and move it aside before moving again; nothing there is adopted or removed for you.");
   }
   if (detail.controller !== undefined) {
