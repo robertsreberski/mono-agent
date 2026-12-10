@@ -349,7 +349,9 @@ export function evaluateManagedCloneBranch(input) {
 export function evaluateCloneLifecycleRefusal(input) {
   const problems = [];
   const output = String(input.output ?? "").replace(/\u001b\[[0-9;]*m/gu, "");
+  // The refusal exits 1; 0 is a success and anything else (128: killed at the step timeout) is not a refusal.
   if (input.exitCode === 0) problems.push(`${input.what} from another CLI succeeded instead of being refused`);
+  else if (input.exitCode !== 1) problems.push(`${input.what} from another CLI exited ${String(input.exitCode)}, not with the refusal's exit code 1`);
   if (!output.includes(input.message)) problems.push(`${input.what} from another CLI did not print the fixed managed-clone refusal`);
   if (input.pidBefore === undefined || input.pidAfter !== input.pidBefore) {
     problems.push(`${input.what} from another CLI changed the service (PID ${String(input.pidBefore)} → ${String(input.pidAfter)})`);

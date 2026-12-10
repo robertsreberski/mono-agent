@@ -192,6 +192,8 @@ describe("phase-5 update proofs", () => {
     const refusal = { what: "stop", exitCode: 1, output: `\u001b[31m✖ ${message}\u001b[39m\nNo LaunchAgent changes were made.\n`, message, pidBefore: 300, pidAfter: 300 };
     expect(evaluateCloneLifecycleRefusal(refusal)).toEqual([]);
     expect(evaluateCloneLifecycleRefusal({ ...refusal, exitCode: 0, pidAfter: undefined })).toHaveLength(2);
+    // Killed at the step timeout after printing the refusal is not a refusal.
+    expect(evaluateCloneLifecycleRefusal({ ...refusal, exitCode: 128 })).toEqual([expect.stringMatching(/exited 128, not with the refusal's exit code 1/u)]);
     expect(evaluateCloneLifecycleRefusal({ ...refusal, output: "Another lifecycle command is already active." })).toEqual([expect.stringMatching(/fixed managed-clone refusal/u)]);
   });
 });
