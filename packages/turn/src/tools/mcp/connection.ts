@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { isPermissionErrno, permissionFailureHint, sandboxFailureDiagnostic } from "../shared/sandbox-diagnostics.js";
 import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 
+const PRIVATE_STDIO_ENVIRONMENT = Symbol.for("@mono-agent/private-stdio-environment");
 const PRIVATE_CAPABILITY_URL = Symbol.for("@mono-agent/private-capability-url");
 
 export function resolveMcpStdioCwd(cfg?: {}, cwd?: any): any;
@@ -99,13 +100,16 @@ export async function connectMcpClient(name: any, cfg: any, { cwd, sandboxPolicy
       const prepared = await prepareMcpStdioCommand(cfg, { cwd, sandboxPolicy, sandboxEngine, ctx });
       preparedStdio = prepared;
       const captureStartupStderr = prepared.sandboxed || toolContext.localPermissionHelp !== undefined;
+      // Only a host-owned, non-JSON symbol can attach private launch inputs.
+      // Do not put these in a sandbox plan, diagnostic or exported MCP spec.
+      const privateEnvironment = cfg[PRIVATE_STDIO_ENVIRONMENT];
       const params = {
         ...(captureStartupStderr ? { stderr: "pipe" as const } : {}),
         command: prepared.command,
         // Copy the (readonly) prepared args into the transport's mutable list.
         args: [...(prepared.args || [])],
         cwd: prepared.cwd,
-        env: { ...process.env, ...(prepared.env || {}) } as Record<string, string>,
+        env: { ...process.env, ...(prepared.env || {}), ...privateEnvironment } as Record<string, string>,
       };
       transport = prepared.bindSandboxSocketLifetime === undefined
         ? new StdioClientTransport(params)

@@ -12,6 +12,8 @@ export interface GuardedSettingsJsonWrite {
   readonly expectedVersion: string;
   /** Must validate the entire rebuilt candidate, not just the owned patch. No runtime starts. */
   readonly validate: (candidate: SettingsJson, candidatePath: string) => Promise<void>;
+  /** Synchronous dependency check immediately before publication, including Undo. */
+  readonly assertBeforePublish?: () => void;
   /** Opt-in commit fence. Cancellation before the last rename rolls back the staged backup. */
   readonly commit?: {
     readonly signal: AbortSignal;
@@ -86,6 +88,7 @@ export async function writeGuardedSettingsJson(
         // final await; the .bak envelope retains the prior bytes for recovery.
         const fileIdentity = guard.commit === undefined ? undefined : await lstat(temp, { bigint: true });
         guard.commit?.signal.throwIfAborted();
+        guard.assertBeforePublish?.();
         guard.commit?.beforePublish?.();
         guard.commit?.signal.throwIfAborted();
         await rename(temp, path);
@@ -241,6 +244,7 @@ export async function restoreGuardedSettingsJson(
       // Publish first: a failed rename leaves the config and the slot
       // untouched, so Undo stays usable and the failure is a definite
       // refusal, never an uncertain outcome.
+      guard.assertBeforePublish?.();
       try {
         await rename(temp, path);
       } catch {

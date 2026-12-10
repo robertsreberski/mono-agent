@@ -78,6 +78,8 @@ describe("console-originated validation", () => {
     const { createCapabilityActionsService } = await import("../setup/capability-actions.js");
     const { createCredentialSetupService } = await import("../setup/credential-setup.js");
     const folder = await agentFolder();
+    const config = JSON.parse(await readFile(folder.configPath, "utf8"));
+    await writeFile(folder.configPath, JSON.stringify({ ...config, telegram: { enabled: true, allowedChatIds: ["101"] } }));
     let now = Date.now();
     const status = createCapabilityStatusService(folder, { now: () => now });
     const actions = createCapabilityActionsService(folder);

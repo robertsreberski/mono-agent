@@ -48,7 +48,7 @@ describe("agent settings screen", () => {
     [{ count: 0, complete: { kind: "saved" }, flight: { intent: "edit", changes: [] } }, "Needs attention"],
     [{ count: 2 }, "Unsaved"],
   ])("labels Capabilities by its most urgent editor state (%#)", (state, label) => {
-    const editor = { issues: [], snapshot: undefined, current: undefined, canSubmit: false, ...state } as unknown as AgentSettingsEditor;
+    const editor = { issues: [], groups: [], snapshot: undefined, current: undefined, canSubmit: false, ...state } as unknown as AgentSettingsEditor;
     render(<AgentSettingsScreen {...props} section="agent" settingsEditor={editor} />);
     expect(screen.getByRole("button", { name: `Capabilities ${label}` })).toBeVisible();
   });

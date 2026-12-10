@@ -966,6 +966,47 @@ On start the CLI prints per-section status blocks:
 
 A channel shown as `disabled` is opted out via its `enabled` flag rather than misconfigured. See [Channels overview](/channels/) and [Artifacts & traces](/observability/artifacts-and-traces/).
 
+## `reconcile-credentials`
+
+```bash
+mono-agent reconcile-credentials --config ./mono-agent.config.json --card slack
+```
+
+Use the interactive owner terminal to resolve an unconfirmed Telegram or Slack
+token write. The command uses the dotenv destination recorded during the write,
+reports only key presence and saved activation, and asks for explicit confirmation.
+When config owns activation, **Finish setup** enables the channel only when the
+stored tokens and explicit audience are valid; **Keep disabled** saves the channel
+off. Neither option rewrites tokens or starts the agent. Run this command from
+the same directory used to start the agent, even when `--config` points elsewhere.
+
+When the selected dotenv owns activation:
+
+- **Confirm stored tokens** (`confirm-stored-tokens`) requires every token and
+  clears the hold without changing config or dotenv.
+- **Keep disabled** (`keep-disabled`, shown as **Clear setup hold** in the console
+  if activation is still On) clears only the hold when activation is `false` or no
+  token is durable. It never changes `ENABLED`. If activation stays on without
+  tokens, the next start fails. After clearing the hold, store the tokens in
+  Capabilities or set `ENABLED=false` in the selected dotenv before restarting.
+  One durable Slack token is a partial setup, not an empty one.
+- To repair an incomplete setup, set `MONO_AGENT_TELEGRAM_ENABLED=false` or
+  `MONO_AGENT_SLACK_ENABLED=false` in the selected dotenv and rerun the command
+  with `keep-disabled`. To leave activation in the environment and confirm the
+  intended tokens, store `MONO_AGENT_TELEGRAM_BOT_TOKEN` for Telegram or both
+  `MONO_AGENT_SLACK_BOT_TOKEN` and `MONO_AGENT_SLACK_APP_TOKEN` for Slack in the
+  selected dotenv, then rerun the command with `confirm-stored-tokens`. Use a
+  valid `true` or `false` for `ENABLED`. Do not paste token values into the command.
+
+For an unreadable fence, the command prints the exact path under
+`.mono-agent/credential-setup/`. Stop the agent and any credential writes. In the
+owner terminal, inspect the selected dotenv without printing its tokens. Verify
+that it contains the intended tokens, or disable the channel in the source that
+owns activation if you cannot verify them. Back up the unreadable fence for
+inspection, then remove only that `.pending.json` file. Do not remove the dotenv
+or change its tokens as part of this repair. Run `mono-agent validate` before
+starting again. There is no force option.
+
 ## `restart`
 
 Restarts the background instance for this config, starting it if stopped. Like `start`, it gates on a present, valid config before touching launchd or systemd.

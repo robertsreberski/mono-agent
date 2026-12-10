@@ -109,6 +109,7 @@ export function webProviderPolicy(before: MonoAgentConfig, after: MonoAgentConfi
   const from = resolveConfiguredProviders(before), to = resolveConfiguredProviders(after);
   const rawBefore = new Map(canonicalProviderRows(old.providers)), rawAfter = new Map(canonicalProviderRows(next.providers));
   const alreadyLoaded = loaded === undefined ? undefined : resolveConfiguredProviders(loaded).byId;
+  const sourceRoutes = allRoutes(before, old);
   const targetRoutes = allRoutes(after, next);
   const providerIds = new Set([...from.byId.keys(), ...to.byId.keys()]);
   const changed = new Set<SettingsV2Effect["code"]>();
@@ -130,16 +131,9 @@ export function webProviderPolicy(before: MonoAgentConfig, after: MonoAgentConfi
     if (affectedRoutes.some((ref) => !isTextRoute(ref, prior, candidate))) issues.push({ code: "route-stranded", field: "providers" });
     if (candidate?.models?.some((model) => embeddingOnly(model) && !embeddingOnly(modelFor(prior, model.name)))) changed.add("embedding-only-route");
     if (candidate?.models?.some((model) => !embeddingOnly(model) && embeddingOnly(modelFor(prior, model.name)))) changed.add("text-route-restored");
-    const prices = (entry: ProviderDefinition | undefined) => entry?.models?.flatMap(({ name, pricing }) => pricing === undefined ? [] : [[name, pricing.input_per_million, pricing.output_per_million]]);
-    if (prior && candidate && !equal(prices(prior), prices(candidate))) {
-      const modelInput = { providers: [candidate], configuredRoutes: targetRoutes };
-      const baseline = { ...candidate, ...(candidate.models === undefined ? {} : { models: candidate.models.map((row) => {
-        const pricing = prior.models?.find(({ name }) => name === row.name)?.pricing;
-        const { pricing: _removed, ...rest } = row;
-        return pricing === undefined ? rest : { ...rest, pricing };
-      }) }) };
-      const fromPrice = selectProviderAuthCheckModel(id, { ...modelInput, providers: [baseline] });
-      const toPrice = selectProviderAuthCheckModel(id, modelInput);
+    if (prior && candidate && !equal(prior.models, candidate.models)) {
+      const fromPrice = selectProviderAuthCheckModel(id, { providers: [prior], configuredRoutes: sourceRoutes });
+      const toPrice = selectProviderAuthCheckModel(id, { providers: [candidate], configuredRoutes: targetRoutes });
       if (toPrice.kind === "selected") {
         if (fromPrice.kind !== "selected" || fromPrice.model.reference !== toPrice.model.reference) changed.add("pricing-probe-changed");
       } else if (fromPrice.kind === "selected") changed.add("pricing-probe-unavailable");

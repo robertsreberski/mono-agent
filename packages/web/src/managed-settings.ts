@@ -1,7 +1,7 @@
-import type { AgentSettingsProcess, AgentSettingsSaveInput, SettingsV2Effect, SettingsV2SaveInput } from "@mono-agent/channel-operator/client";
+import type { AgentSettingsProcess, AgentSettingsSaveInput, SettingsV2Effect, SettingsV2Group, SettingsV2SaveInput } from "@mono-agent/channel-operator/client";
 
-export const SETTINGS_ELIGIBILITY_REASONS = ["platform_unsupported", "not_managed", "protocol_unavailable", "target_unverified", "pending_settings", "controller_unavailable", "busy"] as const;
-export const SETTINGS_RECOVERY_REASONS = ["no_confirmed_save", "restart_not_attempted", "restart_refused", "worker_running", "down_unverified", "target_changed", "owner_restore_only", "config_changed", "restore_not_done", "backup_missing", "backup_invalid", "backup_changed", "prior_invalid", "hold_expired", "review_expired", "already_used", "controller_unavailable", "busy"] as const;
+export const SETTINGS_ELIGIBILITY_REASONS = ["platform_unsupported", "not_managed", "protocol_unavailable", "target_unverified", "pending_settings", "credential_setup_unfinished", "controller_unavailable", "busy"] as const;
+export const SETTINGS_RECOVERY_REASONS = ["no_confirmed_save", "restart_not_attempted", "restart_refused", "worker_running", "down_unverified", "target_changed", "owner_restore_only", "config_changed", "restore_not_done", "backup_missing", "backup_invalid", "backup_changed", "prior_invalid", "credential_setup_unfinished", "hold_expired", "review_expired", "already_used", "controller_unavailable", "busy"] as const;
 export type SettingsEligibility = { readonly available: true } | { readonly available: false; readonly reason: typeof SETTINGS_ELIGIBILITY_REASONS[number] };
 export type SettingsRecovery = { readonly status: "available" } | { readonly status: "unavailable"; readonly reason: typeof SETTINGS_RECOVERY_REASONS[number] };
 export type SettingsRestartDisposition = "not_requested" | "accepted" | "refused" | "unknown";
@@ -39,7 +39,7 @@ export interface WebManagedSettingsController {
   abandonSave(sourceId: string, id: string): Promise<void>;
   status(sourceId: string, id?: string): Promise<ManagedSettingsStatus | null>;
   previewRestore(sourceId: string, id: string): Promise<SettingsRestoreReview>;
-  previewRestoreV2?(sourceId: string, id: string): Promise<SettingsV2RestoreReview>;
-  restoreV2?(sourceId: string, id: string, restoreId: string, receipt: string, reserve?: () => boolean): Promise<SettingsRecovery>;
+  previewRestoreV2?(sourceId: string, id: string, groups?: readonly SettingsV2Group[]): Promise<SettingsV2RestoreReview>;
+  restoreV2?(sourceId: string, id: string, restoreId: string, receipt: string, reserve?: () => boolean, groups?: readonly SettingsV2Group[]): Promise<SettingsRecovery>;
   restore(sourceId: string, id: string, restoreId: string, receipt: string, reserve?: () => boolean): Promise<SettingsRecovery>;
 }

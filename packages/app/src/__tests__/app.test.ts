@@ -1973,9 +1973,11 @@ describe("startMonoAgentApp", () => {
       },
     };
     const driver: ChannelDriver = {
-      id: "probe" as never,
-      label: "Probe",
-      async loadConfig() { return { enabled: true }; },
+      id: "telegram",
+      label: "Telegram fixture",
+      async loadConfig({ configPath, env }) {
+        return await (await import("@mono-agent/channel-telegram")).loadTelegramAdapterConfig({ jsonPath: configPath, env });
+      },
       isConfigError() { return false; },
       async start(input) {
         await input.responder.respond({

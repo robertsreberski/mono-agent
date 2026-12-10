@@ -2,7 +2,6 @@ import { resolveJsonMonoAgentConfig, type MonoAgentConfigJson } from "@mono-agen
 import { isPrivateBaseUrl } from "@mono-agent/turn/host/config";
 import type { SettingsJson, SettingsJsonValue } from "@mono-agent/contracts";
 import type { CredentialCardId, CredentialCardStatus } from "@mono-agent/channel-operator";
-import { ChannelPluginConfigError, resolveConfiguredChannelPlugins } from "../channels/channel-plugins.js";
 import { memorySection } from "../doctor/memory.js";
 import { resolveCredentialEnvironmentName } from "./credential-names.js";
 
@@ -54,27 +53,14 @@ export function extraCredentialReady(id: ExtraCredentialCard, json: SettingsJson
   return id === "a2a" ? (env.MONO_AGENT_A2A_REQUIRE_BEARER?.trim() ?? String(record(settings.provider).requireBearer)) === "true"
     : settings.apiKeyEnv === Object.values(extraCredentialDefinition(id, json).keys)[0];
 }
-async function a2aDriver(json: SettingsJson, input: { cwd: string; configPath: string; env: Record<string, string | undefined> }) {
-  const entry = a2aEntry(json);
-  if (!entry) return undefined;
-  return (await resolveConfiguredChannelPlugins(input)).find((driver) => driver.id === (text(entry.id) ?? "a2a"));
-}
 /** Read-only, offline prerequisites. Never install a plugin, probe a vendor, or create a memory root. */
 export async function extraCredentialPrerequisite(id: ExtraCredentialCard, json: SettingsJson, input: { cwd: string; configPath: string; env: Record<string, string | undefined> }): Promise<CredentialCardStatus["reason"]> {
   if (!extraCredentialDefinition(id, json).valid) return "invalid-destination";
   const settings = section(id, json);
   if (settings.apiKey !== undefined || (id === "a2a" && record(settings.provider).bearerToken !== undefined)) return "prerequisites";
-  if (id === "a2a") {
-    if (!a2aEntry(json)) return "plugin-required";
-    try {
-      const driver = await a2aDriver(json, input);
-      if (!driver) return "plugin-required";
-      // Credential absence must not hide endpoint/Agent Card prerequisites. This is a loader-only check.
-      const config = record(await driver.loadConfig({ ...input, env: { ...input.env, MONO_AGENT_A2A_REQUIRE_BEARER: "false" } }));
-      if (record(config.provider).enabled !== true || !config.agent || !config.skill) return "endpoint-required";
-    } catch (error) { return error instanceof ChannelPluginConfigError && error.code === "plugin_import_failed" ? "plugin-required" : "endpoint-required"; }
-    return "ready";
-  }
+  // Until the Console has an inert prerequisite descriptor, even reading the
+  // card must not import a plugin or run its factory.
+  if (id === "a2a") return "plugin-required";
   try {
     const candidate = { ...json, ...extraCredentialPatch(id, json, input.env) } as MonoAgentConfigJson;
     const config = resolveJsonMonoAgentConfig({ cwd: input.cwd, json: candidate });
@@ -98,9 +84,4 @@ export async function extraCredentialPrerequisite(id: ExtraCredentialCard, json:
 }
 export async function validateExtraCredential(id: ExtraCredentialCard, json: SettingsJson, input: { cwd: string; configPath: string; env: Record<string, string | undefined> }): Promise<void> {
   if (await extraCredentialPrerequisite(id, json, input) !== "ready") throw new Error("Credential prerequisites unavailable");
-  if (id === "a2a") {
-    const driver = await a2aDriver(json, input);
-    if (!driver) throw new Error("Provider unavailable");
-    await driver.loadConfig(input);
-  }
 }

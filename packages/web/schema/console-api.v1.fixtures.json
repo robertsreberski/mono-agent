@@ -1092,6 +1092,357 @@
       }
     },
     {
+      "name": "settings-v2-telegram",
+      "type": "ApiSettingsV2Snapshot",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "group": "telegram",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "fields": [
+          {
+            "id": "telegram.enabled",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.allowedChatIds",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.allowAllChats",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.groupMode",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.stripMentionText",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.topics",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.commands",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.reactions",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.quietHours.start",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.quietHours.end",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.quietHours.timezone",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.sendTools.scope",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.sendTools.pathScope",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.projects.enabled",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.attachments.maxBytes",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.attachments.downloadTimeoutMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.attachments.maxUploadBytes",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.transport.ipFamily",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "telegram.pollWatchdogMs",
+            "saved": {
+              "state": "unset"
+            }
+          }
+        ],
+        "channelSetup": {
+          "bot": "stored"
+        },
+        "undo": "requires-v2-review",
+        "knownTools": [
+          "Read"
+        ],
+        "callableTools": [
+          "Read"
+        ],
+        "toolEvidence": "policy",
+        "mcpServers": [],
+        "peers": []
+      }
+    },
+    {
+      "name": "settings-v2-slack",
+      "type": "ApiSettingsV2Snapshot",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "group": "slack",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "fields": [
+          {
+            "id": "slack.enabled",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.allowedChannelIds",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.allowAllChannels",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.botUserIds",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.mentionTextAliases",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.stripMentionText",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.unfurlLinks",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.unfurlMedia",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.resolveUserNames",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.resolveChannelNames",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.threadContext.enabled",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.threadContext.maxMessages",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.threadContext.requestLimit",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.threadContext.timeoutMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.threadContext.includeBotMessages",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.shortcuts",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.homeTab.enabled",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.homeTab.headerText",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.homeTab.buttons",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.heartbeatIntervalMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.heartbeatTimeoutMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.reconnectInitialBackoffMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.reconnectMaxBackoffMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.reconnectStabilityMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.reconnectStartupGraceMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "slack.drainDeadlineMs",
+            "saved": {
+              "state": "unset"
+            }
+          }
+        ],
+        "channelSetup": {
+          "bot": "stored",
+          "app": "this-run-only",
+          "activation": {
+            "code": "needs-both-tokens",
+            "target": "app"
+          }
+        },
+        "undo": "requires-v2-review",
+        "knownTools": [
+          "Read"
+        ],
+        "callableTools": [
+          "Read"
+        ],
+        "toolEvidence": "policy",
+        "mcpServers": [],
+        "peers": []
+      }
+    },
+    {
+      "name": "settings-v2-credential-reconcile",
+      "type": "ApiSettingsV2PreviewInput",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "groups": [
+          "slack"
+        ],
+        "intent": {
+          "kind": "credential-reconcile",
+          "card": "slack",
+          "choice": "keep-disabled"
+        }
+      }
+    },
+    {
       "name": "settings-v2-web-and-provider-edit",
       "type": "ApiSettingsV2PreviewInput",
       "value": {
@@ -1262,6 +1613,13 @@
           },
           {
             "code": "pricing-probe-unavailable"
+          },
+          {
+            "code": "channel-audience-changed",
+            "channel": "slack",
+            "label": "default channel",
+            "before": "CGROVE01",
+            "after": "CHARBOR02"
           }
         ]
       }

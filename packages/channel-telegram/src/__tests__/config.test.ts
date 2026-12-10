@@ -774,3 +774,11 @@ describe("forum topics as projects config", () => {
     await expect(load({ projects: { enabled: true, createTopics: true } })).rejects.toThrow(/unknown fields/u);
   });
 });
+
+it("exports token-free structural validation from the package root", async () => {
+  const { parseTelegramAdapterStructure } = await import("../index.js");
+  const json = { telegram: { enabled: false, allowedChatIds: ["101"], topics: [{ chatId: "101", topicId: 2 }], botToken: "fictional-disabled" } };
+  expect(parseTelegramAdapterStructure(json, {})).toMatchObject({ enabled: false, topics: [{ chatId: "101", topicId: 2, groupMode: "inherit" }] });
+  expect(parseTelegramAdapterStructure(json, {})).not.toHaveProperty("botToken");
+  expect(() => parseTelegramAdapterStructure({ telegram: { ...json.telegram, allowedChatIds: [] } }, {})).toThrow(/chatId must be listed/);
+});

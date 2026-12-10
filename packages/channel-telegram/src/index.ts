@@ -144,6 +144,7 @@ export type {
 export {
   isWithinQuietHours,
   loadTelegramAdapterConfig,
+  parseTelegramAdapterStructure,
   redactTelegramAdapterConfig,
   TELEGRAM_CONFIG_FIELDS,
   TelegramAdapterConfigError,

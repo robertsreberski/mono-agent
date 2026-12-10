@@ -183,3 +183,14 @@ it.each([
   expect(summary.closest("details")).not.toHaveAttribute("open");
   expect(within(summary).queryByText(/^(Stored|Not set)$/u)).toBeNull();
 });
+
+
+it("labels an inline web key Set elsewhere in both its badge and body, with no write form", async () => {
+  vi.spyOn(api, "credentials").mockResolvedValue({ ...view, cards: [{ id: "parallel-search", available: false, reason: "prerequisites",
+    fields: [{ id: "credential", state: "not-set" }], configReady: false, configPending: false }] });
+  render(<CredentialControls agent={agent("fictional", { generation: "one" })} card="parallel-search" restart={null} notice={null} setNotice={() => {}} disclosureTitle="Parallel search key" />);
+  expect(await screen.findByText("Set elsewhere", { selector: "small" })).toBeVisible();
+  fireEvent.click(screen.getByText("Parallel search key…", { selector: "summary" }));
+  expect(screen.getByText("Set elsewhere. Check the key binding in the owner terminal.")).toBeVisible();
+  expect(screen.queryByRole("form")).toBeNull();
+});

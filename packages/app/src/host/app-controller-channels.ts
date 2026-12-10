@@ -1,3 +1,5 @@
+import { credentialPendingByChannel } from "../setup/channel-credential-fence.js";
+import { settingsDurableEnvironment } from "../setup/settings-durable-environment.js";
 import { loadedSettingsMcpInventory } from "../tools/settings-mcp-inventory.js";
 import { settingsToolRoster } from "../tools/settings-tool-roster.js";
 import { listTraceSources } from "@mono-agent/observability";
@@ -51,6 +53,7 @@ export interface ChannelsControllerPort {
   readonly driversById: ReadonlyMap<ChannelId, ChannelDriver>;
   readonly statuses: Map<ChannelId, ChannelStatus>;
   readonly running: Map<ChannelId, RunningChannel>;
+  readonly loadedChannelConfigs?: Map<ChannelId, unknown>;
   readonly channelStartGenerations: Map<ChannelId, symbol>;
   readonly startsInFlight: Map<ChannelId, Promise<ChannelStatus>>;
   readonly stopped: boolean;
@@ -60,6 +63,7 @@ export interface ChannelsControllerPort {
   readonly processJobsProtectionPosture?: ProcessJobsProtectionPosture | undefined;
   readonly providerAuthObservations?: ProviderAuthObservationTracker;
   readonly restartAuthority?: TuiRestartAuthority | undefined;
+  readonly canWriteCredentials?: (() => boolean) | undefined;
   readonly managedSettingsRestart?: ManagedSettingsRestartWorker | undefined;
   readonly runtime?: import("@mono-agent/turn/host/types").MonoRuntimeLike | undefined;
   /** Launch-verified managed-runtime provenance; absent means the lazy process memo. */
@@ -144,6 +148,8 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
   }
   if (!isCurrentGeneration()) return currentStatus();
 
+  if (driver.id === "telegram" || driver.id === "slack") controller.loadedChannelConfigs?.set(driver.id, config);
+
   // Resolve the posted-message index path once so the Slack driver can link
   // posted messages to their producing conversation (in-thread reply continuity).
   const postedMessageIndexPath = resolvePostedMessageIndexPath(await resolveAppArtifactDir(input));
@@ -213,6 +219,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         }
         controller.channelStartGenerations.delete(driver.id);
         controller.running.delete(driver.id);
+        controller.loadedChannelConfigs?.delete(driver.id);
         controller.setStatus(driver.id, { kind: "failed", reason: failureReason });
         controller.logger?.error?.(`${driver.label} channel stopped with an error.`, { reason: failureReason });
         // The running-channel entry (which holds the stop/reload dispose handle)
@@ -291,6 +298,11 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
     }) : undefined;
     // Console validations never re-verify the runtime closure per call.
     const runtimeProvenanceDetail = consoleRuntimeProvenanceSource(controller.verifiedRuntimeProvenanceDetail);
+    const credentialSetup = driver.id === "tui" ? createCredentialSetupService({
+        cwd: controller.cwd, configPath: controller.configPath, env: controller.env,
+        ...(controller.canWriteCredentials === undefined ? {} : { canWrite: controller.canWriteCredentials }),
+        ...(controller.dotenvPath === undefined ? {} : { dotenvPath: controller.dotenvPath }),
+      }, { runtimeProvenanceDetail }) : undefined;
     const appOwnedTuiStart = startAppOwnedTuiChannel(
       driver,
       channelStartInput,
@@ -318,13 +330,14 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         },
         runtimeProvenanceDetail,
       }) : undefined,
-      driver.id === "tui" ? createCredentialSetupService({
-        cwd: controller.cwd, configPath: controller.configPath, env: controller.env,
-        ...(controller.dotenvPath === undefined ? {} : { dotenvPath: controller.dotenvPath }),
-      }, { runtimeProvenanceDetail }) : undefined,
+      credentialSetup,
       controller.buildIdentity,
       driver.id === "tui" ? (catalog) => createAgentSettingsService({
         cwd: controller.cwd, configPath: controller.configPath, env: controller.env, loaded: coreConfig, catalog,
+        dotenvPath: controller.dotenvPath,
+        readDurableEnvironment: settingsDurableEnvironment(controller),
+        ...(credentialSetup === undefined ? {} : { readCredentialShadow: credentialSetup.readStartupShadow }),
+        readCredentialPending: () => credentialPendingByChannel(controller.configPath),
         provenance: runtimeProvenanceDetail, current: isCurrentGeneration, routeInputsKnown: controller.runtime === undefined,
         policy: {
           loadedSandbox: () => controller.sandboxStatusValue,
@@ -400,6 +413,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
       await disposeChannelResponder(controller, driver, disposeResponder, `${reason}:start-failure`);
     }
     if (!isCurrentGeneration()) return currentStatus();
+    controller.loadedChannelConfigs?.delete(driver.id);
     const failure = reasonOf(error);
     controller.logger?.error?.(`${driver.label} channel failed to start.`, { reason: failure });
     return controller.setStatus(driver.id, { kind: "failed", reason: failure });
@@ -409,6 +423,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
 export async function stopChannel(controller: ChannelsControllerPort, id: ChannelId, reason: string): Promise<void> {
   const startInFlight = controller.startsInFlight.get(id);
   controller.channelStartGenerations.delete(id);
+  controller.loadedChannelConfigs?.delete(id);
   const driver = controller.driversById.get(id);
   const runningChannel = controller.running.get(id);
   if (driver !== undefined && runningChannel !== undefined) {

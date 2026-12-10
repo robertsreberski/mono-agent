@@ -6,10 +6,11 @@ import { once } from "node:events";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { AgentResponder } from "@mono-agent/contracts";
+import { writeSettingsJson, type AgentResponder } from "@mono-agent/contracts";
 import { createConversationHarness, createConversationResponder, createInMemoryHistoryStore } from "@mono-agent/conversation";
 import type { RuntimeResult, RuntimeRunOptions } from "@mono-agent/turn/host/types";
-import { SlackAdapter } from "@mono-agent/channel-slack";
+import { loadTelegramAdapterConfig } from "@mono-agent/channel-telegram";
+import { SlackAdapter, loadSlackAdapterConfig } from "@mono-agent/channel-slack";
 import type {
   SlackChatPostMessageParams,
   SlackChatPostMessageResult,
@@ -1912,8 +1913,18 @@ describe("adapter send tool app composition", () => {
         allowedChatIds: ["42"],
       },
     });
-    const fake = createFakeRuntime(async () => ({ text: "ok" }));
+    let childTargets: string[][] = [];
+    const fake = createFakeRuntime(async (_request, options) => {
+      const spec = options.mcpServers?.[ADAPTER_SEND_TOOLS_MCP_SERVER_NAME] as Record<PropertyKey, unknown>;
+      const launch = spec[Symbol.for("@mono-agent/private-stdio-environment")] as Record<string, string>;
+      const loaded = await resolveAdapterSendToolsSettings({ configPath, cwd: dir, env: {} }, {
+        allowedTools: ["SlackSendMessage", "TelegramSendMessage"], frozenConfig: JSON.parse(launch.MONO_AGENT_ADAPTER_TOOLS_PRIVATE_CONFIG!),
+      });
+      childTargets = [[...loaded!.telegram!.allowedChatIds], [...loaded!.slack!.allowedChannelIds]];
+      return { text: "ok" };
+    });
     let responder: AgentResponder | undefined;
+    let candidates: import("@mono-agent/contracts").ChannelStartInput<unknown>["listNotifyDestinations"];
     const driver: ChannelDriver = {
       id: "webhook",
       label: "Test",
@@ -1925,22 +1936,31 @@ describe("adapter send tool app composition", () => {
       },
       async start(input) {
         responder = input.responder;
+        candidates = input.listNotifyDestinations;
         return { summary: {}, stop: async () => undefined };
       },
     };
 
+    const messaging = (["telegram", "slack"] as const).map((id): ChannelDriver => ({
+      id, label: id, isConfigError: () => false,
+      loadConfig: (input) => (id === "telegram" ? loadTelegramAdapterConfig : loadSlackAdapterConfig)({ jsonPath: input.configPath, env: input.env }),
+      start: async () => ({ summary: {}, stop: async () => undefined }),
+    }));
     const app = await startMonoAgentApp({
       cwd: dir,
       configPath,
       env: {},
-      drivers: [driver],
+      drivers: [driver, ...messaging],
       runtime: fake.runtime,
     });
+    await writeSettingsJson({ path: configPath, patch: { telegram: { allowedChatIds: ["404"] }, slack: { allowedChannelIds: ["CGROVE02"] } } });
+    expect((await candidates?.())?.map(({ conversationId }) => conversationId).sort()).toEqual(["slack:C1", "telegram:42"]);
     await responder?.respond(
       { conversationId: "c", text: "hi", abortSignal: new AbortController().signal },
       { append: async () => undefined },
     );
 
+    expect(childTargets).toEqual([["42"], ["c1"]]);
     const server = fake.calls[0]?.options.mcpServers?.[ADAPTER_SEND_TOOLS_MCP_SERVER_NAME] as { env?: Record<string, string> } | undefined;
     expect(server).toMatchObject({ type: "stdio", command: process.execPath, cwd: dir });
     expect(server?.env).toMatchObject({
@@ -1948,7 +1968,8 @@ describe("adapter send tool app composition", () => {
       MONO_AGENT_ADAPTER_TOOLS_ALLOWED_TOOLS: JSON.stringify(["SlackSendMessage", "TelegramSendMessage"]),
     });
     expect(JSON.stringify(server?.env)).not.toContain("xoxb-slack");
-    expect(JSON.stringify(server?.env)).not.toContain("telegram-token");
+    expect(JSON.stringify(server)).not.toContain("telegram-token");
+    expect(JSON.stringify(server)).not.toContain("PRIVATE_CONFIG");
     expect((server as Record<PropertyKey, unknown>)[Symbol.for("@mono-agent/app-owned-local-binding")]).toBe(true);
 
     await app.stop();

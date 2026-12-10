@@ -1,3 +1,4 @@
+import { messagingConfig } from "../channels/loaded-messaging.js";
 import { recoverConfiguredUpkeepAccounting } from "../composition/configured-tool-history.js";
 import { agentArtifactDerivedRoots } from "../artifacts/agent-artifact-paths.js";
 import { resolve } from "node:path";
@@ -50,6 +51,7 @@ interface DestinationsControllerPort {
   readonly logger: MonoAgentAppLogger | undefined;
   readonly running: Map<ChannelId, RunningChannel>;
   readonly seenNotifyDestinations: SeenNotifyDestinationCache;
+  readonly loadedChannelConfigs?: ReadonlyMap<ChannelId, unknown>;
 }
 
 interface MaintenanceControllerPort extends NotifyControllerPort, DestinationsControllerPort {
@@ -366,10 +368,9 @@ export async function listNotifyDestinations(controller: DestinationsControllerP
   const artifactDir = await resolveAppArtifactDir(input);
   const seenDestinations = await controller.seenNotifyDestinations.list(artifactDir);
   return await resolveNotifyDestinations({
-    input,
+    loaded: messagingConfig(controller.loadedChannelConfigs ?? new Map()),
     artifactDir,
     seenDestinations,
     isRunning: (id) => controller.running.has(id),
-    ...(controller.logger === undefined ? {} : { logger: controller.logger }),
   });
 }

@@ -265,7 +265,14 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
       control={(node, field) => {
         if (field.disposition === "expanded") {
           const group = editor.groups.find((group) => group.fields.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === field.value));
-          return group ? <ExpandedCapability key={`${agent.sourceId}:${group.revision}:${field.value}`} capability={field.value} snapshot={group} editor={editor} catalog={catalog} label={agent.label} {...(memoryMode === undefined ? {} : { memoryMode })} jump={jump} providerLink={link?.("providers", "Sign-in on Providers")} /> : null;
+          const channel = group?.group === "telegram" || group?.group === "slack" ? group.group : undefined;
+          const channelKeys = channel && agent.supportsCredentialSetup ? (channel === "slack" ? ["bot", "app"] as const : ["bot"] as const).map((field) =>
+            <CredentialControls key={field} agent={agent} card={channel} restart={restart} notice={credentialNotice(channel)} saveRevision={credentialNotices[channel]?.saveRevision ?? 0}
+              disclosureTitle={field === "bot" ? "Bot token" : "App token"} channelKey={{ field, state: group?.channelSetup?.[field],
+                required: ["needs-token", "needs-both-tokens"].includes(group?.channelSetup?.activation?.code ?? ""),
+                pending: group?.channelSetup?.activation?.target === "credential-setup" }}
+              onReportedConfigPending={(pending) => recordConfigPending(channel, pending)} setNotice={(value, settled) => { retainCredentialNotice(channel, value, settled); if (settled) editor.refresh(); }} />) : undefined;
+          return group ? <ExpandedCapability channelKeys={channelKeys} key={`${agent.sourceId}:${group.revision}:${field.value}`} capability={field.value} snapshot={group} editor={editor} catalog={catalog} label={agent.label} {...(memoryMode === undefined ? {} : { memoryMode })} jump={jump} providerLink={link?.("providers", "Sign-in on Providers")} /> : null;
         }
         if (field.disposition === "setting") {
           const setting = editor.snapshot?.fields.find((item) => item.id === field.fieldId);

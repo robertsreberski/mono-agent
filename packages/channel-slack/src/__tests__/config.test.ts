@@ -755,3 +755,13 @@ describe("loadSlackAdapterConfig", () => {
     ).rejects.toMatchObject({ code: "invalid_config" });
   });
 });
+
+it("exports token-free disabled-row validation from the package root", async () => {
+  const { parseSlackAdapterStructure } = await import("../index.js");
+  const row = { callbackId: "harbor", prompt: "Summarize the garden", threadReply: true };
+  expect(() => parseSlackAdapterStructure({ slack: { enabled: false, shortcuts: [row] } }, {})).toThrow(/threadReply requires ackText/);
+  const structure = parseSlackAdapterStructure({ slack: { shortcuts: [{ ...row, ackText: "Working" }], botToken: "fictional-disabled" } }, {});
+  expect(structure.shortcuts).toEqual([{ ...row, ackText: "Working" }]);
+  expect(structure).not.toHaveProperty("botToken");
+  expect(structure).not.toHaveProperty("appToken");
+});

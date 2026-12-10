@@ -503,6 +503,7 @@ isTelegramTopicGoneError
 isWithinQuietHours
 loadTelegramAdapterConfig
 mergeTelegramTopicName
+parseTelegramAdapterStructure
 parseTelegramAskUserCallbackData
 parseTelegramConversationId
 redactTelegramAdapterConfig

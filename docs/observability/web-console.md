@@ -481,23 +481,28 @@ Neither action is replayed automatically. **Undo…** on a healthy worker restor
 the single shared backup, if the file and backup still match. It does not roll
 back credentials, conversation data, or agent activity.
 
-Supporting agents also advertise write-only credential entry for Telegram, Slack
-and the OpenAI-compatible channel’s **client bearer**, not model-provider auth.
-Telegram/Slack need allowlists or an existing explicit allow-all setting; the
-console never sets allow-all flags. Blank credential fields preserve saved values. **Confirm Save credentials** first prevalidates local prerequisites,
-then writes the selected owner-only dotenv and guarded config. For Telegram, Slack
-and the OpenAI-compatible channel, that config change sets the channel's `enabled`
-flag (unless an environment variable controls it) and, for Telegram and Slack, the
-entered allowlist. It never changes the running environment. Embedded hosts without an explicitly supplied reloadable
-`dotenvPath` report unavailable. Shell-shadowed credentials require owner-terminal
-resolution. Noncredential environment overrides are non-blocking: a note explains
-that Save does not change overridden settings. Unavailable targets retain manual
-setup guidance.
+In **Channels & automation**, Telegram and Slack have separate controls for On,
+allowed chats or channels, and message handling. Choose **All chats** or **All
+channels** explicitly; the limited list stays saved. An empty list never admits
+anyone, and a Telegram topic never admits its chat. In Slack, **Default channel**
+moves that channel to the front of the list for source-less shortcuts. A Review
+names changes in access and destinations without calling either service. Save only
+leaves running adapters, notification candidates and send tools on their loaded
+settings. Telegram’s API server and voice transcription stay terminal-managed.
 
-Additional credential fields cover prepared A2A providers, Journal/BuJo embeddings,
-Parallel search/fetch and hosted Ollama search. A2A requires an installed plugin,
-enabled endpoint, Agent Card and skill; Save can require its optional bearer on
-the next start, but never installs or enables the provider. Embeddings require an
+Token fields are write-only. The Telegram and Slack key rows only store or rotate
+tokens; use the separate On setting and Review to enable or disable a channel.
+Slack requires both durable tokens before it can turn on. A key seen only in the
+running environment is not proof of durable setup. A channel can be turned off
+without deleting its keys. An interrupted token write blocks restart and offers
+**Finish setup** or **Keep disabled** without writing tokens again. The owner
+terminal can also reconcile the change with `mono-agent reconcile-credentials`.
+
+The OpenAI-compatible channel’s write-only **client bearer** remains separate
+from model-provider sign-in. Embedded hosts without a reloadable `dotenvPath`
+report credential entry unavailable. Shell-shadowed values are terminal-managed.
+A2A credential setup stays in the owner terminal; Console reads never load its
+plugin to check prerequisites. Embeddings require an
 existing valid Journal/BuJo managed root; Save never creates or migrates it.
 Existing custom `apiKeyEnv` references are preserved, with selected-action defaults
 `MONO_AGENT_MEMORY_EMBEDDINGS_API_KEY`, shared `PARALLEL_API_KEY`, and `OLLAMA_API_KEY`.

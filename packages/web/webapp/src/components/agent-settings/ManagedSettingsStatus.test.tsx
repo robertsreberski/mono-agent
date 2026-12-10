@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@t
 import { afterEach, expect, it, vi } from "vitest";
 import type { ManagedSettingsStatus } from "../../../../src/managed-settings.js";
 import { api } from "../../api";
-import { ManagedSettingsStatusGroup, useManagedSettingsOwner } from "./ManagedSettingsStatus";
+import { eligibilityCopy, ManagedSettingsStatusGroup, useManagedSettingsOwner } from "./ManagedSettingsStatus";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const base: ManagedSettingsStatus = { id: "earlier", save: { kind: "committed", savedAt: new Date().toISOString(), changeCount: 1 },
@@ -53,4 +53,10 @@ it("keeps a failed Undo confirmation from leaking into another operation", async
   fireEvent.click(screen.getByRole("button", { name: "Fixture refresh" }));
   expect(await screen.findByText("The one-level backup is missing.")).toBeVisible();
   expect(screen.queryByText("The backup changed after the save.")).toBeNull();
+});
+
+
+it("explains the token setup hold in a legacy Review without a v2 restart hint", () => {
+  expect(eligibilityCopy("credential_setup_unfinished", "Atlas")).toMatch(/token setup is unfinished/u);
+  expect(eligibilityCopy("credential_setup_unfinished", "Atlas")).not.toBe(eligibilityCopy("busy", "Atlas"));
 });

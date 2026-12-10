@@ -615,6 +615,7 @@ classifySlackError
 formatMarkdownForSlack
 loadSlackAdapterConfig
 normalizeSlackMarkdownToMarkdown
+parseSlackAdapterStructure
 startSlackAdapter
 ```
 

@@ -9,7 +9,7 @@ import { fixtureCatalog, fixtureProviders } from "./agent-settings-fixture";
 import { capabilityConsoleStore as storyStore } from "./capability-console-store";
 import { agent } from "./fixtures";
 
-export function CapabilityBrowserPreview({ width, older = false, degraded = false, managed = false, credentials = false, editable = false, offline = false, catalog = fixtureCatalog, settingsGroups, initialLeaf = "capabilities" }: { readonly editable?: boolean; readonly offline?: boolean; readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean; readonly catalog?: typeof fixtureCatalog; readonly settingsGroups?: AgentSummary["agentSettingsV2Groups"]; readonly initialLeaf?: SettingsLeaf }) {
+export function CapabilityBrowserPreview({ width, older = false, degraded = false, managed = false, credentials = false, editable = false, offline = false, catalog = fixtureCatalog, settingsGroups, synthetic = false, initialLeaf = "capabilities" }: { readonly editable?: boolean; readonly offline?: boolean; readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean; readonly catalog?: typeof fixtureCatalog; readonly settingsGroups?: AgentSummary["agentSettingsV2Groups"]; readonly initialLeaf?: SettingsLeaf; readonly synthetic?: boolean }) {
   const runtime = useLocalRuntime({ async *run() { yield { content: [{ type: "text", text: "Synthetic preview only" }] }; } });
   const [leaf, setLeaf] = useState<SettingsLeaf | null>(initialLeaf);
   const [sourceId, setSourceId] = useState("atlas");
@@ -21,6 +21,7 @@ export function CapabilityBrowserPreview({ width, older = false, degraded = fals
   // screen as the console. Only store/API display data are synthetic.
   return <AssistantRuntimeProvider runtime={runtime}><NotificationsProvider><div className="app-shell is-settings-open">
     <div className="dashboard-panel" aria-hidden={width <= 900 || undefined} inert={width <= 900}><Dashboard /></div>
+    {synthetic && <small style={{ position: "fixed", zIndex: 300, inset: "4px 6px auto auto", fontSize: "10px", background: "var(--surface)", pointerEvents: "none", color: "var(--text-muted)" }}>Synthetic settings fixture</small>}
     <div className="chat-region" aria-hidden="true" inert />
     <div className="settings-region"><AgentSettingsScreen section={leaf} sourceId={sourceId} onSelectAgent={setSourceId} onNavigate={setLeaf} onBack={() => setLeaf(null)} layout={width <= 900 ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} /></div>
   </div></NotificationsProvider></AssistantRuntimeProvider>;

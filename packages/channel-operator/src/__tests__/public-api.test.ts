@@ -33,7 +33,7 @@ describe("operator-adapter public API", () => {
   it("exposes the same B2b claim and provider model row contracts from root and client", () => {
     const model: SettingsV2ModelRow = { handle: "1".repeat(64), cells: { name: "small" } };
     const edit: SettingsV2ModelRowEdit = { handle: model.handle, cells: { "pricing.input_per_million": 0.1 } };
-    expect(operatorAdapter.SETTINGS_V2_CLAIM).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox", "web", "providers"] });
+    expect(operatorAdapter.SETTINGS_V2_CLAIM).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack"] });
     expect(client.SETTINGS_V2_CLAIM).toBe(operatorAdapter.SETTINGS_V2_CLAIM);
     expect(client.settingsV2WebBackendLabel).toBe(operatorAdapter.settingsV2WebBackendLabel);
     expect(["parallel", "searxng", "duckduckgo", "fictional"].map(client.settingsV2WebBackendLabel))
@@ -47,4 +47,31 @@ describe("operator-adapter public API", () => {
     expect("DEFAULT_HOST" in operatorAdapter).toBe(false);
     expect("DEFAULT_PORT" in operatorAdapter).toBe(false);
   });
+});
+
+it("exposes strict B3 channel effects, rows and credential reconciliation at the package root", async () => {
+  const { parseSettingsV2Effects, parseSettingsV2Edit, parseCredentialSaveRequest } = await import("../index.js");
+  const effect = { code: "channel-audience-changed", channel: "slack", label: "default channel", before: "CGROVE01", after: "CHARBOR02", names: ["CHARBOR02"], count: 2 };
+  expect(parseSettingsV2Effects([effect])).toEqual([effect]);
+  const fromNone = { ...effect, before: "None" };
+  expect(parseSettingsV2Effects([fromNone])).toEqual([fromNone]);
+  expect(() => parseSettingsV2Effects([{ ...effect, before: "arbitrary text" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effect, after: "not-an-id" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effect, names: ["CGROVE01", "CHARBOR02", "CREST03", "CATLAS04"] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effect, code: "send-scope" }])).toThrow();
+  expect(() => parseSettingsV2Edit({ kind: "rows", field: "telegram.commands", rows: [{ cells: { botToken: "fictional" } }] })).toThrow();
+  expect(() => parseCredentialSaveRequest({ card: "telegram", mode: "tokens-only", fence: "12345678-1234-4234-8234-123456789012", confirmed: true,
+    process: { pid: 42, startedAt: "2030-01-01T00:00:00.000Z" }, fields: { bot: "fictional", allowedIds: "101" } })).toThrow();
+});
+
+it("attests clear-only reconciliation in the negotiated public Preview", async () => {
+  const { parseSettingsV2Preview } = await import("../index.js");
+  const packet = { version: 2, process: { pid: 42, startedAt: "2030-01-01T00:00:00.000Z" }, revision: "a".repeat(64),
+    intent: "credential-reconcile", kind: "ready", receipt: "b".repeat(64), expiresAt: "2030-01-01T00:05:00.000Z",
+    changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [],
+    restartUnavailable: "credential-setup-unfinished", restartChannel: "telegram", clearWithoutConfig: true };
+  expect(parseSettingsV2Preview(packet)).toEqual(packet);
+  expect(() => parseSettingsV2Preview({ ...packet, intent: "edit" })).toThrow();
+  expect(() => parseSettingsV2Preview({ ...packet, changes: [{ field: "telegram.enabled", before: { state: "value", value: true },
+    after: { state: "value", value: false } }] })).toThrow();
 });

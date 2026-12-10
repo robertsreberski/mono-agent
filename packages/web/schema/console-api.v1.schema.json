@@ -4719,7 +4719,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6455-6487-src_api-contract.ts-6429-6488-src_api-contract.ts-6414-6488-src_api-contract.ts-6412-6490-src_api-contract.ts-6380-6491-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6708-6740-src_api-contract.ts-6682-6741-src_api-contract.ts-6667-6741-src_api-contract.ts-6665-6743-src_api-contract.ts-6633-6744-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940%3E"
         }
       },
       "required": [
@@ -4891,7 +4891,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-4733-4763-src_api-contract.ts-4708-4764-src_api-contract.ts-4676-4765-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-4986-5016-src_api-contract.ts-4961-5017-src_api-contract.ts-4929-5018-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -4915,7 +4915,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-4637-4674-src_api-contract.ts-4612-4675-src_api-contract.ts-4583-4676-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-4890-4927-src_api-contract.ts-4865-4928-src_api-contract.ts-4836-4929-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5190,6 +5190,41 @@
         }
       ]
     },
+    "ApiManagedSettingsV2RestoreInput": {
+      "type": "object",
+      "properties": {
+        "confirmed": {
+          "type": "boolean",
+          "const": true
+        },
+        "receipt": {
+          "type": "string"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SettingsV2Group"
+          }
+        }
+      },
+      "required": [
+        "confirmed",
+        "receipt"
+      ],
+      "additionalProperties": false
+    },
+    "ApiManagedSettingsV2RestorePreviewInput": {
+      "type": "object",
+      "properties": {
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SettingsV2Group"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "ApiManagedSettingsV2RestoreReview": {
       "$ref": "#/definitions/SettingsV2RestoreReview"
     },
@@ -5200,7 +5235,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6647-6676-src_api-contract.ts-6621-6677-src_api-contract.ts-6606-6677-src_api-contract.ts-6604-6679-src_api-contract.ts-6576-6680-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6900-6929-src_api-contract.ts-6874-6930-src_api-contract.ts-6859-6930-src_api-contract.ts-6857-6932-src_api-contract.ts-6829-6933-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940%3E"
         }
       },
       "required": [
@@ -5730,7 +5765,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-5943-5987-src_api-contract.ts-5917-5988-src_api-contract.ts-5902-5988-src_api-contract.ts-5900-5990-src_api-contract.ts-5876-5991-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6196-6240-src_api-contract.ts-6170-6241-src_api-contract.ts-6155-6241-src_api-contract.ts-6153-6243-src_api-contract.ts-6129-6244-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940%3E"
         }
       },
       "required": [
@@ -6666,6 +6701,10 @@
         },
         "fields": {
           "$ref": "#/definitions/Partial%3CRecord%3CCredentialFieldId%2Cstring%3E%3E"
+        },
+        "mode": {
+          "type": "string",
+          "const": "tokens-only"
         }
       },
       "required": [
@@ -6923,7 +6962,7 @@
       "additionalProperties": false,
       "description": "What an `agents.changed` says about itself.\n\nA pin is a one-field write the writing tab already applied from the PATCH response, so it names the agent and the new state rather than telling every console to re-read the bootstrap, its skills and its cron. Discovery-driven invalidations carry nothing: an agent that appeared, went away, or advertises something different can have changed anything at all."
     },
-    "Extract<SettingsRecovery,structure-1344545-2317-2343-1344545-2291-2344-1344545-2178-2344-1344545-2142-2345-1344545-0-3501>": {
+    "Extract<SettingsRecovery,structure-1344545-2396-2422-1344545-2370-2423-1344545-2257-2423-1344545-2221-2424-1344545-0-3654>": {
       "type": "object",
       "properties": {
         "status": {
@@ -6946,6 +6985,7 @@
             "backup_invalid",
             "backup_changed",
             "prior_invalid",
+            "credential_setup_unfinished",
             "hold_expired",
             "review_expired",
             "already_used",
@@ -6960,7 +7000,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<SettingsRecovery,structure-1344545-2542-2568-1344545-2516-2569-1344545-2384-2569-1344545-2345-2570-1344545-0-3501>": {
+    "Extract<SettingsRecovery,structure-1344545-2621-2647-1344545-2595-2648-1344545-2463-2648-1344545-2424-2649-1344545-0-3654>": {
       "type": "object",
       "properties": {
         "status": {
@@ -6983,6 +7023,7 @@
             "backup_invalid",
             "backup_changed",
             "prior_invalid",
+            "credential_setup_unfinished",
             "hold_expired",
             "review_expired",
             "already_used",
@@ -6997,7 +7038,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-5943-5987-src_api-contract.ts-5917-5988-src_api-contract.ts-5902-5988-src_api-contract.ts-5900-5990-src_api-contract.ts-5876-5991-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-6196-6240-src_api-contract.ts-6170-6241-src_api-contract.ts-6155-6241-src_api-contract.ts-6153-6243-src_api-contract.ts-6129-6244-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940>": {
       "anyOf": [
         {
           "type": "object",
@@ -7152,7 +7193,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-6455-6487-src_api-contract.ts-6429-6488-src_api-contract.ts-6414-6488-src_api-contract.ts-6412-6490-src_api-contract.ts-6380-6491-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-6708-6740-src_api-contract.ts-6682-6741-src_api-contract.ts-6667-6741-src_api-contract.ts-6665-6743-src_api-contract.ts-6633-6744-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7200,7 +7241,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-6647-6676-src_api-contract.ts-6621-6677-src_api-contract.ts-6606-6677-src_api-contract.ts-6604-6679-src_api-contract.ts-6576-6680-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-6900-6929-src_api-contract.ts-6874-6930-src_api-contract.ts-6859-6930-src_api-contract.ts-6857-6932-src_api-contract.ts-6829-6933-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940>": {
       "type": "object",
       "properties": {
         "type": {
@@ -9297,6 +9338,7 @@
                 "protocol_unavailable",
                 "target_unverified",
                 "pending_settings",
+                "credential_setup_unfinished",
                 "controller_unavailable",
                 "busy"
               ]
@@ -9357,6 +9399,7 @@
                 "backup_invalid",
                 "backup_changed",
                 "prior_invalid",
+                "credential_setup_unfinished",
                 "hold_expired",
                 "review_expired",
                 "already_used",
@@ -9410,7 +9453,7 @@
           "additionalProperties": false
         },
         {
-          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2317-2343-1344545-2291-2344-1344545-2178-2344-1344545-2142-2345-1344545-0-3501%3E"
+          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2396-2422-1344545-2370-2423-1344545-2257-2423-1344545-2221-2424-1344545-0-3654%3E"
         }
       ]
     },
@@ -9448,6 +9491,18 @@
         "version"
       ]
     },
+    "SettingsV2ActivationCode": {
+      "type": "string",
+      "enum": [
+        "needs-token",
+        "needs-both-tokens",
+        "needs-audience",
+        "setup-unfinished",
+        "save-not-confirmed",
+        "credential-fence-unreadable",
+        "durable-env-unavailable"
+      ]
+    },
     "SettingsV2Change": {
       "type": "object",
       "properties": {
@@ -9465,6 +9520,59 @@
         "field",
         "before",
         "after"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2Channel": {
+      "type": "string",
+      "enum": [
+        "telegram",
+        "slack"
+      ]
+    },
+    "SettingsV2ChannelSetup": {
+      "type": "object",
+      "properties": {
+        "bot": {
+          "$ref": "#/definitions/SettingsV2KeyState"
+        },
+        "confirmStoredTokens": {
+          "type": "boolean"
+        },
+        "clearWithoutConfig": {
+          "type": "boolean",
+          "const": true,
+          "description": "Keep disabled is available as a clear-only action for environment-owned activation."
+        },
+        "app": {
+          "$ref": "#/definitions/SettingsV2KeyState"
+        },
+        "activation": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "$ref": "#/definitions/SettingsV2ActivationCode"
+            },
+            "target": {
+              "type": "string",
+              "enum": [
+                "bot",
+                "app",
+                "audience",
+                "credential-setup",
+                "environment"
+              ]
+            }
+          },
+          "required": [
+            "code",
+            "target"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "bot"
       ],
       "additionalProperties": false
     },
@@ -9554,6 +9662,25 @@
         },
         "strict": {
           "type": "boolean"
+        },
+        "channel": {
+          "$ref": "#/definitions/SettingsV2Channel"
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "before": {
+          "type": "string"
+        },
+        "after": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string",
+          "const": "default channel"
         }
       },
       "required": [
@@ -9595,6 +9722,14 @@
         "embedding-only-route",
         "text-route-restored",
         "search-budget-model",
+        "channel-activation",
+        "group-trigger-changed",
+        "interaction-starts-run",
+        "attachment-budget-changed",
+        "channel-allow-all",
+        "channel-audience-changed",
+        "channel-context-changed",
+        "send-scope",
         "other-config-restored"
       ]
     },
@@ -9653,7 +9788,52 @@
         "providers.piNative.promptCacheDiagnostics",
         "providers.piNative.piMaxRetries",
         "providers.piNative.maxRetryDelayMs",
-        "providers.piNative.requestRetryBudgetMs"
+        "providers.piNative.requestRetryBudgetMs",
+        "telegram.enabled",
+        "telegram.allowedChatIds",
+        "telegram.allowAllChats",
+        "telegram.groupMode",
+        "telegram.stripMentionText",
+        "telegram.topics",
+        "telegram.commands",
+        "telegram.reactions",
+        "telegram.quietHours.start",
+        "telegram.quietHours.end",
+        "telegram.quietHours.timezone",
+        "telegram.sendTools.scope",
+        "telegram.sendTools.pathScope",
+        "telegram.projects.enabled",
+        "telegram.attachments.maxBytes",
+        "telegram.attachments.downloadTimeoutMs",
+        "telegram.attachments.maxUploadBytes",
+        "telegram.transport.ipFamily",
+        "telegram.pollWatchdogMs",
+        "slack.enabled",
+        "slack.allowedChannelIds",
+        "slack.allowAllChannels",
+        "slack.botUserIds",
+        "slack.mentionTextAliases",
+        "slack.stripMentionText",
+        "slack.unfurlLinks",
+        "slack.unfurlMedia",
+        "slack.resolveUserNames",
+        "slack.resolveChannelNames",
+        "slack.threadContext.enabled",
+        "slack.threadContext.maxMessages",
+        "slack.threadContext.requestLimit",
+        "slack.threadContext.timeoutMs",
+        "slack.threadContext.includeBotMessages",
+        "slack.shortcuts",
+        "slack.homeTab.enabled",
+        "slack.homeTab.headerText",
+        "slack.homeTab.buttons",
+        "slack.heartbeatIntervalMs",
+        "slack.heartbeatTimeoutMs",
+        "slack.reconnectInitialBackoffMs",
+        "slack.reconnectMaxBackoffMs",
+        "slack.reconnectStabilityMs",
+        "slack.reconnectStartupGraceMs",
+        "slack.drainDeadlineMs"
       ]
     },
     "SettingsV2Group": {
@@ -9663,7 +9843,9 @@
         "tools",
         "sandbox",
         "web",
-        "providers"
+        "providers",
+        "telegram",
+        "slack"
       ]
     },
     "SettingsV2Intent": {
@@ -9699,6 +9881,32 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "credential-reconcile"
+            },
+            "card": {
+              "$ref": "#/definitions/SettingsV2Channel"
+            },
+            "choice": {
+              "type": "string",
+              "enum": [
+                "finish",
+                "keep-disabled",
+                "confirm-stored-tokens"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "card",
+            "choice"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "edit"
             },
             "edits": {
@@ -9721,6 +9929,15 @@
           ],
           "additionalProperties": false
         }
+      ]
+    },
+    "SettingsV2IntentKind": {
+      "type": "string",
+      "enum": [
+        "edit",
+        "undo",
+        "subagents-enable",
+        "credential-reconcile"
       ]
     },
     "SettingsV2Issue": {
@@ -9746,7 +9963,17 @@
             "mcp-unavailable",
             "credential-bound",
             "route-stranded",
-            "opaque-row"
+            "opaque-row",
+            "environment",
+            "topic-chat",
+            "thread-reply-needs-ack",
+            "needs-token",
+            "needs-both-tokens",
+            "needs-audience",
+            "setup-unfinished",
+            "save-not-confirmed",
+            "credential-fence-unreadable",
+            "durable-env-unavailable"
           ]
         },
         "field": {
@@ -9757,6 +9984,15 @@
         "code"
       ],
       "additionalProperties": false
+    },
+    "SettingsV2KeyState": {
+      "type": "string",
+      "enum": [
+        "stored",
+        "not-set",
+        "this-run-only",
+        "set-elsewhere"
+      ]
     },
     "SettingsV2ModelRow": {
       "type": "object",
@@ -9820,12 +10056,7 @@
               "type": "string"
             },
             "intent": {
-              "type": "string",
-              "enum": [
-                "undo",
-                "subagents-enable",
-                "edit"
-              ]
+              "$ref": "#/definitions/SettingsV2IntentKind"
             },
             "changes": {
               "type": "array",
@@ -9866,12 +10097,21 @@
             "sandbox": {
               "$ref": "#/definitions/SettingsV2Sandbox"
             },
+            "restartChannel": {
+              "$ref": "#/definitions/SettingsV2Channel"
+            },
+            "clearWithoutConfig": {
+              "type": "boolean",
+              "const": true,
+              "description": "This reviewed Keep disabled choice clears the setup hold without changing config or dotenv."
+            },
             "restartUnavailable": {
               "type": "string",
               "enum": [
                 "mcp-binding-changed",
                 "prompt-binding-changed",
-                "browser-binding-changed"
+                "browser-binding-changed",
+                "credential-setup-unfinished"
               ]
             }
           },
@@ -9913,12 +10153,7 @@
               "type": "string"
             },
             "intent": {
-              "type": "string",
-              "enum": [
-                "undo",
-                "subagents-enable",
-                "edit"
-              ]
+              "$ref": "#/definitions/SettingsV2IntentKind"
             },
             "changes": {
               "type": "array",
@@ -9959,12 +10194,21 @@
             "sandbox": {
               "$ref": "#/definitions/SettingsV2Sandbox"
             },
+            "restartChannel": {
+              "$ref": "#/definitions/SettingsV2Channel"
+            },
+            "clearWithoutConfig": {
+              "type": "boolean",
+              "const": true,
+              "description": "This reviewed Keep disabled choice clears the setup hold without changing config or dotenv."
+            },
             "restartUnavailable": {
               "type": "string",
               "enum": [
                 "mcp-binding-changed",
                 "prompt-binding-changed",
-                "browser-binding-changed"
+                "browser-binding-changed",
+                "credential-setup-unfinished"
               ]
             }
           },
@@ -9999,6 +10243,12 @@
         },
         "intent": {
           "$ref": "#/definitions/SettingsV2Intent"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SettingsV2Group"
+          }
         }
       },
       "required": [
@@ -10030,6 +10280,9 @@
         },
         "unavailable": {
           "$ref": "#/definitions/SettingsV2Unavailable"
+        },
+        "environment": {
+          "type": "string"
         }
       },
       "required": [
@@ -10097,7 +10350,7 @@
           ]
         },
         {
-          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2542-2568-1344545-2516-2569-1344545-2384-2569-1344545-2345-2570-1344545-0-3501%3E"
+          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2621-2647-1344545-2595-2648-1344545-2463-2648-1344545-2424-2649-1344545-0-3654%3E"
         }
       ]
     },
@@ -10424,6 +10677,9 @@
         },
         "sandbox": {
           "$ref": "#/definitions/SettingsV2Sandbox"
+        },
+        "channelSetup": {
+          "$ref": "#/definitions/SettingsV2ChannelSetup"
         }
       },
       "required": [
@@ -10456,7 +10712,15 @@
             "mcp-unavailable",
             "credential-bound",
             "opaque-value",
-            "collection-too-large"
+            "collection-too-large",
+            "environment",
+            "needs-token",
+            "needs-both-tokens",
+            "needs-audience",
+            "setup-unfinished",
+            "save-not-confirmed",
+            "credential-fence-unreadable",
+            "durable-env-unavailable"
           ]
         },
         "target": {
@@ -11631,7 +11895,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-4637-4674-src_api-contract.ts-4612-4675-src_api-contract.ts-4583-4676-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-4890-4927-src_api-contract.ts-4865-4928-src_api-contract.ts-4836-4929-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940>": {
       "anyOf": [
         {
           "type": "object",
@@ -11682,7 +11946,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-4733-4763-src_api-contract.ts-4708-4764-src_api-contract.ts-4676-4765-src_api-contract.ts-139-9686-src_api-contract.ts-0-9687>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-4986-5016-src_api-contract.ts-4961-5017-src_api-contract.ts-4929-5018-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940>": {
       "anyOf": [
         {
           "type": "object",

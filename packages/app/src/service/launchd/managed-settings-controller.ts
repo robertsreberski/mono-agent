@@ -1,8 +1,9 @@
+import { hasCredentialFence } from "../../setup/channel-credential-fence.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { AgentSettingsProcess } from "@mono-agent/channel-operator";
+import { SETTINGS_V2_GROUPS, type AgentSettingsProcess, type SettingsV2Group } from "@mono-agent/channel-operator";
 import { readSettingsJson, readSettingsJsonBackup, restoreGuardedSettingsJson, SettingsJsonError, withSettingsJsonLock } from "@mono-agent/contracts";
 import { listTraceSources, type TraceSourceListItem } from "@mono-agent/observability";
 import type {
@@ -135,6 +136,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
       || !sameProcess(source, identity)) return { result: ineligible("target_unverified") };
     const configPath = await realpath(source.configPath);
     if (configPath !== source.configPath) return { result: ineligible("target_unverified") };
+    if (hasCredentialFence(configPath)) return { result: ineligible("credential_setup_unfinished") };
     const label = deriveLaunchdLabel(configPath);
     let observed: Awaited<ReturnType<typeof observe>>;
     try { observed = await observe(label); } catch { return { result: ineligible("protocol_unavailable") }; }
@@ -342,9 +344,10 @@ export function createManagedSettingsController(options: ControllerOptions): Web
 
   const reviewEvidence = (result: NonNullable<Awaited<ReturnType<typeof assessRestore>>>) =>
     result.kind === "legacy" ? [] : [result.dependencies, result.effects];
-  async function assessRestore(record: ManagedSettingsOperation, inputs: Exclude<Awaited<ReturnType<typeof restoreInputs>>, { status: "unavailable" }>, environment: Record<string, string | undefined>, version: 1 | 2) {
+  async function assessRestore(record: ManagedSettingsOperation, inputs: Exclude<Awaited<ReturnType<typeof restoreInputs>>, { status: "unavailable" }>, durable: Awaited<ReturnType<typeof captureForRestore>>, version: 1 | 2) {
+    const environment = durable.environment;
     const result = await evaluateSettingsInverse(inputs.active, inputs.priorJson, {
-      cwd: record.binding.cwd, configPath: record.binding.configPath, env: environment, getuid: () => uid, desktopHome: environment.HOME ?? home,
+      cwd: record.binding.cwd, configPath: record.binding.configPath, env: environment, durableEnvironment: { env: environment, fingerprint: JSON.stringify([durable.snapshot.dotenvFingerprint, durable.snapshot.operationalEnvironmentFingerprint]) }, getuid: () => uid, desktopHome: environment.HOME ?? home,
     }, version === 1 ? { legacy: true } : {});
     return result.kind === "requires-v2-review" || (result.kind === "reviewed" && result.issues.length > 0) ? undefined : result;
   }
@@ -356,33 +359,38 @@ export function createManagedSettingsController(options: ControllerOptions): Web
       ...(provenance === undefined ? {} : { verifiedRuntimeProvenanceDetail: provenance }) });
   }
   async function preview(record: ManagedSettingsOperation, owner: boolean, version: 1): Promise<SettingsRestoreReview>;
-  async function preview(record: ManagedSettingsOperation, owner: boolean, version: 2): Promise<SettingsV2RestoreReview>;
-  async function preview(record: ManagedSettingsOperation, owner: boolean, version: 1 | 2): Promise<SettingsRestoreReview | SettingsV2RestoreReview> {
+  async function preview(record: ManagedSettingsOperation, owner: boolean, version: 2, groups?: readonly SettingsV2Group[]): Promise<SettingsV2RestoreReview>;
+  async function preview(record: ManagedSettingsOperation, owner: boolean, version: 1 | 2, groups: readonly SettingsV2Group[] = []): Promise<SettingsRestoreReview | SettingsV2RestoreReview> {
     try {
       return await withQuiescence(record, owner, async (current, observed) => {
+        if (hasCredentialFence(current.binding.configPath)) return NO_RECOVERY("credential_setup_unfinished");
         const inputs = await restoreInputs(current);
         if ("status" in inputs || !("save" in current)) return "status" in inputs ? inputs : NO_RECOVERY("no_confirmed_save");
         const durable = await captureForRestore(current, observed);
         if (!sameBackgroundSnapshot({ ...durable.snapshot, configFingerprint: inputs.snapshot.configFingerprint }, inputs.snapshot)) return NO_RECOVERY("target_changed");
-        const assessment = await assessRestore(current, inputs, durable.environment, version).catch(() => undefined);
+        const assessment = await assessRestore(current, inputs, durable, version).catch(() => undefined);
         if (assessment === undefined) return NO_RECOVERY("prior_invalid");
         if (version === 2) {
           const report = await withConfigCandidate(inputs.prior, (path) => restoreValidation(current, path, durable, assessment));
           if (!report.structurallyValid) return NO_RECOVERY("prior_invalid");
         }
+        const full = assessment.kind === "reviewed" ? assessment.effects : [];
+        const effects = full.filter(({ channel }) => channel === undefined || groups.includes(channel));
+        if (effects.length !== full.length && !effects.some(({ code }) => code === "other-config-restored")) effects.push({ code: "other-config-restored" });
         const expires = now() + REVIEW_MS;
-        return { status: "ready", receipt: `${expires}.${token(current, expires, inputs.priorDigest, owner, version, reviewEvidence(assessment))}`,
+        return { status: "ready", receipt: `${expires}.${token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups])}`,
           expiresAt: new Date(expires).toISOString(), savedAt: current.save.savedAt,
-          ...(version === 2 ? { version, effects: assessment.kind === "reviewed" ? assessment.effects : [] } : {}) } as const;
+          ...(version === 2 ? { version, effects } : {}) } as const;
       });
     } catch { return unavailable(); }
   }
 
-  async function execute(sourceId: string, id: string, nextId: string, receipt: string, owner: boolean, version: 1 | 2, reserve?: () => boolean): Promise<SettingsRecovery> {
+  async function execute(sourceId: string, id: string, nextId: string, receipt: string, owner: boolean, version: 1 | 2, reserve?: () => boolean, groups: readonly SettingsV2Group[] = []): Promise<SettingsRecovery> {
     try {
       const record = await lookup(sourceId, id);
       if (record === undefined || record.operationId !== id) return NO_RECOVERY("target_changed");
       return await withQuiescence(record, owner, async (current, observed, releaseWorker, held) => {
+        if (hasCredentialFence(current.binding.configPath)) return NO_RECOVERY("credential_setup_unfinished");
         const inputs = await restoreInputs(current);
         if ("status" in inputs || !("save" in current)) return "status" in inputs ? inputs : NO_RECOVERY("no_confirmed_save");
         const prior = inputs.prior;
@@ -390,9 +398,9 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         const expires = Number(expiry);
         if (!/^\d{13}\.[a-f0-9]{64}$/u.test(receipt) || signature === undefined || expires <= now() || expires > now() + REVIEW_MS) return NO_RECOVERY("review_expired");
         const durable = await captureForRestore(current, observed);
-        const assessment = await assessRestore(current, inputs, durable.environment, version).catch(() => undefined);
+        const assessment = await assessRestore(current, inputs, durable, version).catch(() => undefined);
         if (assessment === undefined) return NO_RECOVERY("prior_invalid");
-        const expected = token(current, expires, inputs.priorDigest, owner, version, reviewEvidence(assessment));
+        const expected = token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups]);
         if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return NO_RECOVERY("review_expired");
         const matchOtherInputs = (snapshot: typeof durable.snapshot) => sameBackgroundSnapshot({ ...snapshot, configFingerprint: inputs.snapshot.configFingerprint }, inputs.snapshot);
         if (!matchOtherInputs(durable.snapshot)) return NO_RECOVERY("target_changed");
@@ -401,11 +409,22 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         let refusal: ReturnType<typeof NO_RECOVERY> | undefined;
         try {
           await restoreGuardedSettingsJson(current.binding.configPath, prior, { expectedVersion: current.save.configDigest, expectedBackupDigest: current.save.backupDigest,
+          assertBeforePublish: () => {
+            if (hasCredentialFence(current.binding.configPath)) {
+              refusal = NO_RECOVERY("credential_setup_unfinished"); throw new Error("Token setup is unfinished.");
+            }
+            try { assertBackgroundInputVersionsUnchanged(durable.inputVersions); }
+            catch (error) { refusal = NO_RECOVERY("config_changed"); throw error; }
+          },
           validate: async (_json, candidate) => {
             const recheck = async () => {
+              if (hasCredentialFence(current.binding.configPath)) {
+                refusal = NO_RECOVERY("credential_setup_unfinished"); throw new Error("Token setup is unfinished.");
+              }
               const fresh = await restoreInputs(current);
-              const checked = "status" in fresh ? undefined : await assessRestore(current, fresh, durable.environment, version).catch(() => undefined);
-              if (checked === undefined || token(current, expires, inputs.priorDigest, owner, version, reviewEvidence(checked)) !== expected) {
+              const liveDurable = await captureForRestore(current, observed);
+              const checked = "status" in fresh || !matchOtherInputs(liveDurable.snapshot) ? undefined : await assessRestore(current, fresh, liveDurable, version).catch(() => undefined);
+              if (checked === undefined || token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(checked), groups]) !== expected) {
                 refusal = NO_RECOVERY("prior_invalid"); throw new Error("Restore review inputs changed.");
               }
               return checked;
@@ -493,17 +512,17 @@ export function createManagedSettingsController(options: ControllerOptions): Web
       return record === undefined || record.operationId !== id ? NO_RECOVERY("no_confirmed_save") : await preview(record, false, 1);
     },
     restore: (sourceId, id, restoreId, receipt, reserve) => execute(sourceId, id, restoreId, receipt, false, 1, reserve),
-    async previewRestoreV2(sourceId, id) {
+    async previewRestoreV2(sourceId, id, groups) {
       const record = await lookup(sourceId, id).catch(() => undefined);
-      return record === undefined || record.operationId !== id ? NO_RECOVERY("no_confirmed_save") : await preview(record, false, 2);
+      return record === undefined || record.operationId !== id ? NO_RECOVERY("no_confirmed_save") : await preview(record, false, 2, groups);
     },
-    restoreV2: (sourceId, id, restoreId, receipt, reserve) => execute(sourceId, id, restoreId, receipt, false, 2, reserve),
+    restoreV2: (sourceId, id, restoreId, receipt, reserve, groups) => execute(sourceId, id, restoreId, receipt, false, 2, reserve, groups),
     async previewOwnerRestore(path) {
       const canonical = await realpath(resolve(path));
       const record = await readManagedSettingsOperation(target(deriveLaunchdLabel(canonical)));
       if (record === undefined || record.binding.configPath !== canonical) return undefined;
-      return { id: record.operationId, sourceId: record.binding.sourceId, configPath: canonical, review: await preview(record, true, 2) };
+      return { id: record.operationId, sourceId: record.binding.sourceId, configPath: canonical, review: await preview(record, true, 2, SETTINGS_V2_GROUPS) };
     },
-    restoreForOwner: (sourceId, id, restoreId, receipt) => execute(sourceId, id, restoreId, receipt, true, 2),
+    restoreForOwner: (sourceId, id, restoreId, receipt) => execute(sourceId, id, restoreId, receipt, true, 2, undefined, SETTINGS_V2_GROUPS),
   };
 }

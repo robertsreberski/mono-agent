@@ -238,3 +238,24 @@ it("does not reserve a managed v2 restart when only the v1 restart probe succeed
     expect(probe.mock.calls).toEqual([[expect.stringMatching(/\/v2\/agent-settings\/save-and-restart$/u)], [expect.stringMatching(/\/v2\/agent-settings\/save-and-restart$/u)]]);
   } finally { await web.stop(); }
 });
+
+
+it("strips group negotiation for B2 agents and refuses token-only save before forwarding", async () => {
+  const root = await temporaryRoot(); roots.push(root);
+  const forward = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ version: 2, kind: "no-op", process: processIdentity,
+    revision: "f".repeat(64), intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [] }));
+  const web = await startWebServer({ port: 0, voice: false, stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
+    discoverImpl: async () => [discovered()], fetchImpl: async (target, init) => String(target).endsWith("/info")
+      ? Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettings: AGENT_SETTINGS_CLAIM, agentSettingsV2: { version: 2, groups: ["tools"] }, credentialSetup: { version: 1, save: true } } })
+      : forward(String(target), init) });
+  try {
+    const base = `${web.url}api/v1/agents/agent-one`;
+    const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: "POST", headers: { Origin: new URL(web.url).origin, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    expect((await post("/credentials/save", { card: "telegram", process: processIdentity, fence: "12345678-1234-4234-8234-123456789012", mode: "tokens-only", confirmed: true, fields: { bot: "fictional-value" } })).status).toBe(409);
+    expect(forward).not.toHaveBeenCalled();
+    expect((await post("/agent-settings/v2/preview", { version: 2, process: processIdentity, revision: "f".repeat(64), groups: ["telegram"], intent: { kind: "edit", basic: [], edits: [] } })).status).toBe(200);
+    const [url, init] = forward.mock.calls[0]!;
+    expect(url).toMatch(/\/v2\/agent-settings\/preview$/u);
+    expect(JSON.parse(String(init?.body))).not.toHaveProperty("groups");
+  } finally { await web.stop(); }
+});

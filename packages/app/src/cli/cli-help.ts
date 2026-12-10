@@ -200,6 +200,15 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
       "After a successful restore, use mono-agent start --config <path>.",
     ],
   },
+
+  {
+    command: "reconcile-credentials",
+    group: "Run",
+    short: "reconcile-credentials",
+    summary: "Review and reconcile an unfinished Telegram or Slack credential change without replaying tokens or starting the agent.",
+    signature: "mono-agent reconcile-credentials --config <path> --card <telegram|slack>",
+    lines: ["Checks saved token presence and reviews activation in an interactive owner terminal."],
+  },
   {
     command: "stop",
     group: "Run",

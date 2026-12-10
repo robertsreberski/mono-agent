@@ -1,3 +1,8 @@
+import "./settings-probe-recorder.js";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beginCredentialPublication, withCredentialPublication } from "../setup/channel-credential-fence.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -504,4 +509,34 @@ describe("verifySupervisedRestart", () => {
       reason: "Agent restart is supported only on supervised macOS and Linux workers.",
     });
   });
+});
+
+it("refuses restart verification, held preparation and a previously verified acceptance once a token fence exists", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "restart-token-")));
+  try {
+    const configPath = join(root, "demo.json");
+    await writeFile(configPath, "{}");
+    const latch = createSupervisedRestartLatch();
+    const publish = vi.fn();
+    const prepareHeld = vi.fn(async () => ({ supported: true, publish, dispose: async () => undefined, configFingerprint: "fixture" }));
+    const authority = createSupervisedRestartAuthority({ configPath, startedAt: "boot-1", platform: "darwin", pid: 4321,
+      getuid: () => 501, launchdRunner: launchdRunner(launchctlPrint({ pid: 4321, configPath })),
+      prepareHeldStartupInputs: prepareHeld, prepareStartupInputs: async () => ({ supported: true, publish, dispose: async () => undefined }),
+    }, latch);
+    const fresh = await authority.verifyFresh!();
+    expect(fresh.supported).toBe(true);
+    const signal = new AbortController().signal;
+    const held = await authority.prepareHeld!({}, signal);
+    expect(held).toBeDefined();
+    await withCredentialPublication(configPath, () => beginCredentialPublication(configPath, join(root, ".env"), "telegram"));
+    expect(await authority.verify()).toMatchObject({ supported: false, reason: expect.stringContaining("token setup") });
+    expect(await authority.verifyFresh!()).toMatchObject({ supported: false, reason: expect.stringContaining("token setup") });
+    expect(await authority.prepareHeld!({}, signal)).toBeUndefined();
+    expect(prepareHeld).toHaveBeenCalledOnce();
+    expect(held!.accept().kind).toBe("refused");
+    expect(authority.accept(fresh).kind).toBe("refused");
+    await held!.dispose();
+    expect(publish).not.toHaveBeenCalled();
+    expect(latch.exitCode).toBe(0);
+  } finally { await rm(root, { force: true, recursive: true }); }
 });

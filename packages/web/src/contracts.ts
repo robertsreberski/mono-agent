@@ -1740,4 +1740,4 @@ export type {
   AgentSettingsSaved as WebAgentSettingsSaved,
 } from "@mono-agent/channel-operator/client";
 
-export type { SettingsV2Snapshot, SettingsV2PreviewInput, SettingsV2Preview, SettingsV2SaveInput, SettingsV2Saved } from "@mono-agent/channel-operator/client";
+export type { SettingsV2Group, SettingsV2Snapshot, SettingsV2PreviewInput, SettingsV2Preview, SettingsV2SaveInput, SettingsV2Saved } from "@mono-agent/channel-operator/client";

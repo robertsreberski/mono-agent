@@ -75,3 +75,44 @@ it("runs the compiled adapter child over stdio and cancels its bridge ask indepe
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it("runs the compiled sender on its private loaded audience, not the current config file or child environment", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "adapter-child-loaded-"));
+  const configPath = join(directory, "mono-agent.config.json");
+  await writeFile(configPath, JSON.stringify({ telegram: { enabled: false, allowedChatIds: ["102"] } }));
+  const called: unknown[] = [];
+  const fakeApi = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (value: Buffer) => chunks.push(value));
+    request.on("end", () => {
+      called.push(JSON.parse(Buffer.concat(chunks).toString()).chat_id);
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, result: { message_id: 1 } }));
+    });
+  });
+  await new Promise<void>((ready) => fakeApi.listen(0, "127.0.0.1", ready));
+  const address = fakeApi.address();
+  if (address === null || typeof address === "string") throw new Error("Fictional API did not bind.");
+  const spec = adapterSendToolsMcpServerSpec(configPath, directory, ["TelegramSendMessage"], undefined, undefined, {
+    telegram: { enabled: true, allowedChatIds: ["101"], botToken: "fictional-child-bot", apiRoot: `http://127.0.0.1:${address.port}` },
+  });
+  const launch = Object.getOwnPropertyDescriptor(spec, Symbol.for("@mono-agent/private-stdio-environment"));
+  expect(launch?.enumerable).toBe(false);
+  expect(JSON.stringify(spec)).not.toContain("fictional-child-bot");
+  const transport = new StdioClientTransport({ command: spec.command as string, args: spec.args as string[], cwd: directory,
+    env: { ...spec.env as Record<string, string>, ...launch?.value, MONO_AGENT_TELEGRAM_ALLOWED_CHAT_IDS: "102" }, stderr: "pipe" });
+  const client = new Client({ name: "fictional-loaded-telegram", version: "1.0.0" });
+  try {
+    await client.connect(transport);
+    expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(["TelegramSendMessage"]);
+    await client.callTool({ name: "TelegramSendMessage", arguments: { chat_id: 102, text: "Not allowed" } });
+    expect(called).toEqual([]);
+    await client.callTool({ name: "TelegramSendMessage", arguments: { chat_id: 101, text: "Fictional garden report" } });
+    expect(called.map(String)).toEqual(["101"]);
+  } finally {
+    await client.close();
+    await transport.close();
+    fakeApi.closeAllConnections();
+    await new Promise<void>((resolve, reject) => fakeApi.close((error) => error ? reject(error) : resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});

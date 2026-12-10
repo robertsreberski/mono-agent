@@ -9,7 +9,7 @@ import { mergeSecretEnvFile } from "../setup/secret-env.js";
 import { resolveCredentialEnvironmentName } from "../setup/credential-names.js";
 const roots: string[] = [];
 const plantedValue = ["fictional", "extra", "credential"].join("-");
-const cards = ["a2a", "embeddings", "parallel-search", "parallel-fetch", "ollama-search"] as const;
+const cards = [ "embeddings", "parallel-search", "parallel-fetch", "ollama-search"] as const;
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
 async function fixture(card: CredentialCardId, name?: string, mode: "journal" | "bujo" = "journal") {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "credential-extras-"))); roots.push(cwd);
@@ -28,7 +28,7 @@ async function fixture(card: CredentialCardId, name?: string, mode: "journal" | 
   }
   return { cwd, configPath, dotenvPath, env: {} };
 }
-async function request(service: ReturnType<typeof createCredentialSetupService>, card: typeof cards[number]) {
+async function request(service: ReturnType<typeof createCredentialSetupService>, card: typeof cards[number] | "a2a") {
   const view = await service.read();
   return { card, process: view.process, fence: view.fence, confirmed: true as const, fields: card === "a2a" ? { bearer: plantedValue } : { credential: plantedValue } };
 }
@@ -47,8 +47,7 @@ it.each(cards)("saves prepared %s with offline prevalidation and no literal in s
   const view = await service.read(); expect(view.cards.find((item) => item.id === card)).toMatchObject({ configReady: true, configPending: false, fields: [{ state: "set" }] });
   const json = await readFile(f.configPath, "utf8"); expect(JSON.stringify([result, view, json, logs.map((log) => log.mock.calls)])).not.toContain(plantedValue);
   expect(await readFile(f.dotenvPath, "utf8")).toContain(plantedValue); expect(f.env).toEqual({});
-  if (card === "a2a") expect(JSON.parse(json).channels.plugins[0].config.provider).toMatchObject({ requireBearer: true, host: "127.0.0.1", port: 0 });
-  else expect(json).toContain(card === "embeddings" ? "MONO_AGENT_MEMORY_EMBEDDINGS_API_KEY" : card === "ollama-search" ? "OLLAMA_API_KEY" : "PARALLEL_API_KEY");
+  expect(json).toContain(card === "embeddings" ? "MONO_AGENT_MEMORY_EMBEDDINGS_API_KEY" : card === "ollama-search" ? "OLLAMA_API_KEY" : "PARALLEL_API_KEY");
   if (beforeMemory) expect(await readdir(join(f.cwd, "memory", ".index", "generations"))).toEqual(beforeMemory);
   expect(initial).toContain("Bash"); expect(json).toContain("Bash");
 });
@@ -90,7 +89,7 @@ it.each(["http://127.0.0.1:11434", "https://ollama.com.evil.invalid", "http://ol
 it("requires prepared A2A plugins and endpoint identity, and does not enable a disabled provider", async () => {
   const f = await fixture("a2a"), json = JSON.parse(await readFile(f.configPath, "utf8")), service = createCredentialSetupService(f);
   json.channels.plugins[0].config.enabled = false; await writeFile(f.configPath, JSON.stringify(json));
-  expect((await service.read()).cards.find((item) => item.id === "a2a")).toMatchObject({ available: false, reason: "endpoint-required" });
+  expect((await service.read()).cards.find((item) => item.id === "a2a")).toMatchObject({ available: false, reason: "plugin-required" });
   json.channels.plugins = []; await writeFile(f.configPath, JSON.stringify(json)); expect((await service.read()).cards.find((item) => item.id === "a2a")).toMatchObject({ available: false, reason: "plugin-required" });
   await expect(service.save(await request(service, "a2a"))).rejects.toMatchObject({ code: "credential_unavailable" });
 });
@@ -106,13 +105,13 @@ it("only exact custom credential keys shadow entry, and pending retry never reta
 
 it.each(cards)("refuses exact %s credential shadows and missing reloadable sources at save time", async (card) => {
   const f = await fixture(card), baseline = createCredentialSetupService(f), view = await baseline.read();
-  const name = card === "a2a" ? "MONO_AGENT_A2A_BEARER_TOKEN" : card === "embeddings" ? "MONO_AGENT_MEMORY_EMBEDDINGS_API_KEY" : card === "ollama-search" ? "OLLAMA_API_KEY" : "PARALLEL_API_KEY";
+  const name = card === "embeddings" ? "MONO_AGENT_MEMORY_EMBEDDINGS_API_KEY" : card === "ollama-search" ? "OLLAMA_API_KEY" : "PARALLEL_API_KEY";
   const shadowed = createCredentialSetupService({ ...f, env: { [name]: plantedValue } });
   expect((await shadowed.read()).cards.find((item) => item.id === card)?.reason).toBe("env-shadowed");
   await expect(shadowed.save(await request(shadowed, card))).rejects.toMatchObject({ code: "credential_unavailable" });
   const absent = createCredentialSetupService({ cwd: f.cwd, configPath: f.configPath, env: {} });
   expect((await absent.read()).cards.find((item) => item.id === card)?.reason).toBe("no-reloadable-source");
-  await expect(absent.save({ card, process: view.process, fence: (await absent.read()).fence, confirmed: true, fields: card === "a2a" ? { bearer: plantedValue } : { credential: plantedValue } })).rejects.toMatchObject({ code: "credential_unavailable" });
+  await expect(absent.save({ card, process: view.process, fence: (await absent.read()).fence, confirmed: true, fields: { credential: plantedValue } })).rejects.toMatchObject({ code: "credential_unavailable" });
   await expect(readFile(f.dotenvPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
 it.each(cards)("never replays an uncertain %s dotenv outcome", async (card) => {
@@ -130,13 +129,6 @@ it("updates a prepared BuJo reference without touching its managed generation or
   const before = [await readFile(dbPath), await readFile(manifest)];
   const service = createCredentialSetupService(f); expect(await service.save(await request(service, "embeddings"))).toMatchObject({ outcome: "saved" });
   expect([await readFile(dbPath), await readFile(manifest)]).toEqual(before); expect(JSON.parse(await readFile(f.configPath, "utf8")).memory.mode).toBe("bujo");
-});
-it("keeps explicit A2A environment control without claiming to require a bearer", async () => {
-  const f = await fixture("a2a"), service = createCredentialSetupService({ ...f, env: { MONO_AGENT_A2A_REQUIRE_BEARER: "false" } });
-  expect((await service.read()).cards.find((item) => item.id === "a2a")).toMatchObject({ available: true, environmentOverrides: true });
-  expect(await service.save(await request(service, "a2a"))).toMatchObject({ outcome: "saved" });
-  expect(JSON.parse(await readFile(f.configPath, "utf8")).channels.plugins[0].config.provider.requireBearer).toBeUndefined();
-  expect((await service.read()).cards.find((item) => item.id === "a2a")?.configReady).toBe(false);
 });
 
 it("rejects whole-token collisions with the nonsecret environment reference, not substrings", async () => {

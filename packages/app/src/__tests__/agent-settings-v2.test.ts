@@ -1,6 +1,15 @@
+import { probes } from "./settings-probe-recorder.js";
+import * as net from "node:net";
+import dns from "node:dns";
+import dnsPromises from "node:dns/promises";
+import { resolveConfiguredChannelPlugins } from "../channels/channel-plugins.js";
+import { deliverWebNotification } from "@mono-agent/web";
+import * as fences from "../setup/channel-credential-fence.js";
+import { beginCredentialPublication, credentialFencePath, credentialPendingByChannel, hasCredentialFence, withCredentialPublication } from "../setup/channel-credential-fence.js";
+import { settingsDurableEnvironment } from "../setup/settings-durable-environment.js";
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { basename, delimiter, join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Intent, type SettingsV2Preview } from "@mono-agent/channel-operator";
 import { resolveConfiguredProviders, resolveJsonMonoAgentConfig } from "@mono-agent/config";
@@ -14,51 +23,16 @@ import { buildProviderModelCatalog } from "../providers/provider-model-catalog.j
 import { configuredRuntimeModels } from "../composition/runtime-routes.js";
 import { effectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { createAgentSettingsService } from "../setup/agent-settings.js";
+import { createCredentialSetupService } from "../setup/credential-setup.js";
 import { createCapabilityActionsService } from "../setup/capability-actions.js";
 import { attestChangedSettingsPaths, evaluateSettingsInverse, type SettingsPolicyInput } from "../setup/agent-settings-v2-policy.js";
 import { cuaDriverCandidates, resolveCuaDriverCommand } from "../host/computer-use.js";
 import { settingsPathTrust } from "../setup/settings-path-trust.js";
+import { launchdPathsFor } from "../service/launchd/launchd.js";
 
 const roots: string[] = [];
-const probes = vi.hoisted(() => [] as string[]);
-vi.mock("node:child_process", async (original) => {
-  const actual = await original<typeof import("node:child_process")>();
-  type ProcessFn = (...args: unknown[]) => unknown;
-  const forbidden = /(?:^|[\s/])(?:launchctl|ps|sysctl|codesign|cua-driver|srt|bwrap|sandbox-exec|chromium|agent-browser)(?:$|\s)/u;
-  const invoke = (target: ProcessFn, owner: unknown, args: unknown[]) => {
-    const command = String(args[0]);
-    if (forbidden.test(command)) {
-      probes.push(basename(command)); throw new Error("An actual host probe is forbidden in a settings review.");
-    }
-    return Reflect.apply(target, owner, args);
-  };
-  const guard = <T>(method: T) => {
-    const target = method as ProcessFn & { [promisify.custom]?: ProcessFn };
-    function wrapped(this: unknown, ...args: unknown[]) { return invoke(target, this, args); }
-    const custom = target[promisify.custom];
-    if (custom !== undefined) Object.defineProperty(wrapped, promisify.custom, { value: (...args: unknown[]) => {
-      // Stub only the lock's own processStartId evidence, including PID/boot
-      // evidence for its actual lock owner. No other caller bypasses the guard.
-      const stack = new Error().stack ?? "";
-      if (stack.includes("settings-json-lock.") && stack.includes("processStartId")) {
-        const [file, argv] = args;
-        if (file === "/usr/sbin/sysctl" && JSON.stringify(argv) === '["-n","kern.bootsessionuuid"]') {
-          return Promise.resolve({ stdout: "11111111-2222-4333-8444-555555555555\n", stderr: "" });
-        }
-        if (file === "/bin/ps" && JSON.stringify(argv) === JSON.stringify(["-p", String(process.pid), "-o", "lstart="])) {
-          return Promise.resolve({ stdout: "Sat Jan 1 01:00:00 2000\n", stderr: "" });
-        }
-      }
-      return invoke(custom, undefined, args);
-    } });
-    return wrapped as T;
-  };
-  return { ...actual, execFile: guard(actual.execFile), execFileSync: guard(actual.execFileSync), spawn: guard(actual.spawn), spawnSync: guard(actual.spawnSync),
-    exec: guard(actual.exec), execSync: guard(actual.execSync) };
-});
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((cwd) => rm(cwd, { force: true, recursive: true })));
-  expect(probes.splice(0)).toEqual([]);
 });
 it("cannot bypass the probe guard through a promisified child process", async () => {
   const { execFile } = await import("node:child_process");
@@ -66,7 +40,8 @@ it("cannot bypass the probe guard through a promisified child process", async ()
   expect(probes.splice(0)).toEqual(["ps"]);
 });
 const model = "openai-codex:gpt-6.1-terra";
-async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; policy?: Parameters<typeof createAgentSettingsService>[0]["policy"] } = {}) {
+async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; durable?: boolean; live?: Record<string, string>; startupShadow?: boolean; managed?: boolean;
+  policy?: Parameters<typeof createAgentSettingsService>[0]["policy"] } = {}) {
   const parent = await realpath(process.cwd());
   const cwd = await mkdtemp(join(parent, ".worklab-b2a-")); roots.push(cwd);
   const configPath = join(cwd, "mono-agent.config.json");
@@ -78,22 +53,36 @@ async function fixture(extra = {}, options: { retained?: boolean; desktop?: bool
   const catalog = buildProviderModelCatalog({ configuredRoutes: configuredRuntimeModels(loaded.runtime), providers: resolveConfiguredProviders(loaded).entries });
   let retained = options.retained ? [join(cwd, ".mono-agent", "process-jobs")] : [];
   const loadPeers = vi.fn(async () => ["grove", "harbor", "unrepresentable-source!", ...Array.from({ length: 140 }, (_, i) => `peer-${i}`)]);
-  const env = { HOME: cwd, PATH: cwd };
+  const env = { HOME: cwd, PATH: cwd, ...options.live };
+  const dotenvPath = join(cwd, "channel-test.env");
+  if (options.startupShadow) await writeFile(dotenvPath, "MONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-stored-value\n", { mode: 0o600 });
+  const shadow = options.startupShadow ? createCredentialSetupService({ cwd, configPath, env, dotenvPath }) : undefined;
+  const readDurableEnvironment = vi.fn(settingsDurableEnvironment({ cwd, env, dotenvPath }));
+  const loadProofKey = vi.fn(async () => { throw new Error("A fenced restart must not reach managed admission."); });
+  const managedRestart: Parameters<typeof createAgentSettingsService>[0]["managedRestart"] = options.managed ? { sourceId: "atlas", worker: {
+    target: { label: "fixture", paths: launchdPathsFor("fixture", cwd) }, loadProofKey,
+    authority: { prepareHeld: vi.fn(async () => undefined), verify: async () => ({ supported: false }), accept: () => ({ kind: "refused", reason: "Fixture" }),
+      processIdentity: () => ({ pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() }), beginStop: vi.fn() },
+    verifyBinding: async () => { throw new Error("Unexpected restart admission"); },
+  } } : undefined;
   const service = createAgentSettingsService({ cwd, configPath, env, loaded, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
+    ...(options.durable ? { readCredentialPending: () => credentialPendingByChannel(configPath), readDurableEnvironment } : {}),
+    ...(shadow === undefined ? {} : { readCredentialShadow: shadow.readStartupShadow }),
+    ...(managedRestart === undefined ? {} : { managedRestart }),
     log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: options.desktop ?? false, getuid: () => process.getuid!(), peerIdentities: loadPeers,
       sandboxBoundary: async (config) => effectiveSandboxBoundary({ config, posture: { kind: "inactive", suppressSyntheticSandbox: false, retainedRoots: retained.length > 0, requiresPiNative: false, unsafeAllowUnprotectedState: false }, protectedRoots: retained, registeredRootCount: retained.length }),
       ...options.policy,
     } });
-  const review = async (intent: SettingsV2Intent) => {
+  const review = async (intent: SettingsV2Intent, groups?: readonly ("telegram" | "slack")[]) => {
     const { version, process, revision } = await service.v2.read("delegation");
-    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent }));
+    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }));
   };
   const edit = (edits: readonly SettingsV2Edit[]) => review({ kind: "edit", basic: [], edits });
   const save = async (plan: SettingsV2Preview) => {
     if (plan.kind !== "ready") throw new Error(`Not ready: ${JSON.stringify(plan.issues)}`);
     return service.v2.save({ version: 2, process: plan.process, receipt: plan.receipt, confirmed: true });
   };
-  return { service, review, edit, save, bytes, cwd, configPath, config, env, loadPeers, retain: () => { retained = [join(cwd, "retained")]; } };
+  return { service, review, edit, save, bytes, cwd, configPath, config, env, loadPeers, loadProofKey, readDurableEnvironment, retain: () => { retained = [join(cwd, "retained")]; } };
 }
 
 it("combines the two generations of fields in one review; binds v2 receipts and reviews exact inverse effects", async () => {
@@ -884,4 +873,267 @@ it("does not run the web-control transaction during settings Preview", async () 
     expect(await readdir(directory)).toEqual(["state.json"]);
     expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
   } finally { inspect.mockRestore(); }
+});
+
+
+it("records forbidden I/O even when a caller swallows the refusal", () => {
+  for (const attempt of [() => new net.Server().listen(0), () => new net.Socket().connect(0), () => dns.lookup("example.com", () => undefined),
+    () => dnsPromises.lookup("example.com"), () => fetch("https://example.com"), () => resolveConfiguredChannelPlugins({ cwd: "", env: {}, configPath: "" }),
+    () => deliverWebNotification(undefined as never)]) {
+    try { void attempt(); } catch { /* The recorder, not the exception, is the assertion. */ }
+  }
+  expect(probes.splice(0)).toEqual(["listen", "connect", "dns", "dns", "fetch", "plugin", "notify"]);
+});
+
+const channelEdit = (edits: readonly SettingsV2Edit[]): SettingsV2Intent => ({ kind: "edit", basic: [], edits });
+it("reviews explicit Telegram All, keeps the limited list, and masks inverse effects from legacy v2", async () => {
+  const f = await fixture({ telegram: { enabled: false, allowedChatIds: ["101"] } });
+  const intent = channelEdit([{ kind: "set", field: "telegram.allowAllChats", value: true }]);
+  await expect(f.review(intent)).rejects.toMatchObject({ code: "agent_settings_unsupported" });
+  const plan = await f.review(intent, ["telegram"]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "channel-allow-all", channel: "telegram", count: 1 }] });
+  await f.save(plan);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).telegram).toEqual({ enabled: false, allowedChatIds: ["101"], allowAllChats: true });
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects: [{ code: "other-config-restored" }] });
+  const inverse = await f.review({ kind: "undo" }, ["telegram"]);
+  expect(inverse).toMatchObject({ kind: "ready", effects: [{ code: "channel-audience-changed", channel: "telegram" }] });
+  await f.save(inverse);
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  expect(await f.review(channelEdit([{ kind: "set", field: "telegram.allowedChatIds", value: [] }]), ["telegram"])).toMatchObject({ kind: "blocked", issues: [{ code: "needs-audience", field: "telegram.allowedChatIds" }] });
+});
+
+it("checks disabled channel rows without requiring or returning a token", async () => {
+  const f = await fixture({ telegram: { allowedChatIds: ["101"] }, slack: { enabled: false, allowedChannelIds: ["CGROVE01"] } });
+  for (const [group, edit, code] of [
+    ["telegram", { kind: "rows", field: "telegram.commands", rows: [{ cells: { command: "/harvest", description: "Garden note" } }, { cells: { command: "harvest", description: "Another note" } }] }, "invalid-value"],
+    ["telegram", { kind: "rows", field: "telegram.topics", rows: [{ cells: { chatId: "102", topicId: 1 } }] }, "topic-chat"],
+    ["slack", { kind: "rows", field: "slack.shortcuts", rows: [{ cells: { callbackId: "garden", prompt: "Summarize the garden", threadReply: true } }] }, "thread-reply-needs-ack"],
+  ] as const) {
+    expect(await f.review(channelEdit([edit]), [group])).toMatchObject({ kind: "blocked", issues: [{ code, field: edit.field }] });
+  }
+  const plan = await f.review(channelEdit([{ kind: "rows", field: "telegram.topics", rows: [{ cells: { chatId: "102", topicId: 1 } }] },
+    { kind: "set", field: "telegram.allowAllChats", value: true }]), ["telegram"]);
+  expect(plan.kind).toBe("ready");
+  await f.save(plan);
+  expect((await f.service.v2.read("telegram")).channelSetup).toMatchObject({ activation: { code: "needs-token", target: "bot" } });
+});
+
+it("uses durable dotenv for guided activation and refuses drift at Save and Undo", async () => {
+  const f = await fixture({ telegram: { allowedChatIds: ["101"] } }, { durable: true });
+  const path = join(f.cwd, "channel-test.env");
+  const enable = channelEdit([{ kind: "set", field: "telegram.enabled", value: true }]);
+  expect(await f.review(enable, ["telegram"])).toMatchObject({ kind: "blocked", issues: [{ code: "needs-token", field: "telegram.enabled" }] });
+  const fake = ["fictional", "test", "credential"].join("-");
+  const bytes = `MONO_AGENT_TELEGRAM_BOT_TOKEN=${fake}\n`;
+  await writeFile(path, bytes, { mode: 0o600 });
+  const plan = await f.review(enable, ["telegram"]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "channel-activation", channel: "telegram", before: "Off", after: "On" }] });
+  expect(JSON.stringify([plan, await f.service.v2.read("telegram")])).not.toContain(fake);
+  await writeFile(path, bytes + "# changed\n");
+  await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  await f.save(await f.review(enable, ["telegram"]));
+  const undo = await f.review({ kind: "undo" }, ["telegram"]);
+  await writeFile(path, bytes);
+  await expect(f.save(undo)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+});
+
+it("projects environment ownership, locks oversize lists, and reviews Slack default channel reordering", async () => {
+  const f = await fixture({ telegram: { allowedChatIds: Array.from({ length: 33 }, (_, i) => String(i + 100)) }, slack: { allowedChannelIds: ["CGROVE01", "CHARBOR02"] } }, { durable: true });
+  await writeFile(join(f.cwd, "channel-test.env"), "MONO_AGENT_SLACK_STRIP_MENTION_TEXT=false\n", { mode: 0o600 });
+  expect((await f.service.v2.read("telegram")).fields).toEqual(expect.arrayContaining([expect.objectContaining({ id: "telegram.allowedChatIds", saved: { state: "oversized", count: 33 }, unavailable: { code: "collection-too-large" } })]));
+  expect((await f.service.v2.read("slack")).fields).toEqual(expect.arrayContaining([expect.objectContaining({ id: "slack.stripMentionText", environment: "MONO_AGENT_SLACK_STRIP_MENTION_TEXT" })]));
+  expect(await f.review(channelEdit([{ kind: "set", field: "slack.allowedChannelIds", value: ["CHARBOR02", "CGROVE01"] }]), ["slack"])).toMatchObject({ kind: "ready", effects: [{ code: "channel-audience-changed", label: "default channel", before: "CGROVE01", after: "CHARBOR02" }] });
+  expect(await f.review(channelEdit([{ kind: "set", field: "slack.stripMentionText", value: true }]), ["slack"])).toMatchObject({ kind: "blocked", issues: [{ code: "environment", field: "slack.stripMentionText" }] });
+});
+
+it.each([[true, false, "pricing-probe-unavailable"], [false, true, "pricing-probe-unavailable"], [true, true, undefined]] as const)("compares Check access selection when the model list changes (priced %s + priced %s)", async (priced, newPriced, effect) => {
+  const f = await fixture({ providers: { atlas: { ...atlasProvider, models: [{ name: "small", ...(priced ? { pricing: { input_per_million: 0.1, output_per_million: 0.1 } } : {}) }] } } });
+  const [atlas] = await providerRows(f);
+  const plan = await f.edit([providerEdit([{ handle: atlas!.handle, cells: {}, models: [{ handle: atlas!.models![0]!.handle, cells: {} },
+    { cells: { name: "large", ...(newPriced ? { "pricing.input_per_million": 0.4, "pricing.output_per_million": 0.4 } : {}) } }] }])]);
+  expect(plan).toMatchObject({ kind: "ready", effects: effect === undefined ? [] : [{ code: effect }] });
+});
+
+it("reviews and confirms env-owned activation through the settings service without writing config or tokens", async () => {
+  const f = await fixture({ telegram: { enabled: false, allowedChatIds: ["101"] } }, { durable: true });
+  const dotenv = join(f.cwd, "channel-test.env");
+  await writeFile(dotenv, "MONO_AGENT_TELEGRAM_ENABLED=true\nMONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-value\n", { mode: 0o600 });
+  await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, dotenv, "telegram"));
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("telegram"))).toMatchObject({ channelSetup: { bot: "stored", confirmStoredTokens: true } });
+  const plan = await f.review({ kind: "credential-reconcile", card: "telegram", choice: "confirm-stored-tokens" }, ["telegram"]);
+  expect(plan).toMatchObject({ kind: "ready", changes: [], restartChannel: "telegram" });
+  expect(plan).not.toHaveProperty("clearWithoutConfig");
+  const secrets = await readFile(dotenv, "utf8");
+  await f.save(plan);
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  expect(await readFile(dotenv, "utf8")).toBe(secrets);
+  expect(hasCredentialFence(f.configPath)).toBe(false);
+});
+
+it("reports unreadable fences distinctly and leaves unrelated reviews available when dotenv is unsafe", async () => {
+  const f = await fixture({ telegram: { enabled: false, allowedChatIds: ["101"] } }, { durable: true });
+  const dotenv = join(f.cwd, "channel-test.env");
+  const target = join(f.cwd, "terminal-managed.env");
+  await writeFile(target, "# Fixture\n", { mode: 0o600 });
+  await symlink(target, dotenv);
+  expect(await f.edit([{ kind: "set", field: "subagents.maxConcurrent", value: 2 }])).toMatchObject({ kind: "ready" });
+  expect(f.readDurableEnvironment).not.toHaveBeenCalled();
+  const reviewChannel = (field: "telegram.enabled" | "telegram.projects.enabled") =>
+    f.review({ kind: "edit", basic: [], edits: [{ kind: "set", field, value: true }] }, ["telegram"]);
+  expect(await reviewChannel("telegram.enabled")).toMatchObject({ kind: "blocked", issues: [{ code: "durable-env-unavailable" }] });
+  expect(await reviewChannel("telegram.projects.enabled")).toMatchObject({ kind: "ready" });
+  const fence = await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, dotenv, "telegram"));
+  await writeFile(credentialFencePath(fence.configPath), "{", { mode: 0o600 });
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("telegram"))).toMatchObject({ channelSetup: { activation: { code: "credential-fence-unreadable" } } });
+  const edit = { kind: "edit", basic: [], edits: [{ kind: "set", field: "subagents.maxConcurrent", value: 2 }] } as const;
+  const unrelated = await f.review(edit, ["telegram"]);
+  expect(unrelated).toMatchObject({ kind: "ready", restartUnavailable: "credential-setup-unfinished" });
+  expect(unrelated).not.toHaveProperty("restartChannel");
+  expect(await f.review({ kind: "credential-reconcile", card: "telegram", choice: "keep-disabled" }, ["telegram"]))
+    .toMatchObject({ kind: "blocked", issues: [{ code: "credential-fence-unreadable" }] });
+  const { process, revision } = await f.service.read();
+  expect(await f.service.preview({ version: 1, process, revision, intent: { kind: "edit", edits: [{ kind: "set", field: "agent.name", value: "Atlas" }] } }))
+    .toMatchObject({ kind: "ready" });
+});
+
+
+it("uses the credential service's startup shadow in the public channel snapshot", async () => {
+  const name = "MONO_AGENT_TELEGRAM_BOT_TOKEN";
+  const f = await fixture({ telegram: { enabled: false, allowedChatIds: ["101"] } },
+    { durable: true, startupShadow: true, live: { [name]: "fictional-shell-value" } });
+  const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("telegram"));
+  expect(snapshot.channelSetup).toEqual({ bot: "set-elsewhere" });
+  expect(JSON.stringify(snapshot)).not.toContain("fictional-shell-value");
+});
+
+
+// v0.30.0 rejects unknown envelope keys and enum members before decoding the
+// unchanged Delegation payload. Keep this boundary fixed, unlike the new codec.
+function decodeV030Preview(raw: SettingsV2Preview) {
+  const keys = ["version", "process", "revision", "intent", "kind", "changes", "basicChanges", "effects", "warnings", "basicIssues", "issues", "receipt", "expiresAt", "sandbox", "restartUnavailable"];
+  if (Object.keys(raw).some((key) => !keys.includes(key)) || !["edit", "undo", "subagents-enable"].includes(raw.intent)
+    || (raw.restartUnavailable !== undefined && !["mcp-binding-changed", "prompt-binding-changed", "browser-binding-changed"].includes(raw.restartUnavailable))) {
+    throw new Error("Invalid v0.30.0 Preview.");
+  }
+  return parseSettingsV2Preview(raw);
+}
+
+it("keeps a legacy v0.30.0 Preview decodable but refuses its Save and restart while fenced", async () => {
+  const f = await fixture({}, { durable: true, managed: true });
+  const dotenv = join(f.cwd, "channel-test.env");
+  await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, dotenv, "telegram"));
+  const { process, revision } = await f.service.v2.read("delegation");
+  const wire = { version: 2, process, revision, intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "subagents.maxConcurrent", value: 2 }] } } as const;
+  const raw = await f.service.v2.preview(wire);
+  const legacy = decodeV030Preview(raw);
+  expect(legacy).toMatchObject({ kind: "ready", changes: [{ field: "subagents.maxConcurrent" }] });
+  if (legacy.kind !== "ready") throw new Error("Expected a ready Preview.");
+  const negotiated = await f.service.v2.preview({ ...wire, groups: [] });
+  expect(negotiated).toMatchObject({ kind: "ready", restartUnavailable: "credential-setup-unfinished" });
+  expect(() => decodeV030Preview(negotiated)).toThrow("Invalid v0.30.0 Preview.");
+  const onAccepted = vi.fn();
+  await expect(f.service.v2.saveAndRestart!({ version: 2, process, receipt: legacy.receipt, confirmed: true, operationId: "fixture-fenced" },
+    { signal: new AbortController().signal, onAccepted })).rejects.toMatchObject({ code: "agent_settings_blocked" });
+  expect(onAccepted).not.toHaveBeenCalled();
+  expect(f.loadProofKey).not.toHaveBeenCalled();
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  await expect(f.save(legacy)).resolves.toMatchObject({ kind: "saved" });
+  expect(hasCredentialFence(f.configPath)).toBe(true);
+});
+
+it.each([
+  ["true with no token", "MONO_AGENT_TELEGRAM_ENABLED=true\n", false],
+  ["false with no token", "MONO_AGENT_TELEGRAM_ENABLED=false\n", false],
+  ["false with a stored token", "MONO_AGENT_TELEGRAM_ENABLED=false\nMONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-value\n", true],
+] as const)("clears only the hold when environment-owned activation is %s through settings", async (_label, original, confirms) => {
+  const f = await fixture({ telegram: { enabled: true, allowedChatIds: ["101"] } }, { durable: true });
+  const dotenv = join(f.cwd, "channel-test.env");
+  await writeFile(dotenv, original, { mode: 0o600 });
+  await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, dotenv, "telegram"));
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("telegram"))).toMatchObject({ channelSetup: { clearWithoutConfig: true, confirmStoredTokens: confirms } });
+  const plan = await f.review({ kind: "credential-reconcile", card: "telegram", choice: "keep-disabled" }, ["telegram"]);
+  expect(plan).toMatchObject({ kind: "ready", clearWithoutConfig: true, changes: [], effects: [] });
+  await expect(f.save(plan)).resolves.toMatchObject({ kind: "saved" });
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  expect(await readFile(dotenv, "utf8")).toBe(original);
+  expect(hasCredentialFence(f.configPath)).toBe(false);
+});
+
+it.each([
+  ["config owns activation", "telegram", "MONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-value\n"],
+  ["no Telegram token is stored", "telegram", "MONO_AGENT_TELEGRAM_ENABLED=true\n"],
+  ["only one Slack token is stored", "slack", "MONO_AGENT_SLACK_ENABLED=true\nMONO_AGENT_SLACK_BOT_TOKEN=fictional-value\n"],
+] as const)("refuses Confirm stored tokens through settings when %s", async (_label, card, original) => {
+  const f = await fixture({}, { durable: true });
+  const dotenv = join(f.cwd, "channel-test.env");
+  await writeFile(dotenv, original, { mode: 0o600 });
+  await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, dotenv, card));
+  const result = await f.review({ kind: "credential-reconcile", card, choice: "confirm-stored-tokens" }, [card]);
+  expect(result).toMatchObject({ kind: "blocked", issues: [{ code: "candidate-invalid" }] });
+  expect(result).not.toHaveProperty("receipt");
+  if (card === "slack") {
+    expect((await f.service.v2.read(card)).channelSetup).not.toHaveProperty("clearWithoutConfig");
+    expect(await f.review({ kind: "credential-reconcile", card, choice: "keep-disabled" }, [card])).toMatchObject({ kind: "blocked" });
+  }
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  expect(await readFile(dotenv, "utf8")).toBe(original);
+  expect(hasCredentialFence(f.configPath)).toBe(true);
+});
+
+it("keeps the fence when dotenv changes after settings Save re-attests and before clear", async () => {
+  const f = await fixture({}, { durable: true });
+  const dotenv = join(f.cwd, "channel-test.env");
+  const original = "MONO_AGENT_TELEGRAM_ENABLED=true\nMONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-value\n";
+  const changed = original + "# Owner edit at the last boundary\n";
+  await writeFile(dotenv, original, { mode: 0o600 });
+  await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, dotenv, "telegram"));
+  const plan = await f.review({ kind: "credential-reconcile", card: "telegram", choice: "confirm-stored-tokens" }, ["telegram"]);
+  expect(plan).toMatchObject({ kind: "ready" });
+  const clear = fences.clearCredentialPublication;
+  const inject = vi.spyOn(fences, "clearCredentialPublication").mockImplementation(async (...args) => {
+    await writeFile(dotenv, changed);
+    return clear(...args);
+  });
+  try {
+    await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_outcome_unknown" });
+    expect(inject).toHaveBeenCalledOnce();
+    expect(hasCredentialFence(f.configPath)).toBe(true);
+    expect(await readFile(dotenv, "utf8")).toBe(changed);
+    expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  } finally { inject.mockRestore(); }
+});
+
+
+it.each([
+  { label: "an inline token exists", activation: "true", inlineToken: true, storedToken: false, choice: "keep-disabled" },
+  { label: "activation is invalid with a stored token", activation: "maybe", inlineToken: false, storedToken: true, choice: "confirm-stored-tokens" },
+  { label: "activation is invalid without a token", activation: "maybe", inlineToken: false, storedToken: false, choice: "keep-disabled" },
+  { label: "Telegram is on with a stored token", activation: "true", inlineToken: false, storedToken: true, choice: "keep-disabled" },
+] as const)("refuses $choice while $label", async ({ activation, inlineToken, storedToken, choice }) => {
+  const f = await fixture({ telegram: { enabled: false, allowedChatIds: ["101"], ...(inlineToken ? { botToken: "fictional-inline-value" } : {}) } }, { durable: true });
+  const dotenv = join(f.cwd, "channel-test.env");
+  const original = `MONO_AGENT_TELEGRAM_ENABLED=${activation}\n${storedToken ? "MONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-stored-value\n" : ""}`;
+  await writeFile(dotenv, original, { mode: 0o600 });
+  await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, dotenv, "telegram"));
+  const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("telegram"));
+  expect(snapshot.channelSetup).toMatchObject({ bot: inlineToken ? "set-elsewhere" : storedToken ? "stored" : "not-set",
+    confirmStoredTokens: activation === "true" && storedToken });
+  expect(snapshot.channelSetup).not.toHaveProperty("clearWithoutConfig");
+  expect(JSON.stringify(snapshot)).not.toContain("fictional-inline-value");
+  const plan = await f.review({ kind: "credential-reconcile", card: "telegram", choice }, ["telegram"]);
+  expect(plan).toMatchObject({ kind: "blocked", issues: [{ code: "candidate-invalid" }] });
+  expect(plan).not.toHaveProperty("receipt");
+  expect(hasCredentialFence(f.configPath)).toBe(true);
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  expect(await readFile(dotenv, "utf8")).toBe(original);
+});
+
+it("does not mark config-owned Keep disabled as a clear-only Preview", async () => {
+  const f = await fixture({ telegram: { enabled: true, allowedChatIds: ["101"] } }, { durable: true });
+  const dotenv = join(f.cwd, "channel-test.env");
+  await writeFile(dotenv, "MONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-stored-value\n", { mode: 0o600 });
+  await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, dotenv, "telegram"));
+  const preview = await f.review({ kind: "credential-reconcile", card: "telegram", choice: "keep-disabled" }, ["telegram"]);
+  expect(preview).toMatchObject({ kind: "ready", changes: [{ field: "telegram.enabled", before: { state: "value", value: true }, after: { state: "value", value: false } }] });
+  expect(preview).not.toHaveProperty("clearWithoutConfig");
 });

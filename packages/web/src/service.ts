@@ -1,4 +1,4 @@
-import { SETTINGS_V2_FIELDS, type SettingsV2PreviewInput } from "@mono-agent/channel-operator/client";
+import { SETTINGS_V2_FIELDS, type SettingsV2Group, type SettingsV2PreviewInput } from "@mono-agent/channel-operator/client";
 import type { ManagedSettingsStatus, SettingsEligibility, SettingsRestoreReview, SettingsSaveRequest, SettingsV2RestoreReview, SettingsV2SaveRequest, WebManagedSettingsController } from "./managed-settings.js";
 import { AGENT_SETTINGS_ERRORS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "@mono-agent/channel-operator/client";
 import type { StoredWebConsoleAppearance } from "./console-appearance.js";
@@ -2277,6 +2277,8 @@ export class WebService {
     if (connection === undefined || connection.info.supportsCredentialSetup !== true) throw new WebConsoleError("credential_unavailable", "Credential entry is unavailable.", 409);
     const input = operation === "read" ? undefined : operation === "save" ? parseCredentialSaveRequest(raw) : parseCredentialRequest(raw);
     if (connection.pid === undefined || connection.info.pid !== connection.pid || (input !== undefined && (input.process.pid !== connection.pid || input.process.startedAt !== connection.startedAt))) throw new WebConsoleError("credential_conflict", "Agent process changed; reopen settings.", 409);
+    if (input !== undefined && "mode" in input && input.mode === "tokens-only"
+      && !connection.info.agentSettingsV2Groups?.some((group) => group === input.card)) throw new WebConsoleError("credential_unavailable", "Update the agent for token-only setup.", 409);
     const result = await connection.client.credentials(operation, input);
     if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt || (input !== undefined && (!("card" in result) || result.card !== input.card)) || this.connections.get(sourceId)?.generation !== connection.generation || this.store.getAgent(sourceId)?.generation !== connection.processGeneration) throw new WebConsoleError("credential_outcome_unknown", "Agent process changed; the save outcome is unknown. Do not automatically replay it.", 502);
     return result;
@@ -2333,6 +2335,7 @@ export class WebService {
     const groups = connection.info.agentSettingsV2Groups ?? [];
     const supported = (request: SettingsV2PreviewInput) => request.intent.kind === "undo"
       || (request.intent.kind === "subagents-enable" ? groups.includes("delegation") && groups.includes("tools")
+        : request.intent.kind === "credential-reconcile" ? groups.includes(request.intent.card)
         : request.intent.edits.every((edit) => groups.includes(SETTINGS_V2_FIELDS[edit.field][0])));
     if (!groups.length || (operation === "read" && !groups.includes(input)) || (operation === "preview" && !supported(input))) return error("agent_settings_unsupported");
     if (operation === "save") {
@@ -2348,7 +2351,15 @@ export class WebService {
         error(operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_conflict");
       }
     };
-    const result = await connection.client.settingsV2(...call).catch((failure: unknown) => { assertConnection(); throw failure; });
+    const forwarded: SettingsV2Call = operation === "preview" && input.groups !== undefined
+      ? [operation, { ...input, ...(groups.some((group) => group === "telegram" || group === "slack")
+        ? { groups: input.groups.filter((group) => groups.includes(group)) } : {}) }]
+      : call;
+    if (forwarded[0] === "preview" && !groups.some((group) => group === "telegram" || group === "slack")) {
+      const { groups: _scope, ...legacy } = forwarded[1];
+      forwarded[1] = legacy;
+    }
+    const result = await connection.client.settingsV2(...forwarded).catch((failure: unknown) => { assertConnection(); throw failure; });
     assertConnection();
     if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt
       || (operation === "read" && (!("group" in result) || result.group !== input))
@@ -2446,18 +2457,18 @@ export class WebService {
     return await this.options.managedSettings.previewRestore(sourceId, id);
   }
 
-  async managedSettingsRestoreReviewV2(sourceId: string, id: string): Promise<SettingsV2RestoreReview> {
+  async managedSettingsRestoreReviewV2(sourceId: string, id: string, groups?: readonly SettingsV2Group[]): Promise<SettingsV2RestoreReview> {
     const controller = this.options.managedSettings;
     if (controller?.previewRestoreV2 === undefined) return { status: "unavailable", reason: "controller_unavailable" };
     const previous = await this.managedSettingsStatus(sourceId, id);
     if (previous?.id !== id) return { status: "unavailable", reason: "no_confirmed_save" };
-    return await controller.previewRestoreV2(sourceId, id);
+    return await (groups === undefined ? controller.previewRestoreV2(sourceId, id) : controller.previewRestoreV2(sourceId, id, groups));
   }
 
-  async managedSettingsRestore(sourceId: string, id: string, receipt: string, version: 1 | 2 = 1) {
+  async managedSettingsRestore(sourceId: string, id: string, receipt: string, version: 1 | 2 = 1, groups?: readonly SettingsV2Group[]) {
     const controller = this.options.managedSettings;
     const parent = this.store.restartOperation(id);
-    const restore = version === 1 ? controller?.restore : controller?.restoreV2;
+    const restore = (version === 1 ? controller?.restore : controller?.restoreV2) as WebManagedSettingsController["restoreV2"];
     if (controller === undefined || restore === undefined || parent?.sourceId !== sourceId || parent.kind !== "settings-save-restart") {
       return { result: { status: "unavailable", reason: "controller_unavailable" } as const, operation: null };
     }
@@ -2475,7 +2486,7 @@ export class WebService {
     try {
       const result = await restore.call(controller, sourceId, id, restoreId, receipt, () => this.store.claimSettingsRestore({
         id: restoreId, sourceId, parentOperationId: id, requestedAt: now.toISOString(), deadline: new Date(now.getTime() + 120_000).toISOString(),
-      }));
+      }), ...(groups === undefined ? [] : [groups] as const));
       return { result, operation: await controller.status(sourceId, id) };
     } finally {
       this.compoundDispatches.delete(restoreId);

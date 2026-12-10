@@ -1,5 +1,5 @@
 import { SETTINGS_V2_FIELDS } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import type { SettingsV2Edit, SettingsV2Group, SettingsV2Issue, SettingsV2Preview, SettingsV2Snapshot } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import type { SettingsV2Edit, SettingsV2Group, SettingsV2Intent, SettingsV2Issue, SettingsV2Preview, SettingsV2Snapshot } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import type { ManagedSettingsStatus, SettingsSaveRequest, SettingsV2SaveRequest } from "../../../../src/managed-settings.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../api";
@@ -19,9 +19,10 @@ interface Draft { readonly source: string; readonly base: Base; readonly values:
 type ExpandedEdits = Partial<Record<SettingsV2Edit["field"], SettingsV2Edit>>;
 interface Flight { readonly expanded?: true; readonly generation: string | undefined; readonly intent: AgentSettingsIntent["kind"]; readonly changes: readonly AgentSettingsChange[]; readonly draft?: Draft; readonly refreshed?: true }
 type Notice = "stale" | "expired" | "refused" | "offline";
-export type ReviewState =
+type ReconciliationIntent = Extract<SettingsV2Intent, { kind: "credential-reconcile" }>;
+export type ReviewState = { readonly reconciliation?: ReconciliationIntent | undefined } & (
   | { readonly mode: "checking" | Notice; readonly intent: AgentSettingsIntent["kind"] }
-  | { readonly mode: "review" | "saving"; readonly result: AgentSettingsPreview; readonly expanded?: SettingsV2Preview };
+  | { readonly mode: "review" | "saving"; readonly result: AgentSettingsPreview; readonly expanded?: SettingsV2Preview });
 const countDraft = (draft: Draft | undefined) => Object.keys(draft?.values ?? {}).length + Object.keys(draft?.expanded ?? {}).length;
 const draftKeys = (draft: Draft | undefined) => Object.values(draft?.expanded ?? {}).filter((edit): edit is SettingsV2Edit => edit !== undefined);
 const draftMatches = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -167,7 +168,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
           setCompletion({ source, generation, kind: "match", fields: sampledFlight.changes.map(({ field }) => field) });
         }
       }
-      setReview((prior) => prior?.mode === "review" && prior.result.revision !== next.revision ? { mode: "stale", intent: prior.result.intent } : prior);
+      setReview((prior) => prior?.mode === "review" && prior.result.revision !== next.revision ? { mode: "stale", intent: prior.result.intent, reconciliation: prior.reconciliation } : prior);
     } catch { if (isLatest()) setError(true); }
     finally { if (isLatest()) setPending(undefined); }
   }, [source, generation, canSubmit, groupKey, hasBasic, agent?.providers]);
@@ -187,7 +188,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   useEffect(() => {
     if (review?.mode !== "review" || review.result.kind !== "ready") return;
     const result = review.result;
-    const timer = window.setTimeout(() => setReview({ mode: "expired", intent: result.intent }), Math.max(0, Date.parse(result.expiresAt) - Date.now()));
+    const timer = window.setTimeout(() => setReview({ mode: "expired", intent: result.intent, reconciliation: review.reconciliation }), Math.max(0, Date.parse(result.expiresAt) - Date.now()));
     return () => window.clearTimeout(timer);
   }, [review]);
 
@@ -247,12 +248,13 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     if (flight) setUncertain((prior) => { const next = new Map(prior); next.delete(source); return next; });
     setReview(undefined);
   };
-  const reviewChanges = async (rawIntent: AgentSettingsIntent["kind"] | "subagents-enable" = "edit") => {
+  const reviewChanges = async (rawIntent: AgentSettingsIntent["kind"] | "subagents-enable" | ReconciliationIntent = "edit") => {
     if (source === undefined || current === undefined || !canSubmit || !active || writeInFlight.current || flight !== undefined || drift || expandedUnavailable) return;
-    const intent = rawIntent === "subagents-enable" ? "edit" : rawIntent;
+    const intent = rawIntent === "undo" ? "undo" : "edit";
+    const reconciliation = typeof rawIntent === "string" ? undefined : rawIntent;
     const undo = current.groups?.[0]?.undo ?? current.snapshot.undo;
     if (intent === "undo" && (count !== 0 || !["eligible", "requires-v2-review"].includes(undo))) return;
-    if (rawIntent === "subagents-enable" && count) return;
+    if ((rawIntent === "subagents-enable" || typeof rawIntent !== "string") && count) return;
     const sequence = ++call.current;
     setIssues([]);
     setExpandedIssues([]);
@@ -265,41 +267,45 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
         return;
       }
     }
-    setReview({ mode: "checking", intent });
+    setReview({ mode: "checking", intent, reconciliation });
     const { version, revision, process } = current.snapshot;
     try {
       const basic = draft === undefined ? [] : settingsEdits(draft.base.snapshot, draft.values);
       const useV2 = !hasBasic || (rawIntent !== "edit" ? Boolean(current.groups?.length)
         : draftKeys(draft).length > 0 || (Boolean(current.groups?.length) && Object.keys(current.groupFailures).length === 0));
+      // Advertised groups negotiate the wire format even if a snapshot read failed.
+      const groups = agent?.agentSettingsV2Groups;
       const extended = useV2 ? await api.previewAgentSettingsV2(source, { version: 2, revision, process,
-        intent: rawIntent === "edit" ? { kind: "edit", edits: draftKeys(draft), basic } : { kind: rawIntent } }) : undefined;
+        ...(groups === undefined ? {} : { groups }),
+        intent: rawIntent === "edit" ? { kind: "edit", edits: draftKeys(draft), basic } : typeof rawIntent === "string" ? { kind: rawIntent } : rawIntent }) : undefined;
       const result: AgentSettingsPreview = extended === undefined ? await api.previewAgentSettings(source, { version, revision, process, intent: intent === "undo" ? { kind: "undo" } : { kind: "edit", edits: basic } })
         : { ...extended, version: 1, intent, changes: extended.basicChanges, issues: extended.basicIssues };
       if (sequence !== call.current || !sameOwner(source, generation) || !owner.current.active) return;
       setIssues(result.issues);
       setExpandedIssues(extended?.issues ?? []);
-      setReview({ mode: "review", result, ...(extended === undefined ? {} : { expanded: extended }) });
+      setReview({ mode: "review", result, reconciliation, ...(extended === undefined ? {} : { expanded: extended }) });
     } catch (error) {
       if (sequence !== call.current || !sameOwner(source, generation) || !owner.current.active) return;
       if (error instanceof ApiError && ["agent_settings_request_too_large", "agent_settings_prompt_too_large", "agent_settings_collection_too_large", "agent_settings_response_too_large"].includes(error.code ?? "")) {
         const code = error.code === "agent_settings_prompt_too_large" ? "prompt-too-large" : error.code === "agent_settings_collection_too_large" ? "collection-too-large" : error.code === "agent_settings_request_too_large" ? "request-too-large" : "response-too-large";
         setExpandedIssues([{ code }]);
-        setReview({ mode: "review", result: { version: 1, revision, process, kind: "blocked", intent, changes: [], issues: [], warnings: [] } });
+        setReview({ mode: "review", result: { version: 1, revision, process, kind: "blocked", intent, changes: [], issues: [], warnings: [] }, reconciliation });
         return;
       }
-      setReview({ mode: error instanceof ApiError && error.code === "agent_settings_conflict" ? "stale" : "refused", intent });
+      setReview({ mode: error instanceof ApiError && error.code === "agent_settings_conflict" ? "stale" : "refused", intent, reconciliation });
     }
   };
   const save = async (compound?: (input: SettingsSaveRequest | SettingsV2SaveRequest) => Promise<ManagedSettingsStatus | null>) => {
     if (source === undefined || current === undefined || !canSubmit || !active || writeInFlight.current || flight !== undefined || drift || review?.mode !== "review" || review.result.kind !== "ready") return;
     const result = review.result;
-    if (result.revision !== current.snapshot.revision || Date.now() >= Date.parse(result.expiresAt)) { setReview({ mode: "expired", intent: result.intent }); return; }
+    const reconciliation = review.reconciliation;
+    if (result.revision !== current.snapshot.revision || Date.now() >= Date.parse(result.expiresAt)) { setReview({ mode: "expired", intent: result.intent, reconciliation }); return; }
     ++readCall.current;
     setPending(undefined);
     writeInFlight.current = true;
     setSavingSource(source);
     const extended = review.expanded;
-    setReview({ mode: "saving", result, ...(extended === undefined ? {} : { expanded: extended }) });
+    setReview({ mode: "saving", result, reconciliation, ...(extended === undefined ? {} : { expanded: extended }) });
     // The saving sheet belongs to this write; never leave it over another owner.
     const clearSaving = () => setReview((prior) => prior?.mode === "saving" && prior.result === result ? undefined : prior);
     const packet: Flight = { generation, intent: result.intent, changes: result.changes,
@@ -328,7 +334,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     } catch (error) {
       const mode = error instanceof ApiError ? { agent_settings_conflict: "stale", agent_settings_expired: "expired", agent_settings_blocked: "refused", agent_settings_unsupported: "refused", agent_settings_invalid: "refused" }[error.code ?? ""] as Notice | undefined : undefined;
       if (mode === undefined || !sameOwner(source, generation)) settleUnknown();
-      else if (owner.current.source === source) setReview({ mode, intent: result.intent });
+      else if (owner.current.source === source) setReview({ mode, intent: result.intent, reconciliation });
       else clearSaving();
     } finally { writeInFlight.current = false; setSavingSource(undefined); }
   };

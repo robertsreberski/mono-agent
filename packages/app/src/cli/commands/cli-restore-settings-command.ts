@@ -28,6 +28,7 @@ const reasonCopy: Record<Extract<SettingsRecovery, { status: "unavailable" }>["r
   backup_missing: "The one-level backup is missing.",
   backup_invalid: "The backup could not be verified.",
   backup_changed: "The backup changed after the save.",
+  credential_setup_unfinished: "Token setup is unfinished. Use mono-agent reconcile-credentials in the owner terminal before restoring settings.",
   prior_invalid: "The previous settings did not pass the guarded restore checks.",
   hold_expired: "The Console recovery window has expired.",
   review_expired: "The restore review expired. Review it again before confirming.",
@@ -70,7 +71,8 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
     for (const effect of review.effects) {
       const message = effect.code === "ollama-credential-required" && effect.strict === true
         ? "Web search is unavailable until a key is bound." : SETTINGS_V2_EFFECT_TEXT[effect.code];
-      terminal.output(`- ${message}${effect.order ? ` Order: ${effect.order.map(settingsV2WebBackendLabel).join(" → ")}.` : ""}${effect.count === undefined ? "" : ` (${effect.count} ${effect.count === 1 ? "folder" : "folders"})`}\n`);
+      const detail = effect.channel === undefined ? "" : ` ${effect.channel === "slack" ? "Slack" : "Telegram"}.${effect.label && effect.before && effect.after ? ` Default channel: ${effect.before} → ${effect.after}.` : ""}`;
+      terminal.output(`- ${message}${detail}${effect.order ? ` Order: ${effect.order.map(settingsV2WebBackendLabel).join(" → ")}.` : ""}${effect.count === undefined ? "" : ` (${effect.count} ${effect.count === 1 ? "folder" : "folders"})`}\n`);
     }
   }
   let confirmed = false;

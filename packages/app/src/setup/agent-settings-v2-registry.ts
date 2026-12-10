@@ -6,6 +6,7 @@ import { mergeSettingsJsonPatch, type SettingsJson, type SettingsJsonValue } fro
 import { lookup, record, type MutableJson } from "./agent-settings-registry.js";
 
 import { validateAuthoredProviderEndpoint } from "@mono-agent/turn/host/config";
+import { channelSavedValue } from "./settings-channel-policy.js";
 import { settingsProviderRows } from "./settings-provider-rows.js";
 
 const searxng = "tools.web.search.searxng.endpoint";
@@ -66,7 +67,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
   const handle = (rev: string, id: SettingsV2Field, row: number) => token(`v2-row:${id}`, `${rev}:${row}`);
   function value(id: SettingsV2Field, json: SettingsJson, rev: string, handles?: readonly string[], loaded?: MonoAgentConfig): SettingsV2Value {
     const kind = SETTINGS_V2_FIELDS[id][2];
-    let raw: unknown = lookup(json, id);
+    let raw: unknown = channelSavedValue(id, json);
     if (id === "providers.piNative.piMaxRetries" && typeof raw === "string" && /^\d+$/u.test(raw.trim())) raw = Number(raw);
     if (id === "providers") return providers.value(raw, rev, loaded);
     if (id === searxng) {
@@ -92,6 +93,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
         const cells = Object.fromEntries(Object.keys(kind.keys).flatMap((key) => {
           const cell = own(row, key);
           if (cell === undefined) return [];
+          if (id === "telegram.topics" && key === "chatId" && typeof cell === "number") return [[key, String(cell)]];
           return [[key, key === "prompt" && typeof cell === "string" ? { bytes: Buffer.byteLength(cell), digest: token("inline-prompt", cell).slice(0, 12) } : cell]];
         }));
         const large = Object.values(cells).find((cell) => Array.isArray(cell) && cell.length > SETTINGS_V2_MAX_ROWS);
@@ -161,7 +163,8 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
           if (row.handle !== undefined && !original) { issue(id, "unknown-row"); continue; }
           const before = original === undefined ? undefined : rowOf(id, original.row);
           const after = { ...before };
-          const identity = id === "peers" ? "alias" : "name";
+          const identity = id === "peers" ? "alias" : id === "telegram.commands" ? "command" : id === "slack.shortcuts" ? "callbackId"
+            : id === "slack.homeTab.buttons" ? "actionId" : "name";
           let bad = false;
           if (platform === "win32" && row.cells.promptPath != null && row.cells.promptPath !== before?.promptPath) {
             issue(id, "path-platform-unsupported"); continue;
@@ -206,7 +209,8 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
         next = entries.map((entry) => entry.data);
         if (equal(previous ?? [], next)) continue;
       } else if (edit.kind === "set") {
-        next = id === "sandbox.denyWrite" ? denyWritePatterns(edit.value as readonly string[]) : edit.value;
+        next = id === "sandbox.denyWrite" ? denyWritePatterns(edit.value as readonly string[]) : id === "telegram.reactions"
+          ? Object.fromEntries(["working", "done", "error"].map((flag) => [flag, (edit.value as readonly string[]).includes(flag)])) : edit.value;
         if (next === undefined) { issue(id, "invalid-value"); continue; }
       } else if (edit.kind !== "unset") { issue(id, "invalid-value"); continue; }
       if (equal(previous, next) && prior.saved.state !== "invalid" && !(id === searxng && lookup(json, legacySearxng) !== undefined)) continue;
@@ -216,6 +220,10 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
       } else set(patch, id, next);
       if (id === "sandbox.fallback") set(patch, "sandbox.unsafeAllowHostProcess", next === "unsafe-host-process" ? true : undefined);
       changed.set(id, handles);
+    }
+    if ([...changed.keys()].some((field) => field.startsWith("telegram.quietHours."))) {
+      const quiet = record(lookup(mergeSettingsJsonPatch(json, patch), "telegram.quietHours"));
+      if (quiet && !Object.keys(quiet).length) set(patch, "telegram.quietHours", undefined);
     }
     const candidate = mergeSettingsJsonPatch(json, patch);
     for (const id of changed.keys()) {
