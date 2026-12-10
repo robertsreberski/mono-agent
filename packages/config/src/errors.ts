@@ -12,6 +12,7 @@ interface MonoAgentConfigErrorDetails {
   readonly code?: MonoAgentConfigErrorCode;
   readonly env?: string;
   readonly reason?: string;
+  readonly migrations?: readonly { readonly path: string; readonly message: string }[];
   readonly [key: string]: unknown;
 }
 

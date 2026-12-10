@@ -186,51 +186,20 @@ export function selectedWebProvider(selection: string | readonly string[], name:
   return typeof selection === "string" ? selection === name : selection.includes(name);
 }
 
-/**
- * The previous `auto` order for a search block, derived from the providers the
- * block actually configures. Used only to repair a stale `"auto"` selection.
- */
-export function searchAutoRepair(search: Record<string, unknown> | undefined): readonly string[] {
-  return [
-    ...(search?.ollama !== undefined ? ["ollama"] : []),
-    ...(normalizeOptionalString(jsonString((search?.searxng as Record<string, unknown> | undefined)?.endpoint, "tools.web.search.searxng.endpoint")) !== undefined
-      || normalizeOptionalString(jsonString(search?.endpoint, "tools.web.search.endpoint")) !== undefined
-      ? ["searxng"]
-      : []),
-    "codex", "keyless",
-  ];
+/** Decode the accepted scalar, CSV and encoded-array provider selection spellings. */
+export function decodeWebProviderSelection(raw: string | undefined): unknown {
+  const trimmed = normalizeOptionalString(raw);
+  if (trimmed === undefined) return undefined;
+  try { return trimmed.startsWith("[") ? JSON.parse(trimmed) : trimmed.includes(",") ? trimmed.split(",").map((name) => name.trim()) : trimmed; }
+  catch { return null; }
 }
 
 export function readWebProviderSelection<T extends string>(
   value: unknown, path: string, names: readonly T[], fallback: T | readonly T[],
-  autoRepair?: readonly string[], renamed?: Record<string, string>,
 ): T | readonly T[] {
-  if (value === undefined) return fallback;
-  if (Array.isArray(value)) {
-    const retired = value.find((name) => typeof name === "string" && renamed && Object.hasOwn(renamed, name));
-    if (typeof retired === "string") throw new MonoAgentConfigError("invalid_json", renamed![retired]!, { path });
-    if (value.length === 0 || value.some((name) => typeof name !== "string" || !names.includes(name as T))) {
-      throw new MonoAgentConfigError("invalid_json", `${path} must be one provider or a non-empty ordered chain of: ${names.join(", ")}.`, { path });
-    }
-    if (new Set(value).size !== value.length) {
-      throw new MonoAgentConfigError("invalid_json", `${path} contains duplicate provider names.`, { path });
-    }
-    return value as T | readonly T[];
-  }
-  const raw = jsonString(value, path);
-  const trimmed = normalizeOptionalString(raw);
-  if (trimmed === undefined) return fallback;
-  if (trimmed === "auto" && autoRepair !== undefined) {
-    throw new MonoAgentConfigError("invalid_json", `tools.web.search.backend "auto" was removed; use ${JSON.stringify(autoRepair)} (the previous auto order for this configuration)`, { path });
-  }
-  let selection: unknown;
-  try { selection = trimmed.startsWith("[") ? JSON.parse(trimmed) : trimmed.includes(",") ? trimmed.split(",").map((name) => name.trim()) : trimmed; }
-  catch { selection = null; }
+  const selection = Array.isArray(value) ? value : decodeWebProviderSelection(jsonString(value, path));
+  if (selection === undefined) return fallback;
   const list = Array.isArray(selection) ? selection : [selection];
-  if (renamed) {
-    const retired = list.find((name) => typeof name === "string" && Object.hasOwn(renamed, name));
-    if (typeof retired === "string") throw new MonoAgentConfigError("invalid_json", renamed[retired]!, { path });
-  }
   if (!list.length || list.some((name) => typeof name !== "string" || !names.includes(name as T))) {
     throw new MonoAgentConfigError("invalid_json", `${path} must be one provider or a non-empty ordered chain of: ${names.join(", ")}.`, { path });
   }

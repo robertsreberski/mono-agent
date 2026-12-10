@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -285,6 +285,7 @@ describe("runCli config", () => {
       expect(parsed.ok).toBe(false);
       expect(parsed.error.code).toBe("config-invalid");
       expect(typeof parsed.error.message).toBe("string");
+      expect(parsed.error).not.toHaveProperty("migrations");
       // JSON mode keeps stdout pure JSON; no human error prose leaks onto stdout.
       expect(out).not.toMatch(/\u001b\[/u);
     } finally {
@@ -295,6 +296,93 @@ describe("runCli config", () => {
         if (key.startsWith("MONO_AGENT_")) delete process.env[key];
       }
       for (const [key, value] of previousMonoAgentEnv) process.env[key] = value;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("shows every config migration in validate and config, in text and JSON", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-app-cli-config-"));
+    const previousCwd = process.cwd();
+    const configPath = join(dir, "mono-agent.config.json");
+    const base = {
+      runtime: { model: "openai-codex:gpt-6.1-terra" },
+      context: { identityPath: "IDENTITY.md" },
+    };
+    const original = JSON.stringify({
+      ...base,
+      runtime: { ...base.runtime, permissionMode: "fictional-permission", executionMode: "fictional-mode" },
+      memory: { llm: { executionMode: "fictional-llm-mode" } },
+      observability: { exporters: [{ headers: { authorization: "Bearer fictional-export-token" } }] },
+      providers: { piNative: { piSessionsRoot: "./fictional-sessions" } },
+      tools: { web: { search: { backend: "auto" } } },
+    });
+    const expected = [
+      ["runtime.permissionMode", "runtime.permissionMode", "configure `sandbox`"],
+      ["runtime.executionMode", "runtime.executionMode", "Delete the key"],
+      ["memory.llm.executionMode", "memory.llm.executionMode", "Delete the key"],
+      ["observability", "observability.exporters", "Remove the active exporter block"],
+      ["providers.piNative.piSessionsRoot", "providers.piNative.piSessionsRoot", "move the value there"],
+      ["tools.web.search.backend", "tools.web.search.backend", 'use ["codex","keyless"]'],
+    ] as const;
+    const assertDetails = (details: readonly string[]) => {
+      expect(details).toHaveLength(expected.length);
+      expected.forEach(([, field, remedy], index) => {
+        expect(details[index]).toContain(field);
+        expect(details[index]).toContain(remedy);
+      });
+    };
+    const out: string[] = [];
+    const err: string[] = [];
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => { out.push(String(chunk)); return true; });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => { err.push(String(chunk)); return true; });
+    const run = async (command: "validate" | "config", json: boolean, code: number) => {
+      out.length = err.length = 0;
+      const args = command === "validate" ? ["--consumer", dir] : ["--config", configPath];
+      const actual = await runCli([command, ...args, ...(json ? ["--json"] : [])]);
+      const output = { stdout: out.join(""), stderr: err.join("") };
+      expect(actual, `${command}: ${output.stdout}${output.stderr}`).toBe(code);
+      return output;
+    };
+    try {
+      process.chdir(dir);
+      await writeFile(join(dir, "IDENTITY.md"), "# Atlas\n");
+      await writeFile(configPath, original);
+      for (const command of ["validate", "config"] as const) {
+        const text = await run(command, false, 1);
+        const json = await run(command, true, 1);
+        for (const output of [text.stdout, text.stderr, json.stdout, json.stderr]) {
+          expect(output).not.toContain("fictional-");
+        }
+        const lines = (command === "validate" ? text.stdout : text.stderr).split("\n");
+        assertDetails(lines.filter((line) => expected.some(([, field]) => line.includes(field))));
+        const report = JSON.parse(json.stdout);
+        expect(report.ok).toBe(false);
+        if (command === "validate") {
+          const core = report.sections.find((section: { id: string }) => section.id === "core");
+          expect(core.status).toBe("error");
+          assertDetails(core.details);
+        } else {
+          expect(report.error.code).toBe("config-invalid");
+          expect(report.error.migrations.map((migration: { path: string }) => migration.path))
+            .toEqual(expected.map(([path]) => path));
+          assertDetails(report.error.migrations.map((migration: { message: string }) => migration.message));
+        }
+      }
+      expect(await readFile(configPath, "utf8")).toBe(original);
+      expect((await readdir(dir)).sort()).toEqual(["IDENTITY.md", "mono-agent.config.json"]);
+
+      await writeFile(configPath, JSON.stringify({
+        ...base,
+        runtime: { ...base.runtime, session: { root: "./fictional-sessions" } },
+        tools: { web: { search: { backend: ["codex", "keyless"] } } },
+      }));
+      for (const command of ["validate", "config"] as const) {
+        expect(JSON.parse((await run(command, true, 0)).stdout).ok).toBe(true);
+      }
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+      process.chdir(previousCwd);
       await rm(dir, { recursive: true, force: true });
     }
   });

@@ -14,7 +14,7 @@ import type { MonoAgentConfig, SkillDisclosureMode, WebFetchRenderMode, WebSearc
 
 import { MonoAgentConfigError } from "./errors.js";
 
-import { assertNoRetiredMonoAgentConfig } from "./retired-fields.js";
+import { assertNoRetiredMonoAgentConfigJson } from "./retired-fields.js";
 
 import {
   assertConfiguredProviderCoverage,
@@ -70,7 +70,6 @@ import {
   readWebProviderSelection,
   readWebSearchCodexModel,
   readWebSearchEndpoint,
-  searchAutoRepair,
   selectedWebProvider,
 } from "./parse/tools.js";
 
@@ -90,7 +89,7 @@ interface ResolveJsonMonoAgentConfigInput {
 }
 
 export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInput): MonoAgentConfig {
-  assertNoRetiredMonoAgentConfig(input.json);
+  assertNoRetiredMonoAgentConfigJson(input.json);
   const cwd = normalizeCwd(input.cwd);
   const json = input.json;
   const runtimeJson = jsonContainer(json.runtime);
@@ -200,8 +199,7 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
   const webSearchBackend = readWebProviderSelection<WebSearchBackend>(
     searchJson?.backend, "tools.web.search.backend",
     ["searxng", "ollama", "codex", "keyless", "duckduckgo", "startpage", "parallel", "local"],
-    ["parallel", "ollama"], searchAutoRepair(searchJson),
-    { hound: "`tools.web.search.backend` value `hound` was renamed to `local`; use `local` instead." },
+    ["parallel", "ollama"],
   );
   const legacyWebSearchEndpoint = readWebSearchEndpoint(
     jsonString(searchJson?.endpoint, "tools.web.search.endpoint"),
@@ -241,8 +239,7 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
   const webSearchParallel = readParallelWebConfig(searchJson?.parallel, "tools.web.search.parallel.apiKeyEnv");
   const webFetchParallel = readParallelWebConfig(fetchJson?.parallel, "tools.web.fetch.parallel.apiKeyEnv");
   const webFetchProvider = readWebProviderSelection<"local" | "parallel">(
-    fetchJson?.provider, "tools.web.fetch.provider", ["local", "parallel"], "local", undefined,
-    { hound: "`tools.web.fetch.provider` value `hound` was renamed to `local`, which is not equivalent: `local` uses the standard fetch retry policy, performs no robots preflight, and honors the configured render mode instead of forcing document-only/render-never. Update the selection to `local` only if that posture is acceptable." },
+    fetchJson?.provider, "tools.web.fetch.provider", ["local", "parallel"], "local",
   );
   const webFetchRender = jsonChoice<WebFetchRenderMode>(
     jsonContainer(webJson?.fetch)?.render,

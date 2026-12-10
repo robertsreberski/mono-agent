@@ -79,6 +79,18 @@ describe("explicit web provider selection", () => {
     expect(() => load({ fetch: { provider: "hound" } })).toThrow("performs no robots preflight");
     expect(() => load({ fetch: { provider: ["local", "hound"] } })).toThrow("was renamed to `local`");
   });
+  it.each([["auto, hound"], ['["auto","hound"]'], [["auto", "hound"]]])("finds both web migrations in the same selection (%j)", (backend) => {
+    expect(() => load({ search: { backend, searxng: { endpoint: { secret: "fictional-secret" } as unknown as string } } })).toThrow(
+      expect.objectContaining({ details: expect.objectContaining({
+        path: "tools.web.search.backend",
+        paths: ["tools.web.search.backend"],
+        migrations: [
+          { path: "tools.web.search.backend", message: expect.stringContaining('use ["codex","keyless"]') },
+          { path: "tools.web.search.backend", message: expect.stringContaining("use `local` instead") },
+        ],
+      }) }),
+    );
+  });
   it.each(["", " ", "http://127.0.0.1:8765/mcp", "http://user:sentinel@remote.example/mcp", "not-a-url"])("rejects retired Hound endpoints without echoing values (%s)", (endpoint) => {
     for (const kind of ["search", "fetch"] as const) {
       expect(() => load({ [kind]: { hound: { endpoint } } })).toThrow(new RegExp(`was removed: local ${kind} is built in`));

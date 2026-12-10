@@ -59,7 +59,10 @@ export async function validateMonoAgentFolder(
     if (!isAppCoreConfigError(error)) {
       throw error;
     }
-    sections.push({ id: "core", label: "Core config", status: "error", details: [error.message] });
+    sections.push({
+      id: "core", label: "Core config", status: "error",
+      details: error.details.migrations?.map(({ message }) => message) ?? [error.message],
+    });
   }
   // Duplicates are an error-level finding even though runtime keeps last-wins
   // semantics. Keep other section diagnostics available for the same config.

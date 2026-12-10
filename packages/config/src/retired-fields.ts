@@ -1,12 +1,13 @@
 
 
-import { normalizeOptionalString } from "@mono-agent/contracts";
+import { normalizeOptionalString, readCsv } from "@mono-agent/contracts";
 
-import { retiredHistoryToolMessage } from "./enums.js";
+import { renamedToolMessage, renamedToolName, retiredHistoryToolMessage } from "./enums.js";
 
 import { MonoAgentConfigError } from "./errors.js";
 
-import { isRecord } from "./parse/scalars.js";
+import { isRecord, jsonContainer } from "./parse/scalars.js";
+import { decodeWebProviderSelection } from "./parse/tools.js";
 
 /**
  * Retired settings stay explicit here so every loader entry point gives the
@@ -17,9 +18,12 @@ import { isRecord } from "./parse/scalars.js";
  * `MONO_AGENT_*` environment variables are silently ignored and never reported
  * here: there is no surface left that reads them.
  */
-interface RetiredConfigField {
+interface MigrationDiagnostic {
   readonly path: string;
   readonly message: string;
+}
+
+interface RetiredConfigField extends MigrationDiagnostic {
   /** Return true only when the legacy JSON value represented active behavior. */
   readonly jsonValueIsActive?: (value: unknown) => boolean;
 }
@@ -101,23 +105,43 @@ const RETIRED_CONFIG_FIELDS: readonly RetiredConfigField[] = [
   },
 ] as const;
 
-/**
- * Reject active retired fields on any config-shaped object, including direct
- * JavaScript callers that bypass the JSON loader. Diagnostics name
- * only stable field paths and migration guidance; retired values are never
- * included because they may contain credentials or private service locations.
- */
+/** Reject retired settings even when a caller supplies a resolved config directly. */
 export function assertNoRetiredMonoAgentConfig(config: object): void {
-  const retired = RETIRED_CONFIG_FIELDS.filter((field) => {
-    const found = ownConfigPathValue(config, field.path);
-    if (!found.present) return false;
-    return field.jsonValueIsActive?.(found.value) ?? true;
-  });
-  retired.push(...retiredHistoryPolicyEntries(config));
-  if (retired.length === 0) return;
-  throw new MonoAgentConfigError("invalid_json", retired.map((field) => field.message).join(" "), {
-    path: retired[0]!.path,
-    paths: retired.map((field) => field.path),
+  assertNoConfigMigrations(config, false);
+}
+
+/** Authored JSON has additional legacy spellings which a resolved config cannot carry. */
+export function assertNoRetiredMonoAgentConfigJson(json: object): void {
+  assertNoConfigMigrations(json, true);
+}
+
+/**
+ * Run only migration rules; do not let an unrelated validation failure hide a repair.
+ * Messages contain stable field paths and guidance, never arbitrary authored values.
+ */
+function assertNoConfigMigrations(config: object, authoredJson: boolean): void {
+  const migrations: MigrationDiagnostic[] = [];
+  for (const { path, message, jsonValueIsActive } of RETIRED_CONFIG_FIELDS) {
+    const found = ownConfigPathValue(config, path);
+    if (found.present && (jsonValueIsActive?.(found.value) ?? true)) migrations.push({ path, message });
+  }
+  const { history, renamed } = retiredToolPolicyEntries(config, authoredJson);
+  migrations.push(...history);
+  const piNative = authoredJson ? jsonContainer(ownConfigPathValue(config, "providers.piNative").value) : undefined;
+  if (hasRetiredPiSessionsRoot(piNative)) {
+    migrations.push({
+      path: "providers.piNative.piSessionsRoot",
+      message: "providers.piNative.piSessionsRoot was renamed to runtime.session.root; move the value there",
+    });
+  }
+  migrations.push(...renamed);
+  if (authoredJson) migrations.push(...retiredWebSelections(config));
+  const first = migrations[0];
+  if (first === undefined) return;
+  throw new MonoAgentConfigError("invalid_json", migrations.map(({ message }) => message).join(" "), {
+    path: first.path,
+    paths: [...new Set(migrations.map(({ path }) => path))],
+    migrations,
   });
 }
 
@@ -131,57 +155,98 @@ function ownConfigPathValue(config: object, path: string): { readonly present: b
   return { present: true, value: current };
 }
 
-/**
- * Reject removed JSON fields before a host's generic unknown-key validation.
- *
- * Reports every retired key present, not just the first: migrating by hand is one edit
- * pass, and a config carrying multiple retired keys used to surface them one re-run at a
- * time. `path` stays the first match so existing single-key consumers are unchanged;
- * `paths` carries the full set.
- */
-export function assertNoRetiredMonoAgentConfigJson(json: object): void {
-  assertNoRetiredMonoAgentConfig(json);
-  // JSON-only: resolved configs never carry this key, and checking it there would
-  // read provider settings during retired-field rejection.
-  const providers = (json as { providers?: unknown }).providers;
-  const native = isJsonRecord(providers) ? providers.piNative : undefined;
-  if (isJsonRecord(native) && hasRetiredPiSessionsRoot(native)) {
-    throw new MonoAgentConfigError("invalid_json",
-      "providers.piNative.piSessionsRoot was renamed to runtime.session.root; move the value there",
-      { path: "providers.piNative.piSessionsRoot", paths: ["providers.piNative.piSessionsRoot"] });
-  }
-}
-
-function isJsonRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /** Presence only: callers retain their own container guards and diagnostics. */
 export function hasRetiredPiSessionsRoot(value: unknown): boolean {
   return value !== null && typeof value === "object" && Object.hasOwn(value, "piSessionsRoot");
 }
 
-function retiredHistoryPolicyEntries(config: object): RetiredConfigField[] {
-  const retired: RetiredConfigField[] = [];
-  const check = (container: unknown, path: string): void => {
-    if (!isJsonRecord(container)) return;
+function retiredToolPolicyEntries(config: object, authoredJson: boolean): {
+  history: MigrationDiagnostic[];
+  renamed: MigrationDiagnostic[];
+} {
+  const history: MigrationDiagnostic[] = [];
+  const renamed: MigrationDiagnostic[] = [];
+  const check = (container: unknown, path: string, policy?: "root" | "inline" | "definition"): void => {
+    const block = jsonContainer(container);
+    if (block === undefined) return;
     for (const field of ["allowedTools", "disallowedTools"] as const) {
-      const list = container[field];
+      const value = block[field];
+      const csv = authoredJson && policy === "root" && typeof value === "string";
+      const list = csv ? readCsv(value) : value;
       if (!Array.isArray(list)) continue;
-      list.forEach((name, index) => {
-        if (typeof name !== "string") return;
-        const entryPath = `${path}.${field}[${index}]`;
-        const message = retiredHistoryToolMessage(name.trim(), entryPath);
-        if (message !== undefined) retired.push({ path: entryPath, message });
+      list.forEach((value, index) => {
+        if (typeof value !== "string") return;
+        const name = value.trim();
+        const entryPath = csv ? `${path}.${field}` : `${path}.${field}[${index}]`;
+        const message = retiredHistoryToolMessage(name, entryPath);
+        if (message !== undefined) history.push({ path: entryPath, message });
+        // Root renames remain advisory in app. Only the subagent parser refused them.
+        if (policy !== "definition" && !(policy === "inline" && field === "allowedTools")) return;
+        const replacement = renamedToolName(name);
+        if (replacement === undefined) return;
+        renamed.push({
+          path: entryPath,
+          message: replacement === "AgentManage" && field === "allowedTools"
+            ? `${entryPath} lists AgentSend, which was renamed to AgentManage. Remove the entry: subagents cannot use AgentManage.`
+            : renamedToolMessage(name, entryPath),
+        });
       });
     }
   };
   const root = config as Record<string, unknown>;
-  check(root.tools, "tools");
-  if (!isJsonRecord(root.subagents)) return retired;
-  check(root.subagents, "subagents");
-  check(root.subagents.inline, "subagents.inline");
-  const definitions = root.subagents.definitions;
-  if (Array.isArray(definitions)) definitions.forEach((definition, index) => check(definition, `subagents.definitions[${index}]`));
-  return retired;
+  check(root.tools, "tools", "root");
+  const subagents = jsonContainer(root.subagents);
+  if (subagents !== undefined) {
+    check(subagents, "subagents");
+    check(subagents.inline, "subagents.inline", "inline");
+    const definitions = subagents.definitions;
+    if (Array.isArray(definitions)) {
+      definitions.forEach((definition, index) => check(definition, `subagents.definitions[${index}]`, "definition"));
+    }
+  }
+  return { history, renamed };
+}
+
+function retiredWebSelections(config: object): MigrationDiagnostic[] {
+  const diagnostics: MigrationDiagnostic[] = [];
+  const search = jsonContainer(ownConfigPathValue(config, "tools.web.search").value);
+  const fetch = jsonContainer(ownConfigPathValue(config, "tools.web.fetch").value);
+  const searchPath = "tools.web.search.backend";
+  const fetchPath = "tools.web.fetch.provider";
+  const backends = selectionEntries(search?.backend);
+  if (backends.includes("auto")) {
+    // Name the old explicit order using only presence tests; malformed endpoint
+    // values cannot throw here or be copied into the diagnostic.
+    const order = [
+      ...(search?.ollama !== undefined ? ["ollama"] : []),
+      ...(hasScalarSetting(jsonContainer(search?.searxng)?.endpoint) || hasScalarSetting(search?.endpoint) ? ["searxng"] : []),
+      "codex", "keyless",
+    ];
+    diagnostics.push({
+      path: searchPath,
+      message: `${searchPath} "auto" was removed; use ${JSON.stringify(order)} (the previous auto order for this configuration)`,
+    });
+  }
+  if (backends.includes("hound")) {
+    diagnostics.push({
+      path: searchPath,
+      message: "`tools.web.search.backend` value `hound` was renamed to `local`; use `local` instead.",
+    });
+  }
+  if (selectionEntries(fetch?.provider).includes("hound")) {
+    diagnostics.push({
+      path: fetchPath,
+      message: "`tools.web.fetch.provider` value `hound` was renamed to `local`, which is not equivalent: `local` uses the standard fetch retry policy, performs no robots preflight, and honors the configured render mode instead of forcing document-only/render-never. Update the selection to `local` only if that posture is acceptable.",
+    });
+  }
+  return diagnostics;
+}
+
+function selectionEntries(value: unknown): readonly unknown[] {
+  const selection = typeof value === "string" ? decodeWebProviderSelection(value) : value;
+  return Array.isArray(selection) ? selection : [selection];
+}
+
+function hasScalarSetting(value: unknown): boolean {
+  return typeof value === "string" ? value.trim().length > 0 : typeof value === "number" || typeof value === "boolean";
 }

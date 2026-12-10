@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { MonoAgentConfigError } from "../index.js";
+import { loadMonoAgentConfig, MonoAgentConfigError, resolveJsonMonoAgentConfig } from "../index.js";
 import { readMonoAgentConfigJson, writeMonoAgentConfigJson } from "../json-source.js";
 import type { MonoAgentConfigJson } from "../json-types.js";
 
@@ -53,7 +53,10 @@ describe("readMonoAgentConfigJson", () => {
   it("rejects malformed JSON", async () => {
     const path = join(dir, "bad.json");
     await writeFile(path, "{ not json", "utf8");
-    await expect(readMonoAgentConfigJson(path)).rejects.toBeInstanceOf(MonoAgentConfigError);
+    const rejection = readMonoAgentConfigJson(path);
+    await expect(rejection).rejects.toBeInstanceOf(MonoAgentConfigError);
+    await expect(rejection).rejects.toMatchObject({ code: "invalid_env", details: { path } });
+    await expect(rejection).rejects.not.toHaveProperty("details.migrations");
   });
 
   it("treats an empty file as an empty config", async () => {
@@ -245,6 +248,58 @@ describe("readMonoAgentConfigJson", () => {
     await expect(readMonoAgentConfigJson(path)).rejects.toThrow(/runtime\.routeSafety/u);
     await expect(readMonoAgentConfigJson(path)).rejects.toThrow(/memory\.llm\.executionMode/u);
   });
+
+  it("reports field, provider, web-selection and tool-list migrations in one refusal", async () => {
+    const path = join(dir, "atlas.json");
+    const base = {
+      runtime: { model: "openai-codex:gpt-5.5" },
+      context: { identityPath: "IDENTITY.md" },
+    };
+    const original = JSON.stringify({
+      ...base,
+      runtime: { ...base.runtime, permissionMode: "fictional-permission", executionMode: "fictional-mode" },
+      memory: { llm: { executionMode: "fictional-llm-mode" } },
+      observability: { exporters: [{ headers: { authorization: "Bearer fictional-export-token" } }] },
+      providers: { piNative: { piSessionsRoot: "/Users/example/atlas-sessions" } },
+      tools: { web: { search: { backend: "auto" }, fetch: { provider: ["parallel", "hound", "fictional-provider"] } } },
+      subagents: { inline: { allowedTools: [false, " AgentSend ", "RunHistory"] } },
+    });
+    await writeFile(path, original);
+    const paths = [
+      "runtime.permissionMode", "runtime.executionMode", "memory.llm.executionMode", "observability",
+      "subagents.inline.allowedTools[2]", "providers.piNative.piSessionsRoot", "subagents.inline.allowedTools[1]",
+      "tools.web.search.backend", "tools.web.fetch.provider",
+    ];
+    const remedies = [
+      "configure `sandbox`", "Delete the key", "Delete the key", "Remove the active exporter block",
+      'Replace it with History (scope:"runs")', "move the value there", "Remove the entry",
+      'use ["codex","keyless"]', "only if that posture is acceptable",
+    ];
+    const loaded = await loadMonoAgentConfig({ cwd: dir, jsonPath: path }).catch((error: unknown) => error);
+    expect(loaded).toBeInstanceOf(MonoAgentConfigError);
+    expect(loaded).toMatchObject({ code: "invalid_json", details: {
+      path: paths[0], paths,
+      migrations: paths.map((path, index) => ({ path, message: expect.stringContaining(remedies[index]!) })),
+    } });
+    const error = loaded as MonoAgentConfigError;
+    for (const value of ["fictional-", "/Users/example/atlas-sessions"]) {
+      expect(error.message).not.toContain(value);
+      expect(JSON.stringify(error.details)).not.toContain(value);
+    }
+    expect(() => resolveJsonMonoAgentConfig({ cwd: dir, json: JSON.parse(original) })).toThrow(error.message);
+    expect(await readFile(path, "utf8")).toBe(original);
+
+    await writeFile(path, JSON.stringify({
+      ...base,
+      runtime: { ...base.runtime, session: { root: "/Users/example/atlas-sessions" } },
+      tools: { web: { search: { backend: ["codex", "keyless"] }, fetch: { provider: ["parallel", "local"] } } },
+      subagents: { inline: { allowedTools: ["History"] } },
+    }));
+    await expect(loadMonoAgentConfig({ cwd: dir, jsonPath: path })).resolves.toMatchObject({
+      runtime: { session: { root: "/Users/example/atlas-sessions" } },
+      tools: { web: { search: { backend: ["codex", "keyless"] }, fetch: { provider: ["parallel", "local"] } } },
+    });
+  });
 });
 
 describe("writeMonoAgentConfigJson", () => {
@@ -407,7 +462,7 @@ describe("retired scheduling key diagnostics", () => {
         providers: { piNative: { piSessionsRoot: "old" } } });
     } catch (error) {
       expect(error).toMatchObject({ code: "invalid_json", details: { path: "runtime.permissionMode",
-        paths: ["runtime.permissionMode", "piToolParallelismMode"] } });
+        paths: ["runtime.permissionMode", "piToolParallelismMode", "providers.piNative.piSessionsRoot"] } });
       expect((error as Error).message).toContain("piToolExecutionMode");
       return;
     }

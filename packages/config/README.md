@@ -408,7 +408,12 @@ callers retain their own container guards and error details.
 Configuration follows one deterministic pipeline:
 
 1. `readMonoAgentConfigJson()` reads the optional file and treats a missing or
-   empty file as an empty object.
+   empty file as an empty object. If a parsed config contains settings or
+   values that this package refuses as retired, it reports them together without
+   copying authored values or changing the file. `MonoAgentConfigError` keeps
+   the first `details.path`, all `details.paths`, and the ordered
+   `details.migrations` entries (`path` and repair `message`). Direct JSON
+   resolution uses the same rules.
 2. `loadMonoAgentConfig()` validates JSON paths, applies defaults, performs
    range and model checks, and builds fail-closed sandbox policy.
 3. Consumers use `buildMonoAgentConfigView()` for source-aware display and
@@ -419,9 +424,9 @@ Configuration follows one deterministic pipeline:
 | Module | Purpose |
 | --- | --- |
 | `json-types.ts`, `json-source.ts` | Authored JSON shapes and generic settings I/O adaptation. |
-| `errors.ts`, `retired-fields.ts` | Typed diagnostics and ordered retired-field policy. |
+| `errors.ts`, `retired-fields.ts` | Typed diagnostics and the ordered migration checks for retired keys and values. |
 | `load.ts` | JSON/default loading and per-path/version warning deduplication. |
-| `config.ts`, `parse/` | Explicit validation pipeline and domain parsers, preserving first-error order. |
+| `config.ts`, `parse/` | Validation pipeline and domain parsers; ordinary validation errors still report individually. |
 | `types.ts`, `enums.ts` | Resolved config contracts and closed value sets. |
 | `redact.ts` | Secret-safe projection without credential resolution. |
 | `config-view.ts`, `view/` | Ordered section composition, field provenance and advisory warnings. |

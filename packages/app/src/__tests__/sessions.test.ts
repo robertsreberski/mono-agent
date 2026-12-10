@@ -98,6 +98,15 @@ describe("resolveAppSessionsRoot", () => {
       "providers.piNative.piSessionsRoot was renamed to runtime.session.root; move the value there");
   });
 
+  it("refuses the old sessions root even when it is not the first migration diagnostic", async () => {
+    const configPath = await writeConfig({
+      runtime: { permissionMode: "old" }, providers: { piNative: { piSessionsRoot: "old" } },
+    });
+    await expect(resolveAppSessionsRoot(inputFor(configPath))).rejects.toMatchObject({
+      details: { path: "runtime.permissionMode", paths: ["runtime.permissionMode", "providers.piNative.piSessionsRoot"] },
+    });
+  });
+
   it("names the replacement key when validate and startup load the old key", async () => {
     const configPath = await writeConfig({ providers: { piNative: { piSessionsRoot: "./.mono-agent/sessions" } } });
     const load = loadAppCoreConfig({ cwd: dir, configPath, env: {} });
