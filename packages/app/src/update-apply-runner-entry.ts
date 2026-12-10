@@ -438,7 +438,8 @@ async function cutoverRun(input: {
   // A move's frozen cohort may be controlled by either recorded controller:
   // the npm install (not moved yet) or the clone (moved by an earlier attempt).
   const byClone = move === undefined ? undefined : serviceOwnershipReproof(move.candidateCli, reproofInput);
-  const byIncumbent = serviceOwnershipReproof(move?.incumbentCli ?? plan!.controllerCli, reproofInput);
+  // A move's incumbent is frozen in its plan: uninstalling or upgrading npm mid-move strands nothing.
+  const byIncumbent = serviceOwnershipReproof(move?.incumbentCli ?? plan!.controllerCli, reproofInput, { frozen: move !== undefined });
   const verifyOwned: typeof byIncumbent = byClone === undefined ? byIncumbent : async (label) => {
     const moved = await byClone(label);
     return moved === undefined ? undefined : await byIncumbent(label);

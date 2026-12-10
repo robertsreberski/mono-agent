@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -21,6 +21,7 @@ import {
   retainManagedCloneStop,
 } from "../service/update/managed-clone-guard.js";
 import type { ManagedCloneGuardInput } from "../service/update/managed-clone-guard.js";
+import { serviceOwnershipReproof } from "../service/update/apply-cutover-lifecycle.js";
 import { APPLY_JOURNAL_SCHEMA, writeApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import { HANDOFF_PLAN_SCHEMA } from "../service/update/handoff-plan.js";
@@ -514,5 +515,23 @@ describe("managed clone lifecycle guard — an unresolved move under the npm pol
     await moving(h, [entry("new")]);
     h.f.writePolicy({ schema: "mono-agent.update-policy.v2" });
     expect(await h.guard(h.npmCli, AGENT, "restart")).toEqual({ kind: "not-applicable" });
+  });
+});
+
+describe("a move's ownership re-proof of members it has not moved yet", () => {
+  it("still recognizes the frozen npm controller after the npm installation was removed mid-move", async () => {
+    const h = host({ managedClone: false });
+    const npm = realpathSync(h.npmCli);
+    const atlas = h.addAgent("atlas", npm);
+    const other = h.addAgent("beacon", join(h.f.root, "elsewhere", "dist", "cli.js"));
+    const input = { homeDir: h.f.home, uid: 501, launchctl: h.launchctl };
+    expect(await serviceOwnershipReproof(npm, input, { frozen: true })(atlas)).toBeUndefined();
+    rmSync(join(npm, "..", ".."), { recursive: true });
+    // Ordinary re-proof: the recorded controller no longer exists, so ownership is unprovable.
+    expect(await serviceOwnershipReproof(npm, input)(atlas)).toMatchObject({ kind: "unprovable" });
+    // The move's frozen incumbent: the definitions still name exactly it, so the member is still this install's.
+    expect(await serviceOwnershipReproof(npm, input, { frozen: true })(atlas)).toBeUndefined();
+    // Only that literal path: another missing controller is never adopted.
+    expect(await serviceOwnershipReproof(npm, input, { frozen: true })(other)).toMatchObject({ kind: "unprovable" });
   });
 });

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
@@ -208,10 +209,29 @@ export function serviceOwnershipReproof(controllerCli: string, input: {
   readonly uid: number;
   readonly launchctl: LaunchctlPrinter;
   readonly webRecord?: () => Promise<WebRecordBinding | undefined>;
-}): (label: string) => Promise<OwnershipReproof> {
+  /** Tests: canonicalize a path (default `realpath`). */
+  readonly canonicalPath?: (path: string) => Promise<string>;
+}, options: {
+  /**
+   * A move's incumbent CLI, frozen canonical in its plan: a recorded
+   * controller that is exactly this path is still this install's after the
+   * file is gone (npm uninstalled or upgraded mid-move). Only the literal,
+   * already-canonical path matches; the definitions remain the evidence.
+   */
+  readonly frozen?: boolean;
+} = {}): (label: string) => Promise<OwnershipReproof> {
+  const canonical = input.canonicalPath ?? realpath;
+  const canonicalPath = options.frozen !== true ? canonical : async (path: string): Promise<string> => {
+    try {
+      return await canonical(path);
+    } catch (error) {
+      if (path === controllerCli && (error as { code?: unknown }).code === "ENOENT") return path;
+      throw error;
+    }
+  };
   return async (label) => {
     try {
-      const assessed = await assessServiceOwnership(controllerCli, input, label);
+      const assessed = await assessServiceOwnership(controllerCli, { ...input, canonicalPath }, label);
       if (assessed.ownership === "owned") return undefined;
       return assessed.ownership === "managed-elsewhere"
         ? { kind: "elsewhere", detail: `it is now controlled by another install (${assessed.reason})` }
