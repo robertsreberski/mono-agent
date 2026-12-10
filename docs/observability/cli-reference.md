@@ -95,39 +95,55 @@ mono-agent update --agent personal --console  # build the target, restart only t
   clean/dirty state), the managed clone (below) or an npm installation. The
   managed runtime closure is not an install; run the install's own CLI.
 - **Managed clone.** A clean, built checkout of the trusted upstream at
-  exactly `~/.mono-agent/updates/source/repo` is the *managed clone*. `source`
-  must be a real directory that only you can access (`chmod 700`), `repo` a
-  real directory you own that no one else can write, with its own `.git`
-  directory (not a linked worktree); no part of the path may be a symlink.
-  Any other checkout inside `source`, or a layout that fails these checks, is
-  refused rather than treated as an ordinary checkout. To use it, prepare it
-  yourself (`git clone` the trusted upstream into that path, then
+  exactly `~/.mono-agent/updates/source/repo` can be enrolled as the
+  *managed clone*. `source` must be a real directory that only you can access
+  (`chmod 700`), `repo` a real directory you own that no one else can write,
+  with its own `.git` directory (not a linked worktree or a redirected common
+  directory); no part of the path may be a symlink. Any other checkout inside
+  `source` is refused. To use it, prepare it yourself (`git clone` the trusted
+  upstream into that path, then
   `pnpm install --frozen-lockfile && pnpm run build` in it) and run its CLI:
   `node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js" update status --channel nightly`.
-  That enrolls it only when no update policy exists yet and its `origin` is a
-  trusted upstream; it never replaces another install's enrollment (remove
-  `~/.mono-agent/updates/policy.json` first to move updates to it), and no
-  other CLI re-enrolls over it. Services you start with the clone's CLI are
-  then updated in place on either channel, from the clone's CLI or
-  **Settings → Console → Updates**, exactly like an ordinary checkout. Only
-  the clone may move from a detached stable release to nightly: the update
-  proves the detached commit is that upstream release, publishes local `main`
-  at the nightly target and attaches the checkout to it (also when the
-  target is the same commit). An ordinary checkout must be on `main` for
-  nightly. While the policy enrolls the clone, `update status` (and
-  `detail.controller` in JSON) names the clone as the controller and the
-  command to run it with; nothing runs it for you. Another mono-agent CLI,
-  such as an npm one on your `PATH`, refuses `start`, `restart` (including
-  `--clear-sessions`), `stop` and `web start|restart|stop|reset` for a service
-  the clone controls: "This service is controlled by the managed clone. Use
+  That enrolls it only when no update policy exists yet, its layout passes
+  the checks above and its `origin` is a trusted upstream. It never replaces
+  another install's enrollment (remove `~/.mono-agent/updates/policy.json`
+  first to move updates to it), and no other CLI re-enrolls over it. A
+  checkout at that path that is already enrolled as an ordinary checkout
+  stays one. Services you start with the clone's CLI are then updated in
+  place on either channel, from the clone's CLI or **Settings → Console →
+  Updates**, exactly like an ordinary checkout; every update re-checks the
+  layout right before it changes the checkout. Only the clone may move from
+  a detached stable release to nightly: the update proves the detached commit
+  is that upstream release (or exactly local `main`, after an interrupted
+  move), that local `main` is a plain branch, that both fast-forward to the
+  nightly target and that the target's app version is not lower. It then
+  publishes local `main` at the target, checks out exactly the target commit
+  and attaches the checkout to `main` (also when the target is the same
+  commit). If another command moves `main` in between, the checkout stays
+  detached at the target and the next update finishes the move. An ordinary
+  checkout must be on `main` for nightly. While the policy enrolls the clone,
+  `update status` (and `detail.controller` in JSON) names the clone as the
+  controller and the command to run it with; nothing runs it for you.
+  Another mono-agent CLI, such as an npm one on your `PATH`, refuses `start`,
+  `restart` (including `--clear-sessions`), `stop` and
+  `web start|restart|stop|reset` for a service whose definitions point to the
+  clone, even when launchd cannot confirm it: "This service is controlled by
+  the managed clone. Use
   `node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"`
-  followed by the same command." There is no override. A service the clone's
-  CLI stopped stays reserved for it in
-  `~/.mono-agent/updates/managed-clone-stopped.json` until the clone starts it
-  again; a service proven controlled by another install is never claimed.
-  Status, logs and foreground runs are not affected, and nothing changes on
-  hosts whose policy does not enroll the clone. CLIs from releases before
-  this version do not have this check.
+  followed by the same command." There is no override. When the service's
+  definitions cannot be read at all, it refuses and asks you to retry. Before
+  the clone's CLI stops a service it controls, it reserves the service in
+  `~/.mono-agent/updates/managed-clone-stopped.json` (it does not stop it
+  when that cannot be saved) until the clone starts it again. If that file
+  becomes unreadable, other CLIs and the clone's stops are refused until you
+  repair it or, once every service it reserved runs again under the clone,
+  remove it. A service proven controlled by another install, or with no
+  definitions and no reservation, is never claimed. If the enrolled clone's
+  layout can no longer be verified (for example `repo` became a symlink), no
+  CLI is treated as the clone and nothing it reserved is released. Status,
+  logs and foreground runs are not affected, and nothing changes on hosts
+  whose policy does not enroll the clone. CLIs from releases before this
+  version do not have this check.
 - **Channels.** `nightly` (default for a checkout) is the trusted
   `origin/main` tip, compared by commit, so a new commit with the same package
   version is still reported. `stable` (default for npm) is the npm `latest`
