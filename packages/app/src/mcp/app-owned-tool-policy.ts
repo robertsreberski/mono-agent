@@ -7,6 +7,7 @@ export const APP_OWNED_MCP_SERVERS: Readonly<Record<string, readonly string[]>> 
   "mono-agent-memory-write": [],
   "mono-agent-provider-usage": [],
   "mono-agent-conversation-title": [],
+  "mono-agent-agent-logo": [],
   "mono-agent-suggest-replies": [],
   "mono-agent-restart-proposal": [],
   "mono-agent-reply-artifacts": [],

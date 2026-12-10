@@ -116,7 +116,7 @@ describe("known-tools", () => {
     expect(isKnownToolName("NodeRepl")).toBe(true);
     expect(isKnownToolName("read")).toBe(false);
     expect(isKnownToolName("AskUser")).toBe(true);
-    expect(APP_TOOL_NAMES).toEqual(["History", "SetConversationTitle",
+    expect(APP_TOOL_NAMES).toEqual(["History", "SetConversationTitle", "SetAgentLogo",
       "SuggestReplies", "ListTags", "CreateTag", "UpdateTag", "DeleteTag", "UpdateConversationTags", "MarkConversationRead", "GetWakeSchedule", "SetWakeSchedule", "ClearWakeSchedule", "ListProjects", "GetProject", "CreateProject", "UpdateProject", "DeleteProject", "ListConversations", "SearchConversations", "ReadConversation", "CreateConversation", "SetConversationProject", "MemoryJournal", "PeerAgent", "Remember"]);
     expect(isKnownToolName("RunHistory")).toBe(false);
     expect(isKnownToolName("run_history")).toBe(false);

@@ -16,6 +16,7 @@ import { dataLayers, isUpkeepTelemetry, upkeepTelemetryData } from "./message-co
 import { type ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
 import type { ProviderUsageId, ProviderUsageSnapshot, ProviderUsageHistoryQuery } from "@mono-agent/contracts";
 import type { WebCancelOrigin, WebExternalConversationChannel } from "./contracts.js";
+import { validateAgentLogo, type AgentLogo } from "./agent-logo.js";
 import type { ConsoleToolScope, ConsoleToolOperation, ExternalConsoleToolScope } from "./console-tools.js";
 import type { ExternalConversationObservation } from "./external-conversations.js";
 import type { ExternalTurnContext } from "./store.js";
@@ -1053,6 +1054,7 @@ export class WebService {
    * Unknown agents 404 from the store, like the conversation listing.
    */
   private readonly consoleToolTurns = new Set<string>();
+  private readonly agentLogoTurns = new Set<string>();
 
   assertConsoleToolTurn(scope: ConsoleToolScope): void {
     if (scope.kind === "external") {
@@ -1064,7 +1066,8 @@ export class WebService {
     if (this.stopped || !this.consoleToolTurns.has(scope.turnId) || active?.turnId !== scope.turnId
       || active.controller.signal.aborted || thread?.sourceId !== scope.sourceId || thread.archivedAt !== null
       || thread.trigger !== undefined || this.store.activeTurn(scope.threadId)?.id !== scope.turnId
-      || ((scope.datedSnippets === true || scope.readConversation === true) && !this.store.isOwnerConsoleTurn(scope.threadId, scope.turnId))) {
+      || (scope.agentLogo === true && !this.agentLogoTurns.has(scope.turnId))
+      || ((scope.agentLogo === true || scope.datedSnippets === true || scope.readConversation === true) && !this.store.isOwnerConsoleTurn(scope.threadId, scope.turnId))) {
       throw new WebConsoleError("console_tool_revoked", scope.datedSnippets === true || scope.readConversation === true ? "console_tool_revoked" : "The originating turn is no longer writable.", 403);
     }
   }
@@ -1107,6 +1110,9 @@ export class WebService {
   }
 
   consoleToolOperation(scope: ConsoleToolScope, operation: ConsoleToolOperation): Record<string, unknown> {
+    if (scope.kind !== "external" && scope.agentLogo === true) {
+      throw new WebConsoleError("console_tool_forbidden", "This capability only sets an agent logo.", 403);
+    }
     this.assertConsoleToolTurn(scope);
     const commit = this.store.consoleToolOperation(scope, operation);
     for (const id of commit.threads) {
@@ -1939,6 +1945,22 @@ export class WebService {
       throw new WebConsoleError("restart_proposal_in_progress", "A restart is already in progress.", 409);
     }
     return result;
+  }
+
+  putAgentLogo(sourceId: string, bytes: Buffer, mime?: string, authorize?: () => void): WebAgentSummary {
+    const logo = validateAgentLogo(bytes, mime);
+    authorize?.();
+    return this.commitAgentLogo(sourceId, logo);
+  }
+
+  clearAgentLogo(sourceId: string): WebAgentSummary {
+    return this.commitAgentLogo(sourceId, null);
+  }
+
+  private commitAgentLogo(sourceId: string, logo: AgentLogo | null): WebAgentSummary {
+    const { agent, changed } = this.store.setAgentLogo(sourceId, logo);
+    if (changed) this.emit("agents.changed");
+    return this.decorateProjectedCapabilities(agent);
   }
 
   patchAgent(sourceId: string, patch: PatchWebAgentInput): WebAgentSummary {
@@ -3014,6 +3036,7 @@ export class WebService {
     const stored = this.store.activeTurn(threadId);
     if (stored === undefined) throw new WebConsoleError("no_active_turn", "This conversation has no active turn.", 409);
     this.consoleToolTurns.delete(stored.id);
+    this.agentLogoTurns.delete(stored.id);
     this.store.recordCancelOrigin(stored.id, origin);
     this.retireTurnAsk(threadId, stored.id, true);
     const reason = createChannelUserCancelReason("Web");
@@ -3248,6 +3271,10 @@ export class WebService {
       // webhook channels stay excluded here and in `assertConsoleToolTurn`.
       const consoleTools = started.thread.trigger === undefined;
       if (consoleTools) this.consoleToolTurns.add(started.turnId);
+      if (consoleTools && !scheduledWake && hostWakeDeliveryKey === undefined
+        && ownerText !== undefined && "userMessageId" in started) {
+        this.agentLogoTurns.add(started.turnId);
+      }
       if (hostWakeDeliveryKey !== undefined && !scheduledWake) {
         // Attachment preparation yields: re-check the exact wake claim and
         // connection immediately before dispatch, not just before launchTurn.
@@ -3284,6 +3311,7 @@ export class WebService {
             ...(!scheduledWake && hostWakeDeliveryKey === undefined && ownerText !== undefined ? { ownerText } : {}),
             ...modelMetadata,
             ...(consoleTools ? { consoleProjects: { schema: 1 } } : {}),
+            ...(this.agentLogoTurns.has(started.turnId) ? { agentLogo: { schema: 1 } } : {}),
             ...(!scheduledWake && hostWakeDeliveryKey === undefined && this.store.canApplyAgentTitle(started.thread.id)
               ? { conversationTitle: { schema: 1, writable: true } }
               : {}),
@@ -3374,6 +3402,7 @@ export class WebService {
       this.announcePushEvent(`turn:${started.turnId}:terminal`);
     } finally {
       this.consoleToolTurns.delete(started.turnId);
+      this.agentLogoTurns.delete(started.turnId);
       // The terminal summary above already removes the projection (by run id
       // and status). Drop the timer and any in-flight discovery here as well.
       this.retireTurnAsk(started.thread.id, started.turnId, false);

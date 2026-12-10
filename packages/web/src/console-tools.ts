@@ -15,6 +15,8 @@ export interface WebConsoleToolScope {
   readonly datedSnippets?: true;
   /** Independently granted to an authenticated owner turn, never a tool argument. */
   readonly readConversation?: true;
+  /** Exclusive binary logo writer for a typed owner web turn. */
+  readonly agentLogo?: true;
 }
 /**
  * A live human turn on another channel (a Telegram message), issued through

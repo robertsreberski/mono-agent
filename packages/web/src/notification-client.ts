@@ -1,3 +1,4 @@
+import { AGENT_LOGO_FORMATS, agentLogoUrl } from "./agent-logo.js";
 import { type ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
@@ -276,6 +277,44 @@ export async function createWebConsoleToolClient(
     throw new WebConsoleError("console_tool_unavailable", "Console capability unavailable.", 503);
   }
   return consoleToolCaller(request, issued.capability);
+}
+
+/** Owner-authenticated issuance followed by binary writes addressed only by the grant. */
+export async function createWebAgentLogoClient(
+  scope: { readonly sourceId: string; readonly threadId: string; readonly turnId: string },
+  options: DeliverWebNotificationOptions = {},
+): Promise<(bytes: Uint8Array<ArrayBuffer>) => Promise<string>> {
+  const ingress = await readIngressRecord(resolveWebStatePaths(options).notificationIngress);
+  const request = consoleToolRequester(ingress, options);
+  const { capability } = await request(ingress.token, { ...scope, agentLogo: true });
+  if (typeof capability !== "string" || !/^[a-zA-Z0-9_-]{40,128}$/u.test(capability)) {
+    throw new WebConsoleError("console_tool_unavailable", "Console capability unavailable.", 503);
+  }
+  const endpoint = new URL("/internal/v1/console-tools/agent-logo", ingress.url).href;
+  return async (bytes) => {
+    const unknown = () => new WebConsoleError("console_tool_delivery_unknown",
+      "Logo write outcome is unknown. Check About this agent; do not automatically retry.", 502);
+    let response: Response;
+    try {
+      response = await (options.fetchImpl ?? fetch)(endpoint, {
+        method: "PUT", redirect: "error", signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+        headers: { authorization: `Bearer ${capability}`, "content-type": "application/octet-stream" }, body: bytes,
+      });
+    } catch { throw unknown(); }
+    let parsed: Record<string, unknown> | undefined;
+    try { parsed = asRecord(JSON.parse(await readBoundedResponse(response))); } catch { throw unknown(); }
+    if (!response.ok) {
+      if (response.status >= 500) throw unknown();
+      const message = [400, 413, 415].includes(response.status)
+        ? `The console rejected the image. Resize or re-export it. ${AGENT_LOGO_FORMATS}`
+        : "This turn can no longer set the logo. Ask again in a new web conversation turn or use About this agent.";
+      throw new WebConsoleError("agent_logo_refused", message, response.status);
+    }
+    const logoUrl = parsed?.logoUrl;
+    if (typeof logoUrl !== "string" || !/^[a-f0-9]{64}$/u.test(logoUrl.slice(-64))
+      || logoUrl !== agentLogoUrl(scope.sourceId, logoUrl.slice(-64))) throw unknown();
+    return logoUrl;
+  };
 }
 
 type ConsoleToolRequester = (token: string, body: unknown) => Promise<Record<string, unknown>>;

@@ -233,6 +233,7 @@ describe("wizard prompt builders", () => {
     expect(values.slice(parentBuiltins.length)).toEqual([
       "History",
       "SetConversationTitle",
+      "SetAgentLogo",
       "SuggestReplies",
       "ListTags", "CreateTag", "UpdateTag", "DeleteTag", "UpdateConversationTags", "MarkConversationRead", "GetWakeSchedule", "SetWakeSchedule", "ClearWakeSchedule",
       "ListProjects", "GetProject", "CreateProject", "UpdateProject", "DeleteProject", "ListConversations", "SearchConversations", "ReadConversation", "CreateConversation", "SetConversationProject",

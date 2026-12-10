@@ -18,6 +18,11 @@
   then. Stable on an npm installation stays check-only, and the
   npm installation and `PATH` are not changed.
 
+- Add optional per-agent logos under **Settings → Agent → About this agent**
+  and let the agent set its logo when asked with `SetAgentLogo`. Show logos on
+  the dashboard and in browsers that support custom notification icons, without
+  changing the console’s install icon.
+
 - Use Pi 1.9.0's native OpenCode Go routes for MiniMax M4 and SubQ Savant 1.4
   Free without changing their model IDs, limits, or prices. MiniMax M4 now uses
   Anthropic Messages and offers `none` through `high` effort; replace `xhigh`

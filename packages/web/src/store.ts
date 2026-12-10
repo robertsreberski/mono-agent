@@ -4,6 +4,7 @@ import { PDF_LIMITS, pdfTooLarge } from "./pdf-model.js";
 import { browserCostWire, normalizeBrowserCosts, costAmount, knownCostAmount } from "./cost-wire.js";
 import type { ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
 import type { WebCancelOrigin } from "./contracts.js";
+import { agentLogoUrl, type AgentLogo } from "./agent-logo.js";
 import { CONSOLE_READ_TOOL_NAMES, executeConsoleTool, type ConsoleToolScope, type ConsoleToolOperation, type ConsoleToolCommit } from "./console-tools.js";
 import { createECDH, createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmod, lstat, readdir, unlink } from "node:fs/promises";
@@ -125,6 +126,7 @@ interface ThreadPatch {
 }
 
 interface AgentRow {
+  logo_digest: string | null;
   source_id: string;
   label: string;
   status: string;
@@ -575,6 +577,7 @@ export interface StoredWebPushEvent {
 }
 
 export interface ClaimedWebPushDelivery {
+  readonly logoDigest?: string;
   readonly event: StoredWebPushEvent;
   readonly subscription: StoredWebPushSubscription;
   readonly attempts: number;
@@ -1221,7 +1224,9 @@ export class WebStore {
       if (prior === undefined) return true;
       // `pinned` is store-owned and never arrives from discovery; normalizing it
       // keeps a locally pinned agent from looking like an incoming change.
-      const next = { ...agent, pinned: prior.pinned, runSettings: prior.runSettings };
+      const { logoUrl: _ignored, ...discovered } = agent;
+      const next = { ...discovered, pinned: prior.pinned, runSettings: prior.runSettings,
+        ...(prior.logoUrl === undefined ? {} : { logoUrl: prior.logoUrl }) };
       if (!ignoreHeartbeat) return !isDeepStrictEqual(prior, next);
       return !isDeepStrictEqual({ ...prior, updatedAt: "" }, { ...next, updatedAt: "" });
     };
@@ -1373,6 +1378,24 @@ export class WebStore {
   private withGeneration(agent: WebAgentSummary): WebAgentSummary {
     const generation = this.agentGenerations.get(agent.sourceId);
     return generation === undefined ? agent : { ...agent, generation };
+  }
+
+  setAgentLogo(sourceId: string, logo: AgentLogo | null): { agent: WebAgentSummary; changed: boolean } {
+    if (this.getAgent(sourceId) === undefined) {
+      throw new WebConsoleError("agent_not_found", "The selected agent is no longer available.", 404);
+    }
+    const result = logo === null
+      ? this.database.prepare("DELETE FROM agent_logos WHERE source_id = ?").run(sourceId)
+      : this.database.prepare(`INSERT INTO agent_logos (source_id, mime, digest, bytes) VALUES (?, ?, ?, ?)
+        ON CONFLICT(source_id) DO UPDATE SET mime = excluded.mime, digest = excluded.digest, bytes = excluded.bytes
+        WHERE agent_logos.digest <> excluded.digest`).run(sourceId, logo.mime, logo.digest, logo.bytes);
+    return { agent: this.getAgent(sourceId)!, changed: result.changes !== 0 };
+  }
+
+  getAgentLogo(sourceId: string, digest: string): AgentLogo | undefined {
+    return this.database.prepare(`SELECT l.mime, l.digest, l.bytes FROM agent_logos l
+      JOIN agents a ON a.source_id = l.source_id AND a.discovered = 1
+      WHERE l.source_id = ? AND l.digest = ?`).get(sourceId, digest) as unknown as AgentLogo | undefined;
   }
 
   setAgentPinned(sourceId: string, pinned: boolean): WebAgentSummary {
@@ -6001,13 +6024,14 @@ export class WebStore {
         SELECT d.event_id, d.subscription_id, d.status, d.attempts, d.next_attempt_at,
           d.last_status_code, d.last_error_code, d.created_at, d.updated_at, d.finished_at,
           e.id AS e_id, e.logical_key, e.kind, e.thread_id, e.source_id, e.title, e.body,
-          e.tag, e.topic, e.expires_at, e.created_at AS e_created_at,
+          e.tag, e.topic, e.expires_at, e.created_at AS e_created_at, l.digest AS logo_digest,
           s.id AS s_id, s.endpoint, s.endpoint_sha256, s.p256dh, s.auth, s.expiration_time,
           s.site_origin, s.key_fingerprint, s.state, s.created_at AS s_created_at,
           s.updated_at AS s_updated_at, s.disabled_at, s.last_success_at, s.last_error_at, s.last_error_code AS s_last_error_code
         FROM push_deliveries d
         JOIN push_events e ON e.id = d.event_id
         JOIN push_subscriptions s ON s.id = d.subscription_id
+        LEFT JOIN agent_logos l ON l.source_id = e.source_id
         WHERE d.status = 'pending' AND d.next_attempt_at <= ? AND e.expires_at > ? AND s.state = 'active'
           AND NOT EXISTS (
             SELECT 1 FROM process_job_wake_deliveries j
@@ -6056,6 +6080,7 @@ export class WebStore {
             last_error_code: row.s_last_error_code as string | null,
           }),
           attempts: row.attempts as number,
+          ...(typeof row.logo_digest === "string" ? { logoDigest: row.logo_digest } : {}),
         });
       }
       return claimed;
@@ -8100,6 +8125,7 @@ function threadSelectSql(suffix: string): string {
 function agentSelectSql(suffix: string): string {
   return `
     SELECT ${webTextColumns("agents", "a")},
+           l.digest AS logo_digest,
            o.model AS override_model,
            o.effort AS override_effort,
            o.context_1m AS override_context_1m,
@@ -8109,6 +8135,7 @@ function agentSelectSql(suffix: string): string {
            ) THEN 1 ELSE 0 END AS pinned
     FROM agents a
     LEFT JOIN agent_run_overrides o ON o.source_id = a.source_id
+    LEFT JOIN agent_logos l ON l.source_id = a.source_id
     ${suffix}
   `;
 }
@@ -8582,6 +8609,7 @@ function mapAgent(row: AgentRow): WebAgentSummary {
     label: row.label,
     status: row.status === "online" || row.status === "degraded" ? row.status : "offline",
     pinned: row.pinned === 1,
+    ...(row.logo_digest === null ? {} : { logoUrl: agentLogoUrl(row.source_id, row.logo_digest) }),
     ...(row.health === null ? {} : { health: row.health }),
     supportsAttachments: row.supports_attachments === 1,
     ...(row.supports_provider_auth === 1 ? { supportsProviderAuth: true } : {}),

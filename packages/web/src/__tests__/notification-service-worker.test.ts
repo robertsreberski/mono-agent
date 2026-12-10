@@ -246,3 +246,27 @@ describe("Web Push service worker", () => {
     expect(worker.clients.matchAll).toHaveBeenCalledWith({ type: "window", includeUncontrolled: true });
   });
 });
+
+
+it.each(["current", "wrong-origin", "stale", "show-rejected", "timeout"] as const)("shows the configured logo only when usable (%s)", async (mode) => {
+  const origin = "https://console.example.test";
+  const url = `${mode === "wrong-origin" ? "https://wrong.example.test" : origin}/api/v1/agents/alpha/logo/${"a".repeat(64)}`;
+  const handlers = new Map<string, WorkerHandler>();
+  const showNotification = vi.fn(async (_title: string, _options: { icon: string; badge: string }) => undefined);
+  if (mode === "show-rejected") showNotification.mockRejectedValueOnce(new Error("unavailable"));
+  const fetchMock = vi.fn(async (_input: string, init?: RequestInit) => {
+    if (mode === "timeout") await new Promise((_, reject) => init?.signal?.addEventListener("abort", reject, { once: true }));
+    return new Response(null, { status: mode === "stale" ? 404 : 200, headers: { "content-type": "image/png" } });
+  });
+  const self = { location: { origin }, registration: { showNotification }, addEventListener: (type: string, handler: WorkerHandler) => handlers.set(type, handler) };
+  const source = await readFile(new URL("../../webapp/public/notification-sw.js", import.meta.url), "utf8");
+  runInNewContext(source, { self, URL, Date, fetch: fetchMock, AbortController, setTimeout: (callback: () => void) => setTimeout(callback, 1), clearTimeout });
+  let work: Promise<unknown> | undefined;
+  handlers.get("push")?.({ data: { json: () => ({ web_push: 8030, notification: { title: "Fictional reply", icon: url } }) }, waitUntil: (value: Promise<unknown>) => { work = value; } });
+  await work;
+  if (mode === "wrong-origin") expect(fetchMock).not.toHaveBeenCalled();
+  else expect(fetchMock).toHaveBeenCalledWith(url, expect.objectContaining({ method: "HEAD", redirect: "error", credentials: "same-origin" }));
+  expect(showNotification.mock.calls.map(([, options]) => options.icon)).toEqual(mode === "current" ? [url]
+    : mode === "show-rejected" ? [url, "/icon-192.png"] : ["/icon-192.png"]);
+  expect(showNotification.mock.lastCall?.[1].badge).toBe("/badge-96.png");
+});

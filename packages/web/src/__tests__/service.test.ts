@@ -1,7 +1,9 @@
+import { request as httpRequest } from "node:http";
+import { logoPng } from "./agent-logo-fixture.js";
 import { parseNotificationRequest } from "../notification-ingress.js";
 import { randomUUID } from "node:crypto";
 import { startWebNotificationIngress } from "../notification-ingress.js";
-import { createWebConsoleToolClient } from "../notification-client.js";
+import { createWebAgentLogoClient, createWebConsoleToolClient } from "../notification-client.js";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -7973,6 +7975,7 @@ describe("authenticated console project callback", () => {
       expect(wakeBody?.metadata?.web).toMatchObject({ consoleProjects: { schema: 1 } });
       // Title writability stays interactive-only; this change covers console tools alone.
       expect(wakeBody?.metadata?.web).not.toHaveProperty("conversationTitle");
+      expect(wakeBody?.metadata?.web).not.toHaveProperty("agentLogo");
 
       // The wake turn holds a real turn-bound capability, not merely the hint.
       const turnId = service.store.activeTurn(thread.id)!.id;
@@ -7983,6 +7986,8 @@ describe("authenticated console project callback", () => {
       await expect(createWebConsoleToolClient({ sourceId: "agent-one", threadId: thread.id, turnId, datedSnippets: true },
         { stateDir: service.store.paths.root })).rejects.toMatchObject({ code: "console_tool_revoked" });
       await expect(createWebConsoleToolClient({ sourceId: "agent-one", threadId: thread.id, turnId, readConversation: true },
+        { stateDir: service.store.paths.root })).rejects.toMatchObject({ code: "console_tool_revoked" });
+      await expect(createWebAgentLogoClient({ sourceId: "agent-one", threadId: thread.id, turnId },
         { stateDir: service.store.paths.root })).rejects.toMatchObject({ code: "console_tool_revoked" });
       await expect(call({ operationId: randomUUID(), tool: "ReadConversation", args: { conversationId: thread.id } }))
         .rejects.toMatchObject({ code: "console_tool_unavailable" });
@@ -8318,3 +8323,63 @@ it("delivers an older agent's null-token process-job payload unchanged and never
     expect(bodies).toHaveLength(1);
   } finally { await service.stop(); }
 });
+
+
+it("binds binary logo writes to an active owner turn and rechecks during a real streamed request", async () => {
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const service = await createService({ fetchImpl: operatorFetch({
+    turns: () => new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }),
+  }) });
+  const ingress = await startWebNotificationIngress(service);
+  try {
+    const thread = service.createThread("agent-one");
+    await service.startTurn(thread.id, { text: "Use the mosaic logo" });
+    await waitFor(() => stream !== undefined);
+    const scope = { sourceId: "agent-one", threadId: thread.id, turnId: service.store.activeTurn(thread.id)!.id };
+    const options = { stateDir: service.store.paths.root };
+    const { token } = JSON.parse(await readFile(service.store.paths.notificationIngress, "utf8")) as { token: string };
+    const jsonUrl = new URL("/internal/v1/console-tools", ingress.url);
+    const logoUrl = new URL("/internal/v1/console-tools/agent-logo", ingress.url);
+    const issue = async (body: object) => fetch(jsonUrl, { method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const grant = async (body: object): Promise<string> => {
+      const response = await issue(body);
+      expect(response.status).toBe(200);
+      return (await response.json() as { capability: string }).capability;
+    };
+    const raw = (bearer: string, origin?: string) => fetch(logoUrl, { method: "PUT", body: logoPng(),
+      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/octet-stream", ...(origin ? { origin } : {}) } });
+    const legacy = await grant(scope);
+    const logo = await grant({ ...scope, agentLogo: true });
+    expect(logo).not.toBe(legacy);
+    expect((await raw(token)).status).toBe(403);
+    expect((await raw(legacy)).status).toBe(403);
+    expect((await raw(logo, logoUrl.origin)).status).toBe(403);
+    expect((await issue({ ...scope, sourceId: "beta", agentLogo: true })).status).toBe(403);
+    expect((await issue({ ...scope, turnId: "forged", agentLogo: true })).status).toBe(403);
+    expect((await issue({ ...scope, agentLogo: true, readConversation: true })).status).toBe(400);
+    expect((await fetch(jsonUrl, { method: "POST", headers: { authorization: `Bearer ${logo}`, "content-type": "application/json" },
+      body: JSON.stringify({ tool: "ListProjects", operationId: randomUUID(), args: {} }) })).status).toBe(403);
+    const write = await createWebAgentLogoClient(scope, options);
+    const current = await write(logoPng());
+    expect(service.store.getAgent("agent-one")?.logoUrl).toBe(current);
+    await expect(write(Buffer.from("invalid file"))).rejects.toMatchObject({ status: 415, message: expect.stringContaining("512 KiB") });
+    const checks = vi.spyOn(service, "assertConsoleToolTurn");
+    const replacement = logoPng(96, true);
+    const result = await new Promise<number>((resolveResult, reject) => {
+      const request = httpRequest(logoUrl, { method: "PUT", headers: { authorization: `Bearer ${logo}`, "content-type": "application/octet-stream" } }, (response) => {
+        response.resume(); response.on("end", () => resolveResult(response.statusCode!));
+      });
+      request.once("error", reject);
+      request.write(replacement.subarray(0, 12));
+      void (async () => {
+        await waitFor(() => checks.mock.calls.some(([item]) => item.kind !== "external" && item.agentLogo === true));
+        await service.cancelTurn(thread.id);
+        request.end(replacement.subarray(12));
+      })().catch((error) => { request.destroy(); reject(error); });
+    });
+    expect(result).toBe(403);
+    expect(service.store.getAgent("agent-one")?.logoUrl).toBe(current);
+    await expect(write(replacement)).rejects.toMatchObject({ status: 403 });
+  } finally { try { stream?.close(); } catch { /* already settled */ } await ingress.stop(); await service.stop(); }
+}, 10_000);

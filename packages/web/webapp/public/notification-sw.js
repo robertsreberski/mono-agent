@@ -1,4 +1,5 @@
 const NOTIFICATION_SW_VERSION = 2;
+const DEFAULT_NOTIFICATION_ICON = "/icon-192.png";
 const SELECT_THREAD_MESSAGE = "mono-agent:select-thread";
 const SUBSCRIPTION_REPAIR_DELAYS_MS = [0, 1_000, 3_000];
 
@@ -24,12 +25,13 @@ self.addEventListener("push", (event) => {
     const threadId = typeof data.threadId === "string" ? data.threadId : undefined;
     const navigate = sameOriginNavigate(notification.navigate, threadId);
     const tag = boundedText(notification.tag, `mono-agent-${Date.now()}`);
-    await self.registration.showNotification(title, {
+    const icon = await notificationAgentIcon(notification.icon);
+    const options = {
       body,
       tag,
       renotify: threadId !== undefined && tag === `mono-agent-thread-${threadId}`,
       silent: notification.silent === true,
-      icon: "/icon-192.png",
+      icon,
       // Android renders `badge` from the alpha channel alone, so it must be a
       // transparent-background silhouette; the opaque icon flattens to a white square.
       badge: "/badge-96.png",
@@ -40,7 +42,12 @@ self.addEventListener("push", (event) => {
         ...(threadId === undefined ? {} : { threadId }),
         url: navigate,
       },
-    });
+    };
+    try { await self.registration.showNotification(title, options); }
+    catch (error) {
+      if (icon === DEFAULT_NOTIFICATION_ICON) throw error;
+      await self.registration.showNotification(title, { ...options, icon: DEFAULT_NOTIFICATION_ICON });
+    }
     if (threadId !== undefined) {
       // The focused console might already be reading this thread when a push
       // arrives too late to acknowledge. Let the page recheck its reading state.
@@ -96,6 +103,26 @@ self.addEventListener("notificationclick", (event) => {
     await self.clients.openWindow(url);
   })());
 });
+
+// Keep URL/response checks aligned with the page's notification-icon.ts.
+async function notificationAgentIcon(value) {
+  const origin = self.location.origin;
+  if (typeof value !== "string" || value.length > 1024) return DEFAULT_NOTIFICATION_ICON;
+  let timeout;
+  try {
+    const url = new URL(value, origin);
+    if (url.origin !== origin || !["http:", "https:"].includes(url.protocol) || url.username || url.password
+      || url.search || url.hash || !/^\/api\/v1\/agents\/[^/]+\/logo\/[a-f0-9]{64}$/u.test(url.pathname)) return DEFAULT_NOTIFICATION_ICON;
+    const controller = new AbortController();
+    timeout = setTimeout(() => controller.abort(), 1200);
+    const response = await fetch(url.href, {
+      method: "HEAD", cache: "no-store", credentials: "same-origin", redirect: "error", signal: controller.signal,
+    });
+    if (response.ok && /^(?:image\/(?:png|jpeg|webp))$/u.test(response.headers.get("content-type") ?? "")) return url.href;
+  } catch { /* Notification delivery is independent of the logo. */ }
+  finally { if (timeout !== undefined) clearTimeout(timeout); }
+  return DEFAULT_NOTIFICATION_ICON;
+}
 
 function sameOriginNavigate(value, threadId) {
   let target;

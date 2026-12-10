@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { WEB_STORAGE_SCHEMA_VERSION } from "../store-migrations.js";
 import { WebStore } from "../store.js";
 import type { WebAgentSummary } from "../contracts.js";
 import * as costs from "../message-cost.js";
@@ -105,7 +106,7 @@ describe("indexed usage analytics store", () => {
       f.store.close(); f.db.exec("DROP INDEX messages_usage_range; PRAGMA user_version=43");
       const reopened = await WebStore.open({ stateDir: f.root }); stores.push(reopened);
       expect(f.db.prepare("SELECT name FROM sqlite_master WHERE name='messages_usage_range'").get()).toBeTruthy();
-      expect((f.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(45);
+      expect((f.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(WEB_STORAGE_SCHEMA_VERSION);
     } finally { f.db.close(); }
   });
   it("rejects invalid zones/ranges and aborted queries", async () => {

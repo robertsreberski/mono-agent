@@ -194,6 +194,8 @@ export interface WebAgentSummary {
   readonly label: string;
   readonly status: WebAgentStatus;
   readonly pinned?: boolean;
+  /** Current console-owned agent image, on this console’s origin. */
+  readonly logoUrl?: string;
   readonly health?: string;
   readonly supportsAttachments: boolean;
   /**

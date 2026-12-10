@@ -2,6 +2,49 @@
   "version": 1,
   "fixtures": [
     {
+      "name": "agent-with-logo",
+      "type": "ApiAgent",
+      "value": {
+        "agent": {
+          "sourceId": "agent-example",
+          "label": "Example agent",
+          "status": "offline",
+          "supportsAttachments": false,
+          "runSettings": {
+            "config": {},
+            "override": null,
+            "effective": {
+              "modelSource": "config",
+              "effortSource": "config"
+            }
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "logoUrl": "/api/v1/agents/agent-example/logo/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      }
+    },
+    {
+      "name": "agent-without-logo",
+      "type": "ApiAgent",
+      "value": {
+        "agent": {
+          "sourceId": "agent-example",
+          "label": "Example agent",
+          "status": "offline",
+          "supportsAttachments": false,
+          "runSettings": {
+            "config": {},
+            "override": null,
+            "effective": {
+              "modelSource": "config",
+              "effortSource": "config"
+            }
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z"
+        }
+      }
+    },
+    {
       "name": "console-appearance-patch",
       "type": "ApiPatchConsoleAppearance",
       "value": {

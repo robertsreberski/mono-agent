@@ -613,6 +613,28 @@ Bare `mono-agent web` reports status and usable URLs; it does not implicitly
 start or mutate the service. Use `mono-agent web run` for a foreground process
 or `--loopback` to bind only `127.0.0.1`.
 
+### Agent logos
+
+Open **Settings → Agent → About this agent → Logo** to choose, preview, save or
+remove a logo. Use a static PNG, JPEG or WebP no larger than 512 KiB (524288
+bytes) and 1024 × 1024 pixels. A square image (for example 192 × 192) works well.
+The console inspects image headers, without decoding or resizing pixels. A
+listed offline agent can still be edited; no restart is needed.
+
+Logos are stored per agent in the console’s SQLite database. Dashboard agent
+chips and running conversations fall back to initials when no logo can be
+shown. Web notifications use the logo where supported; some platforms always
+show the installed app’s icon. Console appearance, install icons, the favicon
+and the notification badge are not affected.
+
+The web API exposes the optional versioned `logoUrl` in agent summaries.
+`PUT /api/v1/agents/:id/logo` takes raw raster bytes with the matching image
+Content-Type; `DELETE` clears the logo. Both require the exact console origin.
+`GET` and `HEAD` serve only the current asset at the versioned URL. Rejected
+writes leave the current logo intact. The agent can set or replace its own logo
+with [`SetAgentLogo`](../../docs/tools/mcp.md#setagentlogo-web-console-identity);
+only the operator can clear it.
+
 ### Console appearance
 
 Open **Settings → Console → Appearance** to change the console name, theme, or
@@ -1580,6 +1602,8 @@ ACP_BRIDGE_DISCOVERY_SCHEMA
 ACP_BRIDGE_SOURCE_SCHEMA
 ACP_BRIDGE_VERSION
 ACP_PROTOCOL_VERSION
+AGENT_LOGO_FORMATS
+AGENT_LOGO_MAX_BYTES
 AcpBridgeDiscovery
 AcpBridgeSourceDescriptor
 AcpBridgeSourceHealth
@@ -1754,6 +1778,7 @@ WebVoiceConfig
 WebWakeSchedule
 WebWakeScheduleDefinition
 beginWebExternalTurn
+createWebAgentLogoClient
 createWebConsoleToolClient
 defaultTraceRegistryDir
 defaultWebStateDir

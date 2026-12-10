@@ -195,7 +195,7 @@ const settingsCommands = [
   { id: "usage", leaf: "usage", label: "Settings: Usage analytics", aliases: "quota usage history cost spend tokens", icon: "activity", agent: true },
   { id: "capabilities", leaf: "capabilities", label: "Settings: Capabilities", aliases: "advanced setup readiness enable features", icon: "settings", agent: true },
   { id: "restart", leaf: "agent", label: "Settings: Restart & status", aliases: "relaunch agent health last operation", icon: "settings", agent: true },
-  { id: "agent-about", leaf: "agent-about", label: "Settings: About this agent", aliases: "agent build version commit source", icon: "agent", agent: true },
+  { id: "agent-about", leaf: "agent-about", label: "Settings: About this agent", aliases: "agent build version commit source logo image", icon: "agent", agent: true },
   { id: "console-about", leaf: "console-about", label: "Settings: About this console", aliases: "console build version commit", icon: "settings", agent: false },
   { id: "browser-data", leaf: "browser-data", label: "Settings: Data & cache", aliases: "this browser data mode lean full auto cache clear cached data", icon: "activity", agent: false },
   { id: "browser-notifications", leaf: "browser-notifications", label: "Settings: Notifications", aliases: "this browser push notifications alerts permission notification bell", icon: "bell", agent: false },

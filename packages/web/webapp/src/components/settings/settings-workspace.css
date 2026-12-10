@@ -375,3 +375,15 @@ h1.settings-directory-title { outline: 0; }
   .settings-page .browser-data-modes .wake-segment { min-height: var(--settings-hit-height); border-radius: 9px; font-size: 12.5px; }
   .browser-cache-confirm .settings-button { min-height: 44px; }
 }
+
+.settings-logo-group { padding: 14px; }
+.settings-logo-title { margin: 0 0 10px; font-size: 14px; }
+.settings-logo-body { display: flex; gap: 12px; align-items: flex-start; }
+.settings-logo-tile { display: grid; place-items: center; flex: none; width: 60px; height: 60px; border-radius: 12px; background: var(--app-bg); color: var(--text); font-weight: 700; }
+.settings-logo-controls { display: grid; min-width: 0; gap: 8px; align-items: start; }
+.settings-logo-controls p { margin: 0; }
+.settings-logo-controls label { font-size: 12px; font-weight: 600; }
+.settings-logo-controls input { min-width: 0; max-width: 100%; font-size: 12px; }
+.settings-logo-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.settings-logo-controls [role="status"]:empty { position: absolute; }
+.settings-logo-actions [aria-disabled="true"] { opacity: 0.5; cursor: default; }

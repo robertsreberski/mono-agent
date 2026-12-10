@@ -21,11 +21,13 @@ export type { WebStatePathOptions, WebStatePaths } from "./state-paths.js";
 export {
   beginWebExternalTurn,
   createWebConsoleToolClient,
+  createWebAgentLogoClient,
   deliverWebNotification,
   markWebExternalConversationGone,
   resolveWebExternalProjectDestination,
   syncWebExternalConversations,
 } from "./notification-client.js";
+export { AGENT_LOGO_MAX_BYTES, AGENT_LOGO_FORMATS } from "./agent-logo.js";
 export { withProjectContext } from "./project-context.js";
 export type { ProjectContextSource } from "./project-context.js";
 export type {

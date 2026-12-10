@@ -10869,6 +10869,10 @@
         "pinned": {
           "type": "boolean"
         },
+        "logoUrl": {
+          "type": "string",
+          "description": "Current console-owned agent image, on this console’s origin."
+        },
         "health": {
           "type": "string"
         },

@@ -228,6 +228,16 @@ including captured plain-text tool results and values referenced by pack
 `Tool evidence id` records—not all managed-tool outputs. Use `scope: "tools"`
 for managed-tool calls/results, and `scope: "runs"` for settlement and recovery.
 
+## `SetAgentLogo`: web console identity
+
+Call `SetAgentLogo({ path })` only when the user asks the agent to change its
+logo. Pass a regular static PNG, JPEG or WebP in the agent’s workspace; files
+must fit within 512 KiB (524288 bytes) and 1024 × 1024 pixels. Resize or
+re-export a file that exceeds those limits. Private state and linked files
+are not accepted. The tool is available only in an ordinary owner web turn
+with a compatible console and permitted [tool policy](./policy.md#setagentlogo).
+It replaces any existing logo; only the operator can remove it in Settings.
+
 ## `SetConversationTitle`: web conversation naming
 
 `SetConversationTitle` is an app-owned request-scoped MCP tool, not an entry in

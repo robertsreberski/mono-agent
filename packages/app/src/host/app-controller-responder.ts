@@ -7,6 +7,7 @@ import { createSuggestRepliesService, isSuggestRepliesToolAllowed } from "../req
 import { trackResponderActivity, type WorkerActivityTracker } from "../durable-state/worker-activity.js";
 import { createProviderUsageRuntimeExtension } from "../providers/provider-usage-tool.js";
 import { readJsonSection, readSettingsJson, type ProviderUsageOperator } from "@mono-agent/contracts";
+import { createSetAgentLogoRuntimeExtension, isSetAgentLogoToolAllowed } from "../request-tools/agent-logo.js";
 import { createConsoleProjectsRuntimeExtension } from "../request-tools/console-projects.js";
 import { resolve } from "node:path";
 
@@ -308,6 +309,9 @@ export async function buildResponder(
   const runtimeOptionsForRequest = composeRuntimeOptionExtensions([
     usage === undefined ? undefined : createProviderUsageRuntimeExtension(usage, coreConfig.tools),
     conversationTitleExtension,
+    observabilityContext.sourceId === undefined || !isSetAgentLogoToolAllowed(coreConfig.tools) ? undefined
+      : createSetAgentLogoRuntimeExtension({ sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
+        workspace: coreConfig.runtime.workspace, privateRoots: [...replyArtifactPrivateRoots, coreConfig.artifacts.dir] }),
     restartProposals?.extension,
     suggestedReplies?.extension,
     consoleProjectsExtension,

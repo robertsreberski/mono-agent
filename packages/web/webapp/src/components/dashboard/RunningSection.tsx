@@ -1,3 +1,4 @@
+import { AgentMark } from "./AgentMark";
 import { shortModelName } from "../route-label";
 import { costAmount, knownCostAmount } from "../../../../src/cost-wire.js";
 import { formatUsageCost, formatUsd } from "../../usage";
@@ -10,7 +11,6 @@ import { ProjectTag } from "../project/ProjectTag";
 import { RouteBadge } from "../RouteBadge";
 import { relativeTime } from "../time";
 import {
-  agentInitials,
   runningCardPending,
   runningCardStatus,
   RUNNING_CARDS_PER_AGENT,
@@ -51,7 +51,7 @@ function RunningCard({
       aria-label={`Open ${thread.title} on ${agent.label}${project ? `, in project ${project.name}` : ""}${awaitingInput ? `, ${INPUT_REQUIRED}` : ""}`}
       onClick={() => onOpen(thread)}
     >
-      <span className="running-card-agent" aria-hidden="true">{agentInitials(agent.label)}</span>
+      <AgentMark className="running-card-agent" label={agent.label} url={agent.logoUrl} />
       <span className="running-card-copy">
         <span className="running-card-title">{thread.title}</span>
         <span className="running-card-status-line" id={`${activityId}-status`}>

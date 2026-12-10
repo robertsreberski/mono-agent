@@ -15,6 +15,7 @@ import { BrowserDataSection, BrowserNotificationsSection } from "../settings/Bro
 import { SettingsAgentPicker } from "../settings/SettingsAgentPicker";
 import { Icon } from "../Icon";
 import { runningCountFor } from "../running-count";
+import { AgentLogoSettings } from "./AgentLogoSettings";
 import { AgentAbout, AgentPinRow, AgentSection, BuildRow } from "./AgentSection";
 import { NewConversationsSection } from "./NewConversationsSection";
 import { ProvidersSection } from "./ProvidersSection";
@@ -58,7 +59,7 @@ const leaves = {
   usage: { scope: "Agent", title: "Usage analytics", summary: "Review quota history, model usage and conversation costs for this agent." },
   capabilities: { scope: "Agent", title: "Capabilities", summary: null },
   agent: { scope: "Agent", title: "Restart & status", summary: "Restart this agent and review its latest operation." },
-  "agent-about": { scope: "Agent", title: "About this agent", summary: "The running agent build, source and supported features." },
+  "agent-about": { scope: "Agent", title: "About this agent", summary: "The agent logo, running build, source and supported features." },
   console: { scope: "Console", title: "Appearance", summary: null },
   updates: { scope: "Console", title: "Updates", summary: "Check for updates and manage the builds running on this host." },
   "console-about": { scope: "Console", title: "About this console", summary: "The build serving this console across all agents." },
@@ -390,7 +391,10 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
               ? <button className="settings-button" type="button" onClick={onOpenAutomations}>Open Automations</button>
               : <span className="settings-row-note">For live job controls, open Automations from this agent’s dashboard.</span>)
               : <RelatedSettingsLink sourceId={agent.sourceId} leaf={leaf} onNavigate={navigate}>{label}</RelatedSettingsLink>} />}
-          {section === "agent-about" && agent && <AgentAbout agent={agent} consoleBuild={consoleBuild} includeConsoleBuild={false} />}
+          {section === "agent-about" && agent && <>
+            <AgentAbout agent={agent} consoleBuild={consoleBuild} includeConsoleBuild={false} />
+            <AgentLogoSettings key={agent.sourceId} agent={agent} />
+          </>}
           {section === "console" && <div className="console-appearance appearance-pane"><ConsoleAppearanceFields draft={appearance} embedded /></div>}
           {section === "updates" && <HostUpdatesScreen layout={layout} onClose={onClose} embedded />}
           {section === "console-about" && <><div className="settings-group"><BuildRow label="Console build" build={consoleBuild} /></div><button type="button" className="settings-button" onClick={() => navigate("updates")}>View updates</button></>}

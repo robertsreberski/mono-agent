@@ -916,6 +916,19 @@ export const api = {
     return result.agent;
   },
 
+  putAgentLogo: (sourceId: string, file: File) => withRequestTimeout(15_000, (signal) => request<{ agent: AgentSummary }>(
+    `/api/v1/agents/${encodeURIComponent(sourceId)}/logo`, {
+      method: "PUT", body: file, signal,
+      headers: { "Content-Type": file.type, "X-Mono-Agent-Web-Origin": window.location.origin },
+    },
+  )).then(({ agent }) => agent),
+
+  deleteAgentLogo: (sourceId: string) => withRequestTimeout(15_000, (signal) => request<{ agent: AgentSummary }>(
+    `/api/v1/agents/${encodeURIComponent(sourceId)}/logo`, {
+      method: "DELETE", signal, headers: { "X-Mono-Agent-Web-Origin": window.location.origin },
+    },
+  )).then(({ agent }) => agent),
+
   setAgentRunDefaults: async (
     sourceId: string,
     input: { readonly model: string | null; readonly effort: string | null; readonly context1M?: boolean | null },

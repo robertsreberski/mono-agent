@@ -29,6 +29,7 @@ import {
 import express, { type NextFunction, type Request, type Response } from "express";
 
 import { WEB_MAX_TURN_TEXT_CHARACTERS, type WebThreadNotificationTriggerKind } from "./contracts.js";
+import { readAgentLogoBody } from "./agent-logo.js";
 import { resolveWebErrorResponse, WebConsoleError } from "./errors.js";
 import { collectKnownWebSecrets, createSecretSafeWebLogger, redactWebErrorMessage } from "./log-redaction.js";
 import type { WebService, WebServiceLogger } from "./service.js";
@@ -148,6 +149,9 @@ export async function startWebNotificationIngress(
     if (presented === undefined || (!bearerTokensEqual(presented, token) && capability === undefined)) {
       res.status(401).json({ error: { code: "unauthorized", message: "Unauthorized." } }); return;
     }
+    if (capability?.scope.kind !== "external" && capability?.scope.agentLogo === true) {
+      res.status(403).json({ error: { code: "console_tool_forbidden", message: "This capability only sets an agent logo." } }); return;
+    }
     res.locals.consoleScope = capability?.scope;
     next();
   }, express.json({ limit: 16 * 1024, strict: true }), (req, res, next) => {
@@ -156,7 +160,8 @@ export async function startWebNotificationIngress(
       if (body === undefined) throw new WebConsoleError("invalid_console_tool", "Invalid request.", 400);
       pruneCapabilities();
       if (res.locals.consoleScope === undefined) {
-        if (Object.keys(body).some((key) => !["sourceId", "threadId", "turnId", "datedSnippets", "readConversation"].includes(key))
+        if (Object.keys(body).some((key) => !["sourceId", "threadId", "turnId", "datedSnippets", "readConversation", "agentLogo"].includes(key))
+          || (body.agentLogo !== undefined && (body.agentLogo !== true || body.datedSnippets !== undefined || body.readConversation !== undefined))
           || (body.datedSnippets !== undefined && body.datedSnippets !== true)
           || (body.readConversation !== undefined && body.readConversation !== true)
           || [body.sourceId, body.threadId, body.turnId].some((item) => typeof item !== "string" || item.length === 0 || item.length > 128)) {
@@ -166,7 +171,8 @@ export async function startWebNotificationIngress(
         service.assertConsoleToolTurn(scope);
         const existing = [...capabilities].find(([, { scope: item }]) => item.kind !== "external"
           && item.sourceId === scope.sourceId && item.threadId === scope.threadId && item.turnId === scope.turnId
-          && item.datedSnippets === scope.datedSnippets && item.readConversation === scope.readConversation);
+          && item.datedSnippets === scope.datedSnippets && item.readConversation === scope.readConversation
+          && item.agentLogo === scope.agentLogo);
         if (existing !== undefined) { res.json({ capability: existing[0] }); return; }
         res.json({ capability: mint(scope) }); return;
       }
@@ -185,6 +191,27 @@ export async function startWebNotificationIngress(
       });
       res.json({ result });
     } catch (error) { next(error); }
+  });
+
+  function requireLogoGrant(req: Request): WebConsoleToolScope {
+    const presented = readAuthorizationBearer(req.header("authorization"));
+    const scope = presented === undefined ? undefined : capabilities.get(presented)?.scope;
+    if (stopPromise !== undefined || scope === undefined || scope.kind === "external" || scope.agentLogo !== true) {
+      throw new WebConsoleError("console_tool_revoked", "A current agent logo grant is required.", 403);
+    }
+    service.assertConsoleToolTurn(scope);
+    return scope;
+  }
+  app.put("/internal/v1/console-tools/agent-logo", (req, res, next) => {
+    if (!localOnly(req, res)) return;
+    requireLogoGrant(req);
+    next();
+  }, readAgentLogoBody(true), (req, res) => {
+    const scope = requireLogoGrant(req);
+    // No target, path or MIME hint comes from the caller. Recheck after the
+    // asynchronous upload and again after validation, immediately before commit.
+    const agent = service.putAgentLogo(scope.sourceId, req.body, undefined, () => { requireLogoGrant(req); });
+    res.json({ logoUrl: agent.logoUrl });
   });
 
   // The capability itself authorizes its own revocation; revoking twice is a no-op.

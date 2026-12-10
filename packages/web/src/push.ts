@@ -9,6 +9,7 @@ import webPush, {
   type Urgency,
 } from "web-push";
 
+import { agentLogoUrl } from "./agent-logo.js";
 import { WebConsoleError } from "./errors.js";
 import { INPUT_NEEDED_MARKER, notificationThreadTag } from "./notification-format.js";
 import {
@@ -163,9 +164,11 @@ export function webPushPayload(
   delivery: ClaimedWebPushDelivery,
   title: string,
   body: string,
+  includeIcon = true,
 ): string {
   const navigate = new URL("/", delivery.subscription.siteOrigin);
   if (delivery.event.threadId !== undefined) navigate.searchParams.set("thread", delivery.event.threadId);
+  const icon = includeIcon ? notificationLogo(delivery, navigate.origin) : undefined;
   return JSON.stringify({
     web_push: 8030,
     notification: {
@@ -173,6 +176,7 @@ export function webPushPayload(
       body,
       navigate: navigate.href,
       silent: false,
+      ...(icon === undefined ? {} : { icon }),
       tag: delivery.event.tag,
       ...(delivery.event.threadId !== undefined && delivery.event.tag === notificationThreadTag(delivery.event.threadId)
         ? { renotify: true }
@@ -185,6 +189,14 @@ export function webPushPayload(
       },
     },
   });
+}
+
+function notificationLogo(delivery: ClaimedWebPushDelivery, origin: string): string | undefined {
+  const { event, logoDigest } = delivery;
+  if (event.kind === "test" || !event.sourceId || logoDigest === undefined || !/^[a-f0-9]{64}$/u.test(logoDigest)
+    || event.sourceId === "." || event.sourceId === ".." || !/^https?:\/\//u.test(origin)) return undefined;
+  const icon = new URL(agentLogoUrl(event.sourceId, logoDigest), origin).href;
+  return icon.length <= 1024 ? icon : undefined;
 }
 
 export function webPushUrgency(kind: StoredWebPushEvent["kind"], title?: string): Urgency {
@@ -207,9 +219,22 @@ export async function sendWebPushPinned(
   const nowSeconds = Math.floor(Date.now() / 1_000);
   const expirySeconds = Math.floor(new Date(delivery.event.expiresAt).getTime() / 1_000);
   const ttl = Math.max(0, expirySeconds - nowSeconds);
+  const details = fitWebPushRequest(delivery, validated.endpoint, identity, subject, ttl);
+  const pinned = validated.addresses[0];
+  if (pinned === undefined) throw invalidSubscription("The push endpoint has no safe address.");
+  return await performPinnedRequest(validated.url, pinned, details.headers, details.body, signal);
+}
+
+/** Apply the encrypted budget before any network transport. */
+export function fitWebPushRequest(
+  delivery: ClaimedWebPushDelivery, endpoint: string, identity: WebPushIdentity, subject: string, ttl: number,
+) {
   let title = delivery.event.title;
   let body = delivery.event.body;
-  let details = webPushRequestDetails(delivery, validated.endpoint, identity, subject, ttl, title, body);
+  let details = webPushRequestDetails(delivery, endpoint, identity, subject, ttl, title, body, true);
+  if ((details.body === null || details.body.byteLength > MAX_ENCRYPTED_PAYLOAD_BYTES) && delivery.logoDigest !== undefined) {
+    details = webPushRequestDetails(delivery, endpoint, identity, subject, ttl, title, body, false);
+  }
   while (details.body === null || details.body.byteLength > MAX_ENCRYPTED_PAYLOAD_BYTES) {
     const bodyLength = [...body].length;
     const titleLength = [...title].length;
@@ -222,7 +247,7 @@ export async function sendWebPushPinned(
     } else {
       break;
     }
-    details = webPushRequestDetails(delivery, validated.endpoint, identity, subject, ttl, title, body);
+    details = webPushRequestDetails(delivery, endpoint, identity, subject, ttl, title, body, false);
   }
   if (details.body === null || details.body.byteLength > MAX_ENCRYPTED_PAYLOAD_BYTES) {
     throw new WebConsoleError(
@@ -231,9 +256,7 @@ export async function sendWebPushPinned(
       500,
     );
   }
-  const pinned = validated.addresses[0];
-  if (pinned === undefined) throw invalidSubscription("The push endpoint has no safe address.");
-  return await performPinnedRequest(validated.url, pinned, details.headers, details.body, signal);
+  return { headers: details.headers, body: details.body };
 }
 
 export class WebPushDispatcher {
@@ -497,6 +520,7 @@ function webPushRequestDetails(
   ttl: number,
   title: string,
   body: string,
+  includeIcon: boolean,
 ) {
   return webPush.generateRequestDetails(
     {
@@ -504,7 +528,7 @@ function webPushRequestDetails(
       ...(delivery.subscription.expirationTime === undefined ? {} : { expirationTime: delivery.subscription.expirationTime }),
       keys: { p256dh: delivery.subscription.p256dh, auth: delivery.subscription.auth },
     },
-    webPushPayload(delivery, title, body),
+    webPushPayload(delivery, title, body, includeIcon),
     {
       TTL: ttl,
       contentEncoding: "aes128gcm",
