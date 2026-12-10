@@ -171,6 +171,8 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   const showEditor = editor.snapshot !== undefined && (supportsEditor || editor.count > 0 || editor.flight !== undefined);
   const showB1aRecovery = supportsEditor || editor.flight !== undefined || editor.saving;
   const b1aRecovery = showB1aRecovery && (agent.status !== "offline" || !compoundWaiting) ? <AgentSettingsRecovery editor={editor} /> : null;
+  const memory = snapshot?.cards.find(({ id }) => id === "memory");
+  const memoryMode = memory?.variants?.find(({ id }) => id === memory.selectedVariant)?.title;
   const display = agent.status === "online" ? snapshot : null;
   const notice = agent.status === "offline" ? (compoundWaiting ? null : "This agent is offline. Capability status is unavailable; no readiness is assumed.")
     : agent.status === "degraded" ? "This agent’s connection is degraded. Capability status cannot be confirmed; check the connection and try again. No readiness is assumed."
@@ -263,7 +265,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
       control={(node, field) => {
         if (field.disposition === "expanded") {
           const group = editor.groups.find((group) => group.fields.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === field.value));
-          return group ? <ExpandedCapability key={`${agent.sourceId}:${group.revision}:${field.value}`} capability={field.value} snapshot={group} editor={editor} catalog={catalog} jump={jump} /> : null;
+          return group ? <ExpandedCapability key={`${agent.sourceId}:${group.revision}:${field.value}`} capability={field.value} snapshot={group} editor={editor} catalog={catalog} label={agent.label} {...(memoryMode === undefined ? {} : { memoryMode })} jump={jump} /> : null;
         }
         if (field.disposition === "setting") {
           const setting = editor.snapshot?.fields.find((item) => item.id === field.fieldId);

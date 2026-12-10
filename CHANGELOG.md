@@ -15,7 +15,9 @@
 
 - Edit delegation profiles and model choices, persistent helpers, peers, tool
   access, and sandbox settings in Capabilities. Review what Save or Undo changes
-  before confirming; settings still apply only at the next start.
+  before confirming; settings still apply only at the next start. Helper tool
+  grants and removed sandbox protections appear in Review. An unavailable
+  group does not hide the rest of the editor.
 
 - Update all running services, a single agent, or just the console from
   **Settings → Console → Updates** on a managed macOS source checkout. Confirm

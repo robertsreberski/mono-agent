@@ -177,17 +177,25 @@ export function editableCapabilityGroups(groups: ReturnType<typeof capabilityGro
 }
 
 export function expandedCapabilityGroups(groups: ReturnType<typeof capabilityGroups>, editor: AgentSettingsEditor): ReturnType<typeof capabilityGroups> {
-  if (!editor.groups.length) return groups;
+  if (!editor.groups.length && !Object.keys(editor.groupFailures).length) return groups;
   const projected = editor.groups.flatMap((group) => group.fields);
   return groups.map((group) => {
     if (group.id !== "delegation-background" && group.id !== "tools-web") return group;
     const nodes = [...group.nodes];
     if (group.id === "tools-web" && projected.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === "files-history")) {
-      nodes.splice(1, 0, { id: "files-history", label: "Files and history", purpose: "File-tool folders and retained conversation evidence.", fields: [], state: "configured" });
+      nodes.splice(1, 0, { id: "files-history", label: "Files and history", purpose: "Folders the file tools may use, and access to earlier conversations.", fields: [], state: "configured" });
     }
     return { ...group, nodes: nodes.map((node): CapabilityNode => {
       const capability = (Object.keys(expandedNodes) as SettingsV2Capability[]).find((key) => expandedNodes[key] === node.id);
       if (!capability) return node;
+      const failedGroup = capability === "sandbox" ? "sandbox" : group.id === "delegation-background" ? "delegation" : "tools";
+      const failure = editor.groupFailures[failedGroup];
+      if (failure !== undefined) {
+        const description = failure === "changed" ? "This group changed during the read. Refresh settings to review it."
+          : failure === "too-large" ? "This group exceeds the editor’s response limit. Use manual setup."
+          : "Editing is unavailable for this group. Refresh settings or use manual setup.";
+        return { ...node, state: "unavailable", next: description, fields: node.fields.filter((field) => field.disposition !== "action") };
+      }
       const fields = projected.filter(({ id }) => SETTINGS_V2_FIELDS[id][1] === capability);
       if (!fields.length) return node;
       const dirty = fields.filter(({ id }) => editor.expanded[id] !== undefined).length;

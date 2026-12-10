@@ -63,10 +63,10 @@ export type SettingsV2Edit = { readonly kind: "unset"; readonly field: SettingsV
   | { readonly kind: "rows"; readonly field: SettingsV2Field; readonly rows: readonly SettingsV2RowEdit[] };
 export type SettingsV2Value = { readonly state: "unset" | "invalid" } | { readonly state: "oversized"; readonly count: number }
   | { readonly state: "value"; readonly value: SettingsV2Scalar | readonly SettingsV2Row[] };
-const reasons = ["protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "opaque-value", "collection-too-large"] as const;
+const reasons = ["protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "opaque-value", "collection-too-large"] as const;
 const targets = ["memory", "tool-policy", "sandbox", "mcp"] as const;
 export interface SettingsV2Unavailable { readonly code: typeof reasons[number]; readonly target?: typeof targets[number] }
-export interface SettingsV2Projection { readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly unavailable?: SettingsV2Unavailable }
+export interface SettingsV2Projection { readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly defaultTokens?: readonly string[]; readonly unavailable?: SettingsV2Unavailable }
 export interface SettingsV2Sandbox {
   readonly configured: "native" | "off" | "omitted";
   readonly effective: "native" | "off" | "blocked" | "unsafe-host-process" | "unprobed";
@@ -186,7 +186,12 @@ export function parseSettingsV2Edit(raw: unknown): SettingsV2Edit {
   const id = field(r.field);
   const kind = SETTINGS_V2_FIELDS[id][2];
   if (r.kind === "unset" && !has(r, "value") && !has(r, "rows")) return { kind: "unset", field: id };
-  if (r.kind === "set" && !settingsV2Rows(kind) && !has(r, "rows")) return { kind: "set", field: id, value: scalar(r.value, kind, false) as SettingsV2Scalar };
+  if (r.kind === "set" && !settingsV2Rows(kind) && !has(r, "rows")) {
+    const value = scalar(r.value, kind, false) as SettingsV2Scalar;
+    if (id === "sandbox.denyWrite" && (value as readonly string[]).some((pattern) => pattern !== pattern.trim() || /[\\:]/u.test(pattern)
+      || pattern.split("/").some((part) => part === "" || part === "." || part === ".."))) return invalid();
+    return { kind: "set", field: id, value };
+  }
   if (r.kind !== "rows" || !settingsV2Rows(kind) || has(r, "value")) return invalid();
   const rows = entries(r.rows).map((item) => {
     const row = object(item, ["handle", "cells"]);
@@ -248,10 +253,12 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
   const group = parseSettingsV2Group(r.group);
   const expected = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group);
   const fields = entries(r.fields, expected.length).map((rawField) => {
-    const f = object(rawField, ["id", "saved", "unavailable"]);
+    const f = object(rawField, ["id", "saved", "defaultTokens", "unavailable"]);
     const id = choice(f.id, expected);
     const reason = f.unavailable === undefined ? undefined : object(f.unavailable, ["code", "target"]);
-    return { id, saved: parseSettingsV2Value(id, f.saved), ...(reason === undefined ? {} : { unavailable: {
+    if (f.defaultTokens !== undefined && id !== "sandbox.denyWrite") return invalid();
+    return { id, saved: parseSettingsV2Value(id, f.saved),
+      ...(f.defaultTokens === undefined ? {} : { defaultTokens: entries(f.defaultTokens).map((token) => text(token)) }), ...(reason === undefined ? {} : { unavailable: {
       code: choice(reason.code, reasons), ...(reason.target === undefined ? {} : { target: choice(reason.target, targets) }),
     } }) };
   });

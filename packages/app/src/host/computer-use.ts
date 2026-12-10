@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join, resolve, win32 } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 
 import { loadToolPolicyFromJsonFileSync, type ToolPolicyInput } from "@mono-agent/conversation";
 import { MonoAgentConfigError, type MonoAgentConfig } from "@mono-agent/config";
+import { rememberSettingsMcpInventory } from "../tools/settings-mcp-inventory.js";
 import type { ValidationSection } from "../doctor/doctor-types.js";
 
 export const COMPUTER_USE_SERVER_NAME = "computer-use";
@@ -19,34 +20,38 @@ interface BinaryResolutionOptions {
   readonly executable?: (path: string) => boolean;
 }
 
-/** Explicit overrides never fall back to a different installation. */
-export function resolveCuaDriverCommand(command?: string, options: BinaryResolutionOptions = {}): string | undefined {
+/** One lookup order for the worker and settings review. No I/O here. */
+export function cuaDriverCandidates(command?: string, options: BinaryResolutionOptions = {}) {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
-  const home = options.home ?? homedir();
+  const home = options.home ?? (platform === "win32" ? env.USERPROFILE : env.HOME) ?? homedir();
   const cwd = options.cwd ?? process.cwd();
-  const paths = platform === "win32" ? win32 : { join, resolve, isAbsolute };
-  const executable = options.executable ?? ((path: string) => {
-    try {
-      accessSync(path, platform === "win32" ? constants.F_OK : constants.X_OK);
-      return statSync(path).isFile();
-    } catch { return false; }
-  });
-  if (command !== undefined && (paths.isAbsolute(command) || /[\\/]/u.test(command))) {
-    const path = paths.resolve(cwd, command);
-    return executable(path) ? path : undefined;
-  }
+  const paths = platform === "win32" ? win32 : { join, resolve, isAbsolute, dirname };
+  const candidate = (path: string, relativePath = false) => ({ path, directory: paths.dirname(path), relativePath });
+  if (command !== undefined && (paths.isAbsolute(command) || /[\\/]/u.test(command))) return [candidate(paths.resolve(cwd, command))];
   const name = command ?? (platform === "win32" ? "cua-driver.exe" : "cua-driver");
   const names = platform === "win32" && !name.toLowerCase().endsWith(".exe") ? [name, `${name}.exe`] : [name];
   const candidates = (env.PATH ?? env.Path ?? "").split(platform === "win32" ? ";" : delimiter)
     .filter((part) => part.length > 0)
-    .flatMap((part) => names.map((entry) => paths.resolve(cwd, part, entry)));
+    .flatMap((part) => names.map((entry) => candidate(paths.resolve(cwd, part, entry), !paths.isAbsolute(part))));
   if (command === undefined) {
-    candidates.push(...(platform === "win32"
+    const defaults = platform === "win32"
       ? [paths.join(env.LOCALAPPDATA ?? paths.join(home, "AppData", "Local"), "Programs", "Cua", "cua-driver", "bin", "cua-driver.exe")]
-      : [join(home, ".local", "bin", "cua-driver"), ...(platform === "darwin" ? ["/Applications/CuaDriver.app/Contents/MacOS/cua-driver"] : [])]));
+      : [join(home, ".local", "bin", "cua-driver"), ...(platform === "darwin" ? ["/Applications/CuaDriver.app/Contents/MacOS/cua-driver"] : [])];
+    candidates.push(...defaults.map((path) => candidate(path)));
   }
-  return candidates.find(executable);
+  return candidates;
+}
+
+/** Explicit overrides never fall back to a different installation. */
+export function resolveCuaDriverCommand(command?: string, options: BinaryResolutionOptions = {}): string | undefined {
+  const executable = options.executable ?? ((path: string) => {
+    try {
+      accessSync(path, (options.platform ?? process.platform) === "win32" ? constants.F_OK : constants.X_OK);
+      return statSync(path).isFile();
+    } catch { return false; }
+  });
+  return cuaDriverCandidates(command, options).find(({ path }) => executable(path))?.path;
 }
 
 export function assertComputerUseServerNameAvailable(servers: Record<string, unknown>): void {
@@ -58,12 +63,13 @@ export function assertComputerUseServerNameAvailable(servers: Record<string, unk
 const warnedMissingDriver = new WeakSet<MonoAgentConfig>();
 
 /** Shared by primary runs, harness policy and ordinary subagent MCP selection. */
-export function configuredToolPolicyInput(config: MonoAgentConfig, onWarning?: (message: string) => void): ToolPolicyInput {
+export function configuredToolPolicyInput(config: MonoAgentConfig, onWarning?: (message: string) => void, env?: NodeJS.ProcessEnv): ToolPolicyInput {
   const filePolicy = config.tools.mcpConfigPath === undefined ? undefined : loadToolPolicyFromJsonFileSync(config.tools.mcpConfigPath);
   let servers = filePolicy?.mcpServers;
+  if (filePolicy !== undefined) rememberSettingsMcpInventory(config, servers ?? {});
   if (config.tools.computerUse !== undefined) {
     assertComputerUseServerNameAvailable(servers ?? {});
-    const command = resolveCuaDriverCommand(config.tools.computerUse.command, { cwd: config.runtime.workspace });
+    const command = resolveCuaDriverCommand(config.tools.computerUse.command, { cwd: config.runtime.workspace, ...(env === undefined ? {} : { env }) });
     if (command === undefined) {
       if (onWarning !== undefined && !warnedMissingDriver.has(config)) {
         warnedMissingDriver.add(config);

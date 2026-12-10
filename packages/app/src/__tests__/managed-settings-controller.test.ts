@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -40,11 +40,19 @@ vi.mock("../service/managed-runtime/background-runtime.js", async (original) => 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))); });
 
-async function setup(expanded = false) {
-  const home = await realpath(await mkdtemp(join(tmpdir(), "settings-recovery-"))); roots.push(home); state.home = home;
+async function setup(expanded = false, linkedBindings = false) {
+  const home = await realpath(await mkdtemp(join(linkedBindings ? await realpath(globalThis.process.cwd()) : tmpdir(), ".settings-recovery-"))); roots.push(home); state.home = home;
   const path = join(home, "mono-agent.config.json");
-  const original = expanded ? ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" }, "sandbox": { "mode": "off" } }\n'
+  let original = expanded ? ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" }, "sandbox": { "mode": "off" } }\n'
     : ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" } }\n';
+  if (linkedBindings) {
+    await writeFile(join(home, "mcp.json"), '{"mcpServers":{"harbor":{"command":"fictional-driver"}}}', { mode: 0o600 });
+    await writeFile(join(home, "prompt.md"), "Fictional helper prompt.", { mode: 0o600 });
+    await symlink("mcp.json", join(home, "mcp-link.json"));
+    await symlink("prompt.md", join(home, "prompt-link.md"));
+    original = `${JSON.stringify({ ...JSON.parse(original), tools: { mcpConfigPath: "mcp-link.json", allowedTools: ["Read", "Agent"] },
+      subagents: { enabled: true, definitions: [{ name: "reviewer", description: "Fictional helper", promptPath: "prompt-link.md", allowedTools: ["Bash"], mcpServers: ["harbor"] }] } })}\n`;
+  }
   await writeFile(path, original);
   await writeFile(join(home, "IDENTITY.md"), "# Identity\nA fictional fixture.\n");
   const label = deriveLaunchdLabel(path);
@@ -88,7 +96,7 @@ async function setup(expanded = false) {
   expect(await controller.prepareSave(sourceId, id, { version: expanded ? 2 : 1, process, confirmed: true, receipt: "a".repeat(64), revision: "b".repeat(64), expiresAt: new Date(clock + 60_000).toISOString() })).toEqual({ available: true });
   await withManagedSettingsLifecycle(target, async (held) => {
     await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saving" });
-    await writeSettingsJson({ path, patch: expanded ? { sandbox: { mode: "native", network: { mode: "none" } } } : { agent: { name: "Fixture startup failure" } }, guarded: { expectedVersion: (await readSettingsJson(path)).version,
+    await writeSettingsJson({ path, patch: linkedBindings ? { subagents: { definitions: [{ name: "reviewer", description: "Fictional helper", promptPath: "prompt-link.md", allowedTools: ["Read"], mcpServers: ["harbor"] }] } } : expanded ? { sandbox: { mode: "native", network: { mode: "none" } } } : { agent: { name: "Fixture startup failure" } }, guarded: { expectedVersion: (await readSettingsJson(path)).version,
       validate: async () => undefined, commit: { signal: new AbortController().signal,
         beforeBackup: ({ version, backupDigest }) => managedSettingsOperationWriter.checkpoint(held, id, { phase: "save_intent", intent: { configDigest: version, backupDigest, changeCount: 1 } }),
         onPublished: () => undefined,
@@ -368,4 +376,18 @@ it("requires a versioned recovery receipt and binds the true effects of restorin
   expect(await readFile(f.path, "utf8")).toBe(f.original);
   expect(f.runner.mock.calls.filter(([args]) => args[0] === "kickstart")).toHaveLength(1);
   await expect(f.controller.restoreV2!(f.sourceId, f.id, "restore-3", review.receipt)).resolves.toMatchObject({ status: "unavailable", reason: "already_used" });
+});
+
+
+it.each([false, true])("restores unchanged linked MCP and prompt bindings, reviewing helper widening (owner=%s)", async (owner) => {
+  const f = await setup(true, true);
+  f.observe(undefined);
+  const review = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id);
+  expect(review).toMatchObject({ status: "ready", version: 2, effects: [{ code: "delegation-expanded" }] });
+  if (review?.status !== "ready") throw new Error("Expected a reviewed restore.");
+  const outcome = owner ? await f.controller.restoreForOwner(f.sourceId, f.id, "linked-restore", review.receipt)
+    : await f.controller.restoreV2!(f.sourceId, f.id, "linked-restore", review.receipt);
+  expect(outcome).toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
+  expect(f.runner.mock.calls.filter(([args]) => args[0] === "kickstart")).toHaveLength(owner ? 0 : 1);
 });

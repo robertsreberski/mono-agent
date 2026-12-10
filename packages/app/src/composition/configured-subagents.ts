@@ -69,7 +69,7 @@ const DEFAULT_SUBAGENT_TOOLS = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]
  * effective built-ins are the bound — an authored helper never reaches further
  * than its author.
  */
-function inlineSubagentCeiling(config: MonoAgentConfig): readonly string[] {
+export function inlineSubagentCeiling(config: MonoAgentConfig): readonly string[] {
   const configured = config.subagents?.inline?.allowedTools;
   const parentTools = isAllowAllTools(config.tools.allowedTools)
     ? [...BUILTIN_TOOL_NAMES]
@@ -80,6 +80,22 @@ function inlineSubagentCeiling(config: MonoAgentConfig): readonly string[] {
   ]);
   const ceiling = configured ?? parentTools.filter((name) => (BUILTIN_TOOL_NAMES as readonly string[]).includes(name));
   return ceiling.filter((name) => !denied.has(canonicalToolName(name)));
+}
+
+type ProfileToolPolicy = Pick<NonNullable<NonNullable<MonoAgentConfig["subagents"]>["definitions"]>[number], "allowedTools" | "disallowedTools">;
+
+function subagentToolPolicy(config: MonoAgentConfig, profile: ProfileToolPolicy) {
+  return {
+    allowedTools: profile.allowedTools ?? DEFAULT_SUBAGENT_TOOLS,
+    disallowedTools: [...new Set([...(profile.disallowedTools ?? []), ...config.tools.disallowedTools, ...SUBAGENT_HARD_DENY])],
+  };
+}
+
+/** Operator profiles have their own grants; only the parent's denies carry down. */
+export function effectiveProfileTools(config: MonoAgentConfig, profile: ProfileToolPolicy): readonly string[] {
+  const policy = subagentToolPolicy(config, profile);
+  const denied = new Set(policy.disallowedTools.map(canonicalToolName));
+  return policy.allowedTools.map(canonicalToolName).filter((name) => !denied.has(name));
 }
 
 interface SubagentRunRequest {
@@ -162,6 +178,7 @@ export function buildSubagentsOptions(
   config: MonoAgentConfig,
   deps: {
     readonly runtime: MonoRuntimeLike;
+    readonly env?: NodeJS.ProcessEnv;
     readonly baseModel: RuntimeModelReference;
     readonly runtimeForModel?: ConversationHarnessOptions["runtimeForModel"];
   },
@@ -174,7 +191,7 @@ export function buildSubagentsOptions(
   // Config, schema, doctor, and docs all advertise per-profile MCP servers, so
   // resolve the named subset here rather than silently handing every child an
   // empty map. Only the servers a profile names are exposed.
-  const availableMcpServers = (toolPolicyInput(config).mcpServers ?? {}) as Record<string, unknown>;
+  const availableMcpServers = (toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>;
   const definitions = (subagents.definitions ?? []).map((definition) => ({
     name: definition.name,
     description: definition.description,
@@ -314,13 +331,13 @@ export function buildSubagentsOptions(
         : { skills: childSkills, skillsRoot: request.skillsRoot }),
       ...((request.definition.effort ?? request.effort) === undefined
         ? {} : { effort: request.definition.effort ?? request.effort }),
-      allowedTools: [...new Set([...(request.definition.allowedTools ?? DEFAULT_SUBAGENT_TOOLS), ...(askParentExposed ? ["AskParent"] : [])])],
-      disallowedTools: [...new Set([...(request.definition.disallowedTools ?? []), ...config.tools.disallowedTools, ...SUBAGENT_HARD_DENY])],
+      allowedTools: [...new Set([...subagentToolPolicy(config, request.definition).allowedTools, ...(askParentExposed ? ["AskParent"] : [])])],
+      disallowedTools: subagentToolPolicy(config, request.definition).disallowedTools,
       // Only the servers this profile named. A profile that names none gets an
       // empty map, keeping the app-owned AskUser and channel-send tools
       // structurally out of reach rather than merely denied by name.
       mcpServers: request.instance
-        ? selectMcpServers((toolPolicyInput(config).mcpServers ?? {}) as Record<string, unknown>, request.definition.mcpServerNames ?? [], request.definition.name)
+        ? selectMcpServers((toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>, request.definition.mcpServerNames ?? [], request.definition.name)
         : request.definition.mcpServers ?? {},
       abortSignal: request.abortSignal,
       ...(request.ownedForegroundProcesses ? { ownedForegroundProcesses: request.ownedForegroundProcesses } : {}),

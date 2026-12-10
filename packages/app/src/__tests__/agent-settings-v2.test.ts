@@ -1,5 +1,5 @@
-import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { basename, delimiter, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Intent, type SettingsV2Preview } from "@mono-agent/channel-operator";
 import { resolveConfiguredProviders, resolveJsonMonoAgentConfig } from "@mono-agent/config";
@@ -9,6 +9,7 @@ import { configuredRuntimeModels } from "../composition/runtime-routes.js";
 import { effectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { createAgentSettingsService } from "../setup/agent-settings.js";
 import { createCapabilityActionsService } from "../setup/capability-actions.js";
+import { evaluateSettingsInverse, type SettingsPolicyInput } from "../setup/agent-settings-v2-policy.js";
 import { settingsPathTrust } from "../setup/settings-path-trust.js";
 
 const roots: string[] = [];
@@ -29,7 +30,7 @@ afterEach(async () => {
   expect(probes.splice(0)).toEqual([]);
 });
 const model = "openai-codex:gpt-6.1-terra";
-async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean } = {}) {
+async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; policy?: Partial<SettingsPolicyInput> } = {}) {
   const parent = await realpath(process.cwd());
   const cwd = await mkdtemp(join(parent, ".worklab-b2a-")); roots.push(cwd);
   const configPath = join(cwd, "mono-agent.config.json");
@@ -43,8 +44,9 @@ async function fixture(extra = {}, options: { retained?: boolean; desktop?: bool
   const loadPeers = vi.fn(async () => ["grove", "harbor", "unrepresentable-source!", ...Array.from({ length: 140 }, (_, i) => `peer-${i}`)]);
   const env = { HOME: cwd, PATH: cwd };
   const service = createAgentSettingsService({ cwd, configPath, env, loaded, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
-    log: vi.fn(), policy: { desktopSupported: options.desktop ?? false, getuid: () => process.getuid!(), peerIdentities: loadPeers,
+    log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: options.desktop ?? false, getuid: () => process.getuid!(), peerIdentities: loadPeers,
       sandboxBoundary: async (config) => effectiveSandboxBoundary({ config, posture: { kind: "inactive", suppressSyntheticSandbox: false, retainedRoots: retained.length > 0, requiresPiNative: false, unsafeAllowUnprotectedState: false }, protectedRoots: retained }),
+      ...options.policy,
     } });
   const review = async (intent: SettingsV2Intent) => {
     const { version, process, revision } = await service.v2.read("delegation");
@@ -150,10 +152,15 @@ it("refuses unsafe file and executable paths uniformly and never executes them",
   expect(await request("./cua-driver")).toEqual(missing);
   expect(await request("cua-driver --version")).toEqual(missing);
   expect(await request(driver)).toMatchObject({ kind: "ready", effects: [{ code: "desktop-enabled" }] });
+  expect(await request("cua-driver")).toMatchObject({ kind: "ready", effects: [{ code: "desktop-enabled" }] });
+  await symlink(driver, join(f.cwd, "linked-cua"));
+  expect(await request("linked-cua")).toMatchObject({ kind: "ready", effects: [{ code: "desktop-enabled" }] });
   await link(driver, join(f.cwd, "second-link"));
   expect(await request(driver)).toEqual(missing);
   await mkdir(join(f.cwd, "writable"), { mode: 0o770 });
-  await chmod(join(f.cwd, "writable"), 0o770);
+  await chmod(join(f.cwd, "writable"), 0o777);
+  f.env.PATH = [join(f.cwd, "writable"), f.cwd].join(delimiter);
+  expect(await request("linked-cua")).toEqual(missing);
   await expect(settingsPathTrust().attest(join(f.cwd, "writable"), "directory")).rejects.toThrow("Unsafe or missing settings path.");
 });
 
@@ -205,4 +212,136 @@ it("repairs an unmatched host fallback opt-in as one choice without touching oth
   expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "sandbox-weakened" }] });
   await f.save(plan);
   expect(JSON.parse(await readFile(f.configPath, "utf8")).sandbox).toEqual({ mode: "native", network: { mode: "none" }, fallback: "unsafe-host-process", unsafeAllowHostProcess: true });
+});
+
+it("reports profile and inline grants beyond the parent allow list in both review directions", async () => {
+  const f = await fixture({ tools: { allowedTools: ["Read", "Agent"], disallowedTools: ["Exec"] },
+    subagents: { enabled: true, definitions: [{ name: "researcher", prompt: "Fictional instructions", description: "Research helper", allowedTools: ["Read", "Bash"], disallowedTools: ["Write"] }] } });
+  const effects = [{ code: "delegation-expanded" }];
+  const rows = async (allowedTools: string[]) => {
+    const group = await f.service.v2.read("delegation");
+    const current = group.fields.find(({ id }) => id === "subagents.definitions")!.saved;
+    if (current.state !== "value" || !Array.isArray(current.value)) throw new Error("Missing profiles.");
+    return f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle: (current.value[0] as { handle: string }).handle, cells: { allowedTools } }] }]);
+  };
+  expect(await f.edit([{ kind: "set", field: "subagents.inline.enabled", value: true }])).toMatchObject({ kind: "ready", effects: [] });
+  expect(await rows(["Read", "Bash", "Exec", "Write", "AskUser"])).toMatchObject({ kind: "ready", effects: [] });
+  await f.save(await rows(["Read"]));
+  const undoProfile = await f.review({ kind: "undo" });
+  expect(undoProfile).toMatchObject({ kind: "ready", effects });
+  expect(await rows(["Read", "Bash"])).toMatchObject({ kind: "ready", effects });
+  await f.save(undoProfile);
+  const widened = await f.edit([{ kind: "set", field: "subagents.inline.allowedTools", value: ["Read", "Bash", "Write", "Exec", "AskUser"] }]);
+  expect(widened).toMatchObject({ kind: "ready", effects });
+  await f.save(widened);
+  await f.save(await f.edit([{ kind: "set", field: "subagents.inline.allowedTools", value: ["Read"] }]));
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects });
+});
+
+it("projects deny patterns and protects future files without attesting them", async () => {
+  const f = await fixture({ sandbox: { mode: "native" } });
+  const defaults = [".env", ".env.*", ".git/config", ".git/hooks/**"];
+  const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("sandbox"));
+  expect(snapshot.fields.find(({ id }) => id === "sandbox.denyWrite")).toMatchObject({ saved: { state: "unset" }, defaultTokens: defaults });
+  const add = await f.edit([{ kind: "set", field: "sandbox.denyWrite", value: [...defaults, "secrets/**", "future.env"] }]);
+  expect(add).toMatchObject({ kind: "ready", effects: [] });
+  await f.save(add);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).sandbox.denyWrite).toEqual([...defaults, "secrets/**", "future.env"]);
+  const remove = await f.edit([{ kind: "set", field: "sandbox.denyWrite", value: [...defaults.slice(1), "secrets/**", "future.env"] }]);
+  expect(remove).toMatchObject({ kind: "ready", effects: [{ code: "sandbox-weakened" }] });
+  for (const pattern of ["bad\u0000pattern", "/etc/**", "../.env", "path/../secret", "C:\\path", "secret".repeat(86)]) {
+    await expect(f.edit([{ kind: "set", field: "sandbox.denyWrite", value: [pattern] }])).rejects.toMatchObject({ code: "agent_settings_invalid" });
+  }
+});
+
+it("keeps desktop command unset when normal runtime fallback selects a trusted local install", async () => {
+  const f = await fixture({}, { desktop: true });
+  const local = join(f.cwd, ".local", "bin");
+  await mkdir(local, { recursive: true });
+  await writeFile(join(local, "cua-driver"), "#!/bin/sh\nexit 41\n", { mode: 0o700 });
+  const review = await f.edit([{ kind: "set", field: "tools.computerUse.backend", value: "cua-driver" }]);
+  expect(review).toMatchObject({ kind: "ready", effects: [{ code: "desktop-enabled" }], changes: [{ field: "tools.computerUse.backend" }] });
+  await f.save(review);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).tools.computerUse).toEqual({ backend: "cua-driver" });
+  await rm(join(local, "cua-driver"));
+  const unrelated = await f.edit([{ kind: "set", field: "tools.disallowedTools", value: ["Exec"] }]);
+  expect(unrelated).toMatchObject({ kind: "ready", effects: [] });
+  await f.save(unrelated);
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects: [] });
+});
+
+it("accepts root:admin Applications only with membership and rejects world-writable ancestors", async () => {
+  const f = await fixture();
+  const applications = join(f.cwd, "Applications"), leaf = join(applications, "cua-driver");
+  await mkdir(applications);
+  await writeFile(leaf, "#!/bin/sh\nexit 41\n", { mode: 0o700 });
+  let directoryMode = 0o40775;
+  const fixtureStat = ((path: string) => lstat(path).then((value) => path === applications ? Object.assign(value, { uid: 0, gid: 80, mode: directoryMode }) : value)) as typeof lstat;
+  const account = { platform: "darwin" as const, uid: process.getuid!(), gid: 20 };
+  await expect(settingsPathTrust({ ...account, groups: [20, 80] }, fixtureStat).attest(leaf, "executable")).resolves.toMatchObject({ canonical: leaf });
+  await expect(settingsPathTrust({ ...account, groups: [20] }, fixtureStat).attest(leaf, "executable")).rejects.toThrow("Unsafe or missing settings path.");
+  directoryMode = 0o40777;
+  await expect(settingsPathTrust({ ...account, groups: [20, 80] }, fixtureStat).attest(leaf, "executable")).rejects.toThrow("Unsafe or missing settings path.");
+});
+
+it("leaves unchanged MCP and prompt bindings alone, including after enabling and on Undo", async () => {
+  const f = await fixture({ tools: { allowedTools: ["Read", "Agent"], mcpConfigPath: "mcp-link.json", mcpRequestContextServers: ["harbor"] },
+    subagents: { enabled: true, definitions: [{ name: "researcher", description: "Research", promptPath: "prompt-link.md", mcpServers: ["harbor"] }] } });
+  // The target may be unavailable after startup. Neither reading nor hashing
+  // retained links is required to review unrelated changes or an exact Undo.
+  await symlink("missing-mcp.json", join(f.cwd, "mcp-link.json"));
+  await symlink("missing-prompt.md", join(f.cwd, "prompt-link.md"));
+  const tools = await f.service.v2.read("tools");
+  expect(tools.fields.find(({ id }) => id === "tools.mcpRequestContextServers")).toMatchObject({ unavailable: { code: "mcp-unavailable" } });
+  await f.save(await f.edit([{ kind: "set", field: "subagents.enabled", value: false }]));
+  expect(await f.edit([{ kind: "set", field: "subagents.enabled", value: true }])).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
+  const undo = await f.review({ kind: "undo" });
+  expect(undo).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
+  await f.save(undo);
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  const rejected = await f.edit([{ kind: "set", field: "tools.mcpRequestContextServers", value: ["grove"] }]);
+  expect(rejected).toMatchObject({ kind: "blocked", issues: [{ code: "mcp-unavailable", field: "tools.mcpRequestContextServers" }] });
+});
+
+it("keeps other reads available when sandbox inspection fails", async () => {
+  const f = await fixture({}, { policy: { sandboxBoundary: async () => { throw new Error("Fictional inspection failure"); } } });
+  await expect(f.service.v2.read("sandbox")).rejects.toMatchObject({ code: "agent_settings_unavailable" });
+  await expect(f.service.v2.read("tools")).resolves.toMatchObject({ group: "tools" });
+  await f.save(await f.edit([{ kind: "set", field: "tools.disallowedTools", value: ["Bash", "Exec"] }]));
+  const base = await f.service.read();
+  const review = await f.service.preview({ version: 1, process: base.process, revision: base.revision, intent: { kind: "edit", edits: [{ kind: "set", field: "agent.name", value: "Atlas" }] } });
+  expect(review).toMatchObject({ kind: "ready" });
+});
+
+it("names composed file/history and child lifetime, expiry and model effects", async () => {
+  const f = await fixture({ subagents: { enabled: true }, tools: { allowedTools: ["Read", "Agent", "AgentManage"] } });
+  await mkdir(join(f.cwd, "notes"));
+  const review = await f.edit([
+    { kind: "set", field: "tools.filesystem.readableRoots", value: ["notes"] },
+    { kind: "set", field: "tools.conversationRead.enabled", value: true },
+    { kind: "set", field: "subagents.instances.maxPerConversation", value: 9 },
+    { kind: "set", field: "subagents.instances.idleTtlMs", value: 172_800_000 },
+    { kind: "rows", field: "subagents.models", rows: [{ cells: { name: "quick", model } }] },
+  ]);
+  expect(review).toMatchObject({ kind: "ready", effects: expect.arrayContaining([
+    { code: "file-access-expanded" }, { code: "history-access" }, { code: "child-lifetime-expanded" },
+    { code: "child-expiry-changed" }, { code: "delegation-model-changed" },
+  ]) });
+});
+
+it("names restored model routes and settings outside the editor in the inverse", async () => {
+  const f = await fixture();
+  const result = await evaluateSettingsInverse(f.config, { ...f.config, runtime: { model: "openai-codex:gpt-6.1-sol" }, memory: { mode: "lite", path: ".mono-agent/memory" } },
+    { cwd: f.cwd, configPath: f.configPath, env: f.env });
+  expect(result).toMatchObject({ kind: "reviewed", effects: [{ code: "model-route-restored" }, { code: "other-config-restored" }] });
+});
+
+
+it("does not distinguish malformed newly selected MCP bytes from an unsafe path", async () => {
+  const f = await fixture();
+  await writeFile(join(f.cwd, "broken.json"), "not JSON", { mode: 0o600 });
+  const edit = (value: string) => f.edit([{ kind: "set", field: "tools.mcpConfigPath", value }]);
+  const broken = await edit("broken.json");
+  expect(broken).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
+  expect(broken).toEqual(await edit("missing.json"));
 });

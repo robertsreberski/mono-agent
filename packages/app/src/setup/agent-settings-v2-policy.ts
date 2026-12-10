@@ -1,24 +1,29 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
-import { AGENT_SETTINGS_FIELD_IDS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2Effect, type SettingsV2EffectCode, type SettingsV2Inventory, type SettingsV2Sandbox } from "@mono-agent/channel-operator";
+import { AGENT_SETTINGS_FIELD_IDS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2Effect, type SettingsV2EffectCode, type SettingsV2Sandbox } from "@mono-agent/channel-operator";
 import { resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import { findDuplicateJsonKeyPaths, type SettingsJson } from "@mono-agent/contracts";
-import { classifyContinuationMcpServerTransport, createToolPolicy, isStdioMcpServerSpec } from "@mono-agent/conversation";
-import { isValidMcpServerName } from "@mono-agent/turn/host/config";
+import { createToolPolicy, type ToolPolicyInput } from "@mono-agent/conversation";
 import type { SandboxEffectiveState } from "@mono-agent/turn/host/types";
+import { cuaDriverCandidates } from "../host/computer-use.js";
+import { effectiveProfileTools, inlineSubagentCeiling } from "../composition/configured-subagents.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { persistentSubagentsEnabled } from "../subagents/subagent-instances.js";
 import { APP_TOOL_NAMES, BUILTIN_TOOL_NAMES, CHILD_ONLY_TOOL_NAMES, canonicalToolName, isAgentToolAllowed } from "../tools/known-tools.js";
+import { projectSettingsMcpInventory, type SettingsMcpIdentity } from "../tools/settings-mcp-inventory.js";
 import { withConfigCandidate } from "./config-candidate-validation.js";
 import { lookup, record } from "./agent-settings-registry.js";
-import { settingsPathTrust, UnsafeSettingsPath } from "./settings-path-trust.js";
+import { settingsPathTrust, UnsafeSettingsPath, type SettingsPathIdentity } from "./settings-path-trust.js";
 
 export interface SettingsPolicyInput {
   readonly cwd: string;
   readonly configPath: string;
   readonly env: Record<string, string | undefined>;
   readonly getuid?: () => number;
+  readonly account?: SettingsPathIdentity;
+  readonly desktopHome?: string;
+  readonly loadedMcp?: (configPath: string) => readonly SettingsMcpIdentity[] | undefined;
   readonly sandboxBoundary?: typeof inspectEffectiveSandboxBoundary;
 }
 export function parseSettingsDocument(bytes: Buffer): SettingsJson {
@@ -66,73 +71,78 @@ export function sandboxProjection(config: MonoAgentConfig, flow: Awaited<ReturnT
     fallback: flow.policy?.fallback ?? "fail-closed", retainedJobs: flow.retainedRootCount };
 }
 
-export type SettingsMcpIdentity = SettingsV2Inventory["mcpServers"][number] & { readonly continuation: boolean };
-/** Parse already-attested bytes. Outbound identities are a deliberately separate projection. */
-export function settingsMcpIdentities(bytes: Buffer): SettingsMcpIdentity[] {
-  const doc = parseSettingsDocument(bytes);
-  const servers = createToolPolicy({ ...(doc.mcpServers === undefined ? {} : { mcpServers: doc.mcpServers as Record<string, unknown> }) }).mcpServers ?? {};
-  return Object.entries(servers).filter(([name]) => isValidMcpServerName(name) && name.length <= 128).map(([name, spec]) => ({
-    name, transport: isStdioMcpServerSpec(spec) ? "stdio" : classifyContinuationMcpServerTransport(spec) === "http" ? "loopback-http" : "remote", continuation: classifyContinuationMcpServerTransport(spec) !== "unsupported",
-  }));
-}
-export async function inspectSettingsMcp(config: MonoAgentConfig, options: SettingsPolicyInput): Promise<SettingsMcpIdentity[]> {
-  const path = config.tools.mcpConfigPath;
-  if (path === undefined) return [];
-  const { bytes } = await settingsPathTrust(options.getuid?.()).attest(path, "file", true);
-  return settingsMcpIdentities(bytes!);
+/** Parse already-attested bytes. A malformed newly selected file gets the
+ * same refusal as a missing or untrusted path, never a parse diagnostic. */
+function settingsMcpIdentities(bytes: Buffer): SettingsMcpIdentity[] {
+  try {
+    if (!bytes.toString("utf8").trim()) throw new Error("Empty tool policy.");
+    const doc = parseSettingsDocument(bytes);
+    return projectSettingsMcpInventory(createToolPolicy(doc as ToolPolicyInput).mcpServers ?? {});
+  } catch { throw new UnsafeSettingsPath(); }
 }
 
 /** Attest before candidate validation is allowed to open a newly selected file. */
 export async function attestChangedSettingsPaths(before: MonoAgentConfig, after: MonoAgentConfig, old: SettingsJson, next: SettingsJson, input: SettingsPolicyInput) {
-  const trust = settingsPathTrust(input.getuid?.());
+  const trust = settingsPathTrust({ uid: input.getuid?.(), ...input.account });
   const evidence: string[] = [];
   const files = new Map<string, { readonly evidence: string; readonly bytes?: Buffer }>();
   const file = async (path: string) => {
     const { evidence: fingerprint } = await trust.attest(path, "file");
     files.set(path, { evidence: fingerprint }); evidence.push(fingerprint);
   };
-  const promptBindingChanged = !equal((before.subagents?.definitions ?? []).flatMap((p) => p.promptPath === undefined ? [] : [[p.name, p.promptPath]]),
-    (after.subagents?.definitions ?? []).flatMap((p) => p.promptPath === undefined ? [] : [[p.name, p.promptPath]]));
-  const mcpBindingChanged = before.tools.mcpConfigPath !== after.tools.mcpConfigPath || !equal(lookup(old, "tools.mcpConfigPath"), lookup(next, "tools.mcpConfigPath"));
-  const profilesChanged = !equal(lookup(old, "subagents.definitions"), lookup(next, "subagents.definitions"));
-  const mcpPolicyChanged = profilesChanged || !equal(before.tools.mcpRequestContextServers, after.tools.mcpRequestContextServers)
-    || !equal(before.tools.continuationServers, after.tools.continuationServers);
-  let servers: SettingsMcpIdentity[] | undefined;
-  if ((mcpBindingChanged || mcpPolicyChanged) && after.tools.mcpConfigPath !== undefined) {
-    const { bytes, evidence: fingerprint } = await trust.attest(after.tools.mcpConfigPath, "file", true);
+  const mcpBindingChanged = before.tools.mcpConfigPath !== after.tools.mcpConfigPath;
+  const mcpPath = after.tools.mcpConfigPath;
+  let servers: readonly SettingsMcpIdentity[] | undefined;
+  if (mcpPath === undefined) servers = [];
+  else if (mcpBindingChanged) {
+    const { bytes, evidence: fingerprint } = await trust.attest(mcpPath, "file", true);
     evidence.push(fingerprint);
-    files.set(after.tools.mcpConfigPath, { evidence: fingerprint, bytes: bytes! });
+    files.set(mcpPath, { evidence: fingerprint, bytes: bytes! });
     servers = settingsMcpIdentities(bytes!);
+  } else servers = input.loadedMcp?.(mcpPath);
+
+  const binding = (config: MonoAgentConfig) => new Map((config.subagents?.definitions ?? []).flatMap((profile) =>
+    profile.promptPath === undefined ? [] : [[profile.name, profile.promptPath] as const]));
+  const priorPrompts = binding(before), nextPrompts = binding(after);
+  const retainedPrompts = new Set<string>(), changedPrompts = new Set<string>();
+  for (const [name, path] of nextPrompts) {
+    if (priorPrompts.get(name) === path) retainedPrompts.add(path);
+    else changedPrompts.add(path);
   }
-  const oldProfiles = new Map((before.subagents?.definitions ?? []).map((p) => [p.name, p]));
-  const rawBefore = new Map((Array.isArray(old.subagents && record(old.subagents)?.definitions) ? record(old.subagents)!.definitions as unknown[] : []).map((p) => [record(p)?.name, record(p)?.promptPath]));
-  const rawAfter = new Map((Array.isArray(next.subagents && record(next.subagents)?.definitions) ? record(next.subagents)!.definitions as unknown[] : []).map((p) => [record(p)?.name, record(p)?.promptPath]));
-  for (const profile of after.subagents?.definitions ?? []) {
-    if (profile.promptPath !== undefined && (oldProfiles.get(profile.name)?.promptPath !== profile.promptPath || rawBefore.get(profile.name) !== rawAfter.get(profile.name)
-      || (before.subagents?.enabled !== true && after.subagents?.enabled === true))) await file(profile.promptPath);
-  }
-  // Enabling without an explicit command still selects exactly the durable PATH name.
-  const desktopChanged = !equal(before.tools.computerUse, after.tools.computerUse) || !equal(lookup(old, "tools.computerUse"), lookup(next, "tools.computerUse"));
+  for (const path of changedPrompts) { retainedPrompts.delete(path); await file(path); }
+  const retained = {
+    ...(!mcpBindingChanged && mcpPath !== undefined ? { mcp: { path: mcpPath, servers } } : {}),
+    prompts: retainedPrompts,
+  };
+  const promptBindingChanged = !equal(priorPrompts, nextPrompts);
+  // Preserve the implicit choice (including runtime fallbacks) when unset.
+  const desktopChanged = !equal(before.tools.computerUse, after.tools.computerUse)
+    || (after.tools.computerUse !== undefined && before.runtime.workspace !== after.runtime.workspace);
   if (desktopChanged && after.tools.computerUse !== undefined) {
     const command = lookup(next, "tools.computerUse.command");
-    if (command !== undefined && typeof command !== "string") throw new UnsafeSettingsPath();
-    evidence.push(await trust.executable(command ?? "cua-driver", after.runtime.workspace, input.env.PATH ?? input.env.Path));
+    if (command !== undefined && (typeof command !== "string" || (!isAbsolute(command) && !trust.isBareName(command)))) throw new UnsafeSettingsPath();
+    evidence.push(await trust.candidates(cuaDriverCandidates(command, { cwd: after.runtime.workspace, env: input.env,
+      ...(input.account?.platform === undefined ? {} : { platform: input.account.platform }),
+      ...(input.desktopHome === undefined ? {} : { home: input.desktopHome }),
+    })));
   }
   if (before.tools.web?.fetch.browserCommand !== after.tools.web?.fetch.browserCommand && after.tools.web?.fetch.browserCommand !== undefined) {
     evidence.push(await trust.executable(after.tools.web?.fetch.browserCommand, after.runtime.workspace, input.env.PATH));
   }
   for (const id of SETTINGS_V2_FIELD_IDS) {
-    if (SETTINGS_V2_FIELDS[id][2] !== "folders") continue;
+    // Deny entries are workspace-relative patterns (including future files).
+    // The edit codec and config parser validate syntax; no filesystem lookup.
+    if (id === "sandbox.denyWrite" || SETTINGS_V2_FIELDS[id][2] !== "folders") continue;
     const relativeToWorkspace = id.startsWith("sandbox.");
     const base = relativeToWorkspace ? after.runtime.workspace : input.cwd;
     const oldBase = relativeToWorkspace ? before.runtime.workspace : input.cwd;
     const existing = new Set(stringList(lookup(old, id)));
     for (const raw of stringList(lookup(next, id))) {
       if (oldBase === base && existing.has(raw)) continue;
-      evidence.push((await trust.attest(resolve(base, raw.trim()), id === "sandbox.denyWrite" ? "deny" : "directory")).evidence);
+      evidence.push((await trust.attest(resolve(base, raw.trim()), "directory")).evidence);
     }
   }
-  return { evidence, files, mcpBindingChanged, promptBindingChanged, servers, desktopChanged };
+  return { evidence, files, retained, mcpBindingChanged, promptBindingChanged, servers, desktopChanged };
 }
 
 function widerNetwork(old: SettingsV2Sandbox["network"], next: SettingsV2Sandbox["network"], prior: readonly string[], proposed: readonly string[]) {
@@ -158,10 +168,17 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   const trust = await attestChangedSettingsPaths(before, after, old, next, input);
   const inspect = input.sandboxBoundary ?? inspectEffectiveSandboxBoundary;
   const candidatePolicyChanged = !equal(lookup(old, "tools.processJobs"), lookup(next, "tools.processJobs")) || !equal(old.processJobs, next.processJobs);
-  const [oldFlow, flow] = await Promise.all([inspect(before, input), candidatePolicyChanged
-    ? withConfigCandidate(JSON.stringify(next), (configPath) => inspect(after, { ...input, configPath })) : inspect(after, input)]);
-  const sandbox = sandboxProjection(after, flow, equal(oldFlow.policy, flow.policy) ? options.loadedSandbox : undefined);
-  const current = sandboxProjection(before, oldFlow, options.loadedSandbox);
+  const sandboxChanged = candidatePolicyChanged || before.runtime.workspace !== after.runtime.workspace || !equal(before.sandbox, after.sandbox);
+  // An unrelated group can still be saved when this host cannot inspect the
+  // sandbox. A change to protection itself always requires both projections.
+  const inspectOrUnavailable = async (config: MonoAgentConfig, policyInput: SettingsPolicyInput) => {
+    try { return await inspect(config, policyInput); }
+    catch (error) { if (sandboxChanged) throw error; return undefined; }
+  };
+  const [oldFlow, flow] = await Promise.all([inspectOrUnavailable(before, input), candidatePolicyChanged
+    ? withConfigCandidate(JSON.stringify(next), (configPath) => inspectOrUnavailable(after, { ...input, configPath })) : inspectOrUnavailable(after, input)]);
+  const sandbox = flow === undefined || oldFlow === undefined ? undefined : sandboxProjection(after, flow, equal(oldFlow.policy, flow.policy) ? options.loadedSandbox : undefined);
+  const current = oldFlow === undefined ? undefined : sandboxProjection(before, oldFlow, options.loadedSandbox);
   const effects = new Map<SettingsV2EffectCode, SettingsV2Effect>();
   const emit = (code: SettingsV2EffectCode, count?: number) => effects.set(code, { code, ...(count === undefined ? {} : { count }) });
   const oldAllow = toolSet(before), allow = toolSet(after), oldDeny = denies(before), deny = denies(after);
@@ -170,12 +187,15 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   const children = persistentSubagentsEnabled(after), oldChildren = persistentSubagentsEnabled(before);
   const oldSubs = before.subagents, subs = after.subagents;
   const oldProfiles = new Map((oldSubs?.definitions ?? []).map((row) => [row.name, row]));
-  const childTools = (p: { allowedTools?: readonly string[]; disallowedTools?: readonly string[] } | undefined, parentAllow: Set<string>, parentDeny: Set<string>) =>
-    (p?.allowedTools ?? ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]).map(canonicalToolName)
-      .filter((name) => can(parentAllow, parentDeny, name) && !p?.disallowedTools?.map(canonicalToolName).includes(name));
-  if (agent && (!oldAgent || (!oldSubs?.inline?.enabled && subs?.inline?.enabled === true)
+  const inlineTools = (config: MonoAgentConfig) => config.subagents?.inline?.enabled === false
+    ? [] : inlineSubagentCeiling(config).map(canonicalToolName);
+  if (agent && (!oldAgent || add(inlineTools(before), inlineTools(after))
+      || (oldSubs?.inline?.enabled === false && subs?.inline?.enabled !== false)
       || (subs?.maxConcurrent ?? 5) > (oldSubs?.maxConcurrent ?? 5) || (subs?.maxPerTurn ?? 20) > (oldSubs?.maxPerTurn ?? 20)
-      || (subs?.definitions ?? []).some((p) => !oldProfiles.has(p.name) || add(childTools(oldProfiles.get(p.name), oldAllow, oldDeny), childTools(p, allow, deny))))) emit("delegation-expanded");
+      || (subs?.definitions ?? []).some((p) => {
+        const prior = oldProfiles.get(p.name);
+        return prior === undefined || add(effectiveProfileTools(before, prior), effectiveProfileTools(after, p));
+      }))) emit("delegation-expanded");
   if (agent && ((subs?.timeoutMs ?? 14_400_000) > (oldSubs?.timeoutMs ?? 14_400_000) || (subs?.maxTurns ?? 100) > (oldSubs?.maxTurns ?? 100)
     || (subs?.commandTimeoutMs ?? 1_800_000) > (oldSubs?.commandTimeoutMs ?? 1_800_000)
     || (subs?.definitions ?? []).some((p) => {
@@ -193,12 +213,14 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   if (add(before.tools.mcpRequestContextServers ?? [], after.tools.mcpRequestContextServers ?? []) || add(before.tools.continuationServers ?? [], after.tools.continuationServers ?? [])) emit("mcp-context");
   if ((after.tools.conversationRead?.enabled && !before.tools.conversationRead?.enabled) || (after.tools.conversationSearch?.datedSnippets && !before.tools.conversationSearch?.datedSnippets)) emit("history-access");
   if (widerRoots(before.tools.filesystem?.readableRoots ?? [], after.tools.filesystem?.readableRoots ?? []) || widerRoots(before.tools.filesystem?.writableRoots ?? [], after.tools.filesystem?.writableRoots ?? [])) emit("file-access-expanded");
-  if (current.configured === "omitted" && sandbox.configured === "native") emit("sandbox-defaults");
-  if (flow.retainedRootCount > 0 && current.configured !== sandbox.configured && sandbox.configured === "off") emit("retained-job-protection", flow.retainedRootCount);
-  if ((oldFlow.policy?.mode === "native" && flow.policy?.mode !== "native") || (sandbox.fallback === "unsafe-host-process" && current.fallback !== sandbox.fallback)
-    || (oldFlow.policy?.mode === "native" && flow.policy?.mode === "native" && (widerRoots(oldFlow.policy?.readableRoots ?? [], flow.policy.readableRoots ?? [])
-      || widerRoots(oldFlow.policy?.writableRoots ?? [], flow.policy.writableRoots ?? []) || widerRoots(flow.policy.denyWrite ?? [], oldFlow.policy?.denyWrite ?? [])))) emit("sandbox-weakened");
-  if (widerNetwork(current.network, sandbox.network, oldFlow.policy?.network.allowlist ?? [], flow.policy?.network.allowlist ?? [])) emit("network-expanded");
+  if (flow && oldFlow && sandbox && current) {
+    if (current.configured === "omitted" && sandbox.configured === "native") emit("sandbox-defaults");
+    if (flow.retainedRootCount > 0 && current.configured !== sandbox.configured && sandbox.configured === "off") emit("retained-job-protection", flow.retainedRootCount);
+    if ((oldFlow.policy?.mode === "native" && flow.policy?.mode !== "native") || (sandbox.fallback === "unsafe-host-process" && current.fallback !== sandbox.fallback)
+      || (oldFlow.policy?.mode === "native" && flow.policy?.mode === "native" && (widerRoots(oldFlow.policy?.readableRoots ?? [], flow.policy.readableRoots ?? [])
+        || widerRoots(oldFlow.policy?.writableRoots ?? [], flow.policy.writableRoots ?? []) || add(flow.policy.denyWrite, oldFlow.policy.denyWrite)))) emit("sandbox-weakened");
+    if (widerNetwork(current.network, sandbox.network, oldFlow.policy?.network.allowlist ?? [], flow.policy?.network.allowlist ?? [])) emit("network-expanded");
+  }
   const oldPeers = Object.entries(before.peers ?? {}), peers = Object.entries(after.peers ?? {});
   if (peers.some(([alias, row]) => before.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-audience");
   if (oldPeers.some(([alias, row]) => after.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-alias-retained");
@@ -207,7 +229,7 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   if (options.undo && (!equal(before.runtime.model, after.runtime.model) || !equal(before.runtime.fallbacks, after.runtime.fallbacks))) emit("model-route-restored");
   if (options.undo && !explains(old, next, expanded)) emit("other-config-restored");
   const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox])).digest("hex");
-  return { before, after, effects: [...effects.values()], dependencies, sandbox, ...trust };
+  return { before, after, effects: [...effects.values()], dependencies, ...(sandbox === undefined ? {} : { sandbox }), ...trust };
 }
 
 /** One evaluator for every restore owner. Legacy callers can decide compatibility

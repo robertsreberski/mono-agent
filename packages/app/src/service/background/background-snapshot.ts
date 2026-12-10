@@ -1,5 +1,6 @@
+import { settingsPathTrust } from "../../setup/settings-path-trust.js";
 import { createHmac } from "node:crypto";
-import { constants as fsConstants, lstatSync, type BigIntStats } from "node:fs";
+import { constants as fsConstants, lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -111,6 +112,7 @@ interface CaptureDurableBackgroundSnapshotInput {
 
 interface BackgroundInputVersion {
   readonly path: string;
+  readonly canonical?: string;
   readonly version: BigIntStats | undefined;
 }
 
@@ -198,7 +200,7 @@ async function captureBackgroundSnapshotWithVersions(input: CaptureBackgroundSna
   const mcpConfigPath = core.tools.mcpConfigPath === undefined ? undefined : resolve(core.tools.mcpConfigPath);
   const mcpConfigFingerprint = mcpConfigPath === undefined
     ? undefined
-    : await fingerprintRegularFile(mcpConfigPath, "MCP config", proofKey);
+    : (await readMcpFileProof(mcpConfigPath, proofKey)).fingerprint;
   // The config determines Identity/Soul/MCP paths and the effective env
   // determines the loaded config. Re-read every durable input after resolution so a
   // rename/write racing this capture cannot produce a self-inconsistent proof.
@@ -217,7 +219,7 @@ async function captureBackgroundSnapshotWithVersions(input: CaptureBackgroundSna
     soulPath === undefined ? Promise.resolve(undefined) : readRegularFileProof(soulPath, "soul", proofKey),
     mcpConfigPath === undefined
       ? Promise.resolve(undefined)
-      : readRegularFileProof(mcpConfigPath, "MCP config", proofKey),
+      : readMcpFileProof(mcpConfigPath, proofKey),
   ]);
   if (
     config.fingerprint !== configAfter.fingerprint
@@ -255,7 +257,7 @@ async function captureBackgroundSnapshotWithVersions(input: CaptureBackgroundSna
     { path: dotenvPath, version: dotenvFingerprintAfter?.version },
     { path: identityPath, version: identityAfter.version },
     ...(soulPath === undefined ? [] : [{ path: soulPath, version: soulAfter?.version }]),
-    ...(mcpConfigPath === undefined ? [] : [{ path: mcpConfigPath, version: mcpConfigAfter?.version }]),
+    ...(mcpConfigPath === undefined ? [] : [{ path: mcpConfigPath, version: mcpConfigAfter?.version, ...(mcpConfigAfter?.canonical === undefined ? {} : { canonical: mcpConfigAfter.canonical }) }]),
   ] };
 }
 
@@ -295,7 +297,7 @@ export async function materializeBackgroundRuntimeInputs(input: {
         : readRegularFileProof(snapshot.soulPath, "soul", proofKey),
       snapshot.mcpConfigPath === undefined
         ? Promise.resolve(undefined)
-        : readRegularFileProof(snapshot.mcpConfigPath, "MCP config", proofKey),
+        : readMcpFileProof(snapshot.mcpConfigPath, proofKey),
     ]);
     if (
       config.fingerprint !== snapshot.configFingerprint
@@ -366,7 +368,7 @@ export async function materializeBackgroundRuntimeInputs(input: {
       privateRuntimePaths: {
         identityPath,
         ...(soulPath === undefined ? {} : { soulPath }),
-        ...(mcpConfigPath === undefined ? {} : { mcpConfigPath }),
+        ...(mcpConfigPath === undefined ? {} : { mcpConfigPath, authoredMcpConfigPath: snapshot.mcpConfigPath! }),
       },
       async dispose(): Promise<void> {
         if (disposed) return;
@@ -509,7 +511,10 @@ export function assertBackgroundInputVersionsUnchanged(versions: readonly Backgr
   try {
     for (const input of versions) {
       let current: BigIntStats | undefined;
-      try { current = lstatSync(input.path, { bigint: true }); } catch (error) {
+      try {
+        if (input.canonical !== undefined && realpathSync(input.path) !== input.canonical) throw new Error("changed");
+        current = lstatSync(input.canonical ?? input.path, { bigint: true });
+      } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
       if ((input.version === undefined) !== (current === undefined)
@@ -530,6 +535,22 @@ async function fingerprintOptionalRegularFile(path: string, label: string, proof
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
     throw error;
   }
+}
+
+/** MCP dotfile links can be part of an exact managed startup proof. The
+ * original path stays in the snapshot; the proof and publication fence are
+ * tied to the trusted canonical target. Other startup inputs stay no-follow. */
+async function readMcpFileProof(path: string, proofKey: Buffer) {
+  const canonical = await realpath(path);
+  if (canonical === path) return { ...await readRegularFileProof(path, "MCP config", proofKey), canonical: undefined };
+  const trust = settingsPathTrust();
+  const before = await trust.attest(path, "file", true);
+  if (before.canonical !== canonical) throw new Error("MCP binding changed during startup capture.");
+  const file = await readRegularFileProof(canonical, "MCP config", proofKey);
+  if (!file.bytes.equals(before.bytes!) || (await trust.attest(path, "file")).evidence !== before.evidence) {
+    throw new Error("MCP binding changed during startup capture.");
+  }
+  return { ...file, canonical };
 }
 
 async function readRegularFileProof(

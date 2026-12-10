@@ -9932,6 +9932,12 @@
         "saved": {
           "$ref": "#/definitions/SettingsV2Value"
         },
+        "defaultTokens": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "unavailable": {
           "$ref": "#/definitions/SettingsV2Unavailable"
         }
@@ -10308,6 +10314,7 @@
             "needs-bujo",
             "needs-agent-tools",
             "needs-mcp-file",
+            "mcp-unavailable",
             "opaque-value",
             "collection-too-large"
           ]

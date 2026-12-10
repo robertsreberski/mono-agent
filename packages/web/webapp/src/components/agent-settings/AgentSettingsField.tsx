@@ -12,7 +12,7 @@ const emptyCatalog: Readonly<Record<string, ProviderCatalogState>> = {};
 const pickableEffort = (raw: string): raw is AgentSettingsEffort => (AGENT_SETTINGS_EFFORTS as readonly string[]).includes(raw);
 const routeKey = (r: AgentSettingsRoute) => r.canonical ?? canonicalRef(r.model);
 const stringValue = (x: DraftValue | undefined) => typeof value(x) === "string" ? value(x) as string : "";
-const activateBand = (event: MouseEvent<HTMLLabelElement>) => {
+export const activateBand = (event: MouseEvent<HTMLLabelElement>) => {
   if (event.target !== event.currentTarget) return;
   const control = event.currentTarget.control;
   if (!control || control.matches(":disabled")) return;
@@ -64,11 +64,11 @@ export function SettingValue({ id, state, hint, catalog }: { readonly id: FieldI
   return isModelField(id) && typeof raw === "string" ? <ModelName model={raw} catalog={catalog} /> : settingDisplay(id, state, hint);
 }
 
-function SelectWrap({ children }: { readonly children: ReactNode }) {
+export function SelectWrap({ children }: { readonly children: ReactNode }) {
   return <label className="cap-tap" onClick={activateBand}>{children}<Icon className="cap-select-chevron" name="arrow-down" size={14} /></label>;
 }
 
-function RoutePicker({ catalog, used, route, onModel, onEffort, onContext, disabled, label, invalid, descriptionId, add }: {
+export function RoutePicker({ catalog, used, route, onModel, onEffort, onContext, disabled, label, invalid, descriptionId, add }: {
   readonly catalog: SettingsCatalog; readonly used: ReadonlyMap<string, string>; readonly route?: AgentSettingsRoute;
   readonly onModel: (model: string) => void; readonly onEffort?: ((effort: AgentSettingsEffort | undefined) => void) | undefined;
   readonly onContext?: ((context: boolean | undefined) => void) | undefined;

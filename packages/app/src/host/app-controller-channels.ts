@@ -1,3 +1,4 @@
+import { loadedSettingsMcpInventory } from "../tools/settings-mcp-inventory.js";
 import { settingsToolRoster } from "../tools/settings-tool-roster.js";
 import { listTraceSources } from "@mono-agent/observability";
 import type { ManagedSettingsRestartWorker } from "../setup/managed-settings-restart.js";
@@ -328,6 +329,8 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         policy: {
           loadedSandbox: () => controller.sandboxStatusValue,
           toolNames: () => settingsToolRoster(coreConfig),
+          loadedMcp: (path) => path === (controller.privateRuntimePaths?.authoredMcpConfigPath ?? coreConfig.tools.mcpConfigPath)
+            ? loadedSettingsMcpInventory(coreConfig) : undefined,
           peerIdentities: async () => (await listTraceSources({ registryDir: resolveGlobalTraceRegistryDir(controller.env) })).sources
             .filter((source) => source.health === "running" && source.sourceId !== observability.sourceId).slice(0, 128).map(({ sourceId }) => sourceId),
         },

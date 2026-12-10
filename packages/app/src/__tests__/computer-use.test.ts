@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -38,6 +38,18 @@ describe("computer-use MCP integration", () => {
     expect(warn).not.toHaveBeenCalled();
     expect(parseMcpServers(policy.mcpServers)).toEqual([{ name: "computer-use", transport: "stdio", command, args: ["mcp"] }]);
     expect(policy.mcpServers?.["computer-use"]).toEqual({ command, args: ["mcp"] });
+  });
+  it("uses the agent environment and keeps the ordinary Darwin fallback order", async () => {
+    const local = join(dir, ".local", "bin", "cua-driver");
+    const applications = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver";
+    await mkdir(join(dir, ".local", "bin"), { recursive: true });
+    await writeFile(local, "#!/bin/sh\nexit 41\n", { mode: 0o700 });
+    const env = { HOME: dir, PATH: join(dir, "missing-bin") };
+    const implicit = configWithTools({ ...config.tools, computerUse: { backend: "cua-driver" } });
+    expect(configuredToolPolicyInput(implicit, undefined, env).mcpServers?.["computer-use"]).toMatchObject({ command: local });
+    expect(resolveCuaDriverCommand(undefined, { platform: "darwin", env, executable: (candidate) => [local, applications].includes(candidate) })).toBe(local);
+    expect(resolveCuaDriverCommand(undefined, { platform: "darwin", env, executable: (candidate) => candidate === applications })).toBe(applications);
+    expect(resolveCuaDriverCommand("cua-driver", { platform: "darwin", env, executable: (candidate) => candidate === applications })).toBeUndefined();
   });
   it("preserves declared servers and rejects a reserved-name collision", async () => {
     const mcpConfigPath = join(dir, "mcp.json");

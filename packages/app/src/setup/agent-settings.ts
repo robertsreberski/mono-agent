@@ -33,7 +33,7 @@ import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_GROUPS, SETTINGS
   type SettingsV2Intent, type SettingsV2Issue, type SettingsV2Preview, type SettingsV2Sandbox, type SettingsV2Service,
 } from "@mono-agent/channel-operator";
 import type { SandboxEffectiveState } from "@mono-agent/turn/host/types";
-import { evaluateSettingsInverse, evaluateSettingsPolicy, inspectSettingsMcp, parseSettingsDocument, sandboxProjection, toolInventory, type SettingsPolicyInput } from "./agent-settings-v2-policy.js";
+import { evaluateSettingsInverse, evaluateSettingsPolicy, parseSettingsDocument, sandboxProjection, toolInventory, type SettingsPolicyInput } from "./agent-settings-v2-policy.js";
 import { expandedSettingsRegistry } from "./agent-settings-v2-registry.js";
 import { UnsafeSettingsPath } from "./settings-path-trust.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
@@ -77,7 +77,7 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
   readonly log?: (message: string) => void;
   readonly current?: () => boolean;
   readonly now?: () => number;
-  readonly policy?: Pick<SettingsPolicyInput, "getuid" | "sandboxBoundary"> & {
+  readonly policy?: Pick<SettingsPolicyInput, "getuid" | "sandboxBoundary" | "account" | "desktopHome" | "loadedMcp"> & {
     readonly desktopSupported?: boolean;
     readonly loadedSandbox?: () => SandboxEffectiveState | undefined;
     readonly peerIdentities?: () => Promise<readonly string[]>;
@@ -408,14 +408,15 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     if (ids.has("subagents.instances.enabled") && after.subagents?.instances?.enabled && !persistentSubagentsEnabled(after)) {
       issues.push({ code: "needs-agent-tools", field: "subagents.instances.enabled" });
     }
-    if (servers !== undefined || ids.has("tools.mcpConfigPath") || ids.has("subagents.definitions")) {
-      for (const [field, names, predicate] of [
-        ["tools.mcpRequestContextServers", after.tools.mcpRequestContextServers ?? [], (row: NonNullable<typeof servers>[number]) => row.transport === "stdio"],
-        ["tools.continuationServers", after.tools.continuationServers ?? [], (row: NonNullable<typeof servers>[number]) => row.continuation],
-        ["subagents.definitions", (after.subagents?.definitions ?? []).flatMap((row) => row.mcpServers ?? []), () => true],
-      ] as const) {
-        if (names.some((name) => !servers?.some((row) => row.name === name && predicate(row)))) issues.push({ code: "mcp-unavailable", field });
-      }
+    const additions = (old: readonly string[] | undefined, next: readonly string[] | undefined) =>
+      (next ?? []).filter((name) => policy.mcpBindingChanged || !old?.includes(name));
+    const oldProfiles = new Map((before.subagents?.definitions ?? []).map((row) => [row.name, row.mcpServers]));
+    for (const [field, names, predicate] of [
+      ["tools.mcpRequestContextServers", additions(before.tools.mcpRequestContextServers, after.tools.mcpRequestContextServers), (row: NonNullable<typeof servers>[number]) => row.transport === "stdio"],
+      ["tools.continuationServers", additions(before.tools.continuationServers, after.tools.continuationServers), (row: NonNullable<typeof servers>[number]) => row.continuation],
+      ["subagents.definitions", (after.subagents?.definitions ?? []).flatMap((row) => additions(oldProfiles.get(row.name), row.mcpServers)), () => true],
+    ] as const) {
+      if (names.some((name) => !servers?.some((row) => row.name === name && predicate(row)))) issues.push({ code: "mcp-unavailable", field });
     }
     const eligible = catalogScope(baseForCatalog);
     for (const [field, rows, prior] of [["subagents.definitions", after.subagents?.definitions, before.subagents?.definitions],
@@ -433,17 +434,25 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     read: (group: SettingsV2Group) => sanitized("read", async () => {
       const base = await source();
       const backup = await undoBase(base, 2);
+      const mcpPath = lookup(base.json, "tools.mcpConfigPath");
+      const mcp = typeof mcpPath === "string" && group !== "sandbox" ? input.policy?.loadedMcp?.(resolve(input.cwd, mcpPath.trim())) : undefined;
       const fields = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group)
-        .map((id) => expanded.project(id, base.json, base.digest, input.loaded, desktopSupported));
+        .map((id) => {
+          const field = expanded.project(id, base.json, base.digest, input.loaded, desktopSupported);
+          if (field.unavailable === undefined && mcpPath !== undefined && mcp === undefined
+              && (id === "tools.mcpRequestContextServers" || id === "tools.continuationServers")) {
+            return { ...field, unavailable: { code: "mcp-unavailable" as const } };
+          }
+          return field;
+        });
       const names = (values: readonly string[], pattern: RegExp, max: number) => [...new Set(values.filter((name) => pattern.test(name)))].slice(0, max);
       const observed = input.policy?.toolNames?.();
       const roster = observed === undefined ? undefined : names(observed, /^[a-zA-Z0-9._-]{1,128}$/u, 128);
       const inventory = toolInventory(input.loaded, roster);
-      const mcpServers = group === "sandbox" ? [] : (await inspectSettingsMcp(input.loaded, policyInput).catch(() => []))
-        .slice(0, 32).map(({ name, transport }) => ({ name, transport }));
+      const mcpServers = (mcp ?? []).map(({ name, transport }) => ({ name, transport }));
       const peers = group !== "delegation" ? [] : names(await input.policy?.peerIdentities?.().catch(() => []) ?? [], /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u, 128);
       const sandbox = group !== "sandbox" ? undefined : sandboxProjection(input.loaded,
-        await (input.policy?.sandboxBoundary ?? inspectEffectiveSandboxBoundary)(input.loaded, policyInput), loadedSandbox());
+        await (input.policy?.sandboxBoundary ?? inspectEffectiveSandboxBoundary)(input.loaded, policyInput).catch(() => fail("agent_settings_unavailable")), loadedSandbox());
       const result = { ...v2Envelope, group, revision: revision(base.digest), fields, ...inventory, mcpServers, peers,
         undo: backup.reason === "eligible" && backup.requiresReview ? "requires-v2-review" as const : backup.reason,
         ...(sandbox === undefined ? {} : { sandbox }) };
@@ -477,10 +486,10 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         let policy: Awaited<ReturnType<typeof v2Policy>>, bytes: string | Buffer, dependencies: string;
         try {
           policy = await v2Policy(base, candidate, undo !== undefined);
-          const issues = candidateIssues(base.json, policy, draft?.changes ?? []);
+          const issues = undo === undefined ? candidateIssues(base.json, policy, draft?.changes ?? []) : [];
           if (issues.length) return { ...header, kind: "blocked", issues };
           bytes = undo?.bytes ?? serialized(candidate);
-          dependencies = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath, catalogScope(undo === undefined ? base.json : candidate).hasDiscoveredRoute, policy.files));
+          dependencies = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath, catalogScope(undo === undefined ? base.json : candidate).hasDiscoveredRoute, policy.files, policy.retained));
           const checked = await v2Policy(base, candidate, undo !== undefined);
           if (checked.dependencies !== policy.dependencies || !equal(checked.effects, policy.effects)) return conflict();
         } catch (error) {
@@ -491,7 +500,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         const receipt = scopedToken(randomBytes(32).toString("hex"));
         const changes = undo ? SETTINGS_V2_FIELD_IDS.filter((id) => !equal(lookup(base.json, id), lookup(candidate, id)))
           .map((id) => ({ field: id, before: expanded.value(id, base.json, base.digest), after: expanded.value(id, candidate, undo.backupDigest) })) : summary.changes;
-        const result = { ...summary, changes, kind: "ready", receipt, expiresAt: new Date(expires).toISOString(), effects: policy.effects, sandbox: policy.sandbox,
+        const result = { ...summary, changes, kind: "ready", receipt, expiresAt: new Date(expires).toISOString(), effects: policy.effects, ...(policy.sandbox === undefined ? {} : { sandbox: policy.sandbox }),
           ...(policy.mcpBindingChanged ? { restartUnavailable: "mcp-binding-changed" as const } : policy.promptBindingChanged ? { restartUnavailable: "prompt-binding-changed" as const } : {}) } as const;
         if (Buffer.byteLength(JSON.stringify(result)) > SETTINGS_V2_RESPONSE_BYTES) return refuse("response-too-large");
         if ((await source()).digest !== base.digest) return conflict();
@@ -549,7 +558,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       if (undo === undefined && hash(serialized(candidate)) !== reviewed.result) return conflict();
       const policy = await attest();
       if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent)).changes).length) return conflict();
-      const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files).catch(blocked);
+      const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files, policy.retained).catch(blocked);
       await attest();
       if (evidence !== reviewed.dependencies || input.current?.() === false || now() >= reviewed.expires) return conflict();
       commit?.signal.throwIfAborted();

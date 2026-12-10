@@ -145,15 +145,15 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
               {issueLabel(issue.field, issue.row)}</button>} <span>{issueText(issue, issue.field === undefined ? undefined : ref(issue.field))}</span></li>)}{editor.expandedIssues.map((issue, i) => <li key={`expanded-${i}`}>{issue.field && <button className="cap-revert" type="button" onClick={() => { editor.closeReview(); onExpandedIssue?.(issue); }}>{expandedLabels[issue.field]}</button>} {expandedIssueText[issue.code]}</li>)}</ul></div>}
           {result?.kind === "ready" && <p className="sr-only" role="status">Review ready{result.warnings.length ? `, ${result.warnings.length} warnings` : ""}. {undo ? "" : canRestart ? "Save only or Save and restart." : "Save only. Applies on next start."}</p>}
           {result?.kind === "ready" && extended && <>
-            <SettingsEffects effects={extended.effects} undo={undo} basic={{ model: result.warnings.map((warning) => {
+            <SettingsEffects label={label} effects={extended.effects} undo={undo} basic={{ model: result.warnings.map((warning) => {
               const change = result.changes.find(({ field }) => field === warning.field);
               return change === undefined ? null : warningText(warning, change, catalog);
             }).filter(Boolean) }} />
-            {extended.sandbox && extended.changes.some((change) => change.field.startsWith("sandbox.")) && <SandboxSummary value={extended.sandbox} preview />}
+            {extended.sandbox && extended.changes.some((change) => change.field.startsWith("sandbox.")) && <SandboxSummary label={label} value={extended.sandbox} preview />}
             {Object.entries(expandedTitles).map(([capability, title]) => {
               const scoped = extended.changes.filter(({ field }) => SETTINGS_V2_FIELDS[field][1] === capability);
               return scoped.length === 0 ? null : <section key={capability} className="cap-review-group"><h3>{title}</h3>{scoped.map((change) =>
-                <div className="cap-change" key={change.field}><div>{expandedLabels[change.field]}</div><ExpandedDiff change={change} /></div>)}</section>;
+                <div className="cap-change" key={change.field}><div>{expandedLabels[change.field]}</div><ExpandedDiff catalog={catalog} change={change} /></div>)}</section>;
             })}
           </>}
           {result?.kind === "ready" && (undo ? <>
@@ -248,7 +248,7 @@ export function AgentSettingsBar({ editor, agent, restartLink, onDiscard }: { re
       <div className="settings-savebar cap-savebar" role="region" aria-label="Unsaved changes">
         <span className="settings-savebar-text" aria-live="polite"><i className="settings-dot" aria-hidden="true" />{editor.count} unsaved {editor.count === 1 ? "change" : "changes"}{(editor.issues.length + editor.expandedIssues.length) > 0 && ` · ${editor.issues.length + editor.expandedIssues.length} to fix`}<b className="cap-save-branches">{affected}</b></span>
         <button type="button" className="settings-button is-ghost cap-drawn" disabled={editor.saving} onClick={() => setConfirm(true)}>Discard</button>
-        <button type="button" className="settings-button is-primary cap-drawn" id="capability-review-changes" disabled={!editor.canSubmit || editor.saving || editor.drift || editor.loading || editor.current === undefined} onClick={() => void editor.reviewChanges()}>Review changes</button>
+        <button type="button" className="settings-button is-primary cap-drawn" id="capability-review-changes" disabled={!editor.canSubmit || editor.saving || editor.drift || editor.expandedUnavailable || editor.loading || editor.current === undefined} onClick={() => void editor.reviewChanges()}>Review changes</button>
       </div>
     </div>
     {confirm && <SettingsDiscardDialog count={editor.count} label={agent.label} cancel={() => setConfirm(false)} discard={() => { setConfirm(false); editor.discard(); onDiscard(); }} />}

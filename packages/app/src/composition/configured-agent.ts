@@ -259,7 +259,7 @@ async function createConfiguredConversationHarnessInternal(
           ? {}
           : { onUnavailable: options.onMemoryRememberUnavailable }),
       });
-  const subagentDeps = { runtime, baseModel: model, ...(runtimeForModel === undefined ? {} : { runtimeForModel }) };
+  const subagentDeps = { runtime, baseModel: model, ...(options.env === undefined ? {} : { env: options.env }), ...(runtimeForModel === undefined ? {} : { runtimeForModel }) };
   const instanceRegistry = createConfiguredSubagentRegistry({
     config, runtime, agentRoot, processJobsRegistry, processJobs: internalHooks.processJobs,
     harnessSandboxPolicy, clearSessionsBoundaryOptions, sandboxEngine,
@@ -331,11 +331,7 @@ async function createConfiguredConversationHarnessInternal(
     processJobsRuntimeOptionsForRequest,
     toolOutputArtifactRoot,
   );
-  const subagents = buildSubagentsOptions(config, {
-    runtime,
-    baseModel: model,
-    ...(runtimeForModel === undefined ? {} : { runtimeForModel }),
-  });
+  const subagents = buildSubagentsOptions(config, subagentDeps);
   const runtimeOptions = mergeStaticRuntimeOptions(
     runtimeOptionsForLocalProvider(model, config.providers?.local),
     configRuntimeFlags(config),
@@ -544,7 +540,7 @@ async function createConfiguredConversationHarnessInternal(
     // Inbound channel attachments are saved here (under the artifacts dir, which
     // sits inside a sandbox-readable root) so the agent can open them by path.
     attachmentsDir: artifactDerivedRoots.attachments,
-    toolPolicy: createToolPolicy(toolPolicyInput(config, options.onComputerUseWarning ?? console.warn)),
+    toolPolicy: createToolPolicy(toolPolicyInput(config, options.onComputerUseWarning ?? console.warn, options.env)),
     ...(harnessSandboxPolicy === undefined ? {} : { sandboxPolicy: harnessSandboxPolicy }),
     recorderFactory: ({ runId, conversationId, userInput, source, sourceDetail, isolated }) =>
       composeRunRecorder(recording, {

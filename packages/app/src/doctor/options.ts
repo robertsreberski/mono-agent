@@ -36,6 +36,11 @@ export interface ValidateMonoAgentFolderOptions extends MonoAgentAppConfigInput 
   /** Optional sandbox engine override for deterministic validation tests. */
   readonly sandboxEngine?: SandboxEngine;
   /** Content already opened and attested by the settings owner. Never reopen those paths. */
+  /** Settings-only: do not reopen unchanged refs. Never used by startup or CLI validation. */
+  readonly retainedSettingsBindings?: {
+    readonly mcp?: { readonly path: string; readonly servers?: readonly import("../tools/settings-mcp-inventory.js").SettingsMcpIdentity[] | undefined };
+    readonly prompts: ReadonlySet<string>;
+  };
   readonly attestedSettingsFiles?: ReadonlyMap<string, { readonly bytes?: Buffer }>;
   /**
    * When false, validation must not create directories or otherwise mutate the

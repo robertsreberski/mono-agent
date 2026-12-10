@@ -54,7 +54,8 @@ File-tool folders resolve relative to the agent folder. Sandbox folders resolve
 relative to the workspace. New file and executable references must pass local
 owner and path checks; a missing path and an unsafe path receive the same
 refusal. Executables are bare names on the durable `PATH` or absolute paths,
-not command lines. Edits are bounded to 64 per review, 32 entries per list and
+not command lines. See [Console settings path trust](/reference/console-settings-trust/)
+for symlinks, trusted groups, and what Review discloses. Edits are bounded to 64 per review, 32 entries per list and
 8 KiB per inline prompt. Oversized saved lists aren't truncated to fit.
 
 **Undo** reviews effects before restoring the exact prior file. Recovery of a

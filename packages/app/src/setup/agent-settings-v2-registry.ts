@@ -1,3 +1,4 @@
+import { DEFAULT_SANDBOX_DENY_WRITE } from "@mono-agent/turn/host/sandbox";
 import { isDeepStrictEqual as equal } from "node:util";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_MAX_ROWS, parseSettingsV2Value, settingsV2Rows, type SettingsV2Edit, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection, type SettingsV2Value } from "@mono-agent/channel-operator";
 import type { MonoAgentConfig } from "@mono-agent/config";
@@ -61,7 +62,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
       : SETTINGS_V2_FIELDS[id][1] === "subagent-instances" && !["Agent", "AgentManage"].every((name) =>
         (loaded.tools.allowedTools.includes("*") || loaded.tools.allowedTools.includes(name)) && !loaded.tools.disallowedTools.includes(name)) ? { code: "needs-agent-tools", target: "tool-policy" }
       : undefined;
-    return { id, saved, ...(unavailable === undefined ? {} : { unavailable }) };
+    return { id, saved, ...(id === "sandbox.denyWrite" ? { defaultTokens: DEFAULT_SANDBOX_DENY_WRITE } : {}), ...(unavailable === undefined ? {} : { unavailable }) };
   }
   function evaluate(json: SettingsJson, rev: string, edits: readonly SettingsV2Edit[], loaded: MonoAgentConfig, desktopSupported: boolean) {
     const patch: MutableJson = {};
@@ -138,14 +139,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
       if (id === "sandbox.fallback") set(patch, "sandbox.unsafeAllowHostProcess", next === "unsafe-host-process" ? true : undefined);
       changed.set(id, handles);
     }
-    let candidate = mergeSettingsJsonPatch(json, patch);
-    // Materialize the exact bare-name lookup when turning the control on. The
-    // runtime's legacy implicit command may otherwise search outside durable PATH.
-    if (changed.has("tools.computerUse.backend") && lookup(candidate, "tools.computerUse.backend") === "cua-driver" && lookup(candidate, "tools.computerUse.command") === undefined) {
-      set(patch, "tools.computerUse.command", "cua-driver");
-      changed.set("tools.computerUse.command", undefined);
-      candidate = mergeSettingsJsonPatch(json, patch);
-    }
+    const candidate = mergeSettingsJsonPatch(json, patch);
     for (const id of changed.keys()) {
       if (protectedFields.has(id) && lookup(candidate, "sandbox.mode") === "off") issue(id, "inapplicable");
       if (id === "tools.conversationSearch.datedSnippets" && lookup(candidate, id) === true && (loaded.memory?.mode !== "bujo" || loaded.memory.backend !== "bujo")) issue(id, "inapplicable");

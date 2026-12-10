@@ -169,7 +169,7 @@ export function CapabilityTree({ agent, groups, expansion = emptyExpansion, onOp
                 <h3 className="sr-only">{node.label}</h3>
                 <Disclosure id={id} className="cap-node" open={open} onOpen={onOpen} summary={<>
                   <span className="cap-node-copy"><span className="cap-node-title">{node.label}{node.rollup && <span className={`settings-chip ${node.rollup.endsWith("to fix") ? "is-danger" : "is-warning"}`}>{node.rollup}</span>}</span>
-                    {!open && node.state === "attention" && next ? next : <span className="settings-row-note" title={node.purpose}>{node.purpose}</span>}
+                    {!open && (node.state === "attention" || node.state === "unavailable") && next ? next : <span className="settings-row-note" title={node.purpose}>{node.purpose}</span>}
                   </span>
                   {node.pending ? <State state="pending" /> : <State state={node.state} />}
                 </>}>

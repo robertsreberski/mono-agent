@@ -344,7 +344,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     result.kind === "legacy" ? [] : [result.dependencies, result.effects];
   async function assessRestore(record: ManagedSettingsOperation, inputs: Exclude<Awaited<ReturnType<typeof restoreInputs>>, { status: "unavailable" }>, environment: Record<string, string | undefined>, version: 1 | 2) {
     const result = await evaluateSettingsInverse(inputs.active, inputs.priorJson, {
-      cwd: record.binding.cwd, configPath: record.binding.configPath, env: environment, getuid: () => uid,
+      cwd: record.binding.cwd, configPath: record.binding.configPath, env: environment, getuid: () => uid, desktopHome: environment.HOME ?? home,
     }, version === 1 ? { legacy: true } : {});
     return result.kind === "requires-v2-review" ? undefined : result;
   }
@@ -352,7 +352,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     return validateMonoAgentFolder({ cwd: record.binding.cwd, configPath: candidate,
       durableConfigPath: record.binding.configPath, env: durable.environment, builtInChannelsOnly: true, allowFilesystemWrites: false,
       liveness: false, subprocessProbes: false,
-      ...(assessment.kind === "reviewed" ? { attestedSettingsFiles: assessment.files } : {}),
+      ...(assessment.kind === "reviewed" ? { attestedSettingsFiles: assessment.files, retainedSettingsBindings: assessment.retained } : {}),
       ...(provenance === undefined ? {} : { verifiedRuntimeProvenanceDetail: provenance }) });
   }
   async function preview(record: ManagedSettingsOperation, owner: boolean, version: 1): Promise<SettingsRestoreReview>;
