@@ -14,21 +14,32 @@ again at publication. The Console never runs a selected program in Review.
   canonical target all meet the trust checks. The check records the link chain
   and reads the regular target without following a final link. Files in newly
   selected bindings are bounded and checked before and after the read.
-- Directories must be owned by the agent owner or root. A group-writable
-  directory is permitted only for the owner's primary group or the macOS
-  `admin` group when the owner is a member. World-writable directories are
-  refused. Regular files must not be group- or world-writable. A root-owned
-  file in a trusted root-owned system directory, such as a `/usr/bin` shim,
-  can have multiple hard links; other selected files cannot.
+- Directories must be owned by the agent owner or root and must not be
+  world-writable. On macOS, a selected binding may pass through a group-writable
+  directory only for the `admin` group and only if the owner is a member.
+  Another admin account (or malware running as that account) can plant a file
+  in such a directory without a password. Do not select programs or files from
+  these directories unless you trust the administrators on that Mac.
+- On other POSIX hosts, a group-writable directory must belong to a proven
+  user-private primary group: the group has the same name as the owner and no
+  other primary or supplementary members. Review refuses this exception if
+  account lookup is not demonstrably local and complete. Regular files must not
+  be group- or world-writable. A root-owned file in a trusted root-owned system
+  directory, such as a `/usr/bin` shim, can have multiple hard links; other
+  selected files cannot.
 - Executable references are a bare name or an absolute path, not a command
   line. Bare names use the agent's durable `PATH`; an unsafe earlier directory
-  is refused even when it has no matching program yet. With no override, the
+  is refused even when it has no matching program yet. For skipped PATH
+  entries only, Review allows group-writable root-owned macOS `wheel` or
+  `daemon` system directories, including the cryptex search prefix. That
+  exception does not apply to the selected program. With no override, the
   desktop driver keeps the ordinary runtime lookup order, including its local
   installation fallbacks.
-- Sandbox **Never write** edits use workspace-relative patterns. These can
-  name files that do not exist yet. Adding an entry to the defaults keeps `.env`, `.env.*`, `.git/config` and
-  `.git/hooks/**` unless the owner removes them. Removing protections is shown
-  in Review.
+- Sandbox **Never write** accepts absolute or workspace-relative patterns,
+  including paths that do not exist yet. Review removes trailing slashes and
+  flags invalid patterns at the field. Adding an entry to the defaults keeps
+  `.env`, `.env.*`, `.git/config` and `.git/hooks/**` unless the owner removes
+  them. Removing protections is shown in Review.
 
 ## What Review discloses
 

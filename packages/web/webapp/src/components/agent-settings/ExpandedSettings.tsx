@@ -171,7 +171,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
         const cells = renderCells(row);
         const alias = cells.alias ?? cells.name;
         const model = typeof cells.model === "string" ? cells.model : "Same as agent";
-        const name = typeof alias === "string" && alias ? alias : profile ? "New profile" : peers ? "New peer" : model;
+        const name = typeof alias === "string" && alias ? alias : profile ? "New profile" : peers ? "New peer" : row.handle === undefined ? "New model choice" : model;
         const open = opened === key;
         const saved = row.handle !== undefined;
         const offline = peers && saved && typeof cells.sourceId === "string" && !snapshot.peers.includes(cells.sourceId);
@@ -297,7 +297,11 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
     const attrs = { id: `${controlId}-input`, disabled, "aria-describedby": unavailable && !repeated ? helpId : undefined };
     const defaultLabel = id === "sandbox.mode" ? fields.some((entry) => entry.id !== id && resolved(entry.id) !== undefined)
       ? "Native sandbox" : "Off until configured" : defaultLabels[id];
-    const note = id.startsWith("tools.filesystem") ? `Relative paths start at ${label}’s agent folder.` : id === "sandbox.denyWrite" ? "Patterns start at the workspace and win over write access. An empty list uses the defaults."
+    const offDraft = id === "sandbox.mode" && value === "off" && editor.expanded[id] !== undefined;
+    const note = offDraft ? (snapshot.sandbox?.retainedJobs ?? 0) > 0
+      ? "After restart, retained ProcessJobs protection still applies."
+      : `After restart, commands run directly on the host with ${label}’s own permissions.`
+      : id.startsWith("tools.filesystem") ? `Relative paths start at ${label}’s agent folder.` : id === "sandbox.denyWrite" ? "Use absolute paths or patterns from the workspace. Deny rules win over write access. An empty list uses the defaults."
       : protectedControl && kind === "folders" ? "Relative paths start at the workspace." : id === "tools.computerUse.command" ? "One bare executable name or absolute path. No arguments."
         : id === "tools.mcpConfigPath" ? "Attach an existing trusted file. Server commands and credentials stay in that file."
           : id === "tools.disallowedTools" ? "Blocked tools stay blocked, whatever is allowed above." : undefined;

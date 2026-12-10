@@ -18,6 +18,20 @@ const rowsOf = (id: SettingsV2Field, raw: unknown): readonly unknown[] | undefin
 const rowOf = (id: SettingsV2Field, raw: unknown) => id === "subagents.models" && typeof raw === "string" ? { model: raw } : record(raw);
 const own = (raw: unknown, key: string) => record(raw) && Object.hasOwn(record(raw)!, key) ? record(raw)![key] : undefined;
 
+// Match the sandbox's absolute-or-workspace-relative lookup and normalize
+// trailing separators, without resolving, expanding or touching any paths.
+function denyWritePatterns(values: readonly string[]): readonly string[] | undefined {
+  const normalized: string[] = [];
+  for (const raw of values) {
+    if (!raw || raw !== raw.trim() || Buffer.byteLength(raw) > 512 || /[\p{Cc}\p{Cf}\\:]/u.test(raw)) return undefined;
+    const path = raw.replace(/\/+$/u, "") || "/";
+    const body = path.startsWith("/") ? path.slice(1) : path;
+    if (body && body.split("/").some((part) => part === "" || part === "." || part === "..")) return undefined;
+    normalized.push(path);
+  }
+  return normalized;
+}
+
 type KeyedDigest = (scope: string, value: string) => string;
 export function expandedSettingsRegistry(token: KeyedDigest) {
   const handle = (rev: string, id: SettingsV2Field, row: number) => token(`v2-row:${id}`, `${rev}:${row}`);
@@ -130,7 +144,8 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
         next = entries.map((entry) => entry.data);
         if (equal(previous ?? [], next)) continue;
       } else if (edit.kind === "set") {
-        next = edit.value;
+        next = id === "sandbox.denyWrite" ? denyWritePatterns(edit.value as readonly string[]) : edit.value;
+        if (next === undefined) { issue(id, "invalid-value"); continue; }
       } else if (edit.kind !== "unset") { issue(id, "invalid-value"); continue; }
       if (equal(previous, next) && prior.saved.state !== "invalid") continue;
       if (id === "tools.computerUse.backend" && next === undefined) {

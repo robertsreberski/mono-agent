@@ -1,3 +1,4 @@
+import { parseSettingsV2Edit, parseSettingsV2Preview } from "../agent-settings-v2.js";
 import { parseSettingsV2PreviewInput, parseSettingsV2RestartResult } from "../agent-settings-v2.js";
 import { expect, it, vi } from "vitest";
 import { startTuiAdapter } from "../index.js";
@@ -52,4 +53,16 @@ it("keeps the v1 compound count closed while v2 supports composed larger reviews
   expect(() => parseAgentSettingsSaveAndRestartResult(response)).toThrow();
   expect(parseSettingsV2RestartResult({ ...response, version: 2 }).save.changeCount).toBe(AGENT_SETTINGS_FIELD_IDS.length + 1);
   expect(() => parseSettingsV2PreviewInput({ ...base, version: 2, revision, intent: { kind: "edit", basic: [], edits: [{ kind: "rows", field: "subagents.definitions", rows: [{ cells: { command: "/fictional/not-admitted" } }] }] } })).toThrow();
+});
+
+
+it("carries deny-write syntax to the owning registry while keeping wire shape and collection limits", () => {
+  const field = "sandbox.denyWrite";
+  const value = ["/fictional/private/**", "future/", "bad\u0000pattern"];
+  expect(parseSettingsV2Edit({ kind: "set", field, value })).toEqual({ kind: "set", field, value });
+  expect(() => parseSettingsV2Edit({ kind: "set", field, value: [42] })).toThrow();
+  expect(() => parseSettingsV2Edit({ kind: "set", field, value: Array(33).fill("future/") })).toThrow();
+  const refused = { version: 2, process: { pid: 42, startedAt: "2030-01-02T12:00:00.000Z" }, revision: "a".repeat(64),
+    intent: "edit", kind: "blocked", effects: [], warnings: [], changes: [], basicIssues: [], basicChanges: [], issues: [{ code: "invalid-value", field }] };
+  expect(parseSettingsV2Preview(refused)).toEqual(refused);
 });

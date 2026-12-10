@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { access, lstat, open, readlink, realpath } from "node:fs/promises";
+import { access, lstat, open, readFile, readlink, realpath } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, resolve } from "node:path";
 
 /** No caller-visible distinction between a missing and a refused reference. */
@@ -11,6 +11,7 @@ const refuse = (): never => { throw new UnsafeSettingsPath(); };
 const MAX_FILE = 4 * 1024 * 1024;
 const MAX_EXECUTABLE = 128 * 1024 * 1024;
 const MAC_ADMIN_GID = 80;
+const MAC_SYSTEM_PATH_GROUPS = new Set([0, 1]); // wheel and daemon
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const identity = (stat: Stats) => [stat.dev, stat.ino, stat.uid, stat.gid, stat.mode, stat.nlink, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
 const directoryIdentity = (stat: Stats) => [stat.dev, stat.ino, stat.uid, stat.gid, stat.mode].join(":");
@@ -23,26 +24,66 @@ export interface SettingsPathIdentity {
   readonly platform?: NodeJS.Platform | undefined;
 }
 
-export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lstat) {
+type ReadLocalAccountFile = (name: "/etc/nsswitch.conf" | "/etc/passwd" | "/etc/group") => Promise<string>;
+const readLocalAccountFile: ReadLocalAccountFile = (name) => readFile(name, "utf8");
+const accountRows = (raw: string) => raw.split(/\r?\n/u).map((line) => line.split("#", 1)[0]!.trim()).filter(Boolean);
+
+async function userPrivatePrimaryGroup(uid: number, gid: number, read: ReadLocalAccountFile) {
+  try {
+    // Empty membership in /etc/group alone proves nothing: primary members
+    // live in passwd, and directory services can add users not in either file.
+    // Without files-only account lookups there is no complete local proof.
+    const sources = accountRows(await read("/etc/nsswitch.conf"));
+    if (!["passwd", "group", "initgroups"].every((key) => {
+      const entries = sources.filter((line) => line.split(":", 1)[0]?.trim() === key);
+      if (key === "initgroups" && entries.length === 0) return true; // defaults to the group service list
+      return entries.length === 1 && /^[^:]+:\s*files$/u.test(entries[0]!);
+    })) return false;
+    const [passwd, group] = await Promise.all([read("/etc/passwd"), read("/etc/group")]);
+    const users = accountRows(passwd).map((line) => line.split(":"));
+    const groups = accountRows(group).map((line) => line.split(":"));
+    if (users.some((row) => row.length !== 7 || !row[0] || !/^\d+$/u.test(row[2]!) || !/^\d+$/u.test(row[3]!))
+      || groups.some((row) => row.length !== 4 || !row[0] || !/^\d+$/u.test(row[2]!))) return false;
+    const owners = users.filter((row) => Number(row[2]) === uid);
+    const primary = users.filter((row) => Number(row[3]) === gid);
+    const groupEntries = groups.filter((row) => Number(row[2]) === gid);
+    return owners.length === 1 && primary.length === 1 && owners[0] === primary[0] && groupEntries.length === 1
+      && groupEntries[0]![0] === owners[0]![0] && groupEntries[0]![3]!.split(",").every((name) => !name || name === owners[0]![0]);
+  } catch { return false; }
+}
+
+export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lstat, readAccountFile = readLocalAccountFile) {
   const uid = account.uid ?? process.getuid?.();
   const gid = account.gid ?? process.getgid?.();
   const groups = account.groups ?? process.getgroups?.() ?? [];
   const platform = account.platform ?? process.platform;
   const safeOwner = (entry: Stats) => uid !== undefined && (entry.uid === uid || entry.uid === 0);
-  const safeDirectory = (entry: Stats) => entry.isDirectory() && safeOwner(entry) && (entry.mode & 0o002) === 0
-    && ((entry.mode & 0o020) === 0 || entry.gid === gid || (platform === "darwin" && entry.gid === MAC_ADMIN_GID && groups.includes(entry.gid)));
+  let privateGroup: Promise<boolean> | undefined;
+  async function safeDirectory(entry: Stats, pathSearch = false) {
+    if (!entry.isDirectory() || !safeOwner(entry) || (entry.mode & 0o002) !== 0) return false;
+    if ((entry.mode & 0o020) === 0) return true;
+    if (platform === "darwin") {
+      if (entry.gid === MAC_ADMIN_GID && groups.includes(entry.gid)) return true;
+      // A skipped PATH prefix (e.g. /var/run, root:daemon) can be writable
+      // by the system's privileged wheel/daemon identities. Do not extend
+      // this to arbitrary low GIDs or to the selected executable's chain.
+      return pathSearch && entry.uid === 0 && MAC_SYSTEM_PATH_GROUPS.has(entry.gid);
+    }
+    if (uid === undefined || gid === undefined || entry.gid !== gid) return false;
+    return await (privateGroup ??= userPrivatePrimaryGroup(uid, gid, readAccountFile));
+  }
 
   // Walk the authored chain as well as every target chain. A symlink's mode
   // bits are not meaningful on POSIX; its owner, enclosing trusted directory,
-  // link identity and target all are. Only directories can be group-writable:
-  // owner/root-owned, primary group or Darwin admin with actual membership.
-  // No world-writable ordinary components, even when a directory is sticky.
-  async function walk(path: string, permitMissing = false) {
+  // link identity and target all are. No world-writable ordinary components,
+  // even when a directory is sticky.
+  async function walk(path: string, mode: "attest" | "path-search" = "attest") {
+    const pathSearch = mode === "path-search";
     if (!isAbsolute(path)) return refuse();
     let next = path.split("/");
     let current = "/";
     const root = await stat(current);
-    if (!safeDirectory(root)) return refuse();
+    if (!await safeDirectory(root, pathSearch)) return refuse();
     const proof = [directoryIdentity(root)];
     let onlyRoot = root.uid === 0;
     let leaf = root;
@@ -53,11 +94,11 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
       const part = next.shift()!;
       if (part === "" || part === ".") continue;
       if (part === "..") { current = dirname(current); leaf = await stat(current); missing = false; continue; }
-      if (!missing && !safeDirectory(leaf)) return refuse();
+      if (!missing && !await safeDirectory(leaf, pathSearch)) return refuse();
       const at = resolve(current, part);
       if (missing) { current = at; continue; }
       const entry = await stat(at).catch((error: unknown) => {
-        if (permitMissing && isMissing(error)) return undefined;
+        if (pathSearch && isMissing(error)) return undefined;
         throw error;
       });
       if (entry === undefined) { proof.push(`missing:${at}`); current = at; missing = true; continue; }
@@ -69,7 +110,7 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
         if (isAbsolute(target)) { current = "/"; leaf = root; }
         next = [...target.split("/"), ...next];
       } else {
-        if (entry.isDirectory() && !safeDirectory(entry)) return refuse();
+        if (entry.isDirectory() && !await safeDirectory(entry, pathSearch)) return refuse();
         proof.push(`${at}:${entry.isDirectory() ? directoryIdentity(entry) : identity(entry)}`);
         onlyRoot &&= entry.uid === 0;
         current = at;
@@ -84,7 +125,7 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
       const first = await walk(path);
       const leaf = first.leaf!;
       if (type === "directory") {
-        if (!safeDirectory(leaf) || (await walk(path)).proof !== first.proof) return refuse();
+        if (!await safeDirectory(leaf) || (await walk(path)).proof !== first.proof) return refuse();
         return { evidence: first.proof, canonical: first.current, bytes: undefined };
       }
       // System shims may have many links: only a root-owned regular file in a
@@ -125,16 +166,16 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
     try {
       for (const candidate of paths) {
         if (skipped.length >= 128 || candidate.relativePath) return refuse();
-        const dir = await walk(candidate.directory, true);
+        const dir = await walk(candidate.directory, "path-search");
         // A missing PATH directory can safely be skipped only below a trusted
         // existing prefix. Record missing/earlier entries to fence lookup drift.
-        const resolved = await walk(candidate.path, true);
+        const resolved = await walk(candidate.path, "path-search");
         if (resolved.leaf?.isFile()) {
           const executable = await access(candidate.path, constants.X_OK).then(() => true, () => false);
           if (executable) {
             const found = await attest(candidate.path, "executable");
             // Recheck the selection in the order the runtime will search.
-            if ((await walk(candidate.directory, true)).proof !== dir.proof || (await walk(candidate.path, true)).proof !== resolved.proof) return refuse();
+            if ((await walk(candidate.directory, "path-search")).proof !== dir.proof || (await walk(candidate.path, "path-search")).proof !== resolved.proof) return refuse();
             return JSON.stringify([...skipped, dir.proof, found.evidence]);
           }
         }

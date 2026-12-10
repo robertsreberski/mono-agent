@@ -187,9 +187,10 @@ export function parseSettingsV2Edit(raw: unknown): SettingsV2Edit {
   const kind = SETTINGS_V2_FIELDS[id][2];
   if (r.kind === "unset" && !has(r, "value") && !has(r, "rows")) return { kind: "unset", field: id };
   if (r.kind === "set" && !settingsV2Rows(kind) && !has(r, "rows")) {
-    const value = scalar(r.value, kind, false) as SettingsV2Scalar;
-    if (id === "sandbox.denyWrite" && (value as readonly string[]).some((pattern) => pattern !== pattern.trim() || /[\\:]/u.test(pattern)
-      || pattern.split("/").some((part) => part === "" || part === "." || part === ".."))) return invalid();
+    // "Never write" carries a bounded list of strings like before, but its
+    // syntax is diagnosed by the registry as a field issue during Review.
+    const value = id === "sandbox.denyWrite" ? entries(r.value).map((entry) => typeof entry === "string" ? entry : invalid())
+      : scalar(r.value, kind, false) as SettingsV2Scalar;
     return { kind: "set", field: id, value };
   }
   if (r.kind !== "rows" || !settingsV2Rows(kind) || has(r, "value")) return invalid();

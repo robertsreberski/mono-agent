@@ -130,8 +130,8 @@ export async function attestChangedSettingsPaths(before: MonoAgentConfig, after:
     evidence.push(await trust.executable(after.tools.web?.fetch.browserCommand, after.runtime.workspace, input.env.PATH));
   }
   for (const id of SETTINGS_V2_FIELD_IDS) {
-    // Deny entries are workspace-relative patterns (including future files).
-    // The edit codec and config parser validate syntax; no filesystem lookup.
+    // Deny entries are absolute or workspace-relative patterns (including
+    // future files). The registry and config parser validate syntax; no filesystem lookup.
     if (id === "sandbox.denyWrite" || SETTINGS_V2_FIELDS[id][2] !== "folders") continue;
     const relativeToWorkspace = id.startsWith("sandbox.");
     const base = relativeToWorkspace ? after.runtime.workspace : input.cwd;

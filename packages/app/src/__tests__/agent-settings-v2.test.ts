@@ -10,6 +10,7 @@ import { effectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.j
 import { createAgentSettingsService } from "../setup/agent-settings.js";
 import { createCapabilityActionsService } from "../setup/capability-actions.js";
 import { evaluateSettingsInverse, type SettingsPolicyInput } from "../setup/agent-settings-v2-policy.js";
+import { cuaDriverCandidates, resolveCuaDriverCommand } from "../host/computer-use.js";
 import { settingsPathTrust } from "../setup/settings-path-trust.js";
 
 const roots: string[] = [];
@@ -249,9 +250,22 @@ it("projects deny patterns and protects future files without attesting them", as
   expect(JSON.parse(await readFile(f.configPath, "utf8")).sandbox.denyWrite).toEqual([...defaults, "secrets/**", "future.env"]);
   const remove = await f.edit([{ kind: "set", field: "sandbox.denyWrite", value: [...defaults.slice(1), "secrets/**", "future.env"] }]);
   expect(remove).toMatchObject({ kind: "ready", effects: [{ code: "sandbox-weakened" }] });
-  for (const pattern of ["bad\u0000pattern", "/etc/**", "../.env", "path/../secret", "C:\\path", "secret".repeat(86)]) {
-    await expect(f.edit([{ kind: "set", field: "sandbox.denyWrite", value: [pattern] }])).rejects.toMatchObject({ code: "agent_settings_invalid" });
+  for (const pattern of ["bad\u0000pattern", "../.env", "path/../secret", "C:\\path", "/notes//future", "", "secret".repeat(86)]) {
+    const rejected = await f.edit([{ kind: "set", field: "sandbox.denyWrite", value: [pattern] }]);
+    expect(rejected).toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field: "sandbox.denyWrite" }], changes: [] });
+    if (pattern) expect(JSON.stringify(rejected)).not.toContain(JSON.stringify(pattern));
   }
+});
+
+it("adds a normalized deny pattern beside an existing absolute entry without weakening protection", async () => {
+  const absolute = "/fictional-home/atlas/private/**";
+  const f = await fixture({ sandbox: { mode: "native", denyWrite: [absolute] } });
+  const snapshot = await f.service.v2.read("sandbox");
+  expect(snapshot.fields.find(({ id }) => id === "sandbox.denyWrite")).toMatchObject({ saved: { state: "value", value: [absolute] } });
+  const added = await f.edit([{ kind: "set", field: "sandbox.denyWrite", value: [absolute, "future/"] }]);
+  expect(added).toMatchObject({ kind: "ready", effects: [], changes: [{ field: "sandbox.denyWrite", after: { state: "value", value: [absolute, "future"] } }] });
+  await f.save(added);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).sandbox.denyWrite).toEqual([absolute, "future"]);
 });
 
 it("keeps desktop command unset when normal runtime fallback selects a trusted local install", async () => {
@@ -282,6 +296,60 @@ it("accepts root:admin Applications only with membership and rejects world-writa
   await expect(settingsPathTrust({ ...account, groups: [20] }, fixtureStat).attest(leaf, "executable")).rejects.toThrow("Unsafe or missing settings path.");
   directoryMode = 0o40777;
   await expect(settingsPathTrust({ ...account, groups: [20, 80] }, fixtureStat).attest(leaf, "executable")).rejects.toThrow("Unsafe or missing settings path.");
+});
+
+it("refuses group-writable Darwin staff and wheel directories for the selected path", async () => {
+  const f = await fixture();
+  const directory = join(f.cwd, "group-bin");
+  const driver = join(directory, "cua-driver");
+  await mkdir(directory);
+  await writeFile(driver, "#!/bin/sh\nexit 41\n", { mode: 0o700 });
+  const uid = process.getuid!();
+  for (const [owner, group] of [[uid, 20], [0, 0]]) {
+    const stat = ((path: string) => lstat(path).then((value) => path === directory ? Object.assign(value, { uid: owner, gid: group, mode: 0o40775 }) : value)) as typeof lstat;
+    await expect(settingsPathTrust({ platform: "darwin", uid, gid: 20, groups: [20, 80] }, stat).attest(driver, "executable")).rejects.toThrow("Unsafe or missing settings path.");
+  }
+});
+
+it("accepts a proven Linux user-private group, not another member or an incomplete account roster", async () => {
+  const f = await fixture();
+  const directory = join(f.cwd, "group-bin");
+  await mkdir(directory);
+  const uid = process.getuid!(), gid = 2323;
+  const stat = ((path: string) => lstat(path).then((value) => path === directory ? Object.assign(value, { uid, gid, mode: 0o40775 }) : value)) as typeof lstat;
+  const account = { platform: "linux" as const, uid, gid };
+  const sources = { "/etc/nsswitch.conf": "passwd: files\ngroup: files\n", "/etc/passwd": `atlas:x:${uid}:${gid}::/fictional:/bin/sh\n`, "/etc/group": `atlas:x:${gid}:\n` };
+  const verify = (override: Partial<typeof sources> = {}) => settingsPathTrust(account, stat, async (path) => ({ ...sources, ...override })[path]).attest(directory, "directory");
+  await expect(verify()).resolves.toMatchObject({ canonical: directory });
+  for (const override of [
+    { "/etc/group": `staff:x:${gid}:\n` },
+    { "/etc/group": `atlas:x:${gid}:grove\n` },
+    { "/etc/passwd": sources["/etc/passwd"] + `grove:x:${uid + 1}:${gid}::/fictional:/bin/sh\n` },
+    { "/etc/nsswitch.conf": "passwd: files sss\ngroup: files\n" },
+    { "/etc/nsswitch.conf": sources["/etc/nsswitch.conf"] + "initgroups: ldap\n" },
+  ]) await expect(verify(override)).rejects.toThrow("Unsafe or missing settings path.");
+});
+
+it("skips a root:daemon cryptex PATH prefix before the trusted local fallback", async () => {
+  const f = await fixture();
+  const daemon = join(f.cwd, "run"), path = join(daemon, "cryptex", "bin");
+  const local = join(f.cwd, ".local", "bin"), driver = join(local, "cua-driver");
+  await mkdir(path, { recursive: true });
+  await mkdir(local, { recursive: true });
+  await writeFile(driver, "#!/bin/sh\nexit 41\n", { mode: 0o700 });
+  let gid = 1;
+  const stat = ((entry: string) => lstat(entry).then((value) => entry === daemon ? Object.assign(value, { uid: 0, gid, mode: 0o40775 }) : value)) as typeof lstat;
+  const options = { platform: "darwin" as const, env: { PATH: path, HOME: f.cwd } };
+  const trust = settingsPathTrust({ platform: "darwin", uid: process.getuid!(), gid: 20, groups: [20, 80] }, stat);
+  const candidates = cuaDriverCandidates(undefined, options);
+  expect(resolveCuaDriverCommand(undefined, options)).toBe(driver);
+  await expect(trust.candidates(candidates)).resolves.toContain(driver);
+  gid = 20;
+  await expect(trust.candidates(candidates)).rejects.toThrow("Unsafe or missing settings path.");
+  gid = 1;
+  await writeFile(join(path, "cua-driver"), "#!/bin/sh\nexit 41\n", { mode: 0o700 });
+  expect(resolveCuaDriverCommand(undefined, options)).toBe(join(path, "cua-driver"));
+  await expect(trust.candidates(candidates)).rejects.toThrow("Unsafe or missing settings path.");
 });
 
 it("leaves unchanged MCP and prompt bindings alone, including after enabling and on Undo", async () => {
