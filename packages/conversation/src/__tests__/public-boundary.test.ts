@@ -46,6 +46,7 @@ it("exposes only the curated package-root runtime boundary", () => {
     "loadToolPolicyFromJsonFile",
     "loadToolPolicyFromJsonFileSync",
     "logicalConversationIdForFence",
+    "parseToolPolicyDocument",
     "processIncarnationFromJson",
     "readProcessIncarnation",
     "renderSkillIndexSection",
