@@ -8,7 +8,8 @@ import type { ApplyPreflightInput, ApplyRefusal, ApplyRefusalCode, UpdatePreflig
 import { resolveGitExecutable } from "./git.js";
 import { HANDOFF_PLAN_SCHEMA, handoffTransferOrder, MIN_FREE_HANDOFF_BYTES } from "./handoff-plan.js";
 import type { HandoffPlan } from "./handoff-plan.js";
-import { resolveHandoffTips } from "./handoff-tips.js";
+import { fixtureEndpointRefusal } from "./fixture-checkout.js";
+import { handoffEndpoint, resolveHandoffTips } from "./handoff-tips.js";
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
 import { managedClonePaths } from "./managed-clone.js";
@@ -126,6 +127,12 @@ export async function runHandoffPreflight(
   const git = env.git;
   if (git === undefined) {
     refusals.push({ code: "git-unavailable", message: "No trusted git executable was found." });
+    return { kind: "refused", refusals };
+  }
+  // Under the fixture seam, only a fixture-local upstream is ever asked or fetched.
+  const outsideFixture = await fixtureEndpointRefusal(handoffEndpoint(policy.trustedUpstreams)?.url ?? "");
+  if (outsideFixture !== undefined) {
+    refusals.push({ code: "upstream-untrusted", message: outsideFixture });
     return { kind: "refused", refusals };
   }
   const pins = await resolveHandoffTips({ git, cwd: paths.directory, trustedUpstreams: policy.trustedUpstreams, installedVersion: install.packageVersion });

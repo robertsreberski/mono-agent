@@ -12,7 +12,7 @@ import { readApplyJournal } from "./apply-journal.js";
 import { computeUpdateCheck, resolveApprovedUpstream, UpdateCheckFailure } from "./check.js";
 import type { UpstreamResolution } from "./check.js";
 import { scrubCredentials } from "./diagnostic-scrub.js";
-import { fixtureCheckoutRefusal } from "./fixture-checkout.js";
+import { fixtureCheckoutRefusal, fixtureEndpointRefusal } from "./fixture-checkout.js";
 import { handoffRevision } from "./handoff-plan.js";
 import { handoffEndpoint } from "./handoff-tips.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
@@ -534,8 +534,10 @@ export async function runHostUpdateCheck(
   env: HostUpdateEnvironment,
   options: { readonly trigger?: HostUpdateCheckTrigger } = {},
 ): Promise<HostUpdateCheckOutcome> {
-  if (activeFixtureAccountScope() !== undefined) {
-    // A check fetches into the source checkout's shared object store.
+  if (activeFixtureAccountScope() !== undefined && !await fixtureLocalNpmNightly(env)) {
+    // A check fetches into the source checkout's shared object store. Only an
+    // npm install on nightly (ls-remote, no object store) of a fixture-local
+    // upstream may check under the fixture.
     throw new Error("Update checks are not available under the internal fixture account home.");
   }
   const paths = updatePaths(env.homeDir);
@@ -561,6 +563,15 @@ export async function runHostUpdateCheck(
   } finally {
     inflightChecks.delete(key);
   }
+}
+
+async function fixtureLocalNpmNightly(env: HostUpdateEnvironment): Promise<boolean> {
+  const read = await readUpdatePolicy(updatePaths(env.homeDir));
+  if (read.kind !== "valid" || read.policy.sourceKind !== "npm-install" || read.policy.channel !== "nightly") return false;
+  const install = await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir });
+  const endpoint = handoffEndpoint(read.policy.trustedUpstreams)?.url;
+  return install.kind === "npm-install" && read.policy.packageRoot === install.packageRoot
+    && endpoint !== undefined && await fixtureEndpointRefusal(endpoint) === undefined;
 }
 
 function operationError(code: UpdateCheckErrorCode, detail: string, at: Date, message = publicErrorMessage(code)): OperationError {

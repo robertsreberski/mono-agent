@@ -38,3 +38,23 @@ export async function fixtureCheckoutRefusal(git: GitRunner | undefined, checkou
   }
   return undefined;
 }
+
+/**
+ * Under the fixture account home, a move to the managed clone may only ask
+ * and fetch a fixture-local upstream: a plain absolute path (or `file://`
+ * URL) that is canonically inside the fixture, with no symlinked component.
+ * Undefined in production and for a fixture-local endpoint.
+ */
+export async function fixtureEndpointRefusal(endpoint: string): Promise<string | undefined> {
+  const scope = activeFixtureAccountScope();
+  if (scope === undefined) return undefined;
+  const refusal = "Under the internal fixture account home, the update source must be a local repository inside the fixture directory.";
+  const path = endpoint.startsWith("file://") ? endpoint.slice("file://".length) : endpoint;
+  if (!isAbsolute(path)) return refusal;
+  try {
+    const canonical = await realpath(path);
+    return canonical === path && canonical !== scope.home && canonical.startsWith(`${scope.home}${sep}`) ? undefined : refusal;
+  } catch {
+    return refusal;
+  }
+}

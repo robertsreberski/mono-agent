@@ -1,4 +1,5 @@
 import { isAncestor, packageVersionAt } from "./check.js";
+import { fixtureEndpointRefusal } from "./fixture-checkout.js";
 import type { GitRunner } from "./git.js";
 import type { HandoffPins } from "./handoff-tips.js";
 import { compareSemver, isExactSemver } from "./semver.js";
@@ -65,6 +66,8 @@ export async function cloneIntoScratch(input: {
   const { git, scratch, pins } = input;
   const endpoint = matchTrustedRemote(pins.endpoint, input.trustedUpstreams ?? DEFAULT_TRUSTED_UPSTREAMS);
   if (endpoint === undefined || endpoint.url !== pins.endpoint) fail("upstream-untrusted", "the pinned upstream is no longer trusted by the update policy");
+  const outsideFixture = await fixtureEndpointRefusal(pins.endpoint);
+  if (outsideFixture !== undefined) fail("upstream-untrusted", outsideFixture);
   const local = { cwd: scratch, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 64 * 1024 };
   const run = async (args: readonly string[], what: string, options = local): Promise<string> => {
     const result = await git(args, options);
