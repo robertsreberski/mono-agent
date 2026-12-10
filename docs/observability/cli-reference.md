@@ -92,15 +92,50 @@ mono-agent update --agent personal --console  # build the target, restart only t
   `~/.mono-agent/updates/apply-runner.log`.
 - **Install.** Detected from the CLI's own package location: a source checkout
   (whose `.mono-agent-build.json` provenance marker names the built commit and
-  clean/dirty state) or an npm installation. The managed runtime closure is not
-  an install; run the install's own CLI.
+  clean/dirty state), the managed clone (below) or an npm installation. The
+  managed runtime closure is not an install; run the install's own CLI.
+- **Managed clone.** A clean, built checkout of the trusted upstream at
+  exactly `~/.mono-agent/updates/source/repo` is the *managed clone*. `source`
+  must be a real directory that only you can access (`chmod 700`), `repo` a
+  real directory you own that no one else can write, with its own `.git`
+  directory (not a linked worktree); no part of the path may be a symlink.
+  Any other checkout inside `source`, or a layout that fails these checks, is
+  refused rather than treated as an ordinary checkout. To use it, prepare it
+  yourself (`git clone` the trusted upstream into that path, then
+  `pnpm install --frozen-lockfile && pnpm run build` in it) and run its CLI:
+  `node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js" update status --channel nightly`.
+  That enrolls it only when no update policy exists yet and its `origin` is a
+  trusted upstream; it never replaces another install's enrollment (remove
+  `~/.mono-agent/updates/policy.json` first to move updates to it), and no
+  other CLI re-enrolls over it. Services you start with the clone's CLI are
+  then updated in place on either channel, from the clone's CLI or
+  **Settings → Console → Updates**, exactly like an ordinary checkout. Only
+  the clone may move from a detached stable release to nightly: the update
+  proves the detached commit is that upstream release, publishes local `main`
+  at the nightly target and attaches the checkout to it (also when the
+  target is the same commit). An ordinary checkout must be on `main` for
+  nightly. While the policy enrolls the clone, `update status` (and
+  `detail.controller` in JSON) names the clone as the controller and the
+  command to run it with; nothing runs it for you. Another mono-agent CLI,
+  such as an npm one on your `PATH`, refuses `start`, `restart` (including
+  `--clear-sessions`), `stop` and `web start|restart|stop|reset` for a service
+  the clone controls: "This service is controlled by the managed clone. Use
+  `node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"`
+  followed by the same command." There is no override. A service the clone's
+  CLI stopped stays reserved for it in
+  `~/.mono-agent/updates/managed-clone-stopped.json` until the clone starts it
+  again; a service proven controlled by another install is never claimed.
+  Status, logs and foreground runs are not affected, and nothing changes on
+  hosts whose policy does not enroll the clone. CLIs from releases before
+  this version do not have this check.
 - **Channels.** `nightly` (default for a checkout) is the trusted
   `origin/main` tip, compared by commit, so a new commit with the same package
   version is still reported. `stable` (default for npm) is the npm `latest`
   release of `@mono-agent/app`; on a checkout its `v<version>` tag must be on
   the trusted main history and must declare that version, and its notes come
-  from `CHANGELOG.md` at the tag. A downgrade is never offered. Nightly on an
-  npm installation reports that it requires a source checkout.
+  from `CHANGELOG.md` at the tag. A downgrade is never offered. The managed
+  clone follows the same rules on both channels. Nightly on an npm
+  installation reports that it requires a source checkout.
 - **Trust.** The checkout's `origin` must structurally match the trusted
   upstream set, and the check fetches that approved endpoint (never the raw
   origin string) into private `refs/mono-agent-update/*` refs only. HEAD,
@@ -135,7 +170,8 @@ mono-agent update --agent personal --console  # build the target, restart only t
 - **Policy.** `--channel` writes one owner-private policy file under
   `~/.mono-agent/updates/` (the first `mono-agent update` enrolls the install
   with its default channel). The policy is bound to one install; another
-  install reports a mismatch until it is re-enrolled with `--channel`.
+  install reports a mismatch until it is re-enrolled with `--channel`
+  (a managed-clone policy is never replaced this way; see above).
   Background checks are on by default; opt out with `"autoCheck": false` in
   the policy file. Eligible managed consoles can also apply from
   **Settings → Console → Updates**; set `"allowConsoleApply": false` to
