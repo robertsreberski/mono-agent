@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
+
+- Ship the changes listed under 0.29.1 as well. That version was tagged but
+  never published to npm, so 0.30.0 is the first npm release to include them.
+
 - Warn before clearing a channel’s token setup hold if Telegram or Slack will
   still be on without the tokens it needs to start.
 
@@ -21,11 +26,6 @@
 
 - Keep Telegram and Slack send tools tied to the loaded adapter. They are
   unavailable when the adapter is not running.
-
-## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
-
-- Ship the changes listed under 0.29.1 as well. That version was tagged but
-  never published to npm, so 0.30.0 is the first npm release to include them.
 
 - Recover the reply when a turn ends with a presentation tool and no answer
   text, even if the agent narrated earlier tool work.
