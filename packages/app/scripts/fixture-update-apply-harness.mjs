@@ -99,6 +99,8 @@ const HELPER_FIRST_PASS_WAIT_MS = 180_000;
 const AGENT_FOLDER = "fixture-agent";
 /** npm-handoff: an agent started by the npm CLI and then stopped (definitions kept), so the move must skip it. */
 const STOPPED_AGENT_FOLDER = "fixture-agent-stopped";
+/** launchd still lists a booted-out label while its worker exits. */
+const STOPPED_AGENT_BOOTOUT_WAIT_MS = 30_000;
 const PROVIDER_ID = "fixtureloop";
 const PROVIDER_MODEL = "fixture-model";
 const AGENT_MODEL_ID = "fixture-agent";
@@ -1478,7 +1480,14 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
           if (result.code !== 0) throw new Error(`launchctl ${step.args.join(" ")} exited ${String(result.code)}`);
         }
         for (const label of [allow.stoppedAgent.helperLabel, allow.stoppedAgent.label]) {
-          if ((await printLabel(label)).state !== "absent") throw new Error(`${label} is still loaded after its bootout`);
+          // `launchctl bootout` returns before launchd forgets the label (the worker is still exiting): poll, bounded.
+          const until = Date.now() + STOPPED_AGENT_BOOTOUT_WAIT_MS;
+          let state = (await printLabel(label)).state;
+          while (state !== "absent" && Date.now() < until) {
+            await new Promise((resolvePromise) => { setTimeout(resolvePromise, 500); });
+            state = (await printLabel(label)).state;
+          }
+          if (state !== "absent") throw new Error(`${label} is still loaded ${String(STOPPED_AGENT_BOOTOUT_WAIT_MS / 1_000)} s after its bootout`);
           if (!existsSync(join(home, "Library", "LaunchAgents", `${label}.plist`))) throw new Error(`${label}'s definition is gone; the agent is not installed-and-stopped`);
         }
         if (helperController(allow.stoppedAgent.helperLabel) !== allow.npm.cliPath) throw new Error("the stopped agent's helper does not name the npm CLI as controller");
