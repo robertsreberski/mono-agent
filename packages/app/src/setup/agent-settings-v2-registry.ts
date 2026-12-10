@@ -5,9 +5,35 @@ import type { MonoAgentConfig } from "@mono-agent/config";
 import { mergeSettingsJsonPatch, type SettingsJson, type SettingsJsonValue } from "@mono-agent/contracts";
 import { lookup, record, type MutableJson } from "./agent-settings-registry.js";
 
+import { validateAuthoredProviderEndpoint } from "@mono-agent/turn/host/config";
+import { settingsProviderRows } from "./settings-provider-rows.js";
+
+const searxng = "tools.web.search.searxng.endpoint";
+const legacySearxng = "tools.web.search.endpoint";
+const ollama = "tools.web.search.ollama.baseUrl";
+const browserCommand = "tools.web.fetch.browserCommand";
+const endpointOptions = (id: SettingsV2Field, value: string, json: SettingsJson) => ({ trustPublicUrl:
+  id === ollama && (new URL(value).origin === "https://ollama.com" || lookup(json, "tools.web.search.ollama.trustPublicUrl") === true) });
+function endpointIsSafe(id: SettingsV2Field, raw: unknown, json: SettingsJson) {
+  try {
+    if (typeof raw !== "string") return false;
+    validateAuthoredProviderEndpoint(raw, endpointOptions(id, raw, json));
+    const url = new URL(raw);
+    if (id === searxng) return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    return url.pathname === "/";
+  } catch { return false; }
+}
+function webChain(raw: unknown) {
+  if (typeof raw !== "string") return raw;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("[")) { try { return JSON.parse(trimmed) as unknown; } catch { return raw; } }
+  return trimmed.split(",").map((item) => item.trim());
+}
+const hostedKeyBound = (json: SettingsJson, loaded: MonoAgentConfig) => lookup(json, "tools.web.search.ollama.apiKeyEnv") !== undefined || loaded.tools.web?.search.ollama?.apiKeyEnv !== undefined;
 export const protectedFields = new Set<SettingsV2Field>(["sandbox.network.mode", "sandbox.network.allowlist", "sandbox.readableRoots", "sandbox.writableRoots", "sandbox.denyWrite"]);
 const mcpFields = new Set<SettingsV2Field>(["tools.mcpRequestContextServers", "tools.continuationServers"]);
 const pathField = (id: SettingsV2Field) => id === "tools.mcpConfigPath" || id.startsWith("tools.computerUse.")
+  || id === browserCommand || id === "tools.web.fetch.render"
   || (id !== "sandbox.denyWrite" && SETTINGS_V2_FIELDS[id][2] === "folders");
 const desktopFields = new Set<SettingsV2Field>(["tools.computerUse.backend", "tools.computerUse.command"]);
 const unset: SettingsV2Value = { state: "unset" };
@@ -36,10 +62,20 @@ function denyWritePatterns(values: readonly string[]): readonly string[] | undef
 
 type KeyedDigest = (scope: string, value: string) => string;
 export function expandedSettingsRegistry(token: KeyedDigest) {
+  const providers = settingsProviderRows(token);
   const handle = (rev: string, id: SettingsV2Field, row: number) => token(`v2-row:${id}`, `${rev}:${row}`);
-  function value(id: SettingsV2Field, json: SettingsJson, rev: string, handles?: readonly string[]): SettingsV2Value {
+  function value(id: SettingsV2Field, json: SettingsJson, rev: string, handles?: readonly string[], loaded?: MonoAgentConfig): SettingsV2Value {
     const kind = SETTINGS_V2_FIELDS[id][2];
-    let raw = lookup(json, id);
+    let raw: unknown = lookup(json, id);
+    if (id === "providers.piNative.piMaxRetries" && typeof raw === "string" && /^\d+$/u.test(raw.trim())) raw = Number(raw);
+    if (id === "providers") return providers.value(raw, rev, loaded);
+    if (id === searxng) {
+      const legacy = lookup(json, legacySearxng);
+      if (legacy !== undefined && !endpointIsSafe(id, legacy, json)) return invalid;
+      raw ??= legacy;
+    }
+    if (raw !== undefined && (id === searxng || id === ollama) && !endpointIsSafe(id, raw, json)) return invalid;
+    if (typeof kind === "object" && "chain" in kind && raw !== undefined) raw = webChain(raw);
     if (id === "sandbox.fallback") {
       const allowed = lookup(json, "sandbox.unsafeAllowHostProcess");
       if ((raw === "unsafe-host-process") !== (allowed === true)) return invalid;
@@ -68,9 +104,10 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
     try { return parseSettingsV2Value(id, valued(raw)); } catch { return invalid; }
   }
   function project(id: SettingsV2Field, json: SettingsJson, rev: string, loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform): SettingsV2Projection {
-    const saved = value(id, json, rev);
+    const saved = value(id, json, rev, undefined, loaded);
     const unavailable: SettingsV2Projection["unavailable"] = saved.state === "oversized" ? { code: "collection-too-large" }
       : saved.state === "invalid" && id !== "sandbox.fallback" ? { code: "opaque-value" }
+      : id === ollama && hostedKeyBound(json, loaded) ? { code: "credential-bound" }
       : platform === "win32" && pathField(id) ? { code: "path-platform-unsupported" }
       : desktopFields.has(id) && !desktopSupported ? { code: "desktop-unavailable" }
       : protectedFields.has(id) && lookup(json, "sandbox.mode") === "off" ? { code: "protection-off", target: "sandbox" }
@@ -84,6 +121,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
   function evaluate(json: SettingsJson, rev: string, edits: readonly SettingsV2Edit[], loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform) {
     const patch: MutableJson = {};
     const issues: SettingsV2Issue[] = [];
+    let providerModelHandles: ReadonlyMap<string, readonly string[]> | undefined;
     const changed = new Map<SettingsV2Field, readonly string[] | undefined>();
     const issue = (field: SettingsV2Field, code: SettingsV2Issue["code"]) => { issues.push({ field, code }); };
     const desktopOff = edits.some((edit) => edit.field === "tools.computerUse.backend" && edit.kind === "unset");
@@ -96,10 +134,22 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
       const kind = SETTINGS_V2_FIELDS[id][2];
       const previous = lookup(json, id);
       const prior = project(id, json, rev, loaded, desktopSupported, platform);
-      if (prior.unavailable?.code === "path-platform-unsupported" && edit.kind !== "unset") { issue(id, "path-platform-unsupported"); continue; }
+      if (prior.unavailable?.code === "path-platform-unsupported" && edit.kind !== "unset" && !(id === "tools.web.fetch.render" && edit.kind === "set" && edit.value === "never")) { issue(id, "path-platform-unsupported"); continue; }
+      if (prior.unavailable?.code === "credential-bound") { issue(id, "credential-bound"); continue; }
       if (prior.unavailable?.code === "desktop-unavailable" && edit.kind !== "unset") { issue(id, "inapplicable"); continue; }
       if (prior.saved.state === "oversized") { issue(id, "collection-too-large"); continue; }
       if (prior.saved.state === "invalid" && id !== "sandbox.fallback") { issue(id, "invalid-value"); continue; }
+      if (id === "providers") {
+        if (edit.kind !== "rows") { issue(id, "invalid-value"); continue; }
+        const result = providers.evaluate(json, rev, edit.rows, loaded);
+        if (result.issue !== undefined) { issue(id, result.issue); continue; }
+        if (Object.keys(result.patch).length) {
+          patch.providers = { ...record(patch.providers), ...result.patch } as SettingsJsonValue;
+          changed.set(id, undefined);
+          providerModelHandles = result.modelHandles;
+        }
+        continue;
+      }
       let next: SettingsJsonValue | undefined;
       let handles: readonly string[] | undefined;
       if (edit.kind === "rows" && settingsV2Rows(kind)) {
@@ -159,7 +209,8 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
         next = id === "sandbox.denyWrite" ? denyWritePatterns(edit.value as readonly string[]) : edit.value;
         if (next === undefined) { issue(id, "invalid-value"); continue; }
       } else if (edit.kind !== "unset") { issue(id, "invalid-value"); continue; }
-      if (equal(previous, next) && prior.saved.state !== "invalid") continue;
+      if (equal(previous, next) && prior.saved.state !== "invalid" && !(id === searxng && lookup(json, legacySearxng) !== undefined)) continue;
+      if (id === searxng && lookup(json, legacySearxng) !== undefined) set(patch, legacySearxng, undefined);
       if (id === "tools.computerUse.backend" && next === undefined) {
         set(patch, "tools.computerUse", undefined);
       } else set(patch, id, next);
@@ -168,12 +219,14 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
     }
     const candidate = mergeSettingsJsonPatch(json, patch);
     for (const id of changed.keys()) {
+      if ((id === searxng || id === ollama) && lookup(candidate, id) !== undefined && !endpointIsSafe(id, lookup(candidate, id), candidate)) issue(id, "invalid-value");
       if (protectedFields.has(id) && lookup(candidate, "sandbox.mode") === "off") issue(id, "inapplicable");
       if (id === "tools.conversationSearch.datedSnippets" && lookup(candidate, id) === true && (loaded.memory?.mode !== "bujo" || loaded.memory.backend !== "bujo")) issue(id, "inapplicable");
       if (id === "tools.computerUse.command" && lookup(candidate, "tools.computerUse.backend") !== "cua-driver" && lookup(candidate, id) !== undefined) issue(id, "inapplicable");
     }
     if (changed.has("tools.computerUse.backend") && lookup(candidate, "tools.computerUse.backend") === undefined && lookup(json, "tools.computerUse.command") !== undefined) changed.set("tools.computerUse.command", undefined);
-    const changes = SETTINGS_V2_FIELD_IDS.filter((id) => changed.has(id)).map((id) => ({ field: id, before: value(id, json, rev), after: value(id, candidate, rev, changed.get(id)) }));
+    const changes = SETTINGS_V2_FIELD_IDS.filter((id) => changed.has(id)).map((id) => ({ field: id, before: value(id, json, rev), after: id === "providers" ? providers.value(candidate.providers, rev, undefined, providerModelHandles) : value(id, candidate, rev, changed.get(id)) }));
+    for (const change of changes) if (change.after.state === "oversized") issue(change.field, "collection-too-large");
     return { candidate, patch, changes, issues };
   }
   return { evaluate, value, project };

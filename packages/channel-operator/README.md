@@ -481,6 +481,8 @@ SettingsV2Group
 SettingsV2Intent
 SettingsV2Inventory
 SettingsV2Issue
+SettingsV2ModelRow
+SettingsV2ModelRowEdit
 SettingsV2Preview
 SettingsV2PreviewInput
 SettingsV2Projection
@@ -556,6 +558,7 @@ parseSettingsV2Snapshot
 parseSettingsV2Value
 redactTuiAdapterConfig
 settingsV2Rows
+settingsV2WebBackendLabel
 startTuiAdapter
 ```
 
@@ -649,6 +652,8 @@ SettingsV2Group
 SettingsV2Intent
 SettingsV2Inventory
 SettingsV2Issue
+SettingsV2ModelRow
+SettingsV2ModelRowEdit
 SettingsV2Preview
 SettingsV2PreviewInput
 SettingsV2Projection
@@ -702,6 +707,7 @@ parseSettingsV2Snapshot
 parseSettingsV2Value
 readOperatorStreamFrames
 settingsV2Rows
+settingsV2WebBackendLabel
 ```
 
 <!-- public-api-inventory:end -->

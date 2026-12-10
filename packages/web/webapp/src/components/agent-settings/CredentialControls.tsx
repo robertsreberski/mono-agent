@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../api";
 import type { AgentSummary, WebCredentialSnapshot, WebCredentialSaveRequest } from "../../types";
+import { Icon } from "../Icon";
 import type { CapabilityRestartState } from "./CapabilityActionControls";
 
 type CardId = WebCredentialSaveRequest["card"];
@@ -13,11 +14,11 @@ const prerequisites = {
   "plugin-required": "Prepare and install the A2A plugin in the owner terminal first; this action never installs plugins.",
   "endpoint-required": "Prepare the selected endpoint first. A2A requires an enabled provider, Agent Card and skill; hosted Ollama requires the exact https://ollama.com endpoint.",
   "memory-required": "Prepare Journal/BuJo memory, its matching managed root and embedding configuration in the owner terminal. Saving never creates or migrates memory roots.",
-  "tool-policy": "Select this provider and allow its WebSearch/WebFetch tool in the owner terminal first. Save never changes providers or tool policy.",
+  "tool-policy": "First select this provider and allow its WebSearch/WebFetch tool in the saved settings. Save never changes providers or tool policy.",
   "invalid-destination": "The configured credential environment name is invalid or reserved. Resolve it in the owner terminal.",
   keyless: "This local/keyless embedding service stays keyless. No credential entry is offered.",
 } as const;
-export function CredentialControls({ agent, card, restart, notice, setNotice, saveRevision, onReportedConfigPending }: { readonly agent: AgentSummary; readonly card: CardId; readonly restart: CapabilityRestartState; readonly notice: CredentialNotice | null; readonly setNotice: (value: CredentialNotice | null, settled?: boolean) => void; readonly saveRevision?: number; readonly onReportedConfigPending?: (pending: boolean) => void }) {
+export function CredentialControls({ agent, card, restart, notice, setNotice, saveRevision, onReportedConfigPending, disclosureTitle }: { readonly disclosureTitle?: string; readonly agent: AgentSummary; readonly card: CardId; readonly restart: CapabilityRestartState; readonly notice: CredentialNotice | null; readonly setNotice: (value: CredentialNotice | null, settled?: boolean) => void; readonly saveRevision?: number; readonly onReportedConfigPending?: (pending: boolean) => void }) {
   const [report, setReport] = useState<{ identity: string; snapshot: WebCredentialSnapshot } | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -84,7 +85,7 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
     setRevision((value) => value + 1);
   };
   const refreshButton = <button type="button" className="settings-button" disabled={disabled} onClick={refresh}>Refresh credential status</button>;
-  return <div className="capability-action" aria-live="polite">
+  const content = <div className="capability-action" aria-live="polite">
     <h4>{titles[card] ?? "Write-only credentials"}</h4>
     {card === "embeddings" && <p>Optional for prepared Journal/BuJo embeddings only. Local/keyless embeddings remain unchanged; no memory roots are created or migrated.</p>}
     {card === "ollama-search" && <p>Only the exact https://ollama.com endpoint is eligible. Local Ollama remains keyless.</p>}
@@ -114,4 +115,14 @@ export function CredentialControls({ agent, card, restart, notice, setNotice, sa
     {notice?.outcome === "too-long" && <p role="alert">Value too long. Each field must be at most 4096 UTF-8 bytes. Enter shorter values; nothing was sent.</p>}
     {!canEdit && refreshButton}
   </div>;
+  if (disclosureTitle === undefined) return content;
+  const keyState = status?.fields.find(({ id }) => id === "credential")?.state;
+  const badge = readError || status === undefined ? undefined
+    : status.available ? keyState === undefined ? undefined : keyState === "set" ? "Stored" : "Not set"
+      : status.reason === "env-shadowed" ? "Set elsewhere" : "Unavailable";
+  return <details className="cap-manual cap-editor-more cap-web-credential" onToggle={({ currentTarget }) => { if (!currentTarget.open) form.current?.reset(); }}>
+    <summary><Icon name="chevron" size={12} className="cap-tree-chevron" />{disclosureTitle}…
+      {badge !== undefined && <small>{badge}</small>}</summary>
+    <p className="settings-row-note">Separate write-only action. Stored keys are not part of Save or Undo.</p>{content}</details>;
+
 }

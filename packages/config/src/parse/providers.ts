@@ -230,6 +230,9 @@ function normalizeProviderFromUnknown(
   source: string,
   requireType: boolean,
 ): ProviderDefinition {
+  if (["__proto__", "constructor", "prototype"].includes(id)) {
+    throw new MonoAgentConfigError("invalid_json", "Provider id is reserved.", { path: source });
+  }
   if (!isRecord(value) || Array.isArray(value)) {
     throw new MonoAgentConfigError("invalid_json", `${source} must be an object.`, { path: source });
   }

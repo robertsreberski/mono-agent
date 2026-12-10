@@ -1039,7 +1039,7 @@ describe("WebSearch", () => {
       fetchImpl: missingFetch,
       ctx: runtimeContext() as unknown as import("../../tools/shared/tool-context.js").ToolContext,
     });
-    expect(missing).toMatchObject({ error: true, outcome: { code: "auth_missing", attempts: 0 } });
+    expect(missing).toMatchObject({ error: true, outcome: { code: "auth_missing", attempts: 1, dispatchesUsed: 0 } });
     expect(missingFetch).not.toHaveBeenCalled();
 
     for (const responseBody of ["not json", JSON.stringify({ results: [{ url: "javascript:bad" }] })]) {
@@ -2514,7 +2514,7 @@ describe("run-scoped web controller and browser isolation", () => {
     expect(fetchImpl.mock.calls.length).toBeGreaterThan(callsAfterKeyless);
   });
 
-  it("lets malformed Ollama credentials reach structured validation before cache hashing", async () => {
+  it("refuses a malformed hosted Ollama credential at use without dispatching", async () => {
     const fetchImpl: any = vi.fn();
     const controller = createWebToolController({
       searchConfig: {
@@ -2527,7 +2527,7 @@ describe("run-scoped web controller and browser isolation", () => {
 
     await expect(controller.search({ query: "mono agent" })).resolves.toMatchObject({
       error: true,
-      outcome: { code: "auth_missing", attempts: 0 },
+      outcome: { code: "auth_missing", attempts: 1, dispatchesUsed: 0 },
     });
     expect(fetchImpl).not.toHaveBeenCalled();
   });

@@ -187,7 +187,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
     setSaved={(value) => setSaved((prior) => ({ ...prior, [action.id]: currentIdentity.current === identity ? value : { ...value, uncertain: true } }))} />;
   const toolsReported = display?.cards.some(card => card.id === "tools");
   const showsCredentials = (node: CapabilityNode) => agent.supportsCredentialSetup === true &&
-    Boolean(node.card || (node.id === "web-search" || node.id === "web-fetch") && toolsReported);
+    Boolean(node.card || (node.id === "web-search" || node.id === "web-fetch") && (toolsReported || editor.groups.some((group) => group.group === "web")));
   const readOnlyGroups = capabilityGroups(agent, display, actionSnapshot).map(group => ({ ...group, nodes: group.nodes.map((node): CapabilityNode => {
     const action = actionSnapshot?.actions.find(item => node.fields.some(field => field.disposition === "action" && field.value === item.id));
     const outcome = action && saved[action.id];
@@ -238,7 +238,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   const focusExpandedIssue = (issue: SettingsV2Issue) => {
     if (!issue.field) return;
     const [group, capability] = SETTINGS_V2_FIELDS[issue.field];
-    setOpen(group === "delegation" ? "capability-group-delegation-background" : "capability-group-tools-web", true);
+    setOpen(group === "delegation" ? "capability-group-delegation-background" : group === "providers" ? "capability-group-identity-models" : "capability-group-tools-web", true);
     setOpen(`capability-${expandedNodes[capability]}`, true);
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const field = document.getElementById(`agent-setting-${issue.field}`);
@@ -265,7 +265,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
       control={(node, field) => {
         if (field.disposition === "expanded") {
           const group = editor.groups.find((group) => group.fields.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === field.value));
-          return group ? <ExpandedCapability key={`${agent.sourceId}:${group.revision}:${field.value}`} capability={field.value} snapshot={group} editor={editor} catalog={catalog} label={agent.label} {...(memoryMode === undefined ? {} : { memoryMode })} jump={jump} /> : null;
+          return group ? <ExpandedCapability key={`${agent.sourceId}:${group.revision}:${field.value}`} capability={field.value} snapshot={group} editor={editor} catalog={catalog} label={agent.label} {...(memoryMode === undefined ? {} : { memoryMode })} jump={jump} providerLink={link?.("providers", "Sign-in on Providers")} /> : null;
         }
         if (field.disposition === "setting") {
           const setting = editor.snapshot?.fields.find((item) => item.id === field.fieldId);
@@ -277,7 +277,9 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
         }
         if (field.disposition !== "credential" || !showsCredentials(node)) return null;
         const card = field.value;
+        const disclosure = node.fields.some((item) => item.disposition === "expanded") && (node.id === "web-search" || node.id === "web-fetch");
         return <CredentialControls agent={agent} card={card} restart={restart} notice={credentialNotice(card)} saveRevision={credentialNotices[card]?.saveRevision ?? 0}
+          {...(disclosure ? { disclosureTitle: field.label } : {})}
           onReportedConfigPending={(pending) => recordConfigPending(card, pending)} setNotice={(value, settled) => retainCredentialNotice(card, value, settled)} />;
       }} />
     {showB1aRecovery ? b1aRecovery : undo && (undo.reason !== "undo-unavailable" || saved[undo.id] != null) && <article className="capability-recovery" aria-labelledby="capability-recovery">

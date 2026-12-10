@@ -51,6 +51,11 @@ describe("explicit web provider selection", () => {
     for (const provider of ["parallel", ["parallel"]]) expect(() => load({ fetch: { provider, render: "auto" } })).toThrow(/requires the local/);
     expect(load({ fetch: { provider: ["local", "parallel"], render: "auto" } })?.fetch.render).toBe("auto");
   });
+  it("can prepare the exact hosted origin without binding a key; a key cannot move to another origin", () => {
+    expect(load({ search: { backend: "ollama", ollama: { baseUrl: "https://ollama.com" } } })?.search.ollama)
+      .toEqual({ baseUrl: "https://ollama.com", trustPublicUrl: false });
+    expect(() => load({ search: { backend: "ollama", ollama: { baseUrl: "https://example.com", trustPublicUrl: true, apiKeyEnv: "FIXTURE_OLLAMA_KEY" } } })).toThrow(/exact https:\/\/ollama\.com/);
+  });
   it("retains only a credential name and never resolves its value at load", () => {
     for (const apiKeyEnv of ["not a name", "", " "]) {
       expect(() => load({ fetch: { parallel: { apiKeyEnv } } })).toThrow(/name an environment/);

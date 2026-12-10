@@ -124,6 +124,7 @@ it("pins agent settings DTOs and the exact-origin registrar", () => {
   expect(validate("ApiAgentSettingsSaveInput", byName("settings-v2-save").value)).toBe(false);
   const restore = byName("settings-v2-restore-review").value;
   expect(validate("ApiManagedSettingsV2RestoreReview", { ...restore, effects: [{ code: "fictional-invented-effect" }] })).toBe(false);
+  expect(validate("ApiManagedSettingsV2RestoreReview", { ...restore, effects: [{ code: "ollama-credential-required", strict: "true" }] })).toBe(false);
   const registrar = readFileSync(new URL("../agent-settings-routes.ts", import.meta.url), "utf8");
   for (const { path } of routes.filter((route) => route.path.includes("/v2/"))) {
     const offset = registrar.indexOf(path);
@@ -132,4 +133,19 @@ it("pins agent settings DTOs and the exact-origin registrar", () => {
   }
   expect(routes.every((route) => route.originPolicy === "exact")).toBe(true);
   expect(discoverRoutes('import { registerAgentSettingsRoutes } from "./other.js"; registerAgentSettingsRoutes(app);')).toEqual([]);
+});
+
+
+it("pins the web/provider v2 group contract and guards against schema self-references", () => {
+  const provider = byName("settings-v2-providers").value;
+  expect(provider.fields.find(({ id }) => id === "providers").saved.value[0]).toMatchObject({ opaque: true, models: [{ opaque: true }] });
+  expect(validate("ApiSettingsV2Snapshot", { ...provider, group: "fictional" })).toBe(false);
+  expect(validate("ApiSettingsV2Snapshot", { ...provider, fields: provider.fields.map((field) => field.id === "providers"
+    ? { ...field, saved: { state: "value", value: [{ ...field.saved.value[0], apiKey: "fictional" }] } } : field) })).toBe(false);
+  const route = manifest.routes.find(({ path }) => path === "/api/v1/agents/:id/agent-settings/v2/:group");
+  expect(route).toMatchObject({ method: "GET", originPolicy: "exact", responseType: "ApiSettingsV2Snapshot" });
+  for (const [name, definition] of Object.entries(schema.definitions)) {
+    expect(definition.$ref, name).not.toBe(`#/definitions/${encodeURIComponent(name)}`);
+    expect(definition.$ref, name).not.toBe(`#/definitions/${name}`);
+  }
 });

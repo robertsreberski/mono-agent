@@ -430,3 +430,48 @@
   .cap-v2-cell > div.cap-v2-aside { align-items: center; }
   .cap-v2 :is(.cap-v2-aside, .cap-v2-reason) > .cap-revert::after { display: none; }
 }
+
+.cap-field-control > .cap-web-credential { grid-column: 1 / -1; min-width: 0; }
+.cap-web-chain-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 4px; }
+:is(.cap-definitions, .cap-web-chain) .cap-item-actions { grid-column: -2 / -1; }
+.cap-definitions .cap-item-body > .cap-model-list { margin-top: 8px; }
+.cap-definitions .cap-item-id > button > svg { flex: none; }
+@media (hover: none), (pointer: coarse) {
+  .cap-web-chain-actions { gap: calc(var(--settings-hit-height) - var(--cap-drawn-height) + 8px); padding-block: 12px; }
+}
+
+/* Web and provider detail rows. */
+/* Key disclosures are plain disclosure rows: no field padding or second rule around them. */
+.cap-field-control:has(> .cap-web-credential) { display: block; min-height: 0; padding-block: 0; border-top: 0; }
+/* With a mouse the key field takes the tree's drawn height; touch keeps the 44px field beside its 44px buttons. */
+@media (hover: hover) and (pointer: fine) {
+  .settings-page[data-leaf="capabilities"] .cap-editor .cap-web-credential .capability-choice input { height: var(--cap-drawn-height); min-height: var(--cap-drawn-height); border-radius: var(--settings-action-radius); }
+}
+/* A normal state is quiet; amber is for New and After restart. */
+.cap-item-state[data-tone="quiet"] { color: var(--text-muted); }
+/* A changed chain carries the dirty dot of every other changed field. */
+.cap-web-chain { position: relative; }
+.cap-web-chain[data-dirty]::before { content: ""; position: absolute; inset-inline-start: -16px; top: calc(var(--settings-row-padding) + (24px - 7px) / 2); width: 7px; height: 7px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 2px var(--panel); }
+/* A removed provider or model is drawn like a removed profile: quiet name, outlined Restore at the row's end. */
+.cap-definitions .cap-item-row.is-removed > button { grid-column: -2 / -1; }
+/* Not from B2b: the bar's filled button keeps its fill on hover, as the Review footer already does (line 261). */
+.cap-savebar .settings-button.is-primary:hover:not(:disabled) { color: var(--on-accent); background: var(--accent-strong); filter: brightness(1.06); }
+/* Add and Revert share the line under a definition list. */
+.cap-list-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cap-list-foot > .cap-add-trigger { margin-inline-start: calc(-1 * var(--settings-action-padding)); }
+.cap-list-foot > .cap-revert, .cap-web-chain-actions > .cap-revert { margin-inline-start: auto; font-size: 11px; }
+@media (min-width: 561px) {
+  /* "Add a reasoning level…" is not cut off. */
+  .cap-editor .cap-select.is-add { width: auto; min-width: 132px; }
+}
+@media (max-width: 560px) {
+  .cap-web-chain-actions > .cap-tap { flex: 1 1 100%; }
+  .cap-web-chain-actions > .cap-tap > .cap-select { width: 100%; }
+}
+@media (hover: none), (pointer: coarse) {
+  .cap-list-foot > .cap-add-trigger { margin-block: calc((var(--cap-control-row) - var(--cap-drawn-height)) / 2); }
+  /* Room for Restore's band, so it can't reach the row above or the line below. */
+  .cap-item-row.is-removed { min-height: calc(var(--settings-hit-height) + 2px); }
+  .cap-list-foot > .cap-revert, .cap-web-chain-actions > .cap-revert { min-height: var(--settings-hit-height); }
+  .cap-editor :is(.cap-list-foot, .cap-web-chain-actions) > .cap-revert::after { display: none; }
+}

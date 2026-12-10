@@ -1,4 +1,4 @@
-import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +16,8 @@ import * as memoryStore from "@mono-agent/memory/store";
 import { canonicalContinuationJson, continuationDigest } from "../continuations/continuations.js";
 import { MAX_RECORD_BYTES } from "../continuations/continuation-store-types.js";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
+import { webToolsSection } from "../doctor/web-tools.js";
+import * as webControl from "../host/web-request-coordinator.js";
 import { launchdLogsSectionFromInspection } from "../doctor/launchd-logs.js";
 import type { LaunchdLogInspection } from "../service/launchd/launchd-logs.js";
 import { appPackageVersion } from "../host/package-version.js";
@@ -4028,7 +4030,7 @@ describe("validateMonoAgentFolder — web tools", () => {
     expect(web.details.some((detail) => detail.includes("response exceeded 2097152 bytes"))).toBe(true);
   });
 
-  it("does not probe an Ollama block outside auto or strict Ollama and reports it explicitly", async () => {
+  it("reports an unselected Ollama block without probing it", async () => {
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
     const configPath = await writeWebToolsConfig({
@@ -4036,7 +4038,7 @@ describe("validateMonoAgentFolder — web tools", () => {
     });
     const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: true });
     expect(sectionById(report, "web-tools").details).toContain(
-      "Ollama Web Search is configured but inactive because backend keyless is strict.",
+      "Ollama Web Search is configured but not selected.",
     );
     expect(fetchSpy).not.toHaveBeenCalled();
   });
@@ -5605,4 +5607,27 @@ describe("validate diagnostics are bounded whatever the operator configured", ()
     expect(runtime.details.join("\n")).toContain("[WARN] runtime.fallbacks[0].effort=medium");
     expectBoundedReport(report);
   });
+});
+
+
+it("does not create the web-control mutation gate in read-only doctor validation", async () => {
+  const directory = join(dir, "fictional-web-control");
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(join(directory, "state.json"), '{"schema":"mono-agent.web-control.v1","buckets":{}}', { mode: 0o600 });
+  const actual = webControl.inspectWebControl;
+  const inspect = vi.spyOn(webControl, "inspectWebControl").mockImplementation(() => actual(directory));
+  try {
+    const config = resolveJsonMonoAgentConfig({ cwd: dir, json: { runtime: { model: "openai-codex:gpt-5.5" }, context: { identityPath: "IDENTITY.md" }, tools: { web: { coordination: "host" } } } });
+    const options = { cwd: dir, configPath: join(dir, "mono-agent.config.json"), env: {}, subprocessProbes: true };
+    await webToolsSection(config, options, false);
+    // Control: an existing state file really does cause the inspector to create a gate.
+    const gate = join(directory, webControl.WEB_CONTROL_MUTATION_GATE);
+    expect(await stat(gate)).toBeDefined();
+    await rm(gate, { force: true });
+    inspect.mockClear();
+    const readOnly = await webToolsSection(config, { ...options, allowFilesystemWrites: false }, false);
+    expect(readOnly.details).toContain("Host web control state was not inspected.");
+    expect(inspect).not.toHaveBeenCalled();
+    expect(await readdir(directory)).toEqual(["state.json"]);
+  } finally { inspect.mockRestore(); }
 });

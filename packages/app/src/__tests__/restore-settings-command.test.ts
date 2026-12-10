@@ -58,11 +58,15 @@ it("parses the guarded recovery command's explicit config path", () => {
 it("prints versioned effects before asking for terminal confirmation", async () => {
   const f = fixture();
   f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "save-fixture", sourceId: "source-fixture", configPath: "/fictional/config.json", review: {
-    status: "ready", version: 2, effects: [{ code: "sandbox-weakened" }], receipt: "fictional-preview", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
+    status: "ready", version: 2, effects: [{ code: "sandbox-weakened" }, { code: "search-audience", order: ["ollama"] }, { code: "fetch-audience", order: ["parallel", "local"] }, { code: "ollama-credential-required", strict: true }, { code: "pricing-probe-unavailable" }], receipt: "fictional-preview", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
   } });
   f.terminal.confirm.mockImplementationOnce(async () => {
     expect(f.terminal.output).toHaveBeenCalledWith("What undoing allows:\n");
     expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("less protection"));
+    expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("Order: Ollama"));
+    expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("Order: Parallel → Local"));
+    expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("Web search is unavailable until a key is bound"));
+    expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("Check access won’t run"));
     expect(f.controller.restoreForOwner).not.toHaveBeenCalled();
     return "restore";
   });

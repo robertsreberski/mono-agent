@@ -37,7 +37,9 @@ again at publication. The Console never runs a selected program in Review.
   entire search sequence again before issuing evidence, and guarded Save
   or restore recomputes that evidence before replacing the config. With no override, the
   desktop driver keeps the ordinary runtime lookup order, including its local
-  installation fallbacks.
+  installation fallbacks. For browser rendering, Review checks the executable
+  when it is changed or newly activated, and never starts the browser. Windows
+  cannot attest browser command edits in the Console.
 - Sandbox **Never write** accepts absolute or workspace-relative patterns,
   including paths that do not exist yet. Review removes trailing slashes and
   flags invalid patterns at the field. Adding an entry to the defaults keeps

@@ -9534,6 +9534,9 @@
         }
       ]
     },
+    "SettingsV2EditCells": {
+      "$ref": "#/definitions/Readonly%3CRecord%3Cstring%2C(SettingsV2Scalar%7Cnull)%3E%3E"
+    },
     "SettingsV2Effect": {
       "type": "object",
       "properties": {
@@ -9542,6 +9545,15 @@
         },
         "count": {
           "type": "number"
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SettingsV2WebDestination"
+          }
+        },
+        "strict": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -9569,6 +9581,20 @@
         "child-expiry-changed",
         "delegation-model-changed",
         "model-route-restored",
+        "search-audience",
+        "ollama-credential-required",
+        "fetch-audience",
+        "browser-rendering",
+        "browser-rendering-disabled",
+        "host-web-coordination",
+        "provider-destination",
+        "pi-retry-cache",
+        "pi-diagnostics",
+        "pricing-probe-changed",
+        "pricing-probe-unavailable",
+        "embedding-only-route",
+        "text-route-restored",
+        "search-budget-model",
         "other-config-restored"
       ]
     },
@@ -9610,7 +9636,24 @@
         "sandbox.readableRoots",
         "sandbox.writableRoots",
         "sandbox.denyWrite",
-        "sandbox.fallback"
+        "sandbox.fallback",
+        "tools.web.coordination",
+        "tools.web.search.backend",
+        "tools.web.search.maxRequestsPerRun",
+        "tools.web.search.searxng.endpoint",
+        "tools.web.search.ollama.baseUrl",
+        "tools.web.search.ollama.trustPublicUrl",
+        "tools.web.search.codex.model",
+        "tools.web.fetch.provider",
+        "tools.web.fetch.render",
+        "tools.web.fetch.browserCommand",
+        "providers",
+        "providers.piNative.transport",
+        "providers.piNative.cacheRetention",
+        "providers.piNative.promptCacheDiagnostics",
+        "providers.piNative.piMaxRetries",
+        "providers.piNative.maxRetryDelayMs",
+        "providers.piNative.requestRetryBudgetMs"
       ]
     },
     "SettingsV2Group": {
@@ -9618,7 +9661,9 @@
       "enum": [
         "delegation",
         "tools",
-        "sandbox"
+        "sandbox",
+        "web",
+        "providers"
       ]
     },
     "SettingsV2Intent": {
@@ -9698,7 +9743,10 @@
             "plugin-declarations-changed",
             "model-unavailable",
             "needs-agent-tools",
-            "mcp-unavailable"
+            "mcp-unavailable",
+            "credential-bound",
+            "route-stranded",
+            "opaque-row"
           ]
         },
         "field": {
@@ -9707,6 +9755,41 @@
       },
       "required": [
         "code"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2ModelRow": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string"
+        },
+        "cells": {
+          "$ref": "#/definitions/SettingsV2ReadCells"
+        },
+        "opaque": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "handle",
+        "cells"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2ModelRowEdit": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string"
+        },
+        "cells": {
+          "$ref": "#/definitions/SettingsV2EditCells"
+        }
+      },
+      "required": [
+        "cells"
       ],
       "additionalProperties": false
     },
@@ -9787,7 +9870,8 @@
               "type": "string",
               "enum": [
                 "mcp-binding-changed",
-                "prompt-binding-changed"
+                "prompt-binding-changed",
+                "browser-binding-changed"
               ]
             }
           },
@@ -9879,7 +9963,8 @@
               "type": "string",
               "enum": [
                 "mcp-binding-changed",
-                "prompt-binding-changed"
+                "prompt-binding-changed",
+                "browser-binding-changed"
               ]
             }
           },
@@ -9969,6 +10054,9 @@
       ],
       "additionalProperties": false
     },
+    "SettingsV2ReadCells": {
+      "$ref": "#/definitions/Readonly%3CRecord%3Cstring%2C(SettingsV2Scalar%7CSettingsV2Prompt)%3E%3E"
+    },
     "SettingsV2RestoreReview": {
       "anyOf": [
         {
@@ -10020,14 +10108,47 @@
           "type": "string"
         },
         "cells": {
-          "$ref": "#/definitions/Readonly%3CRecord%3Cstring%2C(SettingsV2Scalar%7CSettingsV2Prompt)%3E%3E"
+          "$ref": "#/definitions/SettingsV2ReadCells"
+        },
+        "opaque": {
+          "type": "boolean",
+          "const": true
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SettingsV2ModelRow"
+          }
+        },
+        "modelsUnavailable": {
+          "type": "string",
+          "enum": [
+            "opaque-value",
+            "collection-too-large"
+          ]
+        },
+        "addressUnavailable": {
+          "type": "string",
+          "const": "opaque-value"
+        },
+        "credentialBound": {
+          "type": "boolean",
+          "const": true
+        },
+        "builtin": {
+          "type": "boolean",
+          "const": true
+        },
+        "afterRestart": {
+          "type": "boolean",
+          "const": true
         }
       },
+      "additionalProperties": false,
       "required": [
-        "handle",
-        "cells"
-      ],
-      "additionalProperties": false
+        "cells",
+        "handle"
+      ]
     },
     "SettingsV2RowEdit": {
       "type": "object",
@@ -10036,13 +10157,19 @@
           "type": "string"
         },
         "cells": {
-          "$ref": "#/definitions/Readonly%3CRecord%3Cstring%2C(SettingsV2Scalar%7Cnull)%3E%3E"
+          "$ref": "#/definitions/SettingsV2EditCells"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SettingsV2ModelRowEdit"
+          }
         }
       },
+      "additionalProperties": false,
       "required": [
         "cells"
-      ],
-      "additionalProperties": false
+      ]
     },
     "SettingsV2Sandbox": {
       "type": "object",
@@ -10327,6 +10454,7 @@
             "needs-agent-tools",
             "needs-mcp-file",
             "mcp-unavailable",
+            "credential-bound",
             "opaque-value",
             "collection-too-large"
           ]
@@ -10408,6 +10536,19 @@
           ],
           "additionalProperties": false
         }
+      ]
+    },
+    "SettingsV2WebDestination": {
+      "type": "string",
+      "enum": [
+        "searxng",
+        "ollama",
+        "codex",
+        "keyless",
+        "duckduckgo",
+        "startpage",
+        "parallel",
+        "local"
       ]
     },
     "StartWebLiveInputInput": {

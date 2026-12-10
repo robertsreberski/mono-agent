@@ -907,6 +907,8 @@ prepareContinuityUpkeep
 **`@mono-agent/turn/host/config`**
 
 ```text
+DEFAULT_PI_MAX_RETRIES
+DEFAULT_PI_MAX_RETRY_DELAY_MS
 DEFAULT_RUNTIME_RETRY_BACKOFF_MS
 DEFAULT_RUNTIME_RETRY_MAX_BACKOFF_MS
 MODEL_REFERENCE_ECHO_MAX_BYTES
@@ -926,8 +928,11 @@ resolveModelEffortLevels
 runtimeOptionsForLocalProvider
 sanitizeModelReferenceText
 supportsPiContext1M
+validateAuthoredProviderEndpoint
 validateLocalProviderDefinition
 validateProviderDefinition
+validateProviderIdentityEdit
+validateProviderModelMetadataEdit
 ```
 
 **`@mono-agent/turn/host/sandbox`**

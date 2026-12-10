@@ -17,7 +17,11 @@ import { withConfigCandidate } from "./config-candidate-validation.js";
 import { lookup, record } from "./agent-settings-registry.js";
 import { settingsPathTrust, UnsafeSettingsPath, type SettingsPathIdentity } from "./settings-path-trust.js";
 
+import { retainedProviderMetadata } from "./settings-provider-rows.js";
+import { webProviderPolicy } from "./settings-web-provider-policy.js";
+
 export interface SettingsPolicyInput {
+  readonly loadedSettings?: MonoAgentConfig;
   readonly cwd: string;
   readonly configPath: string;
   readonly env: Record<string, string | undefined>;
@@ -51,7 +55,7 @@ function explains(from: unknown, to: unknown, fields: ReadonlySet<string>, path 
   return keys.size > 0 && [...keys].every((key) => key.includes(".") ? equal(a?.[key], b?.[key]) : explains(a?.[key], b?.[key], fields, path ? `${path}.${key}` : key));
 }
 const basic = new Set<string>(AGENT_SETTINGS_FIELD_IDS);
-const expanded = new Set<string>([...basic, ...SETTINGS_V2_FIELD_IDS, "sandbox.unsafeAllowHostProcess"]);
+const expanded = new Set<string>([...basic, ...SETTINGS_V2_FIELD_IDS.filter((id) => id !== "providers"), "sandbox.unsafeAllowHostProcess", "tools.web.search.endpoint"]);
 export const legacyUndoCompatible = (from: SettingsJson, to: SettingsJson) => explains(from, to, basic);
 const stringList = (raw: unknown): readonly string[] => Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
 const add = <T>(old: readonly T[], next: readonly T[]) => next.some((entry) => !old.includes(entry));
@@ -128,8 +132,14 @@ export async function attestChangedSettingsPaths(before: MonoAgentConfig, after:
       ...(input.desktopHome === undefined ? {} : { home: input.desktopHome }),
     })));
   }
-  if (before.tools.web?.fetch.browserCommand !== after.tools.web?.fetch.browserCommand && after.tools.web?.fetch.browserCommand !== undefined) {
-    evidence.push(await trust.executable(after.tools.web?.fetch.browserCommand, after.runtime.workspace, input.env.PATH));
+  const prevFetch = before.tools.web?.fetch, nextFetch = after.tools.web?.fetch;
+  const browserActive = nextFetch?.render === "auto";
+  const browserBindingChanged = browserActive && (prevFetch?.render !== "auto" || prevFetch.browserCommand !== nextFetch.browserCommand
+    || before.runtime.workspace !== after.runtime.workspace);
+  const authoredCommand = lookup(next, "tools.web.fetch.browserCommand");
+  if (browserBindingChanged || (authoredCommand !== undefined && authoredCommand !== lookup(old, "tools.web.fetch.browserCommand"))) {
+    if (input.account?.platform === "win32" || (!input.account?.platform && process.platform === "win32") || nextFetch === undefined) throw new UnsafeSettingsPath();
+    evidence.push(await trust.executable(typeof authoredCommand === "string" ? authoredCommand : nextFetch.browserCommand, after.runtime.workspace, input.env.PATH));
   }
   for (const id of SETTINGS_V2_FIELD_IDS) {
     // Deny entries are absolute or workspace-relative patterns (including
@@ -144,7 +154,7 @@ export async function attestChangedSettingsPaths(before: MonoAgentConfig, after:
       evidence.push((await trust.attest(resolve(base, raw.trim()), "directory")).evidence);
     }
   }
-  return { evidence, files, retained, mcpBindingChanged, promptBindingChanged, servers, desktopChanged };
+  return { evidence, files, retained, mcpBindingChanged, promptBindingChanged, servers, desktopChanged, browserBindingChanged };
 }
 
 function widerNetwork(old: SettingsV2Sandbox["network"], next: SettingsV2Sandbox["network"], prior: readonly string[], proposed: readonly string[]) {
@@ -180,7 +190,8 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   const [oldFlow, flow] = await Promise.all([inspectOrUnavailable(before, input), candidatePolicyChanged
     ? withConfigCandidate(JSON.stringify(next), (configPath) => inspectOrUnavailable(after, { ...input, configPath })) : inspectOrUnavailable(after, input)]);
   const sandbox = flow === undefined || oldFlow === undefined ? undefined : sandboxProjection(after, flow, equal(oldFlow.policy, flow.policy) ? options.loadedSandbox : undefined);
-  const mcpIssues: SettingsV2Issue[] = [];
+  const webProviders = webProviderPolicy(before, after, old, next, input.loadedSettings);
+  const issues: SettingsV2Issue[] = [...webProviders.issues];
   // Ordinary edits must prove newly selected servers, activation of profile
   // servers, or a new desktop reservation. An exact inverse of unchanged MCP
   // bindings never reopens them or requires a running inventory (offline
@@ -196,11 +207,11 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
     ["subagents.definitions", (after.subagents?.definitions ?? []).flatMap((p) => mcpAdded(activatesProfiles ? undefined : priorDefinitions.get(p.name), p.mcpServers)), () => true],
   ] as const;
   for (const [field, names, matches] of selectors) {
-    if (names.some((name) => !trust.servers?.some((row) => row.name === name && matches(row)))) mcpIssues.push({ code: "mcp-unavailable", field });
+    if (names.some((name) => !trust.servers?.some((row) => row.name === name && matches(row)))) issues.push({ code: "mcp-unavailable", field });
   }
   if (after.tools.computerUse !== undefined && (trust.mcpBindingChanged || (!options.undo && before.tools.computerUse === undefined))
     && (trust.servers === undefined || trust.servers.some(({ name }) => name === COMPUTER_USE_SERVER_NAME))) {
-    mcpIssues.push({ code: "mcp-unavailable", field: "tools.computerUse.backend" });
+    issues.push({ code: "mcp-unavailable", field: "tools.computerUse.backend" });
   }
   const current = oldFlow === undefined ? undefined : sandboxProjection(before, oldFlow, options.loadedSandbox);
   const effects = new Map<SettingsV2EffectCode, SettingsV2Effect>();
@@ -251,9 +262,14 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   if (agent && (!equal(oldSubs?.models, subs?.models) || (subs?.definitions ?? []).some((p) => (p.model !== undefined || oldProfiles.get(p.name)?.model !== undefined || p.effort !== undefined || oldProfiles.get(p.name)?.effort !== undefined)
     && (!equal(oldProfiles.get(p.name)?.model, p.model) || oldProfiles.get(p.name)?.effort !== p.effort)) || (subs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS) > (oldSubs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS))) emit("delegation-model-changed");
   if (options.undo && (!equal(before.runtime.model, after.runtime.model) || !equal(before.runtime.fallbacks, after.runtime.fallbacks))) emit("model-route-restored");
-  if (options.undo && !explains(old, next, expanded)) emit("other-config-restored");
+  if (options.undo) {
+    const { providers: oldProviders, ...oldRest } = old, { providers: nextProviders, ...nextRest } = next;
+    const pi = (providers: unknown) => ({ providers: { piNative: record(providers)?.piNative } }) as SettingsJson;
+    if (!equal(retainedProviderMetadata(oldProviders), retainedProviderMetadata(nextProviders)) || !explains(pi(oldProviders), pi(nextProviders), expanded)
+        || !explains(oldRest, nextRest, expanded)) emit("other-config-restored");
+  }
   const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox])).digest("hex");
-  return { before, after, mcpIssues, effects: [...effects.values()], dependencies, ...(sandbox === undefined ? {} : { sandbox }), ...trust };
+  return { before, after, issues, effects: [...effects.values(), ...webProviders.effects], dependencies, ...(sandbox === undefined ? {} : { sandbox }), ...trust };
 }
 
 /** One evaluator for every restore owner. Legacy callers can decide compatibility

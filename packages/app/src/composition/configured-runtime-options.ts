@@ -1,3 +1,4 @@
+export const DEFAULT_PI_REQUEST_RETRY_BUDGET_MS = 120_000;
 export const DEFAULT_HELPER_RETRY_BUDGET_MS = 120_000;
 import type { MonoAgentConfig } from "@mono-agent/config";
 import { createPiOAuthApiKeyResolver } from "@mono-agent/turn";
@@ -123,7 +124,7 @@ export function configProviderOptions(config: MonoAgentConfig, { subagent = fals
     // that reject any retry-profile field. Children retain their existing shape.
     ...(subagent || piNative?.piMaxRetries !== 0 ? { piRequestRetryBudgetMs: subagent
       ? config.subagents?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS
-      : piNative?.requestRetryBudgetMs ?? 120_000 } : {}),
+      : piNative?.requestRetryBudgetMs ?? DEFAULT_PI_REQUEST_RETRY_BUDGET_MS } : {}),
     ...(piNative?.transport === undefined ? {} : { piTransport: piNative.transport }),
     ...(piNative?.piMaxRetries === undefined ? {} : { piMaxRetries: piNative.piMaxRetries }),
     ...(piNative?.maxRetryDelayMs === undefined ? {} : { maxRetryDelayMs: piNative.maxRetryDelayMs }),

@@ -1,10 +1,13 @@
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { basename, delimiter, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Intent, type SettingsV2Preview } from "@mono-agent/channel-operator";
 import { resolveConfiguredProviders, resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { readSettingsJson } from "@mono-agent/contracts";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
+import { webToolsSection } from "../doctor/web-tools.js";
+import * as webControl from "../host/web-request-coordinator.js";
 import { contextSection } from "../doctor/context.js";
 import { ADAPTER_SEND_TOOL_NAMES } from "../tools/known-tools.js";
 import { buildProviderModelCatalog } from "../providers/provider-model-catalog.js";
@@ -20,18 +23,47 @@ const roots: string[] = [];
 const probes = vi.hoisted(() => [] as string[]);
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
-  const guard = <T>(method: T) => new Proxy(method as (...args: unknown[]) => unknown, { apply(target, owner, args) {
-    const name = basename(String(args[0]));
-    if (["launchctl", "ps", "sysctl", "codesign", "cua-driver", "srt", "bwrap", "sandbox-exec", "chromium"].includes(name)) {
-      probes.push(name); throw new Error("An actual host probe is forbidden in a settings review.");
+  type ProcessFn = (...args: unknown[]) => unknown;
+  const forbidden = /(?:^|[\s/])(?:launchctl|ps|sysctl|codesign|cua-driver|srt|bwrap|sandbox-exec|chromium|agent-browser)(?:$|\s)/u;
+  const invoke = (target: ProcessFn, owner: unknown, args: unknown[]) => {
+    const command = String(args[0]);
+    if (forbidden.test(command)) {
+      probes.push(basename(command)); throw new Error("An actual host probe is forbidden in a settings review.");
     }
     return Reflect.apply(target, owner, args);
-  } }) as T;
-  return { ...actual, execFile: guard(actual.execFile), execFileSync: guard(actual.execFileSync), spawn: guard(actual.spawn), spawnSync: guard(actual.spawnSync) };
+  };
+  const guard = <T>(method: T) => {
+    const target = method as ProcessFn & { [promisify.custom]?: ProcessFn };
+    function wrapped(this: unknown, ...args: unknown[]) { return invoke(target, this, args); }
+    const custom = target[promisify.custom];
+    if (custom !== undefined) Object.defineProperty(wrapped, promisify.custom, { value: (...args: unknown[]) => {
+      // Stub only the lock's own processStartId evidence, including PID/boot
+      // evidence for its actual lock owner. No other caller bypasses the guard.
+      const stack = new Error().stack ?? "";
+      if (stack.includes("settings-json-lock.") && stack.includes("processStartId")) {
+        const [file, argv] = args;
+        if (file === "/usr/sbin/sysctl" && JSON.stringify(argv) === '["-n","kern.bootsessionuuid"]') {
+          return Promise.resolve({ stdout: "11111111-2222-4333-8444-555555555555\n", stderr: "" });
+        }
+        if (file === "/bin/ps" && JSON.stringify(argv) === JSON.stringify(["-p", String(process.pid), "-o", "lstart="])) {
+          return Promise.resolve({ stdout: "Sat Jan 1 01:00:00 2000\n", stderr: "" });
+        }
+      }
+      return invoke(custom, undefined, args);
+    } });
+    return wrapped as T;
+  };
+  return { ...actual, execFile: guard(actual.execFile), execFileSync: guard(actual.execFileSync), spawn: guard(actual.spawn), spawnSync: guard(actual.spawnSync),
+    exec: guard(actual.exec), execSync: guard(actual.execSync) };
 });
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((cwd) => rm(cwd, { force: true, recursive: true })));
   expect(probes.splice(0)).toEqual([]);
+});
+it("cannot bypass the probe guard through a promisified child process", async () => {
+  const { execFile } = await import("node:child_process");
+  expect(() => promisify(execFile)("/bin/ps", ["-p", String(process.pid), "-o", "lstart="])).toThrow(/actual host probe/);
+  expect(probes.splice(0)).toEqual(["ps"]);
 });
 const model = "openai-codex:gpt-6.1-terra";
 async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; policy?: Parameters<typeof createAgentSettingsService>[0]["policy"] } = {}) {
@@ -616,4 +648,240 @@ it("reviews a profile changing from authored effort back to inherited effort", a
   if (saved?.state !== "value" || !Array.isArray(saved.value)) throw new Error("Missing fixture profile.");
   const handle = (saved.value[0] as { handle: string }).handle;
   expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: { effort: null } }] }])).toMatchObject({ kind: "ready", effects: [{ code: "delegation-model-changed" }] });
+});
+
+async function providerRows(f: Awaited<ReturnType<typeof fixture>>) {
+  const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("providers"));
+  const saved = snapshot.fields.find(({ id }) => id === "providers")!.saved;
+  if (saved.state !== "value" || !Array.isArray(saved.value)) throw new Error("Expected fictional provider definitions");
+  return saved.value as readonly import("@mono-agent/channel-operator").SettingsV2Row[];
+}
+const providerEdit = (rows: readonly import("@mono-agent/channel-operator").SettingsV2RowEdit[]): SettingsV2Edit => ({ field: "providers", kind: "rows", rows });
+const atlasProvider = { type: "openai_compat", baseUrl: "http://127.0.0.1:8000/v1" };
+
+it("reviews both web orders, preserves the SearXNG alias until its explicit replacement, and recomputes inverse effects", async () => {
+  const original = { search: { backend: "searxng,parallel", endpoint: "http://127.0.0.1:8888" }, fetch: { provider: "local" } };
+  const f = await fixture({ tools: { web: original } });
+  const group = parseSettingsV2Snapshot(await f.service.v2.read("web"));
+  expect(group.fields).toEqual(expect.arrayContaining([{ id: "tools.web.search.searxng.endpoint", saved: { state: "value", value: original.search.endpoint } }]));
+  const plan = await f.edit([
+    { kind: "set", field: "tools.web.search.backend", value: ["parallel", "searxng"] },
+    { kind: "set", field: "tools.web.fetch.provider", value: ["parallel", "local"] },
+    { kind: "set", field: "tools.web.coordination", value: "host" },
+  ]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["parallel", "searxng"] }, { code: "fetch-audience", order: ["parallel", "local"] }, { code: "host-web-coordination" }] });
+  await f.save(plan);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).tools.web.search).toMatchObject({ endpoint: original.search.endpoint });
+  const inverse = await f.review({ kind: "undo" });
+  expect(inverse).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["searxng", "parallel"] }, { code: "fetch-audience", order: ["local"] }, { code: "host-web-coordination" }] });
+  await f.save(inverse);
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  const replacement = await f.edit([{ kind: "set", field: "tools.web.search.searxng.endpoint", value: "http://127.0.0.1:9999" }]);
+  await f.save(replacement);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).tools.web.search).toEqual({ backend: original.search.backend, searxng: { endpoint: "http://127.0.0.1:9999" } });
+});
+
+it("attests browser commands without running them, fences command drift, and requires local rendering", async () => {
+  const f = await fixture({ tools: { web: { fetch: { provider: "local" } } } });
+  const command = join(f.cwd, "agent-browser");
+  const sentinel = join(f.cwd, "browser-started");
+  const script = `#!/bin/sh\nprintf ran > '${sentinel.replaceAll("'", "'\\''")}'\n`;
+  await writeFile(command, `${script}exit 99\n`, { mode: 0o700 });
+  const render = { kind: "set", field: "tools.web.fetch.render", value: "auto" } as const;
+  const plan = await f.edit([render]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "browser-rendering" }], restartUnavailable: "browser-binding-changed" });
+  expect(await f.edit([render, { kind: "set", field: "tools.web.fetch.provider", value: ["parallel"] }])).toMatchObject({ kind: "blocked" });
+  for (const invalid of ["./agent-browser", "agent-browser --arg", "missing-browser"]) {
+    expect(await f.edit([{ kind: "set", field: "tools.web.fetch.browserCommand", value: invalid }])).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
+  }
+  await writeFile(command, `${script}exit 97\n`);
+  await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  await f.save(await f.edit([render]));
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects: [{ code: "browser-rendering-disabled" }] });
+  await expect(lstat(sentinel)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("reports Win32 browser limitations without hiding or refusing unrelated web edits", async () => {
+  const f = await fixture({}, { policy: { account: { platform: "win32" } } });
+  const web = parseSettingsV2Snapshot(await f.service.v2.read("web"));
+  expect(web.fields.find(({ id }) => id === "tools.web.fetch.browserCommand")).toMatchObject({ unavailable: { code: "path-platform-unsupported" } });
+  expect(await f.edit([{ kind: "set", field: "tools.web.fetch.browserCommand", value: "agent-browser" }])).toMatchObject({ kind: "blocked", issues: [{ code: "path-platform-unsupported" }] });
+  expect(await f.edit([{ kind: "set", field: "tools.web.search.maxRequestsPerRun", value: 3 }])).toMatchObject({ kind: "ready" });
+});
+
+it("masks credential-bearing legacy URLs and refuses unsafe or bound destinations without echoing them", async () => {
+  const f = await fixture({ providers: {
+    atlas: { ...atlasProvider, apiKey: "fictional-key-sentinel", apiKeyEnv: "FIXTURE_BOUND_CREDENTIAL" },
+    grove: { ...atlasProvider, baseUrl: "http://fake:fictional-pass@127.0.0.1:8000/v1?key=fictional-query" },
+  } });
+  const [atlas, grove] = await providerRows(f);
+  expect(atlas).toMatchObject({ credentialBound: true });
+  expect(grove).toMatchObject({ addressUnavailable: "opaque-value", opaque: true });
+  expect(grove?.cells.baseUrl).toBeUndefined();
+  expect(JSON.stringify(await f.service.v2.read("providers"))).not.toMatch(/fictional-(key|pass|query)|FIXTURE_BOUND_CREDENTIAL/);
+  const keepGrove = { handle: grove!.handle, cells: {} };
+  for (const cells of [{ type: "ollama" }, { baseUrl: "http://127.0.0.1:9888/v1" }]) {
+    expect(await f.edit([providerEdit([{ handle: atlas!.handle, cells }, keepGrove])])).toMatchObject({ kind: "blocked", issues: [{ code: "credential-bound" }] });
+  }
+  expect(await f.edit([providerEdit([keepGrove])])).toMatchObject({ kind: "blocked", issues: [{ code: "credential-bound" }] });
+  expect(await f.edit([providerEdit([{ handle: atlas!.handle, cells: {} }])])).toMatchObject({ kind: "blocked", issues: [{ code: "opaque-row" }] });
+  const reviewed = await f.edit([providerEdit([{ handle: atlas!.handle, cells: { enabled: false } }, keepGrove])]);
+  expect(reviewed.kind).toBe("ready");
+  expect(JSON.stringify(reviewed)).not.toMatch(/fictional-(key|pass|query)|FIXTURE_BOUND_CREDENTIAL/);
+  await f.save(reviewed);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).providers.grove.baseUrl).toContain("fictional-query");
+});
+
+it("requires exact hosted Ollama and keeps credential attachment and endpoint rollback separate", async () => {
+  const f = await fixture({ tools: { web: { search: { backend: "ollama" } } } });
+  const address = { kind: "set", field: "tools.web.search.ollama.baseUrl", value: "https://ollama.com" } as const;
+  const plan = await f.edit([address]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["ollama"] }, { code: "ollama-credential-required", strict: true }] });
+  await f.save(plan);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).tools.web.search.ollama).toEqual({ baseUrl: "https://ollama.com" });
+  const before = { ...f.config, tools: { web: { search: { backend: "ollama", ollama: { baseUrl: "https://ollama.com" } } } } };
+  const after = { ...before, tools: { web: { search: { backend: "ollama", ollama: { baseUrl: "https://ollama.com", apiKeyEnv: "FIXTURE_OLLAMA_KEY" } } } } };
+  const inverse = await evaluateSettingsInverse(after, before, { cwd: f.cwd, configPath: f.configPath, env: f.env });
+  expect(inverse).toMatchObject({ kind: "reviewed", issues: [{ code: "credential-bound", field: "tools.web.search.backend" }] });
+  const bound = await fixture(after);
+  expect(await bound.edit([{ ...address, value: "http://127.0.0.1:11434" }])).toMatchObject({ kind: "blocked", issues: [{ code: "credential-bound" }] });
+});
+
+it("validates provider creation against reserved, canonical, legacy, Pi built-in and intrinsic IDs", async () => {
+  const f = await fixture({ providers: { atlas: atlasProvider, local: [{ id: "grove", ...atlasProvider }] } });
+  const [atlas] = await providerRows(f);
+  const retain = { handle: atlas!.handle, cells: {} };
+  for (const cells of [
+    ...["atlas", "grove", "local", "piAuthPath", "piNative", "__proto__", "constructor", "prototype", "openai-codex", "ollama", "lmstudio"].map((id) => ({ id, ...atlasProvider })),
+    { id: "harbor" }, { id: "harbor", ...atlasProvider, baseUrl: "http://example.com/v1", trustPublicUrl: true },
+    { id: "harbor", ...atlasProvider, baseUrl: "https://example.com/v1" },
+  ]) expect(await f.edit([providerEdit([retain, { cells }])])).toMatchObject({ kind: "blocked" });
+  const plan = await f.edit([providerEdit([retain, { cells: { id: "openai-codex" } }, { cells: { id: "ollama" } }, { cells: { id: "lmstudio" } }])]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "provider-destination" }] });
+  await f.save(plan);
+  const rows = await providerRows(f);
+  expect(rows.find(({ cells }) => cells.id === "ollama")).toMatchObject({ afterRestart: true });
+  expect(rows.find(({ cells }) => cells.id === "openai-codex")).toMatchObject({ builtin: true });
+});
+
+it("preserves opaque provider metadata in targeted edits, validates edited cells and reviews pricing and text eligibility", async () => {
+  const pricing = { input_per_million: 1, output_per_million: 1, vendor_metadata: { fictional: "retained" } };
+  const models = [{ name: "small", alias: "quick", capabilities: { vendor_dimension: [1, 2], vendor_note: "fictional-retained" }, pricing },
+    { name: "large", pricing: { input_per_million: 2, output_per_million: 2 } }, { name: "vector", pricing: { input_per_million: 4, output_per_million: 4 } }];
+  const f = await fixture({ providers: { atlas: { ...atlasProvider, models } } });
+  const [atlas] = await providerRows(f);
+  const [small, large, vector] = atlas!.models!;
+  expect(small).toMatchObject({ opaque: true, cells: { name: "small", "pricing.input_per_million": 1 } });
+  const editModels = (cells: import("@mono-agent/channel-operator").SettingsV2ModelRowEdit["cells"], third = {}) => f.edit([providerEdit([{ handle: atlas!.handle, cells: {}, models: [
+    { handle: small!.handle, cells }, { handle: large!.handle, cells: {} }, { handle: vector!.handle, cells: third },
+  ] }])]);
+  expect(JSON.stringify(atlas)).not.toContain("fictional-retained");
+  expect(await f.edit([providerEdit([{ handle: atlas!.handle, cells: {}, models: [{ handle: large!.handle, cells: {} }] }])])).toMatchObject({ kind: "blocked", issues: [{ code: "opaque-row" }] });
+  expect(await editModels({ name: "replacement" })).toMatchObject({ kind: "blocked", issues: [{ code: "opaque-row" }] });
+  for (const cells of [{ alias: "large" }, { "capabilities.reasoning_levels": ["not-a-level"] }, { "capabilities.advertised_capabilities": ["bad capability"] }]) {
+    expect(await editModels(cells)).toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value" }] });
+  }
+  const plan = await editModels({ "pricing.input_per_million": 3, "capabilities.max_tokens": 32_000 }, { "capabilities.advertised_capabilities": ["embedding"] });
+  expect(plan, JSON.stringify(plan.issues)).toMatchObject({ kind: "ready", effects: [{ code: "embedding-only-route" }, { code: "pricing-probe-changed" }] });
+  expect(JSON.stringify(plan)).not.toContain("fictional-retained");
+  await f.save(plan);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).providers.atlas.models[0]).toEqual({ ...models[0], capabilities: { vendor_dimension: [1, 2], vendor_note: "fictional-retained", max_tokens: 32_000 }, pricing: { ...pricing, input_per_million: 3 } });
+  const undo = await f.review({ kind: "undo" });
+  expect(undo.effects).toEqual(expect.arrayContaining([{ code: "pricing-probe-changed" }, { code: "text-route-restored" }]));
+  await f.save(undo);
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+});
+
+it("rejects stranding a referenced text route and does not offer a just-saved provider to the old process", async () => {
+  const f = await fixture({ runtime: { model: "atlas:quick", fallbacks: [{ model }] }, providers: { atlas: { ...atlasProvider, models: [{ name: "fast", alias: "quick" }] } } });
+  const [atlas] = await providerRows(f);
+  const [fast] = atlas!.models!;
+  for (const edit of [
+    providerEdit([]),
+    providerEdit([{ handle: atlas!.handle, cells: { enabled: false } }]),
+    providerEdit([{ handle: atlas!.handle, cells: {}, models: [] }]),
+    providerEdit([{ handle: atlas!.handle, cells: {}, models: [{ handle: fast!.handle, cells: { "capabilities.advertised_capabilities": ["embedding"] } }] }]),
+  ]) expect(await f.edit([edit])).toMatchObject({ kind: "blocked", issues: [{ code: "route-stranded", field: "providers" }] });
+  await f.save(await f.edit([providerEdit([{ handle: atlas!.handle, cells: {} }, { cells: { id: "grove", ...atlasProvider }, models: [{ cells: { name: "fast" } }] }])]));
+  expect((await providerRows(f)).find(({ cells }) => cells.id === "grove")).toMatchObject({ afterRestart: true });
+  const route = await f.review({ kind: "edit", basic: [{ kind: "set", field: "runtime.model", value: "grove:fast" }], edits: [] });
+  expect(route).toMatchObject({ kind: "blocked" });
+});
+
+
+it("reports the prepared hosted destination in Review and doctor without blocking other search backends", async () => {
+  const f = await fixture({ tools: { web: { search: { backend: ["parallel"] } } } });
+  const plan = await f.edit([{ kind: "set", field: "tools.web.search.ollama.baseUrl", value: "https://ollama.com" }]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "ollama-credential-required", strict: false }] });
+  await f.save(plan);
+  const saved = (await readSettingsJson(f.configPath)).json;
+  const doctor = (backend: string[]) => webToolsSection(resolveJsonMonoAgentConfig({ cwd: f.cwd, json: { ...saved,
+    tools: { web: { search: { backend, ollama: { baseUrl: "https://ollama.com" } } } } } }), { cwd: f.cwd, configPath: f.configPath, env: f.env, subprocessProbes: false }, false);
+  expect(await doctor(["parallel"])).toMatchObject({ status: "ok", details: expect.arrayContaining([expect.stringContaining("not selected and stays unavailable until a key is bound")]) });
+  expect(await doctor(["ollama", "parallel"])).toMatchObject({ status: "waiting", details: expect.arrayContaining([expect.stringContaining("Unavailable providers advance to the next entry")]) });
+});
+
+it("does not warn when authoring effective Pi retry defaults or replacing legacy numeric spelling", async () => {
+  for (const extra of [{}, { providers: { piNative: { piMaxRetries: "2" } } }]) {
+    const f = await fixture(extra);
+    expect(await f.edit([
+      { kind: "set", field: "providers.piNative.piMaxRetries", value: 2 },
+      { kind: "set", field: "providers.piNative.maxRetryDelayMs", value: 60_000 },
+      { kind: "set", field: "providers.piNative.requestRetryBudgetMs", value: 120_000 },
+    ])).toMatchObject({ kind: "ready", effects: [] });
+    expect(await f.edit([{ kind: "set", field: "providers.piNative.requestRetryBudgetMs", value: 121_000 }])).toMatchObject({ kind: "ready", effects: [{ code: "pi-retry-cache" }] });
+  }
+});
+
+
+it("reports web search unavailable when an already unbound hosted Ollama becomes the only backend", async () => {
+  const f = await fixture({ tools: { web: { search: { backend: ["parallel", "ollama"], ollama: { baseUrl: "https://ollama.com" } } } } });
+  const plan = await f.edit([{ kind: "set", field: "tools.web.search.backend", value: ["ollama"] }]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["ollama"] }, { code: "ollama-credential-required", strict: true }] });
+  await f.save(plan);
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects: [{ code: "search-audience", order: ["parallel", "ollama"] }] });
+});
+
+it("distinguishes a pricing edit that stops Check access from one that changes its selected model", async () => {
+  const f = await fixture({ providers: { atlas: { ...atlasProvider, models: [
+    { name: "small", pricing: { input_per_million: 0.1, output_per_million: 0.1 } },
+    { name: "large", pricing: { input_per_million: 0.3, output_per_million: 0.3 } },
+  ] } } });
+  const [atlas] = await providerRows(f);
+  const [small, large] = atlas!.models!;
+  const plan = await f.edit([providerEdit([{ handle: atlas!.handle, cells: {}, models: [
+    { handle: small!.handle, cells: { "pricing.input_per_million": null } },
+    { handle: large!.handle, cells: {} },
+  ] }])]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "pricing-probe-unavailable" }] });
+  await f.save(plan);
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects: [{ code: "pricing-probe-changed" }] });
+});
+
+
+it("refuses an OpenAI-compatible provider without an address before candidate loading or publication", async () => {
+  const f = await fixture({ providers: { atlas: atlasProvider } });
+  const [atlas] = await providerRows(f);
+  for (const rows of [[{ handle: atlas!.handle, cells: {} }, { cells: { id: "grove", type: "openai_compat" } }],
+    [{ handle: atlas!.handle, cells: { baseUrl: null } }]]) {
+    const plan = await f.edit([providerEdit(rows)]);
+    expect(plan).toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field: "providers" }] });
+    expect(plan).not.toHaveProperty("receipt");
+    expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  }
+});
+
+it("does not run the web-control transaction during settings Preview", async () => {
+  const f = await fixture();
+  const directory = join(f.cwd, "fictional-web-control");
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(join(directory, "state.json"), '{"schema":"mono-agent.web-control.v1","buckets":{}}', { mode: 0o600 });
+  const actual = webControl.inspectWebControl;
+  const inspect = vi.spyOn(webControl, "inspectWebControl").mockImplementation(() => actual(directory));
+  try {
+    expect(await f.edit([{ kind: "set", field: "tools.web.coordination", value: "host" }])).toMatchObject({ kind: "ready" });
+    expect(inspect).not.toHaveBeenCalled();
+    expect(await readdir(directory)).toEqual(["state.json"]);
+    expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  } finally { inspect.mockRestore(); }
 });

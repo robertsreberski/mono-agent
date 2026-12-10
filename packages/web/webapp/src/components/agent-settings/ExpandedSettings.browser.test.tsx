@@ -360,3 +360,202 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
   });
   expect(document.getElementById("capability-files-history")).toHaveTextContent("Editing is unavailable for this group. Refresh settings or use manual setup.");
 });
+
+it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits web chains and provider metadata in the real shell at %ipx %s", async (width, color) => {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(width, 900);
+  await commands.emulateColorScheme(color);
+  await commands.emulateReducedMotion("reduce");
+  const provider: SettingsV2Row = { handle: "e".repeat(64), cells: { id: "harbor", type: "openai_compat", baseUrl: "https://example.com/v1", trustPublicUrl: true }, credentialBound: true,
+    models: [{ handle: "f".repeat(64), cells: { name: "small", "pricing.input_per_million": 0.1, "pricing.output_per_million": 0.1 } },
+      { handle: "2".repeat(64), cells: { name: "medium", "pricing.input_per_million": 0.2, "pricing.output_per_million": 0.2 } }] };
+  const definitions = [provider, { handle: "9".repeat(64), cells: { id: "grove", type: "lmstudio" }, afterRestart: true }] as const;
+  const webOrder = ["searxng", "parallel", "duckduckgo"];
+  const b2b: Partial<Record<SettingsV2Field, SettingsV2Projection["saved"]>> = {
+    providers: { state: "value", value: definitions },
+    "tools.web.search.backend": { state: "value", value: webOrder },
+    "tools.web.search.searxng.endpoint": { state: "value", value: "http://127.0.0.1:8888" },
+    "tools.web.fetch.provider": { state: "value", value: ["local", "parallel"] },
+    "tools.web.fetch.render": { state: "value", value: "never" },
+  };
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => ({ ...fixture(group), fields: fixture(group).fields.map((field) => ({ ...field,
+    saved: b2b[field.id] ?? field.saved,
+    ...((field.id === "tools.web.fetch.browserCommand" || field.id === "tools.web.fetch.render") ? { unavailable: { code: "path-platform-unsupported" as const } } : {}),
+  })) }));
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  vi.spyOn(api, "credentials").mockResolvedValue({ version: 1, process: baseline.process, fence: "12345678-1234-4234-8234-123456789012", cards: [
+    { id: "parallel-search", available: true, reason: "ready", fields: [{ id: "credential", state: "set" }], configReady: true, configPending: false },
+    { id: "parallel-fetch", available: true, reason: "ready", fields: [{ id: "credential", state: "not-set" }], configReady: false, configPending: false },
+    { id: "ollama-search", available: false, reason: "endpoint-required", fields: [{ id: "credential", state: "not-set" }], configReady: false, configPending: false },
+  ] });
+  const receipt = "a".repeat(64);
+  const preview = vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (source, raw) => {
+    const request = parseSettingsV2PreviewInput(raw);
+    expect(source).toBe("atlas");
+    expect(request).toMatchObject({ process: baseline.process, revision: baseline.revision, intent: { kind: "edit", basic: [] } });
+    if (request.intent.kind !== "edit") throw new Error("Expected fictional edit");
+    expect(request.intent.edits).toHaveLength(3);
+    expect(request.intent.edits).toEqual(expect.arrayContaining([
+      { kind: "set", field: "tools.web.search.backend", value: ["parallel", "searxng", "duckduckgo"] },
+      { kind: "set", field: "tools.web.fetch.provider", value: ["parallel", "local"] },
+      { kind: "rows", field: "providers", rows: [{ handle: provider.handle, cells: {}, models: [
+        { handle: provider.models![0]!.handle, cells: { "pricing.input_per_million": 0.3 } }, { handle: provider.models![1]!.handle, cells: {} },
+      ] }, { handle: definitions[1].handle, cells: {} }] },
+    ]));
+    return { ...request, kind: "ready", intent: "edit", receipt, expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      warnings: [], basicIssues: [], issues: [], basicChanges: [],
+      changes: [{ field: "tools.web.search.backend", before: b2b["tools.web.search.backend"]!, after: { state: "value", value: ["parallel", "searxng", "duckduckgo"] } },
+        { field: "tools.web.fetch.provider", before: b2b["tools.web.fetch.provider"]!, after: { state: "value", value: ["parallel", "local"] } },
+        { field: "providers", before: b2b.providers!, after: { state: "value", value: [{ ...provider, models: provider.models!.map((row, i) => i === 0 ? { ...row, cells: { ...row.cells, "pricing.input_per_million": 0.3 } } : row) }, definitions[1]] } }],
+      effects: [{ code: "search-audience", order: ["parallel", "searxng", "duckduckgo"] }, { code: "fetch-audience", order: ["parallel", "local"] }, { code: "pricing-probe-changed" }],
+    };
+  });
+  const save = vi.spyOn(api, "saveAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    expect(parseSettingsV2SaveInput(raw)).toEqual({ version: 2, process: baseline.process, receipt, confirmed: true });
+    return { version: 2, process: baseline.process, kind: "saved", revision: "d".repeat(64), apply: "next-start" };
+  });
+  render(<CapabilityBrowserPreview width={width} editable credentials settingsGroups={["web", "providers"]} />);
+  await screen.findByText("What Atlas can do and how it is configured.");
+  const search = show("web-search", "tools-web");
+  fireEvent.click(await search.findByRole("button", { name: "Move Parallel up" }));
+  await waitFor(() => expect(search.getByRole("button", { name: "Move Parallel down" })).toHaveFocus());
+  expect(search.getAllByRole("listitem")[0]).toHaveTextContent("Parallel");
+  const address = search.getByRole("textbox", { name: "SearXNG address" });
+  fireEvent.change(address, { target: { value: "http://127.0.0.1:8888?key=fictional-paste" } }); fireEvent.blur(address);
+  expect(address).toHaveValue("http://127.0.0.1:8888");
+  expect(search.getByRole("alert")).toHaveTextContent("Address not kept");
+  fireEvent.blur(address);
+  const keyLink = search.getByText("Parallel search key…", { selector: "summary" });
+  expect(await within(keyLink).findByText("Stored")).toBeVisible();
+  await shot("04-web-search", width, color, document.getElementById("capability-web-search"));
+  fireEvent.click(keyLink);
+  const masked = await search.findByLabelText("Parallel search key", { selector: "input" });
+  expect(masked).toHaveAttribute("type", "password");
+  expect(masked).toHaveValue("");
+  fireEvent.click(keyLink);
+  const fetchPanel = show("web-fetch", "tools-web");
+  fireEvent.click(await fetchPanel.findByRole("button", { name: "Move Local down" }));
+  await waitFor(() => expect(fetchPanel.getByRole("button", { name: "Move Local up" })).toHaveFocus());
+  expect(fetchPanel.getByRole("textbox", { name: "Browser command" })).toBeDisabled();
+  expect(fetchPanel.getByText(/can’t verify path ownership/)).toBeVisible();
+  const renderMode = fetchPanel.getByRole("combobox", { name: "Render pages" });
+  expect(renderMode).toBeEnabled();
+  expect(renderMode).toHaveAccessibleDescription(/Automatic rendering is unavailable on Windows/u);
+  expect(fetchPanel.getByText("Automatic rendering is unavailable on Windows.")).toBeVisible();
+  expect(fetchPanel.getByRole("option", { name: "When a page needs it" })).toBeDisabled();
+  expect(await within(fetchPanel.getByText("Parallel fetch key…", { selector: "summary" })).findByText("Not set")).toBeVisible();
+  await shot("04b-web-fetch-unavailable", width, color, document.getElementById("capability-web-fetch"));
+  const providers = show("provider-definitions", "identity-models");
+  const harbor = await providers.findByRole("button", { name: /^harbor$/ });
+  expect(providers.getByText("Locked while a key is bound.", { selector: "strong" })).toBeVisible();
+  fireEvent.click(harbor);
+  expect(providers.getByText("Locked while a key is bound.", { selector: "strong" })).toBeVisible();
+  expect(providers.getByRole("button", { name: "Remove harbor" })).toBeDisabled();
+  expect(providers.getByRole("combobox", { name: "Type" })).toBeDisabled();
+  expect(providers.getByRole("textbox", { name: "Address" })).toBeDisabled();
+  expect(providers.queryByLabelText(/API key/i)).toBeNull();
+  expect(providers.getByText("After restart")).toBeVisible();
+  await shot("06-provider-definitions", width, color, document.getElementById("capability-provider-definitions"));
+  fireEvent.click(providers.getByRole("button", { name: /^harbor$/ }));
+  fireEvent.click(providers.getByRole("button", { name: "Remove grove" }));
+  const restoreProvider = providers.getByRole("button", { name: "Restore grove" });
+  await waitFor(() => expect(restoreProvider).toHaveFocus());
+  expect(restoreProvider.closest("li")).toHaveAttribute("data-dirty");
+  expect(restoreProvider.getBoundingClientRect().width).toBeGreaterThan(44);
+  expect(providers.getByText("Removed")).toBeVisible();
+  if (color === "light") await shot("06e-provider-removed", width, color, document.getElementById("capability-provider-definitions"));
+  fireEvent.click(restoreProvider);
+  await waitFor(() => expect(providers.getByRole("button", { name: /^grove$/ })).toHaveFocus());
+  fireEvent.click(providers.getByRole("button", { name: "Add provider" }));
+  const newId = providers.getByRole("textbox", { name: "Provider ID" });
+  await waitFor(() => expect(newId).toHaveFocus());
+  fireEvent.change(newId, { target: { value: "birch" } });
+  fireEvent.click(providers.getByText("Set up in terminal", { selector: "summary" }));
+  await shot("06b-provider-terminal", width, color, document.getElementById("capability-provider-definitions"));
+  fireEvent.click(providers.getByRole("button", { name: "Remove birch" }));
+  fireEvent.click(providers.getByRole("button", { name: /^harbor$/ }));
+  fireEvent.click(providers.getByRole("button", { name: "Remove medium" }));
+  const restoreModel = providers.getByRole("button", { name: "Restore medium" });
+  expect(restoreModel.getBoundingClientRect().width).toBeGreaterThan(44);
+  fireEvent.click(restoreModel);
+  await waitFor(() => expect(providers.getByRole("button", { name: /^medium$/ })).toHaveFocus());
+  fireEvent.click(providers.getByRole("button", { name: /^small$/ }));
+  const metadata = providers.getByText("Capabilities and pricing", { selector: "summary" });
+  fireEvent.click(metadata);
+  const price = providers.getByRole("spinbutton", { name: "Input / million" });
+  fireEvent.change(price, { target: { value: "0.3" } });
+  expect(price).toHaveValue(0.3);
+  await shot("06c-provider-model", width, color, price.closest(".cap-v2-cell"));
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const sheet = await screen.findByRole("dialog");
+  await within(sheet).findByText("Search queries go to Parallel first.");
+  expect(within(sheet).getByText("Fetch URLs go to Parallel first.")).toBeVisible();
+  expect(within(sheet).getByText("Check access may test a different model.")).toBeVisible();
+  await shot("05-web-review", width, color);
+  fireEvent.click(within(sheet).getByRole("button", { name: "Save only" }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(preview).toHaveBeenCalledOnce();
+});
+
+it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("shows unavailable web credentials and price checks at %ipx %s", async (width, color) => {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(width, 900);
+  await commands.emulateColorScheme(color);
+  await commands.emulateReducedMotion("reduce");
+  const small = { handle: "1".repeat(64), cells: { name: "small", "pricing.input_per_million": 0.1, "pricing.output_per_million": 0.1 } };
+  const medium = { handle: "2".repeat(64), cells: { name: "medium", "pricing.input_per_million": 0.2, "pricing.output_per_million": 0.2 } };
+  const provider: SettingsV2Row = { handle: "3".repeat(64), cells: { id: "harbor", type: "openai_compat", baseUrl: "http://127.0.0.1:8080/v1" }, models: [small, medium] };
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => ({ ...fixture(group), fields: fixture(group).fields.map((field) => ({ ...field,
+    saved: field.id === "providers" ? { state: "value", value: [provider] }
+      : field.id === "tools.web.search.backend" ? { state: "value", value: ["ollama"] } : field.saved,
+  })) }));
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  vi.spyOn(api, "credentials").mockResolvedValue({ version: 1, process: baseline.process, fence: "12345678-1234-4234-8234-123456789012", cards: [
+    { id: "ollama-search", available: false, reason: "no-reloadable-source", fields: [{ id: "credential", state: "not-set" }], configReady: false, configPending: false },
+    { id: "parallel-search", available: false, reason: "no-reloadable-source", fields: [{ id: "credential", state: "not-set" }], configReady: false, configPending: false },
+  ] });
+  vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    const request = parseSettingsV2PreviewInput(raw);
+    expect(request.intent).toMatchObject({ kind: "edit", basic: [], edits: expect.arrayContaining([
+      { kind: "set", field: "tools.web.search.ollama.baseUrl", value: "https://ollama.com" },
+      { kind: "rows", field: "providers", rows: [{ handle: provider.handle, cells: {}, models: [
+        { handle: small.handle, cells: { "pricing.input_per_million": null } }, { handle: medium.handle, cells: {} },
+      ] }] },
+    ]) });
+    return { ...request, kind: "ready", intent: "edit", receipt: "a".repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      warnings: [], basicIssues: [], issues: [], basicChanges: [],
+      changes: [{ field: "tools.web.search.ollama.baseUrl", before: { state: "unset" }, after: { state: "value", value: "https://ollama.com" } },
+        { field: "providers", before: { state: "value", value: [provider] }, after: { state: "value", value: [{ ...provider, models: [
+          { handle: small.handle, cells: { name: "small", "pricing.output_per_million": 0.1 } }, medium,
+        ] }] } }],
+      effects: [{ code: "search-audience", order: ["ollama"] }, { code: "ollama-credential-required", strict: true }, { code: "pricing-probe-unavailable" }],
+    };
+  });
+  render(<CapabilityBrowserPreview width={width} editable credentials settingsGroups={["web", "providers"]} />);
+  await screen.findByText("What Atlas can do and how it is configured.");
+  const web = show("web-search", "tools-web");
+  const keyLink = await web.findByText("Hosted Ollama search key…", { selector: "summary" });
+  expect(await within(keyLink).findByText("Unavailable")).toBeVisible();
+  expect(within(keyLink).queryByText("Not set")).toBeNull();
+  await shot("04c-web-key-unavailable", width, color, document.getElementById("capability-web-search"));
+  fireEvent.click(web.getByText(/^Advanced/, { selector: "summary" }));
+  const address = web.getByRole("textbox", { name: "Ollama address" });
+  fireEvent.change(address, { target: { value: "https://ollama.com" } }); fireEvent.blur(address);
+  const providers = show("provider-definitions", "identity-models");
+  fireEvent.click(await providers.findByRole("button", { name: /^harbor$/ }));
+  fireEvent.click(providers.getByRole("button", { name: /^small$/ }));
+  fireEvent.click(providers.getByText("Capabilities and pricing", { selector: "summary" }));
+  fireEvent.change(providers.getByRole("spinbutton", { name: "Input / million" }), { target: { value: "" } });
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const sheet = within(await screen.findByRole("dialog"));
+  await sheet.findByText("Web search is unavailable until a key is bound.");
+  expect(sheet.getByText("Check access will stop running for this provider.")).toBeVisible();
+  expect(sheet.queryByText(/next backend|other backends|may test a different model/i)).toBeNull();
+  await shot("05b-web-review-unavailable", width, color);
+});

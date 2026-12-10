@@ -465,6 +465,54 @@ function validateLocalProviderModelDefinition(model: LocalProviderModelDefinitio
   };
 }
 
+const invalidEdit = (): never => { throw new TurnHostError("invalid_local_provider", "Invalid provider edit."); };
+
+/** Validate only newly authored model metadata; the normal loader tolerates
+ * retained extensions and legacy values that the Console cannot represent. */
+export function validateProviderModelMetadataEdit(key: string, value: unknown): void {
+  const list = (allowed?: readonly string[]) => Array.isArray(value) && value.length <= 32 && new Set(value).size === value.length
+    && value.every((item) => typeof item === "string" && /^[a-z][a-z0-9_-]{0,47}$/u.test(item) && (!allowed || allowed.includes(item)));
+  let valid: boolean;
+  switch (key) {
+    case "capabilities.tool_use": case "capabilities.reasoning": case "capabilities.reasoning_disable_supported":
+    case "capabilities.vision": case "capabilities.json_mode": valid = typeof value === "boolean"; break;
+    case "capabilities.reasoning_mode": valid = value === "none" || value === "toggle" || value === "effort"; break;
+    case "capabilities.reasoning_levels": valid = list(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]); break;
+    case "capabilities.advertised_capabilities": valid = list(); break;
+    case "capabilities.context_window": case "capabilities.num_ctx": case "capabilities.max_tokens":
+      valid = typeof value === "number" && Number.isSafeInteger(value) && value > 0; break;
+    case "capabilities.family": valid = typeof value === "string" && value === value.trim() && Buffer.byteLength(value) <= 128
+      && value.length > 0 && !/[\p{Cc}\p{Cf}]/u.test(value); break;
+    case "pricing.input_per_million": case "pricing.cached_input_per_million": case "pricing.cache_write_per_million": case "pricing.output_per_million":
+      valid = typeof value === "number" && Number.isFinite(value) && value >= 0; break;
+    default: valid = false;
+  }
+  if (!valid) invalidEdit();
+}
+
+/** Authored endpoints cannot carry secrets, even in otherwise-valid legacy
+ * URL syntax. Keep this check separate from backward-compatible startup. */
+export function validateAuthoredProviderEndpoint(baseUrl: string, options: { readonly trustPublicUrl: boolean }): void {
+  if (baseUrl !== baseUrl.trim() || /[?#\\\p{Cc}\p{Cf}]/u.test(baseUrl)
+    || !/^https?:\/\/[^/?#]+/iu.test(baseUrl) || baseUrl.split("/")[2]?.includes("@")) invalidEdit();
+  validateProviderBaseUrl(baseUrl, options);
+}
+
+/** No new endpoint may impersonate a Pi provider. Intrinsic local ids may
+ * omit their type, but cannot claim a different one. */
+export function validateProviderIdentityEdit(id: string, type: unknown, baseUrl: unknown): void {
+  const intrinsic = AUTODISCOVERABLE_PROVIDER_TYPES.get(id);
+  if (intrinsic !== undefined) {
+    if (type !== undefined && type !== intrinsic) invalidEdit();
+  } else if (isPiBuiltinProvider(id)) {
+    if (type !== undefined || baseUrl !== undefined) invalidEdit();
+  } else if (typeof type !== "string") invalidEdit();
+  if (typeof type === "string") {
+    const normalized = normalizeProviderType(type);
+    if (defaultBaseUrlForType(normalized) === undefined && (typeof baseUrl !== "string" || !baseUrl.trim())) invalidEdit();
+  }
+}
+
 function validateProviderBaseUrl(
   baseUrl: string,
   options: { readonly trustPublicUrl: boolean },
@@ -473,14 +521,10 @@ function validateProviderBaseUrl(
   try {
     parsed = new URL(baseUrl);
   } catch {
-    throw new TurnHostError("invalid_local_provider", "Local provider baseUrl must be a valid URL.", {
-      baseUrl,
-    });
+    throw new TurnHostError("invalid_local_provider", "Local provider baseUrl must be a valid URL.");
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new TurnHostError("invalid_local_provider", "Local provider baseUrl must use http(s)://.", {
-      baseUrl,
-    });
+    throw new TurnHostError("invalid_local_provider", "Local provider baseUrl must use http(s)://.");
   }
   if (isPrivateBaseUrl(baseUrl)) {
     return;
@@ -489,14 +533,12 @@ function validateProviderBaseUrl(
     throw new TurnHostError(
       "invalid_local_provider",
       "Local provider baseUrl points to a public host; set trustPublicUrl=true to allow it.",
-      { baseUrl },
     );
   }
   if (parsed.protocol !== "https:") {
     throw new TurnHostError(
       "invalid_local_provider",
       "Public local provider baseUrl must use https://.",
-      { baseUrl },
     );
   }
 }

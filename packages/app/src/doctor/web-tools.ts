@@ -28,7 +28,11 @@ export async function webToolsSection(
     `Web coordination: ${web?.coordination ?? "process"}.`,
   ];
   let status: ValidationStatus = "ok";
-  if (web?.coordination === "host") {
+  // Inspection of existing state takes the real mutation gate. It may
+  // create lock artifacts and read process identity even when no quota changes.
+  if (web?.coordination === "host" && (input.allowFilesystemWrites === false || input.subprocessProbes === false)) {
+    details.push("Host web control state was not inspected.");
+  } else if (web?.coordination === "host") {
     try {
       const shared = await inspectWebControl();
       details.push(shared.exists ? "Host web control state is valid." : "Host web control state will be initialized on first request.");
@@ -70,6 +74,9 @@ export async function webToolsSection(
     if (ollama === undefined) {
       status = "waiting";
       details.push("[WARN] Ollama Web Search is selected but its resolved configuration is missing.");
+    } else if (ollama.baseUrl === "https://ollama.com" && ollama.apiKeyEnv === undefined && !ollama.apiKey) {
+      status = "waiting";
+      details.push(`Hosted Ollama Web Search stays unavailable until a key is bound. ${fallback}`);
     } else if (!liveness || chained) {
       details.push(`Ollama Web Search origin: ${ollama.baseUrl}. ${search.backend === "ollama" ? "Strict Ollama mode has no fallback." : fallback}`);
       details.push(chained ? "Ollama Web Search readiness is checked lazily when the chain reaches it." : "Ollama Web Search liveness was not probed.");
@@ -83,7 +90,9 @@ export async function webToolsSection(
       }
     }
   } else if (search.ollama !== undefined) {
-    details.push(`Ollama Web Search is configured but inactive because backend ${search.backend} is strict.`);
+    const hostedUnbound = search.ollama.baseUrl === "https://ollama.com" && search.ollama.apiKeyEnv === undefined && !search.ollama.apiKey;
+    details.push(hostedUnbound ? "Hosted Ollama Web Search is not selected and stays unavailable until a key is bound."
+      : "Ollama Web Search is configured but not selected.");
   }
 
   if (chained && chain.includes("codex")) {
@@ -160,13 +169,14 @@ async function probeOllamaWebSearch(
   config: NonNullable<NonNullable<MonoAgentConfig["tools"]["web"]>["search"]["ollama"]>,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<{ readonly ok: boolean; readonly reason: string }> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => { ctrl.abort(); }, LIVENESS_PROBE_TIMEOUT_MS);
   const official = config.baseUrl === "https://ollama.com";
   // Resolve-at-use like every other consumer: the loader carries only the name.
   const apiKey = config.apiKeyEnv === undefined
     ? config.apiKey
     : normalizeOptionalString(env[config.apiKeyEnv]) ?? config.apiKey;
+  if (official && !apiKey) return { ok: false, reason: "credential_missing" };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => { ctrl.abort(); }, LIVENESS_PROBE_TIMEOUT_MS);
   const paths = official ? ["/api/web_search"] : ["/api/experimental/web_search", "/api/web_search"];
   try {
     for (let index = 0; index < paths.length; index += 1) {

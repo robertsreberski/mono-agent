@@ -180,15 +180,20 @@ export function expandedCapabilityGroups(groups: ReturnType<typeof capabilityGro
   if (!editor.groups.length && !Object.keys(editor.groupFailures).length) return groups;
   const projected = editor.groups.flatMap((group) => group.fields);
   return groups.map((group) => {
-    if (group.id !== "delegation-background" && group.id !== "tools-web") return group;
+    if (group.id !== "delegation-background" && group.id !== "tools-web" && group.id !== "identity-models") return group;
     const nodes = [...group.nodes];
+    if (group.id === "identity-models" && (editor.groupFailures.providers !== undefined || projected.some(({ id }) => id === "providers"))) {
+      nodes.splice(Math.max(0, nodes.findIndex(({ id }) => id === "model-routes")) + 1, 0, { id: "provider-definitions", label: "Provider definitions",
+        purpose: "Endpoints, model catalogs and Pi request options.", fields: [], state: "configured", guide: ["Provider setup", "/runtime/local-providers/"] });
+    }
     if (group.id === "tools-web" && (editor.groupFailures.tools !== undefined || projected.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === "files-history"))) {
       nodes.splice(1, 0, { id: "files-history", label: "Files and history", purpose: "Folders the file tools may use, and access to earlier conversations.", fields: [], state: "configured" });
     }
     return { ...group, nodes: nodes.map((node): CapabilityNode => {
       const capability = (Object.keys(expandedNodes) as SettingsV2Capability[]).find((key) => expandedNodes[key] === node.id);
       if (!capability) return node;
-      const failedGroup = capability === "sandbox" ? "sandbox" : group.id === "delegation-background" ? "delegation" : "tools";
+      const failedGroup = capability === "provider-definitions" ? "providers" : capability === "web-search" || capability === "web-fetch" ? "web"
+        : capability === "sandbox" ? "sandbox" : group.id === "delegation-background" ? "delegation" : "tools";
       const failure = editor.groupFailures[failedGroup];
       if (failure !== undefined) {
         const description = failure === "changed" ? "This group changed during the read. Refresh settings to review it."
@@ -200,9 +205,10 @@ export function expandedCapabilityGroups(groups: ReturnType<typeof capabilityGro
       if (!fields.length) return node;
       const dirty = fields.filter(({ id }) => editor.expanded[id] !== undefined).length;
       const issues = editor.expandedIssues.filter(({ field }) => field !== undefined && fields.some(({ id }) => id === field)).length;
-      return { ...node, state: fields.every(({ unavailable }) => unavailable !== undefined) ? "unavailable" : node.state,
+      return { ...node, state: fields.every(({ unavailable }) => unavailable !== undefined) ? "unavailable" : node.state === "unreported" && (failedGroup === "web" || failedGroup === "providers") ? "configured" : node.state,
         ...((dirty || issues) ? { rollup: issues ? `${issues} to fix` : `${dirty} unsaved` } : {}),
         fields: [{ id: `${node.id}-expanded`, label: expandedTitles[capability], disposition: "expanded", value: capability },
+          ...node.fields.filter((field) => field.disposition === "credential"),
           ...(capability === "subagent-instances" ? node.fields.filter((field) => field.id === "root") : []),
           ...(capability === "computer-use" ? [{ disposition: "terminal" as const, id: "permissions", label: "System permissions" }] : [])] };
     }) };

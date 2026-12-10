@@ -28,6 +28,19 @@ const base = {
   context: { identityPath: "IDENTITY.md" },
 };
 
+it.each(["local", "piNative", "piAuthPath"])("keeps the legacy provider array id %s loadable", async (id) => {
+  const entry = { id, type: "openai_compat", baseUrl: "http://127.0.0.1:8000/v1" };
+  const path = await writeConfig({ ...base, runtime: { model: `${id}:small` }, providers: { local: [entry] } });
+  const config = await loadMonoAgentConfig({ cwd: dir, jsonPath: path });
+  expect(config.runtime.model).toMatchObject({ provider: id, model: "small" });
+  expect(config.providers?.local).toEqual([expect.objectContaining(entry)]);
+});
+
+it.each(["__proto__", "constructor", "prototype"])("refuses prototype provider id %s with a path", async (id) => {
+  const path = await writeConfig({ ...base, providers: { local: [{ id, type: "openai_compat", baseUrl: "http://127.0.0.1:8000/v1" }] } });
+  await expect(loadMonoAgentConfig({ cwd: dir, jsonPath: path })).rejects.toMatchObject({ code: "invalid_json", details: { path: "providers.local[0]" } });
+});
+
 describe("loadMonoAgentConfig JSON diagnostics", () => {
   it("clears duplicate-version state without clearing per-path deprecation state", async () => {
     const path = join(dir, "warning-state.json");
@@ -243,7 +256,7 @@ describe("JSON-sourced runtime failures name the JSON path, not an env var", () 
     expect(error.message).toContain("use openai-codex:gpt-5.6-sol");
   });
 
-  it("attributes a hosted Ollama block's missing apiKeyEnv to its JSON path", async () => {
+  it("attributes a hosted Ollama block's malformed apiKeyEnv to its JSON path", async () => {
     const error = await failureOf({
       ...fileBase,
       runtime: { model: "openai-codex:gpt-5.5" },
@@ -251,7 +264,7 @@ describe("JSON-sourced runtime failures name the JSON path, not an env var", () 
         web: {
           search: {
             backend: "ollama",
-            ollama: { baseUrl: "https://ollama.com" },
+            ollama: { baseUrl: "https://ollama.com", apiKeyEnv: "fictional invalid name" },
           },
         },
       },

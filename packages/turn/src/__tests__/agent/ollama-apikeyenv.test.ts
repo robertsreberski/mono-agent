@@ -97,6 +97,32 @@ describe("hosted Ollama apiKeyEnv resolution", () => {
     expect(JSON.stringify(result)).toContain("auth_missing");
   });
 
+  it.each([
+    { backend: ["ollama", "searxng"], attempts: ["ollama", "searxng"], failures: [{ backend: "ollama", code: "unavailable", requests: 0 }] },
+    { backend: ["searxng"], attempts: ["searxng"], failures: [] },
+    { backend: "searxng", attempts: ["searxng"], failures: [] },
+  ])("preparing hosted Ollama without a key does not stop $backend", async ({ backend, attempts, failures }) => {
+    const fetchImpl = vi.fn(async (_url: unknown, _options: unknown) => Response.json({ results: [{ url: "https://example.com/atlas", title: "Atlas search", content: "Atlas search reference" }] }));
+    const result = await performWebSearch({ query: "Atlas search" }, {
+      searchConfig: { backend, searxng: { endpoint: "http://127.0.0.1:8088" }, ollama: { baseUrl: "https://ollama.com" } },
+      searchState: createWebSearchRunState({}), fetchImpl, ctx: runtimeContext("/fictional/atlas"),
+    });
+    expect(result).toMatchObject({ error: false, outcome: { attemptedBackends: attempts, backend: "searxng", dispatchesUsed: 1 } });
+    expect(result.outcome.providerAttempts ?? []).toEqual(failures.map((item) => expect.objectContaining(item)));
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(fetchImpl).toHaveBeenCalledWith(expect.stringMatching(/^http:\/\/127\.0\.0\.1:8088\//u), expect.anything());
+  });
+
+  it("does not dispatch strict hosted Ollama before a key is bound", async () => {
+    const fetchImpl = vi.fn();
+    const result = await performWebSearch({ query: "Atlas search" }, {
+      searchConfig: { backend: "ollama", ollama: { baseUrl: "https://ollama.com" } },
+      searchState: createWebSearchRunState({}), fetchImpl, ctx: runtimeContext("/fictional/atlas"),
+    });
+    expect(result).toMatchObject({ error: true, outcome: { code: "auth_missing", dispatchesUsed: 0 } });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("keys the shared search cache by credential digest, never the value", async () => {
     // A rotation must change the identity (otherwise operators sharing a
     // process read each other's cached results); the value itself must never
