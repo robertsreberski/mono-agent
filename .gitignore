@@ -39,6 +39,7 @@ AGENTS.local.md
 /tmp/settings-single-page-shots/
 
 # Interrupted App fixture cleanup (runtime scratch normally lives outside checkout).
+.mono-agent-test-scratch/
 .mono-agent-test-home-*/
 .trigger-proof-*/
 .settings-recovery-*/

@@ -12,7 +12,8 @@
   Only the affected trigger waits for malformed, hard-linked, or group/world-
   writable Markdown files; missing, untrusted, or non-directory active folder
   bindings; or folders over 64 files, 64 KiB per file, or 1 MiB total. Review
-  and recovery still refuse unsafe or changed folder inputs.
+  and recovery still refuse unsafe or changed folder inputs. Restart status
+  distinguishes an agent coming back online from its trigger inputs applying.
 
 ## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
 

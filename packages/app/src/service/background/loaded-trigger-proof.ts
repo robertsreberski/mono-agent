@@ -67,3 +67,11 @@ export async function readLoadedTriggerProof(snapshot: BackgroundSnapshot, worke
     } finally { await file.close(); }
   } catch { return core; }
 }
+
+
+/** A ready worker may have withheld a trigger without failing core startup. */
+export async function loadedTriggerProofMatches(snapshot: BackgroundSnapshot, worker: WorkerIdentity, expected: string | undefined, homeDir: string): Promise<boolean> {
+  if (expected === undefined) return false;
+  const loaded = await readLoadedTriggerProof(snapshot, worker, homeDir);
+  return loaded.triggerInputsRefused !== true && loaded.triggerInputsFingerprint === expected;
+}

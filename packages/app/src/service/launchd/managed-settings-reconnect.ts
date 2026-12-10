@@ -2,6 +2,7 @@ import { dirname } from "node:path";
 import { listTraceSources, type TraceSourceListItem } from "@mono-agent/observability";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
 import { backgroundSnapshotFromMetadata, decodeBackgroundSnapshot, sameBackgroundCoreSnapshot, type BackgroundSnapshot } from "../background/background-snapshot.js";
+import { loadedTriggerProofMatches } from "../background/loaded-trigger-proof.js";
 import { launchdWorkerInfo } from "./launchd-worker.js";
 import type { LaunchctlRunner } from "./launchd.js";
 import { managedSettingsLifecycleTarget } from "./managed-settings-lifecycle.js";
@@ -25,7 +26,7 @@ export function managedSettingsReadyTrace(source: TraceSourceListItem | undefine
 }
 
 /** Undo may resume a process parked at the barrier before the restore was published. */
-export function managedSettingsReconnectId(record: ManagedSettingsOperation, ready: ReadyIncarnation): string | undefined {
+export async function managedSettingsReconnectId(record: ManagedSettingsOperation, ready: ReadyIncarnation, home: string): Promise<string | undefined> {
   const startedAt = Date.parse(ready.startedAt);
   if ((record.phase !== "restart_accepted" && record.phase !== "dispatch_started") || record.reconnected !== undefined
     || ready.sourceId !== record.binding.sourceId || ready.snapshot.configPath !== record.binding.configPath
@@ -33,11 +34,13 @@ export function managedSettingsReconnectId(record: ManagedSettingsOperation, rea
     || !Number.isFinite(startedAt)) return undefined;
   const restore = record.restore;
   if (restore !== undefined && restore.phase !== "restore_not_done") {
-    return (restore.phase === "start_dispatched" || restore.phase === "start_accepted")
-      && ready.snapshot.configFingerprint === restore.expectedConfigFingerprint ? restore.operationId : undefined;
+    if ((restore.phase !== "start_dispatched" && restore.phase !== "start_accepted")
+      || ready.snapshot.configFingerprint !== restore.expectedConfigFingerprint) return undefined;
+    const prior = decodeBackgroundSnapshot(record.binding.loadedSnapshot);
+    return await loadedTriggerProofMatches(ready.snapshot, ready, prior.triggerInputsFingerprint, home) ? restore.operationId : undefined;
   }
-  return startedAt >= Date.parse(record.dispatch.startedAt) && ready.snapshot.configFingerprint === record.save.expectedConfigFingerprint
-    ? record.operationId : undefined;
+  if (startedAt < Date.parse(record.dispatch.startedAt) || ready.snapshot.configFingerprint !== record.save.expectedConfigFingerprint) return undefined;
+  return await loadedTriggerProofMatches(ready.snapshot, ready, record.save.expectedTriggerInputsFingerprint, home) ? record.operationId : undefined;
 }
 
 /** Ready witness only. No work is dispatched, and lifecycle is already owned. */
@@ -56,9 +59,9 @@ export async function attestManagedSettingsReady(input: {
   const loadSources = input.loadSources ?? (async () => (await listTraceSources({ registryDir: resolveGlobalTraceRegistryDir(process.env) })).sources);
   const ready = input.ready ?? managedSettingsReadyTrace((await loadSources()).find((source) => source.sourceId === record.binding.sourceId));
   if (ready === undefined) return false;
-  const reconnectId = managedSettingsReconnectId(record, ready);
-  if (reconnectId === undefined) return false;
   const home = dirname(dirname(target.paths.logDir));
+  const reconnectId = await managedSettingsReconnectId(record, ready, home);
+  if (reconnectId === undefined) return false;
   const worker = await launchdWorkerInfo(input.runner, target.label, input.uid, { home });
   if (!worker.loaded || worker.relaunchOnFailure !== true || worker.workerPid !== ready.pid || worker.definition === undefined) return false;
   if (worker.definition.configPath !== record.binding.configPath || worker.definition.cwd !== record.binding.cwd) return false;

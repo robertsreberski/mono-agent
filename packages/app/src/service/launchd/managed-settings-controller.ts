@@ -222,7 +222,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         const current = await observe(record.label).catch(() => undefined);
         if (current !== undefined && matches(current, record)) {
           const ready = managedSettingsReadyTrace(await getSource(sourceId).catch(() => undefined));
-          const back = ready !== undefined && ready.pid === current.info.workerPid ? managedSettingsReconnectId(record, ready) : undefined;
+          const back = ready !== undefined && ready.pid === current.info.workerPid ? await managedSettingsReconnectId(record, ready, home) : undefined;
           if (back === relaunchId) {
             await withManagedSettingsLifecycle(current.t, async (held) => {
               await managedSettingsOperationWriter.attest(held, record.operationId, relaunchId);

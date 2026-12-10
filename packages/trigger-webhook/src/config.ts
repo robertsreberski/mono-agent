@@ -135,9 +135,14 @@ export async function loadWebhookAdapterConfig(
   let merged;
   try { merged = mergeEndpoints(configEndpoints, directoryEndpoints); }
   catch (error) {
-    if (input.readFolder !== undefined && directoryEndpoints.length > 0) throw invalidConfig(error instanceof WebhookAdapterError && error.message.startsWith("Duplicate")
-      ? "Duplicate name or path across inline and folder Webhook endpoints. Choose unique names and paths."
-      : "Invalid name or path in the combined Webhook endpoints. Check the inline and folder definitions.");
+    if (input.readFolder !== undefined && directoryEndpoints.length > 0) {
+      // Keep the original error for an invalid inline collection.
+      mergeEndpoints(configEndpoints, []);
+      throw invalidConfig(error instanceof WebhookAdapterError && error.message.startsWith("Duplicate")
+        ? "Duplicate name or path across inline and folder Webhook endpoints. Choose unique names and paths."
+        : "Invalid name or path in the combined Webhook endpoints. Check the inline and folder definitions.",
+      { source: "verified-folder" });
+    }
     throw error;
   }
   const endpoints = merged.length > 0 ? merged : [defaultEndpoint(defaultMode)];

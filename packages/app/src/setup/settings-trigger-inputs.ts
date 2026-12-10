@@ -9,8 +9,10 @@ interface TriggerConfigs {
   readonly webhook: WebhookAdapterConfig;
 }
 
-/** A bounded local diagnostic, not settings Review or Web DTO text. */
-export class WaitingTriggerInputs extends Error {}
+/** Folder diagnostics stay local. Keep ordinary adapter config diagnostics visible. */
+export class WaitingTriggerInputs extends Error {
+  constructor(message: string, readonly fromFolder = true) { super(message); }
+}
 
 export type SettingsTriggerConfigs = { readonly [K in keyof TriggerConfigs]: TriggerConfigs[K] | WaitingTriggerInputs };
 type TriggerKind = keyof TriggerConfigs;
@@ -51,14 +53,19 @@ async function captureTrigger<C>(
   load: (readFolder: CronFolderReader & WebhookFolderReader) => Promise<C>,
   rows: (config: C) => unknown,
   disabled: (config: C) => boolean,
+  adapterFolderError: (error: Error) => boolean,
 ): Promise<TriggerCapture<C>> {
   let manifest: SettingsFolderManifest | undefined;
   let refusedBinding: { readonly error: UnsafeSettingsFolder; readonly explicit: boolean } | undefined;
-  const refused = (error: Error, config?: C): TriggerCapture<C> => ({
-    config: config ?? new WaitingTriggerInputs(`${label}: ${error.message}`), refusal: error,
-    evidence: JSON.stringify(["trigger inputs refused", manifest?.evidence, error.message]),
-    assertCurrent: () => { manifest?.assertCurrent(); },
-  });
+  const refused = (error: Error, config?: C): TriggerCapture<C> => {
+    const fromFolder = error instanceof UnsafeSettingsFolder || adapterFolderError(error);
+    return {
+      config: config ?? new WaitingTriggerInputs(fromFolder ? `${label}: ${error.message}` : error.message, fromFolder),
+      refusal: error,
+      evidence: JSON.stringify(["trigger inputs refused", manifest?.evidence, error.message]),
+      assertCurrent: () => { manifest?.assertCurrent(); },
+    };
+  };
   try {
     const config = await load(async ({ path, explicit }) => {
       try {
@@ -94,13 +101,14 @@ export async function captureCronStartupInput(input: CaptureInput) {
         input.env.MONO_AGENT_CRON_ENABLED?.trim() === "false"
         || (!input.env.MONO_AGENT_CRON_ENABLED?.trim() && typeof cron === "object" && cron !== null && "enabled" in cron && cron.enabled === false)
       );
-    });
+    }, (error) => error instanceof adapter.CronAdapterError && error.details?.source === "verified-folder");
 }
 export async function captureWebhookStartupInput(input: CaptureInput) {
   const adapter = await import("@mono-agent/trigger-webhook");
   return captureTrigger("Webhook", WEBHOOK_MAX_FOLDER_MEMBERS,
     (readFolder) => adapter.loadWebhookAdapterConfig({ ...input, readFolder }), (config) => config.endpoints,
-    (config) => !config.enabled);
+    (config) => !config.enabled,
+    (error) => error instanceof adapter.WebhookAdapterError && error.details?.source === "verified-folder");
 }
 
 export async function captureStartupTriggerInputs(input: CaptureInput) {

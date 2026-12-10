@@ -113,7 +113,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
     config = await driver.loadConfig(input);
   } catch (error) {
     if (!isCurrentGeneration()) return currentStatus();
-    if (error instanceof WaitingTriggerInputs) {
+    if (error instanceof WaitingTriggerInputs && error.fromFolder) {
       controller.logger?.warn?.(error.message);
       return controller.setStatus(driver.id, { kind: "waiting_for_config", reason: "Trigger inputs need attention. Run mono-agent validate in the agent folder." });
     }

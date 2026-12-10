@@ -538,6 +538,20 @@ describe("startBackground", () => {
     expect(clearedIntents).toBe(1);
   });
 
+  it("warns about unconfirmed trigger inputs without failing core readiness or stopping the agent", async () => {
+    const { runner, calls } = makeRunner({ loaded: false, bootstrapPid: 9876 });
+    const base = makeTarget();
+    const core = makeSnapshot(base);
+    const expectedSnapshot = { ...core, triggerInputsFingerprint: `${"a".repeat(64)}:${"b".repeat(64)}` };
+    const target = makeTarget({ expectedSnapshot });
+    const source = makeSource(target, { pid: 9876, metadata: { backgroundSnapshot: core } });
+    const harness = makeHarness({ runner, list: listReturning(() => [source]) });
+
+    await expect(ensureBackgroundReady(target, harness.deps, POLL)).resolves.toEqual({ ok: true, action: "started", source });
+    expect(harness.err.join("")).toContain("The agent is running, but Cron or Webhook inputs could not be confirmed");
+    expect(calls.some(([command]) => command === "bootout")).toBe(false);
+  });
+
   it("allows a worker that completes after 35 seconds within the default 60-second readiness budget", async () => {
     const { runner } = makeRunner({ loaded: false, bootstrapPid: 9876 });
     const target = makeTarget();

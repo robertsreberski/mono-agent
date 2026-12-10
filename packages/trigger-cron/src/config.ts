@@ -105,9 +105,15 @@ export async function loadCronAdapterConfig(input: LoadCronAdapterConfigInput): 
     assertCronOperatorWireBounds(jobs);
     return { jobs, operatorActionsEnabled };
   } catch (error) {
-    if (input.readFolder !== undefined && directoryJobs.length > 0) throw invalidConfig(error instanceof CronAdapterError && error.message.startsWith("Duplicate")
-      ? "Duplicate job ID across inline and folder Cron jobs. Choose unique IDs."
-      : `Combined Cron jobs exceed an operator limit. Check IDs and schedule fields and keep at most ${MAX_CRON_JOBS} jobs.`);
+    if (input.readFolder !== undefined && directoryJobs.length > 0) {
+      // Preserve the adapter diagnostic when the inline config already fails
+      // on its own. Only the combined/folder error needs folder redaction.
+      assertCronOperatorWireBounds(mergeJobs(configJobs, []));
+      throw invalidConfig(error instanceof CronAdapterError && error.message.startsWith("Duplicate")
+        ? "Duplicate job ID across inline and folder Cron jobs. Choose unique IDs."
+        : `Combined Cron jobs exceed an operator limit. Check IDs and schedule fields and keep at most ${MAX_CRON_JOBS} jobs.`,
+      { source: "verified-folder" });
+    }
     throw error;
   }
 }

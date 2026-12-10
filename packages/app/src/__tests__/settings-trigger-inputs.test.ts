@@ -1,3 +1,4 @@
+import { startChannel } from "../host/app-controller-channels.js";
 import * as channelResolution from "../channels/channels.js";
 import "./settings-probe-recorder.js";
 import { listTraceSources } from "@mono-agent/observability";
@@ -250,4 +251,33 @@ it("does not mistake unsafe members of a disabled explicit folder for a missing 
     allowFilesystemWrites: false, subprocessProbes: false, verifiedRuntimeProvenanceDetail: "Fixture" });
   expect(report.structurallyValid).toBe(true);
   expect(report.sections.find(({ id }) => id === "channel:webhook")).toMatchObject({ status: "waiting", details: [expect.stringContaining("chmod go-w")] });
+});
+
+
+it.each([
+  ["Cron inline duplicate", "cron", 'Duplicate cron job id "fixture"'],
+  ["Webhook inline duplicate", "webhook", 'Duplicate webhook endpoint name "fixture"'],
+  ["Webhook env error", "webhook", "MONO_AGENT_WEBHOOK_ENDPOINTS_JSON must contain valid JSON."],
+  ["Markdown parser error", "cron", "Trigger inputs need attention. Run mono-agent validate in the agent folder."],
+] as const)("keeps only folder diagnostics private in console status (%s)", async (scenario, kind, expected) => {
+  await mkdir(join(cwd, kind));
+  const warn = vi.fn();
+  const env = scenario === "Webhook env error" ? { MONO_AGENT_WEBHOOK_ENDPOINTS_JSON: "{not-json" } : {};
+  if (scenario === "Cron inline duplicate") {
+    const row = { id: "fixture", expression: "* * * * *", prompt: "Fictional inline prompt." };
+    await writeFile(configPath, JSON.stringify({ ...json, cron: { jobs: [row, row] } }));
+  } else if (scenario === "Webhook inline duplicate") {
+    await writeFile(configPath, JSON.stringify({ ...json, webhook: { endpoints: [{ name: "fixture", path: "/one" }, { name: "fixture", path: "/two" }] } }));
+  }
+  await writeFile(join(cwd, kind, "folder-source.md"), scenario === "Markdown parser error" ? "Fictional invalid job." : kind === "cron" ? cronMarkdown : webhookMarkdown);
+  const port = {
+    cwd, env, configReadPath: configPath, channelStartGenerations: new Map(), statuses: new Map(), logger: { warn },
+    setStatus: (_id: string, value: unknown) => value,
+  } as unknown as Parameters<typeof startChannel>[0];
+  const driver = kind === "cron" ? createCronChannelDriver() : createWebhookChannelDriver();
+  const status = await startChannel(port, driver, "Fixture");
+  expect(status).toMatchObject({ kind: "waiting_for_config", reason: expect.stringContaining(expected) });
+  expect(JSON.stringify(status)).not.toContain("folder-source.md");
+  if (scenario === "Markdown parser error") expect(warn).toHaveBeenCalledWith(expect.stringContaining("folder-source.md"));
+  else expect(warn).not.toHaveBeenCalled();
 });

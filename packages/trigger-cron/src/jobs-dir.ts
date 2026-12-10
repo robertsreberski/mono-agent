@@ -72,7 +72,7 @@ export function parseCronJobsFromFiles(
         : message.startsWith("Cron ") || message.startsWith(`${name} frontmatter `)
           ? message.replaceAll(name, label).slice(0, 220)
           : "Invalid Cron Markdown metadata.";
-      throw invalidConfig(`${label}: ${reason} Edit this file or move it out of the folder.`);
+      throw invalidConfig(`${label}: ${reason} Edit this file or move it out of the folder.`, { source: "verified-folder" });
     }
   }
   return parser.rows;

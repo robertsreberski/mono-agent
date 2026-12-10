@@ -240,7 +240,7 @@ it.each(["mono-agent.config.json", ".env", "IDENTITY.md", "SOUL.md", ".mcp.json"
   expect(encodeBackgroundSnapshot(result.snapshot)).toBe(result.original);
 });
 
-it.each(["valid", "drift", "legacy-held"] as const)("verifies held preparation ownership and both startup proofs (%s)", async (variant) => {
+it.each(["valid", "drift", "legacy-held", "refused-candidate"] as const)("verifies held preparation ownership and both startup proofs (%s)", async (variant) => {
   const drift = variant === "drift";
   const refused = variant !== "valid";
   const args = await approved();
@@ -281,6 +281,10 @@ it.each(["valid", "drift", "legacy-held"] as const)("verifies held preparation o
       holdUntil: new Date(Date.now() + 86_400_000).toISOString(), loadedSnapshot: args.expectedBackgroundSnapshot!, expiresAt: new Date(Date.now() + 60_000).toISOString(), revision: "1".repeat(64), receiptDigest: "2".repeat(64),
     };
     await expect(gate.verifyBinding({ ...binding, definitionDigest: "5".repeat(64) }, signal)).rejects.toThrow();
+    const legacy = backgroundSnapshotForMetadata(loaded);
+    const legacyGate = managedSettingsWorker(input, gate.authority, legacy);
+    await expect(legacyGate.verifyBinding({ ...binding, loadedSnapshot: encodeBackgroundSnapshot(legacy) }, signal))
+      .rejects.toThrow("does not cover Cron and Webhook folders");
     const assertBeforeWrite = await gate.verifyBinding(binding, signal);
     expect(assertBeforeWrite).not.toThrow();
     const assertion = await withManagedSettingsLifecycle(target, async (heldLifecycle) => {
@@ -297,11 +301,15 @@ it.each(["valid", "drift", "legacy-held"] as const)("verifies held preparation o
       const proposed = JSON.parse(config());
       if (drift) proposed.webhook = { defaultMode: "async" };
       await writeFile(configPath, JSON.stringify(proposed));
+      if (variant === "refused-candidate") {
+        await mkdir(join(dir, "webhook"));
+        await writeFile(join(dir, "webhook", "fixture.md"), "No endpoint path.\n");
+      }
       expect(assertBeforeWrite).toThrow();
       const snapshot = await captureBackgroundSnapshot({ cwd: dir, configPath, env });
       await managedSettingsOperationWriter.checkpoint(heldLifecycle, operationId, { phase: "saved", save: {
         configDigest: "3".repeat(64), backupDigest: "4".repeat(64), savedAt: new Date().toISOString(), changeCount: 1,
-        expectedConfigFingerprint: snapshot.configFingerprint, expectedTriggerInputsFingerprint: loaded.triggerInputsFingerprint!,
+        expectedConfigFingerprint: snapshot.configFingerprint, expectedTriggerInputsFingerprint: (variant === "refused-candidate" ? snapshot : loaded).triggerInputsFingerprint!,
       } });
       const prepared = await prepareSupervisedRestartInputs({ ...input, heldLifecycle });
       try {
@@ -394,4 +402,13 @@ it("keeps the systemd trigger comparison on supervised restart, not boot", async
       expect(input?.privateRuntimePaths).toBeUndefined();
     }
   } finally { cwd.mockRestore(); lease.mockRestore(); start.mockRestore(); }
+});
+
+
+it.each(["linux", "darwin"] as const)("explains why supervised restart needs a fresh approval on %s", async (platform) => {
+  const args = await approved();
+  const legacy = backgroundSnapshotForMetadata(decodeBackgroundSnapshot(args.expectedBackgroundSnapshot!));
+  const result = await verifySupervisedRestartInputs({ args: { ...args, expectedBackgroundSnapshot: encodeBackgroundSnapshot(legacy) },
+    cwd: dir, configPath, env, platform });
+  expect(result).toEqual({ supported: false, reason: "Startup proof does not cover Cron and Webhook folders. Run `mono-agent restart` from the agent folder first." });
 });
