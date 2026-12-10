@@ -689,6 +689,7 @@ function stepsFor(allow, uid, inputs) {
     }),
     evidence1: { kind: "validate", detail: `${clone ? "evidence #1 (evaluateManagedCloneBranch): the plan pinned the managed clone and reattached it; the clone is on local main = candidate #1. " : ""}${npm ? `evidence #1 (evaluateHandoff${viaConsole ? " + evaluateConsoleMove" : ""}): the move pinned the npm install (incumbent, runner source), the fixed clone path, the fixture upstream, main = candidate #1 and the release tag as floor; cohort = the running agent + the console, the stopped agent planned and journaled not-running; journal phases running → handoff:reserved → handoff:published → handoff:built → cutover:preflight → web:restarting → handoff:commit-intent → handoff:committed → terminal (runner admitted before the clone existed; built before any stop); the moved agent's helper and the console record name the clone's CLI, the stopped agent's helper still names the npm CLI and it is not loaded; npm package root and shim unchanged; policy binds the clone keeping trustedUpstreams, allowConsoleApply, autoCheck; the clone is on local main = candidate #1. ${viaConsole ? "Console: 202 for the same operation, progress followed while active and again after the console's replacement, last progress a succeeded move, and the new console reports the managed clone. " : ""}` : ""}evidence #1 (evaluateFirstUpdate): busy before; held stream closed by the agent side between the update's start and the agent's restart; old worker PID gone; new worker PID's manifest = candidate #1 version+commit+clean; journal agent new (wasRunning, previous/new PIDs) before console new (after the agent); console PID + incarnation = journal; served build = candidate #1 clean; appearance (displayName, theme) unchanged; hold absent; build marker attested at candidate #1; checkout HEAD = candidate #1` },
     ...(npm ? {
+      helpersMovePass: { kind: "launchctl", args: ["print", target(`${allow.webMaintenanceLabel} and ${allow.helperLabel}`)], detail: `read-only: the move bootstrapped both recovery helpers anew; wait (≤ ${String(HELPER_FIRST_PASS_WAIT_MS / 1_000)} s) until each finished that load pass (it holds the agent's lifecycle lock while it works); fail if either exited non-zero or restarted its service` },
       npmGuardAgentStop: {
         kind: "spawn", env, cwd: allow.agentFolder, writes: [join(home, ".mono-agent")],
         argv: [node, cli, "stop"],
@@ -1505,11 +1506,14 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     // the agent helper's permission repair (launchd-created 0644 logs, #1523)
     // restarted the busy agent mid-update. Since the fix the pass must find
     // owner-only logs and leave both services' PIDs alone.
-    await timed("helpers' first pass", async () => {
-      transcript.logModesAfterStart = logModes();
+    // Each freshly bootstrapped helper runs one load pass; it holds its
+    // agent's per-label lifecycle lock while it works. Wait until each has
+    // ended (not running, last exit recorded): it must exit 0 and leave its
+    // service's PID alone.
+    const awaitHelperPasses = async (what) => {
       const services = [[allow.webMaintenanceLabel, allow.webLabel], [allow.helperLabel, allow.agentLabel]];
       const pidsBefore = Object.fromEntries(await Promise.all(services.map(async ([, label]) => [label, (await printLabel(label)).pid])));
-      transcript.helperFirstPass = {};
+      const passes = {};
       const until = Date.now() + HELPER_FIRST_PASS_WAIT_MS;
       for (const [helper, service] of services) {
         let pass;
@@ -1517,14 +1521,19 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
           const printed = await launchctl(["print", `gui/${String(uid)}/${helper}`]);
           const excerpt = printed.code === 0 ? printExcerpt(printed.stdout) : { state: "absent" };
           if (excerpt.pid === undefined && excerpt.lastExit !== undefined && excerpt.lastExit !== "(never exited)") { pass = excerpt; break; }
-          if (Date.now() > until) throw new Error(`the recovery helper ${helper} did not finish its first pass within ${String(HELPER_FIRST_PASS_WAIT_MS / 1_000)} s`);
+          if (Date.now() > until) throw new Error(`the recovery helper ${helper} did not finish its ${what} within ${String(HELPER_FIRST_PASS_WAIT_MS / 1_000)} s`);
           await new Promise((resolvePromise) => { setTimeout(resolvePromise, 1_000); });
         }
         const pidAfter = (await printLabel(service)).pid;
-        transcript.helperFirstPass[helper] = { observedDoneAt: new Date().toISOString(), lastExit: pass.lastExit, runs: pass.runs, servicePidBefore: pidsBefore[service], servicePidAfter: pidAfter };
-        if (pass.lastExit !== "0") transcript.failures.push(`the recovery helper ${helper} ended its first pass with exit ${String(pass.lastExit)}`);
-        if (pidAfter === undefined || pidAfter !== pidsBefore[service]) transcript.failures.push(`the first pass of ${helper} restarted its service (PID ${String(pidsBefore[service])} → ${String(pidAfter)})`);
+        passes[helper] = { observedDoneAt: new Date().toISOString(), lastExit: pass.lastExit, runs: pass.runs, servicePidBefore: pidsBefore[service], servicePidAfter: pidAfter };
+        if (pass.lastExit !== "0") transcript.failures.push(`the recovery helper ${helper} ended its ${what} with exit ${String(pass.lastExit)}`);
+        if (pidAfter === undefined || pidAfter !== pidsBefore[service]) transcript.failures.push(`the ${what} of ${helper} restarted its service (PID ${String(pidsBefore[service])} → ${String(pidAfter)})`);
       }
+      return passes;
+    };
+    await timed("helpers' first pass", async () => {
+      transcript.logModesAfterStart = logModes();
+      transcript.helperFirstPass = await awaitHelperPasses("first pass");
       transcript.helperStatusAfterFirstPass = helperEvidence();
     });
     // Managed clone: another CLI's lifecycle commands on clone-controlled services are refused.
@@ -1746,6 +1755,12 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
 
     // npm-handoff: the npm CLI (`mono-agent` on PATH) may no longer stop the moved services.
     if (npm) {
+      // The move bootstrapped both helpers anew; until each load pass ends it
+      // holds the lifecycle lock, and a stop then (correctly) answers "another
+      // lifecycle command is already active" instead of reaching the guard.
+      await timed("helpers' pass after the move", async () => {
+        transcript.helperPassAfterMove = await awaitHelperPasses("pass after the move");
+      });
       await timed("npm CLI lifecycle refusals", async () => {
         transcript.guardProbes = {};
         for (const [name, step, label] of [["stop", steps.npmGuardAgentStop, allow.agentLabel], ["web stop", steps.npmGuardWebStop, allow.webLabel]]) {
