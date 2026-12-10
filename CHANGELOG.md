@@ -8,6 +8,12 @@
 - Refuse unsafe or oversized Cron and Webhook Markdown folders at startup.
   Settings Review and managed recovery now refuse changed folder inputs.
 
+- Keep the agent online when upgrading with Cron or Webhook folder problems.
+  Only the affected trigger waits for malformed, hard-linked, or group/world-
+  writable Markdown files; missing, untrusted, or non-directory active folder
+  bindings; or folders over 64 files, 64 KiB per file, or 1 MiB total. Review
+  and recovery still refuse unsafe or changed folder inputs.
+
 ## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
 
 - Ship the changes listed under 0.29.1 as well. That version was tagged but

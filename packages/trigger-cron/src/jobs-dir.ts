@@ -61,7 +61,20 @@ export function parseCronJobsFromFiles(
   files: readonly { readonly name: string; readonly content: string }[],
 ): CronJobConfig[] {
   const parser = createFolderParser();
-  for (const { name, content } of files) parser.add(name, content);
+  for (const { name, content } of files) {
+    const label = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?").slice(0, 100);
+    try { parser.add(name, content); }
+    catch (error) {
+      // Frontmatter validation uses field labels, but duplicate diagnostics
+      // interpolate authored values. Do not copy their values or details.
+      const message = error instanceof CronAdapterError ? error.message : "Invalid Cron Markdown.";
+      const reason = message.startsWith("Duplicate ") ? "Duplicates an identity from another Markdown file."
+        : message.startsWith("Cron ") || message.startsWith(`${name} frontmatter `)
+          ? message.replaceAll(name, label).slice(0, 220)
+          : "Invalid Cron Markdown metadata.";
+      throw invalidConfig(`${label}: ${reason} Edit this file or move it out of the folder.`);
+    }
+  }
   return parser.rows;
 }
 

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { constants, lstatSync, readlinkSync, realpathSync, type BigIntStats, type Stats } from "node:fs";
+import { constants, lstatSync, opendirSync, readlinkSync, realpathSync, type BigIntStats, type Stats } from "node:fs";
 import { access, lstat, mkdtemp, open, opendir, readFile, readlink, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { ensureOwnerPrivateLaunchdDirectory } from "../service/launchd/launchd-private-files.js";
 import { accountHomeDirectory } from "../host/account-home.js";
 
 /** No caller-visible distinction between a missing and a refused reference. */
@@ -10,12 +11,13 @@ export class UnsafeSettingsPath extends Error {
   constructor() { super("Unsafe or missing settings path."); }
 }
 export class UnsafeSettingsFolder extends Error {
-  constructor(message = "Unsafe, missing or changed Markdown folder binding.") { super(message); }
+  constructor(message = "Unsafe, missing or changed Markdown folder binding. Check the directory and its owner; remove untrusted write access.") { super(message); }
 }
 
+export class UnavailableSettingsFolderBinding extends UnsafeSettingsFolder {}
 export class OversizedSettingsFolder extends UnsafeSettingsFolder {}
 
-const MAX_MARKDOWN_MEMBERS = 32;
+const SKIPPED_DIGEST_MODULUS = 1n << 256n;
 const MAX_MARKDOWN_FILE_BYTES = 64 * 1024;
 const MAX_MARKDOWN_TOTAL_BYTES = 1024 * 1024;
 const preciseIdentity = (stat: BigIntStats) =>
@@ -192,7 +194,8 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
     } catch { return refuse(); }
   }
 
-  async function markdownFolder(path: string, explicit: boolean): Promise<SettingsFolderManifest> {
+  async function markdownFolder(path: string, explicit: boolean, maxMembers: number): Promise<SettingsFolderManifest> {
+    let checkingBinding = true;
     try {
       // A nonexistent implicit folder is not a filesystem capability. Do not
       // grant the same exception to a dangling link or an explicit binding.
@@ -210,37 +213,65 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
       const chain: { path: string; version: string; target?: string }[] = [];
       const first = await walk(path, "attest", (path, version, target) =>
         chain.push({ path, version, ...(target === undefined ? {} : { target }) }));
-      if (!first.leaf?.isDirectory()) throw new UnsafeSettingsFolder();
+      if (!first.leaf?.isDirectory()) throw new UnavailableSettingsFolderBinding("The Markdown folder path is not a directory. Move the existing file or use a directory binding.");
       const directory = await lstat(first.current, { bigint: true });
       if (!directory.isDirectory() || directoryIdentity(first.leaf) !==
         [directory.dev, directory.ino, directory.uid, directory.gid, directory.mode].join(":")) throw new UnsafeSettingsFolder();
+      checkingBinding = false;
       const directoryVersion = preciseIdentity(directory);
-      async function names() {
+      const stableVersion = (version: string) => version.slice(version.indexOf(":") + 1);
+      function inventoryBuilder() {
         const members: string[] = [];
-        for await (const entry of await opendir(first.current)) {
-          if (!/\.md$/iu.test(entry.name)) continue;
-          if (!entry.isFile()) throw new UnsafeSettingsFolder("Markdown folder members must be regular files, not links or directories.");
-          members.push(entry.name);
-          if (members.length > MAX_MARKDOWN_MEMBERS) throw new OversizedSettingsFolder("Markdown folder exceeds 32 members.");
-        }
-        if (new Set(members).size !== members.length) throw new UnsafeSettingsFolder();
-        return members.sort();
+        let skipped = 0;
+        let skippedDigest = 0n;
+        return {
+          regular(name: string) {
+            members.push(name);
+            if (members.length > maxMembers) throw new OversizedSettingsFolder(`Markdown folder exceeds ${maxMembers} regular Markdown files. Move extra files out of the folder.`);
+          },
+          skip(name: string, member: BigIntStats) {
+            // Match standalone loading: record skipped entries without opening
+            // or following them. An unordered commitment bounds memory without
+            // making their count a condition of startup.
+            if (member.isFile()) throw new UnsafeSettingsFolder();
+            const digest = createHash("sha256").update(JSON.stringify([name, stableVersion(preciseIdentity(member))])).digest("hex");
+            skippedDigest = (skippedDigest + BigInt(`0x${digest}`)) % SKIPPED_DIGEST_MODULUS;
+            skipped++;
+          },
+          build() {
+            if (new Set(members).size !== members.length) throw new UnsafeSettingsFolder();
+            return { members: members.sort(), skipped, skippedDigest: skippedDigest.toString(16) };
+          },
+        };
       }
-      const listed = await names();
+      const inventory = inventoryBuilder();
+      for await (const entry of await opendir(first.current)) {
+        if (!/\.md$/iu.test(entry.name)) continue;
+        if (entry.isFile()) inventory.regular(entry.name);
+        else inventory.skip(entry.name, await lstat(resolve(first.current, entry.name), { bigint: true }));
+      }
+      const listed = inventory.build();
+      const listedEvidence = JSON.stringify(listed);
       const members: { name: string; path: string; version: string; size: number }[] = [];
       let total = 0;
       // Vet the complete inventory and all three caps BEFORE opening any file.
-      for (const name of listed) {
+      for (const name of listed.members) {
         const at = resolve(first.current, name);
         const member = await lstat(at, { bigint: true });
-        if (!member.isFile() || member.nlink !== 1n || Number(member.uid) !== uid || (member.mode & 0o022n) !== 0n) {
-          throw new UnsafeSettingsFolder("Markdown folder members must be trusted, owner-controlled regular files.");
+        if (!member.isFile()) throw new UnsafeSettingsFolder();
+        const version = preciseIdentity(member);
+        const label = JSON.stringify(name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?").slice(0, 100));
+        if (member.nlink !== 1n || Number(member.uid) !== uid) {
+          throw new UnsafeSettingsFolder(`${label} must be a regular file owned by the agent owner with no hard links. Replace it with an owned copy.`);
         }
-        if (member.size > BigInt(MAX_MARKDOWN_FILE_BYTES)) throw new OversizedSettingsFolder("Markdown folder member exceeds 64 KiB.");
+        if ((member.mode & 0o022n) !== 0n) {
+          throw new UnsafeSettingsFolder(`${label} is writable by other users. Run chmod go-w on that file.`);
+        }
+        if (member.size > BigInt(MAX_MARKDOWN_FILE_BYTES)) throw new OversizedSettingsFolder(`${label} exceeds 64 KiB. Reduce it or move it out of the folder.`);
         const size = Number(member.size);
         total += size;
-        if (total > MAX_MARKDOWN_TOTAL_BYTES) throw new OversizedSettingsFolder("Markdown folder exceeds 1 MiB in total.");
-        members.push({ name, path: at, version: preciseIdentity(member), size });
+        if (total > MAX_MARKDOWN_TOTAL_BYTES) throw new OversizedSettingsFolder("Markdown folder exceeds 1 MiB in total. Move extra files out of the folder.");
+        members.push({ name, path: at, version, size });
       }
       const assertCurrent = () => {
         try {
@@ -253,13 +284,25 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
           for (const member of members) {
             if (preciseIdentity(lstatSync(member.path, { bigint: true })) !== member.version) throw new UnsafeSettingsFolder();
           }
-          // Directory version fences additions/removals/renames without a
-          // potentially unbounded synchronous directory scan at publication.
-          if (preciseIdentity(lstatSync(first.current, { bigint: true })) !== directoryVersion) throw new UnsafeSettingsFolder();
+          // Filesystems can give rapid changes the same directory timestamp.
+          // Recheck names, including skipped entries, without trusting time
+          // alone or opening any member a second time.
+          const listing = opendirSync(first.current);
+          const current = inventoryBuilder();
+          try {
+            for (let entry = listing.readSync(); entry !== null; entry = listing.readSync()) {
+              if (!/\.md$/iu.test(entry.name)) continue;
+              if (entry.isFile()) current.regular(entry.name);
+              else current.skip(entry.name, lstatSync(resolve(first.current, entry.name), { bigint: true }));
+            }
+          } finally { listing.closeSync(); }
+          if (JSON.stringify(current.build()) !== listedEvidence
+            || preciseIdentity(lstatSync(first.current, { bigint: true })) !== directoryVersion) throw new UnsafeSettingsFolder();
         } catch { throw new UnsafeSettingsFolder(); }
       };
       assertCurrent();
       const files: { name: string; bytes: Buffer }[] = [];
+      const digests = new Map<string, string>();
       for (const member of members) {
         const file = await open(member.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         try {
@@ -273,18 +316,21 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
           }
           if (preciseIdentity(await file.stat({ bigint: true })) !== member.version) throw new UnsafeSettingsFolder();
           files.push({ name: member.name, bytes });
+          digests.set(member.name, createHash("sha256").update(bytes).digest("hex"));
         } finally { await file.close(); }
       }
-      if (JSON.stringify(await names()) !== JSON.stringify(listed)) throw new UnsafeSettingsFolder();
       assertCurrent();
       // Like other durable startup proofs, do not persist a boot-local device
       // number. It remains load-bearing in the same-access publication fence.
-      const stableVersion = (version: string) => version.slice(version.indexOf(":") + 1);
       const evidence = JSON.stringify([path, explicit, chain.map(({ path, version, target }) => [path, stableVersion(version), target]),
-        members.map(({ name, version }, index) => [name, stableVersion(version), createHash("sha256").update(files[index]!.bytes).digest("hex")])]);
+        listed.skipped, listed.skippedDigest, members.map(({ name, version }) => [name, stableVersion(version), digests.get(name)])]);
       return { evidence, files, assertCurrent };
     } catch (error) {
       if (error instanceof UnsafeSettingsFolder) throw error;
+      if (checkingBinding) {
+        if (isMissing(error)) throw new UnavailableSettingsFolderBinding("The explicitly bound Markdown folder is missing. Create it or remove the dir binding.");
+        throw new UnavailableSettingsFolderBinding();
+      }
       throw new UnsafeSettingsFolder();
     }
   }
@@ -336,6 +382,12 @@ export async function makeTrustedSettingsStagingDirectory(prefix: string): Promi
   const scratch = await realpath(tmpdir());
   // Linux's sticky /tmp is not a trusted path. Prefer an owner-private scratch
   // directory under the verified account home there, without weakening trust.
-  const root = await trust.attest(scratch, "directory").catch(() => trust.attest(accountHomeDirectory(), "directory"));
-  return await mkdtemp(join(root.canonical, prefix));
+  const trustedTemp = await trust.attest(scratch, "directory").catch(() => undefined);
+  if (trustedTemp !== undefined) return await mkdtemp(join(trustedTemp.canonical, prefix));
+  const home = await trust.attest(accountHomeDirectory(), "directory");
+  const root = join(home.canonical, ".mono-agent");
+  const staging = join(root, "validation-staging");
+  await ensureOwnerPrivateLaunchdDirectory(root);
+  await ensureOwnerPrivateLaunchdDirectory(staging);
+  return await mkdtemp(join(staging, prefix));
 }

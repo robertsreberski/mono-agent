@@ -135,7 +135,9 @@ export async function loadWebhookAdapterConfig(
   let merged;
   try { merged = mergeEndpoints(configEndpoints, directoryEndpoints); }
   catch (error) {
-    if (input.readFolder !== undefined && directoryEndpoints.length > 0) throw invalidConfig("Invalid combined Webhook endpoints.");
+    if (input.readFolder !== undefined && directoryEndpoints.length > 0) throw invalidConfig(error instanceof WebhookAdapterError && error.message.startsWith("Duplicate")
+      ? "Duplicate name or path across inline and folder Webhook endpoints. Choose unique names and paths."
+      : "Invalid name or path in the combined Webhook endpoints. Check the inline and folder definitions.");
     throw error;
   }
   const endpoints = merged.length > 0 ? merged : [defaultEndpoint(defaultMode)];
@@ -242,12 +244,7 @@ async function loadDirectoryEndpoints(
   const path = resolve(input.cwd, binding ?? DEFAULT_WEBHOOK_DIR);
   if (input.readFolder !== undefined) {
     const files = await input.readFolder({ path, explicit: binding !== undefined });
-    try {
-      return parseWebhookEndpointsFromFiles(files.map(({ name, bytes }) => ({ name, content: Buffer.from(bytes).toString("utf8") })), defaultMode);
-    } catch {
-      // Host-verified inputs must not expose authored metadata in diagnostics.
-      throw invalidConfig("Invalid Webhook folder definitions.");
-    }
+    return parseWebhookEndpointsFromFiles(files.map(({ name, bytes }) => ({ name, content: Buffer.from(bytes).toString("utf8") })), defaultMode);
   }
   return await loadWebhookEndpointsFromDirectory(path, defaultMode);
 }

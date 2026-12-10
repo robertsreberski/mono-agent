@@ -1,12 +1,16 @@
+import { captureSettingsTriggerInputs } from "../setup/settings-trigger-inputs.js";
+import { saveAndRestartManagedSettings } from "../setup/managed-settings-restart.js";
+import { loadBackgroundSnapshotKey } from "../service/background/background-snapshot-key.js";
+import { publishLoadedTriggerProof } from "../service/background/loaded-trigger-proof.js";
+import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { beginCredentialPublication, credentialFencePath, withCredentialPublication } from "../setup/channel-credential-fence.js";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { readSettingsJson, writeSettingsJson } from "@mono-agent/contracts";
 import type { TraceSourceListItem } from "@mono-agent/observability";
 import { resolveApprovedBackgroundSnapshot } from "../service/background/approved-background-snapshot.js";
-import { captureDurableBackgroundInputs, encodeBackgroundSnapshot } from "../service/background/background-snapshot.js";
+import { backgroundSnapshotForMetadata, captureDurableBackgroundInputs, decodeBackgroundSnapshot, encodeBackgroundSnapshot } from "../service/background/background-snapshot.js";
 import { acquireBackgroundWorkerLease } from "../service/background/background-worker-lease.js";
 import { managedLaunchdLogMaintenanceEnvironment } from "../service/background/target.js";
 import { buildLaunchdMaintenanceProgramArguments, buildLaunchdProgramArguments, deriveLaunchdLabel, deriveLaunchdMaintenanceLabel, launchdMaintenanceEntrypointPathForCli, launchdPathsFor } from "../service/launchd/launchd.js";
@@ -42,8 +46,8 @@ vi.mock("../service/managed-runtime/background-runtime.js", async (original) => 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))); });
 
-async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook") {
-  const home = await realpath(await mkdtemp(join(linkedBindings || triggerFolder !== undefined ? await realpath(globalThis.process.cwd()) : tmpdir(), ".settings-recovery-"))); roots.push(home); state.home = home;
+async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false) {
+  const home = trustedTestScratch(".settings-recovery-"); roots.push(home); state.home = home;
   const path = join(home, "mono-agent.config.json");
   let original = expanded ? ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" }, "sandbox": { "mode": "off" } }\n'
     : ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" } }\n';
@@ -90,6 +94,8 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
   const startedAt = new Date(clock - 1_000).toISOString();
   const sourceId = "fixture-source";
   const process = { pid, startedAt };
+  await mkdir(join(home, ".mono-agent", "runtime-inputs"), { recursive: true, mode: 0o700 });
+  await publishLoadedTriggerProof(originalSnapshot, process, home);
   let sources: TraceSourceListItem[] = [{ schema: "agent-runtime.trace-source.v1", sourceId, label: "Harbor", pid, startedAt, status: "running", health: "running",
     configPath: path, artifactDir: join(home, "artifacts"), updatedAt: new Date(clock).toISOString(), warnings: [],
     metadata: { lifecycle: { startupCompleted: true }, backgroundSnapshot: originalSnapshot },
@@ -105,7 +111,7 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
   const id = "save-1";
   const target = { label, paths };
   expect(await controller.prepareSave(sourceId, id, { version: expanded ? 2 : 1, process, confirmed: true, receipt: "a".repeat(64), revision: "b".repeat(64), expiresAt: new Date(clock + 60_000).toISOString() })).toEqual({ available: true });
-  await withManagedSettingsLifecycle(target, async (held) => {
+  if (!prepareOnly) await withManagedSettingsLifecycle(target, async (held) => {
     await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saving" });
     await writeSettingsJson({ path, patch: webProviders ? { tools: { web: { search: { backend: ["ollama", "parallel"] } } }, providers: {
       grove: { baseUrl: "http://127.0.0.1:8081/v1" }, piNative: { cacheRetention: "long" },
@@ -122,7 +128,7 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
     } });
     await managedSettingsOperationWriter.checkpoint(held, id, { phase: "dispatch_started", expectedConfigFingerprint: saved.configFingerprint, startedAt: new Date(clock).toISOString() });
   });
-  return { home, path, original, id, anchor, sourceId, runner, controller, capture, target,
+  return { home, path, original, id, anchor, sourceId, runner, controller, capture, target, process,
     read: () => readManagedSettingsOperation(target),
     loadSources: async () => sources,
     stop: async () => {
@@ -518,4 +524,58 @@ it("does not Undo & restart with a changed Webhook member", async () => {
   expect(await f.controller.restore(f.sourceId, f.id, "restore-1", review.receipt)).toMatchObject({ status: "unavailable" });
   expect(await readFile(f.path)).toEqual(before);
   expect(f.runner.mock.calls.map(([args]) => args[0])).not.toContain("kickstart");
+});
+
+
+it("does not offer combined activation when the ready legacy worker has no loaded or approved trigger proof", async () => {
+  const f = await setup(false, false, false, undefined, true);
+  const legacy = backgroundSnapshotForMetadata(decodeBackgroundSnapshot(f.anchor.encodedSnapshot));
+  f.republishWorker(legacy);
+  f.ready(f.process.pid, legacy, f.process.startedAt);
+  await rm(join(f.home, ".mono-agent", "runtime-inputs", `${f.anchor.label}.trigger-proof.json`));
+  expect(await f.controller.eligibility(f.sourceId, f.process)).toEqual({ available: false, reason: "target_unverified" });
+});
+
+it("does not reuse a completed save with a proof-less pre-upgrade snapshot for offline recovery", async () => {
+  const f = await setup();
+  const recordPath = join(f.anchor.managedRoot, "managed-settings-operations", `${f.anchor.label}.json`);
+  const record = JSON.parse(await readFile(recordPath, "utf8"));
+  record.binding.loadedSnapshot = encodeBackgroundSnapshot(backgroundSnapshotForMetadata(decodeBackgroundSnapshot(record.binding.loadedSnapshot)));
+  await writeFile(recordPath, JSON.stringify(record));
+  f.observe(undefined);
+  expect(await f.controller.previewRestore(f.sourceId, f.id)).toEqual({ status: "unavailable", reason: "target_changed" });
+  expect(f.runner.mock.calls.map(([args]) => args[0])).not.toContain("kickstart");
+});
+
+it.each(["late-member-drift", "missing-proposal-proof"] as const)("refuses combined restart after Save (%s)", async (failure) => {
+  const f = await setup(false, false, false, "webhook", true);
+  const request = { version: 1 as const, process: f.process, receipt: "a".repeat(64), operationId: f.id, confirmed: true as const };
+  const accept = vi.fn(() => ({ kind: "accepted" as const, operationId: "fixture-latch" }));
+  const prepareHeld = vi.fn(async () => {
+    const record = await f.read();
+    if (record?.phase !== "saved" || record.save.expectedConfigFingerprint === undefined) throw new Error("Expected a fixture save.");
+    if (failure === "late-member-drift") {
+      await writeFile(join(f.home, "webhook", "fixture.md"), "---\npath: /changed\n---\nChanged before the restart latch.\n");
+    }
+    return { configFingerprint: record.save.expectedConfigFingerprint, accept, dispose: async () => undefined };
+  });
+  const result = await saveAndRestartManagedSettings({
+    worker: {
+      target: f.target, verifyBinding: async () => () => undefined,
+      loadProofKey: () => loadBackgroundSnapshotKey(f.path, { homeDir: f.home }),
+      authority: { prepareHeld, accept, beginStop: () => undefined, processIdentity: () => f.process, verify: async () => ({ supported: true }) },
+    },
+    configPath: f.path, sourceId: f.sourceId, reviewedRevision: "b".repeat(64), reviewExpires: Date.now() + 120_000,
+    changeCount: 1, request, context: { signal: new AbortController().signal, onAccepted: vi.fn() }, current: () => true,
+    save: async (commit, proposed) => {
+      await writeSettingsJson({ path: f.path, patch: { agent: { name: "Fixture" } }, guarded: { commit,
+        expectedVersion: (await readSettingsJson(f.path)).version, validate: async (json) => {
+          if (failure === "late-member-drift") proposed(await captureSettingsTriggerInputs({ cwd: f.home, env: {}, json }));
+        },
+      } });
+    },
+  });
+  expect(result).toMatchObject({ save: { kind: "committed" }, restart: "refused" });
+  expect(prepareHeld).toHaveBeenCalledTimes(failure === "late-member-drift" ? 1 : 0);
+  expect(accept).not.toHaveBeenCalled();
 });

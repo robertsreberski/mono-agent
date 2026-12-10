@@ -42,7 +42,7 @@ import {
   backgroundSnapshotFromMetadata,
   captureBackgroundSnapshot,
   encodeBackgroundSnapshot,
-  sameBackgroundSnapshot,
+  sameBackgroundCoreSnapshot,
 } from "./background-snapshot.js";
 import type { BackgroundSnapshot } from "./background-snapshot.js";
 import { clearLaunchdSnapshotRefusal, readLaunchdStartupRefusal } from "../launchd/launchd-snapshot-refusal.js";
@@ -1532,7 +1532,7 @@ async function snapshotStillMatches(target: InstanceTarget, deps: BackgroundDeps
   if (target.expectedSnapshot === undefined) return true;
   const capture = deps.captureSnapshot ?? captureTargetSnapshot;
   try {
-    return sameBackgroundSnapshot(await capture(target), target.expectedSnapshot);
+    return sameBackgroundCoreSnapshot(await capture(target), target.expectedSnapshot);
   } catch {
     return false;
   }
@@ -1553,7 +1553,7 @@ function snapshotMetadataMatches(
 ): boolean {
   if (expected === undefined) return true;
   const actual = backgroundSnapshotFromMetadata(source.metadata);
-  return actual !== undefined && sameBackgroundSnapshot(actual, expected);
+  return actual !== undefined && sameBackgroundCoreSnapshot(actual, expected);
 }
 
 async function maybeUnlinkDeadManifest(

@@ -1374,21 +1374,19 @@ a restrictive `tools.allowedTools` list must explicitly include
 destination anyway, only a safe unsupported-part warning/outcome is delivered.
 
 A console restart does not run the existing `mono-agent restart` CLI command.
-Before stopping, launchd refuses changed approved config, dotenv, Identity, Soul,
-or MCP inputs; systemd refuses inputs that would fail its structural startup
-validation. Both supervisors verify the Cron and Webhook folder inputs. A
-snapshot without folder proof needs a fresh managed start. The App accepts up
-to 32 one-level Markdown files per folder, 64 KiB per file and 1 MiB per folder.
-A missing default folder is empty; an explicitly bound folder must exist and
-be trusted. To apply changed trigger inputs on systemd, use the owner-terminal
-restart command. A refusal leaves the current worker online: run `mono-agent validate`
-and then `mono-agent restart` from the agent folder to approve the new inputs.
-If a launchd input changes after acceptance but before the replacement boots,
-the worker refuses to load it and `mono-agent status` reports a durable
-`snapshot-refused` startup failure until an approved worker starts or the job is
-explicitly stopped. Linux's existing systemd failed-unit status applies to
-startup failures. Other structurally valid systemd edits may still be loaded
-on supervised relaunch without additional fingerprint approval.
+Before stopping, launchd verifies the approved startup inputs; systemd checks
+current structural validity and the approved trigger inputs. Old approvals
+without trigger proof still boot, but need a plain `mono-agent restart` in the
+owner terminal before supervised restart or combined settings activation.
+
+The app verifies up to 64 one-level Markdown files per Cron or Webhook folder,
+64 KiB per file, and 1 MiB per folder. An absent default is empty. Non-regular
+Markdown entries (including links) are skipped. A bad folder only makes its
+trigger wait; other channels start normally. Run `mono-agent validate` to find
+and fix the folder problem. If inputs drift after a launchd approval, only the
+affected trigger waits. At boot, systemd uses the current verified trigger
+inputs. Changes to other approved launchd inputs before boot still refuse the
+worker and are reported by `mono-agent status` as `snapshot-refused`.
 On a verified launchd/systemd worker, one synchronous acceptance latches the
 operation id and exit code `42` before the operator route may return `202`;
 `app.stop()` and process-lifetime lease release still run gracefully. The

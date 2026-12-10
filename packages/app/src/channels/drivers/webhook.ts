@@ -1,5 +1,5 @@
 import { UnsafeSettingsFolder } from "../../setup/settings-path-trust.js";
-import { readSettingsTriggerFolder } from "../../setup/settings-trigger-inputs.js";
+import { captureWebhookStartupInput, WaitingTriggerInputs } from "../../setup/settings-trigger-inputs.js";
 import type { MonoAgentAppConfigInput } from "../../composition/app-config.js";
 import type { WebhookChannelOverrides } from "../types.js";
 import type {
@@ -60,16 +60,16 @@ export function createWebhookChannelDriver(
       );
     },
     async loadConfig(input: MonoAgentAppConfigInput) {
-      const verified = input.triggerConfigs?.webhook ?? input.privateRuntimePaths?.triggerConfigs?.webhook;
+      const verified = input.triggerConfigs?.webhook;
       if (verified === undefined && !(await isChannelConfigured(input, WEBHOOK_GATE))) {
         return UNCONFIGURED_WEBHOOK_CONFIG;
       }
-      return verified ?? await (await loadWebhookModule()).loadWebhookAdapterConfig({
-        env: input.env, jsonPath: input.configPath, cwd: input.cwd, readFolder: readSettingsTriggerFolder,
-      });
+      const config = verified ?? (await captureWebhookStartupInput({ ...input, jsonPath: input.configPath })).config;
+      if (config instanceof WaitingTriggerInputs) throw config;
+      return config;
     },
     isConfigError(error) {
-      return error instanceof UnsafeSettingsFolder || (webhookModule !== undefined && error instanceof webhookModule.WebhookAdapterError);
+      return error instanceof UnsafeSettingsFolder || error instanceof WaitingTriggerInputs || (webhookModule !== undefined && error instanceof webhookModule.WebhookAdapterError);
     },
     disabledReason(config) {
       return config.enabled ? undefined : "Webhook adapter is disabled.";

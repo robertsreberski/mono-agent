@@ -1,4 +1,3 @@
-import { UnsafeSettingsFolder } from "../setup/settings-path-trust.js";
 import type { MonoAgentAppConfigInput } from "../composition/app-config.js";
 import type { ChannelDriver } from "../channels/types.js";
 import type { ValidationSection } from "./doctor-types.js";
@@ -27,7 +26,6 @@ export async function channelSection(
     }
     return { id, label: driver.label, status: "ok", details: ["Configured; will start with the app."] };
   } catch (error) {
-    if (error instanceof UnsafeSettingsFolder) return { id, label: driver.label, status: "error", details: [error.message] };
     if (driver.isConfigError(error)) {
       const reason = error instanceof Error ? error.message : String(error);
       return { id, label: driver.label, status: "waiting", details: [reason] };

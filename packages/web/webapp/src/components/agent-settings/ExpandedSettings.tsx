@@ -913,7 +913,7 @@ export function SettingsEffects({ effects, label, changes = [], undo = false, ba
 export const expandedIssueText: Record<SettingsV2Issue["code"], string> = {
   "path-platform-unsupported": "Path editing isn’t available on Windows. Change this binding in the owner terminal.",
   "invalid-value": "Check the value or choose a supported one.", "unknown-row": "The saved list changed. Refresh and review again.",
-  inapplicable: "This setting isn’t applicable with the other settings in this draft.", "unsafe-path": "A path is missing or unsafe. Check it in the agent folder.",
+  inapplicable: "This setting isn’t applicable with the other settings in this draft.", "unsafe-path": "A path is missing or unsafe. Check it in the agent folder. Cron and Webhook folders must be trusted and fit within 64 Markdown files, 64 KiB per file, and 1 MiB total.",
   "collection-too-large": "At most 32 entries per list and 64 edits per review are supported.", "prompt-too-large": "An inline prompt exceeds 8 KiB.",
   "request-too-large": "These edits exceed 64 KiB. Review fewer changes together.", "response-too-large": "The review exceeds 128 KiB. Review fewer changes together.",
   "candidate-invalid": "The composed settings did not pass validation. Check the draft or run mono-agent validate in the agent folder.",

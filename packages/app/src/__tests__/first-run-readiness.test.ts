@@ -860,7 +860,7 @@ describe("complete readiness gate", () => {
 
     expect(result.sections.find((section) => section.id === "channel:cron")).toMatchObject({
       status: "waiting",
-      details: ["Invalid Cron folder definitions."],
+      details: [expect.stringMatching(/requires an `expression`/u)],
     });
   });
 
@@ -882,7 +882,7 @@ describe("complete readiness gate", () => {
 
     expect(result.sections.find((section) => section.id === "channel:cron")).toMatchObject({
       status: "waiting",
-      details: ["Invalid Cron folder definitions."],
+      details: [expect.stringMatching(/requires an `expression`/u)],
     });
   });
 

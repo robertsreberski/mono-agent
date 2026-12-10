@@ -1,50 +1,123 @@
 import { createHmac } from "node:crypto";
-import type { SettingsJson } from "@mono-agent/contracts";
+import { readSettingsJson, type SettingsJson } from "@mono-agent/contracts";
 import type { CronAdapterConfig, CronFolderReader } from "@mono-agent/trigger-cron";
 import type { WebhookAdapterConfig, WebhookFolderReader } from "@mono-agent/trigger-webhook";
-import { settingsPathTrust, type SettingsFolderManifest } from "./settings-path-trust.js";
+import { settingsPathTrust, UnavailableSettingsFolderBinding, UnsafeSettingsFolder, type SettingsFolderManifest } from "./settings-path-trust.js";
 
-export interface SettingsTriggerConfigs {
+interface TriggerConfigs {
   readonly cron: CronAdapterConfig;
   readonly webhook: WebhookAdapterConfig;
 }
 
-/** Private, ephemeral evidence. Only a keyed commitment can leave this boundary. */
-export interface SettingsTriggerInputs {
-  readonly configs: SettingsTriggerConfigs;
+/** A bounded local diagnostic, not settings Review or Web DTO text. */
+export class WaitingTriggerInputs extends Error {}
+
+export type SettingsTriggerConfigs = { readonly [K in keyof TriggerConfigs]: TriggerConfigs[K] | WaitingTriggerInputs };
+type TriggerKind = keyof TriggerConfigs;
+interface TriggerCapture<C> {
+  readonly config: C | WaitingTriggerInputs;
+  readonly refusal?: Error;
   readonly evidence: string;
   assertCurrent(): void;
 }
 
-export function captureTriggerInputFingerprint(inputs: SettingsTriggerInputs, proofKey: Uint8Array): string {
-  return createHmac("sha256", proofKey).update("mono-agent.trigger-inputs.v1\0").update(inputs.evidence).digest("hex");
+/** Private, ephemeral evidence. Only a keyed commitment can leave this boundary. */
+export interface SettingsTriggerInputs {
+  readonly configs: TriggerConfigs;
+  readonly evidence: string;
+  readonly fingerprints: Readonly<Record<TriggerKind, string>>;
+  assertCurrent(): void;
 }
 
-export const readSettingsTriggerFolder: CronFolderReader & WebhookFolderReader = async ({ path, explicit }) =>
-  (await settingsPathTrust().markdownFolder(path, explicit)).files;
+export function captureTriggerInputFingerprint(inputs: Pick<SettingsTriggerInputs, "fingerprints">, proofKey: Uint8Array): string {
+  return (["cron", "webhook"] as const).map((kind) => createHmac("sha256", proofKey)
+    .update(`mono-agent.trigger-inputs.v2\0${kind}\0`).update(inputs.fingerprints[kind]).digest("hex")).join(":");
+}
+const WEBHOOK_MAX_FOLDER_MEMBERS = 64;
 
-/** One capture feeds validation, receipt evidence and managed worker config. */
-export async function captureSettingsTriggerInputs(input: {
+export const readCronTriggerFolder: CronFolderReader = async ({ path, explicit }) =>
+  (await settingsPathTrust().markdownFolder(path, explicit, (await import("@mono-agent/trigger-cron")).MAX_CRON_JOBS)).files;
+
+interface CaptureInput {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
-  readonly json: SettingsJson;
-}): Promise<SettingsTriggerInputs> {
-  const trust = settingsPathTrust();
-  const [cronAdapter, webhookAdapter] = await Promise.all([import("@mono-agent/trigger-cron"), import("@mono-agent/trigger-webhook")]);
-  const folders = new Map<string, SettingsFolderManifest>();
-  const reader = (kind: keyof SettingsTriggerConfigs): CronFolderReader => async ({ path, explicit }) => {
-    const folder = await trust.markdownFolder(path, explicit);
-    folders.set(kind, folder);
-    return folder.files;
-  };
-  const cron = await cronAdapter.loadCronAdapterConfig({ ...input, readFolder: reader("cron") });
-  const webhook = await webhookAdapter.loadWebhookAdapterConfig({ ...input, readFolder: reader("webhook") });
-  const assertCurrent = () => { for (const folder of folders.values()) folder.assertCurrent(); };
-  assertCurrent();
+  readonly json?: SettingsJson;
+  readonly jsonPath?: string;
+}
+
+async function captureTrigger<C>(
+  label: string,
+  maxMembers: number,
+  load: (readFolder: CronFolderReader & WebhookFolderReader) => Promise<C>,
+  rows: (config: C) => unknown,
+  disabled: (config: C) => boolean,
+): Promise<TriggerCapture<C>> {
+  let manifest: SettingsFolderManifest | undefined;
+  let refusedBinding: { readonly error: UnsafeSettingsFolder; readonly explicit: boolean } | undefined;
+  const refused = (error: Error, config?: C): TriggerCapture<C> => ({
+    config: config ?? new WaitingTriggerInputs(`${label}: ${error.message}`), refusal: error,
+    evidence: JSON.stringify(["trigger inputs refused", manifest?.evidence, error.message]),
+    assertCurrent: () => { manifest?.assertCurrent(); },
+  });
+  try {
+    const config = await load(async ({ path, explicit }) => {
+      try {
+        manifest = await settingsPathTrust().markdownFolder(path, explicit, maxMembers);
+        return manifest.files;
+      } catch (error) {
+        if (!(error instanceof UnsafeSettingsFolder)) throw error;
+        refusedBinding = { error, explicit };
+        // Determine whether an explicit, unavailable folder belongs to a
+        // disabled trigger. Never run a partial set of enabled jobs/endpoints.
+        if (explicit && error instanceof UnavailableSettingsFolderBinding) return [];
+        throw error;
+      }
+    });
+    if (refusedBinding !== undefined) return refused(refusedBinding.error, refusedBinding.explicit && disabled(config) ? config : undefined);
+    manifest?.assertCurrent();
+    return { config, evidence: JSON.stringify([manifest?.evidence, rows(config)]), assertCurrent: () => { manifest?.assertCurrent(); } };
+  } catch (error) {
+    if (refusedBinding !== undefined) return refused(refusedBinding.error);
+    if (!(error instanceof Error)) throw error;
+    return refused(error);
+  }
+}
+
+export async function captureCronStartupInput(input: CaptureInput) {
+  const adapter = await import("@mono-agent/trigger-cron");
+  const json = input.json ?? (input.jsonPath === undefined ? {} : (await readSettingsJson(input.jsonPath)).json);
+  return captureTrigger("Cron", adapter.MAX_CRON_JOBS,
+    (readFolder) => adapter.loadCronAdapterConfig({ ...input, json, readFolder }), (config) => config.jobs,
+    (config) => {
+      const cron = json.cron;
+      return !config.jobs.some(({ enabled }) => enabled) && (
+        input.env.MONO_AGENT_CRON_ENABLED?.trim() === "false"
+        || (!input.env.MONO_AGENT_CRON_ENABLED?.trim() && typeof cron === "object" && cron !== null && "enabled" in cron && cron.enabled === false)
+      );
+    });
+}
+export async function captureWebhookStartupInput(input: CaptureInput) {
+  const adapter = await import("@mono-agent/trigger-webhook");
+  return captureTrigger("Webhook", WEBHOOK_MAX_FOLDER_MEMBERS,
+    (readFolder) => adapter.loadWebhookAdapterConfig({ ...input, readFolder }), (config) => config.endpoints,
+    (config) => !config.enabled);
+}
+
+export async function captureStartupTriggerInputs(input: CaptureInput) {
+  const [cron, webhook] = await Promise.all([captureCronStartupInput(input), captureWebhookStartupInput(input)]);
+  const fingerprints = { cron: cron.evidence, webhook: webhook.evidence };
   return {
-    configs: { cron, webhook },
-    // Bind effective rows, not server credentials or unrelated listener flags.
-    evidence: JSON.stringify([folders.get("cron")!.evidence, folders.get("webhook")!.evidence, cron.jobs, webhook.endpoints]),
-    assertCurrent,
+    configs: { cron: cron.config, webhook: webhook.config },
+    fingerprints,
+    refusal: cron.refusal ?? webhook.refusal,
+    assertCurrent: () => { cron.assertCurrent(); webhook.assertCurrent(); },
   };
+}
+
+/** Settings Review and combined activation never validate a partial folder. */
+export async function captureSettingsTriggerInputs(input: CaptureInput): Promise<SettingsTriggerInputs> {
+  const captured = await captureStartupTriggerInputs(input);
+  if (captured.refusal !== undefined) throw captured.refusal;
+  captured.assertCurrent();
+  return { ...captured, configs: captured.configs as TriggerConfigs, evidence: JSON.stringify(captured.fingerprints) };
 }

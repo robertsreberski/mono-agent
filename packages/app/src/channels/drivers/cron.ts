@@ -1,5 +1,5 @@
 import { UnsafeSettingsFolder } from "../../setup/settings-path-trust.js";
-import { readSettingsTriggerFolder } from "../../setup/settings-trigger-inputs.js";
+import { captureCronStartupInput, WaitingTriggerInputs } from "../../setup/settings-trigger-inputs.js";
 import type { MonoAgentAppConfigInput } from "../../composition/app-config.js";
 import type { CronChannelOverrides } from "../types.js";
 import type {
@@ -86,15 +86,14 @@ export function createCronChannelDriver(
       ];
     },
     async loadConfig(input: MonoAgentAppConfigInput) {
-      const verified = input.triggerConfigs?.cron ?? input.privateRuntimePaths?.triggerConfigs?.cron;
+      const verified = input.triggerConfigs?.cron;
       if (verified === undefined && !(await isChannelConfigured(input, CRON_GATE))) {
         currentConfigView = undefined;
         operatorRegistry.clear();
         return UNCONFIGURED_CRON_CONFIG;
       }
-      const config = verified ?? await (await loadCronModule()).loadCronAdapterConfig({
-        env: input.env, jsonPath: input.configPath, cwd: input.cwd, readFolder: readSettingsTriggerFolder,
-      });
+      const config = verified ?? (await captureCronStartupInput({ ...input, jsonPath: input.configPath })).config;
+      if (config instanceof WaitingTriggerInputs) throw config;
       const controlInspection = await (overrides.inspectControlStore ?? inspectCronControlStore)(input.cwd);
       const effectiveEnabledByJobId = new Map(config.jobs.map((job) => [
         job.id,
@@ -116,7 +115,7 @@ export function createCronChannelDriver(
       return resolved;
     },
     isConfigError(error) {
-      return error instanceof UnsafeSettingsFolder || (cronModule !== undefined && error instanceof cronModule.CronAdapterError);
+      return error instanceof UnsafeSettingsFolder || error instanceof WaitingTriggerInputs || (cronModule !== undefined && error instanceof cronModule.CronAdapterError);
     },
     disabledReason(config) {
       if (config.controlInspection.status === "degraded") return undefined;

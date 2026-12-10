@@ -1,3 +1,4 @@
+import type { SettingsTriggerConfigs } from "../setup/settings-trigger-inputs.js";
 import type { ManagedSettingsRestartWorker } from "../setup/managed-settings-restart.js";
 import type { BuildIdentity } from "@mono-agent/contracts";
 import { processBuildIdentity } from "../provenance/build-identity.js";
@@ -104,6 +105,7 @@ export interface MonoAgentAppOptions {
   readonly configReadPath?: string;
   /** Internal managed-worker override for exact attested private context/tool files. */
   readonly privateRuntimePaths?: PrivateBackgroundRuntimePaths;
+  readonly triggerConfigs?: SettingsTriggerConfigs;
   readonly logger?: MonoAgentAppLogger;
   /** Channel drivers to run. Defaults to every built-in channel. */
   readonly drivers?: readonly ChannelDriver[];
@@ -206,6 +208,7 @@ async function startMonoAgentAppInternal(
       configPath,
       configReadPath,
       ...(options.privateRuntimePaths === undefined ? {} : { privateRuntimePaths: options.privateRuntimePaths }),
+      ...(options.triggerConfigs === undefined ? {} : { triggerConfigs: options.triggerConfigs }),
       env,
       drivers,
       ...(options.logger === undefined ? {} : { logger: options.logger }),
@@ -284,6 +287,7 @@ interface MonoAgentAppControllerInput {
   readonly dotenvPath?: string;
   readonly configReadPath: string;
   readonly privateRuntimePaths?: PrivateBackgroundRuntimePaths;
+  readonly triggerConfigs?: SettingsTriggerConfigs;
   readonly env: Record<string, string | undefined>;
   readonly drivers: readonly ChannelDriver[];
   readonly logger?: MonoAgentAppLogger;
@@ -322,6 +326,7 @@ export class MonoAgentAppController implements MonoAgentApp {
   readonly cwd: string;
   readonly configReadPath: string;
   readonly privateRuntimePaths?: PrivateBackgroundRuntimePaths | undefined;
+  readonly triggerConfigs?: SettingsTriggerConfigs | undefined;
   readonly env: Record<string, string | undefined>;
   readonly drivers: readonly ChannelDriver[];
   readonly driversById: ReadonlyMap<ChannelId, ChannelDriver>;
@@ -456,6 +461,7 @@ export class MonoAgentAppController implements MonoAgentApp {
     }
     this.configReadPath = input.configReadPath;
     this.privateRuntimePaths = input.privateRuntimePaths;
+    this.triggerConfigs = input.triggerConfigs;
     this.env = input.env;
     this.drivers = input.drivers;
     this.driversById = new Map(input.drivers.map((driver) => [driver.id, driver]));

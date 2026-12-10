@@ -105,7 +105,9 @@ export async function loadCronAdapterConfig(input: LoadCronAdapterConfigInput): 
     assertCronOperatorWireBounds(jobs);
     return { jobs, operatorActionsEnabled };
   } catch (error) {
-    if (input.readFolder !== undefined && directoryJobs.length > 0) throw invalidConfig("Invalid combined Cron jobs.");
+    if (input.readFolder !== undefined && directoryJobs.length > 0) throw invalidConfig(error instanceof CronAdapterError && error.message.startsWith("Duplicate")
+      ? "Duplicate job ID across inline and folder Cron jobs. Choose unique IDs."
+      : `Combined Cron jobs exceed an operator limit. Check IDs and schedule fields and keep at most ${MAX_CRON_JOBS} jobs.`);
     throw error;
   }
 }
@@ -200,12 +202,7 @@ async function loadDirectoryJobs(
   const path = resolve(input.cwd, binding ?? DEFAULT_CRON_DIR);
   if (input.readFolder !== undefined) {
     const files = await input.readFolder({ path, explicit: binding !== undefined });
-    try {
-      return parseCronJobsFromFiles(files.map(({ name, bytes }) => ({ name, content: Buffer.from(bytes).toString("utf8") })));
-    } catch {
-      // Host-verified inputs must not expose authored metadata in diagnostics.
-      throw invalidConfig("Invalid Cron folder definitions.");
-    }
+    return parseCronJobsFromFiles(files.map(({ name, bytes }) => ({ name, content: Buffer.from(bytes).toString("utf8") })));
   }
   return await loadCronJobsFromDirectory(path);
 }

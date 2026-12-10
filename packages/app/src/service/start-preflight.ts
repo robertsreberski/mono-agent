@@ -29,6 +29,7 @@ export async function ensureStartable(
     readonly configPath?: string;
     readonly verifiedRuntimeProvenanceDetail?: string;
     readonly supervisedRestartPreflight?: boolean;
+    readonly triggerConfigs?: import("../setup/settings-trigger-inputs.js").SettingsTriggerConfigs;
     readonly privateRuntimePaths?: import("../composition/app-config.js").PrivateBackgroundRuntimePaths;
   } = {},
 ): Promise<PreflightResult> {
@@ -42,6 +43,7 @@ export async function ensureStartable(
     cwd,
     configPath,
     liveness: false,
+    ...(options.triggerConfigs === undefined ? {} : { triggerConfigs: options.triggerConfigs }),
     ...(options.privateRuntimePaths === undefined ? {} : { privateRuntimePaths: options.privateRuntimePaths }),
     ignoreDuplicateKeys: true,
     supervisedRestartPreflight: options.supervisedRestartPreflight === true,

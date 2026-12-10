@@ -40,7 +40,7 @@ import { canonicalProviderRows } from "./settings-provider-rows.js";
 import { expandedSettingsRegistry } from "./agent-settings-v2-registry.js";
 import { channelEnvNames, channelSetup, channelEnvironmentValue } from "./settings-channel-policy.js";
 import type { SettingsDurableEnvironment } from "./settings-durable-environment.js";
-import { OversizedSettingsFolder, UnsafeSettingsPath } from "./settings-path-trust.js";
+import { UnsafeSettingsFolder, UnsafeSettingsPath } from "./settings-path-trust.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { isAgentToolAllowed, isAgentToolDenied } from "../tools/known-tools.js";
 import { persistentSubagentsEnabled } from "../subagents/subagent-instances.js";
@@ -584,8 +584,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
             && (draft?.changes.some(({ field }) => field === "providers") || undo && !equal(canonicalProviderRows(base.json.providers), canonicalProviderRows(candidate.providers)))) {
             return { ...header, kind: "blocked", issues: [{ code: "route-stranded", field: "providers" }] };
           }
-          if (error instanceof OversizedSettingsFolder) return refuse("collection-too-large");
-          return refuse(error instanceof UnsafeSettingsPath ? "unsafe-path" : "candidate-invalid");
+          return refuse(error instanceof UnsafeSettingsPath || error instanceof UnsafeSettingsFolder ? "unsafe-path" : "candidate-invalid");
         }
         const expires = now() + RECEIPT_MS;
         const receipt = scopedToken(randomBytes(32).toString("hex"));

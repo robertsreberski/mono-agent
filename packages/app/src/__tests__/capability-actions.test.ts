@@ -1,3 +1,4 @@
+import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { mkdtemp, mkdir, readFile, realpath, rm, unlink, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -222,7 +223,7 @@ it("keeps Enable actions available when the backup slot is unreadable", async ()
 });
 
 it("binds legacy Enable and exact Undo to the folder proof without changing the wire shape", async () => {
-  const cwd = await realpath(await mkdtemp(join(await realpath(globalThis.process.cwd()), ".legacy-trigger-review-"))); roots.push(cwd);
+  const cwd = trustedTestScratch(".legacy-trigger-review-"); roots.push(cwd);
   const f = await fixture();
   const configPath = join(cwd, "mono-agent.config.json");
   await writeFile(configPath, JSON.stringify(f.config));

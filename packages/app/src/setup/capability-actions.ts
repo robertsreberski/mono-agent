@@ -1,4 +1,4 @@
-import { captureSettingsTriggerInputs, readSettingsTriggerFolder, type SettingsTriggerInputs } from "./settings-trigger-inputs.js";
+import { captureSettingsTriggerInputs, readCronTriggerFolder, type SettingsTriggerInputs } from "./settings-trigger-inputs.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { lstat, readdir, realpath, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -130,7 +130,7 @@ export function createCapabilityActionsService(
     }
     if (Object.entries(input.env).some(([key, value]) => key.startsWith("MONO_AGENT_CRON_") && value?.trim())) return "env-shadowed";
     try {
-      const cron = await loadCronAdapterConfig({ env: input.env, json, cwd: input.cwd, readFolder: readSettingsTriggerFolder });
+      const cron = await loadCronAdapterConfig({ env: input.env, json, cwd: input.cwd, readFolder: readCronTriggerFolder });
       if (cron.jobs.length === 0 || cron.jobs.some((job) => !validateCronExpression(job.expression, { timezone: job.timezone, hashSeed: job.id }).ok)) return "no-valid-jobs";
       return cron.operatorActionsEnabled === true ? "already-configured" : "eligible";
     } catch { return "no-valid-jobs"; }

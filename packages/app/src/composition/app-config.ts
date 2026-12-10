@@ -25,7 +25,6 @@ export interface PrivateBackgroundRuntimePaths {
   readonly mcpConfigPath?: string;
   /** Durable authored binding behind the frozen private MCP copy. */
   readonly authoredMcpConfigPath?: string;
-  readonly triggerConfigs?: SettingsTriggerConfigs;
 }
 
 export type MonoAgentAppConfigInput = ChannelConfigInput & {

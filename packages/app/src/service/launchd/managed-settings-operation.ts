@@ -8,7 +8,7 @@ import { findDuplicateJsonKeyPaths } from "@mono-agent/contracts";
 import { z } from "zod";
 import { readBoundedOwnerOnlyFile, syncDirectory } from "../../durable-state/private-files.js";
 import { isBackgroundOperationalEnvName } from "../background/background-environment.js";
-import { decodeBackgroundSnapshot } from "../background/background-snapshot.js";
+import { decodeBackgroundSnapshot, TRIGGER_INPUTS_FINGERPRINT_PATTERN } from "../background/background-snapshot.js";
 import type { BackgroundLifecycleTarget } from "./launchd-lifecycle-lock.js";
 import { deriveLaunchdLabel, launchdPathsFor } from "./launchd.js";
 import { ensureOwnerPrivateLaunchdDirectory } from "./launchd-private-files.js";
@@ -57,7 +57,7 @@ const base = { schema: z.literal(SCHEMA), label: field, operationId, binding,
 const save = z.strictObject({
   configDigest: digest, backupDigest: digest, savedAt: date,
   changeCount: z.number().int().min(1).max(AGENT_SETTINGS_MAX_EDITS),
-  expectedTriggerInputsFingerprint: digest.optional(),
+  expectedTriggerInputsFingerprint: z.string().regex(TRIGGER_INPUTS_FINGERPRINT_PATTERN).optional(),
 });
 const intent = save.pick({ configDigest: true, backupDigest: true, changeCount: true });
 const attestedSave = save.extend({ expectedConfigFingerprint: fingerprint });

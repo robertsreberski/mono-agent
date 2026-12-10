@@ -1,3 +1,5 @@
+import { publishLoadedTriggerProof } from "../../service/background/loaded-trigger-proof.js";
+import { captureStartupTriggerInputs, captureTriggerInputFingerprint } from "../../setup/settings-trigger-inputs.js";
 import { credentialStartupRefusal, hasCredentialFence } from "../../setup/channel-credential-fence.js";
 import { launchdWorkerInfo } from "../../service/launchd/launchd-worker.js";
 import { refuseManagedRuntimeLaunch } from "../../service/managed-runtime/runtime-launch-refusal.js";
@@ -55,6 +57,7 @@ import {
 } from "../../service/launchd/launchd-maintenance-gate.js";
 import type { LaunchdMaintenanceLifecycleLease } from "../../service/launchd/launchd-maintenance-gate.js";
 import {
+  backgroundSnapshotForMetadata,
   captureBackgroundSnapshot,
   captureDurableBackgroundInputs,
   assertBackgroundInputVersionsUnchanged,
@@ -176,6 +179,7 @@ export async function recordManagedSnapshotRefusal(
 }
 
 const INPUT_VALIDATION_REFUSAL = "Startup config is invalid or unreadable. Run `mono-agent validate` from its folder; the old worker is still serving.";
+const LEGACY_TRIGGER_PROOF = "Startup proof does not cover Cron and Webhook folders. Run `mono-agent restart` from the agent folder first.";
 const CLOSURE_REFUSAL = "Config requires packages unavailable in the pinned runtime. Run `mono-agent restart` from a terminal; the old worker is still serving.";
 
 function preflightRestartReason(result: PreflightFailure): string {
@@ -225,6 +229,7 @@ export async function verifySupervisedRestartInputs(input: {
 }): Promise<{ readonly supported: boolean; readonly reason?: string }> {
   try {
     const approved = decodeAndVerifyWorkerSnapshot(input.args, input.cwd, input.configPath);
+    if (approved.triggerInputsFingerprint === undefined) return { supported: false, reason: LEGACY_TRIGGER_PROOF };
     if (input.platform === "darwin") {
       // This read-only legacy check grants no approval. Managed POST uses preparation below.
       const fresh = await captureBackgroundSnapshot({ cwd: input.cwd, configPath: input.configPath,
@@ -236,13 +241,13 @@ export async function verifySupervisedRestartInputs(input: {
         ...(input.args.envFile === undefined ? {} : { envFile: input.args.envFile }),
         operationalEnvironment: selectSystemdBackgroundOperationalEnvironment(input.env) }); }
       catch { return { supported: false, reason: "Startup .env is invalid or unreadable. The old worker is still serving." }; }
-      const fresh = await captureBackgroundSnapshot({ cwd: input.cwd, configPath: input.configPath,
-        ...(input.args.envFile === undefined ? {} : { envFile: input.args.envFile }), env: effective, operationalEnvironmentPolicy: "systemd" });
-      if (approved.triggerInputsFingerprint !== fresh.triggerInputsFingerprint) {
+      const triggers = await captureStartupTriggerInputs({ cwd: input.cwd, jsonPath: input.configPath, env: effective });
+      const proofKey = await loadBackgroundSnapshotKey(input.configPath);
+      if (approved.triggerInputsFingerprint !== captureTriggerInputFingerprint(triggers, proofKey)) {
         return { supported: false, reason: "Cron or Webhook startup inputs changed. Run `mono-agent restart` from a terminal." };
       }
       const preflight = await ensureStartable(input.args, effective, { cwd: input.cwd,
-        configPath: input.configPath, supervisedRestartPreflight: true });
+        configPath: input.configPath, supervisedRestartPreflight: true, triggerConfigs: triggers.configs });
       if (!preflight.ok) return { supported: false, reason: preflightRestartReason(preflight) };
     }
     return { supported: true };
@@ -280,7 +285,7 @@ export async function prepareSupervisedRestartInputs(input: {
     decodeAndVerifyWorkerSnapshot(input.args, input.cwd, input.configPath);
     const binding = workerApprovalBinding(input);
     if (resolveApprovedBackgroundSnapshot(binding).triggerInputsFingerprint === undefined) {
-      return await refuse("Startup proof does not cover Cron and Webhook folders. Run `mono-agent restart` from the agent folder.");
+      return await refuse(LEGACY_TRIGGER_PROOF);
     }
     const paths = launchdPathsFor(binding.label);
     const lockPaths = input.managedRoot === undefined ? paths : { ...paths, logDir: resolve(input.managedRoot, "logs") };
@@ -327,7 +332,7 @@ export async function prepareSupervisedRestartInputs(input: {
     const candidate = await captureDurableBackgroundInputs({ cwd: input.cwd, configPath: input.configPath,
       ...(input.args.envFile === undefined ? {} : { envFile: input.args.envFile }), operationalEnvironment: definition.environment });
     if (expectedConfigFingerprint !== undefined && (candidate.snapshot.configFingerprint !== expectedConfigFingerprint
-      || candidate.snapshot.triggerInputsFingerprint !== expectedTriggerInputsFingerprint)) {
+      || candidate.snapshot.triggerInputsRefused || candidate.snapshot.triggerInputsFingerprint !== expectedTriggerInputsFingerprint)) {
       return await refuse(INPUT_VALIDATION_REFUSAL);
     }
     let packages: Awaited<ReturnType<typeof resolveConfiguredManagedRuntimePackages>>;
@@ -338,7 +343,7 @@ export async function prepareSupervisedRestartInputs(input: {
       env: candidate.environment, ...(input.managedRoot === undefined ? {} : { runtimeRoot: resolve(input.managedRoot, "runtime-inputs") }) });
     try {
       const preflight = await ensureStartable(input.args, materialized.environment, { cwd: input.cwd,
-        configPath: materialized.configPath, privateRuntimePaths: materialized.privateRuntimePaths, verifiedRuntimeProvenanceDetail: verified.provenanceDetail,
+        configPath: materialized.configPath, triggerConfigs: materialized.triggerConfigs, privateRuntimePaths: materialized.privateRuntimePaths, verifiedRuntimeProvenanceDetail: verified.provenanceDetail,
         supervisedRestartPreflight: true });
       if (!preflight.ok) return await refuse(preflightRestartReason(preflight));
     } finally { await materialized.dispose(); }
@@ -378,6 +383,7 @@ export function managedSettingsWorker(
   return {
     target, authority, loadProofKey: () => loadBackgroundSnapshotKey(input.configPath),
     async verifyBinding(binding, signal) {
+      if (loaded.triggerInputsFingerprint === undefined || loaded.triggerInputsRefused) throw new Error(LEGACY_TRIGGER_PROOF);
       const uid = input.uid ?? process.getuid!();
       const worker = await launchdWorkerInfo(input.runner, target.label, uid);
       const definition = worker.definition;
@@ -535,25 +541,14 @@ async function runForeground(
       }
     }
 
-    if (systemdBackgroundSnapshot !== undefined) {
-      try {
-        // systemd continues accepting current structurally valid settings, but
-        // only an explicit managed start can approve new trigger inputs.
-        const fresh = await captureBackgroundSnapshot({ cwd, configPath, envFile: systemdBackgroundSnapshot.dotenvPath,
-          env: startupEnvironment, operationalEnvironmentPolicy: "systemd" });
-        if (fresh.triggerInputsFingerprint !== systemdBackgroundSnapshot.triggerInputsFingerprint) {
-          throw new Error("Cron or Webhook startup inputs changed. Run `mono-agent restart` from a terminal.");
-        }
-        runtimeInputs = await materializeBackgroundRuntimeInputs({ snapshot: fresh, cwd, env: startupEnvironment,
-          operationalEnvironmentPolicy: "systemd" });
-        backgroundSnapshot = fresh;
-      } catch (error) {
-        process.stderr.write(ui.errorLine(`Systemd worker could not freeze its startup snapshot: ${error instanceof Error ? error.message : String(error)}`));
-        return 1;
-      }
-    }
+    // systemd boots with the current trigger inputs, without switching its
+    // config, Identity/Soul/MCP, or reply-protection paths to private copies.
+    const systemdTriggers = systemdBackgroundSnapshot === undefined ? undefined
+      : await captureStartupTriggerInputs({ cwd, jsonPath: configPath, env: startupEnvironment }).catch(() => undefined);
+    const triggerConfigs = runtimeInputs?.triggerConfigs ?? systemdTriggers?.configs;
     const preflightEnvironment = runtimeInputs?.environment ?? startupEnvironment;
     const pre = await ensureStartable(args, preflightEnvironment, {
+      ...(triggerConfigs === undefined ? {} : { triggerConfigs }),
       ...(runtimeInputs === undefined
         ? {}
         : {
@@ -585,6 +580,7 @@ async function runForeground(
     }
     const appOptions = {
       activityTracker,
+      ...(triggerConfigs === undefined ? {} : { triggerConfigs }),
       cwd,
       configPath,
       dotenvPath: foregroundDotenvPath(cwd, args, backgroundSnapshot),
@@ -598,11 +594,23 @@ async function runForeground(
       ...(restartAuthority === undefined ? {} : { restartAuthority }),
       ...(restartLatch === undefined ? {} : { canWriteCredentials: () => restartLatch.exitCode === 0 }),
     };
+    const workerIdentity = { pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
+    try {
+      if (runtimeInputs !== undefined) await publishLoadedTriggerProof(runtimeInputs.observedSnapshot, workerIdentity);
+      else if (systemdBackgroundSnapshot !== undefined && systemdTriggers !== undefined) {
+        const key = await loadBackgroundSnapshotKey(configPath);
+        await publishLoadedTriggerProof({
+          ...backgroundSnapshotForMetadata(systemdBackgroundSnapshot),
+          triggerInputsFingerprint: captureTriggerInputFingerprint(systemdTriggers, key),
+          ...(systemdTriggers.refusal === undefined ? {} : { triggerInputsRefused: true as const }),
+        }, workerIdentity);
+      }
+    } catch { process.stderr.write(ui.errorLine("Could not record this worker's trigger proof.")); }
     app = managedRuntime === undefined
       ? await startMonoAgentApp(appOptions)
       : await startVerifiedManagedMonoAgentApp(appOptions, managedRuntime,
         managedSettingsTarget && restartInputs !== undefined && restartAuthority !== undefined && backgroundSnapshot !== undefined
-          ? managedSettingsWorker(restartInputs, restartAuthority, backgroundSnapshot) : undefined);
+          ? managedSettingsWorker(restartInputs, restartAuthority, runtimeInputs?.observedSnapshot ?? backgroundSnapshot) : undefined);
 
     if (managedSettingsTarget && restartInputs !== undefined && backgroundSnapshot !== undefined
       && app.traceabilityStatus.kind === "running" && app.channelStatus("tui").kind === "running") {

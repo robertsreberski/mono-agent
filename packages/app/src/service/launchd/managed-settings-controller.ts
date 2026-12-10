@@ -1,3 +1,4 @@
+import { readLoadedTriggerProof } from "../background/loaded-trigger-proof.js";
 import { captureSettingsTriggerInputs, captureTriggerInputFingerprint } from "../../setup/settings-trigger-inputs.js";
 import { hasCredentialFence } from "../../setup/channel-credential-fence.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -143,8 +144,12 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     try { observed = await observe(label); } catch { return { result: ineligible("protocol_unavailable") }; }
     if (observed === undefined) return { result: ineligible("not_managed") };
     if (observed.info.workerPid !== identity.pid || !isAlive(identity.pid)) return { result: ineligible("target_unverified") };
-    const loaded = backgroundSnapshotFromMetadata(source.metadata);
-    if (loaded?.triggerInputsFingerprint === undefined || !sameBackgroundSnapshot(loaded, resolveApprovedBackgroundSnapshot(observed.anchor))) return { result: ineligible("target_unverified") };
+    const core = backgroundSnapshotFromMetadata(source.metadata);
+    if (core === undefined) return { result: ineligible("target_unverified") };
+    const loaded = await readLoadedTriggerProof(core, identity, home);
+    const approved = resolveApprovedBackgroundSnapshot(observed.anchor);
+    if (loaded.triggerInputsFingerprint === undefined || loaded.triggerInputsRefused
+      || !sameBackgroundSnapshot(loaded, approved)) return { result: ineligible("target_unverified") };
     const durable = await observed.capture();
     if (!sameBackgroundSnapshot(durable.snapshot, loaded)) return { result: ineligible("pending_settings") };
     return { result: eligible, observed, loaded, versions: durable.inputVersions };
@@ -276,7 +281,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     if (slot.digest !== record.save.backupDigest || slot.backup.intendedSha256 !== record.save.configDigest) return NO_RECOVERY("backup_changed");
     const prior = Buffer.from(slot.backup.previousBase64, "base64");
     const snapshot = decodeBackgroundSnapshot(record.binding.loadedSnapshot);
-    if (snapshot.triggerInputsFingerprint === undefined || record.save.expectedTriggerInputsFingerprint === undefined) return NO_RECOVERY("target_changed");
+    if (snapshot.triggerInputsFingerprint === undefined || snapshot.triggerInputsRefused || record.save.expectedTriggerInputsFingerprint === undefined) return NO_RECOVERY("target_changed");
     const [, ino, n, mtime, ctime, mode] = snapshot.configFingerprint.split(":");
     if (ino === undefined || n === undefined || mtime === undefined || ctime === undefined || mode === undefined || prior.length > MAX_CONFIG_BYTES) return NO_RECOVERY("prior_invalid");
     const proofKey = await loadBackgroundSnapshotKey(path, { homeDir: home });
