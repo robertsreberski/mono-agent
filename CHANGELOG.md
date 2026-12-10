@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Lead web notifications with the conversation title and call out questions
+  that need input. Replace older alerts for the same conversation, clear read
+  alerts where the browser allows it, and keep cancelled runs quiet.
+
 - Add the managed clone: a private, built checkout you prepare at
   `~/.mono-agent/updates/source/repo` is recognized by its own CLI, enrolled
   from a trusted origin when no update policy exists, and updated in place on

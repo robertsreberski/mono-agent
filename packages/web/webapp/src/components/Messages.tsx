@@ -1,4 +1,5 @@
 import { compactionFailureDetail, compactionSuccessDetail } from "../manual-compaction";
+import { dismissThreadNotifications } from "../notification-dismissal";
 import { shortModelName } from "./route-label";
 import { ModelMarkers } from "./ModelMarkers";
 import { isConversationMarker } from "../conversation-markers";
@@ -619,6 +620,7 @@ function AskUserTool({
     try {
       const response = await api.submitAsk(threadId, snapshot.interactionId, answers);
       if (!response.accepted) throw new Error(response.code === "invalid_answer" ? "Please complete every question." : "This question is no longer active.");
+      if (response.snapshot?.status !== "pending") void dismissThreadNotifications(threadId, { inputOnly: true });
       if (response.snapshot !== undefined) replaceAsk?.(toolCallId, response.snapshot);
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Could not submit the answer.");

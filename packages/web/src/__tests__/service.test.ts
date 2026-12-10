@@ -3349,8 +3349,8 @@ describe("WebService", () => {
     const askEvent = service.store.webPushEventByLogicalKey("ask:ask-1");
     expect(askEvent).toMatchObject({
       kind: "input.required",
-      title: "Agent One needs input",
-      body: "Deploy: Ship the release?",
+      title: `❓ ${service.store.getThread(thread.id)?.title}`,
+      body: "Needs your answer: Ship the release?",
     });
     expect(JSON.stringify(askEvent)).not.toContain("private framing");
     expect(JSON.stringify(askEvent)).not.toContain("Ship now");

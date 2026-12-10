@@ -37,7 +37,7 @@ describe("Web Push service worker", () => {
             title: "Agent replied",
             body: "Plain\u2060 preview\u00AD\u034F\uFFF9",
             navigate: "https://attacker.example/escape",
-            tag: "mono-agent-event",
+            tag: "mono-agent-thread-thread-1",
             data: { eventId: "event-1", kind: "response.ready", threadId: "thread-1" },
           },
         }),
@@ -48,7 +48,8 @@ describe("Web Push service worker", () => {
 
     expect(showNotification).toHaveBeenCalledWith("Agent replied", expect.objectContaining({
       body: "Plain preview",
-      tag: "mono-agent-event",
+      tag: "mono-agent-thread-thread-1",
+      renotify: true,
       icon: "/icon-192.png",
       badge: "/badge-96.png",
       data: expect.objectContaining({
@@ -57,6 +58,9 @@ describe("Web Push service worker", () => {
         url: "https://console.example.test/?thread=thread-1",
       }),
     }));
+
+    expect(postMessage).toHaveBeenCalledWith({ type: "mono-agent:notification-shown", threadId: "thread-1" });
+    postMessage.mockClear();
 
     let clickWork: Promise<unknown> | undefined;
     const close = vi.fn();

@@ -23,9 +23,11 @@ self.addEventListener("push", (event) => {
     const data = isRecord(notification.data) ? notification.data : {};
     const threadId = typeof data.threadId === "string" ? data.threadId : undefined;
     const navigate = sameOriginNavigate(notification.navigate, threadId);
+    const tag = boundedText(notification.tag, `mono-agent-${Date.now()}`);
     await self.registration.showNotification(title, {
       body,
-      tag: boundedText(notification.tag, `mono-agent-${Date.now()}`),
+      tag,
+      renotify: threadId !== undefined && tag === `mono-agent-thread-${threadId}`,
       silent: notification.silent === true,
       icon: "/icon-192.png",
       // Android renders `badge` from the alpha channel alone, so it must be a
@@ -39,6 +41,16 @@ self.addEventListener("push", (event) => {
         url: navigate,
       },
     });
+    if (threadId !== undefined) {
+      // The focused console might already be reading this thread when a push
+      // arrives too late to acknowledge. Let the page recheck its reading state.
+      try {
+        const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+        for (const client of windows) client.postMessage({ type: "mono-agent:notification-shown", threadId });
+      } catch {
+        // Notification was shown; notifying an open page is only best effort.
+      }
+    }
   })());
 });
 
@@ -99,12 +111,14 @@ function sameOriginNavigate(value, threadId) {
 
 function boundedText(value, fallback) {
   if (typeof value !== "string") return fallback;
-  const text = value
+  let text = value
     .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")
     .replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
   if (!text) return fallback;
+  // Preserve the formatter's fixed warning glyph, not arbitrary selectors.
+  if (value.startsWith("⚠️ ") && text.startsWith("⚠ ")) text = `⚠️ ${text.slice(2)}`;
   const points = [...text];
   return points.length <= 180 ? text : `${points.slice(0, 179).join("").trimEnd()}…`;
 }

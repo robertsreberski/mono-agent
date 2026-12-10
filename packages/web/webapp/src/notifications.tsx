@@ -1,5 +1,6 @@
 import { routeWriteState } from "./mobile-history";
-import { webPushPreview } from "../../src/push-preview";
+import { formatNotification, notificationThreadTag } from "../../src/notification-format";
+import { dismissThreadNotifications, isConsoleFocused, NOTIFICATION_SHOWN_MESSAGE_TYPE } from "./notification-dismissal";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { NotificationsContext, useNotifications, type NotificationFeedback, type NotificationPreference } from "./notifications-context";
 import { api, ApiError } from "./api";
@@ -63,23 +64,27 @@ export const responseArrivals = (
     : [{ thread, turnId }];
 });
 
-export const responsePreview = (detail: ThreadDetail, turnId: string): string | undefined => {
+export const responseNotification = (
+  detail: ThreadDetail,
+  turnId: string,
+  agentLabel?: string,
+  multipleAgents = false,
+) => {
   const message = [...detail.messages].reverse().find(
     (candidate) =>
       candidate.turnId === turnId &&
       candidate.role === "assistant" &&
       candidate.status === "complete",
   );
-  const text = message?.parts
-    .flatMap((part) => part.type === "text" ? [part.text] : [])
-    .join(" ");
-  return text ? webPushPreview(text, "") : undefined;
+  return formatNotification({
+    kind: "response.ready",
+    threadTitle: detail.thread.title,
+    agentLabel,
+    multipleAgents,
+    triggerKind: detail.thread.trigger?.kind,
+    parts: message?.parts ?? [],
+  });
 };
-
-export const responseNotificationTitle = (agentLabel: string, thread: ThreadSummary): string =>
-  thread.trigger === undefined
-    ? `${agentLabel} replied`
-    : `${agentLabel} · ${thread.trigger.kind.toUpperCase()}`;
 
 const pageNotificationsSupported = (): boolean =>
   window.isSecureContext === true &&
@@ -408,6 +413,29 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
     return () => window.removeEventListener("storage", syncCleanup);
   }, []);
 
+  const visibleThreadId = store.conversationVisible ? store.selectedThread?.id : undefined;
+  useEffect(() => {
+    if (!visibleThreadId) return;
+    let current = true;
+    const canDismiss = () => current && isConsoleFocused();
+    const dismiss = () => { void dismissThreadNotifications(visibleThreadId, { canDismiss }); };
+    const onShown = (event: MessageEvent) => {
+      if (event.data?.type === NOTIFICATION_SHOWN_MESSAGE_TYPE && event.data.threadId === visibleThreadId) dismiss();
+    };
+    // Selection alone does not mean the chat is on screen (for example on a
+    // phone's Dashboard). Also recheck when an in-flight push arrives late.
+    dismiss();
+    window.addEventListener("focus", dismiss);
+    document.addEventListener("visibilitychange", dismiss);
+    navigator.serviceWorker?.addEventListener("message", onShown);
+    return () => {
+      current = false;
+      window.removeEventListener("focus", dismiss);
+      document.removeEventListener("visibilitychange", dismiss);
+      navigator.serviceWorker?.removeEventListener("message", onShown);
+    };
+  }, [visibleThreadId]);
+
   useEffect(() => {
     const onPending = (event: Event) => {
       if (!pushActive || document.visibilityState !== "visible" || !document.hasFocus()) return;
@@ -478,7 +506,7 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
         pushActive ||
         !optedIn || !wantsNotifications() ||
         !permissionGranted() ||
-        (document.visibilityState === "visible" && document.hasFocus())
+        isConsoleFocused()
       ) continue;
 
       const agent = store.agents.find((candidate) => candidate.sourceId === arrival.thread.sourceId);
@@ -486,22 +514,25 @@ export function NotificationsProvider({ children }: { readonly children: ReactNo
         try {
           const detail = await api.thread(arrival.thread.id);
           const registration = await readyServiceWorker();
-          if (!wantsNotifications() || !permissionGranted()) return;
-          const tag = `mono-agent-turn-${arrival.turnId}`;
-          if ((await registration.getNotifications({ tag })).length > 0) return;
-          if (!wantsNotifications() || !permissionGranted()) return;
+          const tag = notificationThreadTag(arrival.thread.id);
+          const canNotify = () => wantsNotifications() && permissionGranted() && !isConsoleFocused()
+            && previousRuns.current?.get(arrival.thread.id)?.id === arrival.turnId;
+          if (!canNotify()) return;
+          const existing = await registration.getNotifications({ tag });
+          if (existing.some((notification) => notification.data?.turnId === arrival.turnId) || !canNotify()) return;
+          const formatted = responseNotification(detail, arrival.turnId, agent?.label, store.agents.length > 1);
+          if (!formatted) return;
           const target = new URL(window.location.href);
           target.searchParams.set("thread", arrival.thread.id);
-          await registration.showNotification(
-            responseNotificationTitle(agent?.label ?? "mono-agent", arrival.thread),
-            {
-              body: responsePreview(detail, arrival.turnId) ?? `Response ready in ${arrival.thread.title}.`,
-              tag,
-              icon: "/icon-192.png",
-              badge: "/badge-96.png",
-              data: { threadId: arrival.thread.id, url: target.href },
-            },
-          );
+          const options: NotificationOptions & { readonly renotify: true } = {
+            body: formatted.body,
+            tag,
+            renotify: true,
+            icon: "/icon-192.png",
+            badge: "/badge-96.png",
+            data: { threadId: arrival.thread.id, turnId: arrival.turnId, url: target.href },
+          };
+          await registration.showNotification(formatted.title, options);
         } catch {
           dispatchNotice("The response arrived, but its notification could not be shown.");
         }
