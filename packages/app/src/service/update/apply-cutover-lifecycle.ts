@@ -191,6 +191,8 @@ export interface AgentCutoverLifecycleInput extends AgentRunningBuildInput {
   /** Pause before the one re-read of an agent that looks not loaded (default 1 s). */
   readonly settleMs?: number;
   readonly sleep?: (ms: number) => Promise<void>;
+  /** Tests: read an owner-private plist (default: the real, verified read). */
+  readonly readPlist?: (path: string) => Promise<{ readonly contents: string }>;
 }
 
 /**
@@ -263,14 +265,15 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
     return { main: paths.plistPath, helper: join(paths.launchAgentsDir, `${deriveLaunchdMaintenanceLabel(label)}.plist`) };
   };
   const plistBytes = async (path: string): Promise<string> => {
-    try { return (await readOwnerPrivateLaunchdPlist(path)).contents; } catch (error) {
+    try { return (await (input.readPlist ?? readOwnerPrivateLaunchdPlist)(path)).contents; } catch (error) {
       return (error as { code?: unknown }).code === "ENOENT" ? "absent" : `unreadable:${errorText(error)}`;
     }
   };
-  /** Both plists on disk: the stop evidence a move records and a retry must match. */
+  /** Both plists: the stop and replacement evidence a move records and a retry must match. */
+  const digestOf = (main: string, helper: string): string => createHash("sha256").update(JSON.stringify([main, helper])).digest("hex");
   const definitionOf = async (label: string): Promise<string> => {
     const files = plistPaths(label);
-    return createHash("sha256").update(JSON.stringify([await plistBytes(files.main), await plistBytes(files.helper)])).digest("hex");
+    return digestOf(await plistBytes(files.main), await plistBytes(files.helper));
   };
   /** Loaded state, loaded definition and both plists: what "the service the update planned" means. */
   const identityOf = async (label: string): Promise<string> => {
@@ -319,8 +322,9 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
           if (definition === undefined) return "its loaded definition could not be read; restart it once with `mono-agent restart` from its folder";
         } else {
           if (options.stopped !== true) return "it stopped after it was inspected";
-          // Stopped by an earlier attempt of this operation: only exactly the definitions it stopped are started again.
-          if (options.stoppedDefinition !== undefined && await definitionOf(label) !== options.stoppedDefinition) {
+          // Stopped by an earlier attempt of this operation: only exactly the definitions it
+          // stopped, or the replacement it wrote (a refused bootstrap keeps that), start again.
+          if (options.definitions !== undefined && options.definitions.length > 0 && !options.definitions.includes(await definitionOf(label))) {
             return { changed: "its definitions changed since this update stopped it" };
           }
           // Left stopped by an earlier failed update: its on-disk definition is the planned one.
@@ -375,7 +379,7 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
         preserveDefinitionsOnFailure: true,
         restorePriorPairOnFailure: true,
         lifecycleLockWaitMs: lockWaitMs,
-        // Immediately before the stop, under the same lock: the same owner and the same evidence.
+        // Under the same lock, before anything is staged or stopped: the same owner and the same evidence.
         verifyUnchanged: async () => {
           const owner = await input.verifyOwned(agent.label);
           if (owner?.kind === "unprovable") {
@@ -384,21 +388,25 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
           }
           changed = owner?.detail ?? (await identityOf(agent.label) === agent.identity
             ? undefined : "its loaded state, definition or owner changed since the update planned it");
-          if (changed !== undefined || hooks?.beforeStop === undefined) return changed;
-          // The durable stop evidence, still under the lock: if it cannot be recorded, nothing is stopped.
+          return changed;
+        },
+        // The durable stop evidence, at the stop itself (after staging and every
+        // other preparation): if it cannot be recorded, nothing is stopped.
+        ...(hooks?.beforeStop === undefined ? {} : { beforeFirstStop: async () => {
           try {
-            await hooks.beforeStop(await definitionOf(agent.label));
+            await hooks.beforeStop!(await definitionOf(agent.label));
           } catch (error) {
             unprovable = `its stop could not be recorded (${errorText(error)})`;
-            return unprovable;
+            throw error;
           }
-          return undefined;
-        },
+        } }),
+        // The replacement this update writes: a refused bootstrap keeps it, and a retry accepts it.
+        ...(hooks?.replaced === undefined ? {} : { beforeDefinitionsWritten: async (main: string, helper: string) => {
+          await hooks.replaced!(digestOf(main, helper));
+        } }),
       });
       if (!result.ok) {
-        if (result.reason === "superseded" && unprovable !== undefined) {
-          return { ok: false, detail: `${unprovable}; it was not stopped` };
-        }
+        if (unprovable !== undefined) return { ok: false, detail: `${unprovable}; it was not stopped` };
         if (result.reason === "superseded") return { ok: false, skipped: true, detail: changed ?? "it changed since the update planned it" };
         // The lifecycle's own error line (✗ …), not its trailing recovery hints.
         const lines = errors.flatMap((text) => text.split("\n")).map((line) => line.trim()).filter((line) => line.length > 0);

@@ -380,6 +380,13 @@ trust model:
   because nothing retains it for the clone before then. A guard that finds
   no unfinished move reads the policy again, since the commit binds the
   policy before the move's journal ends.
+- **Stop evidence.** Under each member's lifecycle lock, immediately
+  before its first launchd change (after staging), the move journals a
+  digest of the definitions it stops. It also journals the replacement
+  definitions it publishes, before writing them. A retry starts a member
+  that was left stopped only from exactly one of those two. A refused
+  bootstrap keeps the replacement, so the retry starts it instead of
+  skipping the member.
 - **Recovery.** A failure before any stop sets the partial clone aside and
   keeps the policy; the owner removes `~/.mono-agent/updates/source` before
   the next move. After a stop, the move stays interrupted until the owner

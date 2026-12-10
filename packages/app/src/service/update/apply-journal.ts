@@ -123,6 +123,12 @@ export interface ApplyServiceEntry {
    * stays with the entry. A move retries an absent member only with it.
    */
   readonly stoppedDefinition?: string;
+  /**
+   * The digest of the replacement definitions this operation wrote for the
+   * service (the latest attempt's), recorded immediately before writing them.
+   * A refused bootstrap keeps them, so a retry accepts them too.
+   */
+  readonly replacementDefinition?: string;
   readonly detail?: string;
 }
 
@@ -262,9 +268,10 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
   const ids = new Set<string>();
   for (const service of value.services as unknown[]) {
     if (!isObject(service)
-      || !hasOnlyKeys(service, ["id", "kind", "label", "state", "updatedAt"], ["previousPid", "newPid", "newProcessStartedAt", "wasRunning", "stoppedDefinition", "detail"])
+      || !hasOnlyKeys(service, ["id", "kind", "label", "state", "updatedAt"], ["previousPid", "newPid", "newProcessStartedAt", "wasRunning", "stoppedDefinition", "replacementDefinition", "detail"])
       || (service.wasRunning !== undefined && service.wasRunning !== true)
       || (service.stoppedDefinition !== undefined && (typeof service.stoppedDefinition !== "string" || !/^[0-9a-f]{64}$/u.test(service.stoppedDefinition)))
+      || (service.replacementDefinition !== undefined && (typeof service.replacementDefinition !== "string" || !/^[0-9a-f]{64}$/u.test(service.replacementDefinition)))
       || (service.newProcessStartedAt !== undefined && (typeof service.newProcessStartedAt !== "string"
         || service.newProcessStartedAt.length === 0 || service.newProcessStartedAt.length > 64 || CONTROL.test(service.newProcessStartedAt)
         || service.newPid === undefined))
@@ -365,8 +372,10 @@ export function withApplyPhase(
 
 /** Replaces (or adds) the entry; its stop evidence, once recorded, is kept. */
 export function withApplyService(journal: ApplyJournal, input: ApplyServiceEntry): ApplyJournal {
-  const evidence = input.stoppedDefinition ?? journal.services.find((service) => service.id === input.id)?.stoppedDefinition;
-  const kept = evidence === undefined ? input : { ...input, stoppedDefinition: evidence };
+  const existing = journal.services.find((service) => service.id === input.id);
+  const stopped = input.stoppedDefinition ?? existing?.stoppedDefinition;
+  const replacement = input.replacementDefinition ?? existing?.replacementDefinition;
+  const kept = { ...input, ...(stopped === undefined ? {} : { stoppedDefinition: stopped }), ...(replacement === undefined ? {} : { replacementDefinition: replacement }) };
   const entry = kept.detail === undefined ? kept : { ...kept, detail: boundedDetail(kept.detail) };
   const services = journal.services.some((service) => service.id === entry.id)
     ? journal.services.map((service) => (service.id === entry.id ? entry : service))

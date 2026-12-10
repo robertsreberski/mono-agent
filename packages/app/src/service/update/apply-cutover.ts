@@ -112,19 +112,26 @@ export interface ApplyCutoverDeps {
    */
   readonly prepareAgent: (label: string, options: {
     readonly stopped: boolean;
-    /** The stop evidence an earlier attempt of this operation recorded: a stopped definition must still be exactly it. */
-    readonly stoppedDefinition?: string;
+    /**
+     * The definitions an earlier attempt of this operation stopped and the
+     * replacement it wrote: a stopped definition must still be exactly one of them.
+     */
+    readonly definitions?: readonly string[];
   }) => Promise<PreparedAgentRestart | ChangedAgent | string>;
   /** Stage the candidate closure once for every prepared agent and the console. Returns a reason on failure. */
   readonly stageCandidate: (agents: readonly PreparedAgentRestart[]) => Promise<string | undefined>;
   /**
    * The existing `mono-agent restart` lifecycle with the candidate CLI
    * (graceful stop, rewrite, start, wait ready). `beforeStop` runs under the
-   * agent's lifecycle lock, after the unchanged re-proof and immediately
-   * before the stop, with the digest of the definitions being stopped; if it
-   * throws, nothing is stopped.
+   * agent's lifecycle lock immediately before the first launchd change, with
+   * the digest of the definitions being stopped; if it throws, nothing is
+   * stopped. `replaced` runs immediately before the replacement definitions
+   * are written, with their digest; if it throws, nothing is written.
    */
-  readonly restartAgent: (agent: PreparedAgentRestart, hooks?: { readonly beforeStop?: (definition: string) => Promise<void> }) => Promise<AgentRestartResult>;
+  readonly restartAgent: (agent: PreparedAgentRestart, hooks?: {
+    readonly beforeStop?: (definition: string) => Promise<void>;
+    readonly replaced?: (definition: string) => Promise<void>;
+  }) => Promise<AgentRestartResult>;
   /** Current launchd worker PID of a label (after the restart). */
   readonly workerPid: (label: string) => Promise<number | undefined>;
   readonly processStartedAt: (pid: number) => Promise<string | undefined>;
@@ -185,11 +192,14 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
 
   // 0. Every selected service is listed `pending` before anything happens
   //    (keeping any stop evidence an earlier attempt of this operation recorded).
-  const stoppedDefinitions = new Map<string, string>();
+  const stoppedDefinitions = new Map<string, readonly string[]>();
   {
     const start = at();
     await deps.mutate((journal) => {
-      for (const entry of journal.services) if (entry.stoppedDefinition !== undefined) stoppedDefinitions.set(entry.label, entry.stoppedDefinition);
+      for (const entry of journal.services) {
+        const evidence = [entry.stoppedDefinition, entry.replacementDefinition].filter((digest): digest is string => digest !== undefined);
+        if (evidence.length > 0) stoppedDefinitions.set(entry.label, evidence);
+      }
       let next = withApplyPhase(journal, "cutover:preflight", start);
       for (const service of services) next = withApplyService(next, entryFor(service, "pending", start, wasRunning(service.label)));
       for (const label of selectedNotRunning) {
@@ -255,7 +265,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     let result: PreparedAgentRestart | ChangedAgent | string;
     try {
       const evidence = stopped === true ? stoppedDefinitions.get(service.label) : undefined;
-      result = await deps.prepareAgent(service.label, { stopped: stopped === true, ...(evidence === undefined ? {} : { stoppedDefinition: evidence }) });
+      result = await deps.prepareAgent(service.label, { stopped: stopped === true, ...(evidence === undefined ? {} : { definitions: evidence }) });
     } catch (error) {
       result = errorText(error);
     }
@@ -306,6 +316,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
       result = await deps.restartAgent(prepared.get(service.label)!, {
         // Under the agent's lifecycle lock, immediately before the stop: the durable stop evidence.
         beforeStop: async (definition) => { await setState(deps, service, "restarting", { ...before, stoppedDefinition: definition }); },
+        replaced: async (definition) => { await setState(deps, service, "restarting", { ...before, replacementDefinition: definition }); },
       });
     } catch (error) {
       result = { ok: false, detail: errorText(error) };

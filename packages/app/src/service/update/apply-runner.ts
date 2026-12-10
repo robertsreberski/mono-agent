@@ -134,6 +134,21 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
   if (environment === undefined) {
     return await finish(false, `the ${stopped ? "recorded" : "loaded"} web definition environment could not be read; nothing was changed`, carried);
   }
+  /** The console's definition evidence: its record binding and definition environment. */
+  const definitionOf = (bound: NonNullable<Awaited<ReturnType<WebReplacementDeps["readWebBinding"]>>>, env: Record<string, string>): string => createHash("sha256").update(JSON.stringify([bound, env])).digest("hex");
+  if (stopped) {
+    // Left down by an earlier attempt of this operation: start only exactly
+    // what it stopped, or the replacement it published, never anything else.
+    // Read through this operation's own journal access (an unchanged mutation).
+    const entry = (await record((journal) => journal)).services.find((service) => service.id === WEB_SERVICE_ID);
+    const evidence = [entry?.stoppedDefinition, entry?.replacementDefinition].filter((digest): digest is string => digest !== undefined);
+    if (evidence.length > 0 && !evidence.includes(definitionOf(binding, environment))) {
+      const at = deps.now().toISOString();
+      const changed = "its record or definition changed since this update stopped it";
+      await record((journal) => withApplyService(journal, webEntry(at, "skipped-changed", { ...carried, detail: boundedDetail(`left untouched: ${changed}`) })));
+      return { ok: false, skipped: true, detail: changed };
+    }
+  }
   mark("web-inspected");
   const startedAt = deps.now().toISOString();
   // From here the console was running (or an earlier update left it down mid-replacement):
@@ -160,9 +175,7 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
     ...(deps.currentCliPath === undefined ? {} : { currentCliPath: deps.currentCliPath }),
     ...(deps.ensureManagedRuntime === undefined ? {} : { ensureManagedRuntime: deps.ensureManagedRuntime }),
     ...(deps.lifecycleLockWaitMs === undefined ? {} : { lifecycleLockWaitMs: deps.lifecycleLockWaitMs }),
-    // Under the web lifecycle lock, immediately before the stop: re-prove the
-    // console unchanged, then record the stop evidence (the definition being
-    // stopped). If it cannot be recorded, nothing is stopped.
+    // Under the web lifecycle lock, before anything is staged or stopped: re-prove the console unchanged.
     verifyUnchanged: async () => {
       const verdict = await deps.verifyUnchanged?.();
       if (typeof verdict === "object") {
@@ -173,20 +186,27 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
         superseded = verdict;
         return superseded;
       }
+      return undefined;
+    },
+    // Still under the lock, at the stop itself (after staging): the durable stop
+    // evidence, the definition being stopped. If it cannot be recorded, nothing is stopped.
+    beforeStop: async () => {
       try {
-        const definition = createHash("sha256").update(JSON.stringify([binding, environment])).digest("hex");
         const at = deps.now().toISOString();
-        await record((journal) => withApplyService(journal, webEntry(at, "restarting", { ...ran, stoppedDefinition: definition })));
-        return undefined;
+        await record((journal) => withApplyService(journal, webEntry(at, "restarting", { ...ran, stoppedDefinition: definitionOf(binding, environment) })));
       } catch (error) {
         unprovable = `its stop could not be recorded (${error instanceof Error ? error.message : String(error)})`;
-        return unprovable;
+        throw error;
       }
     },
     onStep: (step: WebReplacementStep) => { mark(`web-lifecycle:${step}`); },
     onMainLaunchBoundary: async () => {
       const at = deps.now().toISOString();
-      await record((journal) => withApplyPhase(journal, "web:launch-boundary", at));
+      // The replacement just published (record and definition): kept if its launch fails, so a retry accepts it.
+      const published = await deps.readWebBinding();
+      const publishedEnvironment = await deps.onDiskWebEnvironment?.();
+      const replacement = published === undefined || publishedEnvironment === undefined ? {} : { replacementDefinition: definitionOf(published, publishedEnvironment) };
+      await record((journal) => withApplyPhase(withApplyService(journal, webEntry(at, "restarting", { ...ran, ...replacement })), "web:launch-boundary", at));
       launchBoundary = true;
     },
   });

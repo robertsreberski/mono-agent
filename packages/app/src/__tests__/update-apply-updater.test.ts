@@ -15,8 +15,8 @@ import {
   writeApplyJournal,
 } from "../service/update/apply-journal.js";
 import { readUpdateHoldRecord, writeUpdateHold } from "../service/update/apply-hold.js";
-import type { ApplyJournal } from "../service/update/apply-journal.js";
-import { applyRetryLabels } from "../service/update/apply-journal.js";
+import type { ApplyJournal, ApplyServiceEntry } from "../service/update/apply-journal.js";
+import { applyRetryLabels, withApplyService } from "../service/update/apply-journal.js";
 import {
   admitUpdaterJob,
   authenticateUpdaterRunner,
@@ -613,14 +613,20 @@ describe("web console replacement", () => {
     expect(read.kind === "valid" && read.journal.services).toMatchObject([{ id: "web", state: "skipped-changed", previousPid: 777 }]);
   });
 
-  it("records the console's stop evidence under its lifecycle lock before the stop, and stops nothing without it", async () => {
+  it("records the console's stop evidence under its lifecycle lock at the stop itself, and stops nothing without it", async () => {
     const paths = await runningOperation();
     let evidenceBeforeStop: string | undefined;
+    let evidenceAfterReproof: string | undefined;
     let pid = 777;
     const result = await replaced(deps(paths, {
       webPid: () => pid,
+      onDiskWebEnvironment: async () => ({ PATH: "/usr/bin:/bin", NEW: "1" }),
       restartWeb: async (_options, policy) => {
         if (await policy.verifyUnchanged?.() !== undefined) return 1;
+        // The re-proof records nothing: staging may still fail without any stop.
+        const proved = await readApplyJournal(paths);
+        evidenceAfterReproof = proved.kind === "valid" ? proved.journal.services.find((service) => service.id === "web")?.stoppedDefinition : undefined;
+        await policy.beforeStop?.();
         const read = await readApplyJournal(paths);
         evidenceBeforeStop = read.kind === "valid" ? read.journal.services.find((service) => service.id === "web")?.stoppedDefinition : undefined;
         await policy.onMainLaunchBoundary?.();
@@ -628,8 +634,11 @@ describe("web console replacement", () => {
         return 0;
       },
     }));
+    expect(evidenceAfterReproof).toBeUndefined();
     expect(evidenceBeforeStop).toMatch(/^[0-9a-f]{64}$/u);
-    expect(result.journal.services).toMatchObject([{ id: "web", state: "new", stoppedDefinition: evidenceBeforeStop }]);
+    // The published replacement is journaled at the launch boundary too (a retry accepts it).
+    expect(result.journal.services).toMatchObject([{ id: "web", state: "new", stoppedDefinition: evidenceBeforeStop, replacementDefinition: expect.stringMatching(/^[0-9a-f]{64}$/u) }]);
+    expect(result.journal.services[0]!.replacementDefinition).not.toBe(evidenceBeforeStop);
 
     const failing = await runningOperation();
     let stopped = false;
@@ -639,10 +648,50 @@ describe("web console replacement", () => {
         if (read.kind === "valid" && change(read.journal).services.some((service) => service.stoppedDefinition !== undefined)) throw new Error("No space left on device");
         return await mutateApplyJournalLocked(path, operationId, change);
       },
-      restartWeb: async (_options, policy) => (await policy.verifyUnchanged?.() !== undefined ? 1 : (stopped = true, 0)),
+      restartWeb: async (_options, policy) => {
+        if (await policy.verifyUnchanged?.() !== undefined) return 1;
+        try { await policy.beforeStop?.(); } catch { return 1; }
+        stopped = true;
+        return 0;
+      },
     }));
     expect(stopped).toBe(false);
     expect(outcome).toMatchObject({ ok: false, detail: expect.stringMatching(/stop could not be recorded/u) });
+  });
+
+  it("starts a console an earlier attempt left down only from what it stopped or published", async () => {
+    const down = async (journalEvidence: Partial<ApplyServiceEntry>, onDisk: Record<string, string>) => {
+      const paths = await runningOperation();
+      await mutateApplyJournalLocked(paths, "op-0123456789", (current) => withApplyService(current, {
+        id: "web", kind: "web", label: "com.mono-agent-web", state: "failed", updatedAt: AT.toISOString(), wasRunning: true, ...journalEvidence,
+      }));
+      let started = false;
+      let pid: number | undefined;
+      const result = await replaced(deps(paths, {
+        runner: async () => (pid === undefined ? ABSENT : { code: 0, stdout: `\tpid = ${String(pid)}\n`, stderr: "" }),
+        onDiskWebEnvironment: async () => onDisk,
+        restartWeb: async (_options, policy) => {
+          if (await policy.verifyUnchanged?.() !== undefined) return 1;
+          await policy.beforeStop?.();
+          await policy.onMainLaunchBoundary?.();
+          started = true;
+          pid = 888;
+          return 0;
+        },
+      }), { stopped: true });
+      return { started, result };
+    };
+    // Evidence from a first attempt (the published replacement): capture its digest.
+    const first = await down({}, { PATH: "/usr/bin:/bin", NEW: "1" });
+    const replacement = first.result.journal.services[0]!.replacementDefinition!;
+    expect(replacement).toMatch(/^[0-9a-f]{64}$/u);
+    // The kept replacement is on disk: accepted.
+    expect((await down({ stoppedDefinition: "0".repeat(64), replacementDefinition: replacement }, { PATH: "/usr/bin:/bin", NEW: "1" })).started).toBe(true);
+    // Something else is on disk: left untouched and skipped as changed.
+    const changed = await down({ stoppedDefinition: "0".repeat(64), replacementDefinition: replacement }, { PATH: "/usr/bin:/bin", OTHER: "1" });
+    expect(changed.started).toBe(false);
+    expect(changed.result.outcome).toMatchObject({ ok: false, skipped: true, detail: expect.stringMatching(/changed since this update stopped it/u) });
+    expect(changed.result.journal.services).toMatchObject([{ id: "web", state: "skipped-changed" }]);
   });
 
   it("a console left down whose ownership cannot be re-proved before the start fails (never skipped as changed) and stays marked for retry", async () => {

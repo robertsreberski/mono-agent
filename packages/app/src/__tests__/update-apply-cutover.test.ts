@@ -415,6 +415,12 @@ function realLifecycleCutover(host: ReturnType<typeof fakeAgentHost>, p: ApplyPl
     resolvePackages: async () => [],
     sleep: async () => undefined,
     verifyOwned: async () => undefined,
+    // The stop and replacement evidence digests the plists this fake host keeps.
+    readPlist: async (path) => {
+      const contents = host.files.get(path);
+      if (contents === undefined) throw Object.assign(new Error("absent"), { code: "ENOENT" });
+      return { contents };
+    },
     ...extra,
   });
   const deps: ApplyCutoverDeps = {
@@ -584,20 +590,51 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     expect(cutover.journal().services.find((service) => service.id === ALPHA)?.stoppedDefinition).toBeUndefined();
   });
 
-  it("starts a member an earlier attempt stopped only from exactly the definitions it stopped", async () => {
+  it("starts a member an earlier attempt stopped only from exactly the definitions it stopped or wrote", async () => {
     const host = fakeAgentHost(ALPHA, { neverReady: true });
     const first = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
     expect(await runApplyCutover(first.deps)).toMatchObject({ ok: false, service: ALPHA });
-    const evidence = first.journal().services.find((service) => service.id === ALPHA)?.stoppedDefinition;
-    expect(evidence).toMatch(/^[0-9a-f]{64}$/u);
+    const entry = first.journal().services.find((service) => service.id === ALPHA)!;
+    expect(entry.stoppedDefinition).toMatch(/^[0-9a-f]{64}$/u);
     expect(host.main.loaded).toBe(false);
     const lifecycle = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
-    // The restored previous pair is exactly what was stopped: it passes the evidence check and goes on to
-    // read its on-disk definition (which this fake host keeps only in memory).
-    expect(await lifecycle.deps.prepareAgent(ALPHA, { stopped: true, stoppedDefinition: evidence! })).toMatch(/stopped definition could not be read/u);
+    // An unready replacement is stopped with its definitions kept: the replacement digest accepts them, and
+    // the check goes on to read the on-disk definition (the real reader; this fake host keeps plists in memory).
+    expect(await lifecycle.deps.prepareAgent(ALPHA, { stopped: true, definitions: [entry.stoppedDefinition!, entry.replacementDefinition!] }))
+      .toMatch(/stopped definition could not be read/u);
     // Different definitions on disk: changed since this update stopped it, never started.
-    expect(await lifecycle.deps.prepareAgent(ALPHA, { stopped: true, stoppedDefinition: "0".repeat(64) }))
+    expect(await lifecycle.deps.prepareAgent(ALPHA, { stopped: true, definitions: ["0".repeat(64)] }))
       .toEqual({ changed: "its definitions changed since this update stopped it" });
+  });
+
+  it("accepts its own replacement a refused main bootstrap kept: the retry starts it instead of skipping it as changed", async () => {
+    const host = fakeAgentHost(ALPHA, { refuseMainBootstrap: true });
+    const first = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    expect(await runApplyCutover(first.deps)).toMatchObject({ ok: false, service: ALPHA });
+    const entry = first.journal().services.find((service) => service.id === ALPHA)!;
+    // The replacement pair stays on disk (helper loaded, main refused), and both digests are journaled.
+    expect(host.files.get(host.target.paths.plistPath)).not.toBe(host.OLD_MAIN);
+    expect(host.main.loaded).toBe(false);
+    expect(entry.stoppedDefinition).toMatch(/^[0-9a-f]{64}$/u);
+    expect(entry.replacementDefinition).toMatch(/^[0-9a-f]{64}$/u);
+    expect(entry.replacementDefinition).not.toBe(entry.stoppedDefinition);
+    const retry = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    // Only the stop digest: the kept replacement reads as changed (the reviewed failure).
+    expect(await retry.deps.prepareAgent(ALPHA, { stopped: true, definitions: [entry.stoppedDefinition!] }))
+      .toEqual({ changed: "its definitions changed since this update stopped it" });
+    // With the replacement digest it passes the evidence check (and reads its on-disk definition).
+    expect(await retry.deps.prepareAgent(ALPHA, { stopped: true, definitions: [entry.stoppedDefinition!, entry.replacementDefinition!] }))
+      .not.toEqual({ changed: "its definitions changed since this update stopped it" });
+  });
+
+  it("records the stop evidence at the stop itself: a failure in staging or preparation records nothing", async () => {
+    const host = fakeAgentHost(ALPHA);
+    const failing = { ...host, deps: { ...host.deps, ensureManagedRuntime: async () => { throw new Error("runtime staging failed"); } } };
+    const cutover = realLifecycleCutover(failing, plan({ agents: [ALPHA], console: false }));
+    // The cohort staging happens before the restart; let it pass, so the lifecycle's own staging is what fails.
+    expect(await runApplyCutover({ ...cutover.deps, stageCandidate: async () => undefined })).toMatchObject({ ok: false, service: ALPHA });
+    expect(host.calls.filter((call) => call[0] === "bootout")).toEqual([]);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)?.stoppedDefinition).toBeUndefined();
   });
 
   it("a move proves the clone's controls in the staged closure's declared capabilities, before any stop", async () => {

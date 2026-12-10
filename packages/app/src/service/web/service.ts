@@ -225,6 +225,12 @@ export interface WebReplacementApplyPolicy {
    * planned, and the lifecycle returns without any change.
    */
   readonly verifyUnchanged?: () => Promise<string | undefined>;
+  /**
+   * Called under the web lifecycle lock immediately before the first launchd
+   * change (the helper's, then the worker's stop), after staging and every
+   * other preparation. If it throws, nothing is stopped.
+   */
+  readonly beforeStop?: () => Promise<void>;
   /** Wait up to this long for the web lifecycle lock (the console's helper holds it during a pass) instead of refusing. */
   readonly lifecycleLockWaitMs?: number;
 }
@@ -581,6 +587,13 @@ export async function startWebBackground(
     }
     if (previous !== undefined && previous.helperInputs === undefined) {
       previous = { ...previous, helperInputs };
+    }
+    if (apply?.beforeStop !== undefined) {
+      try {
+        await apply.beforeStop();
+      } catch (error) {
+        return await fail("Could not record the stop; nothing was stopped", error);
+      }
     }
     const helperWasLoaded = helper.loaded;
     if (helper.loaded) {
