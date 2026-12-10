@@ -376,6 +376,10 @@ trust model:
   move ends, any CLI but the clone's (including npm's `mono-agent`) is
   refused on a member the move already moved or is moving, under that
   member's lifecycle lock, so it cannot be taken back before the commit.
+  The clone's own `stop` of such a member is refused too until the commit,
+  because nothing retains it for the clone before then. A guard that finds
+  no unfinished move reads the policy again, since the commit binds the
+  policy before the move's journal ends.
 - **Recovery.** A failure before any stop sets the partial clone aside and
   keeps the policy; the owner removes `~/.mono-agent/updates/source` before
   the next move. After a stop, the move stays interrupted until the owner

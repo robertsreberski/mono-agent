@@ -11,6 +11,7 @@ import { startWebBackground, stopWebBackground } from "../service/web/service.js
 import {
   MANAGED_CLONE_LAYOUT_REFUSAL,
   MANAGED_CLONE_MOVE_REFUSAL,
+  MANAGED_CLONE_MOVE_STOP_REFUSAL,
   MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL,
   MANAGED_CLONE_UNVERIFIABLE_REFUSAL,
   managedCloneLifecycleGuard,
@@ -26,7 +27,7 @@ import { HANDOFF_PLAN_SCHEMA } from "../service/update/handoff-plan.js";
 import type { HandoffPlan } from "../service/update/handoff-plan.js";
 import { MANAGED_CLONE_LIFECYCLE_REFUSAL, managedClonePaths } from "../service/update/managed-clone.js";
 import type { WebRecordBinding, WebRecordRead } from "../service/update/inventory.js";
-import { ensurePrivateUpdatesDirectory, updatePaths } from "../service/update/policy.js";
+import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths } from "../service/update/policy.js";
 import { createUpdateFixture } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -448,8 +449,12 @@ describe("managed clone lifecycle guard — an unresolved move under the npm pol
       await moving(h, [member]);
       for (const command of ["start", "restart", "stop", "reset"] as const) {
         expect(await h.guard(h.npmCli, AGENT, command)).toEqual({ kind: "refused", message: MANAGED_CLONE_MOVE_REFUSAL });
+      }
+      for (const command of ["start", "restart", "reset"] as const) {
         expect(await h.guard(managedClonePaths(h.f.home).cliPath, AGENT, command)).toEqual({ kind: "allowed" });
       }
+      // Nothing can retain a moved member for the clone before the commit, so even the clone's stop waits for it.
+      expect(await h.guard(managedClonePaths(h.f.home).cliPath, AGENT, "stop")).toEqual({ kind: "refused", message: MANAGED_CLONE_MOVE_STOP_REFUSAL });
       // Members the move has not touched yet, and other labels, stay with the npm CLI.
       expect(await h.guard(h.npmCli, "com.mono-agent.other-0123abcd", "restart")).toEqual({ kind: "not-applicable" });
       expect(h.launchctl).not.toHaveBeenCalled();
@@ -475,6 +480,33 @@ describe("managed clone lifecycle guard — an unresolved move under the npm pol
     expect(await h.guard(h.npmCli, AGENT, "restart")).toEqual({ kind: "not-applicable" });
     mkdirSync(managedClonePaths(h.f.home).container, { recursive: true, mode: 0o700 });
     expect(await h.guard(h.npmCli, AGENT, "restart")).toEqual({ kind: "refused", message: MANAGED_CLONE_UNVERIFIABLE_REFUSAL });
+  });
+
+  it("re-reads the policy when the journal it reads ended after an npm policy read (a commit in between)", async () => {
+    const h = host();
+    const agent = h.addAgent("atlas", h.cloneCli);
+    await moving(h, [{ id: agent, kind: "agent", label: agent, state: "new", updatedAt: MOVE_AT }], "terminal");
+    const npmRead = await readUpdatePolicy(updatePaths(h.f.home));
+    expect(npmRead).toMatchObject({ kind: "valid", policy: { sourceKind: "npm-install" } });
+    // The commit binds the policy, then ends the journal: the guard's first policy read saw npm.
+    clonePolicy(h);
+    let reads = 0;
+    const readPolicy: typeof readUpdatePolicy = async (paths) => { reads += 1; return reads === 1 ? npmRead : await readUpdatePolicy(paths); };
+    const decision = await managedCloneLifecycleGuard({
+      homeDir: h.f.home, callerCli: h.npmCli, label: agent, command: "restart", uid: 501, git: h.f.env().git!,
+      ownership: { launchctl: h.launchctl, webRecordRead: async () => ({ kind: "absent" }) }, readPolicy,
+    });
+    // 5a's guard decides: the label points to the clone, so another CLI is refused.
+    expect(decision).toEqual({ kind: "refused", message: MANAGED_CLONE_LIFECYCLE_REFUSAL });
+    expect(reads).toBe(2);
+    // Without a commit in between (the policy is still npm), the ended move protects nothing.
+    reads = 0;
+    const steady: typeof readUpdatePolicy = async () => { reads += 1; return npmRead; };
+    expect(await managedCloneLifecycleGuard({
+      homeDir: h.f.home, callerCli: h.npmCli, label: agent, command: "restart", uid: 501, git: h.f.env().git!,
+      ownership: { launchctl: h.launchctl, webRecordRead: async () => ({ kind: "absent" }) }, readPolicy: steady,
+    })).toEqual({ kind: "not-applicable" });
+    expect(reads).toBe(2);
   });
 
   it("never reads the journal under an ordinary checkout policy", async () => {
