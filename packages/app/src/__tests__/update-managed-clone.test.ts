@@ -213,7 +213,7 @@ describe("managed clone — enrollment and status", () => {
     expect(status.status.enrollment).toBe("mismatch");
     expect(status.detail.enrollmentDetail).toContain(other.packageRoot);
     // A live npm enrollment is not replaced either, even at the fixed clone path.
-    const npm = join(f.root, "npm", "node_modules", "@mono-agent", "app");
+    const npm = join(f.home, "npm", "node_modules", "@mono-agent", "app");
     mkdirSync(npm, { recursive: true });
     f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: npm, checkoutPath: undefined, channel: "stable", trustedUpstreams: DEFAULT_TRUSTED_UPSTREAMS });
     await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).rejects.toThrow(npm);
@@ -278,7 +278,12 @@ describe("managed clone — enrollment and status", () => {
     // Another checkout's legacy binding is not this install's enrollment.
     const other = ordinary();
     f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "existing-checkout", packageRoot: undefined, checkoutPath: other.checkout });
-    await expect(changeUpdatePolicy(f.env(), { channel: "stable" })).rejects.toThrow(/does not record an install binding/u);
+    const legacyElsewhere = await readHostUpdateStatus(f.env());
+    expect(legacyElsewhere.detail.enrollmentDetail).toContain(other.checkout);
+    expect(legacyElsewhere.detail.enrollmentDetail).toContain("Use that checkout");
+    expect(legacyElsewhere.detail.enrollmentDetail).not.toContain("remove");
+    expect(JSON.stringify(legacyElsewhere.status)).not.toContain(other.checkout);
+    await expect(changeUpdatePolicy(f.env(), { channel: "stable" })).rejects.toThrow(other.checkout);
     expect(JSON.parse(readFileSync(updatePaths(f.home).policyPath, "utf8"))).toMatchObject({ checkoutPath: other.checkout });
   });
 

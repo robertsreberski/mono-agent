@@ -31,7 +31,7 @@ const OP = "op-0123456789abcdef";
 async function npmHost(channel: "nightly" | "stable" = "nightly") {
   const f = createUpdateFixture();
   cleanups.push(f.cleanup);
-  const npmRoot = join(f.root, "global", "lib", "node_modules", "@mono-agent", "app");
+  const npmRoot = join(f.home, "global", "lib", "node_modules", "@mono-agent", "app");
   mkdirSync(join(npmRoot, "dist"), { recursive: true });
   writeFileSync(join(npmRoot, "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version: STARTING_VERSION })}\n`);
   writeFileSync(join(npmRoot, "dist", "cli.js"), "");

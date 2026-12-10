@@ -1,5 +1,6 @@
-import { lstat, realpath } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { constants } from "node:fs";
+import { access, lstat, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { installerGenerationAtRoot, verifiedInstallerGeneration } from "./install.js";
 import type { DetectedInstall } from "./install.js";
@@ -23,14 +24,17 @@ function boundPackageRoot(policy: UpdatePolicy): string | undefined {
  * A missing entry beneath a canonical directory proves absence. ENOENT on the
  * whole path alone does not: it can also mean an intermediate dangling symlink.
  * Walk back to the first existing entry; a symlink, non-directory, unresolved
- * path or permission failure cannot authorize replacement. Require the same
- * device as the state directory: a missing mount is not proof of removal.
+ * path or permission failure cannot authorize replacement. The first existing
+ * ancestor must be within the canonical account home and on the same device as
+ * the state directory: a missing external mount is not proof of removal.
  */
 async function incumbentPackageMissing(policy: UpdatePolicy, paths: UpdatePaths): Promise<boolean> {
   const root = boundPackageRoot(policy);
   if (root === undefined) return false;
+  const home = await realpath(paths.home).catch(() => undefined);
+  if (home === undefined) return false;
   let path = root;
-  while (true) {
+  while (withinHome(home, path)) {
     try {
       const stats = await lstat(path);
       if (path === root || !stats.isDirectory() || await realpath(path).catch(() => undefined) !== path) return false;
@@ -42,6 +46,12 @@ async function incumbentPackageMissing(policy: UpdatePolicy, paths: UpdatePaths)
       path = parent;
     }
   }
+  return false;
+}
+
+function withinHome(home: string, path: string): boolean {
+  const fromHome = relative(home, path);
+  return !isAbsolute(fromHome) && fromHome !== ".." && !fromHome.startsWith(`..${sep}`);
 }
 
 type IncumbentBinding =
@@ -59,11 +69,25 @@ export async function assessIncumbentBinding(policy: UpdatePolicy, install: Dete
       // absence may we rely on its recorded layout and surviving root.
       const prior = await (missing ? installerGenerationAtRoot : verifiedInstallerGeneration)(policy.packageRoot);
       if (prior?.root === current.root) {
-        return { kind: "same-installer", incumbentMissing: missing, newer: current.createdAt > prior.createdAt };
+        const newer = current.createdAt > prior.createdAt;
+        if (newer || missing) return { kind: "same-installer", incumbentMissing: missing, newer };
       }
     }
   }
   return { kind: missing ? "missing" : "different" };
+}
+
+const MANUAL_POLICY_RECOVERY = "First confirm that no other install controls the services, "
+  + "then remove `~/.mono-agent/updates/policy.json` by hand and retry.";
+
+async function readableCanonicalDirectory(path: string): Promise<boolean> {
+  try {
+    if (!(await lstat(path)).isDirectory() || await realpath(path) !== path) return false;
+    await access(path, constants.R_OK | constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Owner-facing only. The HTTP boundary uses fixed, path-free messages. */
@@ -74,8 +98,11 @@ export async function enrolledInstallMismatch(
   binding?: IncumbentBinding,
 ): Promise<string> {
   if (policy.packageRoot === undefined) {
-    return "The update policy does not record an install binding. First confirm that no other install controls the services, "
-      + "then remove `~/.mono-agent/updates/policy.json` by hand and retry.";
+    const checkout = policy.checkoutPath;
+    if (checkout !== undefined && await readableCanonicalDirectory(checkout)) {
+      return `The legacy update policy names the checkout at ${checkout}. Use that checkout to run the command.`;
+    }
+    return `The update policy does not record a usable install binding. ${MANUAL_POLICY_RECOVERY}`;
   }
   const assessed = binding ?? await assessIncumbentBinding(policy, install, paths);
   const selectChannel = "Run `mono-agent update status --channel <stable|nightly>` from this install";
@@ -84,14 +111,11 @@ export async function enrolledInstallMismatch(
     return `${absent}This is ${assessed.newer ? "a newer" : "another"} copy of the same installer. ${selectChannel} to rebind it and keep its settings.`;
   }
   if (assessed.kind === "missing") return `The enrolled install no longer exists. ${selectChannel} to take over.`;
-  const message = publicErrorMessage("policy_install_mismatch");
   const root = boundPackageRoot(policy);
-  if (root === undefined) return message;
-  try {
-    if (!(await lstat(root)).isDirectory() || await realpath(root) !== root) return message;
-  } catch {
-    return message;
+  if (root === undefined || !await readableCanonicalDirectory(root)) {
+    return `Could not find or read the enrolled package at ${policy.packageRoot}. ${MANUAL_POLICY_RECOVERY}`;
   }
+  const message = publicErrorMessage("policy_install_mismatch");
   const clone = await managedCloneBinding(paths.home, { kind: "valid", policy });
   if (clone !== undefined) {
     try {

@@ -184,7 +184,7 @@ describe("update policy", () => {
 
   it("replaces a provably missing checkout only on an explicit write, retaining host overrides but not install opt-outs", async () => {
     const f = fixture();
-    const removed = join(f.root, "removed-checkout");
+    const removed = join(f.home, "removed-checkout");
     f.writePolicy({
       schema: "mono-agent.update-policy.v2",
       checkoutPath: removed,
@@ -255,7 +255,7 @@ describe("update policy", () => {
 
   it("keeps settings when an explicit write rebinds two verified generations under the same root", async () => {
     const f = fixture();
-    const root = join(f.root, "installer");
+    const root = join(f.home, "installer");
     const first = f.env({ packageRoot: generation(root, 1) });
     const second = f.env({ packageRoot: generation(root, 2, { nested: true }) });
     await changeUpdatePolicy(first, { channel: "nightly", autoCheck: false, allowConsoleApply: false });
@@ -274,9 +274,28 @@ describe("update policy", () => {
     expect((await readHostUpdateStatus(second)).status.enrollment).toBe("enrolled");
   });
 
+  it("refuses an older generation over a live newer one, but can rebind after it is gone", async () => {
+    const f = fixture();
+    const root = join(f.home, "installer");
+    const older = f.env({ packageRoot: generation(root, 1) });
+    const newer = f.env({ packageRoot: generation(root, 2) });
+    await changeUpdatePolicy(newer, { channel: "nightly", autoCheck: false, allowConsoleApply: false });
+    const before = readFileSync(policyPath(f));
+    const { detail } = await readHostUpdateStatus(older);
+    expect(detail.enrollmentDetail).toContain(newer.packageRoot);
+    expect(detail.enrollmentDetail).not.toContain("--channel");
+    await expect(changeUpdatePolicy(older, { channel: "stable" })).rejects.toThrow(newer.packageRoot);
+    expect(readFileSync(policyPath(f))).toEqual(before);
+
+    rmSync(join(root, "releases", generationName(2)), { recursive: true });
+    expect(await changeUpdatePolicy(older, { channel: "stable" })).toMatchObject({
+      enrolled: false, policy: { packageRoot: older.packageRoot, autoCheck: false, allowConsoleApply: false },
+    });
+  });
+
   it("retains installer settings after a proven same-root generation was pruned", async () => {
     const f = fixture();
-    const root = join(f.root, "installer");
+    const root = join(f.home, "installer");
     const first = f.env({ packageRoot: generation(root, 1) });
     const second = f.env({ packageRoot: generation(root, 2) });
     await changeUpdatePolicy(first, { channel: "nightly", autoCheck: false, allowConsoleApply: false });
@@ -289,7 +308,7 @@ describe("update policy", () => {
 
   it("does not inherit settings from a missing generation of a different installer root", async () => {
     const f = fixture();
-    const root = join(f.root, "installer");
+    const root = join(f.home, "installer");
     const first = f.env({ packageRoot: generation(root, 1) });
     const second = f.env({ packageRoot: generation(join(f.root, "other"), 2) });
     await changeUpdatePolicy(first, { channel: "nightly", autoCheck: false, allowConsoleApply: false });
@@ -310,13 +329,33 @@ describe("update policy", () => {
     const before = readFileSync(policyPath(f));
     const report = await readHostUpdateStatus(f.env());
     expect(report.detail.enrollmentDetail).not.toContain("--channel");
-    await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).rejects.toThrow(/Use the enrolled install/u);
+    await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).rejects.toThrow(/Could not find or read the enrolled package/u);
+    expect(readFileSync(policyPath(f))).toEqual(before);
+  });
+
+  it("does not take an unmounted prefix outside home as missing even when its parent is on the home device", async () => {
+    const f = fixture();
+    // Sibling of home with a shared path prefix, modeling an external mount parent on the same device.
+    const mountParent = `${f.home}-volumes`;
+    const mount = join(mountParent, "external");
+    const incumbent = npmPackage(mount);
+    await changeUpdatePolicy(f.env({ packageRoot: incumbent }), { channel: "stable" });
+    rmSync(mount, { recursive: true });
+    expect(statSync(mountParent).dev).toBe(statSync(updatePaths(f.home).directory).dev);
+    const before = readFileSync(policyPath(f));
+    const { status, detail } = await readHostUpdateStatus(f.env());
+    expect(status.enrollment).toBe("mismatch");
+    expect(detail.enrollmentDetail).toContain(incumbent);
+    expect(detail.enrollmentDetail).toMatch(/Could not find or read the enrolled package.*confirm that no other install controls the services.*remove .*policy\.json.*by hand/u);
+    expect(detail.enrollmentDetail).not.toContain("--channel");
+    expect(JSON.stringify(status)).not.toContain(incumbent);
+    await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).rejects.toThrow(incumbent);
     expect(readFileSync(policyPath(f))).toEqual(before);
   });
 
   it.each(["other-root", "missing", "forged", "public", "symlink"] as const)("refuses installer equivalence for %s", async (variant) => {
     const f = fixture();
-    const root = join(f.root, "installer");
+    const root = join(f.home, "installer");
     const first = f.env({ packageRoot: generation(root, 1) });
     const second = f.env({ packageRoot: variant === "other-root" ? generation(join(f.root, "other"), 2) : generation(root, 2, { manifest: variant }) });
     await changeUpdatePolicy(first, { channel: "nightly" });
@@ -330,14 +369,18 @@ describe("update policy", () => {
 
   it.skipIf(process.getuid?.() === 0)("does not confuse permission failure with a missing incumbent", async () => {
     const f = fixture();
-    const prefix = join(f.root, "incumbent");
+    const prefix = join(f.home, "incumbent");
     const first = f.env({ packageRoot: npmPackage(prefix) });
     await changeUpdatePolicy(first, { channel: "stable" });
     const before = readFileSync(policyPath(f));
     chmodSync(prefix, 0o000);
     try {
       expect(() => lstatSync(first.packageRoot)).toThrow(/EACCES/u);
-      await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).rejects.toThrow(/Use the enrolled install/u);
+      const { detail, status } = await readHostUpdateStatus(f.env());
+      expect(detail.enrollmentDetail).toContain(first.packageRoot);
+      expect(detail.enrollmentDetail).toMatch(/confirm that no other install controls the services.*policy\.json.*by hand/u);
+      expect(JSON.stringify(status)).not.toContain(first.packageRoot);
+      await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).rejects.toThrow(first.packageRoot);
       expect(readFileSync(policyPath(f))).toEqual(before);
     } finally {
       chmodSync(prefix, 0o700);
@@ -346,14 +389,14 @@ describe("update policy", () => {
 
   it.each(["package", "ancestor"])("does not confuse a dangling %s symlink with absence", async (location) => {
     const f = fixture();
-    const prefix = join(f.root, "incumbent");
+    const prefix = join(f.home, "incumbent");
     const root = npmPackage(prefix);
     await changeUpdatePolicy(f.env({ packageRoot: root }), { channel: "stable" });
     const before = readFileSync(policyPath(f));
     const path = location === "package" ? root : prefix;
     rmSync(path, { recursive: true });
     symlinkSync(join(f.root, "nowhere"), path);
-    await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).rejects.toThrow(/Use the enrolled install/u);
+    await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).rejects.toThrow(/Could not find or read the enrolled package/u);
     expect(readFileSync(policyPath(f))).toEqual(before);
   });
 
