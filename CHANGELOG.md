@@ -4,6 +4,7 @@
 
 - Fix source installs and updates that use standalone pnpm so the release-age
   policy check runs with the native executable.
+- Fix builds from source when your npm configuration uses a custom registry.
 
 ## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
 
