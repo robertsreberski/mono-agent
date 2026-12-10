@@ -3,7 +3,14 @@ import { basename, dirname } from "node:path";
 import process from "node:process";
 
 import type { BuildIdentity } from "@mono-agent/contracts";
-import type { WebHostUpdate, WebHostUpdateAdapter, WebHostUpdateApplyDecision, WebHostUpdateError, WebHostUpdateStatus } from "@mono-agent/web";
+import type {
+  WebHostUpdate,
+  WebHostUpdateAdapter,
+  WebHostUpdateApplyDecision,
+  WebHostUpdateError,
+  WebHostUpdateOperation,
+  WebHostUpdateStatus,
+} from "@mono-agent/web";
 
 import { APPLY_IN_PROGRESS, applyFromConsole, CONSOLE_APPLY_UNSUPPORTED, createCachedUpdaterProbe, readConsoleApplyOperation, UPDATE_NOT_READY } from "./console-apply.js";
 import {
@@ -44,7 +51,14 @@ import type {
  * Reads: `status()` serves an adapter-owned in-memory snapshot, replaced
  * after each check and refreshed in the background at most once per TTL
  * (stale-while-revalidate, single-flight). A refresh that overlapped a check
- * never publishes. No git or launchctl process runs for status reads.
+ * never publishes. No git or launchctl process runs for status reads, except
+ * once after an operation ends: the first progress read that sees an
+ * operation this console serves ended (per journal write) marks every
+ * snapshot whose read started earlier as outdated, because the operation
+ * commits (a move binds the policy to the managed clone) before its journal
+ * ends. The next status read waits for a snapshot read after that point. A
+ * move's replacement console builds its first snapshot before the commit,
+ * and would otherwise keep reporting the pre-commit install.
  * Apply re-proves this console before admission; progress reads the updater's
  * durable journal, not the cached status snapshot. Concurrent progress reads
  * share one read and briefly reuse the updater probe for an unchanged journal.
@@ -202,7 +216,11 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
 
   let env: HostUpdateEnvironment | undefined;
   let unsupported: WebHostUpdate | undefined;
-  let snapshot: { readonly at: number; readonly update: WebHostUpdate } | undefined;
+  /** `ended`: the value of `endedSeen` when the snapshot's read started. */
+  let snapshot: { readonly at: number; readonly update: WebHostUpdate; readonly ended: number } | undefined;
+  /** Bumped when progress first sees an ended operation (per journal write); `lastEnded` is its key. */
+  let endedSeen = 0;
+  let lastEnded: string | undefined;
   /** Bumped when a check starts or finishes: a refresh that overlapped one never publishes. */
   let checkEpoch = 0;
   /** Start order of checks, and the latest-started check that has published. */
@@ -226,10 +244,11 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     if (checkRuns.size > 0) return Promise.resolve(false);
     refreshing ??= (async () => {
       const epoch = checkEpoch;
+      const ended = endedSeen;
       try {
         const status = (await engine.read(ready)).status;
         if (closed || epoch !== checkEpoch) return false;
-        snapshot = { at: clock(), update: toUpdate(status) };
+        snapshot = { at: clock(), update: toUpdate(status), ended };
         return true;
       } catch {
         // Keep serving the last snapshot; the next expired read queues another refresh.
@@ -262,6 +281,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     const run = (async (): Promise<CheckReply> => {
       checkEpoch += 1;
       const started = ++checkStarts;
+      const ended = endedSeen;
       try {
         const outcome = await engine.check(ready, { trigger });
         if (closed) throw new Error("The console host-update adapter is closed.");
@@ -270,7 +290,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
         // snapshot of a check that started later; the caller still gets its own.
         if (started > publishedCheck) {
           publishedCheck = started;
-          snapshot = { at: clock(), update };
+          snapshot = { at: clock(), update, ended };
         }
         return { update, checkError: outcome.error === null ? null : toWebError(outcome.error) };
       } finally {
@@ -301,6 +321,29 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
         }
       })();
     }, delay);
+  };
+
+  /** Progress saw this operation ended: snapshots read before now may predate its commit. */
+  const noteEnded = (read: WebHostUpdateOperation | "unreadable" | null): void => {
+    if (read === null || read === "unreadable" || read.result === "active") return;
+    const key = `${read.operationId}\n${read.updatedAt}`;
+    if (key === lastEnded) return;
+    lastEnded = key;
+    endedSeen += 1;
+    queueRefresh();
+  };
+
+  /**
+   * Wait for a snapshot read after the last observed end. Bounded: a running
+   * check, then a refresh that started before the end, then a fresh one. A
+   * failed read keeps the last snapshot; the next status read tries again.
+   */
+  const catchUpWithEnd = async (): Promise<void> => {
+    for (let attempt = 0; attempt < 3 && !closed && snapshot !== undefined && snapshot.ended < endedSeen; attempt += 1) {
+      const running = [...checkRuns.values()];
+      if (running.length > 0) await Promise.allSettled(running);
+      else await refresh();
+    }
   };
 
   /** Verification and the first snapshot; transient failures retry with capped backoff. */
@@ -340,6 +383,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     async status() {
       if (unsupported !== undefined) return unsupported;
       if (snapshot === undefined) throw new HostUpdateNotReady();
+      if (snapshot.ended < endedSeen) await catchUpWithEnd();
       if (clock() - snapshot.at >= ttl) queueRefresh();
       return snapshot.update;
     },
@@ -373,7 +417,9 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     async operation() {
       if (unsupported !== undefined) return null;
       if (closed || env === undefined) throw new HostUpdateNotReady();
-      operationRead ??= readConsoleApplyOperation(env, updaterEnded).finally(() => { operationRead = undefined; });
+      operationRead ??= readConsoleApplyOperation(env, updaterEnded)
+        .then((read) => { noteEnded(read); return read; })
+        .finally(() => { operationRead = undefined; });
       return await operationRead;
     },
     start() {

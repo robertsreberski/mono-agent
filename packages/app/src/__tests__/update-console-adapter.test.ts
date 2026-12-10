@@ -1,9 +1,17 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import process from "node:process";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { APPLY_JOURNAL_SCHEMA, writeApplyJournal } from "../service/update/apply-journal.js";
+import type { ApplyJournal } from "../service/update/apply-journal.js";
+import { UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
 import { createConsoleHostUpdate, FIXTURE_APPLY_REFUSED, HostUpdateNotReady, toWebHostUpdateStatus } from "../service/update/console-adapter.js";
+import { HANDOFF_PLAN_SCHEMA } from "../service/update/handoff-plan.js";
+import type { HandoffPlan } from "../service/update/handoff-plan.js";
 import { changeUpdatePolicy, compareRunning, readHostUpdateStatus, rolloutFor } from "../service/update/host-update.js";
+import { managedClonePaths } from "../service/update/managed-clone.js";
+import { updatePaths } from "../service/update/policy.js";
 import type { HostUpdateEnvironment } from "../service/update/host-update.js";
 import type { HostUpdateStatus, InstallSummary, UpdateServiceEntry } from "../service/update/types.js";
 import { createUpdateFixture, fakeMetadata } from "./fixtures/update-check-fixture.js";
@@ -481,6 +489,55 @@ describe("console host-update adapter", () => {
     releaseScheduled();
     await expect.poll(() => adapter.checking()).toBe(false);
     expect(await adapter.status()).toMatchObject({ status: { channel: "stable" } });
+    adapter.stop();
+  });
+
+  it("reports the committed managed clone once progress sees the move end, though its first snapshot predates the commit", async () => {
+    // The move's replacement console: the managed clone, started while the policy still names the npm install.
+    const cloned = createUpdateFixture({ managedClone: true });
+    fixtures.push(cloned);
+    const npmRoot = npmInstall(cloned);
+    cloned.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: npmRoot, checkoutPath: undefined, channel: "nightly", trustedUpstreams: [cloned.upstream] });
+    const env = cloned.env();
+    let now = 0;
+    const queue = deferred();
+    const adapter = await started({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer, clock: () => now, defer: queue.defer,
+    });
+    const before = await adapter.status();
+    expect(before).toMatchObject({ state: "ready" });
+    expect(before.state === "ready" && before.status.install.sourceKind).not.toBe("updater-managed-clone");
+    // The move commits: the policy is bound to the clone first, then the journal ends.
+    cloned.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "updater-managed-clone", packageRoot: cloned.packageRoot, checkoutPath: cloned.checkout, channel: "nightly", trustedUpstreams: [cloned.upstream] });
+    const at = "2030-01-02T12:00:00.000Z";
+    const clone = managedClonePaths(cloned.home);
+    const plan: HandoffPlan = {
+      schema: HANDOFF_PLAN_SCHEMA, operationId: "op-0123456789abcdef",
+      npm: { packageRoot: npmRoot, cliPath: join(npmRoot, "dist", "cli.js"), version: "0.27.1" },
+      clone: { repo: clone.repo, packageRoot: clone.packageRoot, cliPath: clone.cliPath },
+      pins: { endpoint: cloned.upstream, installedVersion: "0.27.1", tagObject: "c".repeat(40), tagCommit: A, mainCommit: B },
+      tools: { node: realpathSync(process.execPath), git: realpathSync("/usr/bin/git") },
+      cohort: [{ id: "svc_web", kind: "web-console", label: "com.mono-agent-web", helperSourceGuard: null }], managedElsewhere: [], notRunning: [],
+    };
+    const journal: ApplyJournal = {
+      schema: APPLY_JOURNAL_SCHEMA, operationId: plan.operationId, checkoutPath: clone.repo, target: { channel: "nightly", commit: B },
+      handoff: { plan, progress: { stage: "transferring", attempt: 1, reservation: { source: "1:1", repo: "1:2", gitDir: "1:3" },
+        build: { pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", targetVersion: "0.28.0" } } },
+      state: "terminal", createdAt: at, updatedAt: at,
+      phases: [{ name: "submitting", at }, { name: "running", at }],
+      services: [{ id: "web", kind: "web", label: "com.mono-agent-web", state: "new", updatedAt: at, wasRunning: true }],
+      updater: { label: UPDATER_LAUNCHD_LABEL }, outcome: { result: "succeeded", at },
+    };
+    await writeApplyJournal(updatePaths(cloned.home), journal);
+    // Within the snapshot's TTL, so nothing else would refresh it.
+    now = 1;
+    expect(await adapter.operation!()).toMatchObject({ operationId: plan.operationId, kind: "move", result: "succeeded" });
+    // The next status read (even before the queued refresh runs) reports the committed clone.
+    expect(await adapter.status()).toMatchObject({ state: "ready", status: { install: { sourceKind: "updater-managed-clone" } } });
+    // Seeing the same ended journal again costs nothing more.
+    const queued = queue.queue.length;
+    await adapter.operation!();
+    expect(queue.queue.length).toBe(queued);
     adapter.stop();
   });
 
