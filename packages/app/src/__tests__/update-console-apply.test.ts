@@ -208,7 +208,7 @@ describe("console update admission", () => {
 
   it.each([
     [".mono-agent-build.json", "The host's current build could not be verified. Run mono-agent update status on the host for details."],
-    [BUILD_LOCK_FILENAME, "A build is running on the host. Wait for it to finish, then try again."],
+    [BUILD_LOCK_FILENAME, "A build is running on the host, or an interrupted build left its lock. Wait for it to finish, then try again; if it persists, run mono-agent update on the host for recovery steps."],
   ] as const)("refuses to materialize or admit if the runner source stops being attested (%s)", async (file, message) => {
     const f = await fixture();
     f.preflight.mockImplementationOnce(async (request) => {
