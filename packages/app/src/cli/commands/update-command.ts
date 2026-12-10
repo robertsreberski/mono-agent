@@ -538,7 +538,10 @@ export function renderApplyOperation(summary: ApplyOperationSummary): string {
     lines.push(`  ${buildFailureEffect(summary.lastFailedStep)}`);
     lines.push(`  ${buildFailureRecovery(summary.lastFailedStep)}`);
   }
-  if (summary.state === "submitting" || (summary.state === "terminal" && summary.result === "failed")) {
+  if (summary.state === "resumable") {
+    lines.push("  The move to the managed clone stopped after it began moving services; run `mono-agent update` to resume it.");
+  }
+  if (summary.state === "submitting" || summary.state === "resumable" || (summary.state === "terminal" && summary.result === "failed")) {
     lines.push("  runner log: ~/.mono-agent/updates/apply-runner.log");
   }
   return `${lines.join("\n")}\n`;
