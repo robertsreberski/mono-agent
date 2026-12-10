@@ -354,6 +354,15 @@ describe("console Updates screen", () => {
     }
   });
 
+  it("accepts every generated contract fixture for the progress route as-is, including a move's revision", () => {
+    const routes = fixtures.fixtures.filter((fixture) => fixture.type === "ApiHostUpdateOperation");
+    expect(routes.some((fixture) => (fixture.value as { operation: { revision?: string } | null }).operation?.revision !== undefined)).toBe(true);
+    for (const fixture of routes) {
+      const value = fixture.value as { operation: Record<string, unknown> | null };
+      expect(parseHostUpdateOperation(value)).toEqual(value.operation);
+    }
+  });
+
   it("explains an older console server (404) and an unverified controller", async () => {
     apiMock.hostUpdate.mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
     const { unmount } = render(<HostUpdatesScreen layout="split" onClose={() => undefined} />);

@@ -12758,6 +12758,10 @@
         "updatedAt": {
           "type": "string"
         },
+        "revision": {
+          "type": "string",
+          "description": "A move only: its confirmation revision (as `apply.resumeTarget.revision`). It changes on every host transition, including one between two polls that leaves the result unchanged."
+        },
         "stage": {
           "type": "string",
           "enum": [
