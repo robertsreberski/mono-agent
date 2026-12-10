@@ -308,3 +308,51 @@ export function evaluateSubsetUpdate(input) {
   if (input.consoleAfter?.servedCommit !== input.consoleBefore?.servedCommit) problems.push("the console's served build changed during the --agent update");
   return problems;
 }
+
+/**
+ * Managed-clone scenario: the hand-made clone at the fixed fixture path was
+ * enrolled by its own CLI as the managed clone, trusting the fixture upstream.
+ */
+export function evaluateManagedCloneEnrollment(input) {
+  const problems = [];
+  const policy = input.policy;
+  if (policy?.sourceKind !== "updater-managed-clone") problems.push(`the clone was enrolled as ${String(policy?.sourceKind)}, not updater-managed-clone`);
+  if (policy?.checkoutPath !== input.checkout || policy?.packageRoot !== `${input.checkout}/packages/app`) {
+    problems.push("the policy does not bind the clone at its fixed path");
+  }
+  if (policy?.channel !== "nightly") problems.push(`the clone was enrolled on ${String(policy?.channel)}, not nightly`);
+  if (policy?.trustedUpstreams?.length !== 1 || policy.trustedUpstreams[0] !== input.upstream) problems.push("the policy does not trust exactly the fixture upstream");
+  return problems;
+}
+
+/**
+ * Managed-clone scenario, after an update: the clone is on local `main` at
+ * the candidate, the plan pinned the managed clone, and it reattached a
+ * detached release exactly when one was expected.
+ */
+export function evaluateManagedCloneBranch(input) {
+  const problems = [];
+  const plan = input.journal?.plan;
+  if (plan?.sourceKind !== "updater-managed-clone") problems.push("the update's plan did not pin the managed clone");
+  if (input.expectReattach === true && plan?.reattachMain === undefined) problems.push("the update did not reattach the detached release to main");
+  if (input.expectReattach === false && plan?.reattachMain !== undefined) problems.push("the update reattached although the clone was already on main");
+  if (input.symbolicRef !== "refs/heads/main") problems.push(`the clone is on ${String(input.symbolicRef ?? "a detached HEAD")}, not local main`);
+  if (input.localMain !== input.candidate?.commit) problems.push("the clone's local main is not the candidate commit");
+  return problems;
+}
+
+/**
+ * Managed-clone scenario: a lifecycle command from another CLI on a
+ * clone-controlled service was refused with the fixed message, and the
+ * service kept running with the same PID.
+ */
+export function evaluateCloneLifecycleRefusal(input) {
+  const problems = [];
+  const output = String(input.output ?? "").replace(/\u001b\[[0-9;]*m/gu, "");
+  if (input.exitCode === 0) problems.push(`${input.what} from another CLI succeeded instead of being refused`);
+  if (!output.includes(input.message)) problems.push(`${input.what} from another CLI did not print the fixed managed-clone refusal`);
+  if (input.pidBefore === undefined || input.pidAfter !== input.pidBefore) {
+    problems.push(`${input.what} from another CLI changed the service (PID ${String(input.pidBefore)} → ${String(input.pidAfter)})`);
+  }
+  return problems;
+}

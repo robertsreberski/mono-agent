@@ -22,6 +22,9 @@ interface EvidenceModule {
   evaluateFirstUpdate(input: Record<string, unknown>): Problems;
   evaluateNothingToDo(input: Record<string, unknown>): Problems;
   evaluateSubsetUpdate(input: Record<string, unknown>): Problems;
+  evaluateManagedCloneEnrollment(input: Record<string, unknown>): Problems;
+  evaluateManagedCloneBranch(input: Record<string, unknown>): Problems;
+  evaluateCloneLifecycleRefusal(input: Record<string, unknown>): Problems;
 }
 
 const loopback = async (): Promise<LoopbackModule> =>
@@ -168,5 +171,27 @@ describe("phase-5 update proofs", () => {
     expect(evaluateSubsetUpdate(other)).toEqual([expect.stringMatching(/unselected agent was touched/u)]);
     const everything = { ...ok, journal: { ...ok.journal, plan: { selection: { agents: "all", console: true } } } };
     expect(evaluateSubsetUpdate(everything)).toEqual([expect.stringMatching(/exactly the fixture agent/u)]);
+  });
+
+  it("checks the managed clone's enrollment, its branch after each update and the other CLI's refusal", async () => {
+    const { evaluateManagedCloneEnrollment, evaluateManagedCloneBranch, evaluateCloneLifecycleRefusal } = await evidence();
+    const checkout = "/private/tmp/mono-agent-fixture-0123456789abcdef/.mono-agent/updates/source/repo";
+    const upstream = "/private/tmp/mono-agent-fixture-0123456789abcdef/upstream.git";
+    const policy = { sourceKind: "updater-managed-clone", checkoutPath: checkout, packageRoot: `${checkout}/packages/app`, channel: "nightly", trustedUpstreams: [upstream] };
+    expect(evaluateManagedCloneEnrollment({ policy, checkout, upstream })).toEqual([]);
+    expect(evaluateManagedCloneEnrollment({ policy: { ...policy, sourceKind: "existing-checkout" }, checkout, upstream })).toEqual([expect.stringMatching(/not updater-managed-clone/u)]);
+
+    const journal = { plan: { sourceKind: "updater-managed-clone", reattachMain: { from: "a".repeat(40) } } };
+    const branch = { journal, expectReattach: true, symbolicRef: "refs/heads/main", localMain: CANDIDATE.commit, candidate: CANDIDATE };
+    expect(evaluateManagedCloneBranch(branch)).toEqual([]);
+    expect(evaluateManagedCloneBranch({ ...branch, symbolicRef: undefined })).toEqual([expect.stringMatching(/not local main/u)]);
+    expect(evaluateManagedCloneBranch({ ...branch, expectReattach: false })).toEqual([expect.stringMatching(/already on main/u)]);
+    expect(evaluateManagedCloneBranch({ ...branch, journal: { plan: {} } })).toHaveLength(2);
+
+    const message = "This service is controlled by the managed clone. Use `node \"$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js\"` followed by the same command.";
+    const refusal = { what: "stop", exitCode: 1, output: `\u001b[31m✖ ${message}\u001b[39m\nNo LaunchAgent changes were made.\n`, message, pidBefore: 300, pidAfter: 300 };
+    expect(evaluateCloneLifecycleRefusal(refusal)).toEqual([]);
+    expect(evaluateCloneLifecycleRefusal({ ...refusal, exitCode: 0, pidAfter: undefined })).toHaveLength(2);
+    expect(evaluateCloneLifecycleRefusal({ ...refusal, output: "Another lifecycle command is already active." })).toEqual([expect.stringMatching(/fixed managed-clone refusal/u)]);
   });
 });
