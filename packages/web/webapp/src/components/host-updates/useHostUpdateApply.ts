@@ -6,7 +6,23 @@ import { parseApplyReply, parseHostUpdateOperation } from "../../host-update-val
 import type { DisplayUpdateOperation } from "../../host-update-validate";
 import type { HostUpdateApplyRequest } from "../../types";
 
-type Watch = { readonly expectedId?: string; readonly previousId: string | undefined; readonly until: number };
+type Watch = {
+  readonly expectedId?: string;
+  readonly previousId: string | undefined;
+  readonly until: number;
+  /**
+   * A resume keeps its operation ID: it is observed when that same operation
+   * shows a different revision (`updatedAt`) than before the confirmation.
+   */
+  readonly previousUpdatedAt?: string;
+};
+
+/** Whether `latest` is the outcome a watch waits for. */
+function watched(watch: Watch, latest: DisplayUpdateOperation | null): boolean {
+  if (latest === null) return false;
+  if (watch.previousUpdatedAt !== undefined) return latest.operationId === watch.expectedId && latest.updatedAt !== watch.previousUpdatedAt;
+  return latest.operationId === watch.expectedId || latest.operationId !== watch.previousId;
+}
 type ProgressRead = "loading" | "ready" | "offline" | "unavailable" | "unreadable";
 // Longer than the host's two-minute submission grace. Only a fresh, readable
 // journal observation may end an unconfirmed wait with "did not start".
@@ -44,7 +60,7 @@ export function useHostUpdateApply(enabled: boolean) {
         misses = 0;
         setRead("ready");
         const previous = observed.current;
-        if (watch === undefined || (latest !== null && (latest.operationId === watch.expectedId || latest.operationId !== watch.previousId))) {
+        if (watch === undefined || watched(watch, latest)) {
           if (latest?.result === "active" || (watch !== undefined && latest !== null)) currentId.current = latest?.operationId;
           observed.current = latest;
           setOperation(latest);
@@ -95,7 +111,10 @@ export function useHostUpdateApply(enabled: boolean) {
     setFeedback(undefined);
     setRequiresCheck(undefined);
     const previousId = observed.current?.operationId;
-    const observing = { previousId, until: Date.now() + OBSERVATION_LIMIT_MS };
+    const observing: Watch = {
+      previousId, until: Date.now() + OBSERVATION_LIMIT_MS,
+      ...("resume" in input ? { expectedId: input.resume.operationId, previousUpdatedAt: observed.current?.operationId === input.resume.operationId ? observed.current.updatedAt : "" } : {}),
+    };
     setWatch(observing);
     const request = new AbortController();
     const timeout = setTimeout(() => request.abort(), 120_000);

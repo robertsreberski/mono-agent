@@ -659,6 +659,23 @@ describe("console Updates screen — moving an npm host to the managed clone", (
     });
   });
 
+  it("follows a resume of the same operation by its new revision, not as an update that did not start", async () => {
+    vi.useFakeTimers();
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: moveInterrupted });
+    apiMock.applyHostUpdate.mockResolvedValue({ result: "accepted", operationId: moveInterrupted.operationId });
+    apiMock.hostUpdate.mockResolvedValue(view(resumeMove));
+    await act(async () => { render(<HostUpdatesScreen layout="split" onClose={() => undefined} />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    fireEvent.click(screen.getByRole("button", { name: "Resume move" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm resume" })); });
+    // The host records the resume: same operation, new revision, active again.
+    const resumed = { ...moveInterrupted, result: "active", recoveryRequired: undefined, updatedAt: new Date(Date.parse(moveInterrupted.updatedAt) + 5_000).toISOString() };
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: resumed });
+    await act(async () => { await vi.advanceTimersByTimeAsync(160_000); });
+    expect(screen.queryByText(/did not start/u)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Looking for update progress…" })).not.toBeInTheDocument();
+  });
+
   it("names the managed clone's CLI after a successful move", async () => {
     apiMock.hostUpdateOperation.mockResolvedValue({ operation: moveSucceeded });
     await renderWith(view({ ...upToDate, install: { ...upToDate.install, sourceKind: "updater-managed-clone" } }));

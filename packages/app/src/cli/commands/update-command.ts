@@ -435,6 +435,8 @@ async function followUpdate(env: HostUpdateEnvironment, operationId: string, say
           say(`Update ${last.outcome?.result ?? "finished"}${last.outcome?.detail === undefined ? "" : `: ${scrubCredentials(last.outcome.detail)}`}\n`);
           return last;
         }
+        // An interrupted move waits for the owner, not for this command: the caller prints how to resume.
+        if (last.state === "resumable") return last;
       }
       await new Promise((resolve) => { setTimeout(resolve, FOLLOW_POLL_MS); });
     }
