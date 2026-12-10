@@ -188,7 +188,7 @@ describe("provider-model-catalog", () => {
 
   it.each([
     ["glm-5.4", 1_000_000, ["low", "high", "max"]],
-    ["minimax-m4", 1_000_000, ["low", "medium", "high", "xhigh", "max"]],
+    ["minimax-m4", 1_000_000, ["none", "minimal", "low", "medium", "high"]],
     ["subq-savant-1.4-free", 4_194_304, ["low", "high", "max"]],
   ] as const)("advertises OpenCode Go %s in the picker and describes its route", (id, contextWindow, effortLevels) => {
     const provider = "opencode-go";

@@ -11,12 +11,12 @@ import { reasoningLevelsForPiModel, resolvePiRuntimeModel } from "../../provider
 import { retryableProviderFailureInfo } from "../../telemetry/failure.js";
 import { thinkingLevelForEffort } from "../../execution/pi/turn-runner.js";
 import { getBuiltinModel, getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
-import { checkPiProviderAuth, describePiProviderAuth, getPiBuiltinModel, listPiBuiltinModels } from "../../providers/pi/catalog.js";
+import { checkPiProviderAuth, describePiProviderAuth, getPiBuiltinModel, listPiBuiltinModels, listPiBuiltinProviders } from "../../providers/pi/catalog.js";
 import { estimateCost } from "../../telemetry/cost.js";
 
 // Exercise the real pinned chat catalog, not a mock or a copied row:
 // pricing, dispatch, advertised effort and listing must agree.
-describe("Pi 1.8.0 native model integration", () => {
+describe("Pi 1.9.0 native model integration", () => {
   const rows = [
     ["anthropic", "claude-haiku-5-5", 1_000_000, ["none", "low", "medium", "high", "xhigh", "max"], 0.1, 0.5],
     ["anthropic", "claude-opus-5-5", 1_000_000, ["low", "medium", "high", "xhigh", "max"], 4, 20],
@@ -74,6 +74,17 @@ describe("Pi 1.8.0 native model integration", () => {
     expect(listed.length).toBeGreaterThan(0);
     expect(listed.every((row) => row.type === "chat")).toBe(true);
     expect(getPiBuiltinModel("typesafe", "system-one")).toBeUndefined();
+  });
+
+  it("does not advertise Google AI Ultra without an app-owned client", () => {
+    const provider = "google-ai-ultra";
+    const model = "gemini-4-neon";
+    expect(getBuiltinModel(provider, model)).toBeDefined();
+    expect(listPiBuiltinProviders().some(({ id }) => id === provider)).toBe(false);
+    expect(listPiBuiltinModels(provider)).toEqual([]);
+    expect(getPiBuiltinModel(provider, model)).toBeUndefined();
+    expect(describePiProviderAuth(provider)).toBeUndefined();
+    expect(() => resolvePiRuntimeModel({ provider, model }, {})).toThrow(`pi model not found: ${provider}:${model}`);
   });
 
   it("rejects genuinely unknown refs instead of inventing backfill rows", () => {

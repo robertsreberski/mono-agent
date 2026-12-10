@@ -42,7 +42,7 @@ npm view @earendil-works/pi-ai@latest version exports --registry https://registr
 ## Version pins (keep them exact)
 
 - `packages/turn`: `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core`
-  at `1.8.0`.
+  at `1.9.0`.
   Pi 1.x removed the experimental upstream harness and session repository.
   The mono-agent engine owns admission, steering and storage over the installed
   `runAgentLoop`; the runtime adapter owns provider and tool integration.
@@ -114,6 +114,13 @@ npm view @earendil-works/pi-ai@latest version exports --registry https://registr
   unchanged. Pi can report non-2xx responses through `onResponse`, but that is
   not proof that streamed output began. Keep the existing response-phase
   observation and single-shot SSE policy for provider checks and summaries.
+- Pi 1.9.0 ships native OpenCode Go MiniMax M4 (Anthropic Messages) and SubQ
+  Savant 1.4 Free (Responses); retire both synthetic rows. Keep SubQ Savant
+  on implicit caching: do not send a prompt cache key or 24h retention.
+  Google AI Ultra appears in the generated chat catalog but not in
+  `builtinProviders()`; omit it from mono-agent's built-in catalog until
+  an app owns its OAuth client. Model `rank` and `label` stay outside session
+  messages. Bedrock rejects unsupported custom fetch instead of ignoring it.
 - Pi's standalone OAuth registry remains unavailable at runtime.
   `packages/turn/src/providers/pi/oauth-compat.ts` owns the compatibility
   surface over `provider.auth.oauth`; do not bypass it with private upstream
@@ -125,7 +132,7 @@ npm view @earendil-works/pi-ai@latest version exports --registry https://registr
   `resolvePiOAuthApiKey`, and `loginPiOAuth`. The model APIs return cloned
   snapshots, and the OAuth APIs do not expose Pi provider instances.
   A consumer test that still imports Pi's faux helpers must use an isolated
-  fixture or the runtime/harness exact Pi AI `1.8.0` and Pi Agent Core `1.8.0`
+  fixture or the runtime/harness exact Pi AI `1.9.0` and Pi Agent Core `1.9.0`
   compatibility pins as development-only pins; a floating
   host range can otherwise resolve a different Pi copy for its fixture.
 - Pi Core 1.0 removes AgentHarness and SessionRepo. The Pi-native adapter now
@@ -135,8 +142,8 @@ npm view @earendil-works/pi-ai@latest version exports --registry https://registr
   idle legacy v3/v4 main context with source-bound restartable staging, fsync the
   new transcript/publication before archiving the source, and cold-replay legacy files
   with open operations. Never test migration against real session directories.
-- A packed consumer should resolve Pi AI `1.8.0` from the runtime and from
-  Pi Agent Core itself. Core 1.8.0 also declares an exact Pi AI pin; the
+- A packed consumer should resolve Pi AI `1.9.0` from the runtime and from
+  Pi Agent Core itself. Core 1.9.0 also declares an exact Pi AI pin; the
   release guard still checks both actual resolution paths.
 
 Pi AI's transitive provider SDK versions are upstream-owned. Do not force

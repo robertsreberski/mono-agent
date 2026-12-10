@@ -4,8 +4,8 @@ import path from "node:path";
 import { DEPENDENCY_SECTIONS } from "./package-graph.mjs";
 
 export const PINNED_RUNTIME_DEPENDENCIES = Object.freeze({
-  "@earendil-works/pi-agent-core": "1.8.0",
-  "@earendil-works/pi-ai": "1.8.0",
+  "@earendil-works/pi-agent-core": "1.9.0",
+  "@earendil-works/pi-ai": "1.9.0",
 });
 
 export function releaseDependencyPinIssues(packages) {

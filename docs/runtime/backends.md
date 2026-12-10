@@ -84,7 +84,7 @@ change the provider's model catalog or default route. For example, Pi's
 `openai-codex` also offers `minimal`. Confirm the exact model in your selected
 provider's catalog before editing a route.
 
-Pi 1.8.0 supplies `gpt-6.2-sol` and `gpt-6.2-astra` natively on `openai`,
+Pi supplies `gpt-6.2-sol` and `gpt-6.2-astra` natively on `openai`,
 `openai-codex` and `github-copilot`. Existing OpenAI and Codex routes retain
 pricing and `context1M` eligibility. Sol costs $2/$10 and Astra $8/$40 per million
 input/output tokens; above 272K prompt tokens, input/cache rates double and
@@ -95,14 +95,15 @@ OpenCode Go offers these routes with text and image input through Pi:
 | Model route | Effort levels | Context / maximum output tokens |
 | --- | --- | --- |
 | `opencode-go:glm-5.4` | `low`, `high`, `max` | 1,000,000 / 131,072 |
-| `opencode-go:minimax-m4` | `low`, `medium`, `high`, `xhigh`, `max` | 1,000,000 / 262,144 |
+| `opencode-go:minimax-m4` | `none`, `minimal`, `low`, `medium`, `high` | 1,000,000 / 262,144 |
 | `opencode-go:subq-savant-1.4-free` | `low`, `high`, `max` | 4,194,304 / 4,194,304 |
 
-GLM-5.4 is native to Pi. Mono-agent temporarily backfills MiniMax M4 and SubQ
-Savant until the pinned Pi catalog includes their matching provider and model
-IDs. Output allowances fit within the remaining context, and Pi chat does not
-currently expose PDF input. SubQ Savant is free and in beta, but it does not
-offer zero data retention: requests may be retained and reviewed.
+All three rows are native to Pi 1.9.0. MiniMax M4 uses Anthropic Messages;
+if an existing route selects `xhigh` or `max`, choose `high` instead. SubQ
+Savant uses OpenAI Responses without explicit prompt-cache keys or extended
+retention. It is free and in beta but does not offer zero data retention:
+requests may be retained and reviewed. Output allowances fit within the
+remaining context, and Pi chat does not currently expose PDF input.
 
 Gemini 4 Neon is available through `google:gemini-4-neon` (Google AI Studio's
 Gemini API) or `github-copilot:gemini-4-neon` (depending on Copilot account

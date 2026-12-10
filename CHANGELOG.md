@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Use Pi 1.9.0's native OpenCode Go routes for MiniMax M4 and SubQ Savant 1.4
+  Free without changing their model IDs, limits, or prices. MiniMax M4 now uses
+  Anthropic Messages and offers `none` through `high` effort; replace `xhigh`
+  or `max` with `high`. SubQ Savant keeps implicit-only caching.
+
 - Lead web notifications with the conversation title and call out questions
   that need input. Replace older alerts for the same conversation, clear read
   alerts where the browser allows it, and keep cancelled runs quiet.
