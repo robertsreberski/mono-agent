@@ -88,6 +88,12 @@ export interface ApplyCutoverDeps {
   readonly now: () => Date;
   readonly mutate: (change: (journal: ApplyJournal) => ApplyJournal) => Promise<ApplyJournal>;
   readonly note?: (message: string) => void;
+  /**
+   * Journal text for a selected service that is not loaded. Default: it uses
+   * the new build when next started (an in-place update). A move leaves it
+   * on the npm installation instead.
+   */
+  readonly notRunningDetail?: string;
   /** Aborted on SIGTERM/SIGINT/SIGHUP: no new restart starts after it. */
   readonly signal?: AbortSignal;
   readonly inspectAgent: (label: string) => Promise<CutoverAgentState>;
@@ -145,6 +151,7 @@ export function isTargetBuild(build: { readonly version?: string; readonly commi
 
 export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverResult> {
   const note = (message: string): void => deps.note?.(message);
+  const notRunningDetail = deps.notRunningDetail ?? "not loaded; it uses the new build when it is next started";
   const at = (): string => deps.now().toISOString();
   const selected = (label: string): boolean => deps.plan.selection.agents === "all" || deps.plan.selection.agents.includes(label);
   const cohortServices = selectedCutoverServices(deps.plan);
@@ -168,7 +175,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
       for (const service of services) next = withApplyService(next, entryFor(service, "pending", start, wasRunning(service.label)));
       for (const label of selectedNotRunning) {
         next = withApplyService(next, { id: label, kind: "agent", label, state: "not-running", updatedAt: start,
-          detail: "not loaded; it uses the new build when it is next started" });
+          detail: notRunningDetail });
       }
       for (const label of elsewhere) {
         next = withApplyService(next, { id: label, kind: label.startsWith("com.mono-agent.") ? "agent" : "web", label,
@@ -195,7 +202,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
         toRestart.push({ service, stopped: true });
       } else if (consoleState.state === "not-running") {
         notRunning += 1;
-        await setState(deps, service, "not-running", { detail: "not loaded; it uses the new build when it is next started" });
+        await setState(deps, service, "not-running", { detail: notRunningDetail });
       } else if (consoleState.onTarget) {
         onTarget += 1;
         await setState(deps, service, "on-target", { detail: "already serves the target build" });
@@ -210,7 +217,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
       toRestart.push({ service, stopped: true });
     } else if (agent.state === "not-running") {
       notRunning += 1;
-      await setState(deps, service, "not-running", { detail: "not loaded; it uses the new build when it is next started" });
+      await setState(deps, service, "not-running", { detail: notRunningDetail });
     } else if (isTargetBuild(agent.build, deps.expectedBuild)) {
       onTarget += 1;
       await setState(deps, service, "on-target", { detail: "already runs the target build", ...(agent.pid === undefined ? {} : { previousPid: agent.pid }) });

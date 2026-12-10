@@ -268,6 +268,9 @@ async function moveRun(
   }
 }
 
+/** A move leaves a service that is not loaded on the npm installation; the managed clone's CLI moves it when it starts it. */
+const MOVE_NOT_RUNNING_DETAIL = "not loaded; not moved — it stays on the npm installation until the managed clone's CLI starts it";
+
 type ServedBuild = import("./service/update/apply-runner.js").ServedConsoleBuild;
 
 function processIsAlive(pid: number): boolean {
@@ -474,6 +477,7 @@ async function cutoverRun(input: {
   });
   return await runApplyCutover({
     plan: move?.plan ?? plan!, expectedBuild, now: () => new Date(), mutate: input.mutate, note, signal: input.signal,
+    ...(move === undefined ? {} : { notRunningDetail: MOVE_NOT_RUNNING_DETAIL }),
     ...lifecycle,
     processStartedAt,
     isAlive: processIsAlive,

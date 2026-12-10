@@ -160,6 +160,15 @@ describe("apply cutover — sequence", () => {
     expect(stateOf(fleet.journal(), BRAVO)).toBe("not-running");
   });
 
+  it("journals a not-loaded agent with the caller's text (a move leaves it on the npm installation)", async () => {
+    const fleet = fakeFleet(plan(), { states: { [BRAVO]: { state: "not-running" } } });
+    const detail = "not loaded; not moved — it stays on the npm installation until the managed clone's CLI starts it";
+    expect(await runApplyCutover({ ...fleet.deps, notRunningDetail: detail })).toMatchObject({ ok: true, notRunning: 2 });
+    for (const id of [BRAVO, "com.mono-agent.echo-0123abcd"]) {
+      expect(fleet.journal().services.find((service) => service.id === id)).toMatchObject({ state: "not-running", detail });
+    }
+  });
+
   it("a cohort preflight failure stops nothing", async () => {
     const fleet = fakeFleet(plan(), { prepare: { [CHARLIE]: "its folder does not validate (Model); run `mono-agent validate` in it" } });
     const result = await runApplyCutover(fleet.deps);
