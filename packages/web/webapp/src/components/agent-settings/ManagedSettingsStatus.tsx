@@ -9,7 +9,7 @@ export function eligibilityCopy(reason: Extract<SettingsEligibility, { available
     platform_unsupported: "The console can restart agents only on macOS for now.",
     not_managed: `${label} was not started as a background service on this Mac, so the console can't restart it.`,
     protocol_unavailable: `${label}'s version can't save and restart in one step. Update ${label} to use it.`,
-    target_unverified: `The console couldn't confirm how ${label} was started.`,
+    target_unverified: `The console couldn't verify ${label}'s startup. If it was started with an older approval, run mono-agent restart from its folder first.`,
     credential_setup_unfinished: "Restart isn’t offered while token setup is unfinished. Check Capabilities or use the owner terminal.",
     pending_settings: "An earlier save is waiting for a restart. Restart from Restart & status first.",
     controller_unavailable: `The console couldn't confirm it can bring ${label} back if a restart fails.`,

@@ -1,7 +1,7 @@
 import { dirname } from "node:path";
 import { listTraceSources, type TraceSourceListItem } from "@mono-agent/observability";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
-import { backgroundSnapshotFromMetadata, decodeBackgroundSnapshot, sameBackgroundSnapshot, type BackgroundSnapshot } from "../background/background-snapshot.js";
+import { backgroundSnapshotFromMetadata, decodeBackgroundSnapshot, sameBackgroundCoreSnapshot, type BackgroundSnapshot } from "../background/background-snapshot.js";
 import { launchdWorkerInfo } from "./launchd-worker.js";
 import type { LaunchctlRunner } from "./launchd.js";
 import { managedSettingsLifecycleTarget } from "./managed-settings-lifecycle.js";
@@ -24,7 +24,8 @@ export function managedSettingsReadyTrace(source: TraceSourceListItem | undefine
   return { sourceId: source.sourceId, pid: source.pid, startedAt: source.startedAt, snapshot };
 }
 
-/** Undo may resume a process parked at the barrier before the restore was published. */
+/** Core reconnect is independent of trigger proof. Undo may also resume a
+ * process parked at the barrier before the restore was published. */
 export function managedSettingsReconnectId(record: ManagedSettingsOperation, ready: ReadyIncarnation): string | undefined {
   const startedAt = Date.parse(ready.startedAt);
   if ((record.phase !== "restart_accepted" && record.phase !== "dispatch_started") || record.reconnected !== undefined
@@ -70,8 +71,8 @@ export async function attestManagedSettingsReady(input: {
     // new loaded definition and its ready worker must both prove that exact
     // snapshot in addition to the retained operation's fingerprint check.
     const approved = input.ownerApprovedSnapshot;
-    if (approved === undefined || !sameBackgroundSnapshot(ready.snapshot, approved)
-      || !sameBackgroundSnapshot(decodeBackgroundSnapshot(worker.definition.expectedBackgroundSnapshot), approved)) return false;
+    if (approved === undefined || !sameBackgroundCoreSnapshot(ready.snapshot, approved)
+      || !sameBackgroundCoreSnapshot(decodeBackgroundSnapshot(worker.definition.expectedBackgroundSnapshot), approved)) return false;
   }
   await managedSettingsOperationWriter.attest(input.held, record.operationId, reconnectId);
   return true;

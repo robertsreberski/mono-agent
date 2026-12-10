@@ -1,3 +1,4 @@
+import { loadedTriggerProofMatches } from "./loaded-trigger-proof.js";
 import { deferLifecycleSignals } from "../launchd/lifecycle-signal-deferral.js";
 import { pinInstallerRollbackReferences } from "../launchd/launcher-rollback-pin.js";
 import { startupApprovalDefinitionHash, type ParkedStartupApprovals } from "./approved-background-snapshot.js";
@@ -42,7 +43,7 @@ import {
   backgroundSnapshotFromMetadata,
   captureBackgroundSnapshot,
   encodeBackgroundSnapshot,
-  sameBackgroundSnapshot,
+  sameBackgroundCoreSnapshot,
 } from "./background-snapshot.js";
 import type { BackgroundSnapshot } from "./background-snapshot.js";
 import { clearLaunchdSnapshotRefusal, readLaunchdStartupRefusal } from "../launchd/launchd-snapshot-refusal.js";
@@ -900,6 +901,12 @@ async function publishBackgroundWorker(
   });
   const completedAction = outcome.restarted ? "restarted" as const : "started" as const;
   printInstanceInfo(ready, launchTarget, deps, completedAction);
+  // This is an outcome warning, not a core readiness/maintenance predicate:
+  // a waiting trigger must never roll back or stop the running agent.
+  const expectedTriggers = launchTarget.expectedSnapshot?.triggerInputsFingerprint;
+  if (expectedTriggers !== undefined && !await readyTriggerInputsMatch(ready, expectedTriggers, launchTarget)) {
+    deps.stderr(ui.hint("The agent is running, but Cron or Webhook inputs could not be confirmed. Run mono-agent validate from the agent folder."));
+  }
   return { ok: true, action: completedAction, source: ready };
 }
 
@@ -1528,11 +1535,18 @@ export async function pollInstanceReady(
   }
 }
 
+async function readyTriggerInputsMatch(source: TraceSourceListItem, expected: string, target: InstanceTarget): Promise<boolean> {
+  if (source.pid === undefined) return false;
+  const snapshot = backgroundSnapshotFromMetadata(source.metadata);
+  return snapshot !== undefined && await loadedTriggerProofMatches(snapshot, { pid: source.pid, startedAt: source.startedAt },
+    expected, dirname(dirname(target.paths.logDir)));
+}
+
 async function snapshotStillMatches(target: InstanceTarget, deps: BackgroundDeps): Promise<boolean> {
   if (target.expectedSnapshot === undefined) return true;
   const capture = deps.captureSnapshot ?? captureTargetSnapshot;
   try {
-    return sameBackgroundSnapshot(await capture(target), target.expectedSnapshot);
+    return sameBackgroundCoreSnapshot(await capture(target), target.expectedSnapshot);
   } catch {
     return false;
   }
@@ -1553,7 +1567,7 @@ function snapshotMetadataMatches(
 ): boolean {
   if (expected === undefined) return true;
   const actual = backgroundSnapshotFromMetadata(source.metadata);
-  return actual !== undefined && sameBackgroundSnapshot(actual, expected);
+  return actual !== undefined && sameBackgroundCoreSnapshot(actual, expected);
 }
 
 async function maybeUnlinkDeadManifest(

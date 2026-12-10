@@ -1,3 +1,4 @@
+import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { probes } from "./settings-probe-recorder.js";
 import * as net from "node:net";
 import dns from "node:dns";
@@ -7,7 +8,7 @@ import { deliverWebNotification } from "@mono-agent/web";
 import * as fences from "../setup/channel-credential-fence.js";
 import { beginCredentialPublication, credentialFencePath, credentialPendingByChannel, hasCredentialFence, withCredentialPublication } from "../setup/channel-credential-fence.js";
 import { settingsDurableEnvironment } from "../setup/settings-durable-environment.js";
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, readFile, readdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { delimiter, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -42,8 +43,7 @@ it("cannot bypass the probe guard through a promisified child process", async ()
 const model = "openai-codex:gpt-6.1-terra";
 async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; durable?: boolean; live?: Record<string, string>; startupShadow?: boolean; managed?: boolean;
   policy?: Parameters<typeof createAgentSettingsService>[0]["policy"] } = {}) {
-  const parent = await realpath(process.cwd());
-  const cwd = await mkdtemp(join(parent, ".worklab-b2a-")); roots.push(cwd);
+  const cwd = trustedTestScratch(".worklab-b2a-"); roots.push(cwd);
   const configPath = join(cwd, "mono-agent.config.json");
   const config = { runtime: { model }, context: { identityPath: "IDENTITY.md" }, tools: { allowedTools: ["Read", "LegacyShell"], disallowedTools: ["Bash"] }, ...extra };
   const bytes = `\r\n${JSON.stringify(config)}\r\n`;
@@ -1136,4 +1136,39 @@ it("does not mark config-owned Keep disabled as a clear-only Preview", async () 
   const preview = await f.review({ kind: "credential-reconcile", card: "telegram", choice: "keep-disabled" }, ["telegram"]);
   expect(preview).toMatchObject({ kind: "ready", changes: [{ field: "telegram.enabled", before: { state: "value", value: true }, after: { state: "value", value: false } }] });
   expect(preview).not.toHaveProperty("clearWithoutConfig");
+});
+
+it("binds default Cron and Webhook folder inputs to Save and Undo without making probes", async () => {
+  const f = await fixture();
+  const cron = join(f.cwd, "cron");
+  const webhook = join(f.cwd, "webhook");
+  await mkdir(cron);
+  await mkdir(webhook);
+  await writeFile(join(cron, "fixture.md"), "---\nexpression: '* * * * *'\npreflight: '[\"/bin/ps\"]'\n---\nFictional cron-only text.\n");
+  const endpoint = join(webhook, "fixture.md");
+  await writeFile(endpoint, "---\npath: /fixture\nnotify: true\n---\nFictional endpoint-only text.\n");
+  const edit = [{ kind: "set", field: "tools.allowedTools", value: ["Read", "Glob"] }] as const;
+  const save = await f.edit(edit);
+  expect(save).toMatchObject({ kind: "ready" });
+  expect(JSON.stringify(save)).not.toContain("only text");
+  await writeFile(endpoint, "---\npath: /replacement\n---\nChanged proof.\n");
+  await expect(f.save(save)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  await f.save(await f.edit(edit));
+  const saved = await readFile(f.configPath, "utf8");
+  const undo = await f.review({ kind: "undo" });
+  expect(undo).toMatchObject({ kind: "ready" });
+  await writeFile(join(cron, "another.md"), "---\nexpression: '* * * * *'\n---\nAdditional fixture.\n");
+  await expect(f.save(undo)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  expect(await readFile(f.configPath, "utf8")).toBe(saved);
+  expect(probes).toEqual([]);
+});
+
+it("locks an oversized retained default using the existing safe-path wire reason", async () => {
+  const f = await fixture();
+  await mkdir(join(f.cwd, "webhook"));
+  await writeFile(join(f.cwd, "webhook", "fixture.md"), Buffer.alloc(65_537));
+  const edit = [{ kind: "set", field: "tools.allowedTools", value: ["Glob"] }] as const;
+  expect(await f.edit(edit)).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
 });

@@ -1,3 +1,4 @@
+import { captureTriggerInputFingerprint, type SettingsTriggerInputs } from "./settings-trigger-inputs.js";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open } from "node:fs/promises";
@@ -54,7 +55,7 @@ export async function saveAndRestartManagedSettings(input: {
   readonly reviewVersion?: 2;
   readonly context: AgentSettingsSaveAndRestartContext;
   readonly current: () => boolean;
-  readonly save: (commit: NonNullable<GuardedSettingsJsonWrite["commit"]>) => Promise<void>;
+  readonly save: (commit: NonNullable<GuardedSettingsJsonWrite["commit"]>, proposed: (triggers: SettingsTriggerInputs) => void) => Promise<void>;
 }): Promise<AgentSettingsSaveAndRestartResult> {
   const { worker, request, context, configPath } = input;
   const prepareHeld = worker.authority.prepareHeld?.bind(worker.authority);
@@ -80,6 +81,7 @@ export async function saveAndRestartManagedSettings(input: {
       try { await managedSettingsOperationWriter.checkpoint(held, id, update); return true; } catch { return false; }
     };
     let committed: { configDigest: string; backupDigest: string; savedAt: string; fileIdentity: FileIdentity } | undefined;
+    let proposed: SettingsTriggerInputs | undefined;
     let failed = false;
     let saveError: unknown;
     try {
@@ -97,7 +99,7 @@ export async function saveAndRestartManagedSettings(input: {
         onPublished: ({ version, backupDigest, fileIdentity }) => {
           committed = { configDigest: version, backupDigest, fileIdentity, savedAt: new Date().toISOString() };
         },
-      });
+      }, (triggers) => { proposed = triggers; });
     } catch (error) { failed = true; saveError = error; }
     if (committed === undefined) {
       if (!await checkpoint({ phase: "save_not_done" })) throw unknown();
@@ -116,11 +118,16 @@ export async function saveAndRestartManagedSettings(input: {
       });
       // This fingerprint is derived from the exact published bytes AND file incarnation.
       const expectedConfigFingerprint = await configFingerprint(worker, configPath, save.configDigest, fileIdentity).catch(() => undefined);
-      if (!await checkpoint({ phase: "saved", save: { ...save, ...(expectedConfigFingerprint === undefined ? {} : { expectedConfigFingerprint }) } })) {
+      const expectedTriggerInputsFingerprint = proposed === undefined ? undefined
+        : await worker.loadProofKey().then((key) => captureTriggerInputFingerprint(proposed!, key)).catch(() => undefined);
+      if (!await checkpoint({ phase: "saved", save: { ...save,
+        ...(expectedConfigFingerprint === undefined ? {} : { expectedConfigFingerprint }),
+        ...(expectedTriggerInputsFingerprint === undefined ? {} : { expectedTriggerInputsFingerprint }),
+      } })) {
         return answer("not_requested");
       }
       if (writeFailed || admission.expired() || !input.current()) return answer("not_requested");
-      if (expectedConfigFingerprint === undefined) {
+      if (expectedConfigFingerprint === undefined || expectedTriggerInputsFingerprint === undefined) {
         await checkpoint({ phase: "restart_preparation_refused" });
         return answer("refused");
       }
@@ -152,6 +159,7 @@ export async function saveAndRestartManagedSettings(input: {
             // no further await is allowed between this fence and latch acceptance.
             let fenced = false;
             try {
+              proposed!.assertCurrent();
               assertBackgroundInputVersionsUnchanged(versions);
               fenced = !publication.expired() && input.current();
             } catch { /* A definitive refusal, not an unknown acknowledgement. */ }

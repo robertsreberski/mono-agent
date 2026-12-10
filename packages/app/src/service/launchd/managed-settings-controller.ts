@@ -1,3 +1,5 @@
+import { readLoadedTriggerProof } from "../background/loaded-trigger-proof.js";
+import { captureSettingsTriggerInputs, captureTriggerInputFingerprint } from "../../setup/settings-trigger-inputs.js";
 import { hasCredentialFence } from "../../setup/channel-credential-fence.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
@@ -142,8 +144,12 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     try { observed = await observe(label); } catch { return { result: ineligible("protocol_unavailable") }; }
     if (observed === undefined) return { result: ineligible("not_managed") };
     if (observed.info.workerPid !== identity.pid || !isAlive(identity.pid)) return { result: ineligible("target_unverified") };
-    const loaded = backgroundSnapshotFromMetadata(source.metadata);
-    if (loaded === undefined || !sameBackgroundSnapshot(loaded, resolveApprovedBackgroundSnapshot(observed.anchor))) return { result: ineligible("target_unverified") };
+    const core = backgroundSnapshotFromMetadata(source.metadata);
+    if (core === undefined) return { result: ineligible("target_unverified") };
+    const loaded = await readLoadedTriggerProof(core, identity, home);
+    const approved = resolveApprovedBackgroundSnapshot(observed.anchor);
+    if (loaded.triggerInputsFingerprint === undefined || loaded.triggerInputsRefused
+      || !sameBackgroundSnapshot(loaded, approved)) return { result: ineligible("target_unverified") };
     const durable = await observed.capture();
     if (!sameBackgroundSnapshot(durable.snapshot, loaded)) return { result: ineligible("pending_settings") };
     return { result: eligible, observed, loaded, versions: durable.inputVersions };
@@ -275,12 +281,13 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     if (slot.digest !== record.save.backupDigest || slot.backup.intendedSha256 !== record.save.configDigest) return NO_RECOVERY("backup_changed");
     const prior = Buffer.from(slot.backup.previousBase64, "base64");
     const snapshot = decodeBackgroundSnapshot(record.binding.loadedSnapshot);
+    if (snapshot.triggerInputsFingerprint === undefined || snapshot.triggerInputsRefused || record.save.expectedTriggerInputsFingerprint === undefined) return NO_RECOVERY("target_changed");
     const [, ino, n, mtime, ctime, mode] = snapshot.configFingerprint.split(":");
     if (ino === undefined || n === undefined || mtime === undefined || ctime === undefined || mode === undefined || prior.length > MAX_CONFIG_BYTES) return NO_RECOVERY("prior_invalid");
     const proofKey = await loadBackgroundSnapshotKey(path, { homeDir: home });
     const version = { dev: 0n, ino: BigInt(ino), size: BigInt(n), mtimeNs: BigInt(mtime), ctimeNs: BigInt(ctime), mode: BigInt(`0o${mode}`) };
     if (fingerprintBackgroundRegularFile({ path, label: "config", bytes: prior, version, proofKey }) !== snapshot.configFingerprint) return NO_RECOVERY("prior_invalid");
-    return { prior, active: active.json, priorJson: parseSettingsDocument(prior), snapshot, priorDigest: managedSettingsDigest(prior) };
+    return { prior, active: active.json, priorJson: parseSettingsDocument(prior), snapshot, proofKey, activeTriggerFingerprint: record.save.expectedTriggerInputsFingerprint, priorDigest: managedSettingsDigest(prior) };
   }
 
   function token(record: ManagedSettingsOperation, expires: number, priorDigest: string, owner: boolean, version: 1 | 2, review: unknown) {
@@ -342,20 +349,31 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     });
   }
 
-  const reviewEvidence = (result: NonNullable<Awaited<ReturnType<typeof assessRestore>>>) =>
-    result.kind === "legacy" ? [] : [result.dependencies, result.effects];
-  async function assessRestore(record: ManagedSettingsOperation, inputs: Exclude<Awaited<ReturnType<typeof restoreInputs>>, { status: "unavailable" }>, durable: Awaited<ReturnType<typeof captureForRestore>>, version: 1 | 2) {
+  type RestoreInputs = Exclude<Awaited<ReturnType<typeof restoreInputs>>, { status: "unavailable" }>;
+  type RestoreCapture = Awaited<ReturnType<typeof captureForRestore>>;
+  const matchNonConfigInputs = (snapshot: RestoreCapture["snapshot"], inputs: RestoreInputs) =>
+    sameBackgroundSnapshot({ ...snapshot, configFingerprint: inputs.snapshot.configFingerprint,
+      triggerInputsFingerprint: inputs.snapshot.triggerInputsFingerprint! }, inputs.snapshot);
+  const matchActiveInputs = (snapshot: RestoreCapture["snapshot"], inputs: RestoreInputs) =>
+    matchNonConfigInputs(snapshot, inputs) && snapshot.triggerInputsFingerprint === inputs.activeTriggerFingerprint;
+  const reviewEvidence = ({ inverse, triggerFingerprint, activeFingerprint }: NonNullable<Awaited<ReturnType<typeof assessRestore>>>) =>
+    [activeFingerprint, triggerFingerprint, ...(inverse.kind === "legacy" ? [] : [inverse.dependencies, inverse.effects])];
+  async function assessRestore(record: ManagedSettingsOperation, inputs: RestoreInputs, durable: RestoreCapture, version: 1 | 2) {
     const environment = durable.environment;
-    const result = await evaluateSettingsInverse(inputs.active, inputs.priorJson, {
+    const inverse = await evaluateSettingsInverse(inputs.active, inputs.priorJson, {
       cwd: record.binding.cwd, configPath: record.binding.configPath, env: environment, durableEnvironment: { env: environment, fingerprint: JSON.stringify([durable.snapshot.dotenvFingerprint, durable.snapshot.operationalEnvironmentFingerprint]) }, getuid: () => uid, desktopHome: environment.HOME ?? home,
     }, version === 1 ? { legacy: true } : {});
-    return result.kind === "requires-v2-review" || (result.kind === "reviewed" && result.issues.length > 0) ? undefined : result;
+    if (inverse.kind === "requires-v2-review" || (inverse.kind === "reviewed" && inverse.issues.length > 0)) return undefined;
+    const triggers = await captureSettingsTriggerInputs({ cwd: record.binding.cwd, env: environment, json: inputs.priorJson });
+    const triggerFingerprint = captureTriggerInputFingerprint(triggers, inputs.proofKey);
+    if (triggerFingerprint !== inputs.snapshot.triggerInputsFingerprint) return undefined;
+    return { inverse, triggers, triggerFingerprint, activeFingerprint: durable.snapshot.triggerInputsFingerprint };
   }
-  function restoreValidation(record: ManagedSettingsOperation, candidate: string, durable: Awaited<ReturnType<typeof captureForRestore>>, assessment: NonNullable<Awaited<ReturnType<typeof assessRestore>>>, provenance?: string) {
+  function restoreValidation(record: ManagedSettingsOperation, candidate: string, durable: RestoreCapture, { inverse, triggers }: NonNullable<Awaited<ReturnType<typeof assessRestore>>>, provenance?: string) {
     return validateMonoAgentFolder({ cwd: record.binding.cwd, configPath: candidate,
       durableConfigPath: record.binding.configPath, env: durable.environment, builtInChannelsOnly: true, allowFilesystemWrites: false,
-      liveness: false, subprocessProbes: false,
-      ...(assessment.kind === "reviewed" ? { attestedSettingsFiles: assessment.files, retainedSettingsBindings: assessment.retained } : {}),
+      triggerConfigs: triggers.configs, liveness: false, subprocessProbes: false,
+      ...(inverse.kind === "reviewed" ? { attestedSettingsFiles: inverse.files, retainedSettingsBindings: inverse.retained } : {}),
       ...(provenance === undefined ? {} : { verifiedRuntimeProvenanceDetail: provenance }) });
   }
   async function preview(record: ManagedSettingsOperation, owner: boolean, version: 1): Promise<SettingsRestoreReview>;
@@ -367,14 +385,16 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         const inputs = await restoreInputs(current);
         if ("status" in inputs || !("save" in current)) return "status" in inputs ? inputs : NO_RECOVERY("no_confirmed_save");
         const durable = await captureForRestore(current, observed);
-        if (!sameBackgroundSnapshot({ ...durable.snapshot, configFingerprint: inputs.snapshot.configFingerprint }, inputs.snapshot)) return NO_RECOVERY("target_changed");
+        if (!matchActiveInputs(durable.snapshot, inputs)) return NO_RECOVERY("target_changed");
         const assessment = await assessRestore(current, inputs, durable, version).catch(() => undefined);
         if (assessment === undefined) return NO_RECOVERY("prior_invalid");
         if (version === 2) {
           const report = await withConfigCandidate(inputs.prior, (path) => restoreValidation(current, path, durable, assessment));
           if (!report.structurallyValid) return NO_RECOVERY("prior_invalid");
         }
-        const full = assessment.kind === "reviewed" ? assessment.effects : [];
+        assessment.triggers.assertCurrent();
+        assertBackgroundInputVersionsUnchanged(durable.inputVersions);
+        const full = assessment.inverse.kind === "reviewed" ? assessment.inverse.effects : [];
         const effects = full.filter(({ channel }) => channel === undefined || groups.includes(channel));
         if (effects.length !== full.length && !effects.some(({ code }) => code === "other-config-restored")) effects.push({ code: "other-config-restored" });
         const expires = now() + REVIEW_MS;
@@ -402,18 +422,21 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         if (assessment === undefined) return NO_RECOVERY("prior_invalid");
         const expected = token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups]);
         if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return NO_RECOVERY("review_expired");
-        const matchOtherInputs = (snapshot: typeof durable.snapshot) => sameBackgroundSnapshot({ ...snapshot, configFingerprint: inputs.snapshot.configFingerprint }, inputs.snapshot);
-        if (!matchOtherInputs(durable.snapshot)) return NO_RECOVERY("target_changed");
+        if (!matchActiveInputs(durable.snapshot, inputs)) return NO_RECOVERY("target_changed");
         const runtime = observed === undefined ? undefined : await (options.verifyRuntime ?? verifyManagedRuntimeLaunch)({ currentCliPath: observed.definition.cliPath, launchProof: observed.anchor.launchProof, homeDir: home });
         let checkpointed = false;
         let refusal: ReturnType<typeof NO_RECOVERY> | undefined;
         try {
+          const assertBoth = () => {
+            assessment.triggers.assertCurrent();
+            assertBackgroundInputVersionsUnchanged(durable.inputVersions);
+          };
           await restoreGuardedSettingsJson(current.binding.configPath, prior, { expectedVersion: current.save.configDigest, expectedBackupDigest: current.save.backupDigest,
           assertBeforePublish: () => {
             if (hasCredentialFence(current.binding.configPath)) {
               refusal = NO_RECOVERY("credential_setup_unfinished"); throw new Error("Token setup is unfinished.");
             }
-            try { assertBackgroundInputVersionsUnchanged(durable.inputVersions); }
+            try { assertBoth(); }
             catch (error) { refusal = NO_RECOVERY("config_changed"); throw error; }
           },
           validate: async (_json, candidate) => {
@@ -423,7 +446,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
               }
               const fresh = await restoreInputs(current);
               const liveDurable = await captureForRestore(current, observed);
-              const checked = "status" in fresh || !matchOtherInputs(liveDurable.snapshot) ? undefined : await assessRestore(current, fresh, liveDurable, version).catch(() => undefined);
+              const checked = "status" in fresh || !matchActiveInputs(liveDurable.snapshot, fresh) ? undefined : await assessRestore(current, fresh, liveDurable, version).catch(() => undefined);
               if (checked === undefined || token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(checked), groups]) !== expected) {
                 refusal = NO_RECOVERY("prior_invalid"); throw new Error("Restore review inputs changed.");
               }
@@ -436,7 +459,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
               refusal = NO_RECOVERY(report.structurallyValid ? "review_expired" : "prior_invalid");
               throw new Error("Restore refused before publication.");
             }
-            assertBackgroundInputVersionsUnchanged(durable.inputVersions);
+            assertBoth();
             // Transfer the shared Web reservation only after a fresh quiescence
             // and receipt check. A forged/expired preview cannot release it.
             if (reserve !== undefined && !reserve()) {
@@ -446,7 +469,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
             // Durable intent follows validation but precedes the only restore rename.
             await managedSettingsOperationWriter.checkpointRestore(held, id, { phase: "restoring", operationId: nextId, intendedConfigDigest: inputs.priorDigest });
             checkpointed = true;
-            try { assertBackgroundInputVersionsUnchanged(durable.inputVersions); } catch (error) {
+            try { assertBoth(); } catch (error) {
               refusal = NO_RECOVERY("config_changed");
               throw error;
             }
@@ -469,7 +492,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         if (owner) return AVAILABLE; // Explicit terminal start/restart is the only next action.
         if (observed === undefined) return NO_RECOVERY("target_changed");
         const fresh = await observed.capture();
-        if (!matchOtherInputs(fresh.snapshot)) return NO_RECOVERY("target_changed");
+        if (!matchNonConfigInputs(fresh.snapshot, inputs) || fresh.snapshot.triggerInputsFingerprint !== inputs.snapshot.triggerInputsFingerprint) return NO_RECOVERY("target_changed");
         const stillLoaded = await observe(current.label).catch(() => undefined);
         if (stillLoaded === undefined || !matches(stillLoaded, current)) return NO_RECOVERY("target_changed");
         const staged = await stageApprovedBackgroundSnapshot(observed.anchor, fresh.snapshot);

@@ -1,3 +1,4 @@
+import type { SettingsTriggerConfigs } from "../setup/settings-trigger-inputs.js";
 import { packageRenameError } from "@mono-agent/turn/host/config";
 import { assertNoOldSessionsRoot } from "../conversation-admin/sessions-root.js";
 import { createHash } from "node:crypto";
@@ -29,6 +30,8 @@ export interface PrivateBackgroundRuntimePaths {
 export type MonoAgentAppConfigInput = ChannelConfigInput & {
   /** Internal managed-worker paths to exact, attested private copies; never read from env. */
   readonly privateRuntimePaths?: PrivateBackgroundRuntimePaths;
+  /** App-owned verified inputs for structural validation. */
+  readonly triggerConfigs?: SettingsTriggerConfigs;
 };
 
 export async function loadAppCoreConfig(

@@ -37,3 +37,12 @@ AGENTS.local.md
 # Local synthetic screenshots and verification logs
 /output/
 /tmp/settings-single-page-shots/
+
+# Interrupted App fixture cleanup (runtime scratch normally lives outside checkout).
+.mono-agent-test-scratch/
+.mono-agent-test-home-*/
+.trigger-proof-*/
+.settings-recovery-*/
+.legacy-trigger-review-*/
+.mono-agent-cli-first-run-*/
+.worklab-b2a-*/

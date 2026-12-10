@@ -16,7 +16,7 @@ import {
 } from "@mono-agent/contracts";
 import type { JsonEnvFieldSpec, SettingsJson } from "@mono-agent/contracts";
 
-import { loadCronJobsFromDirectory } from "./jobs-dir.js";
+import { loadCronJobsFromDirectory, parseCronJobsFromFiles } from "./jobs-dir.js";
 import {
   normalizeCronPreflightArgv,
   normalizeCronPreflightTimeoutMs,
@@ -58,6 +58,11 @@ export interface CronAdapterConfig {
 
 export type RedactedCronAdapterConfig = CronAdapterConfig;
 
+/** Host-owned verification hook. Return sorted Markdown names and verified bytes, or throw to refuse the binding. */
+export type CronFolderReader = (binding: { readonly path: string; readonly explicit: boolean }) => Promise<
+  readonly { readonly name: string; readonly bytes: Uint8Array }[]
+>;
+
 export interface LoadCronAdapterConfigInput {
   readonly env: Record<string, string | undefined>;
   readonly json?: SettingsJson;
@@ -66,6 +71,8 @@ export interface LoadCronAdapterConfigInput {
   readonly cwd?: string;
   /** Overrides the cron jobs folder; defaults to `cron.dir` / `MONO_AGENT_CRON_DIR` / `cron`. */
   readonly dir?: string;
+  /** When supplied, the adapter parses these bytes and never opens the folder itself. */
+  readonly readFolder?: CronFolderReader;
 }
 
 const DEFAULT_JOB_ID = "default";
@@ -93,9 +100,22 @@ export async function loadCronAdapterConfig(input: LoadCronAdapterConfigInput): 
     false,
     invalidConfig,
   );
-  const jobs = mergeJobs(configJobs, directoryJobs);
-  assertCronOperatorWireBounds(jobs);
-  return { jobs, operatorActionsEnabled };
+  try {
+    const jobs = mergeJobs(configJobs, directoryJobs);
+    assertCronOperatorWireBounds(jobs);
+    return { jobs, operatorActionsEnabled };
+  } catch (error) {
+    if (input.readFolder !== undefined && directoryJobs.length > 0) {
+      // Preserve the adapter diagnostic when the inline config already fails
+      // on its own. Only the combined/folder error needs folder redaction.
+      assertCronOperatorWireBounds(mergeJobs(configJobs, []));
+      throw invalidConfig(error instanceof CronAdapterError && error.message.startsWith("Duplicate")
+        ? "Duplicate job ID across inline and folder Cron jobs. Choose unique IDs."
+        : `Combined Cron jobs exceed an operator limit. Check IDs and schedule fields and keep at most ${MAX_CRON_JOBS} jobs.`,
+      { source: "verified-folder" });
+    }
+    throw error;
+  }
 }
 
 /**
@@ -181,12 +201,16 @@ async function loadDirectoryJobs(
   if (section.dir !== undefined && typeof section.dir !== "string") {
     throw invalidConfig("cron.dir must be a string.");
   }
-  const dirName =
+  const binding =
     normalizeOptionalString(input.dir) ??
     normalizeOptionalString(input.env.MONO_AGENT_CRON_DIR) ??
-    asOptionalString(section.dir) ??
-    DEFAULT_CRON_DIR;
-  return await loadCronJobsFromDirectory(resolve(input.cwd, dirName));
+    asOptionalString(section.dir);
+  const path = resolve(input.cwd, binding ?? DEFAULT_CRON_DIR);
+  if (input.readFolder !== undefined) {
+    const files = await input.readFolder({ path, explicit: binding !== undefined });
+    return parseCronJobsFromFiles(files.map(({ name, bytes }) => ({ name, content: Buffer.from(bytes).toString("utf8") })));
+  }
+  return await loadCronJobsFromDirectory(path);
 }
 
 /** Combine inline-config jobs with cron-folder jobs; a duplicate id is a hard error. */

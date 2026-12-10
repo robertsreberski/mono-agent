@@ -4,21 +4,26 @@ import { mkdtemp, open, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SettingsJson } from "@mono-agent/contracts";
-import { loadCronAdapterConfig, validateCronExpression } from "@mono-agent/trigger-cron";
+import { validateCronExpression } from "@mono-agent/trigger-cron";
 import { loadAppCoreConfig } from "../composition/app-config.js";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
 import type { ValidateMonoAgentFolderOptions } from "../doctor/options.js";
 import type { RuntimeProvenanceSource } from "../provenance/process-runtime-provenance.js";
 
+import { captureSettingsTriggerInputs } from "./settings-trigger-inputs.js";
+
 export class InvalidConfigCandidate extends Error {}
 
 /** No live drivers, runtime starts or liveness probes. Legacy validation semantics remain opt-in by caller. */
 export function configCandidateValidator(input: ValidateMonoAgentFolderOptions, provenance: RuntimeProvenanceSource, builtInChannelsOnly?: true) {
-  return async (candidate: SettingsJson, candidatePath: string, hasDiscoveredRuntimeRoute?: ValidateMonoAgentFolderOptions["hasDiscoveredRuntimeRoute"], attested?: ReadonlyMap<string, { readonly evidence: string; readonly bytes?: Buffer }>, retained?: ValidateMonoAgentFolderOptions["retainedSettingsBindings"]): Promise<string> => {
+  return async (candidate: SettingsJson, candidatePath: string, hasDiscoveredRuntimeRoute?: ValidateMonoAgentFolderOptions["hasDiscoveredRuntimeRoute"], attested?: ReadonlyMap<string, { readonly evidence: string; readonly bytes?: Buffer }>, retained?: ValidateMonoAgentFolderOptions["retainedSettingsBindings"], triggerEnvironment = input.env) => {
+    const triggers = await captureSettingsTriggerInputs({ cwd: input.cwd, env: triggerEnvironment, json: candidate });
+    const { cron } = triggers.configs;
+    if (cron.jobs.some((job) => !validateCronExpression(job.expression, { timezone: job.timezone, hashSeed: job.id }).ok)) throw new InvalidConfigCandidate();
     const { drivers: _live, ...options } = input;
     const candidateInput = { ...options, configPath: candidatePath };
     const report = await validateMonoAgentFolder({
-      ...candidateInput, allowFilesystemWrites: false, liveness: false, subprocessProbes: false,
+      ...candidateInput, triggerConfigs: triggers.configs, allowFilesystemWrites: false, liveness: false, subprocessProbes: false,
       ...(builtInChannelsOnly ? { builtInChannelsOnly, durableConfigPath: input.configPath } : {}),
       ...(hasDiscoveredRuntimeRoute === undefined ? {} : { hasDiscoveredRuntimeRoute }),
       ...(attested === undefined ? {} : { attestedSettingsFiles: attested }),
@@ -26,13 +31,11 @@ export function configCandidateValidator(input: ValidateMonoAgentFolderOptions, 
       verifiedRuntimeProvenanceDetail: input.verifiedRuntimeProvenanceDetail ?? await provenance(),
     });
     if (!report.structurallyValid) throw new InvalidConfigCandidate();
-    const cron = await loadCronAdapterConfig({ env: input.env, json: candidate, cwd: input.cwd });
-    if (cron.jobs.some((job) => !validateCronExpression(job.expression, { timezone: job.timezone, hashSeed: job.id }).ok)) throw new InvalidConfigCandidate();
-    if (!builtInChannelsOnly) return "";
+    if (!builtInChannelsOnly) return { evidence: "", triggers };
     // Dependencies that can change the candidate's meaning without changing its
     // bytes: effective config/path resolution, job definitions and policy inputs.
     const config = await loadAppCoreConfig(candidateInput, { warnOnDuplicateConfig: false, warnOnDeprecatedConfig: false });
-    const hash = createHash("sha256").update(JSON.stringify([config, cron]));
+    const hash = createHash("sha256").update(JSON.stringify([config, triggers.evidence]));
     for (const path of [config.context.identityPath, config.context.soulPath, config.tools.mcpConfigPath,
       ...(config.subagents?.definitions?.map((row) => row.promptPath) ?? [])]) {
       if (path === undefined) continue;
@@ -64,7 +67,8 @@ export function configCandidateValidator(input: ValidateMonoAgentFolderOptions, 
         hash.update(digest.digest());
       } finally { await file.close(); }
     }
-    return hash.digest("hex");
+    triggers.assertCurrent();
+    return { evidence: hash.digest("hex"), triggers };
   };
 }
 

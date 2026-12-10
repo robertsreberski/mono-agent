@@ -16,7 +16,7 @@ import {
 import type { JsonEnvFieldSpec, RedactedSecretValue, SettingsJson } from "@mono-agent/contracts";
 
 import { assertEndpointIdentity } from "./endpoint-identity.js";
-import { loadWebhookEndpointsFromDirectory } from "./endpoints-dir.js";
+import { loadWebhookEndpointsFromDirectory, parseWebhookEndpointsFromFiles } from "./endpoints-dir.js";
 import { normalizePath, WebhookAdapterError, type WebhookInvocationMode } from "./server.js";
 
 /** One HTTP endpoint of the webhook server (shares the server's host + port). */
@@ -63,6 +63,11 @@ export interface RedactedWebhookAdapterConfig extends Omit<WebhookAdapterConfig,
   readonly apiKey: RedactedSecretValue;
 }
 
+/** Host-owned verification hook. Return sorted Markdown names and verified bytes, or throw to refuse the binding. */
+export type WebhookFolderReader = (binding: { readonly path: string; readonly explicit: boolean }) => Promise<
+  readonly { readonly name: string; readonly bytes: Uint8Array }[]
+>;
+
 export interface LoadWebhookAdapterConfigInput {
   readonly env: Record<string, string | undefined>;
   readonly json?: SettingsJson;
@@ -71,6 +76,8 @@ export interface LoadWebhookAdapterConfigInput {
   readonly cwd?: string;
   /** Overrides the endpoints folder; defaults to `webhook.dir` / `MONO_AGENT_WEBHOOK_DIR` / `webhook`. */
   readonly dir?: string;
+  /** When supplied, the adapter parses these bytes and never opens the folder itself. */
+  readonly readFolder?: WebhookFolderReader;
 }
 
 const DEFAULT_ENABLED = false;
@@ -125,7 +132,19 @@ export async function loadWebhookAdapterConfig(
 
   const configEndpoints = loadConfigEndpoints(json, env, defaultMode);
   const directoryEndpoints = await loadDirectoryEndpoints(json, input, defaultMode);
-  const merged = mergeEndpoints(configEndpoints, directoryEndpoints);
+  let merged;
+  try { merged = mergeEndpoints(configEndpoints, directoryEndpoints); }
+  catch (error) {
+    if (input.readFolder !== undefined && directoryEndpoints.length > 0) {
+      // Keep the original error for an invalid inline collection.
+      mergeEndpoints(configEndpoints, []);
+      throw invalidConfig(error instanceof WebhookAdapterError && error.message.startsWith("Duplicate")
+        ? "Duplicate name or path across inline and folder Webhook endpoints. Choose unique names and paths."
+        : "Invalid name or path in the combined Webhook endpoints. Check the inline and folder definitions.",
+      { source: "verified-folder" });
+    }
+    throw error;
+  }
   const endpoints = merged.length > 0 ? merged : [defaultEndpoint(defaultMode)];
   const primary = endpoints[0] ?? defaultEndpoint(defaultMode);
 
@@ -223,12 +242,16 @@ async function loadDirectoryEndpoints(
   if (section.dir !== undefined && typeof section.dir !== "string") {
     throw invalidConfig("webhook.dir must be a string.");
   }
-  const dirName =
+  const binding =
     normalizeOptionalString(input.dir) ??
     normalizeOptionalString(input.env.MONO_AGENT_WEBHOOK_DIR) ??
-    asOptionalString(section.dir) ??
-    DEFAULT_WEBHOOK_DIR;
-  return await loadWebhookEndpointsFromDirectory(resolve(input.cwd, dirName), defaultMode);
+    asOptionalString(section.dir);
+  const path = resolve(input.cwd, binding ?? DEFAULT_WEBHOOK_DIR);
+  if (input.readFolder !== undefined) {
+    const files = await input.readFolder({ path, explicit: binding !== undefined });
+    return parseWebhookEndpointsFromFiles(files.map(({ name, bytes }) => ({ name, content: Buffer.from(bytes).toString("utf8") })), defaultMode);
+  }
+  return await loadWebhookEndpointsFromDirectory(path, defaultMode);
 }
 
 /**

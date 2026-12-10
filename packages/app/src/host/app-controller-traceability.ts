@@ -35,7 +35,7 @@ import type {
   SessionTraceMetadata,
   TraceabilityStatus,
 } from "./app-controller-types.js";
-import type { BackgroundSnapshot } from "../service/background/background-snapshot.js";
+import { backgroundSnapshotForMetadata, type BackgroundSnapshot } from "../service/background/background-snapshot.js";
 import type { ChannelDriver, ChannelId, ChannelStatus, MonoAgentAppLogger } from "../channels/types.js";
 import type { ProcessJobsServiceHandle } from "../process-jobs/process-jobs-service.js";
 import {
@@ -463,7 +463,7 @@ export function traceMetadata(controller: TraceabilityControllerPort, reason: st
           },
         }
       : {}),
-    ...(controller.backgroundSnapshot === undefined ? {} : { backgroundSnapshot: controller.backgroundSnapshot }),
+    ...(controller.backgroundSnapshot === undefined ? {} : { backgroundSnapshot: backgroundSnapshotForMetadata(controller.backgroundSnapshot) }),
     sandbox: {
       configured: controller.sandboxStatusValue.configured,
       configuredMode: controller.sandboxStatusValue.configuredMode,

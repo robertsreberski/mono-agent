@@ -8,6 +8,7 @@ import {
   CRON_CONFIG_FIELDS,
   MAX_CRON_JOBS,
   loadCronAdapterConfig,
+  type CronFolderReader,
   redactCronAdapterConfig,
   toCronJobs,
 } from "../index.js";
@@ -480,4 +481,17 @@ describe("cron preflight config", () => {
     expect(preflight?.fromJson({})).toBeUndefined();
     expect(timeout?.fromJson({ preflightTimeoutMs: 2_500 })).toBe(2_500);
   });
+});
+
+
+it("accepts a package-root verified folder reader without opening its missing resolved path", async () => {
+  const path = join(dir, "host-override");
+  const calls: unknown[] = [];
+  const readFolder: CronFolderReader = async (binding) => {
+    calls.push(binding);
+    return [{ name: "verified.md", bytes: Buffer.from("---\nexpression: '* * * * *'\n---\nFrom verified bytes.\n") }];
+  };
+  const loaded = await loadCronAdapterConfig({ cwd: dir, dir: "host-override", json: { cron: { dir: "json-binding" } }, env: { MONO_AGENT_CRON_DIR: "env-binding" }, readFolder });
+  expect(calls).toEqual([{ path, explicit: true }]);
+  expect(loaded.jobs).toMatchObject([{ id: "verified", prompt: "From verified bytes." }]);
 });

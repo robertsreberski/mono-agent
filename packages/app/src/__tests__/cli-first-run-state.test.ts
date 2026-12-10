@@ -1,3 +1,4 @@
+import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { access, chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -262,7 +263,7 @@ beforeEach(async () => {
   Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
   vi.spyOn(process.stdout, "write").mockImplementation((() => true) as typeof process.stdout.write);
   vi.spyOn(process.stderr, "write").mockImplementation((() => true) as typeof process.stderr.write);
-  const dir = await mkdtemp(join(tmpdir(), "mono-agent-cli-first-run-"));
+  const dir = trustedTestScratch(".mono-agent-cli-first-run-");
   temporaryDirectories.push(dir);
   process.chdir(dir);
 });

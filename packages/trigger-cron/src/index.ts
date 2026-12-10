@@ -48,6 +48,7 @@ export type {
   CronAdapterConfig,
   CronJobConfig,
   LoadCronAdapterConfigInput,
+  CronFolderReader,
   RedactedCronAdapterConfig,
 } from "./config.js";
 

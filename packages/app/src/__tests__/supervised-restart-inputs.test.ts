@@ -1,12 +1,12 @@
+import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { startTuiAdapter } from "@mono-agent/channel-operator";
 
 import { ensureStartable } from "../service/start-preflight.js";
 import { managedSettingsWorker, prepareSupervisedRestartInputs, runStart, verifySupervisedRestartInputs } from "../cli/commands/cli-background-command.js";
-import { captureBackgroundSnapshot, encodeBackgroundSnapshot } from "../service/background/background-snapshot.js";
+import { backgroundSnapshotForMetadata, captureBackgroundSnapshot, decodeBackgroundSnapshot, encodeBackgroundSnapshot } from "../service/background/background-snapshot.js";
 import { createSupervisedRestartAuthority } from "../service/restart/supervised-restart-authority.js";
 import { createSupervisedRestartLatch } from "../service/restart/supervised-restart-latch.js";
 import { systemdUnitName } from "../service/systemd/systemd.js";
@@ -48,7 +48,7 @@ const config = () => JSON.stringify({
 const env = { PATH: "/usr/bin:/bin", MODEL_API_KEY: "fictional-key" };
 
 beforeEach(async () => {
-  dir = await realpath(await mkdtemp(join(tmpdir(), "restart-inputs-")));
+  dir = trustedTestScratch("restart-inputs-");
   state.home = dir; state.root = join(dir, "runtime"); state.packages = "none";
   configPath = join(dir, "mono-agent.config.json");
   await writeFile(configPath, config());
@@ -240,7 +240,9 @@ it.each(["mono-agent.config.json", ".env", "IDENTITY.md", "SOUL.md", ".mcp.json"
   expect(encodeBackgroundSnapshot(result.snapshot)).toBe(result.original);
 });
 
-it("refuses an unowned held handle and requires a versioned pinned helper for real held preparation", async () => {
+it.each(["valid", "drift", "legacy-held", "refused-candidate"] as const)("verifies held preparation ownership and both startup proofs (%s)", async (variant) => {
+  const drift = variant === "drift";
+  const refused = variant !== "valid";
   const args = await approved();
   const label = deriveLaunchdLabel(configPath);
   const target = { label, paths: launchdPathsFor(label) };
@@ -279,27 +281,43 @@ it("refuses an unowned held handle and requires a versioned pinned helper for re
       holdUntil: new Date(Date.now() + 86_400_000).toISOString(), loadedSnapshot: args.expectedBackgroundSnapshot!, expiresAt: new Date(Date.now() + 60_000).toISOString(), revision: "1".repeat(64), receiptDigest: "2".repeat(64),
     };
     await expect(gate.verifyBinding({ ...binding, definitionDigest: "5".repeat(64) }, signal)).rejects.toThrow();
+    const legacy = backgroundSnapshotForMetadata(loaded);
+    const legacyGate = managedSettingsWorker(input, gate.authority, legacy);
+    await expect(legacyGate.verifyBinding({ ...binding, loadedSnapshot: encodeBackgroundSnapshot(legacy) }, signal))
+      .rejects.toThrow("does not cover Cron and Webhook folders");
     const assertBeforeWrite = await gate.verifyBinding(binding, signal);
     expect(assertBeforeWrite).not.toThrow();
     const assertion = await withManagedSettingsLifecycle(target, async (heldLifecycle) => {
       const operationId = "fixture-op";
       await managedSettingsOperationWriter.prepare(heldLifecycle, { operationId, binding: { ...identity, sourceId: "fixture-source", configPath, cwd: dir,
         workerVersion: 1, helperVersion: 1, process: { pid: 4321, startedAt: new Date().toISOString() },
-        holdUntil: new Date(Date.now() + 86_400_000).toISOString(), loadedSnapshot: args.expectedBackgroundSnapshot!, expiresAt: new Date(Date.now() + 60_000).toISOString(), revision: "1".repeat(64), receiptDigest: "2".repeat(64),
+        holdUntil: new Date(Date.now() + 86_400_000).toISOString(), loadedSnapshot: variant === "legacy-held"
+          ? encodeBackgroundSnapshot(backgroundSnapshotForMetadata(loaded)) : args.expectedBackgroundSnapshot!, expiresAt: new Date(Date.now() + 60_000).toISOString(), revision: "1".repeat(64), receiptDigest: "2".repeat(64),
       } });
       await managedSettingsOperationWriter.checkpoint(heldLifecycle, operationId, { phase: "saving" });
       await managedSettingsOperationWriter.checkpoint(heldLifecycle, operationId, { phase: "save_intent", intent: {
         configDigest: "3".repeat(64), backupDigest: "4".repeat(64), changeCount: 1,
       } });
-      await writeFile(configPath, `${config()}\n`);
+      const proposed = JSON.parse(config());
+      if (drift) proposed.webhook = { defaultMode: "async" };
+      await writeFile(configPath, JSON.stringify(proposed));
+      if (variant === "refused-candidate") {
+        await mkdir(join(dir, "webhook"));
+        await writeFile(join(dir, "webhook", "fixture.md"), "No endpoint path.\n");
+      }
       expect(assertBeforeWrite).toThrow();
       const snapshot = await captureBackgroundSnapshot({ cwd: dir, configPath, env });
       await managedSettingsOperationWriter.checkpoint(heldLifecycle, operationId, { phase: "saved", save: {
         configDigest: "3".repeat(64), backupDigest: "4".repeat(64), savedAt: new Date().toISOString(), changeCount: 1,
-        expectedConfigFingerprint: snapshot.configFingerprint,
+        expectedConfigFingerprint: snapshot.configFingerprint, expectedTriggerInputsFingerprint: (variant === "refused-candidate" ? snapshot : loaded).triggerInputsFingerprint!,
       } });
       const prepared = await prepareSupervisedRestartInputs({ ...input, heldLifecycle });
       try {
+        if (refused) {
+          expect(prepared.supported).toBe(false);
+          expect(encodeBackgroundSnapshot(resolveApprovedBackgroundSnapshot(workerApprovalBinding({ args, configPath })))).toBe(args.expectedBackgroundSnapshot);
+          return true;
+        }
         expect(prepared).toMatchObject({ supported: true, configFingerprint: snapshot.configFingerprint });
         expect(await acquireFilesystemLifecycleLock(target)).toBeUndefined();
         expect(encodeBackgroundSnapshot(resolveApprovedBackgroundSnapshot(workerApprovalBinding({ args, configPath })))).toBe(args.expectedBackgroundSnapshot);
@@ -310,7 +328,11 @@ it("refuses an unowned held handle and requires a versioned pinned helper for re
       } finally { await prepared.dispose(); }
     });
     expect(assertion).toBe(true);
-    expect(await acquireFilesystemLifecycleLock(target)).toBeUndefined();
+    const reacquire = await acquireFilesystemLifecycleLock(target);
+    if (refused) {
+      expect(reacquire).toBeTypeOf("function");
+      await reacquire?.();
+    } else expect(reacquire).toBeUndefined();
   } finally { capabilities.mockRestore(); await release?.(); }
 });
 
@@ -346,4 +368,47 @@ it.each(["managed-mac", "terminal-mac", "systemd-linux"])("wires the shipped wor
   } finally {
     cwd.mockRestore(); launcher.mockRestore(); lease.mockRestore(); verified.mockRestore(); foreground.mockRestore();
   }
+});
+
+
+it("requests a plain managed restart for a proof-less previous approval rather than treating it as changed", async () => {
+  const args = await approved();
+  const legacy = backgroundSnapshotForMetadata(decodeBackgroundSnapshot(args.expectedBackgroundSnapshot!));
+  const runner = vi.fn();
+  expect(await prepareSupervisedRestartInputs({ args: { ...args, expectedBackgroundSnapshot: encodeBackgroundSnapshot(legacy) },
+    cwd: dir, configPath, env, signal: new AbortController().signal, runner,
+    runtime: { installRoot: state.root, provenanceDetail: "fixture", packageVersion: "0.25.1", cliSha256: "fixture", sourceClosureSha256: "a".repeat(64), nodeAbi: process.versions.modules },
+    retainLifecycle: () => undefined,
+  })).toMatchObject({ supported: false, reason: expect.stringContaining("does not cover Cron and Webhook folders") });
+  expect(runner).not.toHaveBeenCalled();
+});
+
+it("keeps the systemd trigger comparison on supervised restart, not boot", async () => {
+  const args = { ...await approved(), foreground: true, configPath };
+  await mkdir(join(dir, "cron"));
+  await writeFile(join(dir, "cron", "fixture.md"), "---\nexpression: '* * * * *'\n---\nFictional scheduled prompt.\n");
+  expect(await verifySupervisedRestartInputs({ args, cwd: dir, configPath, env, platform: "linux" })).toMatchObject({ supported: false,
+    reason: expect.stringContaining("Cron or Webhook startup inputs changed") });
+  const guard = new Error("Reached the configured app boundary.");
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(dir);
+  const lease = vi.spyOn(workerLease, "acquireBackgroundWorkerLease").mockResolvedValue({ path: "fixture", configPath, ownerPid: process.pid, release: async () => undefined });
+  const start = vi.spyOn(appEntry, "startMonoAgentApp").mockRejectedValue(guard);
+  try {
+    for (const encoded of [args.expectedBackgroundSnapshot!, encodeBackgroundSnapshot(backgroundSnapshotForMetadata(decodeBackgroundSnapshot(args.expectedBackgroundSnapshot!)))]) {
+      await expect(runStart({ ...args, expectedBackgroundSnapshot: encoded }, { ...env }, false, true, "linux")).rejects.toBe(guard);
+      const input = start.mock.lastCall?.[0];
+      expect(input?.triggerConfigs?.cron).toMatchObject({ jobs: [{ id: "fixture" }] });
+      expect(input?.configReadPath).toBeUndefined();
+      expect(input?.privateRuntimePaths).toBeUndefined();
+    }
+  } finally { cwd.mockRestore(); lease.mockRestore(); start.mockRestore(); }
+});
+
+
+it.each(["linux", "darwin"] as const)("explains why supervised restart needs a fresh approval on %s", async (platform) => {
+  const args = await approved();
+  const legacy = backgroundSnapshotForMetadata(decodeBackgroundSnapshot(args.expectedBackgroundSnapshot!));
+  const result = await verifySupervisedRestartInputs({ args: { ...args, expectedBackgroundSnapshot: encodeBackgroundSnapshot(legacy) },
+    cwd: dir, configPath, env, platform });
+  expect(result).toEqual({ supported: false, reason: "Startup proof does not cover Cron and Webhook folders. Run `mono-agent restart` from the agent folder first." });
 });

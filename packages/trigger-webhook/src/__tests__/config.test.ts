@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   loadWebhookAdapterConfig,
+  type WebhookFolderReader,
   redactWebhookAdapterConfig,
 } from "../index.js";
 
@@ -453,4 +454,17 @@ describe("redactWebhookAdapterConfig", () => {
       endpoints: [{ name: "default", path: "/webhook/invoke", mode: "sync", enabled: true }],
     }).apiKey).toEqual({ present: false, redacted: true });
   });
+});
+
+
+it("accepts a package-root verified folder reader without opening its missing resolved path", async () => {
+  const path = join(dir, "host-override");
+  const calls: unknown[] = [];
+  const readFolder: WebhookFolderReader = async (binding) => {
+    calls.push(binding);
+    return [{ name: "verified.md", bytes: Buffer.from("---\npath: /from-bytes\n---\nFrom verified bytes.\n") }];
+  };
+  const loaded = await loadWebhookAdapterConfig({ cwd: dir, dir: "host-override", json: { webhook: { dir: "json-binding" } }, env: { MONO_AGENT_WEBHOOK_DIR: "env-binding" }, readFolder });
+  expect(calls).toEqual([{ path, explicit: true }]);
+  expect(loaded.endpoints).toMatchObject([{ name: "verified", path: "/from-bytes", prompt: "From verified bytes." }]);
 });

@@ -1,3 +1,4 @@
+import { WaitingTriggerInputs, type SettingsTriggerConfigs } from "../setup/settings-trigger-inputs.js";
 import { credentialPendingByChannel } from "../setup/channel-credential-fence.js";
 import { settingsDurableEnvironment } from "../setup/settings-durable-environment.js";
 import { loadedSettingsMcpInventory } from "../tools/settings-mcp-inventory.js";
@@ -46,6 +47,7 @@ export interface ChannelsControllerPort {
   readonly configReadPath: string;
   readonly configPath: string;
   readonly dotenvPath?: string | undefined;
+  readonly triggerConfigs?: SettingsTriggerConfigs | undefined;
   readonly privateRuntimePaths?: import("../composition/app-config.js").PrivateBackgroundRuntimePaths | undefined;
   readonly sandboxStatusValue?: SandboxStatus | undefined;
   readonly logger: MonoAgentAppLogger | undefined;
@@ -103,13 +105,18 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
     reason: `${driver.label} start was superseded.`,
   };
   const input: MonoAgentAppConfigInput = { env: controller.env, cwd: controller.cwd, configPath: controller.configReadPath,
-    ...(controller.privateRuntimePaths === undefined ? {} : { privateRuntimePaths: controller.privateRuntimePaths }) };
+    ...(controller.privateRuntimePaths === undefined ? {} : { privateRuntimePaths: controller.privateRuntimePaths }),
+    ...(controller.triggerConfigs === undefined ? {} : { triggerConfigs: controller.triggerConfigs }) };
 
   let config: unknown;
   try {
     config = await driver.loadConfig(input);
   } catch (error) {
     if (!isCurrentGeneration()) return currentStatus();
+    if (error instanceof WaitingTriggerInputs && error.fromFolder) {
+      controller.logger?.warn?.(error.message);
+      return controller.setStatus(driver.id, { kind: "waiting_for_config", reason: "Trigger inputs need attention. Run mono-agent validate in the agent folder." });
+    }
     if (driver.isConfigError(error)) {
       return controller.setStatus(driver.id, { kind: "waiting_for_config", reason: reasonOf(error) });
     }
@@ -336,6 +343,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         cwd: controller.cwd, configPath: controller.configPath, env: controller.env, loaded: coreConfig, catalog,
         dotenvPath: controller.dotenvPath,
         readDurableEnvironment: settingsDurableEnvironment(controller),
+        ...(controller.triggerConfigs === undefined ? {} : { managedTriggerInputs: true }),
         ...(credentialSetup === undefined ? {} : { readCredentialShadow: credentialSetup.readStartupShadow }),
         readCredentialPending: () => credentialPendingByChannel(controller.configPath),
         provenance: runtimeProvenanceDetail, current: isCurrentGeneration, routeInputsKnown: controller.runtime === undefined,

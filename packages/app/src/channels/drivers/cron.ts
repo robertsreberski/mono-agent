@@ -1,3 +1,6 @@
+import { UnsafeSettingsFolder } from "../../setup/settings-path-trust.js";
+import { captureCronStartupInput, WaitingTriggerInputs } from "../../setup/settings-trigger-inputs.js";
+import type { MonoAgentAppConfigInput } from "../../composition/app-config.js";
 import type { CronChannelOverrides } from "../types.js";
 import type {
   CronAdapterConfig, CronFiringIdentity,
@@ -82,14 +85,15 @@ export function createCronChannelDriver(
         ),
       ];
     },
-    async loadConfig(input) {
-      if (!(await isChannelConfigured(input, CRON_GATE))) {
+    async loadConfig(input: MonoAgentAppConfigInput) {
+      const verified = input.triggerConfigs?.cron;
+      if (verified === undefined && !(await isChannelConfigured(input, CRON_GATE))) {
         currentConfigView = undefined;
         operatorRegistry.clear();
         return UNCONFIGURED_CRON_CONFIG;
       }
-      const adapter = await loadCronModule();
-      const config = await adapter.loadCronAdapterConfig({ env: input.env, jsonPath: input.configPath, cwd: input.cwd });
+      const config = verified ?? (await captureCronStartupInput({ ...input, jsonPath: input.configPath })).config;
+      if (config instanceof WaitingTriggerInputs) throw config;
       const controlInspection = await (overrides.inspectControlStore ?? inspectCronControlStore)(input.cwd);
       const effectiveEnabledByJobId = new Map(config.jobs.map((job) => [
         job.id,
@@ -111,7 +115,7 @@ export function createCronChannelDriver(
       return resolved;
     },
     isConfigError(error) {
-      return cronModule !== undefined && error instanceof cronModule.CronAdapterError;
+      return error instanceof UnsafeSettingsFolder || error instanceof WaitingTriggerInputs || (cronModule !== undefined && error instanceof cronModule.CronAdapterError);
     },
     disabledReason(config) {
       if (config.controlInspection.status === "degraded") return undefined;

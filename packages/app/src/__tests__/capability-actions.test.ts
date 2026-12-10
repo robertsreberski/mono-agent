@@ -1,3 +1,4 @@
+import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { mkdtemp, mkdir, readFile, realpath, rm, unlink, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -219,4 +220,25 @@ it("keeps Enable actions available when the backup slot is unreadable", async ()
   await expect(f.service.preview({ action: "config-undo", process: f.process })).rejects.toMatchObject({ code: "capability_action_unavailable" });
   const preview = await f.service.preview({ action: "memory-lite", process: f.process });
   expect(preview.noOp).toBe(false);
+});
+
+it("binds legacy Enable and exact Undo to the folder proof without changing the wire shape", async () => {
+  const cwd = trustedTestScratch(".legacy-trigger-review-"); roots.push(cwd);
+  const f = await fixture();
+  const configPath = join(cwd, "mono-agent.config.json");
+  await writeFile(configPath, JSON.stringify(f.config));
+  await writeFile(join(cwd, "IDENTITY.md"), "# Fictional identity\n");
+  const service = createCapabilityActionsService({ cwd, configPath, env: {} });
+  const process = (await service.read()).process;
+  const first = await service.preview({ action: "memory-lite", process });
+  const save = ({ action, expectedVersion }: typeof first) => service.save({ action, process, expectedVersion, confirmed: true });
+  await mkdir(join(cwd, "webhook"));
+  await expect(save(first)).rejects.toMatchObject({ code: "capability_action_conflict" });
+  await save(await service.preview({ action: "memory-lite", process }));
+  await writeSettingsJson({ path: configPath, patch: { agent: { name: "Harbor" } }, guarded: { expectedVersion: await readSettingsVersion(configPath), validate: async () => undefined } });
+  const prior = await readFile(configPath);
+  const undo = await service.preview({ action: "config-undo", process });
+  await writeFile(join(cwd, "webhook", "fixture.md"), "---\npath: /fixture\n---\nFictional endpoint.\n");
+  await expect(save(undo)).rejects.toMatchObject({ code: "capability_action_conflict" });
+  expect(await readFile(configPath)).toEqual(prior);
 });
