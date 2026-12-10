@@ -1417,6 +1417,7 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .palette-results button:hover, .palette-results button[aria-selected="true"] { color: var(--text); background: var(--surface-subtle); }
 .palette-results button > span:nth-child(2) { min-width: 0; flex: 1; }
 .palette-icon { width: 28px; height: 28px; display: grid; place-items: center; flex: none; color: var(--accent); background: var(--accent-soft); border-radius: 7px; }
+.palette-agent-mark { font-size: 10px; font-weight: 700; }
 .palette-results p { margin: 30px; color: var(--text-muted); text-align: center; font-size: 12px; }
 .command-palette footer { min-height: 40px; display: flex; align-items: center; justify-content: flex-end; gap: 14px; padding: 0 13px; color: var(--text-muted); background: var(--surface-subtle); border-top: 1px solid var(--line); font-size: 9px; }
 .command-palette footer span { display: inline-flex; align-items: center; gap: 4px; }

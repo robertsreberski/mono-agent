@@ -58,34 +58,68 @@ export const checkAgentLogos: BrowserCommand<[number, number, boolean]> = async 
     await settings.goto(`${base}/?agent=alpha&settings=index`);
     await settings.getByRole("button", { name: "About this agent", exact: true }).click();
     const logo = settings.getByRole("region", { name: "Logo", exact: true });
-    const pick = logo.getByLabel("Choose logo image");
-    const choose = (alternate: boolean) => pick.setInputFiles({ name: "ridge.png", mimeType: "image/png", buffer: logoPng(96, alternate) });
+    const pick = logo.getByLabel("Choose image…");
+    const sample = (alternate: boolean) => ({ name: "ridge.png", mimeType: "image/png", buffer: logoPng(96, alternate) });
+    const choose = (alternate: boolean) => pick.setInputFiles(sample(alternate));
+    const picker = settings.getByRole("button", { name: "Settings agent: Alpha Agent, online" });
+    await picker.getByText("AL", { exact: true }).waitFor();
     const save = logo.getByRole("button", { name: "Save logo" });
+    const focused = (locator: import("playwright").Locator) => locator.evaluate(element => element === (element as { ownerDocument: { activeElement: unknown } }).ownerDocument.activeElement);
+    const decodeImage = (image: import("playwright").Locator) => image.evaluate(node => (node as { decode(): Promise<void> }).decode());
     const mark = (page: typeof dashboard, selector: string, src: string) => page.locator(`${selector} img[src${src === "blob:" ? "^" : ""}="${src}"]`).waitFor();
-    await choose(false);
+    const heading = await logo.getByRole("heading", { name: "Logo" }).boundingBox();
+    const build = await settings.getByText("Agent build", { exact: true }).boundingBox();
+    const button = await save.boundingBox();
+    assert.ok(heading && build && Math.abs(heading.x - build.x) <= 1, "Logo heading aligns with the facts above");
+    assert.ok(button && button.height <= 32, "Save uses compact Settings geometry");
+    assert.ok((await pick.boundingBox())!.width <= 1, "The native file control is visually hidden");
+    const chooser = settings.waitForEvent("filechooser");
+    await pick.press("Space");
+    await (await chooser).setFiles(sample(false));
     await mark(settings, ".settings-logo-tile", "blob:");
+    await logo.getByRole("status").getByText("ridge.png").waitFor();
+    await pick.press("Tab");
+    assert.equal(await focused(save), true, "Tab from the file input reaches Save");
     const shots = process.env.VITE_AGENT_LOGO_SHOTS;
     if (shots) {
       await mkdir(shots, { recursive: true });
       await logo.scrollIntoViewIfNeeded();
-      await settings.locator('.settings-logo-tile img').evaluate('image => image.decode()');
+      await decodeImage(settings.locator(".settings-logo-tile img"));
       await settings.screenshot({ path: join(shots, `settings-logo-${width}x${height}.png`), animations: "disabled" });
     }
     assert.equal(await alpha.locator("img").count(), 0, "Preview is not a write");
     await save.press("Enter");
     await logo.getByText("Logo saved.").waitFor();
+    assert.equal(await focused(pick), true, "Saving returns focus to the chooser");
     await alpha.locator("img").waitFor(); await running.locator("img").waitFor();
     const first = (await alpha.locator("img").getAttribute("src"))!;
     assert.match(first, /^\/api\/v1\/agents\/alpha\/logo\/[a-f0-9]{64}$/u);
     assert.equal(await alpha.locator("img").getAttribute("alt"), "");
     assert.equal(await running.locator("img").getAttribute("src"), first);
     await beta.getByText("BA").waitFor();
+    const pickerImage = picker.locator("img");
+    await pickerImage.waitFor();
+    assert.equal(await pickerImage.getAttribute("src"), first);
+    assert.equal(await pickerImage.getAttribute("alt"), "");
+    await picker.press("Enter");
+    const menu = settings.getByRole("menu");
+    await menu.waitFor().catch(async (error: unknown) => { throw new Error(`Settings picker did not open: ${await picker.ariaSnapshot()}`, { cause: error }); });
+    const alphaOption = menu.getByRole("menuitemradio", { name: "Alpha Agent, online" });
+    const betaOption = menu.getByRole("menuitemradio", { name: "Beta Agent, online" });
+    await betaOption.getByText("BE", { exact: true }).waitFor();
+    await decodeImage(alphaOption.locator("img"));
+    assert.equal(await alphaOption.locator("img").getAttribute("src"), first);
+    if (shots && width === 1440) {
+      await settings.screenshot({ path: join(shots, `settings-agent-picker-logo-${width}x${height}.png`), animations: "disabled" });
+    }
+    await settings.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
     // Existing keyboard selection and labels survive the image swap.
     await beta.press("Enter");
     await dashboard.waitForFunction('document.activeElement?.getAttribute("aria-label")?.startsWith("Beta Agent, online") && document.activeElement?.getAttribute("aria-pressed") === "true"');
     await alpha.press("Enter");
     if (shots) {
-      await alpha.locator("img").evaluate('image => image.decode()');
+      await decodeImage(alpha.locator("img"));
       await dashboard.screenshot({ path: join(shots, `dashboard-logo-${width}x${height}.png`), animations: "disabled" });
     }
     await choose(true);
@@ -117,6 +151,8 @@ export const checkAgentLogos: BrowserCommand<[number, number, boolean]> = async 
     }
     await logo.getByRole("button", { name: "Remove logo" }).press("Enter");
     await logo.getByText("Logo removed.").waitFor();
+    assert.equal(await focused(pick), true, "Removing returns focus before its button disappears");
+    await picker.getByText("AL", { exact: true }).waitFor();
     await alpha.getByText("AA").waitFor(); await running.getByText("AA").waitFor();
     if (worker) {
       // Exercise the real compiled worker, with no console pages. Intercept

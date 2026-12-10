@@ -16,6 +16,8 @@ import { isSettingsSection, mobileHistoryEntry, ownedSettingsEntry, pushMobileHi
 import { closeSettingsHistory, consoleHandoffTarget, navigateSettingsHistory, parseSettingsParam, pushSettingsEntries, stripSettingsParam } from "./settings-navigation";
 import { BrandMark } from "./components/BrandMark";
 import { Chat } from "./components/Chat";
+import type { AgentSummary } from "./types";
+import { AgentMark } from "./components/dashboard/AgentMark";
 import { Dashboard } from "./components/dashboard/Dashboard";
 import { Icon, type IconName } from "./components/Icon";
 import { TagSettingsSheet, type TagSettingsState } from "./components/tag/TagSettingsSheet";
@@ -46,6 +48,7 @@ interface PaletteAction {
   readonly hint?: string;
   readonly aliases?: string;
   readonly icon: IconName;
+  readonly agentBadge?: Pick<AgentSummary, "label" | "logoUrl">;
   readonly disabled?: boolean;
   readonly run: () => void;
 }
@@ -302,6 +305,7 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
         label: `Switch to ${agent.label}`,
         hint: agent.status,
         icon: "agent" as const,
+        agentBadge: agent,
         run: () => store.selectAgent(agent.sourceId),
       })),
     ],
@@ -358,7 +362,8 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
                 window.requestAnimationFrame(action.run);
               }}
             >
-              <span className="palette-icon"><Icon name={action.icon} size={16} /></span>
+              {action.agentBadge ? <AgentMark className="palette-icon palette-agent-mark" label={action.agentBadge.label} url={action.agentBadge.logoUrl} />
+                : <span className="palette-icon"><Icon name={action.icon} size={16} /></span>}
               <span>{action.label}</span>
               {action.hint && <kbd>{action.hint}</kbd>}
             </button>

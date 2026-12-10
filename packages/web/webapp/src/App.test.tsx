@@ -85,7 +85,24 @@ vi.mock("./components/dashboard/Dashboard", () => ({
   ),
 }));
 
-import { App } from "./App";
+import { App, CommandPalette } from "./App";
+
+it("shows marks only for the agent-switch commands without changing their accessible names", () => {
+  const logoUrl = `/api/v1/agents/alpha/logo/${"a".repeat(64)}`;
+  const original = storeMock.visibleAgents;
+  storeMock.visibleAgents = [agent("alpha", { label: "Alpha Agent", logoUrl }), agent("beta", { label: "Beta Agent" })] as never[];
+  try {
+    render(<CommandPalette open onClose={vi.fn()} onOpenSettings={vi.fn()} />);
+    const alpha = screen.getByRole("option", { name: /^Switch to Alpha Agent/ });
+    const beta = screen.getByRole("option", { name: /^Switch to Beta Agent/ });
+    const about = screen.getByRole("option", { name: "Settings: About this agent" });
+    const image = alpha.querySelector("img");
+    expect(image).toHaveAttribute("src", logoUrl);
+    expect(image).toHaveAttribute("alt", "");
+    expect(beta).toHaveTextContent("BA");
+    expect(about.querySelector(".palette-agent-mark")).toBeNull();
+  } finally { storeMock.visibleAgents = original; }
+});
 
 beforeEach(() => {
   localStorage.clear();

@@ -41,28 +41,30 @@ export function AgentLogoSettings({ agent }: { agent: AgentSummary }) {
 
   const previewUrl = file && preview?.file === file ? preview.url : undefined;
   return <section className="settings-group settings-logo-group" aria-labelledby={`${id}-title`}>
-    <h2 id={`${id}-title`} className="settings-logo-title">Logo</h2>
-    <div className="settings-logo-body">
+    <h2 id={`${id}-title`} className="settings-section-title">Logo</h2>
+    <div className="settings-row settings-logo-row">
       <AgentMark label={agent.label} url={previewUrl ?? agent.logoUrl} className="settings-logo-tile" />
-      <div className="settings-logo-controls">
+      <div className="settings-row-copy settings-logo-controls">
         <p id={`${id}-hint`} className="settings-row-note">{LIMITS} A square image works best. No restart needed.</p>
-        <label htmlFor={`${id}-file`}>Choose logo image</label>
-        <input ref={inputRef} id={`${id}-file`} type="file" accept={SUPPORTED_TYPES.join(",")} aria-describedby={`${id}-hint`}
-          aria-disabled={pending !== null || undefined} onClick={(event) => { if (pending !== null) event.preventDefault(); }} onChange={(event) => {
-            if (pending !== null) return;
-            setStatus(""); setError("");
-            const chosen = event.currentTarget.files?.[0];
-            if (chosen && (!SUPPORTED_TYPES.includes(chosen.type) || chosen.size === 0 || chosen.size > 512 * 1024)) {
-              event.currentTarget.value = "";
-              setFile(null); setError(`Choose a supported image. ${LIMITS}`); return;
-            }
-            setFile(chosen ?? null);
-          }} />
-        <div className="settings-logo-actions">
-          <button type="button" className="settings-button" aria-disabled={pending !== null || !file} onClick={(event) => { if (file) void write(file, event.currentTarget); }}>Save logo</button>
-          {agent.logoUrl && <button type="button" className="settings-button" aria-disabled={pending !== null} onClick={(event) => void write(null, event.currentTarget)}>Remove logo</button>}
+        <div className="settings-row-actions settings-logo-actions">
+          <label className="settings-button is-compact settings-logo-choose" htmlFor={`${id}-file`}>
+            Choose image…
+            <input ref={inputRef} id={`${id}-file`} className="sr-only" type="file" accept={SUPPORTED_TYPES.join(",")} aria-describedby={`${id}-hint`}
+              aria-disabled={pending !== null || undefined} onClick={(event) => { if (pending !== null) event.preventDefault(); }} onChange={(event) => {
+                if (pending !== null) return;
+                setStatus(""); setError("");
+                const chosen = event.currentTarget.files?.[0];
+                if (chosen && (!SUPPORTED_TYPES.includes(chosen.type) || chosen.size === 0 || chosen.size > 512 * 1024)) {
+                  event.currentTarget.value = "";
+                  setFile(null); setError(`Choose a supported image. ${LIMITS}`); return;
+                }
+                setFile(chosen ?? null);
+              }} />
+          </label>
+          <button type="button" className="settings-button is-compact" aria-disabled={pending !== null || !file} onClick={(event) => { if (file) void write(file, event.currentTarget); }}>Save logo</button>
+          {(agent.logoUrl || pending === "remove") && <button type="button" className="settings-button is-compact" aria-disabled={pending !== null} onClick={(event) => void write(null, event.currentTarget)}>Remove logo</button>}
         </div>
-        <span className="settings-row-note" role="status">{pending === "save" ? "Saving logo…" : pending === "remove" ? "Removing logo…" : status}</span>
+        <span className="settings-row-note" role="status">{pending === "save" ? "Saving logo…" : pending === "remove" ? "Removing logo…" : file?.name ?? status}</span>
         {error && <span className="settings-row-note is-danger" role="alert">{error}</span>}
       </div>
     </div>
