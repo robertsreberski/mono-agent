@@ -18,7 +18,7 @@ import { defaultPackageRoot, detectInstall, effectiveInstall, installSummary, is
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, createLaunchctlPrinter } from "./inventory.js";
 import type { LaunchctlPrinter, UpdateInventoryDeps, WebRecordBinding } from "./inventory.js";
-import { MANAGED_CLONE_COMMAND } from "./managed-clone.js";
+import { MANAGED_CLONE_COMMAND, managedCloneBinding } from "./managed-clone.js";
 import { readTrustedTraceSources } from "./trace-evidence.js";
 import { createHttpsMetadataFetcher } from "./metadata.js";
 import type { UpdateMetadataFetcher } from "./metadata.js";
@@ -279,7 +279,7 @@ export async function readHostUpdateStatus(
   const policyRead = await readUpdatePolicy(paths);
   const install = effectiveInstall(await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir }), policyRead);
   const enrollment = enrollmentFor(policyRead, install, paths.policyPath);
-  const controller = managedCloneController(policyRead, install);
+  const controller = await managedCloneController(env.homeDir, policyRead, install);
   const inventory = await collectUpdateInventory(install.cliPath, {
     ...env.inventory,
     platform: env.platform,
@@ -361,12 +361,17 @@ export async function readHostUpdateStatus(
   };
 }
 
-/** CLI-only: under a managed-clone policy, the clone's CLI is the active controller of updates and its services. */
-function managedCloneController(read: UpdatePolicyRead, install: DetectedInstall): HostUpdateDetail["controller"] {
-  if (read.kind !== "valid" || read.policy.sourceKind !== "updater-managed-clone" || read.policy.packageRoot === undefined) return undefined;
+/**
+ * CLI-only: under a managed-clone policy that binds the fixed path (the same
+ * binding the lifecycle guard enforces), the clone's CLI is the active
+ * controller of updates and its services.
+ */
+async function managedCloneController(homeDir: string, read: UpdatePolicyRead, install: DetectedInstall): Promise<HostUpdateDetail["controller"]> {
+  const binding = await managedCloneBinding(homeDir, read);
+  if (binding === undefined || read.kind !== "valid") return undefined;
   return {
     sourceKind: "updater-managed-clone",
-    cliPath: join(read.policy.packageRoot, "dist", "cli.js"),
+    cliPath: binding.paths.cliPath,
     command: MANAGED_CLONE_COMMAND,
     thisCli: policyMatchesInstall(read.policy, install),
   };

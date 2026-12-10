@@ -21,6 +21,7 @@ import {
 import type { ManagedCloneGuardInput } from "../service/update/managed-clone-guard.js";
 import { MANAGED_CLONE_LIFECYCLE_REFUSAL } from "../service/update/managed-clone.js";
 import type { WebRecordBinding, WebRecordRead } from "../service/update/inventory.js";
+import { updatePaths } from "../service/update/policy.js";
 import { createUpdateFixture } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -141,6 +142,19 @@ describe("managed clone lifecycle guard — ordinary hosts are unaffected", () =
     expect(await readManagedCloneStopped(h.f.home)).toEqual([]);
   });
 
+  it("stays a no-op with an invalid policy when no managed clone checkout exists", async () => {
+    const h = host({ managedClone: false });
+    h.f.writePolicy({ schema: "mono-agent.update-policy.v2" });
+    writeFileSync(updatePaths(h.f.home).policyPath, "{not json", { mode: 0o600 });
+    const git = vi.fn();
+    for (const command of ["start", "restart", "stop", "reset"] as const) {
+      expect(await managedCloneLifecycleGuard({ homeDir: h.f.home, callerCli: h.npmCli, label: AGENT, command, uid: 501, git, ownership: { launchctl: h.launchctl } }))
+        .toEqual({ kind: "not-applicable" });
+    }
+    expect(git).not.toHaveBeenCalled();
+    expect(h.launchctl).not.toHaveBeenCalled();
+  });
+
   it("is a no-op for a clone policy that does not bind the fixed path", async () => {
     const h = host({ managedClone: false });
     h.f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "updater-managed-clone" });
@@ -150,6 +164,25 @@ describe("managed clone lifecycle guard — ordinary hosts are unaffected", () =
 });
 
 describe("managed clone lifecycle guard — under a clone policy", () => {
+  it("fails closed for every caller when the policy is invalid but the managed clone checkout exists", async () => {
+    const h = host();
+    clonePolicy(h);
+    writeFileSync(updatePaths(h.f.home).policyPath, "{not json", { mode: 0o600 });
+    const git = vi.fn();
+    for (const caller of [h.npmCli, h.cloneCli]) {
+      for (const command of ["start", "restart", "stop", "reset"] as const) {
+        const decision = await managedCloneLifecycleGuard({ homeDir: h.f.home, callerCli: caller, label: AGENT, command, uid: 501, git, ownership: { launchctl: h.launchctl } });
+        expect(decision).toEqual({ kind: "refused", message: expect.stringMatching(/update policy .* is invalid .* a managed clone exists.*nothing was changed\. Repair the policy, or remove it and re-enroll the clone/u) });
+      }
+    }
+    // One lstat decides: no git and no launchd.
+    expect(git).not.toHaveBeenCalled();
+    expect(h.launchctl).not.toHaveBeenCalled();
+    // Repaired, the ordinary clone rules apply again.
+    clonePolicy(h);
+    expect(await h.guard(h.cloneCli, AGENT, "start")).toEqual({ kind: "clone-caller", cloneCli: h.cloneCli });
+  });
+
   it("refuses another CLI on a clone-controlled service with the fixed message", async () => {
     const h = host();
     clonePolicy(h);

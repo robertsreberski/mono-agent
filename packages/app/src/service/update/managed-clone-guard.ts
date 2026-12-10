@@ -1,4 +1,4 @@
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -9,14 +9,16 @@ import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./gi
 import type { GitRunner } from "./git.js";
 import { assessServiceControlEvidence, createLaunchctlPrinter } from "./inventory.js";
 import type { ServiceControlEvidence, UpdateInventoryDeps, WebRecordRead } from "./inventory.js";
-import { MANAGED_CLONE_COMMAND, MANAGED_CLONE_LIFECYCLE_REFUSAL, managedCloneLayoutRefusal, managedClonePaths } from "./managed-clone.js";
+import { MANAGED_CLONE_COMMAND, MANAGED_CLONE_LIFECYCLE_REFUSAL, managedCloneBinding, managedCloneLayoutRefusal, managedClonePaths } from "./managed-clone.js";
 import { ensurePrivateUpdatesDirectory, isErrno, readUpdatePolicy, updatePaths, verifyUpdateStateChain, withUpdateLock } from "./policy.js";
 
 /**
  * Keeps another mono-agent CLI (typically the npm one on PATH) from silently
  * taking back services the managed clone controls. It is a strict no-op
  * (one policy read, no git or launchd) unless the update policy enrolls the
- * managed clone at its fixed path. Under such a policy:
+ * managed clone at its fixed path, or the policy is invalid while the fixed
+ * clone checkout exists (then every caller is refused after one lstat, with
+ * no git or launchd, until the policy is repaired). Under a clone policy:
  *
  * - the clone's own CLI is exempt only when the fixed CLI resolves to itself
  *   through a verified private layout;
@@ -82,15 +84,33 @@ export function managedCloneStoppedPath(homeDir: string): { readonly file: strin
   return { file: join(directory, "managed-clone-stopped.json"), lock: join(directory, ".managed-clone-stopped.lock") };
 }
 
-/** The canonical home and fixed clone CLI a valid managed-clone policy binds, or undefined (no guard). */
-async function managedClonePolicy(homeDir: string): Promise<{ readonly home: string; readonly cliPath: string } | undefined> {
-  const read = await readUpdatePolicy(updatePaths(homeDir));
-  if (read.kind !== "valid" || read.policy.sourceKind !== "updater-managed-clone") return undefined;
-  let home: string;
-  try { home = await realpath(homeDir); } catch { return undefined; }
-  const fixed = managedClonePaths(home);
-  if (read.policy.checkoutPath !== fixed.repo || read.policy.packageRoot !== fixed.packageRoot) return undefined;
-  return { home, cliPath: fixed.cliPath };
+/**
+ * The canonical home and fixed clone CLI a valid managed-clone policy binds;
+ * `invalid` when the policy cannot be read although the fixed clone checkout
+ * exists (one lstat, no git or launchd); otherwise undefined (no guard).
+ */
+async function managedClonePolicy(homeDir: string): Promise<
+  { readonly kind: "bound"; readonly home: string; readonly cliPath: string } | { readonly kind: "invalid"; readonly message: string } | undefined
+> {
+  const paths = updatePaths(homeDir);
+  const read = await readUpdatePolicy(paths);
+  if (read.kind === "invalid") {
+    let repo: string;
+    try { repo = managedClonePaths(await realpath(homeDir)).repo; } catch { return undefined; }
+    try {
+      await lstat(repo);
+    } catch (error) {
+      if (isErrno(error, "ENOENT") || isErrno(error, "ENOTDIR")) return undefined;
+    }
+    return { kind: "invalid", message: invalidPolicyMessage(paths.policyPath, read.detail) };
+  }
+  const binding = await managedCloneBinding(homeDir, read);
+  return binding === undefined ? undefined : { kind: "bound", home: binding.home, cliPath: binding.paths.cliPath };
+}
+
+function invalidPolicyMessage(policyPath: string, detail: string): string {
+  return `The update policy (${policyPath}) is invalid (${detail}) and a managed clone exists, so whether it controls this service cannot be verified; nothing was changed.`
+    + ` Repair the policy, or remove it and re-enroll the clone with \`${MANAGED_CLONE_COMMAND} update status --channel <stable|nightly>\`.`;
 }
 
 /** The fixed CLI is the clone only when its private layout is proven and it resolves to itself. */
@@ -129,6 +149,7 @@ async function defaultWebRecordRead(homeDir: string): Promise<WebRecordRead> {
 export async function managedCloneLifecycleGuard(input: ManagedCloneGuardInput): Promise<ManagedCloneLifecycleDecision> {
   const policy = await managedClonePolicy(input.homeDir);
   if (policy === undefined) return { kind: "not-applicable" };
+  if (policy.kind === "invalid") return { kind: "refused", message: policy.message };
   const git = input.git ?? await defaultGit(input.homeDir);
   const verified = await verifiedCloneCli(policy.home, policy.cliPath, git);
   // With an unverified layout nothing is followed through symlinks: the

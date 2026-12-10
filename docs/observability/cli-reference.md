@@ -146,15 +146,20 @@ mono-agent update --agent personal --console  # build the target, restart only t
   tell who controls the service, the clone's `stop` refuses, reserves
   nothing and asks you to retry; if that persists, restart the service with
   the CLI that should control it, then stop it. If that file
-  becomes unreadable, other CLIs and the clone's stops are refused until you
-  repair it or, once every service it reserved runs again under the clone,
-  remove it. A service proven controlled by another install, or with no
-  definitions and no reservation, is never claimed. If the enrolled clone's
-  layout can no longer be verified (for example `repo` became a symlink), no
-  CLI is treated as the clone and nothing it reserved is released. Status,
-  logs and foreground runs are not affected, and nothing changes on hosts
-  whose policy does not enroll the clone. CLIs from releases before this
-  version do not have this check.
+  becomes unreadable, other CLIs are refused on every service not proven
+  controlled by another install, and the clone's CLI cannot stop a service
+  it controls, until you repair the file or, once every service it reserved
+  runs again under the clone, remove it. A service proven controlled by
+  another install, or with no definitions and no reservation, is never
+  claimed. If the enrolled clone's layout can no longer be verified (for
+  example `repo` became a symlink), no CLI is treated as the clone and
+  nothing it reserved is released. If `~/.mono-agent/updates/policy.json`
+  becomes invalid while `~/.mono-agent/updates/source/repo` exists, every
+  CLI refuses these commands until you repair the policy, or remove it and
+  re-enroll the clone with its CLI. Status, logs and foreground runs are not
+  affected, and nothing changes on hosts whose policy does not enroll the
+  clone (with an invalid policy: hosts without that directory). CLIs from
+  releases before this version do not have this check.
 - **Channels.** `nightly` (default for a checkout) is the trusted
   `origin/main` tip, compared by commit, so a new commit with the same package
   version is still reported. `stable` (default for npm) is the npm `latest`

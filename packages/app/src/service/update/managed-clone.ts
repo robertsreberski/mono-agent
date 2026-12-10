@@ -5,6 +5,7 @@ import process from "node:process";
 
 import type { GitRunner } from "./git.js";
 import { updatePaths, verifyUpdateStateChain } from "./policy.js";
+import type { UpdatePolicyRead } from "./policy.js";
 
 /**
  * The updater-managed clone: one private source checkout at a FIXED path,
@@ -142,4 +143,20 @@ export async function managedCloneWorktreeRefusal(git: GitRunner, repo: string):
   const worktrees = listed.stdout.split("\n").filter((line) => line.startsWith("worktree "));
   return worktrees.length === 1 ? undefined
     : "the managed clone has another worktree; remove it (`git worktree remove`, then `git worktree prune`) so only the clone itself remains";
+}
+
+/**
+ * The managed clone a policy enrolls, only when it binds exactly the fixed
+ * paths under the canonical home. The lifecycle guard and `update status`
+ * share this binding, so status never names a controller the guard ignores.
+ */
+export async function managedCloneBinding(
+  homeDir: string,
+  read: UpdatePolicyRead,
+): Promise<{ readonly home: string; readonly paths: ManagedClonePaths } | undefined> {
+  if (read.kind !== "valid" || read.policy.sourceKind !== "updater-managed-clone") return undefined;
+  let home: string;
+  try { home = await realpath(homeDir); } catch { return undefined; }
+  const paths = managedClonePaths(home);
+  return read.policy.checkoutPath === paths.repo && read.policy.packageRoot === paths.packageRoot ? { home, paths } : undefined;
 }

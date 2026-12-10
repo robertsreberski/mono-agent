@@ -439,10 +439,14 @@ describe("managed clone — in-place updates", () => {
     f.git(f.checkout, "checkout", "-q", "--detach");
     f.commitIn(f.checkout, "local: detached work");
     f.publish("feat: newer main");
-    expect(codes(await preflight(f))).toEqual(["checkout-not-on-main"]);
+    // The release proof's own cause is reported: here no upstream tag for the declared version.
+    const notRelease = await preflight(f);
+    expect(notRelease).toMatchObject({ kind: "refused", refusals: [{
+      code: "checkout-not-at-release", message: expect.stringContaining(`could not be matched to the upstream release v${STARTING_VERSION}`),
+    }] });
     // Detached exactly at local main, which is no release, is refused the same way.
     f.git(f.checkout, "checkout", "-q", "--detach", "main");
-    expect(codes(await preflight(f))).toEqual(["checkout-not-on-main"]);
+    expect(codes(await preflight(f))).toEqual(["checkout-not-at-release"]);
     f.git(f.checkout, "checkout", "-q", "main");
     // A verified release, but local main carries unpublished work.
     const tagCommit = release(f, "0.28.0");
@@ -612,6 +616,15 @@ describe("managed clone — fixed lifecycle refusal", () => {
     f.writePolicy({ channel: "nightly" });
     const report = await readHostUpdateStatus(f.env());
     expect(report.status.enrollment).toBe("enrolled");
+    expect(report.detail.controller).toBeUndefined();
+    expect(renderUpdateReport(report)).not.toContain("Controller:");
+  });
+
+  it("names no controller for a clone policy that does not bind the fixed path, as the lifecycle guard ignores it", async () => {
+    const f = ordinary();
+    // Structurally valid, but naming this ordinary checkout instead of ~/.mono-agent/updates/source/repo.
+    f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "updater-managed-clone" });
+    const report = await readHostUpdateStatus(f.env());
     expect(report.detail.controller).toBeUndefined();
     expect(renderUpdateReport(report)).not.toContain("Controller:");
   });

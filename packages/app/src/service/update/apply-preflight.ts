@@ -728,9 +728,8 @@ async function reattachTarget(
   if (worktrees !== undefined) return { refusals: [refusal("checkout-unsupported-layout", `${worktrees.charAt(0).toUpperCase()}${worktrees.slice(1)}.`)] };
   const headVersion = await packageVersionAt(git, checkout, head);
   const released = await stableStartingPoint(git, checkout, endpoint, state, head, headVersion);
-  if (released !== undefined) {
-    return { refusals: [refusal("checkout-not-on-main", "Nightly reattaches a detached managed clone only from a verified upstream release; check out `main` first.")] };
-  }
+  // Its own cause (no version, not the release, or the tag could not be fetched) stays visible.
+  if (released !== undefined) return { refusals: [released] };
   for (const [commit, what] of [[head, "the detached release"], ...(from === null ? [] : [[from, "local `main`"]])] as const) {
     const forward = commit === mainCommit ? true : await isAncestor(git, checkout, commit, mainCommit);
     if (forward !== true) {
