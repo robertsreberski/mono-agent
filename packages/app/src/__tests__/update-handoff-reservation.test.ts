@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  claimSourceContainer, createScratch, identityOf, publishScratch, removeReservation, reservationPaths, verifySourceContainer,
+  claimRepo, claimSourceContainer, identityOf, removeReservation, reservationPaths, verifyReservation,
 } from "../service/update/handoff-reservation.js";
 
 const roots: string[] = [];
@@ -23,121 +23,106 @@ function home(): string {
   return root;
 }
 
-const OP = "op-0123456789abcdef";
+const OCCUPIERS: readonly [string, (path: string) => void][] = [
+  ["an empty directory", (path) => { mkdirSync(path); }],
+  ["a non-empty directory", (path) => { mkdirSync(path); writeFileSync(join(path, "mine"), "x"); }],
+  ["a file", (path) => { writeFileSync(path, "x"); }],
+  ["a symlink", (path) => { symlinkSync("/nonexistent-example", path); }],
+];
 
-describe("managed clone reservation — exclusive, no-clobber publication", () => {
-  it("creates source exclusively and publishes the scratch as repo, keeping its inode", async () => {
-    const paths = reservationPaths(home(), OP);
+describe("managed clone reservation — exclusive creation, proven cleanup", () => {
+  it("creates source and then repo exclusively (0700), each recorded by identity", async () => {
+    const paths = reservationPaths(home());
     const source = await claimSourceContainer(paths);
+    const repo = await claimRepo(paths, source);
     expect(lstatSync(paths.source).mode & 0o777).toBe(0o700);
-    const scratch = await createScratch(paths, source);
-    writeFileSync(join(paths.scratch, "file.txt"), "built\n");
-    const repo = await publishScratch(paths, { source, scratch });
-    expect(repo).toBe(scratch);
-    expect(identityOf(lstatSync(paths.repo))).toBe(scratch);
-    expect(existsSync(paths.scratch)).toBe(false);
-    expect(existsSync(join(paths.repo, "file.txt"))).toBe(true);
+    expect(lstatSync(paths.repo).mode & 0o777).toBe(0o700);
+    expect(identityOf(lstatSync(paths.repo))).toBe(repo);
+    await expect(verifyReservation(paths, { source, repo })).resolves.toBeUndefined();
   });
 
-  it.each([
-    ["an empty directory", (path: string) => { mkdirSync(path); }],
-    ["a non-empty directory", (path: string) => { mkdirSync(path); writeFileSync(join(path, "mine"), "x"); }],
-    ["a file", (path: string) => { writeFileSync(path, "x"); }],
-    ["a symlink", (path: string) => { symlinkSync("/nonexistent-example", path); }],
-  ])("never adopts or replaces an occupied source: %s", async (_name, occupy) => {
-    const paths = reservationPaths(home(), OP);
+  it.each(OCCUPIERS)("never adopts or replaces an occupied source (%s), and cleanup leaves it", async (_name, occupy) => {
+    const paths = reservationPaths(home());
     occupy(paths.source);
-    const before = lstatSync(paths.source);
+    const before = identityOf(lstatSync(paths.source));
     await expect(claimSourceContainer(paths)).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
-    expect(identityOf(lstatSync(paths.source))).toBe(identityOf(before));
+    // Nothing recorded: the cleanup path never removes it, and says so.
+    expect(await removeReservation(paths, undefined)).toMatchObject({ kind: "left", detail: expect.stringMatching(/did not record creating it/u) });
+    expect(identityOf(lstatSync(paths.source))).toBe(before);
   });
 
-  it.each([
-    ["an empty directory", (path: string) => { mkdirSync(path); }],
-    ["a file", (path: string) => { writeFileSync(path, "x"); }],
-    ["a symlink", (path: string) => { symlinkSync("/nonexistent-example", path); }],
-  ])("refuses to publish over %s that appeared at repo, leaving it and the scratch intact", async (_name, occupy) => {
-    const paths = reservationPaths(home(), OP);
+  it.each(OCCUPIERS)("never adopts or replaces %s that appeared at repo, and cleanup leaves it and its container", async (_name, occupy) => {
+    const paths = reservationPaths(home());
     const source = await claimSourceContainer(paths);
-    const scratch = await createScratch(paths, source);
     occupy(paths.repo);
     const before = identityOf(lstatSync(paths.repo));
-    await expect(publishScratch(paths, { source, scratch })).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
+    await expect(claimRepo(paths, source)).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
+    // Collision through the cleanup path: only source is recorded, so nothing at repo is removed.
+    expect(await removeReservation(paths, { source })).toMatchObject({ kind: "left" });
     expect(identityOf(lstatSync(paths.repo))).toBe(before);
-    expect(identityOf(lstatSync(paths.scratch))).toBe(scratch);
+    expect(existsSync(paths.source)).toBe(true);
   });
 
-  it("refuses when its own claim is replaced, or filled, between the claim and the rename (collision)", async () => {
-    const paths = reservationPaths(home(), OP);
+  it("leaves a repo that was replaced after the claim (collision) and its container, removing nothing", async () => {
+    const paths = reservationPaths(home());
     const source = await claimSourceContainer(paths);
-    const scratch = await createScratch(paths, source);
-    await expect(publishScratch(paths, { source, scratch }, {
-      afterClaim: async () => {
-        expect(lstatSync(paths.repo).isDirectory()).toBe(true);
-        rmSync(paths.repo, { recursive: true });
-        mkdirSync(paths.repo);
-      },
-    })).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
-    // The interloper's empty directory was not replaced; the scratch is untouched.
-    expect(lstatSync(paths.repo).isDirectory()).toBe(true);
-    expect(identityOf(lstatSync(paths.scratch))).toBe(scratch);
-    // Something written into the claim itself is never replaced either.
+    const repo = await claimRepo(paths, source);
     rmSync(paths.repo, { recursive: true });
-    await expect(publishScratch(paths, { source, scratch }, {
-      afterClaim: async () => { writeFileSync(join(paths.repo, "mine.txt"), "x"); },
-    })).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
-    expect(existsSync(join(paths.repo, "mine.txt"))).toBe(true);
-    expect(identityOf(lstatSync(paths.scratch))).toBe(scratch);
-  });
-
-  it("relies on rename never replacing a file, a symlink or a non-empty directory", async () => {
-    const { renameSync } = await import("node:fs");
-    const root = home();
-    const from = join(root, "from");
-    mkdirSync(from);
-    for (const occupy of [(path: string) => { writeFileSync(path, "x"); }, (path: string) => { symlinkSync("/nonexistent-example", path); },
-      (path: string) => { mkdirSync(path); writeFileSync(join(path, "x"), "x"); }]) {
-      const to = join(root, `to-${String(Math.random()).slice(2)}`);
-      occupy(to);
-      expect(() => { renameSync(from, to); }).toThrow(/ENOTDIR|ENOTEMPTY|EEXIST/u);
-      expect(existsSync(from)).toBe(true);
-    }
+    mkdirSync(paths.repo, { mode: 0o700 });
+    writeFileSync(join(paths.repo, "theirs.txt"), "x");
+    await expect(verifyReservation(paths, { source, repo })).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
+    expect(await removeReservation(paths, { source, repo })).toMatchObject({ kind: "left", detail: expect.stringMatching(/not the checkout this move recorded/u) });
+    expect(existsSync(join(paths.repo, "theirs.txt"))).toBe(true);
   });
 
   it("refuses a source container that was replaced after the claim", async () => {
-    const paths = reservationPaths(home(), OP);
+    const paths = reservationPaths(home());
     const source = await claimSourceContainer(paths);
     rmSync(paths.source, { recursive: true });
     mkdirSync(paths.source, { mode: 0o700 });
-    await expect(verifySourceContainer(paths, source)).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
-    await expect(createScratch(paths, source)).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
+    await expect(claimRepo(paths, source)).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
+    expect(existsSync(paths.repo)).toBe(false);
+    expect(await removeReservation(paths, { source })).toMatchObject({ kind: "left" });
+    expect(existsSync(paths.source)).toBe(true);
   });
 
-  it("removes exactly its own reservation on either side of the rename, and nothing foreign", async () => {
-    // Before the rename (scratch not yet recorded).
-    let paths = reservationPaths(home(), OP);
+  it("removes exactly its recorded reservation, never a foreign entry beside it", async () => {
+    // Container only.
+    let paths = reservationPaths(home());
     let source = await claimSourceContainer(paths);
-    await createScratch(paths, source);
-    expect(await removeReservation(paths, { source })).toEqual({ kind: "ours" });
+    expect(await removeReservation(paths, { source })).toEqual({ kind: "removed" });
     expect(existsSync(paths.source)).toBe(false);
-    // After the rename.
-    paths = reservationPaths(home(), OP);
+    // Container and its populated checkout.
+    paths = reservationPaths(home());
     source = await claimSourceContainer(paths);
-    const scratch = await createScratch(paths, source);
-    await publishScratch(paths, { source, scratch });
-    expect(await removeReservation(paths, { source, scratch, repo: scratch })).toEqual({ kind: "ours" });
+    let repo = await claimRepo(paths, source);
+    mkdirSync(join(paths.repo, ".git"));
+    writeFileSync(join(paths.repo, "file.txt"), "built\n");
+    expect(await removeReservation(paths, { source, repo })).toEqual({ kind: "removed" });
     expect(existsSync(paths.source)).toBe(false);
-    // Something else inside, or another container at the path: left in place.
-    paths = reservationPaths(home(), OP);
+    // Something foreign beside the checkout: the checkout goes, the foreign entry and the container stay.
+    paths = reservationPaths(home());
     source = await claimSourceContainer(paths);
+    repo = await claimRepo(paths, source);
     writeFileSync(join(paths.source, "foreign.txt"), "x");
-    expect(await removeReservation(paths, { source })).toMatchObject({ kind: "foreign" });
+    expect(await removeReservation(paths, { source, repo })).toMatchObject({ kind: "left" });
     expect(existsSync(join(paths.source, "foreign.txt"))).toBe(true);
+    // Another container at the path: left in place.
     rmSync(paths.source, { recursive: true });
     mkdirSync(paths.source, { mode: 0o700 });
-    expect(await removeReservation(paths, { source })).toMatchObject({ kind: "foreign" });
+    expect(await removeReservation(paths, { source })).toMatchObject({ kind: "left" });
     expect(existsSync(paths.source)).toBe(true);
     rmSync(paths.source, { recursive: true });
     expect(await removeReservation(paths, { source })).toEqual({ kind: "absent" });
+    expect(await removeReservation(paths, undefined)).toEqual({ kind: "absent" });
+  });
+
+  it("relies on mkdir never replacing anything", async () => {
+    const root = home();
+    for (const [, occupy] of OCCUPIERS) {
+      const path = join(root, `x-${String(Math.random()).slice(2)}`);
+      occupy(path);
+      expect(() => { mkdirSync(path); }).toThrow(/EEXIST/u);
+    }
   });
 });

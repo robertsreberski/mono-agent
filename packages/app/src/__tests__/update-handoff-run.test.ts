@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -11,7 +11,7 @@ import type { ApplyJournal } from "../service/update/apply-journal.js";
 import { admitUpdaterJob, mutateApplyJournalLocked, reconcileEndedUpdater, UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
 import { HANDOFF_PLAN_SCHEMA, handoffRevision } from "../service/update/handoff-plan.js";
 import type { HandoffPlan, HandoffProgress } from "../service/update/handoff-plan.js";
-import { claimSourceContainer, createScratch, publishScratch, reservationPaths } from "../service/update/handoff-reservation.js";
+import { claimRepo, claimSourceContainer, identityOf, reservationPaths } from "../service/update/handoff-reservation.js";
 import { commitHandoff } from "../service/update/handoff-commit.js";
 import { runHandoff } from "../service/update/handoff-run.js";
 import type { HandoffRunDeps } from "../service/update/handoff-run.js";
@@ -163,7 +163,7 @@ describe("first move to the managed clone — happy path and commit", () => {
     expect(h.f.git(h.plan.clone.repo, "rev-parse", "HEAD")).toBe(h.plan.pins.mainCommit);
     expect(h.f.git(h.plan.clone.repo, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
     expect(await managedCloneLayoutRefusal(h.f.home, h.f.env().git)).toBeUndefined();
-    expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source", `.scratch-${OP}`))).toBe(false);
+    expect(readFileSync(join(h.f.home, ".mono-agent", "updates", "source", "repo", "packages", "app", "package.json"), "utf8")).toContain("0.28.0");
     // The npm install was never touched.
     expect(readFileSync(join(h.npmRoot, "package.json"), "utf8")).toContain(STARTING_VERSION);
   });
@@ -204,6 +204,45 @@ describe("first move — failures before any stop end it with nothing changed", 
     }));
     expect(moved.phases.find((phase) => phase.name === "handoff:failed")?.detail).toMatch(/^target-moved:/u);
     expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(false);
+  });
+});
+
+describe("first move — a failure never undoes a durable commit, and an unreadable journal authorizes no cleanup", () => {
+  it("leaves a durable commit intent (policy already bound) for reconciliation instead of removing the enrolled clone", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
+    const final = await runHandoff(deps(h, {
+      // Nothing was running, so nothing was touched; the commit binds the policy and then fails to end the journal.
+      cutover: async () => ({ ok: true, restarted: 0, notRunning: 2, onTarget: 0 }),
+      commit: async () => {
+        await mutateApplyJournalLocked(paths, OP, (journal) => ({
+          ...journal, handoff: { plan: journal.handoff!.plan, progress: { ...journal.handoff!.progress, stage: "commit-intent" } },
+        }));
+        h.f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "updater-managed-clone", packageRoot: h.plan.clone.packageRoot, checkoutPath: h.plan.clone.repo, channel: "nightly" });
+        throw new Error("the terminal journal write failed");
+      },
+    }));
+    expect(final).toMatchObject({ state: "running", handoff: { progress: { stage: "commit-intent" } } });
+    expect(existsSync(join(h.plan.clone.repo, ".git"))).toBe(true);
+    // Reconciliation finishes it once launchd proves the attempt ended.
+    expect(await reconcileEndedUpdater({ paths, runner: launchd, uid: 501, now: () => new Date(AT) })).toEqual({ kind: "ok" });
+    expect(await readApplyJournal(paths)).toMatchObject({ kind: "valid", journal: { state: "terminal", outcome: { result: "succeeded" } } });
+    expect(existsSync(join(h.plan.clone.repo, ".git"))).toBe(true);
+  });
+
+  it("removes nothing when the journal is unreadable at the failure", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
+    const failing = fakeBuild(h.plan, h.f, [], "build");
+    await expect(runHandoff(deps(h, {
+      run: async (argv, options) => {
+        if (argv.includes("build")) writeFileSync(join(paths.directory, "apply-journal.json"), "{ not json", { mode: 0o600 });
+        return await failing(argv, options);
+      },
+    }))).rejects.toThrow(/could not be read, so nothing was cleaned up/u);
+    expect(existsSync(join(h.plan.clone.repo, ".git"))).toBe(true);
   });
 });
 
@@ -263,20 +302,29 @@ describe("first move — failures after a stop leave it resumable, and a resume 
 });
 
 describe("first move — crash recovery by the reconciler (launchd proves the attempt ended)", () => {
-  async function crashedAt(h: Host, stage: "reserved-scratch" | "claimed" | "published"): Promise<HandoffProgress> {
-    const paths = reservationPaths(h.f.home, OP);
+  async function crashedAt(h: Host, stage: "source" | "claimed" | "published"): Promise<HandoffProgress> {
+    const paths = reservationPaths(h.f.home);
     const source = await claimSourceContainer(paths);
-    const scratch = await createScratch(paths, source);
-    if (stage === "reserved-scratch") return { stage: "reserved", attempt: 1, reservation: { source } };
-    if (stage === "claimed") {
-      mkdirSync(paths.repo, { mode: 0o700 });
-      return { stage: "reserved", attempt: 1, reservation: { source, scratch, gitDir: scratch } };
-    }
-    const repo = await publishScratch(paths, { source, scratch });
-    return { stage: "published", attempt: 1, reservation: { source, scratch, repo, gitDir: repo } };
+    if (stage === "source") return { stage: "reserved", attempt: 1, reservation: { source } };
+    const repo = await claimRepo(paths, source);
+    if (stage === "claimed") return { stage: "reserved", attempt: 1, reservation: { source, repo } };
+    mkdirSync(join(paths.repo, ".git"));
+    writeFileSync(join(paths.repo, "README.md"), "fetched\n");
+    return { stage: "published", attempt: 1, reservation: { source, repo, gitDir: identityOf(lstatSync(join(paths.repo, ".git"))) } };
   }
 
-  it.each(["reserved-scratch", "claimed", "published"] as const)("removes exactly its reservation after a crash around the rename (%s)", async (stage) => {
+  it("never removes a source it did not record creating (a crash right after the mkdir): it reports it", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    await claimSourceContainer(reservationPaths(h.f.home));
+    await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
+    expect(await reconcileEndedUpdater({ paths, runner: launchd, uid: 501, now: () => new Date(AT) })).toEqual({ kind: "ok" });
+    expect(await readApplyJournal(paths)).toMatchObject({ kind: "valid", journal: { state: "terminal", outcome: {
+      result: "abandoned", detail: expect.stringMatching(/did not record creating it/u) } } });
+    expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(true);
+  });
+
+  it.each(["source", "claimed", "published"] as const)("removes exactly its recorded reservation after a crash before any stop (%s)", async (stage) => {
     const h = await host();
     const paths = updatePaths(h.f.home);
     await writeApplyJournal(paths, journalFor(h.plan, await crashedAt(h, stage)));

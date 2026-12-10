@@ -6,7 +6,7 @@ import { compareSemver, isExactSemver } from "./semver.js";
 import { DEFAULT_TRUSTED_UPSTREAMS, matchTrustedRemote } from "./upstream.js";
 
 /**
- * Create the managed clone's checkout in the operation's scratch directory:
+ * Create the managed clone's checkout in the directory the reservation claimed:
  * one object store, full history of main plus the installed release tag,
  * fetched from exactly the pinned endpoint within one 10-minute deadline,
  * with no shallow history, alternates, submodules or templates. The fetched
@@ -49,13 +49,13 @@ export interface ClonedCheckout {
 }
 
 /**
- * `scratch` is an empty owner-only directory the reservation created. On
+ * `checkout` is the empty owner-only `repo` the reservation created. On
  * return it holds a clean checkout of exactly `pins.mainCommit` on local
  * `main`, with `origin` set to the pinned endpoint.
  */
-export async function cloneIntoScratch(input: {
+export async function cloneInto(input: {
   readonly git: GitRunner;
-  readonly scratch: string;
+  readonly checkout: string;
   readonly pins: HandoffPins;
   /** The owner policy's trusted set the endpoint was approved from (default: the built-in set). */
   readonly trustedUpstreams?: readonly string[];
@@ -63,19 +63,19 @@ export async function cloneIntoScratch(input: {
   readonly nodeVersion: string;
   readonly fetchTimeoutMs?: number;
 }): Promise<ClonedCheckout> {
-  const { git, scratch, pins } = input;
+  const { git, checkout, pins } = input;
   const endpoint = matchTrustedRemote(pins.endpoint, input.trustedUpstreams ?? DEFAULT_TRUSTED_UPSTREAMS);
   if (endpoint === undefined || endpoint.url !== pins.endpoint) fail("upstream-untrusted", "the pinned upstream is no longer trusted by the update policy");
   const outsideFixture = await fixtureEndpointRefusal(pins.endpoint);
   if (outsideFixture !== undefined) fail("upstream-untrusted", outsideFixture);
-  const local = { cwd: scratch, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 64 * 1024 };
+  const local = { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 64 * 1024 };
   const run = async (args: readonly string[], what: string, options = local): Promise<string> => {
     const result = await git(args, options);
     if (result.timedOut || result.code !== 0) fail("target-unresolved", `${what} failed${result.timedOut ? " (timed out)" : ` (exit ${String(result.code)})`}`);
     return result.stdout;
   };
   // No templates (no sample hooks), main as the initial branch, own .git directory.
-  await run(["init", "--quiet", "--template=", "--initial-branch=main", "--end-of-options", scratch], "git init");
+  await run(["init", "--quiet", "--template=", "--initial-branch=main", "--end-of-options", checkout], "git init");
   await run(["remote", "add", "--end-of-options", "origin", endpoint!.url], "setting origin");
   const tagRef = `refs/tags/v${pins.installedVersion}`;
   const fetched = await git([
@@ -83,7 +83,7 @@ export async function cloneIntoScratch(input: {
     "--no-recurse-submodules", "--no-show-forced-updates", "--end-of-options", endpoint!.url,
     `+refs/heads/main:${HANDOFF_MAIN_REF}`, `+${tagRef}:${HANDOFF_RELEASE_REF}`,
   ], {
-    cwd: scratch, timeoutMs: input.fetchTimeoutMs ?? HANDOFF_FETCH_TIMEOUT_MS, maxOutputBytes: 64 * 1024,
+    cwd: checkout, timeoutMs: input.fetchTimeoutMs ?? HANDOFF_FETCH_TIMEOUT_MS, maxOutputBytes: 64 * 1024,
     transport: { kind: endpoint!.transport, disableCredentials: endpoint!.publicDefault },
   });
   if (fetched.timedOut) fail("upstream-unreachable", "fetching from the trusted upstream did not finish within 10 minutes");
@@ -104,12 +104,12 @@ export async function cloneIntoScratch(input: {
     fail("npm-baseline-unproved", `the upstream ${tagRef.slice("refs/tags/".length)} tag changed since the move was confirmed`);
   }
   // The installed release must be that tag, on trusted main.
-  if (await packageVersionAt(git, scratch, pins.tagCommit) !== pins.installedVersion) {
+  if (await packageVersionAt(git, checkout, pins.tagCommit) !== pins.installedVersion) {
     fail("npm-baseline-unproved", `the upstream v${pins.installedVersion} tag does not declare the installed @mono-agent/app version`);
   }
-  const onMain = await isAncestor(git, scratch, pins.tagCommit, pins.mainCommit);
+  const onMain = await isAncestor(git, checkout, pins.tagCommit, pins.mainCommit);
   if (onMain !== true) fail("npm-baseline-unproved", `the installed release v${pins.installedVersion} could not be proven on trusted main`);
-  const targetVersion = await packageVersionAt(git, scratch, pins.mainCommit);
+  const targetVersion = await packageVersionAt(git, checkout, pins.mainCommit);
   if (targetVersion === undefined) fail("target-unresolved", "trusted main declares no readable @mono-agent/app version");
   if (compareSemver(targetVersion!, pins.installedVersion) < 0) {
     fail("npm-downgrade", `trusted main declares @mono-agent/app ${targetVersion!}, lower than the installed ${pins.installedVersion}`);
@@ -117,7 +117,7 @@ export async function cloneIntoScratch(input: {
   const submodules = await git(["cat-file", "-e", "--end-of-options", `${pins.mainCommit}:.gitmodules`], { ...local, maxOutputBytes: 1_024 });
   if (submodules.code === 0) fail("checkout-unsupported-layout", "the target commit contains submodules (.gitmodules)");
   for (const manifest of ["package.json", "packages/app/package.json"]) {
-    const range = await enginesNodeAt(git, scratch, pins.mainCommit, manifest);
+    const range = await enginesNodeAt(git, checkout, pins.mainCommit, manifest);
     if (range === null) continue;
     if (range === undefined || !nodeSatisfies(input.nodeVersion, range)) {
       fail("node-incompatible", `the updater's Node ${input.nodeVersion} does not satisfy ${manifest} engines.node (${range ?? "unreadable"})`);

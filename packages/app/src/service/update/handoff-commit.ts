@@ -17,7 +17,7 @@ import type { UpdatePaths } from "./policy.js";
 
 export function handoffReservationPaths(plan: HandoffPlan): ReservationPaths {
   // repo = <canonical home>/.mono-agent/updates/source/repo
-  return reservationPaths(dirname(dirname(dirname(dirname(plan.clone.repo)))), plan.operationId);
+  return reservationPaths(dirname(dirname(dirname(dirname(plan.clone.repo)))));
 }
 
 /** Whether any cohort member may have been stopped by this move (any attempt). */

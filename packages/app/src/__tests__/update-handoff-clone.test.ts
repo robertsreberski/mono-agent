@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { cloneIntoScratch, nodeSatisfies } from "../service/update/handoff-clone.js";
+import { cloneInto, nodeSatisfies } from "../service/update/handoff-clone.js";
 import type { HandoffPins } from "../service/update/handoff-tips.js";
 import { createUpdateFixture, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
@@ -42,7 +42,7 @@ describe("managed clone creation — fetch and verify the pins", () => {
   it("clones exactly the pinned main onto local main, with origin and no hooks", async () => {
     const { f, pins } = upstream();
     const path = scratch(f);
-    const result = await cloneIntoScratch({ git: f.env().git!, scratch: path, pins, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" });
+    const result = await cloneInto({ git: f.env().git!, checkout: path, pins, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" });
     expect(result).toEqual({ targetVersion: "0.28.0" });
     expect(f.git(path, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
     expect(f.git(path, "rev-parse", "HEAD")).toBe(pins.mainCommit);
@@ -55,20 +55,20 @@ describe("managed clone creation — fetch and verify the pins", () => {
   it("refuses a main that moved since the confirmation, a changed tag and an untrusted endpoint", async () => {
     const { f, pins } = upstream();
     const git = f.env().git!;
-    await expect(cloneIntoScratch({ git, scratch: scratch(f), pins: { ...pins, mainCommit: pins.tagCommit }, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" }))
+    await expect(cloneInto({ git, checkout: scratch(f), pins: { ...pins, mainCommit: pins.tagCommit }, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" }))
       .rejects.toMatchObject({ code: "target-moved" });
     mkdirSync(join(f.root, "s2"), { mode: 0o700 });
-    await expect(cloneIntoScratch({ git, scratch: join(f.root, "s2"), pins: { ...pins, tagObject: pins.mainCommit }, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" }))
+    await expect(cloneInto({ git, checkout: join(f.root, "s2"), pins: { ...pins, tagObject: pins.mainCommit }, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" }))
       .rejects.toMatchObject({ code: "npm-baseline-unproved" });
     mkdirSync(join(f.root, "s3"), { mode: 0o700 });
-    await expect(cloneIntoScratch({ git, scratch: join(f.root, "s3"), pins, trustedUpstreams: ["/srv/example/other.git"], nodeVersion: "24.15.0" }))
+    await expect(cloneInto({ git, checkout: join(f.root, "s3"), pins, trustedUpstreams: ["/srv/example/other.git"], nodeVersion: "24.15.0" }))
       .rejects.toMatchObject({ code: "upstream-untrusted" });
   });
 
   it("refuses a wrong floor: a missing release tag or one that is not on trusted main", async () => {
     const { f, pins } = upstream();
     const git = f.env().git!;
-    await expect(cloneIntoScratch({ git, scratch: scratch(f), pins: { ...pins, installedVersion: "0.27.9" }, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" }))
+    await expect(cloneInto({ git, checkout: scratch(f), pins: { ...pins, installedVersion: "0.27.9" }, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" }))
       .rejects.toMatchObject({ code: "npm-baseline-unproved" });
     // A release tag on a side branch, not on main.
     f.git(f.work, "checkout", "-q", "-b", "side", pins.tagCommit);
@@ -76,7 +76,7 @@ describe("managed clone creation — fetch and verify the pins", () => {
     f.git(f.work, "tag", "-a", "-m", "side", "v0.27.2");
     f.git(f.work, "push", "-q", "origin", "v0.27.2");
     mkdirSync(join(f.root, "s2"), { mode: 0o700 });
-    await expect(cloneIntoScratch({ git, scratch: join(f.root, "s2"), trustedUpstreams: [f.upstream], nodeVersion: "24.15.0",
+    await expect(cloneInto({ git, checkout: join(f.root, "s2"), trustedUpstreams: [f.upstream], nodeVersion: "24.15.0",
       pins: { ...pins, installedVersion: "0.27.2", tagObject: f.git(f.upstream, "rev-parse", "refs/tags/v0.27.2"), tagCommit: side } }))
       .rejects.toMatchObject({ code: "npm-baseline-unproved" });
   });
@@ -84,11 +84,11 @@ describe("managed clone creation — fetch and verify the pins", () => {
   it("refuses a target lower than the installed release and a Node outside the target's engines", async () => {
     const { f, pins } = upstream();
     const git = f.env().git!;
-    await expect(cloneIntoScratch({ git, scratch: scratch(f), pins, trustedUpstreams: [f.upstream], nodeVersion: "22.0.0" }))
+    await expect(cloneInto({ git, checkout: scratch(f), pins, trustedUpstreams: [f.upstream], nodeVersion: "22.0.0" }))
       .rejects.toMatchObject({ code: "node-incompatible" });
     const lower = f.publish("chore: lower", { "packages/app/package.json": `${JSON.stringify({ name: "@mono-agent/app", version: "0.27.0" })}\n` });
     mkdirSync(join(f.root, "s2"), { mode: 0o700 });
-    await expect(cloneIntoScratch({ git, scratch: join(f.root, "s2"), pins: { ...pins, mainCommit: lower }, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" }))
+    await expect(cloneInto({ git, checkout: join(f.root, "s2"), pins: { ...pins, mainCommit: lower }, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" }))
       .rejects.toMatchObject({ code: "npm-downgrade" });
   });
 
@@ -102,7 +102,7 @@ describe("managed clone creation — fetch and verify the pins", () => {
       }
       return await inner(args, options);
     };
-    await expect(cloneIntoScratch({ git, scratch: scratch(f), pins, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" }))
+    await expect(cloneInto({ git, checkout: scratch(f), pins, trustedUpstreams: [f.upstream], nodeVersion: "24.15.0" }))
       .rejects.toMatchObject({ code: "upstream-unreachable", message: expect.stringContaining("10 minutes") });
   });
 });

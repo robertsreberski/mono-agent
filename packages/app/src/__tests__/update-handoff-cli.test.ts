@@ -60,7 +60,7 @@ describe("update CLI — moving an npm host to the managed clone", () => {
     await ensurePrivateUpdatesDirectory(updatePaths(f.home));
     const journal: ApplyJournal = {
       schema: APPLY_JOURNAL_SCHEMA, operationId: OP, checkoutPath: plan.clone.repo, target: { channel: "nightly", commit: plan.pins.mainCommit },
-      handoff: { plan, progress: { stage: "transferring", attempt: 1, reservation: { source: "1:1", scratch: "1:2", repo: "1:2", gitDir: "1:3" },
+      handoff: { plan, progress: { stage: "transferring", attempt: 1, reservation: { source: "1:1", repo: "1:2", gitDir: "1:3" },
         build: { pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", targetVersion: "0.28.0" } } },
       state: "resumable", createdAt: at, updatedAt: at, phases: [{ name: "submitting", at }, { name: "handoff:resumable", at }],
       services: [], updater: { label: UPDATER_LAUNCHD_LABEL }, outcome: null,

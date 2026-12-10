@@ -380,12 +380,9 @@ async function reconcileEndedHandoffLocked(
     return resumable;
   }
   const { removeReservation } = await import("./handoff-reservation.js");
-  let cleanup = "";
-  if (record.progress.reservation !== undefined) {
-    const removed = await removeReservation(handoffReservationPaths(record.plan), record.progress.reservation)
-      .catch((error: unknown) => ({ kind: "foreign" as const, detail: error instanceof Error ? error.message : String(error) }));
-    cleanup = removed.kind === "foreign" ? ` ${removed.detail}.` : removed.kind === "ours" ? " The partial managed checkout was removed." : "";
-  }
+  const removed = await removeReservation(handoffReservationPaths(record.plan), record.progress.reservation)
+    .catch((error: unknown) => ({ kind: "left" as const, detail: error instanceof Error ? error.message : String(error) }));
+  const cleanup = removed.kind === "left" ? ` ${removed.detail}.` : removed.kind === "removed" ? " The partial managed checkout was removed." : "";
   const ended = withApplyPhase(journal, "terminal", at, {
     state: "terminal",
     outcome: { result: "abandoned", at, detail: boundedDetail(`The updater ended before the move stopped any service; nothing was moved and the update policy is unchanged.${cleanup}`) },

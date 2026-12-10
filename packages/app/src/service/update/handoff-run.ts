@@ -12,12 +12,12 @@ import type { ApplyPlanTools } from "./apply-plan.js";
 import { defaultResolveTools, pnpmPinAt } from "./apply-preflight.js";
 import type { ApplyRefusal } from "./apply-preflight.js";
 import type { GitRunner } from "./git.js";
-import { cloneIntoScratch, HandoffStepError } from "./handoff-clone.js";
+import { cloneInto, HandoffStepError } from "./handoff-clone.js";
 import type { HandoffStepCode } from "./handoff-clone.js";
 import { MIN_FREE_HANDOFF_BYTES } from "./handoff-plan.js";
 import type { HandoffPlan, HandoffProgress, HandoffRecord } from "./handoff-plan.js";
 import { handoffReservationPaths, handoffRetryLabels, handoffTouchedServices } from "./handoff-commit.js";
-import { claimSourceContainer, createScratch, identityOf, publishScratch, removeReservation } from "./handoff-reservation.js";
+import { claimRepo, claimSourceContainer, identityOf, removeReservation, verifyReservation } from "./handoff-reservation.js";
 import type { ReservationPaths } from "./handoff-reservation.js";
 import { packageVersionAt } from "./check.js";
 import { managedCloneLayoutRefusal } from "./managed-clone.js";
@@ -28,8 +28,8 @@ import type { UpdatePaths } from "./policy.js";
  * run by the authenticated updater (whose own closure is the npm install's
  * packaged runner). Stages, each journaled before the next begins:
  *
- * 1. reserve `source/` exclusively and clone into the operation's scratch;
- *    publish it as `repo` without replacing anything (handoff-reservation);
+ * 1. reserve `source/` and then `source/repo`, each with an exclusive mkdir
+ *    recorded by identity, and clone into `repo` in place (handoff-reservation);
  * 2. build at the final path with the target's pinned pnpm on the runner's
  *    Node, attest it, and prove the candidate CLI is that build and can
  *    control services as the managed clone;
@@ -38,10 +38,12 @@ import type { UpdatePaths } from "./policy.js";
  *    candidate and the new controller (helper plists and the web record);
  * 4. commit: journal the intent, bind the policy to the clone, end.
  *
- * A failure that provably precedes every stop removes exactly the
- * reservation this operation created and ends the move without changing the
- * policy. A failure after a stop leaves the move `resumable`: only an
- * explicit resume (same pin, cohort and evidence) continues it.
+ * A failure that the journal proves precedes every stop removes exactly the
+ * reservation it records and ends the move without changing the policy. A
+ * failure after a stop leaves the move `resumable`: only an explicit resume
+ * (same pin, cohort and evidence) continues it. A durable commit intent is
+ * never undone (reconciliation finishes it), and an unreadable journal never
+ * authorizes cleanup.
  */
 
 
@@ -65,8 +67,6 @@ export interface HandoffRunDeps {
   readonly trustedUpstreams?: readonly string[];
   readonly freeBytes?: (path: string) => Promise<{ readonly free: number }>;
   readonly resolveTools?: (checkout: string, pinned: string) => Promise<ApplyPlanTools | ApplyRefusal>;
-  /** Tests: between the claim of `repo` and the rename. */
-  readonly afterClaim?: () => Promise<void>;
 }
 
 const step = (code: HandoffStepCode, message: string): HandoffStepError => new HandoffStepError(code, message);
@@ -103,18 +103,17 @@ export async function runHandoff(deps: HandoffRunDeps): Promise<ApplyJournal> {
       await diskCheck();
       const source = await claimSourceContainer(reservation);
       await save({ ...progress, stage: "reserved", reservation: { source } }, "handoff:reserved");
-      const scratch = await createScratch(reservation, source);
-      await save({ ...progress, reservation: { source, scratch } });
+      const repo = await claimRepo(reservation, source);
+      await save({ ...progress, reservation: { source, repo } });
       stopped();
       note("step clone-fetch");
-      await cloneIntoScratch({
-        git: deps.git, scratch: reservation.scratch, pins: plan.pins, nodeVersion: deps.nodeVersion,
+      await cloneInto({
+        git: deps.git, checkout: reservation.repo, pins: plan.pins, nodeVersion: deps.nodeVersion,
         ...(deps.trustedUpstreams === undefined ? {} : { trustedUpstreams: deps.trustedUpstreams }),
       });
-      const gitDir = identityOf(await lstat(join(reservation.scratch, ".git")));
-      await save({ ...progress, reservation: { source, scratch, gitDir } });
-      const repo = await publishScratch(reservation, { source, scratch }, deps.afterClaim === undefined ? {} : { afterClaim: deps.afterClaim });
-      await save({ ...progress, stage: "published", reservation: { source, scratch, repo, gitDir } }, "handoff:published");
+      await verifyReservation(reservation, { source, repo });
+      const gitDir = identityOf(await lstat(join(reservation.repo, ".git")));
+      await save({ ...progress, stage: "published", reservation: { source, repo, gitDir } }, "handoff:published");
     }
     // 2. Build at the final path, before anything is stopped.
     if (progress.stage === "reserved") throw step("managed-clone-path-unsafe", "the move stopped before its checkout was published");
@@ -144,16 +143,16 @@ export async function runHandoff(deps: HandoffRunDeps): Promise<ApplyJournal> {
       await save({ ...progress, stage: "transferring" });
       const retry = handoffRetryLabels(journal ?? { services: [] });
       const cutover = await deps.cutover({ retry }).catch((error: unknown) => ({ ok: false as const, detail: `the transfer stopped unexpectedly: ${errorText(error)}`, restarted: 0 }));
-      if (!cutover.ok) return await afterFailure(deps, reservation, progress, step("build-failed", cutover.detail), "transfer");
+      if (!cutover.ok) return await afterFailure(deps, reservation, step("build-failed", cutover.detail), "transfer");
     }
     // 4. Commit (policy lock, then operation lock).
     const committed = await deps.commit();
-    if (typeof committed === "string") return await afterFailure(deps, reservation, progress, step("build-failed", committed), "commit");
+    if (typeof committed === "string") return await afterFailure(deps, reservation, step("build-failed", committed), "commit");
     return committed;
   } catch (error) {
     const failure = error instanceof HandoffStepError ? error
       : step(isReservationError(error) ? "managed-clone-path-unsafe" : "build-failed", errorText(error));
-    return await afterFailure(deps, reservation, progress, failure, "prepare");
+    return await afterFailure(deps, reservation, failure, "prepare");
   }
 }
 
@@ -162,32 +161,40 @@ function isReservationError(error: unknown): boolean {
 }
 
 /**
- * Before any stop: remove exactly this operation's reservation and end the
- * move with the policy untouched. After one: leave the move `resumable`.
+ * Decided from the durable journal only (never from this attempt's memory):
+ * a durable commit intent is left for reconciliation to finish; a move that
+ * may have stopped a service (or whose commit failed) becomes `resumable`;
+ * otherwise nothing was stopped, so exactly the recorded reservation is
+ * removed and the move ends with the policy untouched. An unreadable journal
+ * authorizes nothing: the error propagates and reconciliation decides later.
  */
 async function afterFailure(
   deps: HandoffRunDeps,
   reservation: ReservationPaths,
-  progress: HandoffProgress,
   failure: HandoffStepError,
   where: "prepare" | "transfer" | "commit",
 ): Promise<ApplyJournal> {
   const detail = boundedDetail(`${failure.code}: ${failure.message}`);
   deps.note?.(`move failed (${where}): ${detail}`);
   const at = deps.now().toISOString();
-  const current = await readApplyJournal(deps.paths);
-  const touched = current.kind === "valid" && handoffTouchedServices(current.journal);
-  if (touched || where === "commit") {
+  const current = await readApplyJournal(deps.paths).catch(() => undefined);
+  if (current?.kind !== "valid" || current.journal.operationId !== deps.record.plan.operationId || current.journal.handoff === undefined) {
+    throw new HandoffStepError(failure.code, `${failure.message}; the apply journal could not be read, so nothing was cleaned up`);
+  }
+  const durable = current.journal.handoff.progress;
+  if (durable.stage === "commit-intent") {
+    deps.note?.("move: the commit intent is durable; reconciliation finishes it");
+    return current.journal;
+  }
+  if (handoffTouchedServices(current.journal) || where === "commit") {
     return await deps.mutate((journal) => withApplyPhase(
-      { ...journal, handoff: { plan: deps.record.plan, progress }, state: "resumable", updater: { label: journal.updater.label } },
+      { ...journal, state: "resumable", updater: { label: journal.updater.label } },
       "handoff:resumable", at, {}, detail,
     ));
   }
-  let cleanup = "";
-  if (progress.reservation !== undefined) {
-    const removed = await removeReservation(reservation, progress.reservation).catch((error: unknown) => ({ kind: "foreign" as const, detail: errorText(error) }));
-    cleanup = removed.kind === "foreign" ? ` ${removed.detail}.` : " The partial managed checkout was removed.";
-  }
+  const removed = await removeReservation(reservation, durable.reservation)
+    .catch((error: unknown) => ({ kind: "left" as const, detail: errorText(error) }));
+  const cleanup = removed.kind === "left" ? ` ${removed.detail}.` : removed.kind === "removed" ? " The partial managed checkout was removed." : "";
   return await deps.mutate((journal) => withApplyPhase(withApplyPhase(journal, "handoff:failed", at, {}, detail), "terminal", at, {
     state: "terminal",
     outcome: { result: "failed", at, detail: boundedDetail(`The move to the managed clone failed before any service was stopped (${detail}). Nothing was moved and the update policy is unchanged.${cleanup}`) },
@@ -197,10 +204,10 @@ async function afterFailure(
 /** The published checkout is still the one this operation created, inside the proven private layout. */
 async function proveClone(deps: HandoffRunDeps, progress: HandoffProgress): Promise<void> {
   const recorded = progress.reservation;
-  const repo = await lstat(deps.record.plan.clone.repo).catch(() => undefined);
+  if (recorded?.repo === undefined || recorded.gitDir === undefined) throw step("managed-clone-path-unsafe", "the move recorded no managed checkout");
+  await verifyReservation(handoffReservationPaths(deps.record.plan), { source: recorded.source, repo: recorded.repo });
   const gitDir = await lstat(join(deps.record.plan.clone.repo, ".git")).catch(() => undefined);
-  if (recorded?.repo === undefined || repo === undefined || gitDir === undefined
-    || identityOf(repo) !== recorded.repo || identityOf(gitDir) !== recorded.gitDir) {
+  if (gitDir === undefined || identityOf(gitDir) !== recorded.gitDir) {
     throw step("managed-clone-path-unsafe", "the managed checkout is not the one this move created");
   }
   // repo = <canonical home>/.mono-agent/updates/source/repo

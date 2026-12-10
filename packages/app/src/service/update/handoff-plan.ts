@@ -42,10 +42,9 @@ export type HandoffStage = (typeof HANDOFF_STAGES)[number];
 export interface HandoffReservation {
   /** `source/`, created exclusively by this operation. */
   readonly source: string;
-  /** The operation-ID scratch checkout inside it (before the rename). */
-  readonly scratch?: string;
-  /** The published `repo` (equals `scratch`: the rename keeps the inode) and its `.git`. */
+  /** `source/repo`, created exclusively inside it; the checkout is cloned into it in place. */
   readonly repo?: string;
+  /** The clone's `.git`, recorded once the checkout is complete. */
   readonly gitDir?: string;
 }
 
@@ -133,10 +132,10 @@ export function parseHandoffProgress(value: unknown): HandoffProgress | string {
   }
   const reservation = value.reservation;
   if (reservation !== undefined) {
-    if (!isObject(reservation) || !exactKeys(reservation, ["source"], ["scratch", "repo", "gitDir"])
-      || ![reservation.source, reservation.scratch, reservation.repo, reservation.gitDir]
+    if (!isObject(reservation) || !exactKeys(reservation, ["source"], ["repo", "gitDir"])
+      || ![reservation.source, reservation.repo, reservation.gitDir]
         .every((identity, index) => (index > 0 && identity === undefined) || (typeof identity === "string" && IDENTITY.test(identity)))
-      || (reservation.repo !== undefined && (reservation.repo !== reservation.scratch || reservation.gitDir === undefined))) {
+      || (reservation.gitDir !== undefined && reservation.repo === undefined)) {
       return "the handoff reservation is invalid";
     }
   }
@@ -150,7 +149,7 @@ export function parseHandoffProgress(value: unknown): HandoffProgress | string {
   }
   const order = HANDOFF_STAGES.indexOf(value.stage as HandoffStage);
   if (order >= HANDOFF_STAGES.indexOf("reserved") && reservation === undefined) return "the handoff progress lost its reservation";
-  if (order >= HANDOFF_STAGES.indexOf("published") && (reservation as HandoffReservation | undefined)?.repo === undefined) {
+  if (order >= HANDOFF_STAGES.indexOf("published") && (reservation as HandoffReservation | undefined)?.gitDir === undefined) {
     return "the handoff progress lost its published checkout";
   }
   if (order >= HANDOFF_STAGES.indexOf("built") && build === undefined) return "the handoff progress lost its build inputs";

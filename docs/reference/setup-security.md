@@ -346,10 +346,11 @@ trust model:
   target version. The browser never chooses a channel, path or upstream.
 - **Private reservation.** The updater, never a request, creates
   `~/.mono-agent/updates/source` itself (owner only) and refuses to start
-  when anything already exists there. It publishes the clone by claiming
-  the name `repo` exclusively and renaming its scratch checkout over only
-  that empty claim, so nothing is ever replaced; recovery removes only what
-  the move created, identified by inode.
+  when anything already exists there. It then creates `source/repo` the
+  same way (an exclusive `mkdir`, which never replaces anything) and clones
+  into it in place. Each directory's inode is journaled; cleanup removes
+  only those directories, re-proved immediately before, and a directory the
+  updater created but could not record is left in place and reported.
 - **Runner versus candidate.** The updater that performs the move is the
   npm installation's own packaged runner, launched from a verified closure
   exactly as an in-place update's runner is; the fetched checkout is only

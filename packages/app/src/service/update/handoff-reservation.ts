@@ -1,6 +1,5 @@
 import type { Stats } from "node:fs";
-import { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdir, rm, rmdir } from "node:fs/promises";
 import process from "node:process";
 
 import { managedClonePaths } from "./managed-clone.js";
@@ -8,23 +7,22 @@ import { isErrno } from "./policy.js";
 
 /**
  * The managed clone's private reservation. The updater, never a request or a
- * preflight, creates `~/.mono-agent/updates/source` exclusively (mkdir, owner
- * only), clones into an operation-ID scratch directory inside it and
- * publishes the scratch as `repo` with a no-clobber primitive:
+ * preflight, creates `~/.mono-agent/updates/source` and then `source/repo`,
+ * each with an exclusive `mkdir` (owner only), records each directory's
+ * `dev:ino` in the journal, and clones into `repo` in place.
  *
- * 1. claim the name `repo` exclusively with `mkdir` (it fails on ANY
- *    existing entry: a directory, an empty directory, a file or a symlink)
- *    and record the claim's inode;
- * 2. prove `repo` is still exactly that empty claim, then rename the scratch
- *    over it (an atomic replace of the operation's own claim, same volume);
- * 3. prove `repo` is now the scratch's inode.
+ * `mkdir` is the exclusive primitive here: it fails on ANY existing entry
+ * (a directory, an empty directory, a file or a symlink) and never replaces
+ * anything. There is no rename: Node has no binding for macOS's exclusive
+ * rename (`renameatx_np` with `RENAME_EXCL`), and plain `rename` silently
+ * replaces an empty directory, so publishing a scratch checkout could
+ * clobber one that appeared at `repo`.
  *
- * Plain `lstat` + `rename` is not a no-clobber primitive: rename silently
- * replaces an empty directory. A directory rename can never replace a file,
- * a symlink or a non-empty directory (ENOTDIR/ENOTEMPTY), and the only
- * empty directory it may replace is re-proved to be the operation's own
- * claim immediately before. Everything here is identified by `dev:ino` of
- * what this operation created, so recovery removes or adopts exactly that.
+ * Cleanup removes only what the journal proves this operation created: the
+ * recorded `repo` (re-proved by identity immediately before), then `source`
+ * with a non-recursive `rmdir`, which fails, leaving everything in place,
+ * if anything else is inside. A directory created but not yet recorded (the
+ * updater stopped in between) is never removed: it is reported.
  */
 
 export class HandoffReservationError extends Error {
@@ -37,16 +35,11 @@ export class HandoffReservationError extends Error {
 export interface ReservationPaths {
   readonly source: string;
   readonly repo: string;
-  readonly scratch: string;
 }
 
-export function reservationPaths(canonicalHome: string, operationId: string): ReservationPaths {
+export function reservationPaths(canonicalHome: string): ReservationPaths {
   const paths = managedClonePaths(canonicalHome);
-  return {
-    source: paths.container,
-    repo: paths.repo,
-    scratch: join(paths.container, `.scratch-${operationId}`),
-  };
+  return { source: paths.container, repo: paths.repo };
 }
 
 export function identityOf(stats: Pick<Stats, "dev" | "ino">): string {
@@ -64,115 +57,86 @@ async function ownedPrivateDirectory(path: string, what: string): Promise<Stats>
   return details;
 }
 
+/** Exclusive `mkdir` (0700) of a path that must not exist in any form. */
+async function createExclusively(path: string, what: string): Promise<string> {
+  try {
+    await mkdir(path, { mode: 0o700 });
+  } catch (error) {
+    if (isErrno(error, "EEXIST")) throw unsafe(`${what} already exists; the updater never adopts or replaces it`);
+    throw unsafe(`${what} could not be created: ${(error as Error).message}`);
+  }
+  return identityOf(await ownedPrivateDirectory(path, what));
+}
+
 /** Step 1 of the move: create `source/` exclusively. Any existing entry (directory, file or symlink) refuses. */
 export async function claimSourceContainer(paths: ReservationPaths): Promise<string> {
-  try {
-    await mkdir(paths.source, { mode: 0o700 });
-  } catch (error) {
-    if (isErrno(error, "EEXIST")) throw unsafe("the managed checkout location already exists; the updater never adopts or replaces it");
-    throw unsafe(`the managed checkout location could not be created: ${(error as Error).message}`);
-  }
-  return identityOf(await ownedPrivateDirectory(paths.source, "the managed checkout location"));
+  return await createExclusively(paths.source, "the managed checkout location");
 }
 
-/** Re-prove `source/` is the directory this operation created. */
-export async function verifySourceContainer(paths: ReservationPaths, expected: string): Promise<void> {
+/** Step 2: inside the recorded `source/`, create `repo` exclusively (the checkout is cloned into it in place). */
+export async function claimRepo(paths: ReservationPaths, source: string): Promise<string> {
+  await verifyDirectory(paths.source, source, "the managed checkout location");
+  return await createExclusively(paths.repo, "the managed checkout path");
+}
+
+/** Re-prove both recorded directories (and, once recorded, `.git`) are the ones this operation created. */
+export async function verifyReservation(paths: ReservationPaths, recorded: { readonly source: string; readonly repo: string }): Promise<void> {
+  await verifyDirectory(paths.source, recorded.source, "the managed checkout location");
+  await verifyDirectory(paths.repo, recorded.repo, "the managed checkout");
+}
+
+async function verifyDirectory(path: string, expected: string, what: string): Promise<void> {
   let details: Stats;
   try {
-    details = await ownedPrivateDirectory(paths.source, "the managed checkout location");
+    details = await ownedPrivateDirectory(path, what);
   } catch (error) {
     if (error instanceof HandoffReservationError) throw error;
-    throw unsafe("the managed checkout location is gone or unreadable");
+    throw unsafe(`${what} is gone or unreadable`);
   }
-  if (identityOf(details) !== expected) throw unsafe("the managed checkout location was replaced since the updater created it");
+  if (identityOf(details) !== expected) throw unsafe(`${what} was replaced since the updater created it`);
 }
 
-/** The operation-ID scratch checkout inside the claimed container (exclusive mkdir). */
-export async function createScratch(paths: ReservationPaths, source: string): Promise<string> {
-  await verifySourceContainer(paths, source);
-  try {
-    await mkdir(paths.scratch, { mode: 0o700 });
-  } catch (error) {
-    throw unsafe(isErrno(error, "EEXIST") ? "the operation's scratch checkout already exists" : "the scratch checkout could not be created");
-  }
-  return identityOf(await ownedPrivateDirectory(paths.scratch, "the scratch checkout"));
-}
-
-/**
- * Publish the scratch as `repo` without ever replacing another entry.
- * `afterClaim` is a test seam between the claim and the rename.
- */
-export async function publishScratch(
-  paths: ReservationPaths,
-  identities: { readonly source: string; readonly scratch: string },
-  seams: { readonly afterClaim?: () => Promise<void> } = {},
-): Promise<string> {
-  await verifySourceContainer(paths, identities.source);
-  const scratch = await ownedPrivateDirectory(paths.scratch, "the scratch checkout").catch(() => undefined);
-  if (scratch === undefined || identityOf(scratch) !== identities.scratch) throw unsafe("the scratch checkout was replaced or removed");
-  try {
-    await mkdir(paths.repo, { mode: 0o700 });
-  } catch (error) {
-    if (isErrno(error, "EEXIST")) throw unsafe("something already exists at the managed checkout path; it is never replaced");
-    throw unsafe("the managed checkout path could not be claimed");
-  }
-  const claim = identityOf(await lstat(paths.repo));
-  await seams.afterClaim?.();
-  if (!await isEmptyDirectory(paths.repo, claim)) throw unsafe("the managed checkout path changed while it was claimed; nothing was replaced");
-  await rename(paths.scratch, paths.repo);
-  const published = await lstat(paths.repo);
-  if (!published.isDirectory() || identityOf(published) !== identities.scratch) {
-    throw unsafe("the published checkout is not the scratch the updater built");
-  }
-  return identityOf(published);
-}
-
-/** An empty, real directory (optionally exactly `identity`). */
-async function isEmptyDirectory(path: string, identity?: string): Promise<boolean> {
-  try {
-    const details = await lstat(path);
-    return details.isDirectory() && (identity === undefined || identityOf(details) === identity) && (await readdir(path)).length === 0;
-  } catch {
-    return false;
-  }
-}
-
-/** What exists of an operation's reservation, by the identities it recorded. */
-export type ReservationState =
+/** What cleanup did with an operation's reservation. */
+export type ReservationCleanup =
   | { readonly kind: "absent" }
-  | { readonly kind: "ours" }
-  | { readonly kind: "foreign"; readonly detail: string };
+  | { readonly kind: "removed" }
+  | { readonly kind: "left"; readonly detail: string };
 
 /**
- * Remove exactly what this operation created: `source/` when it is still the
- * recorded directory and holds nothing but the recorded scratch/`repo` (or
- * the operation's own claim). Anything else is left in place and reported.
+ * Remove exactly what the journal proves this operation created; anything
+ * else stays and is reported. `recorded` comes from the journal only.
  */
 export async function removeReservation(
   paths: ReservationPaths,
-  recorded: { readonly source: string; readonly scratch?: string; readonly repo?: string },
-): Promise<ReservationState> {
-  let source: Stats;
+  recorded: { readonly source?: string; readonly repo?: string } | undefined,
+): Promise<ReservationCleanup> {
+  const exists = async (path: string): Promise<Stats | undefined | "unreadable"> => {
+    try { return await lstat(path); } catch (error) { return isErrno(error, "ENOENT") ? undefined : "unreadable"; }
+  };
+  const source = await exists(paths.source);
+  if (recorded?.source === undefined) {
+    return source === undefined ? { kind: "absent" } : {
+      kind: "left",
+      detail: `${paths.source} exists but this move did not record creating it (the updater may have stopped right after creating it); it was left in place. Remove it if it is empty`,
+    };
+  }
+  if (source === undefined) return { kind: "absent" };
+  if (source === "unreadable" || !source.isDirectory() || identityOf(source) !== recorded.source) {
+    return { kind: "left", detail: "the managed checkout location is not the one this move created; it was left in place" };
+  }
+  const repo = await exists(paths.repo);
+  if (repo !== undefined) {
+    if (recorded.repo === undefined || repo === "unreadable" || !repo.isDirectory() || identityOf(repo) !== recorded.repo) {
+      return { kind: "left", detail: `${paths.repo} is not the checkout this move recorded; it was left in place` };
+    }
+    // Proved by identity immediately before: the checkout this move created.
+    await rm(paths.repo, { recursive: true, force: true });
+  }
   try {
-    source = await lstat(paths.source);
+    await rmdir(paths.source);
   } catch (error) {
-    if (isErrno(error, "ENOENT")) return { kind: "absent" };
-    return { kind: "foreign", detail: "the managed checkout location could not be read" };
+    if (isErrno(error, "ENOENT")) return { kind: "removed" };
+    return { kind: "left", detail: "the managed checkout location holds something this move did not create; it was left in place" };
   }
-  if (!source.isDirectory() || identityOf(source) !== recorded.source) {
-    return { kind: "foreign", detail: "the managed checkout location is not the one this move created; it was left in place" };
-  }
-  const entries = await readdir(paths.source);
-  for (const name of entries) {
-    const path = join(paths.source, name);
-    const details = await lstat(path);
-    // The operation-ID scratch inside the recorded container is this operation's, recorded or not yet.
-    if (path === paths.scratch && details.isDirectory() && (recorded.scratch === undefined || identityOf(details) === recorded.scratch)) continue;
-    if (path === paths.repo && details.isDirectory() && identityOf(details) === (recorded.repo ?? recorded.scratch)) continue;
-    // A claim left by an interrupted publication is an empty directory: removing it loses nothing.
-    if (path === paths.repo && await isEmptyDirectory(paths.repo)) continue;
-    return { kind: "foreign", detail: "the managed checkout location holds something this move did not create; it was left in place" };
-  }
-  await rm(paths.source, { recursive: true, force: true });
-  return { kind: "ours" };
+  return { kind: "removed" };
 }
