@@ -8,7 +8,7 @@ import { resetHostUpdateState } from "../../host-update";
 import { NotificationsProvider } from "../../notifications";
 import {
   applyAvailable, applyCurrent, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, firstMove, moveInterrupted, moveSucceeded, npmStable,
-  resumeMove, upToDate, view,
+  resumeMove, stableNotes, upToDate, view,
 } from "../../test/host-update-fixtures";
 import type { HostUpdateOperation, HostUpdateStatus } from "../../types";
 import { AgentSettingsScreen } from "../agent-settings/AgentSettingsScreen";
@@ -363,8 +363,9 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
     expect(screen.queryByRole("button", { name: "Move to managed clone" })).toBeNull();
     await capture("location-occupied", blocked);
 
-    // 7. npm on stable: check-only, with the npm command.
-    fresh(npmStable, null);
+    // 7. npm on stable with a newer release: check-only, with the npm command.
+    fresh({ ...stableNotes, allowConsoleApply: true, apply: npmStable.apply }, null);
+    expect(await screen.findByRole("heading", { name: "Update available" })).toBeVisible();
     expect(await screen.findByText("Use npm to install stable updates for this installation.")).toBeVisible();
     const npm = screen.getByText("npm install -g @mono-agent/app@latest");
     expect(screen.queryByRole("button", { name: /Move to managed clone|Update all/u })).toBeNull();
