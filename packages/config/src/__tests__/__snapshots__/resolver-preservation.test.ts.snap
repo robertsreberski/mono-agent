@@ -159,6 +159,12 @@ exports[`resolver extraction preservation > preserves first error: retired befor
   "code": "invalid_json",
   "details": {
     "code": "invalid_json",
+    "migrations": [
+      {
+        "message": "\`runtime.permissionMode\` was removed because the Pi runtime never enforced it. Delete the key; configure \`sandbox\` for enforced tool isolation.",
+        "path": "runtime.permissionMode",
+      },
+    ],
     "path": "runtime.permissionMode",
     "paths": [
       "runtime.permissionMode",
@@ -174,6 +180,16 @@ exports[`resolver extraction preservation > preserves first error: retired order
   "code": "invalid_json",
   "details": {
     "code": "invalid_json",
+    "migrations": [
+      {
+        "message": "\`runtime.permissionMode\` was removed because the Pi runtime never enforced it. Delete the key; configure \`sandbox\` for enforced tool isolation.",
+        "path": "runtime.permissionMode",
+      },
+      {
+        "message": "\`observability.exporters\` was removed with first-party Phoenix/OTLP export. Remove the active exporter block before upgrading. Local run artifacts are unchanged and mono-agent does not select a replacement. If a final export is required, perform it before upgrading with the known-good version you already operate.",
+        "path": "observability",
+      },
+    ],
     "path": "runtime.permissionMode",
     "paths": [
       "runtime.permissionMode",

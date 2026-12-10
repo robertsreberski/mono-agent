@@ -10,7 +10,7 @@ import {
   readMonoAgentConfigJson,
   redactMonoAgentConfig,
 } from "@mono-agent/config";
-import type { ConfigViewSection } from "@mono-agent/config";
+import type { ConfigViewSection, MonoAgentConfigError } from "@mono-agent/config";
 
 import {
   isAppCoreConfigError,
@@ -386,7 +386,7 @@ async function assembleResolvedConfigView(
   args: ParsedCliArgs,
 ): Promise<
   | { readonly ok: true; readonly view: ResolvedConfigView }
-  | { readonly ok: false; readonly missing: boolean; readonly message: string }
+  | { readonly ok: false; readonly missing: boolean; readonly error: MonoAgentConfigError }
 > {
   const cwd = process.cwd();
   const configPath = resolve(cwd, args.configPath ?? "mono-agent.config.json");
@@ -400,7 +400,7 @@ async function assembleResolvedConfigView(
     // operational error so `--json` still emits a clean `{ok:false}` envelope
     // (previously this threw a raw stack out of the command).
     if (isAppCoreConfigError(error)) {
-      return { ok: false, missing: false, message: error.message };
+      return { ok: false, missing: false, error };
     }
     throw error;
   }
@@ -409,7 +409,7 @@ async function assembleResolvedConfigView(
     config = await loadAppCoreConfig({ env, cwd, configPath }, { warnOnDeprecatedConfig: args.json !== true });
   } catch (error) {
     if (isAppCoreConfigError(error)) {
-      return { ok: false, missing: jsonResult.missing, message: error.message };
+      return { ok: false, missing: jsonResult.missing, error };
     }
     throw error;
   }
@@ -436,14 +436,21 @@ export async function runConfig(args: ParsedCliArgs): Promise<number> {
   const assembled = await assembleResolvedConfigView(args);
 
   if (!assembled.ok) {
+    const { message, details: { migrations } } = assembled.error;
     if (args.json === true) {
       process.stdout.write(`${JSON.stringify({
         ok: false,
-        error: { code: assembled.missing ? "config-missing" : "config-invalid", message: assembled.message },
+        error: {
+          code: assembled.missing ? "config-missing" : "config-invalid",
+          message,
+          ...(migrations === undefined ? {} : { migrations }),
+        },
       })}\n`);
       return 1;
     }
-    process.stderr.write(ui.errorLine(assembled.message));
+    for (const detail of migrations?.map((entry) => entry.message) ?? [message]) {
+      process.stderr.write(ui.errorLine(detail));
+    }
     if (assembled.missing) {
       process.stderr.write(ui.hint(`No mono-agent config found at ${configPath}. Run \`mono-agent init\` to scaffold one.`));
     } else {

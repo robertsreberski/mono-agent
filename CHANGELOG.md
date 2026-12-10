@@ -5,6 +5,8 @@
 - Fix source installs and updates that use standalone pnpm so the release-age
   policy check runs with the native executable.
 - Fix builds from source when your npm configuration uses a custom registry.
+- Show retired config settings and values together in `mono-agent validate`
+  and `mono-agent config`, with a fix for each and no automatic edits.
 
 ## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
 

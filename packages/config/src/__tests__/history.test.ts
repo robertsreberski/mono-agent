@@ -48,3 +48,15 @@ it("reports retired fields and all root and subagent policy entries together", (
     throw new Error("Expected combined retirement refusal");
   }
 });
+
+it("checks CSV tool policies and retains the path of the authored string", () => {
+  expect(() => resolveConfig({ allowedTools: " Read, ConversationHistory, session_history " })).toThrow(
+    expect.objectContaining({ details: expect.objectContaining({
+      path: "tools.allowedTools", paths: ["tools.allowedTools"],
+      migrations: [
+        { path: "tools.allowedTools", message: expect.stringContaining('scope:"said"') },
+        { path: "tools.allowedTools", message: expect.stringContaining('scope:"tools"') },
+      ],
+    }) }),
+  );
+});

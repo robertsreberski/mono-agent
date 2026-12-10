@@ -1364,11 +1364,11 @@ describe("resolveJsonMonoAgentConfig", () => {
     // The rename carries no alias, so a stale entry must name its migration
     // instead of being read as an unknown (and therefore inert) tool.
     ["a profile AgentSend grant", JSON.stringify({ definitions: [{ name: "a", description: "d", prompt: "p", allowedTools: ["AgentSend"] }] }),
-      /allowedTools lists AgentSend, which was renamed to AgentManage\. There is no alias: rename the entry to AgentManage\./u],
+      /allowedTools\[0\] lists AgentSend, which was renamed to AgentManage\. Remove the entry: subagents cannot use AgentManage\./u],
     ["an inline AgentSend grant", JSON.stringify({ inline: { allowedTools: ["AgentSend"] } }),
-      /allowedTools lists AgentSend, which was renamed to AgentManage/u],
+      /allowedTools\[0\] lists AgentSend, which was renamed to AgentManage/u],
     ["a profile AgentSend denial", JSON.stringify({ definitions: [{ name: "a", description: "d", prompt: "p", disallowedTools: ["AgentSend"] }] }),
-      /disallowedTools lists AgentSend, which was renamed to AgentManage/u],
+      /disallowedTools\[0\] lists AgentSend, which was renamed to AgentManage/u],
   ])("rejects %s", (_label, payload, expected) => {
     expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: {
   runtime: {
