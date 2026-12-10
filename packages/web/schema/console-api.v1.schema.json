@@ -9541,7 +9541,8 @@
         },
         "clearWithoutConfig": {
           "type": "boolean",
-          "const": true
+          "const": true,
+          "description": "Keep disabled is available as a clear-only action for environment-owned activation."
         },
         "app": {
           "$ref": "#/definitions/SettingsV2KeyState"
@@ -10101,7 +10102,8 @@
             },
             "clearWithoutConfig": {
               "type": "boolean",
-              "const": true
+              "const": true,
+              "description": "This reviewed Keep disabled choice clears the setup hold without changing config or dotenv."
             },
             "restartUnavailable": {
               "type": "string",
@@ -10197,7 +10199,8 @@
             },
             "clearWithoutConfig": {
               "type": "boolean",
-              "const": true
+              "const": true,
+              "description": "This reviewed Keep disabled choice clears the setup hold without changing config or dotenv."
             },
             "restartUnavailable": {
               "type": "string",

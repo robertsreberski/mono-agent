@@ -324,7 +324,8 @@ it.each(["true", "false"] as const)("clears the hold without touching config or 
   expect(await runReconcileCredentials(f.configPath, "telegram", { interactive: true, print, ask }, f.cwd)).toBe(0);
   expect(ask).toHaveBeenCalledWith(expect.stringContaining("keep-disabled"));
   expect(print).toHaveBeenCalledWith(expect.stringContaining("does not change activation or save tokens"));
-  if (enabled === "true") expect(print).toHaveBeenCalledWith(expect.stringContaining("MONO_AGENT_TELEGRAM_ENABLED=false"));
+  if (enabled === "true") expect(print).toHaveBeenCalledWith(expect.stringContaining("Before starting, repair activation or tokens."));
+  else expect(print).not.toHaveBeenCalledWith(expect.stringContaining("MONO_AGENT_TELEGRAM_ENABLED=false"));
   expect(fences.hasCredentialFence(f.configPath)).toBe(false);
   expect(await readFile(f.configPath, "utf8")).toBe(config);
   expect(await readFile(f.dotenvPath, "utf8")).toBe(dotenv);

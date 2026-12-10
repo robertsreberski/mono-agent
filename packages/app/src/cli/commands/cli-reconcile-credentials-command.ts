@@ -25,7 +25,7 @@ export async function runReconcileCredentials(path: string, card: SettingsV2Chan
     const common = { configPath, cwd, env: process.env, card };
     const prefix = `MONO_AGENT_${card.toUpperCase()}`;
     const keys = card === "slack" ? `${prefix}_BOT_TOKEN and ${prefix}_APP_TOKEN` : `${prefix}_BOT_TOKEN`;
-    const repair = `In the selected dotenv, set ${prefix}_ENABLED=false to keep the channel off, or store the intended ${keys} to confirm the tokens. Then run: ${credentialReconcileCommand(configPath, card)}`;
+    const repair = `In the selected dotenv, set ${prefix}_ENABLED=false to keep the channel off, or set ${prefix}_ENABLED=true and store the intended ${keys} to confirm the tokens. Then run: ${credentialReconcileCommand(configPath, card)}`;
     let fence;
     try { fence = await readCredentialFence(configPath); }
     catch { terminal.print(`Token setup could not be verified. ${credentialFenceRepairInstructions(configPath)}\n`); return 1; }
@@ -41,7 +41,6 @@ export async function runReconcileCredentials(path: string, card: SettingsV2Chan
     if (available.some(([choice, candidate]) => choice === "keep-disabled" && candidate !== undefined && candidate.patch === undefined)) {
       terminal.print("For environment-owned activation, keep-disabled clears only the hold; it does not change activation or save tokens.\n");
       if (review.environmentEnabled === true) terminal.print(`Before starting, repair activation or tokens. ${repair}\n`);
-      else if (!available.some(([choice]) => choice === "confirm-stored-tokens")) terminal.print(`${repair}\n`);
     }
     const answer = (await terminal.ask(`Type ${available.map(([choice]) => choice).join(" or ")}, or press Enter to cancel: `)).trim();
     const match = available.find(([choice]) => choice === answer);

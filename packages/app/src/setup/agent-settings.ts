@@ -545,7 +545,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           receiptsV2.set(receipt, { digest: base.digest, intent: request.intent, dependencies: plan.evidence, result: hash(serialized(plan.candidate)),
             expires, policy: "", groups, effects: [], inverseEffects: effects, changeCount: changes.length, restartUnavailable: true });
           return { ...header, kind: "ready", changes, effects, restartUnavailable: "credential-setup-unfinished", restartChannel: card,
-            ...(plan.patch === undefined ? { clearWithoutConfig: true as const } : {}), receipt, expiresAt: new Date(expires).toISOString() };
+            ...(choice === "keep-disabled" && plan.patch === undefined ? { clearWithoutConfig: true as const } : {}), receipt, expiresAt: new Date(expires).toISOString() };
         }
         const draft = request.intent.kind === "undo" ? undefined : await v2Candidate(base, request.intent);
         const summary = draft === undefined ? header : { ...header, changes: draft.changes, basicChanges: draft.basicChanges, warnings: draft.warnings, basicIssues: draft.basicIssues, issues: draft.issues };

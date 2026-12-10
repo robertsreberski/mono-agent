@@ -986,9 +986,10 @@ When the selected dotenv owns activation:
   clears the hold without changing config or dotenv.
 - **Keep disabled** (`keep-disabled`, shown as **Clear setup hold** in the console
   if activation is still On) clears only the hold when activation is `false` or no
-  token is durable. It never changes `ENABLED`. If it was `true` and no token was
-  saved, repair activation or tokens before starting. One durable Slack token is
-  a partial setup, not an empty one.
+  token is durable. It never changes `ENABLED`. If activation stays on without
+  tokens, the next start fails. After clearing the hold, store the tokens in
+  Capabilities or set `ENABLED=false` in the selected dotenv before restarting.
+  One durable Slack token is a partial setup, not an empty one.
 - To repair an incomplete setup, set `MONO_AGENT_TELEGRAM_ENABLED=false` or
   `MONO_AGENT_SLACK_ENABLED=false` in the selected dotenv and rerun the command
   with `keep-disabled`. To leave activation in the environment and confirm the

@@ -241,6 +241,7 @@ interface SettingsV2ReviewBody extends SettingsV2Envelope {
   readonly issues: readonly SettingsV2Issue[];
   readonly sandbox?: SettingsV2Sandbox;
   readonly restartChannel?: SettingsV2Channel;
+  /** This reviewed Keep disabled choice clears the setup hold without changing config or dotenv. */
   readonly clearWithoutConfig?: true;
   readonly restartUnavailable?: "mcp-binding-changed" | "prompt-binding-changed" | "browser-binding-changed" | "credential-setup-unfinished";
 }
@@ -291,6 +292,7 @@ export type SettingsV2KeyState = "stored" | "not-set" | "this-run-only" | "set-e
 export interface SettingsV2ChannelSetup {
   readonly bot: SettingsV2KeyState;
   readonly confirmStoredTokens?: boolean;
+  /** Keep disabled is available as a clear-only action for environment-owned activation. */
   readonly clearWithoutConfig?: true;
   readonly app?: SettingsV2KeyState;
   readonly activation?: { readonly code: SettingsV2ActivationCode; readonly target: "bot" | "app" | "audience" | "credential-setup" | "environment" };

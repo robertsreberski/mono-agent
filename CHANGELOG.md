@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Warn before clearing a channel’s token setup hold if Telegram or Slack will
+  still be on without the tokens it needs to start.
+
 - Clear an unfinished Telegram or Slack token setup without changing
   environment-owned activation when the channel is off or no token was saved.
   Keep settings Review usable from older consoles while restart is blocked.

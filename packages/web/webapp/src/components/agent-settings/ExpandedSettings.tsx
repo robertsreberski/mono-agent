@@ -136,6 +136,16 @@ const Text = ({ className, ...props }: ComponentProps<"input">) => <label classN
 const More = ({ title, count, children, summaryId }: { readonly summaryId?: string; readonly title: string; readonly count: string; readonly children: ReactNode }) => <details className="cap-manual cap-editor-more cap-v2-advanced">
   <summary id={summaryId}><Icon name="chevron" size={12} className="cap-tree-chevron" />{title} <small>{count}</small></summary>{children}</details>;
 const Reason = ({ text }: { readonly text: string }) => { const cut = text.indexOf(". "); return cut < 0 ? <strong>{text}</strong> : <><strong>{text.slice(0, cut + 1)}</strong>{" "}{text.slice(cut + 2)}</>; };
+function ChannelTokenTerminalRepair({ channel, environment }: { readonly channel: "telegram" | "slack"; readonly environment: string }) {
+  const prefix = channel === "slack" ? "MONO_AGENT_SLACK" : "MONO_AGENT_TELEGRAM";
+  return <>In the owner terminal, set <code>{environment}=false</code> in the selected dotenv to leave the channel off. To keep it on, set <code>{environment}=true</code> and store the intended <code>{prefix}_BOT_TOKEN</code>{channel === "slack" && <> and <code>{prefix}_APP_TOKEN</code></>}. Check again after editing.</>;
+}
+export function ChannelTokenStartWarning({ channel, environment, canClear }: { readonly channel: "telegram" | "slack"; readonly environment: string; readonly canClear: boolean }) {
+  const tokens = channel === "slack" ? "both tokens" : "a bot token";
+  return <><strong>{expandedTitles[channel]} stays On without {tokens}. The next start will fail.</strong>{" "}
+    {canClear ? <>After clearing the hold, store {channel === "slack" ? "both tokens" : "the bot token"} in Capabilities, or set <code>{environment}=false</code> in the selected dotenv before restarting.</>
+      : <ChannelTokenTerminalRepair channel={channel} environment={environment} />}</>;
+}
 function ChannelTerminalRow({ id, label, children }: { readonly id?: string; readonly label: string; readonly children: ReactNode }) {
   return <div id={id} className="cap-v2-cell cap-channel-terminal"><strong>{label}</strong><p className="settings-row-note">{children}</p><Terminal /></div>;
 }
@@ -612,10 +622,10 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
   const setup = snapshot.channelSetup;
   const activation = setup?.activation;
   const activationOwner = fields.find(({ id }) => id === `${channel}.enabled`)?.environment;
-  const tokenPrefix = channel === "slack" ? "MONO_AGENT_SLACK" : "MONO_AGENT_TELEGRAM";
+  const channelEnabled = channel === undefined ? undefined : resolved(`${channel}.enabled`);
   const recoveryChoices = setup?.confirmStoredTokens === undefined ? [["finish", "Finish setup"], ["keep-disabled", "Keep disabled"]] as const
     : [...(setup.confirmStoredTokens ? [["confirm-stored-tokens", "Confirm stored tokens"]] as const : []),
-        ...(setup.clearWithoutConfig && channel !== undefined ? [["keep-disabled", resolved(`${channel}.enabled`) === false ? "Keep disabled" : "Clear setup hold"]] as const : [])];
+        ...(setup.clearWithoutConfig && channel !== undefined ? [["keep-disabled", channelEnabled === false ? "Keep disabled" : "Clear setup hold"]] as const : [])];
   const savedAudience = strings(scalar(fields.find(({ id }) => id === audienceField)?.saved ?? { state: "unset" }));
   const onlyDefaultChanged = channel === "slack" && savedAudience.length === audience.length && savedAudience[0] !== audience[0] && savedAudience.every((id) => audience.includes(id));
   const dirtyAudience = editor.expanded[allField] !== undefined || (!onlyDefaultChanged && editor.expanded[audienceField] !== undefined);
@@ -737,9 +747,10 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
         ? <ChannelTerminalRow id={`channel-${channel}-credential-setup`} label="Token setup"><Reason text={reasons[activation.code]} /> From the agent’s start directory, run <code>{`mono-agent reconcile-credentials --config <path-to-config> --card ${channel}`}</code>. Replace <code>{"<path-to-config>"}</code> with the config path.</ChannelTerminalRow>
         : <div className="cap-token-setup" id={`channel-${channel}-credential-setup`}>
           <p className="settings-row-note"><Reason text={reasons[activation.code]} /></p>
-          {setup?.confirmStoredTokens === false && (activationOwner
-            ? <p className="settings-row-note">In the owner terminal, set <code>{activationOwner}=false</code> in the selected dotenv to leave the channel off, or store the intended <code>{tokenPrefix}_BOT_TOKEN</code>{channel === "slack" && <> and <code>{tokenPrefix}_APP_TOKEN</code></>} there to confirm. Check again after editing.</p>
-            : <p className="settings-row-note">Check the selected dotenv in the owner terminal. Confirming requires the stored tokens to be present.</p>)}
+          {setup?.confirmStoredTokens === false && !(channelEnabled === false && setup.clearWithoutConfig) && <p className="settings-row-note">{activationOwner === undefined
+            ? "Check the selected dotenv in the owner terminal. Confirming requires a valid activation setting and the stored tokens to be present."
+            : channelEnabled === true ? <ChannelTokenStartWarning channel={channel} environment={activationOwner} canClear={setup.clearWithoutConfig === true} />
+              : <ChannelTokenTerminalRepair channel={channel} environment={activationOwner} />}</p>}
           <div className="settings-row-actions">
             {recoveryChoices.map(([choice, text]) => <button key={choice} className="settings-button cap-drawn" type="button" disabled={locked || editor.count > 0}
                 onClick={() => void editor.reviewChanges({ kind: "credential-reconcile", card: channel, choice })}>{text}</button>)}

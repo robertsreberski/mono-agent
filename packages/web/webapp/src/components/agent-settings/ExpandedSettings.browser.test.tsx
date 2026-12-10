@@ -580,6 +580,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
   let unreadable = false;
   let verified = false;
   let envOwned = false;
+  let envOff = false;
   let clearOnly = false;
   let special: "empty" | "all" | undefined;
   let tokenState: readonly ["stored" | "not-set" | "this-run-only" | "set-elsewhere", "stored" | "not-set" | "this-run-only" | "set-elsewhere"] = ["stored", "not-set"];
@@ -599,12 +600,12 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
   };
   vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
   vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => ({ ...fixture(group), fields: fixture(group).fields.map((field) => ({ ...field,
-    saved: field.id === "slack.enabled" && envOwned ? value(true) : field.id === "telegram.allowedChatIds" && special === "empty" ? value([]) : field.id === "telegram.allowAllChats" && special === "all" ? value(true) : settings[field.id] ?? field.saved,
+    saved: field.id === "slack.enabled" && envOwned ? value(!envOff) : field.id === "telegram.allowedChatIds" && special === "empty" ? value([]) : field.id === "telegram.allowAllChats" && special === "all" ? value(true) : settings[field.id] ?? field.saved,
     ...(field.id === "slack.enabled" && envOwned ? { environment: "MONO_AGENT_SLACK_ENABLED", unavailable: { code: "environment" as const } } : {}),
     ...(field.id === "slack.enabled" && !envOwned && (pending || tokenState[1] !== "stored") ? { unavailable: { code: pending ? unreadable ? "credential-fence-unreadable" as const : verified ? "setup-unfinished" as const : "save-not-confirmed" as const : "needs-both-tokens" as const } } : {}),
     ...(field.id === "telegram.groupMode" ? { environment: "MONO_AGENT_TELEGRAM_GROUP_MODE", unavailable: { code: "environment" as const } } : {}),
   })), channelSetup: group === "slack" ? { bot: clearOnly ? "not-set" : tokenState[0], app: envOwned && !clearOnly ? "stored" : tokenState[1],
-    ...(envOwned ? { confirmStoredTokens: !clearOnly, ...(clearOnly ? { clearWithoutConfig: true as const } : {}) } : {}),
+    ...(envOwned ? { confirmStoredTokens: !clearOnly, ...(clearOnly || envOff ? { clearWithoutConfig: true as const } : {}) } : {}),
     ...(pending ? { activation: { code: unreadable ? "credential-fence-unreadable" as const : verified ? "setup-unfinished" as const : "save-not-confirmed" as const, target: "credential-setup" as const } } : tokenState[1] !== "stored" ? { activation: { code: "needs-both-tokens" as const, target: "app" as const } } : {}) } : { bot: "stored" } }));
   vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
   vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
@@ -620,7 +621,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
     expect(request.groups).toEqual(["telegram", "slack"]);
     if (request.intent.kind === "credential-reconcile") return { version: 2, process: request.process, revision: request.revision, intent: "credential-reconcile", kind: "ready", receipt: "a".repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString(),
       changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [], restartUnavailable: "credential-setup-unfinished", restartChannel: "slack",
-      ...(envOwned ? { clearWithoutConfig: true as const } : {}) };
+      ...(envOwned && request.intent.choice === "keep-disabled" && (clearOnly || envOff) ? { clearWithoutConfig: true as const } : {}) };
     if (request.intent.kind !== "edit") throw new Error("Expected fictional channel edits");
     if (blockedReview) return { version: 2, process: request.process, revision: request.revision, intent: "edit", kind: "blocked", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [{ code: "needs-audience", field: "telegram.allowedChatIds" }] };
     if (effectsReview) return { version: 2, process: request.process, revision: request.revision, intent: "edit", kind: "ready", receipt: "a".repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString(), warnings: [], basicIssues: [], issues: [], basicChanges: [],
@@ -664,13 +665,17 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
   fireEvent.change(telegram.getByRole("combobox", { name: "Allowed chats" }), { target: { value: "all" } });
   expect(telegram.getByText("Anyone who finds the bot can talk to Atlas.")).toBeVisible();
   expect(telegram.getByRole("textbox", { name: "Chat ID" })).toHaveValue("-100101");
-  if (width < 700) {
-    for (const text of ["Chat ID", "Topic", "Answer mode"]) {
-      const label = telegram.getByText(text, { selector: ".cap-topic-list label" });
-      expect(label).toBeVisible();
-      expect(getComputedStyle(label).clipPath).toBe("none");
-      expect(getComputedStyle(label.parentElement!).borderTopWidth).toBe("0px");
+  if (width === 390) {
+    for (const compactWidth of [390, 700]) {
+      await page.viewport(compactWidth, 900);
+      for (const text of ["Chat ID", "Topic", "Answer mode"]) {
+        const label = telegram.getByText(text, { selector: ".cap-topic-list label" });
+        expect(label).toBeVisible();
+        expect(getComputedStyle(label).clipPath).toBe("none");
+        expect(getComputedStyle(label.parentElement!).borderTopWidth).toBe("0px");
+      }
     }
+    await page.viewport(width, 900);
   }
   await shot("01b-allowed-chats", width, color, document.getElementById("agent-setting-telegram.allowedChatIds"));
   for (const name of ["Reactions and quiet hours", "Files and projects", "Advanced"]) fireEvent.click(telegram.getByText(name, { selector: "summary", exact: false }));
@@ -734,6 +739,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
   clearOnly = true;
   fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
   const clearHold = await slack.findByRole("button", { name: "Clear setup hold" });
+  expect(slack.getByText("Slack stays On without both tokens. The next start will fail.")).toBeVisible();
+  expect(slack.getByText(/store both tokens in Capabilities/u)).toBeVisible();
   expect(slack.getByText("MONO_AGENT_SLACK_ENABLED=false")).toBeVisible();
   expect(slack.queryByRole("button", { name: "Confirm stored tokens" })).toBeNull();
   await shot("02g-clear-setup-hold", width, color, document.getElementById("capability-slack"));
@@ -741,10 +748,27 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
   sheet = await screen.findByRole("dialog", { name: "Clear token setup hold" });
   expect(await within(sheet).findByRole("button", { name: "Clear hold" })).toBeEnabled();
   expect(within(sheet).getByText(/Activation is set by the environment and will not change/u)).toBeVisible();
+  expect(within(sheet).getByText("Slack stays On without both tokens. The next start will fail.")).toBeVisible();
+  expect(within(sheet).getByText(/store both tokens in Capabilities/u)).toBeVisible();
+  expect(within(sheet).getByText("MONO_AGENT_SLACK_ENABLED=false")).toBeVisible();
+  expect(within(sheet).queryByText(/Check in the agent folder/u)).toBeNull();
   await shot("06h-clear-setup-hold", width, color);
   fireEvent.click(within(sheet).getByRole("button", { name: "Back to edits" }));
+  envOff = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  await slack.findByRole("button", { name: "Keep disabled" });
+  expect(slack.queryByText("MONO_AGENT_SLACK_ENABLED=false")).toBeNull();
+  expect(slack.queryByText(/The next start will fail/u)).toBeNull();
   clearOnly = false;
-  expect(preview).toHaveBeenCalledTimes(5);
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  await slack.findByRole("button", { name: "Confirm stored tokens" });
+  fireEvent.click(slack.getByRole("button", { name: "Keep disabled" }));
+  sheet = await screen.findByRole("dialog", { name: "Clear token setup hold" });
+  expect(within(sheet).getByText(/Check in the agent folder/u)).toBeVisible();
+  expect(within(sheet).queryByText(/The next start will fail/u)).toBeNull();
+  fireEvent.click(within(sheet).getByRole("button", { name: "Back to edits" }));
+  envOff = false;
+  expect(preview).toHaveBeenCalledTimes(6);
   const restartLink = screen.queryByRole("button", { name: "Restart & status" });
   if (restartLink) {
     fireEvent.click(restartLink);

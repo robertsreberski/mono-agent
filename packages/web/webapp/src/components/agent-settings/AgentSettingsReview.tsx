@@ -1,5 +1,5 @@
 import { SETTINGS_V2_FIELDS, type SettingsV2Issue, type SettingsV2Value } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import { ExpandedDiff, SandboxSummary, SettingsEffects, expandedLabels, expandedTitles, expandedIssueText } from "./ExpandedSettings";
+import { ChannelTokenStartWarning, ExpandedDiff, SandboxSummary, SettingsEffects, expandedLabels, expandedTitles, expandedIssueText } from "./ExpandedSettings";
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { AgentSettingsChange, AgentSettingsEffect, AgentSettingsIssue, AgentSettingsRoute, FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
@@ -125,6 +125,11 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
   const reconcileSetup = reconciliation !== undefined;
   const confirmsStored = reconciliation?.choice === "confirm-stored-tokens";
   const clearsHoldOnly = reconciliation?.choice === "keep-disabled" && extended?.clearWithoutConfig === true;
+  const channelSnapshot = reconciliation === undefined ? undefined : editor.groups.find(({ group }) => group === reconciliation.card);
+  const setup = channelSnapshot?.channelSetup;
+  const storedToken = setup?.bot === "stored" || setup?.app === "stored";
+  const activation = channelSnapshot?.fields.find(({ id }) => id === `${reconciliation?.card}.enabled`);
+  const staysOnWithoutTokens = clearsHoldOnly && setup?.confirmStoredTokens === false && activation?.saved.state === "value" && activation.saved.value === true;
   const title = reconcileSetup ? confirmsStored ? "Confirm stored tokens" : clearsHoldOnly ? "Clear token setup hold" : "Finish token setup" : undo ? "Undo the last console save" : result?.kind === "no-op" ? "Nothing to save" : `Review ${changeCount} ${changeCount === 1 ? "change" : "changes"}`;
   const back = () => {
     editor.closeReview();
@@ -181,10 +186,14 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
             <p>{label}’s config file will be restored exactly as it was before the last console save, including its formatting.</p>
             <dl className="cap-undo-facts"><dt>Restored</dt><dd>Every setting that save changed</dd><dt>Not changed</dt><dd>Credentials and environment files</dd><dt>Afterwards</dt><dd>Undo is used up until the next console save</dd></dl>
             <p className="sheet-footnote">Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. If the file has changed since that save, Undo is refused and nothing is written.</p>
-          </> : reconcileSetup ? <p className="sheet-footnote">{clearsHoldOnly
-            ? "This clears the setup hold only. Activation is set by the environment and will not change. No tokens are saved."
-            : <>{confirmsStored ? "Activation is set by the environment. Confirming clears the setup hold without changing config or tokens."
-              : "Confirming saves the activation shown above and clears the setup hold. It never writes tokens."} Check in the agent folder that the stored tokens are the ones you intend to use. Presence alone can’t confirm which values were saved.</>} Nothing is sent or started.</p> : <>
+          </> : reconcileSetup ? <>
+            <p className="sheet-footnote">{clearsHoldOnly
+              ? "This clears the setup hold only. Activation is set by the environment and will not change. No tokens are saved."
+              : confirmsStored ? "Activation is set by the environment. Confirming clears the setup hold without changing config or tokens."
+                : "Confirming saves the activation shown above and clears the setup hold. It never writes tokens."}
+              {(!clearsHoldOnly || storedToken) && " Check in the agent folder that the stored tokens are the ones you intend to use. Presence alone can’t confirm which values were saved."} Nothing is sent or started.</p>
+            {staysOnWithoutTokens && activation?.environment && <p className="sheet-footnote"><ChannelTokenStartWarning channel={reconciliation.card} environment={activation.environment} canClear /></p>}
+          </> : <>
             {editorGroups.map((group) => {
               const ids: readonly FieldIdV1[] = [...group.fields, ...("advanced" in group ? group.advanced.fields : [])];
               const scoped = ids.flatMap((id) => result.changes.filter(({ field }) => field === id));

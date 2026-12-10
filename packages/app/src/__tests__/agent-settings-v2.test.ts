@@ -962,6 +962,7 @@ it("reviews and confirms env-owned activation through the settings service witho
   expect(parseSettingsV2Snapshot(await f.service.v2.read("telegram"))).toMatchObject({ channelSetup: { bot: "stored", confirmStoredTokens: true } });
   const plan = await f.review({ kind: "credential-reconcile", card: "telegram", choice: "confirm-stored-tokens" }, ["telegram"]);
   expect(plan).toMatchObject({ kind: "ready", changes: [], restartChannel: "telegram" });
+  expect(plan).not.toHaveProperty("clearWithoutConfig");
   const secrets = await readFile(dotenv, "utf8");
   await f.save(plan);
   expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
@@ -1100,4 +1101,39 @@ it("keeps the fence when dotenv changes after settings Save re-attests and befor
     expect(await readFile(dotenv, "utf8")).toBe(changed);
     expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
   } finally { inject.mockRestore(); }
+});
+
+
+it.each([
+  { label: "an inline token exists", activation: "true", inlineToken: true, storedToken: false, choice: "keep-disabled" },
+  { label: "activation is invalid with a stored token", activation: "maybe", inlineToken: false, storedToken: true, choice: "confirm-stored-tokens" },
+  { label: "activation is invalid without a token", activation: "maybe", inlineToken: false, storedToken: false, choice: "keep-disabled" },
+  { label: "Telegram is on with a stored token", activation: "true", inlineToken: false, storedToken: true, choice: "keep-disabled" },
+] as const)("refuses $choice while $label", async ({ activation, inlineToken, storedToken, choice }) => {
+  const f = await fixture({ telegram: { enabled: false, allowedChatIds: ["101"], ...(inlineToken ? { botToken: "fictional-inline-value" } : {}) } }, { durable: true });
+  const dotenv = join(f.cwd, "channel-test.env");
+  const original = `MONO_AGENT_TELEGRAM_ENABLED=${activation}\n${storedToken ? "MONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-stored-value\n" : ""}`;
+  await writeFile(dotenv, original, { mode: 0o600 });
+  await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, dotenv, "telegram"));
+  const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("telegram"));
+  expect(snapshot.channelSetup).toMatchObject({ bot: inlineToken ? "set-elsewhere" : storedToken ? "stored" : "not-set",
+    confirmStoredTokens: activation === "true" && storedToken });
+  expect(snapshot.channelSetup).not.toHaveProperty("clearWithoutConfig");
+  expect(JSON.stringify(snapshot)).not.toContain("fictional-inline-value");
+  const plan = await f.review({ kind: "credential-reconcile", card: "telegram", choice }, ["telegram"]);
+  expect(plan).toMatchObject({ kind: "blocked", issues: [{ code: "candidate-invalid" }] });
+  expect(plan).not.toHaveProperty("receipt");
+  expect(hasCredentialFence(f.configPath)).toBe(true);
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  expect(await readFile(dotenv, "utf8")).toBe(original);
+});
+
+it("does not mark config-owned Keep disabled as a clear-only Preview", async () => {
+  const f = await fixture({ telegram: { enabled: true, allowedChatIds: ["101"] } }, { durable: true });
+  const dotenv = join(f.cwd, "channel-test.env");
+  await writeFile(dotenv, "MONO_AGENT_TELEGRAM_BOT_TOKEN=fictional-stored-value\n", { mode: 0o600 });
+  await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, dotenv, "telegram"));
+  const preview = await f.review({ kind: "credential-reconcile", card: "telegram", choice: "keep-disabled" }, ["telegram"]);
+  expect(preview).toMatchObject({ kind: "ready", changes: [{ field: "telegram.enabled", before: { state: "value", value: true }, after: { state: "value", value: false } }] });
+  expect(preview).not.toHaveProperty("clearWithoutConfig");
 });
