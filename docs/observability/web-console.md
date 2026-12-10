@@ -27,6 +27,44 @@ identity, separate from managed agents and foreground Node. For an existing
 managed console, use `mono-agent web restart` to migrate. Prior `node` privacy
 grants do not transfer. See [macOS privacy identities](/reference/setup-security/#macos-privacy-identity-for-managed-services).
 
+## Reviewing delegation, tools, and sandbox settings
+
+In **Settings → Agent → Advanced → Capabilities**, expand the capability to
+edit. **Review changes** checks the whole draft against the agent's saved file
+and shows changes to execution, protection, data recipients, or model usage.
+**Save only** applies on the next start. **Save & restart** is offered only
+when the Console can verify managed restart and recovery. A changed MCP or
+prompt file binding requires Save only.
+
+- **Delegation:** named profiles use either an inline prompt or a trusted
+  existing prompt file. Inline replacement text isn't echoed in Review. Model
+  choices show their saved order. Removing or renaming a peer alias leaves
+  existing peer threads under their old alias.
+- **Tools:** Default is distinct from an explicitly empty list. Deny rules
+  take precedence for built-ins. Unrecognized existing tokens remain in the
+  file until removed. Bind a trusted MCP file and edit the supported selectors
+  in Capabilities. The Console lists bounded server names and transport
+  classes; edit server definitions and connection details in the owner terminal. Desktop permissions are
+  still granted in the operating system, not the Console.
+- **Sandbox:** the first sandbox setting can activate native protection with
+  network access off and commands stopped on sandbox startup failure. Preview
+  doesn't probe the engine. With Protection Off, network and folder settings are
+  retained but disabled; ProcessJobs may still require native protection.
+
+File-tool folders resolve relative to the agent folder. Sandbox folders resolve
+relative to the workspace. New file and executable references must pass local
+owner and path checks; a missing path and an unsafe path receive the same
+refusal. Executables are bare names on the durable `PATH` or absolute paths,
+not command lines. See [Console settings path trust](/reference/console-settings-trust/)
+for symlinks, trusted groups, and what Review discloses. Edits are bounded to 64 per review, 32 entries per list and
+8 KiB per inline prompt. Oversized saved lists aren't truncated to fit.
+
+**Undo** reviews effects before restoring the exact prior file. Recovery of a
+failed managed restart shows those effects before **Undo & restart**; the
+owner-terminal `mono-agent restore-settings` displays them before asking for
+confirmation and does not start the agent. Stored credentials are not part of
+settings Save or Undo. Older Consoles cannot bypass the newer Undo review.
+
 ## Start it once
 
 On Linux, use the [systemd user-service backend](./linux-services.md) for
@@ -252,8 +290,9 @@ colors. Theme choice is explicit rather than inferred from the hostname.
 
 **Settings → Console → Updates** (or **Settings: Updates** in the command
 palette, which works even when no agent is discovered or selected) opens a
-host-level, read-only view of what the managed console's install offers:
-channel and source, installed build, target, last check, what changed (nightly
+host-level view of what the managed console's install offers and lets you apply
+it on eligible hosts. It shows the channel and source, installed build, target,
+last check, what changed (nightly
 commit subjects or stable release notes, shown as plain text), and the managed
 services grouped as this install / managed elsewhere / unknown. Each service
 shows its running build as matching or differing from the install, and a
@@ -280,20 +319,42 @@ nightly on a source checkout fetches from the trusted git upstream; stable on a
 source checkout reads the npm registry and fetches the release tag from the git
 upstream; stable on an npm install reads the npm registry and requests the
 GitHub release notes only when an update is offered; nightly on an npm install
-makes no upstream request. The view is read-only. To update a macOS source
-checkout, run `mono-agent update` on the host (it builds the target and
-restarts every owned running service not already on it, agents first and the
-console last); an npm install is upgraded with npm instead
+makes no upstream request. Upgrade an npm install with npm instead
 (`npm update -g create-mono-agent`, or `npm update -g @mono-agent/app` for a
-direct host install). Choose the channel with
-`mono-agent update status --channel <stable|nightly>`. Busy agents are interrupted by the
-update; agents that are not running are not started. A console still running
-a build from before the two-command `update` reports its update policy as
-invalid until the console itself is updated. A foreground `web run`, a console on another platform, a console
-started before this version (until one `mono-agent web restart`), or a console
-whose loaded definition no longer matches its service record reports that the
-view is unavailable; an older console server reports that updates are not
-supported. See the [`update` command](/observability/cli-reference/#update).
+direct host install). Choose the channel on the host with
+`mono-agent update status --channel <stable|nightly>`.
+
+On an eligible managed macOS source checkout, use **Update all** or **Update**
+next to an owned agent or the web console in the service list. Confirm the
+shown target and restart scope. The same background updater as
+`mono-agent update` builds the target, then restarts only the selected owned
+running services that need it. Busy agents are interrupted, normally stopped
+agents are not started, and services managed by another install are left alone.
+If an earlier update left a selected service stopped mid-restart, a new update
+can retry it. Services that changed ownership, state, or definition after
+planning are not restarted under the stale plan. A console left offline after
+a failed replacement must be recovered from the host.
+If selected, the console restarts last. Expect roughly 10 seconds of
+connection loss in that case. The page reconnects and reads the latest
+operation and each service's result without clearing drafts or retrying
+Apply. If the console stays offline, run `mono-agent update status` on the
+host for details. See the [`update` command](/observability/cli-reference/#update).
+
+A current successful check is required to apply. If the target changed or the
+check expired, use **Check now** and confirm again. A foreground `web run`,
+an unsupported platform or install, or a console that cannot verify its loaded
+service against the controller record cannot apply. An older managed console
+may need a one-time `mono-agent web restart` on the host to record its install.
+A console build from before the two-command `update` reports the new policy
+as invalid until the console itself is updated.
+
+Console-started updates are enabled by default for eligible hosts. To opt out,
+set `"allowConsoleApply": false` in `~/.mono-agent/updates/policy.json` on the
+host. **Check now**, progress for CLI-started operations, and applying from the
+host CLI are still available. The exact-Origin check protects against
+cross-origin browser requests; it is **not authentication**. Anyone who can
+reach the console on an opted-in host can trigger an update and restart
+services. Use the host firewall or tailnet policy to control who can reach it.
 
 ## Security boundary: trusted network, no login
 
@@ -334,9 +395,10 @@ reported values and any supported controls. A **Terminal** marker means the
 setting is managed in the agent folder; **Manual setup** links to its guide.
 Inspecting a memory tier doesn't select it for the agent.
 
-On supporting agents, eligible rows still offer **Enable Memory Lite…**,
-**Enable cron controls…** or **Enable subagents…**. **Configuration recovery**,
-below the groups, offers **Undo last console save…** while the save fence holds.
+On supporting agents, eligible rows still offer **Enable Memory Lite…** and
+**Enable cron controls…**. **Turn on delegation…** reviews Subagents and any
+required `Agent` allow entry before saving. **Configuration recovery**, below
+the groups, offers **Undo last console save…** while the save fence holds.
 The tree doesn't accept arbitrary config patches. Older agents with read-only
 discovery retain manual guidance; versions that don't report capabilities show
 an explicit unsupported notice. Tracing is already enabled; removed exporters
@@ -370,9 +432,14 @@ Edits stay in memory while navigating Settings for the same agent or while it
 reconnects. Closing Settings or switching agents asks before discarding unsent
 edits. An unconfirmed write remains available for inspection when you return to
 that agent's Settings. Reloading uses the browser's unsaved-changes warning for
-both. **Restart & status** only opens the existing Settings page; the edit takes
-effect after a separate restart
-or owner-controlled start. **Undo…** restores the exact prior config bytes from
+both. Save only takes effect after a separate restart or owner-controlled
+start. For a verified macOS LaunchAgent, a managed Console also offers **Save
+& restart** with the same single confirmation. Capabilities and **Restart &
+status** show the saved file, restart acknowledgement, and whether the replacement
+loaded that exact saved revision. Work in progress is interrupted. If the Console
+can verify the worker is down and that its recovery fences still match, a new
+**Undo & restart** confirmation restores the prior file and requests one start.
+Neither action is replayed automatically. **Undo…** on a healthy worker restores the exact prior config bytes from
 the single shared backup, if the file and backup still match. It does not roll
 back credentials, conversation data, or agent activity.
 
@@ -1367,13 +1434,17 @@ header, to opt into durable Web Push. Opening the page does not request
 permission or create a subscription; turning on notifications does. The page
 shows the browser’s permission and can queue a test for a connected subscription.
 If background push is disconnected, use **Reconnect** or turn notifications off
-for this device. Test notifications are limited to one every ten seconds. The server notifies for a completed response (including a cron/webhook-created **CRON** or **WEBHOOK** thread), a blocking `AskUser` question, and failed, cancelled, or interrupted runs. An automation run answered explicitly to the web console (a `web:new` delivery) notifies through the same completed-response push on its durable Automations thread. Runs answered to Telegram or Slack stay visible in Automation history but do not also create a browser push. A test notification is queued immediately after registration. Notification clicks focus or open the exact same-origin conversation.
+for this device. Test notifications are limited to one every ten seconds. The server notifies for a completed response (including a cron/webhook-created **CRON** or **WEBHOOK** thread), a blocking `AskUser` question, and failed or interrupted runs. An automation run answered explicitly to the web console (a `web:new` delivery) notifies through the same completed-response push on its durable Automations thread. Runs answered to Telegram or Slack stay visible in Automation history but do not also create a browser push. A test notification is queued immediately after registration. Notification clicks focus or open the exact same-origin conversation.
 
 The opt-in is stored per browser origin, so localhost, a LAN hostname, and a Tailscale HTTPS hostname have independent preferences and permissions. The browser keeps only the opaque server subscription id and a one-way digest of its endpoint, then reconciles its `PushManager` subscription with the server on load. A browser-reported subscription rotation is registered from the service worker even with no console window open and atomically retires the old endpoint; transient repair failures receive bounded in-event retries, and the page digest repairs rotations on the next load when that lifecycle event is unavailable or the retry window is exhausted. Application-server-key rotation unsubscribes and reconnects when browser permission allows it. Turning notifications off records the local opt-out first, retires the server subscription, and unsubscribes locally; an interrupted server deletion is retried on the next load, and an already-deleted record counts as complete cleanup. Browsers without a confirmed active push subscription keep the older hidden/unfocused response-notification path while the page is alive, avoiding a silent regression and disabling that fallback as soon as push is confirmed.
 
-Each terminal turn or completed `web:new` thread is committed atomically with its server event and per-device delivery rows; every logical event has a distinct Web Push topic so a later response cannot replace an earlier durable notification. A pending `AskUser` snapshot is enqueued idempotently when discovered, ignored after expiry, and rechecked immediately before delivery. An unavailable agent makes that check retry rather than falsely marking the question resolved. Initial delivery waits three seconds. During that window, a focused page acknowledges only when the exact conversation is visible, using the subscription id stored by that origin and an ephemeral HMAC token delivered over SSE. This is an origin-scoped suppression check, not device authentication; LAN/tailnet reachability remains the console access boundary. Claiming the outbox row wins the race, so late or lost acknowledgements deliver rather than silently dropping an update. Retries use bounded exponential backoff until the event expires. Subscriptions are retired on `404`/`410`, on a resolved unsafe endpoint, and on `400`/`403` bodies carrying the strict `BadSubscription` or `UNREGISTERED` reason allowlist. Transient DNS resolver failures retry without retiring the browser. Ambiguous `401`/`403` responses degrade push health without guessing that the subscription expired, and the vendor-origin circuit opens only after repeated failures span at least two distinct subscriptions.
+When a terminal turn or completed `web:new` thread creates a push, the server event and per-device delivery rows are committed in the same transaction. Each logical event retains a distinct Web Push topic, so display grouping does not collapse pending deliveries at the push service. A pending `AskUser` snapshot is enqueued idempotently when discovered, ignored after expiry, and rechecked immediately before delivery. An unavailable agent makes that check retry rather than falsely marking the question resolved. Initial delivery waits three seconds. During that window, a focused page acknowledges only when the exact conversation is visible, using the subscription id stored by that origin and an ephemeral HMAC token delivered over SSE. This is an origin-scoped suppression check, not device authentication; LAN/tailnet reachability remains the console access boundary. Claiming the outbox row wins the race, so late or lost acknowledgements deliver rather than silently dropping an update. Retries use bounded exponential backoff until the event expires. Subscriptions are retired on `404`/`410`, on a resolved unsafe endpoint, and on `400`/`403` bodies carrying the strict `BadSubscription` or `UNREGISTERED` reason allowlist. Transient DNS resolver failures retry without retiring the browser. Ambiguous `401`/`403` responses degrade push health without guessing that the subscription expired, and the vendor-origin circuit opens only after repeated failures span at least two distinct subscriptions.
 
-Payload previews are built only from final assistant text, the active Ask header/question, sanitized failure text, or a fixed terminal status. Obvious Markdown is converted to plain text, common credential shapes are redacted, control and bidirectional characters are removed, and output is limited to 180 code points. Reasoning, tool payloads, telemetry, Ask framing/options, endpoint URLs, and subscription keys never enter the payload or browser API.
+Notifications lead with the conversation title (or the agent name when no title is available). **❓** marks blocking `AskUser` questions and completed replies whose final question or quick replies invite a response. The body leads with the question rather than the beginning of a long reply. If a reply exceeds the 64,000-character scan limit, the console skips closing-question detection and previews the beginning of the reply unless it has explicit quick replies. **⚠️** marks failed or interrupted runs; user-cancelled runs stay quiet. Scheduled and webhook replies identify their origin in the body. The agent name appears in the body only when the console knows more than one agent.
+
+Titles and previews are bounded to 180 code points, with obvious Markdown removed, common credential shapes redacted, and control and bidirectional characters stripped. Previews use final assistant text and at most two short reply options, the active `AskUser` question (the `AskUser` header only if the question text is empty), sanitized failure text, or a fixed status. Reasoning, tool payloads, telemetry, `AskUser` framing and choices, endpoint URLs, and subscription keys never enter the payload or browser API.
+
+On platforms that support notification replacement, the most recently delivered alert replaces the previous one for the same conversation. The console clears delivered alerts for the conversation you're viewing when the page is visible and focused. Answering an `AskUser` also clears its input alert. Dismissal is best effort: a declarative notification shown without a service worker, such as on some iOS installations, may not be exposed through the registration's notification list. The operating system controls rendering, alert sounds, and grouping.
 
 The web service and outbox are self-hosted. Web Push itself necessarily sends an encrypted request through the push service selected by the browser vendor; this is not a direct connection to the device. The server accepts only HTTPS port-443 endpoints with public DNS results, repeats that DNS check for every attempt, pins the request to a validated address, and never follows redirects. On iPhone and iPad, serve the console over HTTPS and install it with **Add to Home Screen** before enabling the bell.
 

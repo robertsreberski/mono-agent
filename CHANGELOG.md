@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+- Lead web notifications with the conversation title and call out questions
+  that need input. Replace older alerts for the same conversation, clear read
+  alerts where the browser allows it, and keep cancelled runs quiet.
+
+- Add the managed clone: a private, built checkout you prepare at
+  `~/.mono-agent/updates/source/repo` is recognized by its own CLI, enrolled
+  from a trusted origin when no update policy exists, and updated in place on
+  either channel with `mono-agent update` or **Settings → Console → Updates**.
+  It can move from a detached stable release onto nightly `main` when local
+  `main` is a plain branch that fast-forwards to the target and the clone is
+  its only worktree. While the policy enrolls it, other mono-agent CLIs
+  refuse to start, restart or stop the services it controls, or to reset its
+  console, and name the clone's command instead. Hosts without a managed
+  clone are unchanged.
+
+- Edit delegation profiles and model choices, persistent helpers, peers, tool
+  access, and sandbox settings in Capabilities. Review what Save or Undo changes
+  before confirming; settings still apply only at the next start. Helper tool
+  grants and removed sandbox protections appear in Review. An unavailable
+  group does not hide the rest of the editor. Keep the desktop driver’s
+  macOS fallback when PATH includes the system cryptex, and let Never write
+  retain absolute paths when a new pattern is added. Show mixed settings
+  in Undo and verify MCP server activation and restart support before saving.
+  Keep saved sandbox settings separate from the running boundary and recheck
+  earlier executable search paths before applying a reviewed change.
+
+- Update all running services, a single agent, or just the console from
+  **Settings → Console → Updates** on a managed macOS source checkout. Confirm
+  the target and restart scope, then follow per-service progress and the final
+  result even if the console restarts. Busy agents being updated are interrupted.
+  Both entry points require a verified current build before starting the updater.
+  The latest result stays visible after it finishes, and Apply can be retried if
+  the host reports no new operation after an uncertain submission.
+
+- Fix `mono-agent restore-settings --config <path>` argument handling and keep
+  competing restart requests out while Undo is preparing. Keep recovery status
+  tied to the latest reviewed change.
+
 - Give the open web console Settings button a neutral fill and visible border
   so it stands apart from New conversation and enabled notifications.
 - A newly started console or agent no longer stops and restarts itself once,
@@ -27,12 +65,10 @@
   itself and shows what an update would do to each service; `update check`,
   `update channel`, `update console-apply` and `update auto-check` are
   removed (use `--channel <stable|nightly>` on either command).
-  Updates are started from the CLI; the console's Updates view stays
-  read-only in this release. `"allowConsoleApply": false` in
-  `~/.mono-agent/updates/policy.json` is kept as the opt-out for
-  console-started updates once the console offers them; `"autoCheck": false`
-  turns off background checks. The update policy file moves to a new version: a console still running an older build shows its Updates
-  view's policy as invalid until it is updated too.
+  Set `"allowConsoleApply": false` in `~/.mono-agent/updates/policy.json`
+  to opt out of console-started updates, or `"autoCheck": false` to turn off
+  background checks. The update policy file moves to a new version: a console
+  still running an older build shows its policy as invalid until it is updated.
 
 - Keep what earlier attempts spent when a turn retries or falls back to
   another model. A run's cost, its streamed cost updates and its recorded
@@ -42,6 +78,15 @@
   routes skipped before dispatch add nothing, and an earlier attempt's unknown
   cost keeps the turn's total unknown with its priced part shown. The total is
   attributed to the model that ran last.
+
+- Save and restart verified macOS LaunchAgents from Capabilities. Follow the
+  save, restart, and reconnect separately; if the console proves the agent is
+  down, review and confirm **Undo & restart**. The owner-terminal restore
+  command restores without starting the agent. Other agents keep Save only.
+
+- Close settings recovery once an explicit `mono-agent start` or `restart`
+  loads the saved settings. After `mono-agent stop`, guide the owner to the
+  restore-only terminal command if the saved file and backup still match.
 
 - Stop repeating a subagent's route inside its expanded Activity row. The
   route badge already shows it; the row now adds a route note only when the

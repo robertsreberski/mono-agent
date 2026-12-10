@@ -1,3 +1,5 @@
+import { observeMonoToolRosterDuring } from "@mono-agent/turn/host";
+import { observeSettingsToolRoster } from "../tools/settings-tool-roster.js";
 import { createHistoryRuntimeExtension } from "../request-tools/history.js";
 import { DEFAULT_REPLY_FILE_STORAGE_MAX_BYTES } from "@mono-agent/config";
 import { effectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
@@ -195,7 +197,7 @@ export async function buildResponder(
     });
   const processJobsProtectedRoots = processJobsProtectionPolicyRoots(processJobsRegistry);
   const boundary = effectiveSandboxBoundary({ config: coreConfig,
-    posture: processJobsProtectionPosture, protectedRoots: processJobsProtectedRoots });
+    posture: processJobsProtectionPosture, protectedRoots: processJobsProtectedRoots, registeredRootCount: processJobsRegistry.kind === "ready" ? processJobsRegistry.roots.length : 0 });
   const modelBoundaryConfig = boundary.policy === undefined ? coreConfig : { ...coreConfig, sandbox: boundary.policy };
   const sandboxEngine = boundary.requiresEngine ? controller.sandboxEngineFor(modelBoundaryConfig) : undefined;
   const sessionRollover = sessionRolloverForChannel(channelId, coreConfig.runtime.session.rollover);
@@ -433,7 +435,11 @@ export async function buildResponder(
     mcpApps === undefined ? proposedReplyResponder : mcpApps.wrapResponder(proposedReplyResponder),
   );
   const wakeResponder = bindProcessJobWakeContextToResponder(richReplyResponder);
-  return controller.activityTracker === undefined ? wakeResponder : trackResponderActivity(wakeResponder, controller.activityTracker);
+  const observed = channelId !== "tui" ? wakeResponder : { ...wakeResponder,
+    respond: (...args: Parameters<typeof wakeResponder.respond>) => observeMonoToolRosterDuring(
+      (names) => observeSettingsToolRoster(coreConfig, names), () => wakeResponder.respond(...args)),
+  };
+  return controller.activityTracker === undefined ? observed : trackResponderActivity(observed, controller.activityTracker);
 }
 
 export function requestModelOverrideRuntimeOptions(

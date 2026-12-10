@@ -24,6 +24,10 @@ import { requestRetryPolicy } from "./request-retry.js";
 import { appendStructuredOutputInstruction } from "./structured-output.js";
 import { createStreamSubscriber } from "./events.js";
 
+/** Bound the observation, not the tool layer that executes the turn. */
+export const observedToolNames = (tools: readonly { readonly name: unknown }[]): string[] =>
+  [...new Set(tools.map(({ name }) => name).filter((name): name is string => typeof name === "string" && /^[a-zA-Z0-9._-]{1,128}$/u.test(name)))].slice(0, 128);
+
 /**
  * Build the turn's tool set: the sandboxed/allowlisted/bloat-guarded builtin
  * tools, the MCP tool bridge, and the StructuredOutput tool (whose callback
@@ -219,6 +223,10 @@ export async function buildTurnTools(runState: PiRunState, {
       ...mcpInit.tools.map((tool) => ({ ...tool, executionMode: "sequential" })),
       ...(structuredTool ? [structuredTool] : []),
     ];
+    if (options.observeToolRoster) {
+      try { options.observeToolRoster(observedToolNames(tools)); }
+      catch { /* Observations do not affect a turn. */ }
+    }
     return {
       tools,
       structuredTool,

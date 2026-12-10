@@ -89,3 +89,13 @@ describe("web platform import and effect isolation", () => {
     expect(await readdir(home)).toEqual([]);
   });
 });
+
+it("does not acquire managed settings recovery authority outside the macOS owner TTY", async () => {
+  const { runRestoreSettings } = await import("../cli/commands/cli-restore-settings-command.js");
+  const controller = () => { events.push("managed-settings-controller"); throw new Error("must not acquire launchd authority"); };
+  const confirm = async () => { events.push("terminal-confirm"); throw new Error("must not prompt"); };
+  const output = (_message: string) => { events.push("output"); };
+  expect(await runRestoreSettings("/fictional/config.json", { platform: "linux", interactive: true, controller, confirm, output, error: () => undefined })).toBe(1);
+  expect(await runRestoreSettings("/fictional/config.json", { platform: "darwin", interactive: false, controller, confirm, output, error: () => undefined })).toBe(1);
+  expect(events).toEqual([]);
+});

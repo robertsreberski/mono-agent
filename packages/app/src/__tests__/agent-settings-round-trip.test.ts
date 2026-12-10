@@ -35,6 +35,9 @@ it("runs the app-owned operator and Web path, with no restart or publication unt
     const read = async () => parseAgentSettingsSnapshot(await (await fetch(url, { headers })).json());
     const first = await read();
     const input = { version: 1, revision: first.revision, process: first.process, intent: { kind: "edit", edits: [{ kind: "set", field: "agent.name", value: "Grove" }] } };
+    const noOp = parseAgentSettingsPreview(await (await post("preview", { ...input, intent: { kind: "edit", edits: [] } })).json());
+    expect(noOp.kind).toBe("no-op"); expect(noOp).not.toHaveProperty("receipt");
+    await expect(readFile(`${configPath}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
     const preview = parseAgentSettingsPreview(await (await post("preview", input)).json());
     expect(preview.kind).toBe("ready");
     expect(await readFile(configPath, "utf8")).toBe(original); // Abandon this review; it writes nothing.

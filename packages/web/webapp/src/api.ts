@@ -1,3 +1,8 @@
+import { parseSettingsV2Effects, parseSettingsV2Preview, parseSettingsV2Saved, parseSettingsV2Snapshot,
+  type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2Preview, type SettingsV2SaveInput,
+} from "../../../channel-operator/src/agent-settings-v2.js";
+import { withRequestTimeout } from "./request-timeout";
+import type { ManagedSettingsStatus, SettingsEligibility, SettingsRecovery, SettingsRestoreReview, SettingsSaveRequest, SettingsV2RestoreReview, SettingsV2SaveRequest } from "../../src/managed-settings.js";
 import { parseAgentSettingsSnapshot, parseAgentSettingsPreview, parseAgentSettingsSaved, type AgentSettingsPreview, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "../../../channel-operator/src/agent-settings.js";
 import type { WebCredentialSnapshot, WebCredentialSaveRequest, WebCredentialRequest, WebCredentialSaved } from "./types";
 import type { WebCapabilityActionsSnapshot, WebCapabilityActionInput, WebCapabilityActionSaveInput, WebCapabilityActionPreview, WebCapabilityActionSaved } from "./types.js";
@@ -870,6 +875,12 @@ export const api = {
     { method: "POST", body: "{}", headers: { "X-Mono-Agent-Web-Origin": window.location.origin },
       ...(signal === undefined ? {} : { signal }) }),
 
+  applyHostUpdate: (input: import("./types").HostUpdateApplyRequest, signal: AbortSignal) => request<unknown>("/api/v1/host/update/apply",
+    { method: "POST", body: JSON.stringify(input), headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal, cache: "no-store" }),
+
+  hostUpdateOperation: (signal: AbortSignal) => request<unknown>("/api/v1/host/update/operation",
+    { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal, cache: "no-store" }),
+
   requestAgentRestart: (sourceId: string, signal?: AbortSignal) => request<RestartOperation>(
     `/api/v1/agents/${encodeURIComponent(sourceId)}/restart`,
     { method: "POST", body: "{}", headers: { "X-Mono-Agent-Web-Origin": window.location.origin },
@@ -929,6 +940,21 @@ export const api = {
   retryCredentialConfig: (sourceId: string, input: WebCredentialRequest) => request<WebCredentialSaved>(`/api/v1/agents/${encodeURIComponent(sourceId)}/credentials/retry`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify(input), cache: "no-store" }),
   agentSettings: (sourceId: string, signal?: AbortSignal) => request<unknown>(`/api/v1/agents/${encodeURIComponent(sourceId)}/agent-settings`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal, cache: "no-store" }).then(parseAgentSettingsSnapshot),
   previewAgentSettings: (sourceId: string, input: AgentSettingsPreviewInput): Promise<AgentSettingsPreview> => request<unknown>(`/api/v1/agents/${encodeURIComponent(sourceId)}/agent-settings/preview`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify(input), cache: "no-store" }).then(parseAgentSettingsPreview),
+  agentSettingsV2: (source: string, group: SettingsV2Group, signal?: AbortSignal) => request<unknown>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings/v2/${group}`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal, cache: "no-store" }).then(parseSettingsV2Snapshot),
+  previewAgentSettingsV2: (source: string, input: SettingsV2PreviewInput): Promise<SettingsV2Preview> => request<unknown>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings/v2/preview`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify(input), cache: "no-store" }).then(parseSettingsV2Preview),
+  saveAgentSettingsV2: (source: string, input: SettingsV2SaveInput) => request<unknown>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings/v2/save`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify(input), cache: "no-store" }).then(parseSettingsV2Saved),
+  managedSettingsEligibility: (source: string, signal?: AbortSignal) => request<SettingsEligibility>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings/eligibility`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal, cache: "no-store" }),
+  managedSettingsStatus: (source: string, signal?: AbortSignal) => request<ManagedSettingsStatus | null>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings/operations`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal, cache: "no-store" }),
+  saveAndRestartSettings: (source: string, body: SettingsSaveRequest | SettingsV2SaveRequest) => withRequestTimeout(45_000, (signal) => request<ManagedSettingsStatus | null>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings${body.version === 2 ? "/v2" : ""}/save-and-restart`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify(body), signal, cache: "no-store" })),
+  previewRestoreSettings: (source: string, id: string) => request<SettingsRestoreReview>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings/operations/${encodeURIComponent(id)}/restore-preview`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: "{}", cache: "no-store" }),
+  previewRestoreSettingsV2: (source: string, id: string) => request<SettingsV2RestoreReview>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings/v2/operations/${encodeURIComponent(id)}/restore-preview`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: "{}", cache: "no-store" }).then((review) => {
+    if (review.status === "ready") {
+      if (review.version !== 2) throw new Error("Unversioned restore review.");
+      return { ...review, effects: parseSettingsV2Effects(review.effects) };
+    }
+    return review;
+  }),
+  restoreAndRestartSettings: (source: string, id: string, receipt: string, version: 1 | 2 = 1) => withRequestTimeout(45_000, (signal) => request<{ result: SettingsRecovery; operation: ManagedSettingsStatus | null }>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings${version === 2 ? "/v2" : ""}/operations/${encodeURIComponent(id)}/restore`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify({ receipt, confirmed: true }), signal, cache: "no-store" })),
   saveAgentSettings: (sourceId: string, input: AgentSettingsSaveInput) => request<unknown>(`/api/v1/agents/${encodeURIComponent(sourceId)}/agent-settings/save`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify(input), cache: "no-store" }).then(parseAgentSettingsSaved),
   capabilityActions: (sourceId: string, signal?: AbortSignal) => request<WebCapabilityActionsSnapshot>(`/api/v1/agents/${encodeURIComponent(sourceId)}/capability-actions`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal }),
   previewCapabilityAction: (sourceId: string, input: WebCapabilityActionInput) => request<WebCapabilityActionPreview>(`/api/v1/agents/${encodeURIComponent(sourceId)}/capability-actions/preview`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify(input) }),

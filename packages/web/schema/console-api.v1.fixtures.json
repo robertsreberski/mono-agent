@@ -799,6 +799,199 @@
       }
     },
     {
+      "name": "settings-v2-sandbox",
+      "type": "ApiSettingsV2Snapshot",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "group": "sandbox",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "fields": [
+          {
+            "id": "sandbox.mode",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "sandbox.network.mode",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "sandbox.network.allowlist",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "sandbox.readableRoots",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "sandbox.writableRoots",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "sandbox.denyWrite",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "sandbox.fallback",
+            "saved": {
+              "state": "unset"
+            }
+          }
+        ],
+        "undo": "requires-v2-review",
+        "knownTools": [
+          "Read",
+          "Bash"
+        ],
+        "callableTools": [
+          "Read"
+        ],
+        "toolEvidence": "policy",
+        "mcpServers": [],
+        "peers": [],
+        "sandbox": {
+          "configured": "omitted",
+          "effective": "off",
+          "fallback": "fail-closed",
+          "network": "all",
+          "retainedJobs": 0
+        }
+      }
+    },
+    {
+      "name": "settings-v2-preview-input",
+      "type": "ApiSettingsV2PreviewInput",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "intent": {
+          "kind": "edit",
+          "basic": [],
+          "edits": [
+            {
+              "kind": "set",
+              "field": "sandbox.network.mode",
+              "value": "none"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "settings-v2-preview",
+      "type": "ApiSettingsV2Preview",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "intent": "edit",
+        "kind": "ready",
+        "changes": [
+          {
+            "field": "sandbox.network.mode",
+            "before": {
+              "state": "unset"
+            },
+            "after": {
+              "state": "value",
+              "value": "none"
+            }
+          }
+        ],
+        "basicChanges": [],
+        "basicIssues": [],
+        "warnings": [],
+        "effects": [
+          {
+            "code": "sandbox-defaults"
+          }
+        ],
+        "issues": [],
+        "receipt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expiresAt": "2030-01-02T12:05:00.000Z"
+      }
+    },
+    {
+      "name": "settings-v2-save",
+      "type": "ApiSettingsV2SaveInput",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "receipt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "confirmed": true
+      }
+    },
+    {
+      "name": "settings-v2-saved",
+      "type": "ApiSettingsV2Saved",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "kind": "saved",
+        "revision": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "apply": "next-start"
+      }
+    },
+    {
+      "name": "settings-v2-save-and-restart",
+      "type": "ApiManagedSettingsV2Save",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expiresAt": "2030-01-02T12:05:00.000Z",
+        "confirmed": true
+      }
+    },
+    {
+      "name": "settings-v2-restore-review",
+      "type": "ApiManagedSettingsV2RestoreReview",
+      "value": {
+        "version": 2,
+        "status": "ready",
+        "receipt": "1893585900000.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expiresAt": "2030-01-02T12:05:00.000Z",
+        "savedAt": "2030-01-02T12:00:00.000Z",
+        "effects": [
+          {
+            "code": "sandbox-weakened"
+          }
+        ]
+      }
+    },
+    {
       "name": "capability-actions",
       "type": "ApiCapabilityActions",
       "value": {
@@ -1191,6 +1384,125 @@
       }
     },
     {
+      "name": "host-update-confirm-stable",
+      "type": "ApiHostUpdateApplyRequest",
+      "value": {
+        "confirmed": true,
+        "selection": {
+          "all": true
+        },
+        "expectedTarget": {
+          "channel": "stable",
+          "version": "1.3.0",
+          "commit": "dddddddddddddddddddddddddddddddddddddddd",
+          "checkedAt": "2030-01-02T12:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "host-update-confirm-selection",
+      "type": "ApiHostUpdateApplyRequest",
+      "value": {
+        "confirmed": true,
+        "selection": {
+          "agents": [
+            "svc_0000000000000001"
+          ],
+          "console": false
+        },
+        "expectedTarget": {
+          "channel": "nightly",
+          "commit": "dddddddddddddddddddddddddddddddddddddddd",
+          "checkedAt": "2030-01-02T12:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "host-update-accepted",
+      "type": "ApiHostUpdateApply",
+      "value": {
+        "result": "accepted",
+        "operationId": "op-0000000000000001"
+      }
+    },
+    {
+      "name": "host-update-nothing-to-do",
+      "type": "ApiHostUpdateApply",
+      "value": {
+        "result": "nothing-to-do"
+      }
+    },
+    {
+      "name": "host-update-operation",
+      "type": "ApiHostUpdateOperation",
+      "value": {
+        "operation": {
+          "operationId": "op-0000000000000001",
+          "target": {
+            "channel": "nightly",
+            "commit": "dddddddddddddddddddddddddddddddddddddddd"
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "stage": "restarting-console",
+          "result": "active",
+          "services": [
+            {
+              "id": "svc_0000000000000001",
+              "kind": "agent",
+              "displayName": "Example agent",
+              "state": "new"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "host-update-interrupted",
+      "type": "ApiHostUpdateOperation",
+      "value": {
+        "operation": {
+          "operationId": "op-0000000000000001",
+          "target": {
+            "channel": "nightly",
+            "commit": "dddddddddddddddddddddddddddddddddddddddd"
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "stage": "preparing",
+          "result": "interrupted",
+          "recoveryRequired": true,
+          "services": []
+        }
+      }
+    },
+    {
+      "name": "host-update-skipped-changed-sha-256",
+      "type": "ApiHostUpdateOperation",
+      "value": {
+        "operation": {
+          "operationId": "op-0000000000000002",
+          "target": {
+            "channel": "stable",
+            "version": "1.3.0",
+            "commit": "0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd"
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "stage": "restarting-services",
+          "result": "failed",
+          "retryServiceIds": [
+            "svc_0000000000000001"
+          ],
+          "services": [
+            {
+              "id": "svc_0000000000000001",
+              "kind": "agent",
+              "displayName": "Example agent",
+              "state": "skipped-changed"
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "host-update-available",
       "type": "ApiHostUpdate",
       "value": {
@@ -1287,15 +1599,10 @@
             "staleReason": null,
             "error": null,
             "autoCheck": true,
-            "allowConsoleApply": false,
+            "allowConsoleApply": true,
             "apply": {
-              "available": false,
-              "reasons": [
-                {
-                  "code": "apply_unavailable",
-                  "message": "Applying updates is not available in this version; this view is read-only."
-                }
-              ]
+              "available": true,
+              "reasons": []
             }
           }
         },
@@ -1395,8 +1702,8 @@
               "available": false,
               "reasons": [
                 {
-                  "code": "apply_unavailable",
-                  "message": "Applying updates is not available in this version; this view is read-only."
+                  "code": "console_apply_disabled",
+                  "message": "Console-triggered updates are turned off in the host policy."
                 }
               ]
             }
@@ -1479,8 +1786,8 @@
               "available": false,
               "reasons": [
                 {
-                  "code": "apply_unavailable",
-                  "message": "Applying updates is not available in this version; this view is read-only."
+                  "code": "console_apply_disabled",
+                  "message": "Console-triggered updates are turned off in the host policy."
                 }
               ]
             }
@@ -1581,8 +1888,8 @@
               "available": false,
               "reasons": [
                 {
-                  "code": "apply_unavailable",
-                  "message": "Applying updates is not available in this version; this view is read-only."
+                  "code": "console_apply_disabled",
+                  "message": "Console-triggered updates are turned off in the host policy."
                 }
               ]
             }
@@ -1719,8 +2026,8 @@
               "available": false,
               "reasons": [
                 {
-                  "code": "apply_unavailable",
-                  "message": "Applying updates is not available in this version; this view is read-only."
+                  "code": "console_apply_disabled",
+                  "message": "Console-triggered updates are turned off in the host policy."
                 }
               ]
             }

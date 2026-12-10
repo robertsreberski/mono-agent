@@ -109,13 +109,27 @@ it("pins secret-free history and partial analytics wire fixtures", () => {
   expect(validate("ApiUsageAnalytics", { ...analytics, prompt: "fictional private text" })).toBe(false);
 });
 
-it("pins Save-only agent settings DTOs and the exact-origin registrar", () => {
+it("pins agent settings DTOs and the exact-origin registrar", () => {
   const save = byName("agent-settings-save-input").value;
   expect(validate("ApiAgentSettingsSaveInput", { ...save, restart: false })).toBe(false);
   const preview = byName("agent-settings-preview-input").value;
   expect(validate("ApiAgentSettingsPreviewInput", { ...preview, intent: { kind: "edit", edits: [{ kind: "set", field: "runtime.session.root", value: "fictional" }] } })).toBe(false);
   const routes = discoverRoutes('import { registerAgentSettingsRoutes as register } from "./agent-settings-routes.js"; register(app);');
-  expect(routes).toHaveLength(3);
+  expect(routes.map(({ method, path }) => `${method} ${path.replace("/api/v1/agents/:id/agent-settings", "")}`).sort()).toEqual([
+    "GET ", "GET /eligibility", "GET /operations", "GET /operations/:operationId", "GET /v2/:group",
+    "POST /operations/:operationId/restore", "POST /operations/:operationId/restore-preview", "POST /preview", "POST /save", "POST /save-and-restart",
+    "POST /v2/operations/:operationId/restore", "POST /v2/operations/:operationId/restore-preview", "POST /v2/preview", "POST /v2/save", "POST /v2/save-and-restart",
+  ]);
+  expect(validate("ApiSettingsV2SaveInput", save)).toBe(false);
+  expect(validate("ApiAgentSettingsSaveInput", byName("settings-v2-save").value)).toBe(false);
+  const restore = byName("settings-v2-restore-review").value;
+  expect(validate("ApiManagedSettingsV2RestoreReview", { ...restore, effects: [{ code: "fictional-invented-effect" }] })).toBe(false);
+  const registrar = readFileSync(new URL("../agent-settings-routes.ts", import.meta.url), "utf8");
+  for (const { path } of routes.filter((route) => route.path.includes("/v2/"))) {
+    const offset = registrar.indexOf(path);
+    expect(offset).toBeGreaterThanOrEqual(0);
+    expect(offset).toBeLessThan(registrar.indexOf("app.use(path, (_req, res)"));
+  }
   expect(routes.every((route) => route.originPolicy === "exact")).toBe(true);
   expect(discoverRoutes('import { registerAgentSettingsRoutes } from "./other.js"; registerAgentSettingsRoutes(app);')).toEqual([]);
 });

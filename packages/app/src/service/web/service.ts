@@ -12,6 +12,8 @@ import type { BuildIdentity } from "@mono-agent/contracts";
 
 import { processBuildIdentity } from "../../provenance/build-identity.js";
 import { createConsoleHostUpdate } from "../update/console-adapter.js";
+import { managedCloneLifecycleGuard, releaseManagedCloneStop, retainManagedCloneStop } from "../update/managed-clone-guard.js";
+import type { ManagedCloneLifecycleCommand, ManagedCloneLifecycleDecision } from "../update/managed-clone-guard.js";
 import type { ConsoleHostUpdate } from "../update/console-adapter.js";
 import { webHealthcheck } from "./health.js";
 import { formatManagedRuntimeProgress } from "../managed-runtime/managed-runtime-progress.js";
@@ -31,6 +33,7 @@ import {
   decodeManagedWebDefinition,
   decodeLaunchdWebWorker,
 } from "./web-service-definition.js";
+import { createManagedSettingsController } from "../launchd/managed-settings-controller.js";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
 import { activeFixtureAccountScope, fixtureManagedChildEnvironment, withoutFixtureTempOverrides } from "../../host/fixture-account-home.js";
 import { acquireFilesystemLifecycleLock } from "../launchd/launchd-lifecycle-lock.js";
@@ -141,6 +144,11 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
     });
     handle = await startServer({
       ...(build === undefined ? {} : { build }),
+      ...(platform !== "darwin" || !managed ? {} : { managedSettings: createManagedSettingsController({ registryDir,
+        ...(deps.homeDir === undefined ? {} : { home: deps.homeDir }),
+        ...(deps.launchctl === undefined ? {} : { runner: deps.launchctl }),
+        ...(deps.getuid === undefined ? {} : { uid: deps.getuid() }),
+      }) }),
       ...(hostUpdate === undefined ? {} : { hostUpdate }),
       host,
       port,
@@ -337,6 +345,21 @@ export async function startWebBackground(
     }
     return 1;
   };
+  let cloneGuard: ManagedCloneLifecycleDecision;
+  try {
+    cloneGuard = await webManagedCloneGuard(deps, restart ? "restart" : "start", apply?.currentCliPath);
+  } catch (error) {
+    stderr.write(ui.errorLine(`Could not verify whether the managed clone controls mono-agent web: ${errorMessage(error)}`));
+    await release().catch(() => undefined);
+    finishSignals();
+    return 1;
+  }
+  if (cloneGuard.kind === "refused") {
+    stderr.write(ui.errorLine(cloneGuard.message));
+    await release().catch(() => undefined);
+    finishSignals();
+    return 1;
+  }
   try {
     if (apply?.verifyUnchanged !== undefined) {
       // Apply only: under this lifecycle lock, before anything is touched, the
@@ -696,6 +719,8 @@ export async function startWebBackground(
       return await fail("mono-agent web did not become healthy before the startup timeout");
     }
     step("ready");
+    await releaseManagedCloneStop(deps.homeDir ?? accountHomeDirectory(), WEB_LAUNCHD_LABEL, cloneGuard)
+      .catch((error: unknown) => stderr.write(ui.hint(`The managed clone still reserves mono-agent web for itself: ${errorMessage(error)}`)));
     if (pendingMaintenanceIntent !== undefined) {
       try {
         await inspectInstalledWebMaintenanceHelper(paths, undefined, deps.verifyMaintenanceEntrypoint);
@@ -883,6 +908,24 @@ export async function stopWebBackground(options: RunWebCommandOptions, deps: Run
   }
   const finishSignals = deferLifecycleSignals();
   try {
+    let cloneGuard: ManagedCloneLifecycleDecision;
+    try {
+      cloneGuard = await webManagedCloneGuard(deps, "stop");
+    } catch (error) {
+      stderr.write(ui.errorLine(`Could not verify whether the managed clone controls mono-agent web: ${errorMessage(error)}`));
+      return 1;
+    }
+    if (cloneGuard.kind === "refused") {
+      stderr.write(ui.errorLine(cloneGuard.message));
+      return 1;
+    }
+    // Retain the console for the clone before its definitions are removed, or do not stop.
+    try {
+      await retainManagedCloneStop(deps.homeDir ?? accountHomeDirectory(), WEB_LAUNCHD_LABEL, cloneGuard);
+    } catch (error) {
+      stderr.write(ui.errorLine(`${errorMessage(error)} mono-agent web was not stopped.`));
+      return 1;
+    }
     await sweepLauncherRollbackPins(deps.homeDir ?? accountHomeDirectory(), paths.launchd.launchAgentsDir)
       .catch((error: unknown) => stderr.write(ui.hint(`Could not sweep old launcher rollback pins: ${errorMessage(error)}`)));
     const helper = await launchdServiceInfo(launchctl, WEB_MAINTENANCE_LAUNCHD_LABEL, uid);
@@ -1000,6 +1043,13 @@ export async function resetWeb(options: RunWebCommandOptions, deps: RunWebComman
     return 1;
   }
   try {
+    if ((deps.platform ?? process.platform) === "darwin") {
+      const cloneGuard = await webManagedCloneGuard(deps, "reset");
+      if (cloneGuard.kind === "refused") {
+        stderr.write(ui.errorLine(cloneGuard.message));
+        return 1;
+      }
+    }
     if (await readOptionalText(paths.launchd.plistPath) !== undefined
       || await readOptionalText(paths.maintenancePlistPath) !== undefined) {
       stderr.write(ui.errorLine("Refusing to reset while web LaunchAgent definitions remain installed."));
@@ -1238,6 +1288,26 @@ async function maintainStoppedWebLogsBeforePublication(
     ...(refusals.length === 0 ? {} : { refusals }),
   });
   return intent;
+}
+
+/**
+ * Under a managed-clone update policy, refuse a console lifecycle mutation by
+ * another CLI when the clone controls the console. Called with the web
+ * lifecycle lock held; a no-op for every other policy. `callerCli` is the CLI
+ * the lifecycle records as controller (the updater passes the candidate).
+ */
+async function webManagedCloneGuard(
+  deps: RunWebCommandDeps,
+  command: ManagedCloneLifecycleCommand,
+  callerCli = fileURLToPath(new URL("../../cli.js", import.meta.url)),
+): Promise<ManagedCloneLifecycleDecision> {
+  return await (deps.managedCloneGuard ?? managedCloneLifecycleGuard)({
+    homeDir: deps.homeDir ?? accountHomeDirectory(),
+    callerCli,
+    label: WEB_LAUNCHD_LABEL,
+    command,
+    uid: (deps.getuid ?? requiredUid)(),
+  });
 }
 
 async function acquireWebLifecycleLock(paths: ManagedWebPaths, waitTimeoutMs?: number): Promise<(() => Promise<void>) | undefined> {

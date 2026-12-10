@@ -398,6 +398,116 @@ export async function assessServiceOwnership(
   return { ownership: assessed.ownership, reason: assessed.reason };
 }
 
+/**
+ * What the on-disk and loaded definitions say about who controls ONE label,
+ * keeping "nothing is there" apart from "it could not be read":
+ * `owned`/`managed-elsewhere` are the exact proofs of `assessServiceOwnership`;
+ * `recorded-unverified` names the controller a definition records although
+ * the full proof failed (e.g. launchd could not be read); `unclaimed` means
+ * readable definitions that are not loaded record no controller; `absent`
+ * means no definition on disk and nothing loaded; `unverifiable` means the
+ * evidence itself could not be read, the loaded definitions contradict (or
+ * cannot be read against) the record on disk, or the service is loaded with
+ * nothing recording its controller. Used only by the managed-clone lifecycle
+ * guard; the update inventory's ownership classification does not use it.
+ */
+export type ServiceControlEvidence =
+  | { readonly kind: "owned" | "managed-elsewhere" | "unclaimed" | "unverifiable"; readonly reason: string }
+  | { readonly kind: "recorded-unverified"; readonly controllerCli: string; readonly reason: string }
+  | { readonly kind: "absent"; readonly reason: string };
+
+export type WebRecordRead =
+  | { readonly kind: "absent" }
+  | { readonly kind: "invalid" }
+  | { readonly kind: "valid"; readonly binding: WebRecordBinding };
+
+export async function assessServiceControlEvidence(
+  installCliPath: string,
+  input: Pick<UpdateInventoryDeps, "homeDir" | "uid" | "launchctl" | "readPlist" | "canonicalPath" | "probeLauncher">
+    & { readonly webRecordRead: () => Promise<WebRecordRead> },
+  label: string,
+): Promise<ServiceControlEvidence> {
+  const readPlist = input.readPlist ?? readOwnerPrivateLaunchdPlist;
+  const canonicalPath = input.canonicalPath ?? realpath;
+  const launchAgentsDir = join(input.homeDir, "Library", "LaunchAgents");
+  let ownCli: string;
+  try {
+    ownCli = await canonicalPath(installCliPath);
+  } catch {
+    ownCli = installCliPath;
+  }
+  const deps: UpdateInventoryDeps = { ...input, platform: "darwin" };
+  // ENOENT is absence; any other lstat failure propagates (the caller fails closed).
+  const present = async (name: string): Promise<boolean> => {
+    try {
+      await lstat(join(launchAgentsDir, `${name}.plist`));
+      return true;
+    } catch (error) {
+      if ((error as { code?: unknown }).code === "ENOENT") return false;
+      throw error;
+    }
+  };
+  if (label === WEB_LAUNCHD_LABEL) {
+    const record = await input.webRecordRead();
+    if (record.kind === "invalid") return { kind: "unverifiable", reason: "the console's service record is unreadable" };
+    const state = await printState(deps, label);
+    if (record.kind === "valid" && record.binding.controllerCli !== undefined) {
+      const assessed = await assessWebConsole(record.binding, state, ownCli, canonicalPath, input.homeDir);
+      if (assessed.ownership !== "unknown") return { kind: assessed.ownership, reason: assessed.reason };
+      // A record the loaded definition contradicts proves nothing about who runs it.
+      if (assessed.contradicted === true) return { kind: "unverifiable", reason: assessed.reason };
+      return { kind: "recorded-unverified", controllerCli: record.binding.controllerCli, reason: assessed.reason };
+    }
+    if (state.state === "unreadable") return { kind: "unverifiable", reason: "launchd state could not be read" };
+    // Running, but nothing records who controls it: not the same as nothing being there.
+    if (state.state === "loaded") return { kind: "unverifiable", reason: "the console is loaded but nothing records its controller CLI" };
+    if (record.kind === "absent" && !await present(label)) {
+      return { kind: "absent", reason: "no console definition or record exists and nothing is loaded" };
+    }
+    return { kind: "unclaimed", reason: "the console's definitions record no controller CLI" };
+  }
+  const suffix = AGENT_LABEL.exec(label)?.[1];
+  if (suffix === undefined) return { kind: "unverifiable", reason: "not a managed agent label" };
+  const helperLabel = `com.mono-agent-maintenance.${suffix}`;
+  const hasMain = await present(label);
+  const hasHelper = await present(helperLabel);
+  const main = await printState(deps, label);
+  const assessed = await assessAgent({
+    deps, readPlist, canonicalPath, ownCli, label, helperLabel, main,
+    helperPath: join(launchAgentsDir, `${helperLabel}.plist`), hasMain, hasHelper,
+  });
+  if (assessed.ownership !== "unknown") return { kind: assessed.ownership, reason: assessed.reason };
+  // A record on disk the loaded definitions contradict proves nothing about who runs the service.
+  if (assessed.contradicted === true) return { kind: "unverifiable", reason: assessed.reason };
+  if (assessed.helper !== undefined) {
+    // The proof may have stopped before probing launchd (e.g. the agent plist
+    // is missing): a loaded helper that is unreadable or differs from the
+    // plist on disk still contradicts it, so the disk record proves nothing.
+    const helperState = await printState(deps, helperLabel);
+    if (helperState.state === "loaded") {
+      const loaded = helperState.output === undefined ? undefined : parseLoadedHelper(helperState.output);
+      if (loaded === undefined || !sameHelper(loaded, assessed.helper)) {
+        return { kind: "unverifiable", reason: "the loaded recovery helper differs from its plist on disk or could not be read" };
+      }
+    }
+    return { kind: "recorded-unverified", controllerCli: assessed.helper.controllerCliPath, reason: assessed.reason };
+  }
+  if (hasHelper) return { kind: "unverifiable", reason: assessed.reason };
+  const helperState = await printState(deps, helperLabel);
+  if (main.state === "unreadable" || helperState.state === "unreadable") return { kind: "unverifiable", reason: "launchd state could not be read" };
+  if (helperState.state === "loaded") {
+    // A loaded helper without its plist still records its controller.
+    const loaded = helperState.output === undefined ? undefined : parseLoadedHelper(helperState.output);
+    return loaded === undefined
+      ? { kind: "unverifiable", reason: "a loaded recovery helper without a plist could not be read" }
+      : { kind: "recorded-unverified", controllerCli: loaded.controllerCliPath, reason: "a recovery helper is loaded without its plist" };
+  }
+  // Running, but nothing records who controls it: not the same as nothing being there.
+  if (main.state === "loaded") return { kind: "unverifiable", reason: "the agent is loaded but nothing records its controller CLI" };
+  if (!hasMain) return { kind: "absent", reason: "no agent definition exists and nothing is loaded" };
+  return { kind: "unclaimed", reason: assessed.reason };
+}
+
 function isManagedNamespaceLabel(label: string): boolean {
   return AGENT_LABEL.test(label) || HELPER_LABEL.test(label)
     || label === WEB_LAUNCHD_LABEL || label === WEB_MAINTENANCE_LAUNCHD_LABEL;
@@ -445,6 +555,8 @@ interface AgentAssessment {
   readonly helper?: HelperDefinition;
   readonly loadedHelper?: HelperDefinition;
   readonly helperLoaded?: boolean;
+  /** The loaded definitions contradict the record on disk, or could not be read while loaded. */
+  readonly contradicted?: true;
 }
 
 async function loadedHelperSourceGuard(helper: HelperDefinition, homeDir: string, signal: AbortSignal): Promise<boolean | null> {
@@ -480,8 +592,8 @@ async function assessAgent(input: {
   readonly hasHelper: boolean;
   readonly main: PrintState;
 }): Promise<AgentAssessment> {
-  const unknown = (reason: string, helper?: HelperDefinition): AgentAssessment =>
-    ({ ownership: "unknown", evidence: "on-disk", reason, ...(helper === undefined ? {} : { helper }) });
+  const unknown = (reason: string, helper?: HelperDefinition, contradicted = false): AgentAssessment =>
+    ({ ownership: "unknown", evidence: "on-disk", reason, ...(helper === undefined ? {} : { helper }), ...(contradicted ? { contradicted: true as const } : {}) });
   if (!input.hasHelper) return unknown("no recovery helper records this agent's controller CLI");
   const helper = await readHelper(input.readPlist, input.helperPath, input.helperLabel);
   if (helper === undefined) return unknown("the recovery helper plist is unreadable or malformed");
@@ -495,14 +607,14 @@ async function assessAgent(input: {
   let loadedHelper: HelperDefinition | undefined;
   if (helperState.state === "loaded") {
     loadedHelper = helperState.output === undefined ? undefined : parseLoadedHelper(helperState.output);
-    if (loadedHelper === undefined) return unknown("the loaded recovery helper definition could not be read", helper);
+    if (loadedHelper === undefined) return unknown("the loaded recovery helper definition could not be read", helper, true);
     if (!sameHelper(loadedHelper, helper)) {
-      return unknown("the loaded recovery helper differs from its plist on disk (another install may control it); restart the agent once to reconcile", helper);
+      return unknown("the loaded recovery helper differs from its plist on disk (another install may control it); restart the agent once to reconcile", helper, true);
     }
   }
   if (input.main.state === "loaded") {
     const definition = input.main.output === undefined ? undefined : parseLaunchdManagedWorkerDefinition(input.main.output, { home: input.deps.homeDir, label: input.label });
-    if (definition === undefined) return unknown("the loaded agent definition could not be read", helper);
+    if (definition === undefined) return unknown("the loaded agent definition could not be read", helper, true);
     let entryPath: string | undefined;
     try {
       entryPath = launchdMaintenanceEntrypointPathForCli(definition.cliPath);
@@ -511,7 +623,7 @@ async function assessAgent(input: {
     }
     if (definition.configPath !== helper.configPath || entryPath !== helper.entryPath
       || definition.expectedManagedRuntimeLaunch !== helper.launchProof) {
-      return unknown("the loaded agent definition differs from its recovery helper; restart the agent once to reconcile", helper);
+      return unknown("the loaded agent definition differs from its recovery helper; restart the agent once to reconcile", helper, true);
     }
   }
   // "loaded" evidence needs BOTH loaded definitions to agree with the record.
@@ -547,16 +659,17 @@ async function assessWebConsole(
   canonicalPath: (path: string) => Promise<string>,
   home: string,
 ): Promise<AgentAssessment> {
-  const unknown = (reason: string): AgentAssessment => ({ ownership: "unknown", evidence: "on-disk", reason });
+  const unknown = (reason: string, contradicted = false): AgentAssessment =>
+    ({ ownership: "unknown", evidence: "on-disk", reason, ...(contradicted ? { contradicted: true as const } : {}) });
   if (record?.controllerCli === undefined || record.runtimeCli === undefined || record.runtimeNode === undefined) {
     return unknown(WEB_UNKNOWN_REASON);
   }
   if (state.state === "unreadable") return unknown("launchd state could not be read");
   if (state.state === "loaded") {
     const loaded = state.output === undefined ? undefined : parseLoadedManagedWeb(state.output, home);
-    if (loaded === undefined) return unknown("the loaded console definition could not be read");
+    if (loaded === undefined) return unknown("the loaded console definition could not be read", true);
     if (!webDefinitionMatchesRecord(loaded, record)) {
-      return unknown("the loaded console differs from its service record; restart the console once to reconcile");
+      return unknown("the loaded console differs from its service record; restart the console once to reconcile", true);
     }
   }
   const classified = await classifyController(record.controllerCli, ownCli, canonicalPath);
@@ -707,7 +820,7 @@ function knownBuild(build: BuildIdentity | undefined): UpdateRunningBuild {
 }
 
 /** Stable, path-free id for HTTP consumers. */
-function serviceId(label: string): string {
+export function serviceId(label: string): string {
   return `svc_${createHash("sha256").update(`mono-agent.update-service.v1\0${label}`).digest("hex").slice(0, 16)}`;
 }
 

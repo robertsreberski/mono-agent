@@ -77,3 +77,146 @@ it("types each agent-settings operation with its own input", () => {
   ];
   expect(calls).toHaveLength(4);
 });
+
+it("retains a lost compound response across Console reopen without discovery and does not dispatch a competing restart", async () => {
+  const root = await temporaryRoot(); roots.push(root);
+  const stateDir = join(root, "managed-state");
+  let retained: import("../managed-settings.js").ManagedSettingsStatus | null = null;
+  let online = true;
+  const write = vi.fn(async () => { throw new Error("fixture lost acknowledgement"); });
+  const bare = vi.fn(async () => Response.json({}));
+  const dates = { savedAt: new Date().toISOString(), waitingUntil: new Date(Date.now() + 120_000).toISOString() };
+  const controller: import("../managed-settings.js").WebManagedSettingsController = {
+    eligibility: async () => ({ available: true }),
+    prepareSave: async (_source, id) => {
+      retained = { id, save: { kind: "committed", savedAt: dates.savedAt, changeCount: 1 }, restart: "unknown", reconnect: "waiting",
+        waitingUntil: dates.waitingUntil, recovery: { status: "unavailable", reason: "down_unverified" } };
+      return { available: true };
+    },
+    abandonSave: async () => undefined, status: async () => retained,
+    previewRestore: async () => ({ status: "unavailable", reason: "down_unverified" }), restore: async () => ({ status: "unavailable", reason: "down_unverified" }),
+  };
+  const open = () => startWebServer({ port: 0, voice: false, stateDir, discoveryIntervalMs: 0, purgeIntervalMs: 0,
+    managedSettings: controller, discoverImpl: async () => online ? [discovered()] : [],
+    fetchImpl: async (target, init) => {
+      const address = String(target);
+      if (address.endsWith("/info")) return info(AGENT_SETTINGS_CLAIM);
+      if (address.endsWith("/save-and-restart")) return init?.method === "POST" ? await write() : Response.json({ version: 1, saveAndRestart: true });
+      if (address.endsWith("/restart")) return await bare();
+      return new Response(null, { status: 404 });
+    },
+  });
+  let web = await open();
+  const agentId = discovered().source.sourceId;
+  const base = () => `${web.url}api/v1/agents/${encodeURIComponent(agentId)}`;
+  const headers = () => ({ "X-Mono-Agent-Web-Origin": new URL(web.url).origin, "Content-Type": "application/json" });
+  try {
+    const request = { ...save, revision: "a".repeat(64), expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    expect((await fetch(`${base()}/agent-settings/save-and-restart`, { method: "POST", headers: { ...headers(), origin: "https://foreign.invalid" }, body: JSON.stringify(request) })).status).toBe(403);
+    expect(write).not.toHaveBeenCalled();
+    const response = await fetch(`${base()}/agent-settings/save-and-restart`, { method: "POST", headers: headers(), body: JSON.stringify(request) });
+    expect(response.status).toBe(200);
+    const operation = await response.json() as { id: string };
+    expect(operation).toMatchObject({ save: { kind: "committed" }, restart: "unknown", reconnect: "waiting" });
+    expect((await fetch(`${base()}/restart`, { method: "POST", headers: headers(), body: "{}" })).status).toBe(409);
+    expect(bare).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledOnce();
+    await web.stop();
+    online = false;
+    web = await open();
+    expect(await (await fetch(`${base()}/agent-settings/operations/${operation.id}`, { headers: headers() })).json()).toEqual(operation);
+    if (retained === null) throw new Error("Expected the fixture operation to be retained");
+    const stopped: import("../managed-settings.js").ManagedSettingsStatus = {
+      ...(retained as import("../managed-settings.js").ManagedSettingsStatus), reconnect: "not_confirmed",
+      recovery: { status: "unavailable", reason: "owner_restore_only" },
+    };
+    retained = stopped;
+    expect(await (await fetch(`${base()}/agent-settings/operations/${operation.id}`, { headers: headers() })).json()).toEqual(stopped);
+    expect(write).toHaveBeenCalledOnce();
+    expect(bare).not.toHaveBeenCalled();
+  } finally { await web.stop(); }
+});
+
+it("negotiates just supported v2 groups without extending the v1 claim", async () => {
+  const clients = [
+    { claim: { version: 2, groups: ["tools", "providers"] }, groups: ["tools"] },
+    { claim: { version: 2, groups: ["sandbox", "sandbox"] }, groups: undefined },
+    { claim: { version: 3, groups: ["sandbox"] }, groups: undefined },
+  ];
+  for (const { claim, groups } of clients) {
+    const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", fetchImpl: async () => Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettingsV2: claim } }) });
+    expect((await client.info()).agentSettingsV2Groups).toEqual(groups);
+    expect((await client.info()).agentSettingsVersion).toBeUndefined();
+  }
+});
+
+it("routes literal v2 paths before the legacy catch-all and refuses origin, scope, and budget violations before forwarding", async () => {
+  const root = await temporaryRoot(); roots.push(root);
+  const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = await import("@mono-agent/channel-operator/client");
+  const revision = "f".repeat(64);
+  const forward = vi.fn(async (url: string) => url.endsWith("/sandbox") ? Response.json({
+    version: 2, process: processIdentity, revision, group: "sandbox", undo: "requires-v2-review",
+    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "sandbox").map((id) => ({ id, saved: { state: "unset" } })),
+    sandbox: { configured: "omitted", effective: "off", network: "all", fallback: "fail-closed", retainedJobs: 0 },
+    peers: [], knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [],
+  }) : Response.json({ version: 2, kind: "no-op", process: processIdentity, revision, intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [] }));
+  const web = await startWebServer({ port: 0, voice: false, stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
+    discoverImpl: async () => [discovered()], fetchImpl: async (url) => String(url).endsWith("/info")
+      ? Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettings: AGENT_SETTINGS_CLAIM, agentSettingsV2: { version: 2, groups: ["sandbox"] } } })
+      : forward(String(url)) });
+  try {
+    const origin = new URL(web.url).origin, base = `${web.url}api/v1/agents/agent-one/agent-settings`;
+    const get = (path: string, originValue = origin) => fetch(`${base}${path}`, { headers: { Origin: originValue } });
+    const post = (body: string, path = "/v2/preview") => fetch(`${base}${path}`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body });
+    expect((await get("/v2/sandbox", "https://example.com")).status).toBe(403);
+    expect((await get("/v2/sandbox?version=2")).status).toBe(400);
+    expect((await get("/v2/tools")).status).toBe(501);
+    const header = { version: 2, process: processIdentity, revision };
+    const edit = (field: string, value: unknown) => JSON.stringify({ ...header, intent: { kind: "edit", basic: [], edits: [{ kind: "set", field, value }] } });
+    const tooBig = await post(edit("sandbox.mode", "x".repeat(65_536)));
+    expect(tooBig.status).toBe(413);
+    expect(await tooBig.json()).toMatchObject({ error: { code: "agent_settings_request_too_large" } });
+    expect((await post(edit("sandbox.readableRoots", Array(33).fill("Grove")))).status).toBe(413);
+    expect((await post(edit("subagents.enabled", true))).status).toBe(501);
+    expect((await post(edit("sandbox.mode", "off"), "/preview")).status).toBe(400);
+    expect((await post(`{"version":2,${edit("sandbox.mode", "off").slice(1)}`)).status).toBe(400);
+    expect(forward).not.toHaveBeenCalled();
+    const snapshot = await get("/v2/sandbox");
+    expect(snapshot.status).toBe(200);
+    expect(snapshot.headers.get("cache-control")).toContain("no-store");
+    expect(await snapshot.json()).toMatchObject({ version: 2, group: "sandbox", undo: "requires-v2-review" });
+    expect((await post(edit("sandbox.mode", "off"))).status).toBe(200);
+    expect(forward.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(expect.arrayContaining([
+      expect.stringMatching(/\/v2\/agent-settings\/sandbox$/u), expect.stringMatching(/\/v2\/agent-settings\/preview$/u),
+    ]));
+  } finally { await web.stop(); }
+});
+
+
+it("does not reserve a managed v2 restart when only the v1 restart probe succeeds", async () => {
+  const root = await temporaryRoot(); roots.push(root);
+  const prepareSave = vi.fn(async () => ({ available: true as const }));
+  const probe = vi.fn();
+  const controller: import("../managed-settings.js").WebManagedSettingsController = {
+    eligibility: async () => ({ available: true }), prepareSave,
+    abandonSave: async () => undefined, status: async () => null,
+    previewRestore: async () => ({ status: "unavailable", reason: "down_unverified" }), restore: async () => ({ status: "unavailable", reason: "down_unverified" }),
+  };
+  const web = await startWebServer({ port: 0, voice: false, stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0, managedSettings: controller,
+    discoverImpl: async () => [discovered()], fetchImpl: async (target) => {
+      const address = String(target);
+      if (address.endsWith("/info")) return Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettings: AGENT_SETTINGS_CLAIM, agentSettingsV2: { version: 2, groups: ["tools"] } } });
+      probe(new URL(address).pathname);
+      return address.endsWith("/v1/agent-settings/save-and-restart") ? Response.json({ version: 1, saveAndRestart: true }) : new Response(null, { status: 501 });
+    } });
+  try {
+    const base = `${web.url}api/v1/agents/agent-one/agent-settings`;
+    const headers = { Origin: new URL(web.url).origin, "Content-Type": "application/json" };
+    const eligible = await fetch(`${base}/eligibility`, { headers });
+    expect(await eligible.json()).toMatchObject({ available: false, reason: "protocol_unavailable" });
+    const request = { ...save, version: 2, revision: "a".repeat(64), expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    expect((await fetch(`${base}/v2/save-and-restart`, { method: "POST", headers, body: JSON.stringify(request) })).status).toBe(409);
+    expect(prepareSave).not.toHaveBeenCalled();
+    expect(probe.mock.calls).toEqual([[expect.stringMatching(/\/v2\/agent-settings\/save-and-restart$/u)], [expect.stringMatching(/\/v2\/agent-settings\/save-and-restart$/u)]]);
+  } finally { await web.stop(); }
+});

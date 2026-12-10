@@ -39,7 +39,7 @@ export function discoverRoutes(source) {
   const routes = [];
   const verbs = new Set(["get", "post", "put", "patch", "delete", "head", "options", "all"]);
   function visit(node) {
-    // This imported registration owner uses literal routes and the same origin callback.
+    // The settings registrar owns both v1 and v2 literal routes before its catch-all.
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && registrarPath(node.expression)) {
       routes.push(...discoverRoutes(readFileSync(new URL(`../../src/${registrarPath(node.expression)}.ts`, import.meta.url), "utf8")));
     }

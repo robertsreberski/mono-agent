@@ -1,4 +1,4 @@
-import { AGENT_SETTINGS_FIELD_IDS, type AgentSettingsField, type AgentSettingsHint, type FieldIdV1 } from "@mono-agent/channel-operator/client";
+import { AGENT_SETTINGS_FIELD_IDS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type AgentSettingsField, type AgentSettingsHint, type FieldIdV1 } from "@mono-agent/channel-operator/client";
 import type * as W from "../../src/contracts.js";
 import type { WebApiDtos } from "../../src/api-contract.js";
 
@@ -106,7 +106,7 @@ const hostUpdateStatus = {
   ],
   lastCheckedAt: at, lastAttemptAt: at, stale: false, staleReason: null, error: null,
   autoCheck: true, allowConsoleApply: false,
-  apply: { available: false, reasons: [{ code: "apply_unavailable", message: "Applying updates is not available in this version; this view is read-only." }] },
+  apply: { available: false, reasons: [{ code: "console_apply_disabled", message: "Console-triggered updates are turned off in the host policy." }] },
 } satisfies W.WebHostUpdateStatus;
 
 function fixture<K extends keyof WebApiDtos>(name: string, type: K, value: WebApiDtos[K]) {
@@ -141,6 +141,20 @@ export const FIXTURES = [
   fixture("agent-settings-review", "ApiAgentSettingsPreview", { version: 1, process: settingsProcess, revision: settingsRevision, intent: "edit", kind: "ready", changes: [{ field: "agent.name", before: { state: "unset" }, after: { state: "value", value: "Atlas" } }], issues: [], warnings: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
   fixture("agent-settings-save-input", "ApiAgentSettingsSaveInput", { version: 1, process: settingsProcess, receipt: settingsReceipt, confirmed: true }),
   fixture("agent-settings-saved", "ApiAgentSettingsSaved", { version: 1, process: settingsProcess, kind: "saved", revision: "c".repeat(64), apply: "next-start" }),
+  fixture("settings-v2-sandbox", "ApiSettingsV2Snapshot", { version: 2, process: settingsProcess, group: "sandbox", revision: settingsRevision,
+    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "sandbox").map((id) => ({ id, saved: { state: "unset" } })),
+    undo: "requires-v2-review", knownTools: ["Read", "Bash"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [],
+    sandbox: { configured: "omitted", effective: "off", fallback: "fail-closed", network: "all", retainedJobs: 0 } }),
+  fixture("settings-v2-preview-input", "ApiSettingsV2PreviewInput", { version: 2, process: settingsProcess, revision: settingsRevision,
+    intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "sandbox.network.mode", value: "none" }] } }),
+  fixture("settings-v2-preview", "ApiSettingsV2Preview", { version: 2, process: settingsProcess, revision: settingsRevision,
+    intent: "edit", kind: "ready", changes: [{ field: "sandbox.network.mode", before: { state: "unset" }, after: { state: "value", value: "none" } }],
+    basicChanges: [], basicIssues: [], warnings: [], effects: [{ code: "sandbox-defaults" }], issues: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
+  fixture("settings-v2-save", "ApiSettingsV2SaveInput", { version: 2, process: settingsProcess, receipt: settingsReceipt, confirmed: true }),
+  fixture("settings-v2-saved", "ApiSettingsV2Saved", { version: 2, process: settingsProcess, kind: "saved", revision: "c".repeat(64), apply: "next-start" }),
+  fixture("settings-v2-save-and-restart", "ApiManagedSettingsV2Save", { version: 2, process: settingsProcess, revision: settingsRevision, receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z", confirmed: true }),
+  fixture("settings-v2-restore-review", "ApiManagedSettingsV2RestoreReview", { version: 2, status: "ready", receipt: `1893585900000.${settingsReceipt}`,
+    expiresAt: "2030-01-02T12:05:00.000Z", savedAt: at, effects: [{ code: "sandbox-weakened" }] }),
   fixture("capability-actions", "ApiCapabilityActions", { version: 1, process: { pid: 42, startedAt: at }, actions: [{ id: "memory-lite", available: true, active: false, reason: "eligible" }, { id: "cron-controls", available: false, active: false, reason: "no-valid-jobs" }, { id: "subagents-enable", available: false, active: false, reason: "subagents-unconfigured" }, { id: "config-undo", available: false, active: false, reason: "undo-unavailable" }] }),
   fixture("capability-action-input", "ApiCapabilityActionInput", { action: "memory-lite", process: { pid: 42, startedAt: at } }),
   fixture("capability-action-save", "ApiCapabilityActionSaveInput", { action: "cron-controls", process: { pid: 42, startedAt: at }, expectedVersion: "a".repeat(64), confirmed: true }),
@@ -158,7 +172,14 @@ export const FIXTURES = [
     agents: [{ sourceId: thread.sourceId, build: { version: "1.2.3", commit: "b".repeat(40), sourceState: "dirty", closureId: "c".repeat(16), nodeAbi: "137" }, label: "Example agent", status: "online", pinned: false, supportsAttachments: true, runSettings: { config: {}, override: null, effective: { modelSource: "config", effortSource: "config" } }, updatedAt: at }],
     threads: [thread], threadsSourceId: thread.sourceId, threadsNextCursor: null, tags: [tag], projects: [project], projectsSourceId: thread.sourceId,
     limits: { maxFileBytes: 20971520, maxFilesPerTurn: 10, maxTurnBytes: 67108864, accept: ["text/plain"] } }),
-  fixture("host-update-available", "ApiHostUpdate", { update: { state: "ready", status: hostUpdateStatus }, checking: false }),
+  fixture("host-update-confirm-stable", "ApiHostUpdateApplyRequest", { confirmed: true, selection: { all: true }, expectedTarget: { channel: "stable", version: "1.3.0", commit: "d".repeat(40), checkedAt: at } }),
+  fixture("host-update-confirm-selection", "ApiHostUpdateApplyRequest", { confirmed: true, selection: { agents: ["svc_0000000000000001"], console: false }, expectedTarget: { channel: "nightly", commit: "d".repeat(40), checkedAt: at } }),
+  fixture("host-update-accepted", "ApiHostUpdateApply", { result: "accepted", operationId: "op-0000000000000001" }),
+  fixture("host-update-nothing-to-do", "ApiHostUpdateApply", { result: "nothing-to-do" }),
+  fixture("host-update-operation", "ApiHostUpdateOperation", { operation: { operationId: "op-0000000000000001", target: { channel: "nightly", commit: "d".repeat(40) }, updatedAt: at, stage: "restarting-console", result: "active", services: [{ id: "svc_0000000000000001", kind: "agent", displayName: "Example agent", state: "new" }] } }),
+  fixture("host-update-interrupted", "ApiHostUpdateOperation", { operation: { operationId: "op-0000000000000001", target: { channel: "nightly", commit: "d".repeat(40) }, updatedAt: at, stage: "preparing", result: "interrupted", recoveryRequired: true, services: [] } }),
+  fixture("host-update-skipped-changed-sha-256", "ApiHostUpdateOperation", { operation: { operationId: "op-0000000000000002", target: { channel: "stable", version: "1.3.0", commit: "0123abcd".repeat(8) }, updatedAt: at, stage: "restarting-services", result: "failed", retryServiceIds: ["svc_0000000000000001"], services: [{ id: "svc_0000000000000001", kind: "agent", displayName: "Example agent", state: "skipped-changed" }] } }),
+  fixture("host-update-available", "ApiHostUpdate", { update: { state: "ready", status: { ...hostUpdateStatus, allowConsoleApply: true, apply: { available: true, reasons: [] } } }, checking: false }),
   fixture("host-update-stable-notes", "ApiHostUpdate", { update: { state: "ready", status: { ...hostUpdateStatus, channel: "stable", channelSource: "policy", enrollment: "enrolled",
     target: { channel: "stable", ref: "v1.3.0", commit: "d".repeat(40), version: "1.3.0" },
     changes: { kind: "release-notes", version: "1.3.0", source: "changelog-at-tag", text: "- Fictional release note.", truncated: false } } }, checking: false }),

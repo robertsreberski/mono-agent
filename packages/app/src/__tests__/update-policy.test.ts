@@ -96,7 +96,7 @@ describe("update policy", () => {
       allowConsoleApply: true,
       apply: { available: false },
     });
-    expect(report.status.apply.reasons.map((reason) => reason.code)).toEqual(["apply_unavailable"]);
+    expect(report.status.apply.reasons.map((reason) => reason.code)).toEqual(["apply_unsupported"]);
     expect(() => lstatSync(join(f.home, ".mono-agent", "updates"))).toThrow();
   });
 
@@ -121,14 +121,14 @@ describe("update policy", () => {
     expect(status).toMatchObject({ channel: "stable", channelSource: "policy", enrollment: "enrolled", allowConsoleApply: true });
     expect(status.apply).toEqual({
       available: false,
-      reasons: [{ code: "apply_unavailable", message: expect.stringContaining("run `mono-agent update` on the host") }],
+      reasons: [{ code: "apply_unsupported", message: expect.stringContaining("managed macOS source checkout") }],
     });
 
     // The documented opt-out: edit the policy file. A later channel change keeps it.
     writeFileSync(policyPath(f), JSON.stringify({ ...stored, allowConsoleApply: false }), { mode: 0o600 });
     status = (await readHostUpdateStatus(f.env())).status;
     expect(status.allowConsoleApply).toBe(false);
-    expect(status.apply.reasons.map((reason) => reason.code)).toEqual(["apply_unavailable", "console_apply_disabled"]);
+    expect(status.apply.reasons.map((reason) => reason.code)).toEqual(["console_apply_disabled"]);
     await changeUpdatePolicy(f.env(), { channel: "nightly" });
     expect(JSON.parse(readFileSync(policyPath(f), "utf8"))).toMatchObject({ channel: "nightly", allowConsoleApply: false });
   });
@@ -282,7 +282,7 @@ describe("update CLI", () => {
     expect(() => parseUpdateArgs(["check"])).toThrow(/now part of `mono-agent update status`/u);
     expect(() => parseUpdateArgs(["apply"])).toThrow(/now `mono-agent update`/u);
     expect(() => parseUpdateArgs(["channel", "stable"])).toThrow(/--channel/u);
-    expect(() => parseUpdateArgs(["console-apply", "enable"])).toThrow(/cannot start updates in this version/u);
+    expect(() => parseUpdateArgs(["console-apply", "enable"])).toThrow(/on by default.*allowConsoleApply.*opt out/u);
     expect(() => parseUpdateArgs(["auto-check", "disable"])).toThrow(/autoCheck/u);
     expect(() => parseUpdateArgs(["status", "--path", "/tmp"])).toThrow();
   });
@@ -334,8 +334,7 @@ describe("update CLI", () => {
     const write = (text: string) => { output.push(text); };
     expect(await runUpdateCommand(["status", "--channel", "stable"], f.env(), write)).toBe(0);
     expect(output.join("")).toContain("Update channel: stable.");
-    // This release ships the CLI only: the status never claims the console can start an update.
-    expect(output.join("")).toContain("Console-started updates: not offered by this version\n");
+    expect(output.join("")).toContain("Console-started updates: Applying from the console requires a managed macOS source checkout.");
     output.length = 0;
     expect(await runUpdateCommand(["status", "--json"], f.env(), write)).toBe(0);
     const parsed = JSON.parse(output.join("")) as { ok: boolean; status: { channel: string }; detail: { checkoutRoot: string } };

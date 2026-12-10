@@ -105,7 +105,7 @@ describe("indexed usage analytics store", () => {
       f.store.close(); f.db.exec("DROP INDEX messages_usage_range; PRAGMA user_version=43");
       const reopened = await WebStore.open({ stateDir: f.root }); stores.push(reopened);
       expect(f.db.prepare("SELECT name FROM sqlite_master WHERE name='messages_usage_range'").get()).toBeTruthy();
-      expect((f.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(44);
+      expect((f.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(45);
     } finally { f.db.close(); }
   });
   it("rejects invalid zones/ranges and aborted queries", async () => {

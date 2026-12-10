@@ -99,6 +99,8 @@ export function parseUpdatePolicy(value: unknown): UpdatePolicy | string {
   const legacy = record.schema === LEGACY_UPDATE_POLICY_SCHEMA;
   if (record.schema !== UPDATE_POLICY_SCHEMA && !legacy) return "the policy has an unsupported schema";
   if (!(UPDATE_SOURCE_KINDS as readonly unknown[]).includes(record.sourceKind)) return "the policy source kind is invalid";
+  // The managed clone is enrolled only by a current (v2) writer.
+  if (legacy && record.sourceKind === "updater-managed-clone") return "a legacy policy cannot enroll the managed clone";
   if (!(UPDATE_CHANNELS as readonly unknown[]).includes(record.channel)) return "the policy channel is invalid";
   if (legacy ? typeof record.allowConsoleApply !== "boolean"
     : record.allowConsoleApply !== undefined && typeof record.allowConsoleApply !== "boolean") return "allowConsoleApply must be a boolean";
@@ -109,6 +111,7 @@ export function parseUpdatePolicy(value: unknown): UpdatePolicy | string {
   const sourceKind = record.sourceKind as UpdateSourceKind;
   const needsPath = sourceKind !== "npm-install";
   if (needsPath !== (record.checkoutPath !== undefined)) return "checkoutPath must be present exactly for checkout sources";
+  if (sourceKind === "updater-managed-clone" && record.packageRoot === undefined) return "a managed clone policy must name its packageRoot";
   for (const key of ["checkoutPath", "packageRoot"] as const) {
     const value = record[key];
     if (value !== undefined && (typeof value !== "string" || !isAbsolute(value) || /[\u0000-\u001f\u007f]/u.test(value))) {

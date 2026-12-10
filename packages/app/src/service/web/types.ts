@@ -1,7 +1,7 @@
 import type { PrepareLaunchdLauncher } from "../launchd/launcher-bundle.js";
 import type { ProbeLaunchdLauncher } from "../launchd/launcher-process.js";
 import type { BuildIdentity } from "@mono-agent/contracts";
-import type { WebConsoleAppearance, WebConsoleStartupMode, WebHostUpdateAdapter, WebTheme } from "@mono-agent/web";
+import type { WebConsoleAppearance, WebConsoleStartupMode, WebHostUpdateAdapter, WebManagedSettingsController, WebTheme } from "@mono-agent/web";
 
 import type { ManagedBackgroundRuntimeInput } from "../managed-runtime/types.js";
 import type { LaunchctlRunner, LaunchdPaths, LaunchdWebMaintenanceInfo } from "../launchd/launchd.js";
@@ -37,6 +37,7 @@ export interface WebServerHandle {
 export interface StartWebServerOptions {
   readonly build?: BuildIdentity;
   readonly hostUpdate?: WebHostUpdateAdapter;
+  readonly managedSettings?: WebManagedSettingsController;
   readonly host?: string;
   readonly port?: number;
   readonly theme?: WebTheme;
@@ -79,6 +80,8 @@ export interface RunWebCommandDeps {
   /** Test seam for the Linux worker’s own legacy systemd cgroup. */
   readonly readLinuxSelfCgroup?: () => Promise<string>;
   readonly getuid?: () => number;
+  /** Test seam for the managed-clone lifecycle guard (default: the real policy and launchd proof). */
+  readonly managedCloneGuard?: typeof import("../update/managed-clone-guard.js").managedCloneLifecycleGuard;
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly stdout?: { write(text: string): void };

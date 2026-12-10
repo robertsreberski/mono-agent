@@ -23,10 +23,27 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   loopback operator endpoints. **Settings → Agent → Advanced → About this agent**
   shows the live generation's build identity. **Settings → Console → About this
   console** shows the host-injected console server build, when known.
-- Serve **Settings → Console → Updates**: `GET /api/v1/host/update` (cached,
-  read-only) and `POST /api/v1/host/update/check` (exact origin, empty body)
-  through a host-injected `WebHostUpdateAdapter`; without one the routes answer
-  an explicit `unsupported` status. The web package never imports the app.
+- Serve **Settings → Console → Updates** through a host-injected
+  `WebHostUpdateAdapter`: cached `GET /api/v1/host/update`, exact-origin
+  `POST /api/v1/host/update/check` (empty JSON object), and exact-Origin
+  `POST /api/v1/host/update/apply`. Apply requires a real `Origin` header;
+  `X-Mono-Agent-Web-Origin` alone returns `403 origin_required`. Send JSON with
+  `confirmed: true`, `selection` (`{ "all": true }` or opaque agent IDs plus a
+  `console` boolean), and `expectedTarget` (`channel`, full `commit`,
+  `checkedAt` from `lastCheckedAt`, plus `version` only for stable).
+  Apply returns `202` with an operation ID,
+  `200` for nothing to do, `403` for disabled or unsupported hosts, and `409`
+  for conflicts, including a changed or expired target. A `503` distinguishes
+  `update_not_started` (no job admitted) from `update_admission_unknown`
+  (follow progress before retrying). For a changed target, check and confirm
+  again. Stable binds the release version and the full peeled release-tag
+  commit; the request never chooses a source or ref. The no-store
+  `GET /api/v1/host/update/operation` reads the latest journal, including after
+  a console restart. The browser never retries Apply automatically. Unmanaged
+  and opted-out hosts refuse Apply. The browser's exact Origin is not
+  authentication: a network-reachable operator on an opted-in host can trigger
+  updates. Keep access restricted by the host firewall or tailnet. The web
+  package never imports the app or reads the host journal itself.
 - Publish a separate sanitized ACP import contract with canonical agent-owned
   workspace and compatibility metadata, never operator credentials or paths.
 - Render the host's `degraded_native_context` runtime warning in the existing
@@ -60,6 +77,10 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
 - Proxy ephemeral, exact-origin provider-auth status and login sessions to the
   currently connected capability-advertising agent without storing credentials,
   prompt input, or session projections. Current agents serve these routes keylessly.
+- Proxy revision-bound Capabilities editing for delegation, tools and sandbox
+  only to workers that advertise those groups. Review explains effective
+  policy changes before Save or exact one-level Undo. Paths and runtime
+  dependencies stay owned by the agent, not the browser.
 - Restart one selected, supervised agent from settings or a persisted
   `ProposeRestart` reply card. The browser confirms interruptions before POST,
   polls one durable SQLite operation through reload, and reports success only
@@ -168,6 +189,15 @@ and shared private backup; Web never resolves config paths. Review checks the
 candidate and built-in configuration without importing channel plugins; plugin
 declarations are preserved and checked on the next start. Older agents keep the
 read-only tree and their separate advertised Enable, credential and Undo routes.
+
+When the managed Console verifies an eligible macOS LaunchAgent, the review
+also offers **Save & restart**. One confirmation saves and requests a restart;
+Save, restart acknowledgement, and reconnect evidence are shown separately on
+Capabilities and Restart & status. When the exact agent is proven down, review
+and confirm **Undo & restart** to recover the earlier settings. The managed
+Console retains status even if discovery no longer lists the agent. It never
+replays a request, auto-restores the file, or treats a network timeout as proof
+that the worker is down. Linux and unverified targets remain Save only.
 
 Supporting agents additionally offer write-only Telegram/Slack credential fields
 and an OpenAI-compatible client bearer field. These are not model-provider
@@ -963,11 +993,25 @@ which carries only a one-line, redacted, 40-code-point preview.
 enable standards-based Web Push on this device. Permission and
 subscription creation happen only after that click; the server keeps one
 owner-private VAPID identity, subscription secrets, and a durable SQLite
-outbox. Completed responses, cron/webhook `web:new` results, blocking `AskUser`
-questions, and failed/cancelled/interrupted runs can therefore notify an
-installed PWA even after the console is closed. Payloads contain only a
-redacted, plain-text, 180-code-point preview and open the exact same-origin
-conversation. A focused browser suppresses an unattempted push only after an
+outbox. Replies, cron/webhook `web:new` results, blocking `AskUser` questions,
+and failed or interrupted runs can notify an installed PWA even after the
+console is closed. Notifications lead with the conversation title and open
+that exact same-origin conversation. Look for **❓** and “Needs your answer”
+for blocking questions, or “Asks” / “Quick replies” when a completed reply
+invites input. Errors and interruptions use **⚠️**. Cancelling a run does not
+send a notification. A reply preview is redacted and bounded to 180 code
+points; the agent name prefixes the body only on a multi-agent console.
+Beyond delivery metadata, a conversation push contains only the redacted,
+plain-text notification title and body (the conversation title, optional
+agent name, and preview) and the same-origin conversation link.
+
+New notifications replace the previous notification for the same conversation
+where the platform supports replacement. Opening a conversation in a focused
+console, or answering its `AskUser`, clears the relevant delivered notification
+when the browser exposes it to the app. Some declaratively displayed iOS
+notifications may be outside the service worker registration's dismissal API.
+
+A focused browser suppresses an unattempted push only after an
 SSE HMAC acknowledgement for the exact visible conversation and the
 subscription id stored by that origin. This is origin-scoped suppression, not
 device authentication; LAN/tailnet reachability remains the console access
@@ -1560,6 +1604,7 @@ DiscoverAcpBridgeAgentsOptions
 DiscoverOperatorAgentsOptions
 DiscoveredOperatorAgent
 ExternalConsoleToolScope
+ManagedSettingsStatus
 OperatorClient
 OperatorClientOptions
 OperatorConnection
@@ -1574,6 +1619,14 @@ PatchWebThreadInput
 ProjectContextSource
 PutWebAgentRunSettingsInput
 SearchWebThreadsInput
+SettingsEligibility
+SettingsReconnect
+SettingsRecovery
+SettingsRestartDisposition
+SettingsRestoreReview
+SettingsSaveRequest
+SettingsV2RestoreReview
+SettingsV2SaveRequest
 StartWebLiveInputInput
 StartWebServerOptions
 StartWebSubmissionInput
@@ -1637,10 +1690,15 @@ WebExternalObservationInput
 WebExternalTurn
 WebHostUpdate
 WebHostUpdateAdapter
+WebHostUpdateApplyDecision
+WebHostUpdateApplyRequest
 WebHostUpdateError
+WebHostUpdateOperation
+WebHostUpdateServiceProgress
 WebHostUpdateStatus
 WebJobActivity
 WebLiveInputReceipt
+WebManagedSettingsController
 WebMessage
 WebMessageDelta
 WebMessageDeltaOp

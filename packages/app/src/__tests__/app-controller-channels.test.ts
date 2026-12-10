@@ -189,9 +189,9 @@ describe("app channel capability composition", () => {
 });
 
 it.each([
-  { allowed: ["Read", "Agent"], expected: { available: true, reason: "already-configured", active: true } },
-  { allowed: ["Read"], expected: { available: true, reason: "eligible", active: false } },
-  { allowed: ["*"], expected: { available: true, reason: "already-configured", active: true } },
+  { allowed: ["Read", "Agent"], expected: { available: false, reason: "subagents-unconfigured", active: true } },
+  { allowed: ["Read"], expected: { available: false, reason: "subagents-unconfigured", active: false } },
+  { allowed: ["*"], expected: { available: false, reason: "subagents-unconfigured", active: true } },
 ])("reports subagents loaded-state evidence from the host config (allowed=$allowed)", async ({ allowed, expected }) => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "mono-channel-subagents-")));
   fixtures.push(cwd);

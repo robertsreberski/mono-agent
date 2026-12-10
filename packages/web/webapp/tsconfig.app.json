@@ -37,12 +37,16 @@
         "../src/cost-wire.ts",
         "../src/thread-usage.ts",
         "../src/push-preview.ts",
+        "../src/notification-format.ts",
         "../src/project-context.ts",
         "../src/contracts.ts",
+        "../src/managed-settings.ts",
         "../src/appearance-contract.ts",
 
         "../../channel-operator/src/agent-settings.ts",
+        "../../channel-operator/src/agent-settings-v2.ts",
         "../../contracts/src/provider-usage.ts",
+        "../../contracts/src/subagent-tools.ts",
         "../../contracts/src/upkeep-accounting.ts"
       ],
       "exclude": ["src/stories/**", "src/**/*.stories.tsx"]

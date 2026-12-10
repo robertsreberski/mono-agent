@@ -31,15 +31,20 @@ describe("managed launchd log driver composition", () => {
     expect(source).toContain('loadHeavy: async () => await import("./cli/commands/cli-background-command.js")');
     const dispersion = source.indexOf("await deps.sleep(launchdMaintenanceDispersionSeconds(label) * 1_000)");
     const gate = source.indexOf("return await withLaunchdMaintenanceControllerLock");
-    const attestation = source.indexOf("await deps.verifyEntrypoint", gate);
-    const heavyImport = source.indexOf("const heavy = await deps.loadHeavy()", attestation);
+    const heavyImport = source.indexOf("const heavy = await deps.loadHeavy()", gate);
     const ownedHandler = source.indexOf("runLaunchdLogMaintenanceCommandWithLifecycleLease", heavyImport);
+    const entryProof = source.indexOf("}, () => deps.verifyEntrypoint({", ownedHandler);
     expect(dispersion).toBeGreaterThanOrEqual(0);
     expect(gate).toBeGreaterThan(dispersion);
-    expect(gate).toBeGreaterThanOrEqual(0);
-    expect(attestation).toBeGreaterThan(gate);
-    expect(heavyImport).toBeGreaterThan(attestation);
+    expect(heavyImport).toBeGreaterThan(gate);
     expect(ownedHandler).toBeGreaterThan(heavyImport);
+    expect(entryProof).toBeGreaterThan(ownedHandler);
+
+    const gateSource = await readFile(new URL("../service/launchd/launchd-maintenance-gate.ts", import.meta.url), "utf8");
+    const verified = gateSource.indexOf("await verifyEntrypoint?.()");
+    expect(verified).toBeGreaterThan(gateSource.indexOf("const outcome = await withManagedSettingsLifecycle"));
+    expect(gateSource.indexOf("await attestManagedSettingsReady", verified)).toBeGreaterThan(verified);
+    expect(gateSource.indexOf("return await operation(", verified)).toBeGreaterThan(verified);
 
     const heavySource = await readFile(new URL("../cli/commands/cli-background-command.ts", import.meta.url), "utf8");
     const ownedStart = heavySource.indexOf("export async function runLaunchdLogMaintenanceCommandWithLifecycleLease");

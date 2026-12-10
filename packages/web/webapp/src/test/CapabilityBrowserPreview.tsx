@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AssistantRuntimeProvider, useLocalRuntime } from "@assistant-ui/react";
+import type { AgentSummary } from "../types";
 import type { SettingsLeaf } from "../mobile-history";
 import { AgentSettingsScreen } from "../components/agent-settings/AgentSettingsScreen";
 import { Dashboard } from "../components/dashboard/Dashboard";
@@ -8,11 +9,11 @@ import { fixtureCatalog, fixtureProviders } from "./agent-settings-fixture";
 import { capabilityConsoleStore as storyStore } from "./capability-console-store";
 import { agent } from "./fixtures";
 
-export function CapabilityBrowserPreview({ width, older = false, degraded = false, managed = false, credentials = false, editable = false, offline = false, catalog = fixtureCatalog }: { readonly editable?: boolean; readonly offline?: boolean; readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean; readonly catalog?: typeof fixtureCatalog }) {
+export function CapabilityBrowserPreview({ width, older = false, degraded = false, managed = false, credentials = false, editable = false, offline = false, catalog = fixtureCatalog, settingsGroups, initialLeaf = "capabilities" }: { readonly editable?: boolean; readonly offline?: boolean; readonly credentials?: boolean; readonly width: number; readonly older?: boolean; readonly degraded?: boolean; readonly managed?: boolean; readonly catalog?: typeof fixtureCatalog; readonly settingsGroups?: AgentSummary["agentSettingsV2Groups"]; readonly initialLeaf?: SettingsLeaf }) {
   const runtime = useLocalRuntime({ async *run() { yield { content: [{ type: "text", text: "Synthetic preview only" }] }; } });
-  const [leaf, setLeaf] = useState<SettingsLeaf | null>("capabilities");
+  const [leaf, setLeaf] = useState<SettingsLeaf | null>(initialLeaf);
   const [sourceId, setSourceId] = useState("atlas");
-  const selected = agent("atlas", { label: "Atlas", defaultModel: "atlas/standard", defaultEffort: "medium", modelOptions: { "atlas/standard": { label: "Atlas Standard" } }, status: offline ? "offline" : degraded ? "degraded" : "online", ...(editable ? { agentSettingsVersion: 1, providers: fixtureProviders } : {}), restart: { supported: managed }, ...(older ? {} : { supportsCapabilitySetup: true, supportsCapabilityActions: true, ...(credentials ? { supportsCredentialSetup: true } : {}) }) });
+  const selected = agent("atlas", { label: "Atlas", defaultModel: "atlas/standard", defaultEffort: "medium", modelOptions: { "atlas/standard": { label: "Atlas Standard" } }, status: offline ? "offline" : degraded ? "degraded" : "online", ...(editable ? { agentSettingsVersion: 1, providers: fixtureProviders, ...(settingsGroups === undefined ? {} : { agentSettingsV2Groups: settingsGroups }) } : {}), restart: { supported: managed }, ...(older ? {} : { supportsCapabilitySetup: true, supportsCapabilityActions: true, ...(credentials ? { supportsCredentialSetup: true } : {}) }) });
   const grove = agent("grove", { label: "Grove" });
   Object.assign(storyStore, { selectedAgent: selected, selectedAgentId: selected.sourceId, agents: [selected, grove], visibleAgents: [selected, grove], selectedThread: null, selectedThreadId: null });
   if (editable) Object.assign(storyStore, { catalogBySource: { atlas: catalog } });

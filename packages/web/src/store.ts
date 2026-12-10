@@ -107,6 +107,7 @@ import { aggregateUsageAnalytics, validateUsageAnalyticsRange } from "./usage-an
 import type { WebUsageAnalytics, WebUsageAnalyticsQuery } from "./contracts.js";
 import { isAskUserToolName, runActivityFromParts, sameRunActivity } from "./run-activity.js";
 import { runWebStorageMigrations, validateWebStorageMigrationRegistry, WEB_STORAGE_SCHEMA_VERSION } from "./store-migrations.js";
+import { formatNotification, notificationThreadTag, previewQueuedNotificationTitle } from "./notification-format.js";
 import { webPushPreview } from "./push-preview.js";
 import { nextWakeOccurrence } from "./wake-schedule.js";
 import { prepareWebStatePaths, type WebStatePathOptions, type WebStatePaths } from "./state-paths.js";
@@ -921,9 +922,13 @@ export interface StoredRestartProposalBinding {
   readonly operationId?: string;
 }
 
+type RestartOperationKind = "restart" | "settings-save-restart" | "settings-undo-restart";
+
 export interface StoredRestartOperation extends WebAgentRestartOperation {
   readonly generation: string;
   readonly operationId?: string;
+  readonly kind: RestartOperationKind;
+  readonly parentOperationId?: string;
   /** Transport loss or response parse failure after dispatch is not a refusal. */
   readonly uncertain: boolean;
 }
@@ -932,12 +937,13 @@ interface RestartOperationRow {
   id: string; source_id: string; generation: string; operation_id: string | null;
   requested_at: string; deadline: string; stage: WebAgentRestartStage;
   outcome: WebAgentRestartOutcome | null; reason: string | null;
-  uncertain: number; approximate_running_turns: number;
+  uncertain: number; approximate_running_turns: number; kind: RestartOperationKind; parent_operation_id: string | null;
 }
 
 function storedRestartOperation(row: RestartOperationRow): StoredRestartOperation {
   return {
-    id: row.id, sourceId: row.source_id, generation: row.generation,
+    id: row.id, sourceId: row.source_id, generation: row.generation, kind: row.kind,
+    ...(row.parent_operation_id === null ? {} : { parentOperationId: row.parent_operation_id }),
     ...(row.operation_id === null ? {} : { operationId: row.operation_id }),
     requestedAt: row.requested_at, deadline: row.deadline,
     stage: row.stage,
@@ -973,7 +979,7 @@ export class WebStore {
   claimRestartProposalOperation(messageId: string, partId: string, sourceId: string, generation: string, operationId: string): boolean {
     return this.database.prepare(`UPDATE restart_proposal_bindings SET operation_id = ?
       WHERE message_id = ? AND part_id = ? AND source_id = ? AND generation = ? AND operation_id IS NULL
-        AND EXISTS (SELECT 1 FROM restart_operations WHERE id = ? AND source_id = ? AND generation = ?)`)
+        AND EXISTS (SELECT 1 FROM restart_operations WHERE id = ? AND source_id = ? AND generation = ? AND kind = 'restart')`)
       .run(operationId, messageId, partId, sourceId, generation, operationId, sourceId, generation).changes === 1;
   }
 
@@ -982,18 +988,35 @@ export class WebStore {
     readonly sourceId: string; readonly generation: string;
     readonly requestedAt: string; readonly deadline: string;
     readonly approximateRunningTurns: number;
+    readonly id?: string;
+    readonly kind?: RestartOperationKind;
+    readonly parentOperationId?: string;
   }): { readonly operation: StoredRestartOperation; readonly created: boolean } {
     const existing = this.activeRestartOperation(input.sourceId);
     if (existing !== undefined) return { operation: existing, created: false };
-    const id = randomUUID();
+    const id = input.id ?? randomUUID();
     const changed = this.database.prepare(`INSERT OR IGNORE INTO restart_operations
-      (id, source_id, generation, requested_at, deadline, stage, approximate_running_turns)
-      VALUES (?, ?, ?, ?, ?, 'requesting', ?)`).run(
-      id, input.sourceId, input.generation, input.requestedAt, input.deadline, input.approximateRunningTurns,
+      (id, source_id, generation, requested_at, deadline, stage, approximate_running_turns, kind, parent_operation_id)
+      VALUES (?, ?, ?, ?, ?, 'requesting', ?, ?, ?)`).run(
+      id, input.sourceId, input.generation, input.requestedAt, input.deadline, input.approximateRunningTurns, input.kind ?? "restart", input.parentOperationId ?? null,
     ).changes;
     const operation = this.restartOperation(changed === 1 ? id : this.activeRestartOperation(input.sourceId)?.id ?? id);
     if (operation === undefined) throw new WebConsoleError("restart_unavailable", "Could not retain the restart request.", 500);
     return { operation, created: changed === 1 };
+  }
+
+  claimSettingsRestore(input: { readonly id: string; readonly sourceId: string; readonly parentOperationId: string; readonly requestedAt: string; readonly deadline: string }): boolean {
+    return this.transaction(() => {
+      const parent = this.restartOperation(input.parentOperationId);
+      if (parent?.sourceId !== input.sourceId || parent.kind !== "settings-save-restart") return false;
+      const active = this.activeRestartOperation(input.sourceId);
+      if (active !== undefined && active.id !== parent.id) return false;
+      if (active !== undefined) this.updateRestartOperation(parent.id, { outcome: "not_confirmed", uncertain: true });
+      const created = this.createRestartOperation({ ...input, generation: parent.generation, kind: "settings-undo-restart", approximateRunningTurns: 0 });
+      // Roll back the transfer rather than releasing the parent if admission fails.
+      if (!created.created) throw new WebConsoleError("agent_settings_conflict", "A restart is already in progress.", 409);
+      return true;
+    });
   }
 
   restartOperation(id: string): StoredRestartOperation | undefined {
@@ -1002,7 +1025,7 @@ export class WebStore {
   }
 
   latestRestartOperation(sourceId: string): StoredRestartOperation | undefined {
-    const row = sqliteTextQuery(this.database, `SELECT ${webTextColumns("restart_operations")} FROM restart_operations WHERE source_id = ?
+    const row = sqliteTextQuery(this.database, `SELECT ${webTextColumns("restart_operations")} FROM restart_operations WHERE source_id = ? AND kind = 'restart'
       ORDER BY requested_at DESC, rowid DESC LIMIT 1`).get(sourceId) as unknown as RestartOperationRow | undefined;
     return row === undefined ? undefined : storedRestartOperation(row);
   }
@@ -1134,7 +1157,7 @@ export class WebStore {
       // acceptance never reached durable web state. Never infer acceptance.
       store.database.prepare(`UPDATE restart_operations SET outcome = 'not_confirmed',
         reason = 'The web console restarted before the request was confirmed.', uncertain = 1
-        WHERE stage = 'requesting' AND outcome IS NULL`).run();
+        WHERE kind = 'restart' AND stage = 'requesting' AND outcome IS NULL`).run();
       store.recoverInterruptedTurns();
       store.recoverLiveInputs();
       store.recoverWebPushDeliveries();
@@ -1331,6 +1354,19 @@ export class WebStore {
     const row = sqliteTextQuery(this.database, agentSelectSql("WHERE a.source_id = ?"))
       .get(sourceId) as unknown as AgentRow | undefined;
     return row === undefined ? undefined : this.withGeneration(mapAgent(row));
+  }
+
+  notificationContext(thread: Pick<WebThread, "title" | "sourceId">): {
+    readonly threadTitle: string;
+    readonly agentLabel: string | undefined;
+    readonly multipleAgents: boolean;
+  } {
+    const agents = this.database.prepare("SELECT source_id FROM agents WHERE discovered = 1 LIMIT 2").all();
+    return {
+      threadTitle: thread.title,
+      agentLabel: this.getStoredAgent(thread.sourceId)?.label,
+      multipleAgents: agents.length > 1,
+    };
   }
 
   /** Stitch the live generation onto a row read back from disk. */
@@ -1633,14 +1669,18 @@ export class WebStore {
         UPDATE notification_deliveries SET thread_id = ?, message_id = ?, completed_at = ?
         WHERE source_id = ? AND delivery_key = ? AND completed_at IS NULL
       `).run(completedThreadId, assistantMessageId, now, reservation.sourceId, reservation.deliveryKey);
-      const agent = this.getStoredAgent(reservation.sourceId);
-      this.enqueueWebPushEventInTransaction({
+      const notification = formatNotification({
+        kind: "response.ready",
+        ...this.notificationContext(this.requireThread(completedThreadId)),
+        triggerKind: reservation.triggerKind,
+        text: reservation.text,
+      });
+      if (notification) this.enqueueWebPushEventInTransaction({
         logicalKey: notificationPushLogicalKey(reservation.sourceId, reservation.deliveryKey),
         kind: "response.ready",
         threadId: completedThreadId,
         sourceId: reservation.sourceId,
-        title: `${agent?.label ?? "mono-agent"} · ${reservation.triggerKind.toUpperCase()}`,
-        body: reservation.text,
+        ...notification,
         expiresAt: new Date(new Date(now).getTime() + 24 * 60 * 60 * 1_000).toISOString(),
         notBefore: new Date(new Date(now).getTime() + 3_000).toISOString(),
       });
@@ -2670,7 +2710,7 @@ export class WebStore {
         const message = this.requireMessage(turn.assistant_message_id);
         const normalized = normalizeWakeTerminalReply(message.parts, true, turn.reply_disposition ?? undefined);
         if (normalized.changed) this.writeMessageParts(message.id, normalized.parts, this.now());
-        this.repairWakeResponsePush(input.turnId, normalized.parts);
+        this.repairWakeResponsePush(turn, normalized.parts);
         return normalized.changed ? this.requireMessage(message.id) : undefined;
       }
     }
@@ -2750,11 +2790,16 @@ export class WebStore {
     return result.changes === 1;
   }
 
-  private repairWakeResponsePush(turnId: string, parts: readonly WebMessagePart[]): void {
-    const key = `turn:${turnId}:terminal`;
+  private repairWakeResponsePush(turn: Pick<TurnRow, "id" | "thread_id">, parts: readonly WebMessagePart[]): void {
+    const key = `turn:${turn.id}:terminal`;
     if (hasWakeReplyContent(parts)) {
-      this.database.prepare("UPDATE push_events SET body = ? WHERE logical_key = ? AND kind = 'response.ready'")
-        .run(webPushPreview(wakeReplyText(parts)), key);
+      const notification = formatNotification({
+        kind: "response.ready",
+        ...this.notificationContext(this.requireThread(turn.thread_id)),
+        parts: [{ type: "text", text: wakeReplyText(parts) }, ...parts.filter((part) => part.type === "reply_options")],
+      });
+      if (notification) this.database.prepare("UPDATE push_events SET title = ?, body = ? WHERE logical_key = ? AND kind = 'response.ready'")
+        .run(notification.title, notification.body, key);
     } else {
       const now = this.now();
       this.database.prepare(`
@@ -5916,11 +5961,12 @@ export class WebStore {
       throw new WebConsoleError("push_test_rate_limited", "Wait 10 seconds before sending another test notification.", 429);
     }
     const now = this.clock();
+    const notification = formatNotification({ kind: "test" });
+    if (notification === undefined) throw new Error("Missing test notification.");
     const event = this.enqueueWebPushEvent({
       logicalKey: `test:${randomUUID()}`,
       kind: "test",
-      title: "mono-agent notifications",
-      body: "Push notifications are connected.",
+      ...notification,
       expiresAt: new Date(now.getTime() + 60_000).toISOString(),
       notBefore: now.toISOString(),
       subscriptionId,
@@ -7033,7 +7079,6 @@ export class WebStore {
     }
     const now = this.now();
     const thread = this.requireThread(turn.thread_id);
-    const agent = this.getStoredAgent(thread.sourceId);
     this.database.prepare(`
         UPDATE turns SET status = ?, finished_at = ?, error_code = ?, error_message = ?,
           model = CASE WHEN ? IS NULL THEN model ELSE ? END,
@@ -7080,40 +7125,22 @@ export class WebStore {
     // still settles the local projection, but only web-owned turns may emit a
     // Web Push terminal notification from this service.
     if (thread.trigger?.kind !== "cron"
+      && status !== "cancelled"
       && recentEnoughForRecoveredInterruption
       && !(status === "complete" && suppressResponsePush)) {
-      const kind: WebPushEventKind = status === "complete"
-        ? "response.ready"
-        : status === "cancelled"
-          ? "run.cancelled"
-          : status === "interrupted"
-            ? "run.interrupted"
-            : "run.failed";
-      const label = agent?.label ?? "mono-agent";
-      const body = status === "complete"
-        ? parts.filter((part): part is Extract<WebMessagePart, { type: "text" }> => part.type === "text")
-          .map((part) => part.text)
-          .join(" ")
-        : status === "cancelled"
-          ? "The run was cancelled."
-          : status === "interrupted"
-            ? errorCode === "agent_restart_interrupted"
-              ? "The run was interrupted when the agent restarted."
-              : "The run was interrupted when the web service stopped."
-            : errorMessage ?? "The run failed.";
-      this.enqueueWebPushEventInTransaction({
+      const context = this.notificationContext(thread);
+      const kind = status === "complete" ? "response.ready" : status === "interrupted" ? "run.interrupted" : "run.failed";
+      const notification = formatNotification(kind === "response.ready"
+        ? { ...context, kind, parts }
+        : kind === "run.interrupted"
+          ? { ...context, kind, agentRestart: errorCode === "agent_restart_interrupted" }
+          : { ...context, kind, error: errorMessage });
+      if (notification) this.enqueueWebPushEventInTransaction({
         logicalKey: `turn:${turnId}:terminal`,
         kind,
         threadId: turn.thread_id,
         sourceId: thread.sourceId,
-        title: status === "complete"
-          ? `${label} replied`
-          : status === "cancelled"
-            ? `${label} run cancelled`
-            : status === "interrupted"
-              ? `${label} run interrupted`
-              : `${label} run failed`,
-        body,
+        ...notification,
         expiresAt: new Date(new Date(now).getTime() + (status === "complete" ? 24 : 1) * 60 * 60 * 1_000).toISOString(),
         notBefore: new Date(new Date(now).getTime() + 3_000).toISOString(),
       });
@@ -7701,13 +7728,13 @@ export class WebStore {
     }
     const nextAttemptAt = input.notBefore ?? new Date(new Date(now).getTime() + 3_000).toISOString();
     const id = randomUUID();
-    const title = webPushPreview(input.title, "mono-agent");
+    const title = previewQueuedNotificationTitle(input.title);
     const body = webPushPreview(input.body);
     const topic = createHash("sha256")
       .update(input.logicalKey)
       .digest("base64url")
       .slice(0, 32);
-    const tag = `mono-agent-${id}`;
+    const tag = input.threadId === undefined ? `mono-agent-${id}` : notificationThreadTag(input.threadId);
     this.database.prepare(`
       INSERT INTO push_events (
         id, logical_key, kind, thread_id, source_id, title, body, tag, topic, expires_at, created_at

@@ -45,6 +45,7 @@ export {
   failClosedToolPolicy,
   loadToolPolicyFromJsonFile,
   loadToolPolicyFromJsonFileSync,
+  parseToolPolicyDocument,
   ToolPolicyError,
   toolPolicyToRuntimeOptions,
 } from "./tool-policy/policy.js";

@@ -56,6 +56,15 @@ afterEach(async () => {
 });
 
 describe("background worker snapshots", () => {
+  it("labels a missing MCP input before managed startup capture", async () => {
+    const configPath = join(dir, "mono-agent.config.json");
+    const config = JSON.parse(await readFile(configPath, "utf8"));
+    await writeFile(configPath, JSON.stringify({ ...config, tools: { mcpConfigPath: "missing-mcp.json" } }));
+    await expect(captureDurableBackgroundInputs({ cwd: dir, configPath, operationalEnvironment: {} })).rejects.toMatchObject({
+      code: "ENOENT", inputLabel: "MCP config", message: "Could not read MCP config startup input.",
+    });
+  });
+
   it("captures secret-free file and operational-environment proof", async () => {
     const snapshot = await captureBackgroundSnapshot({
       cwd: dir,

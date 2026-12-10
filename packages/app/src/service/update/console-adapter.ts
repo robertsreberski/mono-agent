@@ -5,6 +5,7 @@ import process from "node:process";
 import type { BuildIdentity } from "@mono-agent/contracts";
 import type { WebHostUpdate, WebHostUpdateAdapter, WebHostUpdateError, WebHostUpdateStatus } from "@mono-agent/web";
 
+import { APPLY_IN_PROGRESS, applyFromConsole, CONSOLE_APPLY_UNSUPPORTED, createCachedUpdaterProbe, readConsoleApplyOperation, UPDATE_NOT_READY } from "./console-apply.js";
 import {
   defaultHostUpdateEnvironment,
   hostUpdateAutoCheckEnabled,
@@ -41,7 +42,10 @@ import type {
  * Reads: `status()` serves an adapter-owned in-memory snapshot, replaced
  * after each check and refreshed in the background at most once per TTL
  * (stale-while-revalidate, single-flight). A refresh that overlapped a check
- * never publishes. No git or launchctl process runs in the request path.
+ * never publishes. No git or launchctl process runs for status reads.
+ * Apply re-proves this console before admission; progress reads the updater's
+ * durable journal, not the cached status snapshot. Concurrent progress reads
+ * share one read and briefly reuse the updater probe for an unchanged journal.
  *
  * Background checks: once shortly after start, then about every 6 hours with
  * jitter, single-flight with manual checks. The engine re-reads `autoCheck`
@@ -81,7 +85,8 @@ export interface ConsoleHostUpdateOptions {
   readonly clock?: () => number;
   /** Backoff for transient verification/snapshot failures; the last delay repeats. */
   readonly retryDelaysMs?: readonly number[];
-  /** Test seam for the engine entry points. */
+  /** Test seams for the engine entry points. */
+  readonly applyEngine?: Parameters<typeof applyFromConsole>[2];
   readonly engine?: {
     readonly read: typeof readHostUpdateStatus;
     readonly check: typeof runHostUpdateCheck;
@@ -164,6 +169,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     ?? ((signal: AbortSignal) => consoleHostUpdateEnvironment(options.homeDir, options.consoleProcess, signal));
   const engine = options.engine ?? { read: readHostUpdateStatus, check: runHostUpdateCheck };
   const clock = options.clock ?? Date.now;
+  const updaterEnded = createCachedUpdaterProbe(clock);
   const random = options.random ?? Math.random;
   const ttl = options.statusTtlMs ?? STATUS_TTL_MS;
   const retryDelays = options.retryDelaysMs ?? INIT_RETRY_DELAYS_MS;
@@ -187,6 +193,8 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
   let refreshQueued = false;
   let timer: { cancel(): void } | undefined;
   let started = false;
+  let applying = false;
+  let operationRead: ReturnType<typeof readConsoleApplyOperation> | undefined;
   let closed = false;
 
   const toUpdate = (status: HostUpdateStatus): WebHostUpdate => ({ state: "ready", status: toWebHostUpdateStatus(status) });
@@ -312,6 +320,30 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     },
     check: async () => await runCheck("manual"),
     checking: () => checkRuns.size > 0,
+    async apply(input) {
+      if (unsupported !== undefined) return CONSOLE_APPLY_UNSUPPORTED;
+      if (closed || env === undefined || snapshot === undefined) return UPDATE_NOT_READY;
+      if (applying) return APPLY_IN_PROGRESS;
+      applying = true;
+      try {
+        return await applyFromConsole(async () => {
+          controller.signal.throwIfAborted();
+          const verified = await resolve(controller.signal);
+          controller.signal.throwIfAborted();
+          if (verified.kind === "retry") throw new HostUpdateNotReady();
+          return verified.kind === "ready" ? verified.env : undefined;
+        }, input, options.applyEngine);
+      } finally {
+        applying = false;
+        queueRefresh();
+      }
+    },
+    async operation() {
+      if (unsupported !== undefined) return null;
+      if (closed || env === undefined) throw new HostUpdateNotReady();
+      operationRead ??= readConsoleApplyOperation(env, updaterEnded).finally(() => { operationRead = undefined; });
+      return await operationRead;
+    },
     start() {
       if (started || closed) return;
       started = true;
@@ -427,6 +459,6 @@ export function toWebHostUpdateStatus(status: HostUpdateStatus): WebHostUpdateSt
     error: status.error === null ? null : toWebError(status.error),
     autoCheck: status.autoCheck,
     allowConsoleApply: status.allowConsoleApply,
-    apply: { available: false, reasons: status.apply.reasons.map((reason) => ({ code: reason.code, message: reason.message })) },
+    apply: { available: status.apply.available, reasons: status.apply.reasons.map((reason) => ({ code: reason.code, message: reason.message })) },
   };
 }

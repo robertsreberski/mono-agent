@@ -1,3 +1,4 @@
+import type { HostUpdateApplyRequest, HostUpdateOperation } from "./types";
 import type { HostUpdateService, HostUpdateStatus, HostUpdateView } from "./types";
 
 type AttestedBuild = Extract<HostUpdateStatus["install"]["build"], { state: "attested" }>;
@@ -25,7 +26,7 @@ type ParsedUpdate = Exclude<HostUpdateView["update"], { state: "ready" }>
  * shape (a missing or ill-typed field the UI dereferences) rejects the whole
  * view. Additive growth degrades locally: unknown enum values map to neutral
  * values ("unknown", generic text, an omitted section), and fields the UI
- * never reads (for example `apply`) are ignored. Free text always renders as
+ * never reads are ignored. Free text always renders as
  * text.
  */
 
@@ -178,10 +179,9 @@ function status(value: unknown): DisplayUpdateStatus | undefined {
     error: isObject(error) && isString(error.code) && isString(error.message) && isString(error.at)
       ? { code: error.code, message: error.message, at: error.at } : null,
     autoCheck: bool(value.autoCheck, false),
-    // Never read by this UI; normalised so later additive changes (a non-null apply) cannot break it.
     allowConsoleApply: bool(value.allowConsoleApply, false),
     apply: {
-      available: false,
+      available: value.allowConsoleApply === true && isObject(value.apply) && value.apply.available === true,
       reasons: isObject(value.apply) && Array.isArray(value.apply.reasons)
         ? value.apply.reasons.filter((reason): reason is { code: string; message: string } =>
           isObject(reason) && isString(reason.code) && isString(reason.message)).map((reason) => ({ code: reason.code, message: reason.message }))
@@ -210,4 +210,58 @@ export function parseCheckError(value: unknown): { readonly code: string; readon
   if (value === null) return null;
   return isObject(value) && isString(value.code) && isString(value.message) && isString(value.at)
     ? { code: value.code, message: value.message, at: value.at } : undefined;
+}
+
+const commitSha = (value: unknown): value is string => isString(value) && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(value);
+const operationId = (value: unknown): value is string => isString(value) && /^[A-Za-z0-9_-]{8,128}$/u.test(value);
+
+export function expectedApplyTarget(status: DisplayUpdateStatus): HostUpdateApplyRequest["expectedTarget"] | undefined {
+  const { target, lastCheckedAt } = status;
+  if (!status.apply.available || target === null || !commitSha(target.commit) || lastCheckedAt === null) return undefined;
+  const common = { commit: target.commit, checkedAt: lastCheckedAt };
+  if (target.channel === "nightly") return { ...common, channel: "nightly" };
+  if (target.channel === "stable" && target.version !== undefined) return { ...common, channel: "stable", version: target.version };
+  return undefined;
+}
+
+export function parseApplyReply(value: unknown): { readonly result: "nothing-to-do" } | { readonly result: "accepted"; readonly operationId: string } | undefined {
+  if (!isObject(value)) return undefined;
+  if (value.result === "nothing-to-do") return { result: "nothing-to-do" };
+  return value.result === "accepted" && operationId(value.operationId) ? { result: "accepted", operationId: value.operationId } : undefined;
+}
+
+const PROGRESS_STATES = ["pending", "restarting", "new", "failed", "not-running", "on-target", "skipped-managed-elsewhere", "skipped-changed"] as const;
+
+type ProgressService = HostUpdateOperation["services"][number];
+export type DisplayUpdateOperation = Omit<HostUpdateOperation, "stage" | "result" | "services"> & {
+  readonly stage: HostUpdateOperation["stage"] | "unknown";
+  readonly result: HostUpdateOperation["result"] | "unknown";
+  readonly services: readonly WithUnknown<ProgressService, "state">[];
+};
+
+/** Unknown enum values degrade locally; malformed structure is not an observation. */
+export function parseHostUpdateOperation(value: unknown): DisplayUpdateOperation | null | undefined {
+  if (!isObject(value)) return undefined;
+  if (value.operation === null) return null;
+  const op = value.operation;
+  if (!isObject(op) || !operationId(op.operationId) || !isString(op.updatedAt) || op.updatedAt.length > 64 || !Number.isFinite(Date.parse(op.updatedAt))
+    || !isString(op.stage) || !isString(op.result) || !isObject(op.target) || !commitSha(op.target.commit)
+    || (op.target.channel !== "stable" && op.target.channel !== "nightly") || (op.target.channel === "stable" && !isString(op.target.version))
+    || !Array.isArray(op.services) || op.services.length > 257) return undefined;
+  const stage = pick(["preparing", "building", "restarting-services", "restarting-console", "unknown"], op.stage, "unknown");
+  const result = pick(["active", "succeeded", "failed", "interrupted", "unknown"], op.result, "unknown");
+  const services = [];
+  for (const row of op.services as readonly unknown[]) {
+    if (!isObject(row) || !isString(row.id) || !isString(row.displayName) || !isString(row.state)
+      || (row.kind !== "agent" && row.kind !== "web-console")) return undefined;
+    services.push({ id: row.id, displayName: row.displayName, kind: row.kind, state: pick([...PROGRESS_STATES, "unknown"], row.state, "unknown") } as const);
+  }
+  const retries = Array.isArray(op.retryServiceIds) ? (op.retryServiceIds as unknown[]).slice(0, 257)
+    .filter((id): id is string => isString(id) && /^svc_[0-9a-f]{16}$/u.test(id)) : [];
+  return {
+    operationId: op.operationId, result, stage, updatedAt: op.updatedAt, services,
+    ...(retries.length === 0 ? {} : { retryServiceIds: retries }),
+    ...(typeof op.recoveryRequired === "boolean" ? { recoveryRequired: op.recoveryRequired } : {}),
+    target: { channel: op.target.channel, commit: op.target.commit, ...(isString(op.target.version) ? { version: op.target.version } : {}) },
+  };
 }

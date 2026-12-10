@@ -5,16 +5,16 @@ import { dirname, resolve } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import {
   AGENT_SETTINGS_FIELD_IDS, AGENT_SETTINGS_MAX_EDITS, AGENT_SETTINGS_MAX_FALLBACKS, AGENT_SETTINGS_RESPONSE_BYTES,
-  AgentSettingsError, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput,
+  AgentSettingsError, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, parseAgentSettingsSaveAndRestartInput,
   type AgentSettingsChange, type AgentSettingsEdit, type AgentSettingsEffect, type AgentSettingsIssue,
   type AgentSettingsPreview, type AgentSettingsPreviewInput, type AgentSettingsService, type AgentSettingsUndoReason,
   type AgentSettingsValue, type FieldIdV1,
 } from "@mono-agent/channel-operator";
 import {
-  findDuplicateJsonKeyPaths, mergeSettingsJsonPatch, readSettingsJsonBackup, restoreGuardedSettingsJson,
-  SettingsJsonError, writeSettingsJson, type SettingsJson, type SettingsJsonValue,
+  mergeSettingsJsonPatch, readSettingsJsonBackup, restoreGuardedSettingsJson,
+  SettingsJsonError, writeSettingsJson, type SettingsJson, type SettingsJsonValue, type GuardedSettingsJsonWrite,
 } from "@mono-agent/contracts";
-import { resolveConfiguredProviders, resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
+import { readSandboxConfig, resolveConfiguredProviders, resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import { supportsPiContext1M } from "@mono-agent/turn/ai";
 import { isAutodiscoverableProviderId, modelReferenceKey } from "@mono-agent/turn/host/config";
 import type { MonoAgentAppConfigInput } from "../composition/app-config.js";
@@ -27,6 +27,20 @@ import {
   projectFallbacks, projectedScalar, rawFallbacks, record, reference, settingProjection, unsetValue,
   type MutableJson,
 } from "./agent-settings-registry.js";
+import { saveAndRestartManagedSettings, type ManagedSettingsRestartWorker } from "./managed-settings-restart.js";
+import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_GROUPS, SETTINGS_V2_RESPONSE_BYTES, parseSettingsV2PreviewInput,
+  parseSettingsV2SaveInput, parseSettingsV2RestartInput, type SettingsV2Edit, type SettingsV2Effect, type SettingsV2Group,
+  type SettingsV2Intent, type SettingsV2Issue, type SettingsV2Preview, type SettingsV2Sandbox, type SettingsV2Service,
+} from "@mono-agent/channel-operator";
+import type { SandboxEffectiveState } from "@mono-agent/turn/host/types";
+import { evaluateSettingsInverse, evaluateSettingsPolicy, parseSettingsDocument, sandboxProjection, toolInventory, type SettingsPolicyInput } from "./agent-settings-v2-policy.js";
+import { expandedSettingsRegistry } from "./agent-settings-v2-registry.js";
+import { UnsafeSettingsPath } from "./settings-path-trust.js";
+import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
+import { isAgentToolAllowed, isAgentToolDenied } from "../tools/known-tools.js";
+import { persistentSubagentsEnabled } from "../subagents/subagent-instances.js";
+import { withRequiredSetupTools } from "./background-work.js";
+
 
 const RECEIPT_MS = 5 * 60_000;
 const MAX_RECEIPTS = 16;
@@ -52,6 +66,7 @@ interface Reviewed {
   readonly result: string;
   readonly effects: readonly AgentSettingsEffect[];
   readonly expires: number;
+  readonly changeCount: number;
   readonly backupDigest?: string;
 }
 interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" | "env"> {
@@ -62,18 +77,23 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
   readonly log?: (message: string) => void;
   readonly current?: () => boolean;
   readonly now?: () => number;
+  readonly policy?: Pick<SettingsPolicyInput, "getuid" | "sandboxBoundary" | "account" | "desktopHome" | "loadedMcp"> & {
+    readonly desktopSupported?: boolean;
+    readonly loadedSandbox?: () => SandboxEffectiveState | undefined;
+    readonly peerIdentities?: () => Promise<readonly string[]>;
+    readonly toolNames?: () => readonly string[] | undefined;
+  };
+  readonly managedRestart?: { readonly worker: ManagedSettingsRestartWorker; readonly sourceId: string };
 }
 
-function parseConfigBytes(bytes: Buffer): SettingsJson {
-  const text = bytes.toString("utf8");
-  if (!Buffer.from(text).equals(bytes)) return blocked();
-  const value: unknown = JSON.parse(text.trim() ? text : "{}");
-  const json = record(value);
-  if (json === undefined || findDuplicateJsonKeyPaths(text.trim() ? text : "{}").length > 0) return blocked();
-  return json;
+interface ReviewedV2 extends Omit<Reviewed, "intent"> {
+  readonly intent: SettingsV2Intent;
+  readonly policy: string;
+  readonly inverseEffects: readonly SettingsV2Effect[];
+  readonly restartUnavailable: boolean;
 }
 
-export function createAgentSettingsService(input: OwnerInput): AgentSettingsService {
+export function createAgentSettingsService(input: OwnerInput): AgentSettingsService & { readonly v2: SettingsV2Service } {
   const processIdentity = { pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
   const envelope = { version: 1 as const, process: processIdentity };
   const secret = randomBytes(32);
@@ -83,6 +103,12 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
   const now = input.now ?? Date.now;
   const validate = configCandidateValidator({ cwd: input.cwd, env: input.env, configPath: input.configPath }, input.provenance, true);
   const receipts = new Map<string, Reviewed>();
+  const receiptsV2 = new Map<string, ReviewedV2>();
+  const expanded = expandedSettingsRegistry(token);
+  const platform = input.policy?.account?.platform ?? process.platform;
+  const desktopSupported = input.policy?.desktopSupported ?? (platform === "darwin");
+  const policyInput = { cwd: input.cwd, configPath: input.configPath, env: input.env, ...input.policy };
+  const loadedSandbox = () => input.policy?.loadedSandbox?.();
   const path = resolve(input.configPath);
   const source = async (): Promise<Source> => {
     if (input.current?.() === false) return conflict();
@@ -92,7 +118,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     try {
       const stat = await file.stat();
       const directory = await lstat(dir);
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_CONFIG_BYTES || (directory.mode & 0o022) !== 0
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_CONFIG_BYTES || (stat.mode & 0o022) !== 0 || (directory.mode & 0o022) !== 0
         || (process.getuid !== undefined && (stat.uid !== process.getuid() || directory.uid !== process.getuid()))) return blocked();
       const bytes = Buffer.alloc(stat.size + 1);
       let count = 0;
@@ -105,10 +131,10 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       if (count !== stat.size || stat.size !== after.size || stat.ino !== after.ino || stat.dev !== after.dev
         || stat.mtimeMs !== after.mtimeMs || stat.ctimeMs !== after.ctimeMs) return conflict();
       const durable = bytes.subarray(0, count);
-      return { json: parseConfigBytes(durable), digest: hash(durable) };
+      return { json: parseSettingsDocument(durable), digest: hash(durable) };
     } finally { await file.close(); }
   };
-  function identity(request: AgentSettingsPreviewInput | { readonly process: AgentSettingsPreviewInput["process"] }): void {
+  function identity(request: { readonly process: AgentSettingsPreviewInput["process"] }): void {
     if (!equal(request.process, processIdentity) || input.current?.() === false) conflict();
   }
   function catalogScope(base: SettingsJson) {
@@ -143,7 +169,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     };
     return { durable, definitions, stale, eligible, canonical, hasDiscoveredRoute };
   }
-  async function undoBase(base: Source) {
+  async function undoBase(base: Source, version: 1 | 2 = 1) {
     const backupPath = `${path}.bak`;
     const stat = await lstat(backupPath).catch(() => undefined);
     if (stat === undefined) return { reason: "missing" as const };
@@ -155,9 +181,11 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     const bytes = Buffer.from(slot.backup.previousBase64, "base64");
     if (hash(bytes) === base.digest || bytes.length > MAX_CONFIG_BYTES) return { reason: "invalid" as const };
     try {
-      const json = parseConfigBytes(bytes);
+      const json = parseSettingsDocument(bytes);
       if (!equal(plugins(base.json), plugins(json))) return { reason: "plugin-declarations-changed" as const };
-      return { reason: "eligible" as const, json, bytes, backupDigest: slot.digest };
+      const legacy = await evaluateSettingsInverse(base.json, json, policyInput, { legacy: true });
+      if (version === 1 && legacy.kind === "requires-v2-review") return { reason: "invalid" as const };
+      return { reason: "eligible" as const, json, bytes, backupDigest: slot.digest, requiresReview: legacy.kind === "requires-v2-review" };
     } catch { return { reason: "invalid" as const }; }
   }
   function evaluate(base: Source, edits: readonly AgentSettingsEdit[]): Candidate {
@@ -319,8 +347,247 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       return fail(mode === "save" ? "agent_settings_outcome_unknown" : "agent_settings_unavailable");
     }
   };
+  const saveBase = async (reviewed: Pick<Reviewed, "digest">) => {
+    const base = await source().catch((error: unknown) => { if (error instanceof AgentSettingsError) throw error; return conflict(); });
+    if (base.digest !== reviewed.digest) return conflict();
+    return base;
+  };
+  const saveGuard = (base: Source) => ({ expectedVersion: base.digest, log: input.log ?? console.info });
+  const writeEdit = async (base: Source, reviewed: Reviewed, edits: readonly AgentSettingsEdit[], commit?: GuardedSettingsJsonWrite["commit"]) => {
+    const initial = evaluate(base, edits);
+    if (initial.issues.length || hash(serialized(initial.json)) !== reviewed.result || !equal(initial.warnings, reviewed.effects)) return conflict();
+    return await writeSettingsJson({ path, patch: initial.patch, guarded: { ...saveGuard(base),
+      ...(commit === undefined ? {} : { commit }),
+      validate: async (json, candidatePath) => {
+        const current = await source();
+        if (current.digest !== base.digest || hash(serialized(json)) !== reviewed.result) return conflict();
+        const next = evaluate(current, edits);
+        if (next.issues.length || !equal(next.warnings, reviewed.effects)) return conflict();
+        commit?.signal.throwIfAborted();
+        await checkHeld(current, candidatePath, json, reviewed);
+      },
+    } });
+  };
   let busy = false;
+  const managed = input.managedRestart;
+  const scopedToken = (receipt: string) => token("v2-receipt", receipt);
+  const v2Envelope = { version: 2 as const, process: processIdentity };
+  async function v2Candidate(base: Source, intent: Exclude<SettingsV2Intent, { kind: "undo" }>) {
+    const issues: SettingsV2Issue[] = [];
+    let edits: readonly SettingsV2Edit[];
+    if (intent.kind === "subagents-enable") {
+      const config = resolveJsonMonoAgentConfig({ cwd: input.cwd, json: base.json });
+      if (isAgentToolDenied(config.tools.disallowedTools)) issues.push({ code: "needs-agent-tools", field: "subagents.enabled" });
+      const allow = withRequiredSetupTools(config.tools.allowedTools, ["Agent"]);
+      edits = [{ kind: "set", field: "subagents.enabled", value: true },
+        ...(allow === config.tools.allowedTools ? [] : [{ kind: "set" as const, field: "tools.allowedTools" as const, value: allow }])];
+    } else edits = intent.edits;
+    const v1 = evaluate(base, intent.kind === "edit" ? intent.basic : []);
+    const v2 = expanded.evaluate(v1.json, base.digest, edits, input.loaded, desktopSupported, platform);
+    const patch = { ...v1.patch, ...v2.patch };
+    return { patch, json: v2.candidate, changes: v2.changes, basicChanges: v1.changes,
+      warnings: v1.warnings, basicIssues: v1.issues.slice(0, AGENT_SETTINGS_MAX_EDITS - 1), issues: [...issues, ...v2.issues].slice(0, AGENT_SETTINGS_MAX_EDITS) };
+  }
+  async function v2Policy(base: Source, candidate: SettingsJson, undo: boolean) {
+    if (!equal(plugins(base.json), plugins(candidate))) return blocked();
+    const state = loadedSandbox();
+    const options = state === undefined ? {} : { loadedSandbox: state };
+    if (undo) {
+      const inverse = await evaluateSettingsInverse(base.json, candidate, policyInput, options);
+      if (inverse.kind !== "reviewed") return blocked();
+      return inverse;
+    }
+    return await evaluateSettingsPolicy(base.json, candidate, policyInput, options);
+  }
+  function candidateIssues(baseForCatalog: SettingsJson, policy: Awaited<ReturnType<typeof v2Policy>>, changed: readonly { readonly field: string }[]) {
+    const ids = new Set(changed.map(({ field }) => field));
+    const issues: SettingsV2Issue[] = [];
+    const { before, after } = policy;
+    if (ids.has("subagents.enabled") && after.subagents?.enabled && !isAgentToolAllowed(after.tools.allowedTools, after.tools.disallowedTools)) {
+      issues.push({ code: "needs-agent-tools", field: "subagents.enabled" });
+    }
+    if (ids.has("subagents.instances.enabled") && after.subagents?.instances?.enabled && !persistentSubagentsEnabled(after)) {
+      issues.push({ code: "needs-agent-tools", field: "subagents.instances.enabled" });
+    }
+    const eligible = catalogScope(baseForCatalog);
+    for (const [field, rows, prior] of [["subagents.definitions", after.subagents?.definitions, before.subagents?.definitions],
+      ["subagents.models", after.subagents?.models, before.subagents?.models]] as const) {
+      if (!ids.has(field)) continue;
+      if (rows?.some((row) => row.model !== undefined && !prior?.some((old) => equal(old.model, row.model))
+        && (eligible.stale || !eligible.eligible.includes(row.model.provider) || input.catalog.lookup(row.model) === undefined || input.catalog.isEmbeddingOnly(row.model)))) {
+        issues.push({ code: "model-unavailable", field });
+      }
+    }
+    return issues;
+  }
+  const v2 = {
+    groups: SETTINGS_V2_GROUPS,
+    read: (group: SettingsV2Group) => sanitized("read", async () => {
+      const base = await source();
+      const backup = await undoBase(base, 2);
+      const mcpPath = lookup(base.json, "tools.mcpConfigPath");
+      const mcp = typeof mcpPath === "string" && group !== "sandbox" ? input.policy?.loadedMcp?.(resolve(input.cwd, mcpPath.trim())) : undefined;
+      const fields = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group)
+        .map((id) => {
+          const field = expanded.project(id, base.json, base.digest, input.loaded, desktopSupported, platform);
+          if (field.unavailable === undefined && mcpPath !== undefined && mcp === undefined
+              && (id === "tools.mcpRequestContextServers" || id === "tools.continuationServers")) {
+            return { ...field, unavailable: { code: "mcp-unavailable" as const } };
+          }
+          return field;
+        });
+      const names = (values: readonly string[], pattern: RegExp, max: number) => [...new Set(values.filter((name) => pattern.test(name)))].slice(0, max);
+      const observed = input.policy?.toolNames?.();
+      const roster = observed === undefined ? undefined : names(observed, /^[a-zA-Z0-9._-]{1,128}$/u, 128);
+      const inventory = toolInventory(input.loaded, roster);
+      const mcpServers = (mcp ?? []).filter(({ name }) => name.length <= 128).slice(0, 32).map(({ name, transport }) => ({ name, transport }));
+      const peers = group !== "delegation" ? [] : names(await input.policy?.peerIdentities?.().catch(() => []) ?? [], /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u, 128);
+      const sandbox = group !== "sandbox" ? undefined : await (async () => {
+        const running = sandboxProjection(input.loaded,
+          await (input.policy?.sandboxBoundary ?? inspectEffectiveSandboxBoundary)(input.loaded, policyInput).catch(() => fail("agent_settings_unavailable")), loadedSandbox());
+        // Keep the actual loaded boundary separate from the durable settings.
+        // An invalid hand-edit must still let the individual fields report
+        // their invalid/opaque state, including the repairable fallback pair.
+        const workspace = input.loaded.runtime.workspace;
+        let saved: MonoAgentConfig["sandbox"];
+        try { saved = readSandboxConfig(base.json.sandbox, workspace); }
+        catch {
+          const mode = lookup(base.json, "sandbox.mode") === "off" ? "off" : "native";
+          saved = readSandboxConfig({ mode }, workspace);
+        }
+        const configured: "native" | "off" | "omitted" = saved?.mode ?? "omitted";
+        return { ...running, configured, ...(running.configured === configured ? {} : { loadedMode: running.configured }),
+          network: saved?.network.mode ?? "all", fallback: saved?.fallback ?? "fail-closed" };
+      })();
+      const result = { ...v2Envelope, group, revision: revision(base.digest), fields, ...inventory, mcpServers, peers,
+        undo: backup.reason === "eligible" && backup.requiresReview ? "requires-v2-review" as const : backup.reason,
+        ...(sandbox === undefined ? {} : { sandbox }) };
+      if (Buffer.byteLength(JSON.stringify(result)) > SETTINGS_V2_RESPONSE_BYTES) return fail("agent_settings_response_too_large");
+      if ((await source()).digest !== base.digest) return conflict();
+      return result;
+    }),
+    preview: (raw) => sanitized("preview", async (): Promise<SettingsV2Preview> => {
+      const request = parseSettingsV2PreviewInput(raw);
+      identity(request);
+      if (busy) return conflict();
+      busy = true;
+      try {
+        const base = await source(), rev = revision(base.digest);
+        if (request.revision !== rev) return conflict();
+        const header = { ...v2Envelope, revision: rev, intent: request.intent.kind,
+          changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [] };
+        const refuse = (code: SettingsV2Issue["code"]): SettingsV2Preview => ({ ...header, kind: "blocked", issues: [{ code }] });
+        const undo = request.intent.kind === "undo" ? await undoBase(base, 2) : undefined;
+        if (undo !== undefined && undo.reason !== "eligible") return refuse(undo.reason === "plugin-declarations-changed" ? undo.reason : "undo-unavailable");
+        const draft = request.intent.kind === "undo" ? undefined : await v2Candidate(base, request.intent);
+        const summary = draft === undefined ? header : { ...header, changes: draft.changes, basicChanges: draft.basicChanges, warnings: draft.warnings, basicIssues: draft.basicIssues, issues: draft.issues };
+        if (draft && (draft.issues.length || draft.basicIssues.length)) {
+          const response = { ...summary, kind: "blocked" as const, warnings: [] };
+          return Buffer.byteLength(JSON.stringify(response)) > SETTINGS_V2_RESPONSE_BYTES ? refuse("response-too-large") : response;
+        }
+        if (draft && equal(draft.json, base.json)) return { ...header, kind: "no-op" };
+        if (draft && draft.changes.length + draft.basicChanges.length > AGENT_SETTINGS_MAX_EDITS) return refuse("collection-too-large");
+        if (draft && !draft.changes.length && !draft.basicChanges.length) return refuse("invalid-value");
+        const candidate = undo?.json ?? draft!.json;
+        let policy: Awaited<ReturnType<typeof v2Policy>>, bytes: string | Buffer, dependencies: string;
+        try {
+          policy = await v2Policy(base, candidate, undo !== undefined);
+          const issues = [...policy.mcpIssues, ...(undo === undefined ? candidateIssues(base.json, policy, draft?.changes ?? []) : [])];
+          if (issues.length) return { ...header, kind: "blocked", issues };
+          bytes = undo?.bytes ?? serialized(candidate);
+          dependencies = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath, catalogScope(undo === undefined ? base.json : candidate).hasDiscoveredRoute, policy.files, policy.retained));
+          const checked = await v2Policy(base, candidate, undo !== undefined);
+          if (checked.dependencies !== policy.dependencies || !equal(checked.effects, policy.effects)) return conflict();
+        } catch (error) {
+          if (error instanceof AgentSettingsError && error.code === "agent_settings_conflict") throw error;
+          return refuse(error instanceof UnsafeSettingsPath ? "unsafe-path" : "candidate-invalid");
+        }
+        const expires = now() + RECEIPT_MS;
+        const receipt = scopedToken(randomBytes(32).toString("hex"));
+        const changes = undo ? SETTINGS_V2_FIELD_IDS.filter((id) => !equal(lookup(base.json, id), lookup(candidate, id)))
+          .map((id) => ({ field: id, before: expanded.value(id, base.json, base.digest), after: expanded.value(id, candidate, undo.backupDigest) })) : summary.changes;
+        const basicChanges = undo ? AGENT_SETTINGS_FIELD_IDS.flatMap((id): AgentSettingsChange[] => {
+          const project = (json: SettingsJson, digest: string) => id === "runtime.fallbacks"
+            ? projectFallbacks(json, handles(digest), catalogScope(json).canonical) : projectedScalar(id, json);
+          const prior = project(base.json, base.digest), after = project(candidate, undo.backupDigest);
+          const equalValue = id === "runtime.fallbacks" ? equal(rawFallbacks(base.json), rawFallbacks(candidate)) : equal(prior, after);
+          return equalValue ? [] : [{ field: id, before: prior, after } as AgentSettingsChange];
+        }) : summary.basicChanges;
+        if (basicChanges.length + changes.length > AGENT_SETTINGS_MAX_EDITS) return refuse("collection-too-large");
+        const result = { ...summary, changes, basicChanges, kind: "ready", receipt, expiresAt: new Date(expires).toISOString(), effects: policy.effects, ...(policy.sandbox === undefined ? {} : { sandbox: policy.sandbox }),
+          ...(policy.mcpBindingChanged ? { restartUnavailable: "mcp-binding-changed" as const } : policy.promptBindingChanged ? { restartUnavailable: "prompt-binding-changed" as const } : {}) } as const;
+        if (Buffer.byteLength(JSON.stringify(result)) > SETTINGS_V2_RESPONSE_BYTES) return refuse("response-too-large");
+        if ((await source()).digest !== base.digest) return conflict();
+        // Receipts retain only the reviewed draft in memory, never in the browser's storage or a durable record.
+        for (const [key, value] of receiptsV2) if (value.expires <= now()) receiptsV2.delete(key);
+        if (receiptsV2.size >= MAX_RECEIPTS) receiptsV2.delete(receiptsV2.keys().next().value!);
+        receiptsV2.set(receipt, { digest: base.digest, intent: request.intent, dependencies, result: hash(bytes), effects: result.warnings,
+          policy: policy.dependencies, inverseEffects: result.effects, expires, changeCount: result.changes.length + result.basicChanges.length,
+          restartUnavailable: policy.mcpBindingChanged || policy.promptBindingChanged, ...(undo === undefined ? {} : { backupDigest: undo.backupDigest }) });
+        return result;
+      } finally { busy = false; }
+    }),
+    save: (raw) => sanitized("save", async () => {
+      const request = parseSettingsV2SaveInput(raw);
+      identity(request);
+      if (busy) return conflict();
+      const reviewed = receiptsV2.get(request.receipt);
+      receiptsV2.delete(request.receipt);
+      if (reviewed === undefined || reviewed.expires <= now()) return fail("agent_settings_expired");
+      busy = true;
+      try {
+        const saved = await publishV2(reviewed);
+        return { ...v2Envelope, kind: reviewed.intent.kind === "undo" ? "undone" : "saved", revision: revision(saved.version), apply: "next-start" };
+      } finally { busy = false; }
+    }),
+    ...(managed?.worker.authority.prepareHeld === undefined ? {} : {
+      saveAndRestart: (raw, context) => sanitized("save", async () => {
+        const request = parseSettingsV2RestartInput(raw);
+        identity(request);
+        if (busy) return conflict();
+        const reviewed = receiptsV2.get(request.receipt);
+        if (reviewed === undefined || reviewed.expires <= now()) return fail("agent_settings_expired");
+        if (reviewed.intent.kind === "undo" || reviewed.changeCount === 0 || reviewed.restartUnavailable) return blocked();
+        busy = true;
+        try {
+          const result = await saveAndRestartManagedSettings({ ...managed, configPath: path, request: { ...request, version: 1 }, context, reviewVersion: 2,
+            reviewedRevision: revision(reviewed.digest), reviewExpires: reviewed.expires, changeCount: reviewed.changeCount,
+            current: () => input.current?.() !== false,
+            save: async (commit) => { receiptsV2.delete(request.receipt); await publishV2(reviewed, commit); } });
+          return { ...result, version: 2 as const };
+        } finally { busy = false; }
+      }),
+    }),
+  } satisfies SettingsV2Service;
+  async function publishV2(reviewed: ReviewedV2, commit?: GuardedSettingsJsonWrite["commit"]) {
+    const base = await saveBase(reviewed);
+    const undo = reviewed.intent.kind === "undo" ? await undoBase(base, 2) : undefined;
+    const held = async (candidate: SettingsJson, candidatePath: string) => {
+      const current = await saveBase(reviewed);
+      const attest = async () => {
+        const policy = await v2Policy(current, candidate, undo !== undefined).catch(conflict);
+        if (policy.dependencies !== reviewed.policy || !equal(policy.effects, reviewed.inverseEffects)) return conflict();
+        return policy;
+      };
+      if (undo === undefined && hash(serialized(candidate)) !== reviewed.result) return conflict();
+      const policy = await attest();
+      if (policy.mcpIssues.length) return conflict();
+      if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent)).changes).length) return conflict();
+      const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files, policy.retained).catch(blocked);
+      await attest();
+      if (evidence !== reviewed.dependencies || input.current?.() === false || now() >= reviewed.expires) return conflict();
+      commit?.signal.throwIfAborted();
+    };
+    if (reviewed.intent.kind === "undo") {
+      if (!undo || undo.reason !== "eligible" || undo.backupDigest !== reviewed.backupDigest || hash(undo.bytes) !== reviewed.result) return conflict();
+      return await restoreGuardedSettingsJson(path, undo.bytes, { ...saveGuard(base), expectedBackupDigest: undo.backupDigest, validate: held });
+    }
+    const draft = await v2Candidate(base, reviewed.intent);
+    if (draft.issues.length || draft.basicIssues.length || hash(serialized(draft.json)) !== reviewed.result || !equal(draft.warnings, reviewed.effects)) return conflict();
+    return await writeSettingsJson({ path, patch: draft.patch, guarded: { ...saveGuard(base), ...(commit === undefined ? {} : { commit }), validate: held } });
+  }
   return {
+    v2,
     read: () => sanitized("read", async () => {
       const base = await source();
       const scope = catalogScope(base.json);
@@ -360,7 +627,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         if (Buffer.byteLength(JSON.stringify(result)) > AGENT_SETTINGS_RESPONSE_BYTES) return refusal("candidate-invalid");
         for (const [key, value] of receipts) if (value.expires <= now()) receipts.delete(key);
         if (receipts.size >= MAX_RECEIPTS) receipts.delete(receipts.keys().next().value!);
-        receipts.set(receipt, { digest: base.digest, intent: request.intent, dependencies, result: hash(bytes), effects: warnings, expires,
+        receipts.set(receipt, { digest: base.digest, intent: request.intent, dependencies, result: hash(bytes), effects: warnings, expires, changeCount: result.changes.length,
           ...(undo === undefined ? {} : { backupDigest: undo.backupDigest }) });
         return result;
       } finally { busy = false; }
@@ -374,30 +641,39 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       if (reviewed === undefined || reviewed.expires <= now()) return fail("agent_settings_expired");
       busy = true;
       try {
-        const base = await source().catch((error: unknown) => { if (error instanceof AgentSettingsError) throw error; return conflict(); });
-        if (base.digest !== reviewed.digest) return conflict();
-        const guard = { expectedVersion: base.digest, log: input.log ?? console.info };
+        const base = await saveBase(reviewed);
         if (reviewed.intent.kind === "undo") {
           const undo = await undoBase(base);
           if (undo.reason !== "eligible" || undo.backupDigest !== reviewed.backupDigest || hash(undo.bytes) !== reviewed.result) return conflict();
-          const restored = await restoreGuardedSettingsJson(path, undo.bytes, { ...guard, expectedBackupDigest: undo.backupDigest,
+          const restored = await restoreGuardedSettingsJson(path, undo.bytes, { ...saveGuard(base), expectedBackupDigest: undo.backupDigest,
             validate: async (json, candidatePath) => checkHeld(base, candidatePath, json, reviewed) });
           return { ...envelope, kind: "undone", revision: revision(restored.version), apply: "next-start" };
         }
-        const edits = reviewed.intent.edits;
-        const initial = evaluate(base, edits);
-        if (initial.issues.length || hash(serialized(initial.json)) !== reviewed.result || !equal(initial.warnings, reviewed.effects)) return conflict();
-        const saved = await writeSettingsJson({ path, patch: initial.patch, guarded: { ...guard,
-          validate: async (json, candidatePath) => {
-            const current = await source();
-            if (current.digest !== base.digest || hash(serialized(json)) !== reviewed.result) return conflict();
-            const next = evaluate(current, edits);
-            if (next.issues.length || !equal(next.warnings, reviewed.effects)) return conflict();
-            await checkHeld(current, candidatePath, json, reviewed);
-          },
-        } });
+        const saved = await writeEdit(base, reviewed, reviewed.intent.edits);
         return { ...envelope, kind: "saved", revision: revision(saved.version), apply: "next-start" };
       } finally { busy = false; }
+    }),
+    ...(managed?.worker.authority.prepareHeld === undefined ? {} : {
+      saveAndRestart: (raw, context) => sanitized("save", async () => {
+        const request = parseAgentSettingsSaveAndRestartInput(raw);
+        identity(request);
+        if (busy) return conflict();
+        const reviewed = receipts.get(request.receipt);
+        if (reviewed === undefined || reviewed.expires <= now()) return fail("agent_settings_expired");
+        if (reviewed.intent.kind !== "edit" || reviewed.changeCount === 0) return conflict();
+        const edits = reviewed.intent.edits;
+        busy = true;
+        try {
+          return await saveAndRestartManagedSettings({ ...managed, configPath: path, request, context,
+            reviewedRevision: revision(reviewed.digest), reviewExpires: reviewed.expires, changeCount: reviewed.changeCount,
+            current: () => input.current?.() !== false,
+            save: async (commit) => {
+              receipts.delete(request.receipt);
+              await writeEdit(await saveBase(reviewed), reviewed, edits, commit);
+            },
+          });
+        } finally { busy = false; }
+      }),
     }),
   };
 }

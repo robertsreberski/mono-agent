@@ -98,7 +98,7 @@ function ManualSetup({ node, open, onOpen }: { readonly node: CapabilityNode; re
 }
 
 function Field({ field, control }: { readonly field: CapabilityField; readonly control: ReactNode }) {
-  if (field.disposition === "setting" && control != null) return control;
+  if ((field.disposition === "setting" || field.disposition === "expanded") && control != null) return control;
   if (field.disposition === "action" || field.disposition === "credential") {
     // The existing controls own their labels, preview/status and form lifecycle.
     return control == null ? null : <div className="cap-field cap-field-control" data-slot={field.id}>{control}</div>;
@@ -169,7 +169,7 @@ export function CapabilityTree({ agent, groups, expansion = emptyExpansion, onOp
                 <h3 className="sr-only">{node.label}</h3>
                 <Disclosure id={id} className="cap-node" open={open} onOpen={onOpen} summary={<>
                   <span className="cap-node-copy"><span className="cap-node-title">{node.label}{node.rollup && <span className={`settings-chip ${node.rollup.endsWith("to fix") ? "is-danger" : "is-warning"}`}>{node.rollup}</span>}</span>
-                    {!open && node.state === "attention" && next ? next : <span className="settings-row-note" title={node.purpose}>{node.purpose}</span>}
+                    {!open && (node.state === "attention" || node.state === "unavailable") && next ? next : <span className="settings-row-note" title={node.purpose}>{node.purpose}</span>}
                   </span>
                   {node.pending ? <State state="pending" /> : <State state={node.state} />}
                 </>}>

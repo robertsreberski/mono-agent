@@ -211,6 +211,7 @@ export interface WebAgentSummary {
   readonly supportsCapabilitySetup?: true;
   readonly supportsCapabilityActions?: true;
   readonly agentSettingsVersion?: 1;
+  readonly agentSettingsV2Groups?: readonly import("@mono-agent/channel-operator/client").SettingsV2Group[];
   readonly supportsCredentialSetup?: true;
   readonly supportsProviderUsage?: true;
   readonly supportsProviderUsageRefresh?: true;
@@ -1604,13 +1605,13 @@ export interface WebHostUpdateStatus {
    * The effective console-started-update preference of the host's update
    * policy: true without a policy, and for an enrolled policy unless it sets
    * `"allowConsoleApply": false` (a legacy v1 policy's false is read as true);
-   * false for an invalid policy or one that enrolls another install. This
-   * version's console cannot start an update (`apply.available` is always
-   * false); updates run with `mono-agent update` on the host.
+   * false for an invalid policy or one that enrolls another install.
+   * Settings → Console → Updates can start an update when `apply.available`
+   * is true; the host checks authorization again on Apply.
    */
   readonly allowConsoleApply: boolean;
-  /** Always unavailable in this version; reasons explain why. */
-  readonly apply: { readonly available: false; readonly reasons: readonly { readonly code: string; readonly message: string }[] };
+  /** Whether this snapshot can be confirmed; the host checks again at admission. */
+  readonly apply: { readonly available: boolean; readonly reasons: readonly { readonly code: string; readonly message: string }[] };
 }
 export type WebHostUpdate =
   /** `not_managed`: foreground/standalone console or a platform without the update view. */
@@ -1625,6 +1626,62 @@ export interface WebHostUpdateCheckResult extends WebHostUpdateView {
   /** This refresh's error (fixed public text); the cached one is `update.status.error`. */
   readonly checkError: WebHostUpdateError | null;
 }
+/** Only a comparison against host-resolved state, never an update source or ref. */
+export type WebHostUpdateExpectedTarget = {
+  /** Full commit SHA (for stable: the peeled release tag commit). */
+  readonly commit: string;
+  readonly checkedAt: string;
+} & ({ readonly channel: "nightly" } | { readonly channel: "stable"; readonly version: string });
+
+export type WebHostUpdateSelection = { readonly all: true } | {
+  /** Opaque service IDs from the host status, not launchd labels. */
+  readonly agents: readonly string[];
+  readonly console: boolean;
+};
+
+export interface WebHostUpdateApplyRequest {
+  readonly confirmed: true;
+  readonly selection: WebHostUpdateSelection;
+  readonly expectedTarget: WebHostUpdateExpectedTarget;
+}
+
+export type WebHostUpdateApplyResult = { readonly result: "accepted"; readonly operationId: string }
+  | { readonly result: "nothing-to-do" };
+
+/** Adapter-only decision. Diagnostics are for redacted host logs, never the wire. */
+export type WebHostUpdateApplyDecision = (WebHostUpdateApplyResult | { readonly result: "uncertain" } | {
+  readonly result: "refused";
+  readonly code: "console_apply_disabled" | "console_apply_unsupported" | "update_target_changed"
+    | "update_in_progress" | "update_preflight_refused" | "update_not_started";
+  /** Fixed, path- and log-free public text. */
+  readonly message: string;
+}) & { readonly diagnostic?: unknown };
+
+export type WebHostUpdateServiceProgress = {
+  readonly id: string;
+  readonly kind: "agent" | "web-console";
+  readonly displayName: string;
+  readonly state: "pending" | "restarting" | "new" | "failed" | "not-running" | "on-target" | "skipped-managed-elsewhere" | "skipped-changed";
+};
+
+export interface WebHostUpdateOperation {
+  readonly operationId: string;
+  readonly target: { readonly channel: WebHostUpdateChannel; readonly commit: string; readonly version?: string };
+  readonly updatedAt: string;
+  readonly stage: "preparing" | "building" | "restarting-services" | "restarting-console";
+  readonly result: "active" | "succeeded" | "failed" | "interrupted";
+  /** Interrupted only: true until the host has reconciled the unfinished journal. */
+  readonly recoveryRequired?: boolean;
+  /** Owned service IDs to match against the roster for recovery from an earlier failed restart. */
+  readonly retryServiceIds?: readonly string[];
+  readonly services: readonly WebHostUpdateServiceProgress[];
+}
+
+export interface WebHostUpdateOperationView {
+  /** The latest operation on this install; the host retains one journal. */
+  readonly operation: WebHostUpdateOperation | null;
+}
+
 /** Injected by the console host. Must be single-flight and HTTP-safe. */
 export interface WebHostUpdateAdapter {
   /** Cached status: no network and no fetch. */
@@ -1632,6 +1689,10 @@ export interface WebHostUpdateAdapter {
   /** Explicit refresh, shared with any in-flight scheduled check. */
   check(): Promise<{ readonly update: WebHostUpdate; readonly checkError: WebHostUpdateError | null }>;
   checking(): boolean;
+  /** A rejection means no admission was attempted. Return `uncertain` when admission itself threw. */
+  apply?(request: WebHostUpdateApplyRequest): Promise<WebHostUpdateApplyDecision>;
+  /** Read the latest journal without mutating it. */
+  operation?(): Promise<WebHostUpdateOperation | "unreadable" | null>;
 }
 
 export type {
@@ -1639,3 +1700,5 @@ export type {
   AgentSettingsPreview as WebAgentSettingsPreview, AgentSettingsSaveInput as WebAgentSettingsSaveInput,
   AgentSettingsSaved as WebAgentSettingsSaved,
 } from "@mono-agent/channel-operator/client";
+
+export type { SettingsV2Snapshot, SettingsV2PreviewInput, SettingsV2Preview, SettingsV2SaveInput, SettingsV2Saved } from "@mono-agent/channel-operator/client";

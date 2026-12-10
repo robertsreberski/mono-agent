@@ -98,6 +98,16 @@ and never authorize restart. Requests use bounded, uncompressed JSON (32 KiB);
 responses are no-store, bounded to 96 KiB, and exclude raw diagnostics. The
 adapter never owns a config path or the backup. Older agents omit the claim.
 
+### Separately negotiated managed settings submission
+
+An app-owned managed macOS worker exposes `GET /v1/agent-settings/save-and-restart`
+with `{ version: 1, saveAndRestart: true }`. This only indicates protocol
+support; it does not reserve an operation or prove eligibility. A POST on the
+same route adds an operation ID to the v1 Save confirmation. An ID or a ready
+receipt alone cannot authorize a restart. The result separates committed Save
+from restart disposition; it carries no private evidence or approval. Operator
+info, the Save-only routes, and bare `/v1/restart` are unchanged. Foreground, embedded and Linux workers do not expose this protocol.
+
 ### Write-only credential setup
 
 An optional app-owned `CredentialSetupService` advertises
@@ -366,6 +376,7 @@ AGENT_SETTINGS_MAX_EDITS
 AGENT_SETTINGS_MAX_FALLBACKS
 AGENT_SETTINGS_REQUEST_BYTES
 AGENT_SETTINGS_RESPONSE_BYTES
+AGENT_SETTINGS_SAVE_AND_RESTART_CLAIM
 AgentSettingsAvailability
 AgentSettingsChange
 AgentSettingsEdit
@@ -384,6 +395,9 @@ AgentSettingsPreview
 AgentSettingsPreviewInput
 AgentSettingsProcess
 AgentSettingsRoute
+AgentSettingsSaveAndRestartContext
+AgentSettingsSaveAndRestartInput
+AgentSettingsSaveAndRestartResult
 AgentSettingsSaveInput
 AgentSettingsSaved
 AgentSettingsService
@@ -447,6 +461,43 @@ MAX_CRON_OPERATOR_SUMMARY_REPLY_PART_OUTCOMES
 MAX_FRAME_BYTES
 RedactedTuiAdapterConfig
 RequestToolEnvironmentConfig
+SETTINGS_V2_CLAIM
+SETTINGS_V2_EFFECTS
+SETTINGS_V2_EFFECT_TEXT
+SETTINGS_V2_FIELDS
+SETTINGS_V2_FIELD_IDS
+SETTINGS_V2_GROUPS
+SETTINGS_V2_MAX_ROWS
+SETTINGS_V2_PROMPT_BYTES
+SETTINGS_V2_REQUEST_BYTES
+SETTINGS_V2_RESPONSE_BYTES
+SettingsV2Capability
+SettingsV2Change
+SettingsV2Edit
+SettingsV2Effect
+SettingsV2EffectCode
+SettingsV2Field
+SettingsV2Group
+SettingsV2Intent
+SettingsV2Inventory
+SettingsV2Issue
+SettingsV2Preview
+SettingsV2PreviewInput
+SettingsV2Projection
+SettingsV2Prompt
+SettingsV2RestartInput
+SettingsV2RestartResult
+SettingsV2Row
+SettingsV2RowEdit
+SettingsV2Sandbox
+SettingsV2SandboxMode
+SettingsV2SaveInput
+SettingsV2Saved
+SettingsV2Scalar
+SettingsV2Service
+SettingsV2Snapshot
+SettingsV2Unavailable
+SettingsV2Value
 TUI_CONFIG_FIELDS
 TUI_WIRE_SCHEMA
 TuiAdapterConfig
@@ -458,6 +509,7 @@ TuiAdapterLogger
 TuiAdapterOptions
 TuiAdapterStartResult
 TuiCatalogModel
+TuiHeldRestartPreparation
 TuiModelCatalogPage
 TuiModelCatalogProvider
 TuiModelCatalogRequest
@@ -471,9 +523,12 @@ TuiSkillInfo
 TuiSkillRegistry
 TuiSkillUnavailableReason
 ValueByFieldV1
+isAgentSettingsOperationId
 loadTuiAdapterConfig
 parseAgentSettingsPreview
 parseAgentSettingsPreviewInput
+parseAgentSettingsSaveAndRestartInput
+parseAgentSettingsSaveAndRestartResult
 parseAgentSettingsSaveInput
 parseAgentSettingsSaved
 parseAgentSettingsSnapshot
@@ -487,7 +542,20 @@ parseCredentialRequest
 parseCredentialSaveRequest
 parseCredentialSaved
 parseCredentialSnapshot
+parseSettingsV2Edit
+parseSettingsV2Effects
+parseSettingsV2Group
+parseSettingsV2Groups
+parseSettingsV2Preview
+parseSettingsV2PreviewInput
+parseSettingsV2RestartInput
+parseSettingsV2RestartResult
+parseSettingsV2SaveInput
+parseSettingsV2Saved
+parseSettingsV2Snapshot
+parseSettingsV2Value
 redactTuiAdapterConfig
+settingsV2Rows
 startTuiAdapter
 ```
 
@@ -502,6 +570,7 @@ AGENT_SETTINGS_MAX_EDITS
 AGENT_SETTINGS_MAX_FALLBACKS
 AGENT_SETTINGS_REQUEST_BYTES
 AGENT_SETTINGS_RESPONSE_BYTES
+AGENT_SETTINGS_SAVE_AND_RESTART_CLAIM
 AgentSettingsAvailability
 AgentSettingsChange
 AgentSettingsEdit
@@ -520,6 +589,9 @@ AgentSettingsPreview
 AgentSettingsPreviewInput
 AgentSettingsProcess
 AgentSettingsRoute
+AgentSettingsSaveAndRestartContext
+AgentSettingsSaveAndRestartInput
+AgentSettingsSaveAndRestartResult
 AgentSettingsSaveInput
 AgentSettingsSaved
 AgentSettingsService
@@ -557,12 +629,52 @@ LEGACY_CREDENTIAL_CARDS
 MAX_CAPABILITY_ACTION_BYTES
 MAX_CAPABILITY_SETUP_BYTES
 OperatorStreamFrameTooLargeError
+SETTINGS_V2_CLAIM
+SETTINGS_V2_EFFECTS
+SETTINGS_V2_EFFECT_TEXT
+SETTINGS_V2_FIELDS
+SETTINGS_V2_FIELD_IDS
+SETTINGS_V2_GROUPS
+SETTINGS_V2_MAX_ROWS
+SETTINGS_V2_PROMPT_BYTES
+SETTINGS_V2_REQUEST_BYTES
+SETTINGS_V2_RESPONSE_BYTES
+SettingsV2Capability
+SettingsV2Change
+SettingsV2Edit
+SettingsV2Effect
+SettingsV2EffectCode
+SettingsV2Field
+SettingsV2Group
+SettingsV2Intent
+SettingsV2Inventory
+SettingsV2Issue
+SettingsV2Preview
+SettingsV2PreviewInput
+SettingsV2Projection
+SettingsV2Prompt
+SettingsV2RestartInput
+SettingsV2RestartResult
+SettingsV2Row
+SettingsV2RowEdit
+SettingsV2Sandbox
+SettingsV2SandboxMode
+SettingsV2SaveInput
+SettingsV2Saved
+SettingsV2Scalar
+SettingsV2Service
+SettingsV2Snapshot
+SettingsV2Unavailable
+SettingsV2Value
 ValueByFieldV1
 fetchLongLivedHostWake
 fetchLongLivedTurn
+isAgentSettingsOperationId
 operatorResponseFromFinishFrame
 parseAgentSettingsPreview
 parseAgentSettingsPreviewInput
+parseAgentSettingsSaveAndRestartInput
+parseAgentSettingsSaveAndRestartResult
 parseAgentSettingsSaveInput
 parseAgentSettingsSaved
 parseAgentSettingsSnapshot
@@ -576,7 +688,20 @@ parseCredentialRequest
 parseCredentialSaveRequest
 parseCredentialSaved
 parseCredentialSnapshot
+parseSettingsV2Edit
+parseSettingsV2Effects
+parseSettingsV2Group
+parseSettingsV2Groups
+parseSettingsV2Preview
+parseSettingsV2PreviewInput
+parseSettingsV2RestartInput
+parseSettingsV2RestartResult
+parseSettingsV2SaveInput
+parseSettingsV2Saved
+parseSettingsV2Snapshot
+parseSettingsV2Value
 readOperatorStreamFrames
+settingsV2Rows
 ```
 
 <!-- public-api-inventory:end -->

@@ -46,6 +46,11 @@ export const APPLY_MAX_ROSTER = 256;
 export interface ApplyPlan {
   readonly schema: "mono-agent.update-apply-plan.v1";
   readonly operationId: string;
+  /**
+   * Pinned source kind. Absent: an ordinary `existing-checkout` (plans
+   * written before the managed clone have no such field and stay readable).
+   */
+  readonly sourceKind?: "updater-managed-clone";
   readonly checkoutPath: string;
   readonly checkoutIdentity: ApplyCheckoutIdentity;
   /** Canonical controller CLI of this install (the runner re-collects the roster with it). */
@@ -60,6 +65,13 @@ export interface ApplyPlan {
   readonly currentBranch: "main" | null;
   /** HEAD already equals the target and the marker attests it, clean. */
   readonly alreadyBuilt: boolean;
+  /**
+   * Managed clone, nightly, from a detached release only: the checkout is
+   * attached to local `main` at the target in one step. `from` is the local
+   * `main` the preflight proved can fast-forward to the target (null: no
+   * local `main` yet). Even at the same SHA this is work, never nothing-to-do.
+   */
+  readonly reattachMain?: { readonly from: string | null };
   readonly tools: ApplyPlanTools;
   readonly cohort: readonly ApplyPlanService[];
   readonly managedElsewhere: readonly string[];
@@ -98,6 +110,13 @@ export function selectedCutoverServices(plan: Pick<ApplyPlan, "cohort" | "select
   return [...ordered, ...web];
 }
 
+/** Failed prior cutovers may have left selected agents or the selected console stopped. */
+export function selectedApplyRetryLabels(plan: Pick<ApplyPlan, "cohort" | "selection" | "retry">): readonly string[] {
+  const consoleLabels = new Set(plan.cohort.filter((service) => service.kind === "web-console").map((service) => service.label));
+  return (plan.retry ?? []).filter((label) => consoleLabels.has(label)
+    ? plan.selection.console : plan.selection.agents === "all" || plan.selection.agents.includes(label));
+}
+
 // SHA-1 or SHA-256 object names (the journal uses the same rule).
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -122,7 +141,7 @@ export function parseApplyPlan(value: unknown): ApplyPlan | string {
   if (!isObject(value) || !exactKeys(value, [
     "schema", "operationId", "checkoutPath", "checkoutIdentity", "controllerCli", "channel", "targetCommit", "currentCommit", "currentBranch",
     "alreadyBuilt", "tools", "cohort", "managedElsewhere", "notRunning", "selection",
-  ], ["targetVersion", "retry"])) return "the apply plan has unexpected fields";
+  ], ["targetVersion", "retry", "sourceKind", "reattachMain"])) return "the apply plan has unexpected fields";
   if (value.schema !== "mono-agent.update-apply-plan.v1") return "the apply plan schema is unsupported";
   if (typeof value.operationId !== "string" || !/^[A-Za-z0-9_-]{8,128}$/u.test(value.operationId)) return "the plan operation id is invalid";
   if (!isCanonicalPath(value.checkoutPath)) return "the plan checkout is not canonical";
@@ -140,6 +159,13 @@ export function parseApplyPlan(value: unknown): ApplyPlan | string {
   }
   if (value.currentBranch !== "main" && value.currentBranch !== null) return "the plan branch is invalid";
   if (typeof value.alreadyBuilt !== "boolean") return "the plan build state is invalid";
+  if (value.sourceKind !== undefined && value.sourceKind !== "updater-managed-clone") return "the plan source kind is invalid";
+  if (value.reattachMain !== undefined) {
+    const reattach = value.reattachMain;
+    if (value.sourceKind !== "updater-managed-clone" || value.channel !== "nightly" || value.currentBranch !== null
+      || !isObject(reattach) || !exactKeys(reattach, ["from"])
+      || !(reattach.from === null || (typeof reattach.from === "string" && COMMIT.test(reattach.from)))) return "the plan reattach is invalid";
+  }
   const tools = value.tools;
   if (!isObject(tools) || !exactKeys(tools, ["node", "pnpm", "pnpmVersion", "git"])
     || !isCanonicalPath(tools.node) || !isCanonicalPath(tools.git)

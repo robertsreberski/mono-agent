@@ -1,0 +1,393 @@
+import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { readSettingsJson, writeSettingsJson } from "@mono-agent/contracts";
+import type { TraceSourceListItem } from "@mono-agent/observability";
+import { resolveApprovedBackgroundSnapshot } from "../service/background/approved-background-snapshot.js";
+import { captureDurableBackgroundInputs, encodeBackgroundSnapshot } from "../service/background/background-snapshot.js";
+import { acquireBackgroundWorkerLease } from "../service/background/background-worker-lease.js";
+import { managedLaunchdLogMaintenanceEnvironment } from "../service/background/target.js";
+import { buildLaunchdMaintenanceProgramArguments, buildLaunchdProgramArguments, deriveLaunchdLabel, deriveLaunchdMaintenanceLabel, launchdMaintenanceEntrypointPathForCli, launchdPathsFor } from "../service/launchd/launchd.js";
+import { createManagedSettingsController } from "../service/launchd/managed-settings-controller.js";
+import { withManagedSettingsLifecycle } from "../service/launchd/managed-settings-lifecycle.js";
+import { managedSettingsMaintenanceHeld, managedSettingsOperationWriter, readManagedSettingsOperation } from "../service/launchd/managed-settings-operation.js";
+import { attestManagedSettingsReady } from "../service/launchd/managed-settings-reconnect.js";
+import { withLaunchdMaintenanceControllerLock } from "../service/launchd/launchd-maintenance-gate.js";
+import { acquireFilesystemLifecycleLock } from "../service/launchd/launchd-lifecycle-lock.js";
+import { validateMonoAgentFolder } from "../doctor/doctor.js";
+
+import { runBackgroundCommand } from "../cli/commands/cli-background-command.js";
+import { runRestoreSettings } from "../cli/commands/cli-restore-settings-command.js";
+import { parseCliArgs } from "../cli/cli-args.js";
+import * as launchd from "../service/launchd/launchd.js";
+import * as preflight from "../service/start-preflight.js";
+import * as background from "../service/background/background.js";
+import * as depsModule from "../service/background/deps.js";
+import * as snapshots from "../service/background/background-snapshot.js";
+
+const state = vi.hoisted(() => ({ home: "", refuseRename: "" }));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, rename: async (from: string, to: string) => {
+    if (to === state.refuseRename) throw Object.assign(new Error("Fixture restore rename refused"), { code: "EIO" });
+    return await fs.rename(from, to);
+  } };
+});
+vi.mock("../host/account-home.js", () => ({ accountHomeDirectory: () => state.home }));
+vi.mock("../service/managed-runtime/managed-runtime-maintenance-entry.js", () => ({ readManagedRuntimeUpdateCapabilities: async () => ["managed-settings-operation-1"] }));
+vi.mock("../service/managed-runtime/background-runtime.js", async (original) => ({ ...await original<typeof import("../service/managed-runtime/background-runtime.js")>(), verifyManagedRuntimeLaunch: async () => ({ provenanceDetail: "test fixture" }) }));
+const roots: string[] = [];
+afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))); });
+
+async function setup(expanded = false, linkedBindings = false) {
+  const home = await realpath(await mkdtemp(join(linkedBindings ? await realpath(globalThis.process.cwd()) : tmpdir(), ".settings-recovery-"))); roots.push(home); state.home = home;
+  const path = join(home, "mono-agent.config.json");
+  let original = expanded ? ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" }, "sandbox": { "mode": "off" } }\n'
+    : ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" } }\n';
+  if (linkedBindings) {
+    await writeFile(join(home, "mcp.json"), '{"mcpServers":{"harbor":{"command":"fictional-driver"}}}', { mode: 0o600 });
+    await writeFile(join(home, "prompt.md"), "Fictional helper prompt.", { mode: 0o600 });
+    await symlink("mcp.json", join(home, "mcp-link.json"));
+    await symlink("prompt.md", join(home, "prompt-link.md"));
+    original = `${JSON.stringify({ ...JSON.parse(original), tools: { mcpConfigPath: "mcp-link.json", allowedTools: ["Read", "Agent"] },
+      subagents: { enabled: true, definitions: [{ name: "reviewer", description: "Fictional helper", promptPath: "prompt-link.md", allowedTools: ["Bash"], mcpServers: ["harbor"] }] } })}\n`;
+  }
+  await writeFile(path, original);
+  await writeFile(join(home, "IDENTITY.md"), "# Identity\nA fictional fixture.\n");
+  const label = deriveLaunchdLabel(path);
+  const helperLabel = deriveLaunchdMaintenanceLabel(label);
+  const paths = launchdPathsFor(label, home);
+  const managedRoot = dirname(paths.logDir);
+  const env = { PATH: "/usr/bin:/bin" };
+  const capture = () => captureDurableBackgroundInputs({ cwd: home, configPath: path, operationalEnvironment: env });
+  const originalSnapshot = (await capture()).snapshot;
+  const anchor = { label, managedRoot, configPath: path, encodedSnapshot: encodeBackgroundSnapshot(originalSnapshot), launchProof: "fixture-proof" };
+  const cli = "/runtime/dist/cli.js";
+  const buildWorkerArgs = (snapshot: string) => buildLaunchdProgramArguments({ label, cwd: home, nodePath: "/node", cliPath: cli, configPath: path, expectedBackgroundSnapshot: snapshot,
+    expectedManagedRuntimeLaunch: anchor.launchProof, environment: { ...env, MONO_AGENT_MANAGED_WORKER: "1" }, stdoutPath: paths.stdoutPath, stderrPath: paths.stderrPath });
+  let workerArgs = buildWorkerArgs(anchor.encodedSnapshot);
+  const helperArgs = buildLaunchdMaintenanceProgramArguments({ label: helperLabel, cwd: managedRoot, nodePath: "/node", cliPath: launchdMaintenanceEntrypointPathForCli(cli),
+    controllerCliPath: "/controller/cli.js", configPath: path, agentCwd: home, agentPath: env.PATH, expectedManagedRuntimeLaunch: anchor.launchProof,
+    environment: managedLaunchdLogMaintenanceEnvironment(env), calendarMinute: 0 });
+  const format = (args: readonly string[], dir: string, plist: string) => ["\tprogram = /usr/bin/env", `\tworking directory = ${dir}`, `\tpath = ${plist}`, "\targuments = {",
+    ...args.map((value) => `\t\t${value}`), "\t}", ""].join("\n");
+  let pid: number | undefined = 3141;
+  let unloaded = false;
+  let unloadedCode = 113;
+  let clock = Date.now();
+  const startedAt = new Date(clock - 1_000).toISOString();
+  const sourceId = "fixture-source";
+  const process = { pid, startedAt };
+  let sources: TraceSourceListItem[] = [{ schema: "agent-runtime.trace-source.v1", sourceId, label: "Harbor", pid, startedAt, status: "running", health: "running",
+    configPath: path, artifactDir: join(home, "artifacts"), updatedAt: new Date(clock).toISOString(), warnings: [],
+    metadata: { lifecycle: { startupCompleted: true }, backgroundSnapshot: originalSnapshot },
+  }];
+  const runner = vi.fn(async (args: readonly string[]) => unloaded && args[0] === "print"
+    ? { code: unloadedCode, stdout: "", stderr: unloadedCode === 113 ? "not loaded" : "could not inspect job" }
+    : ({ code: 0, stderr: "", stdout: args[0] !== "print" ? "" : args[1]?.endsWith(`/${helperLabel}`)
+    ? format(helperArgs, managedRoot, resolve(paths.launchAgentsDir, `${helperLabel}.plist`)) + "\tpid = 4999\n"
+    : format(workerArgs, home, paths.plistPath) + `\tstdout path = ${paths.stdoutPath}\n\tstderr path = ${paths.stderrPath}\n\tsemaphores = {\n\t\tsuccessful exit => 0\n\t}\n`
+      + (pid === undefined ? "\tstate = not running\n" : `\tstate = running\n\tpid = ${pid}\n`),
+  }));
+  const controller = createManagedSettingsController({ home, registryDir: home, runner, uid: 501, clock: () => clock, loadSources: async () => sources, isAlive: (value) => value === pid });
+  const id = "save-1";
+  const target = { label, paths };
+  expect(await controller.prepareSave(sourceId, id, { version: expanded ? 2 : 1, process, confirmed: true, receipt: "a".repeat(64), revision: "b".repeat(64), expiresAt: new Date(clock + 60_000).toISOString() })).toEqual({ available: true });
+  await withManagedSettingsLifecycle(target, async (held) => {
+    await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saving" });
+    await writeSettingsJson({ path, patch: linkedBindings ? { subagents: { definitions: [{ name: "reviewer", description: "Fictional helper", promptPath: "prompt-link.md", allowedTools: ["Read"], mcpServers: ["harbor"] }] } } : expanded ? { sandbox: { mode: "native", network: { mode: "none" } } } : { agent: { name: "Fixture startup failure" } }, guarded: { expectedVersion: (await readSettingsJson(path)).version,
+      validate: async () => undefined, commit: { signal: new AbortController().signal,
+        beforeBackup: ({ version, backupDigest }) => managedSettingsOperationWriter.checkpoint(held, id, { phase: "save_intent", intent: { configDigest: version, backupDigest, changeCount: 1 } }),
+        onPublished: () => undefined,
+      },
+    } });
+    const saved = (await capture()).snapshot;
+    await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saved", save: {
+      configDigest: (await readSettingsJson(path)).version, backupDigest: (await import("node:crypto")).createHash("sha256").update(await readFile(`${path}.bak`)).digest("hex"),
+      expectedConfigFingerprint: saved.configFingerprint, savedAt: new Date(clock).toISOString(), changeCount: 1,
+    } });
+    await managedSettingsOperationWriter.checkpoint(held, id, { phase: "dispatch_started", expectedConfigFingerprint: saved.configFingerprint, startedAt: new Date(clock).toISOString() });
+  });
+  return { home, path, original, id, anchor, sourceId, runner, controller, capture, target,
+    read: () => readManagedSettingsOperation(target),
+    loadSources: async () => sources,
+    stop: async () => {
+      await withManagedSettingsLifecycle(target, async (held) => {
+        // Simulate the proven terminal bootout of both jobs and plist removal;
+        // use the actual terminal path's hold-only checkpoint under its lock.
+        unloaded = true; pid = undefined; sources = [];
+        await managedSettingsOperationWriter.supersede(held, id);
+      });
+    },
+    setUnloadedCode: (code: number) => { unloadedCode = code; },
+    republishWorker: (snapshot: typeof originalSnapshot) => { workerArgs = buildWorkerArgs(encodeBackgroundSnapshot(snapshot)); },
+    advance: (ms: number) => { clock += ms; },
+    observe: (next: number | undefined) => { pid = next; sources = []; },
+    ready: (next: number, snapshot: typeof originalSnapshot, started: number | string = clock) => {
+      pid = next;
+      sources = [{ schema: "agent-runtime.trace-source.v1", sourceId, label: "Harbor", pid, startedAt: typeof started === "string" ? started : new Date(started).toISOString(), status: "running", health: "running",
+        configPath: path, artifactDir: join(home, "artifacts"), updatedAt: new Date(clock).toISOString(), warnings: [], metadata: { lifecycle: { startupCompleted: true }, backgroundSnapshot: snapshot },
+      }];
+    },
+  };
+}
+
+it("uses retained evidence and barrier plus lease for a simulated KeepAlive crash loop; restores and starts exactly once", async () => {
+  const f = await setup();
+  // Test-only failure after real built-in preflight and before binding an operator.
+  const startup = async () => {
+    const report = await validateMonoAgentFolder({ cwd: f.home, configPath: f.path, env: {}, builtInChannelsOnly: true, allowFilesystemWrites: false, liveness: false, subprocessProbes: false });
+    expect(report.structurallyValid).toBe(true);
+    if ((await readFile(f.path, "utf8")).includes("Fixture startup failure")) throw new Error("fixture failed before operator bind");
+  };
+  await expect(startup()).rejects.toThrow("fixture failed before operator bind");
+  f.observe(undefined);
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ restart: "unknown", reconnect: "not_running", recovery: { status: "available" } });
+  // A prior crash-loop incarnation must finish before the quiescence probe can
+  // take the real lease. A live successor PID may be parked at the barrier.
+  f.observe(2718);
+  const current = await acquireBackgroundWorkerLease(f.path, { homeDir: f.home });
+  expect(current).toBeDefined();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    timer = setTimeout(() => { void current?.release(); }, 250);
+    const preview = await f.controller.previewRestore(f.sourceId, f.id);
+    expect(preview.status).toBe("ready");
+    expect(f.runner.mock.calls.filter(([args]) => args[0] === "kickstart")).toHaveLength(0);
+    if (preview.status !== "ready") throw new Error("Expected a recoverable fixture");
+    expect(await f.controller.restore(f.sourceId, f.id, "restore-1", preview.receipt)).toEqual({ status: "available" });
+    expect(await readFile(f.path, "utf8")).toBe(f.original);
+    await expect(readFile(`${f.path}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(f.runner.mock.calls.filter(([args]) => args[0] === "kickstart").map(([args]) => args)).toEqual([["kickstart", `gui/501/${f.anchor.label}`]]);
+    await expect(startup()).resolves.toBeUndefined();
+    const effective = resolveApprovedBackgroundSnapshot(f.anchor);
+    f.advance(1_000); f.ready(2718, effective, Date.now() - 15_000);
+    expect(await f.controller.status(f.sourceId)).toMatchObject({ restore: { kind: "restored", start: "accepted", reconnect: "verified" } });
+    expect(managedSettingsMaintenanceHeld(await f.read())).toBe(false);
+    expect(await f.controller.restore(f.sourceId, f.id, "restore-2", preview.receipt)).toMatchObject({ status: "unavailable", reason: "already_used" });
+  } finally { if (timer !== undefined) clearTimeout(timer); await current?.release(); }
+});
+
+it("does not attest a ready replacement with the wrong fingerprint, even after the waiting window", async () => {
+  const f = await setup();
+  f.advance(121_000);
+  f.ready(2720, { ...(await f.capture()).snapshot, configFingerprint: "wrong-fingerprint" });
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ restart: "unknown", reconnect: "not_confirmed", recovery: { status: "unavailable", reason: "down_unverified" } });
+  f.ready(2720, (await f.capture()).snapshot);
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ restart: "unknown", reconnect: "verified" });
+});
+
+it("uses the owner fallback after the browser hold expires without requesting a start", async () => {
+  const f = await setup();
+  f.observe(undefined);
+  f.advance(86_400_001);
+  expect(await f.controller.previewRestore(f.sourceId, f.id)).toEqual({ status: "unavailable", reason: "hold_expired" });
+  const candidate = await f.controller.previewOwnerRestore(f.path);
+  if (candidate?.review.status !== "ready") throw new Error("Expected guarded owner recovery");
+  expect(await f.controller.restoreForOwner(candidate.sourceId, candidate.id, "terminal-restore", candidate.review.receipt)).toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
+  expect(f.runner.mock.calls.every(([args]) => args[0] === "print")).toBe(true);
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ restore: { id: "terminal-restore", kind: "restored", start: "not_requested" } });
+});
+
+
+it("clears only the maintenance hold on terminal stop and restores with the job unloaded", async () => {
+  const f = await setup();
+  await f.stop();
+  const stopped = await f.read();
+  expect(stopped).toMatchObject({ holdSuperseded: true, phase: "dispatch_started" });
+  expect(managedSettingsMaintenanceHeld(stopped)).toBe(false);
+  expect(await f.controller.previewRestore(f.sourceId, f.id)).toEqual({ status: "unavailable", reason: "hold_expired" });
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ reconnect: "not_confirmed", recovery: { status: "unavailable", reason: "owner_restore_only" } });
+  const candidate = await f.controller.previewOwnerRestore(f.path);
+  if (candidate?.review.status !== "ready") throw new Error("Expected restore-only review after terminal stop");
+  await expect(f.controller.restoreForOwner(candidate.sourceId, candidate.id, "owner-after-stop", candidate.review.receipt)).resolves.toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
+  expect(f.runner.mock.calls.every(([args]) => args[0] === "print")).toBe(true);
+});
+
+it("does not let a corrupt neighbour poison a verified record but refuses the requested label when corrupt", async () => {
+  const f = await setup();
+  const dir = join(f.anchor.managedRoot, "managed-settings-operations");
+  await writeFile(join(dir, "com.mono-agent.bad-neighbour.json"), "unknown record", { mode: 0o600 });
+  expect(await f.controller.status(f.sourceId, f.id)).toMatchObject({ id: f.id, save: { kind: "committed" } });
+  await writeFile(join(dir, `${f.anchor.label}.json`), "changed requested record");
+  await expect(f.controller.status(f.sourceId, f.id)).rejects.toThrow("operation state is unavailable");
+  expect(await f.controller.previewRestore(f.sourceId, f.id)).toEqual({ status: "unavailable", reason: "no_confirmed_save" });
+});
+
+it.each(["worker", "helper"] as const)("records ready evidence through %s without polling Console status", async (owner) => {
+  const f = await setup();
+  f.advance(1_000);
+  const snapshot = (await f.capture()).snapshot;
+  f.ready(2720, snapshot);
+  const dispatch = vi.fn(async () => 0);
+  if (owner === "worker") {
+    const confirm = () => withManagedSettingsLifecycle(f.target, (held) => attestManagedSettingsReady({ held, runner: f.runner, uid: 501,
+      ready: { sourceId: f.sourceId, pid: 2720, startedAt: new Date(Date.now() + 1_000).toISOString(), snapshot },
+    }));
+    const unlock = await acquireFilesystemLifecycleLock(f.target);
+    try { expect(await confirm()).toBeUndefined(); expect((await f.read())?.reconnected).toBeUndefined(); }
+    finally { await unlock?.(); }
+    expect(await confirm()).toBe(true);
+  } else {
+    const gate = {
+      runner: f.runner, getuid: () => 501, currentPid: () => 4999, isAlive: () => true,
+      acquireLifecycleLock: acquireFilesystemLifecycleLock, stderr: vi.fn(), loadReadySources: f.loadSources,
+    };
+    await expect(withLaunchdMaintenanceControllerLock(f.target, gate, dispatch, async () => {
+      throw new Error("fixture entrypoint proof refused");
+    })).rejects.toThrow("fixture entrypoint proof refused");
+    expect(await f.read()).not.toHaveProperty("reconnected");
+    expect(managedSettingsMaintenanceHeld(await f.read())).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
+    await expect(withLaunchdMaintenanceControllerLock(f.target, gate, dispatch)).resolves.toBe(0);
+    expect(await f.read()).not.toHaveProperty("reconnected");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await withLaunchdMaintenanceControllerLock(f.target, gate, dispatch, async () => {
+      expect(await f.read()).not.toHaveProperty("reconnected");
+    })).toBe(0);
+    expect(dispatch).toHaveBeenCalledOnce();
+  }
+  expect(await f.read()).toMatchObject({ reconnected: { operationId: f.id } });
+  expect(managedSettingsMaintenanceHeld(await f.read())).toBe(false);
+});
+
+it("retains recovery for a fresh confirmation after a definite pre-rename restore refusal", async () => {
+  const f = await setup(); f.observe(undefined);
+  const first = await f.controller.previewRestore(f.sourceId, f.id);
+  if (first.status !== "ready") throw new Error("Expected recovery review");
+  state.refuseRename = f.path;
+  try { expect(await f.controller.restore(f.sourceId, f.id, "restore-1", first.receipt)).toEqual({ status: "unavailable", reason: "restore_not_done" }); }
+  finally { state.refuseRename = ""; }
+  expect(await f.read()).toMatchObject({ restore: { phase: "restore_not_done" } });
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ save: { kind: "committed" }, restore: { kind: "not_done" }, recovery: { status: "available" } });
+  expect(await f.controller.restore(f.sourceId, f.id, "restore-2", first.receipt)).toEqual({ status: "unavailable", reason: "review_expired" });
+  const again = await f.controller.previewRestore(f.sourceId, f.id);
+  if (again.status !== "ready") throw new Error("Expected new recovery review");
+  expect(await f.controller.restore(f.sourceId, f.id, "restore-2", again.receipt)).toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
+});
+
+
+function ownerTerminal(controller: Awaited<ReturnType<typeof setup>>["controller"]) {
+  return { platform: "darwin" as const, interactive: true, controller: () => controller,
+    output: vi.fn(), error: vi.fn(), confirm: vi.fn(async () => "restore") };
+}
+
+it("attests an explicit CLI restart under its own lifecycle lock before superseding recovery", async () => {
+  const f = await setup();
+  const { snapshot } = await f.capture();
+  const defaults = depsModule.defaultBackgroundDeps();
+  const hostPlatform = process.platform;
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(f.home);
+  const checks = vi.spyOn(preflight, "ensureStartable").mockResolvedValue({ ok: true });
+  const capture = vi.spyOn(snapshots, "captureBackgroundSnapshot").mockResolvedValue(snapshot);
+  const runner = vi.spyOn(launchd, "makeLaunchctlRunner").mockReturnValue(f.runner);
+  const deps = vi.spyOn(depsModule, "defaultBackgroundDeps").mockReturnValue({ ...defaults,
+    runner: f.runner, getuid: () => 501, listTraceSources: async () => ({ sources: [...await f.loadSources()], registryDir: f.home, warnings: [] }),
+  });
+  const restart = vi.spyOn(background, "restartBackground").mockImplementation(async () => {
+    expect(process.platform).toBe(hostPlatform);
+    expect(await acquireFilesystemLifecycleLock(f.target)).toBeUndefined();
+    // Republish the argv, as the real explicit restart can. The ready trace
+    // uses a valid offset that sorts before the dispatch despite starting later.
+    f.republishWorker(snapshot);
+    f.ready(2720, snapshot, new Date(Date.now() - 3_600_000 + 5_000).toISOString().replace("Z", "-01:00"));
+    return 0;
+  });
+  try {
+    const args = parseCliArgs(["restart", "--config", f.path]);
+    const operationPath = join(f.anchor.managedRoot, "managed-settings-operations", `${f.anchor.label}.json`);
+    const valid = await readFile(operationPath);
+    await writeFile(operationPath, "fixture unreadable state");
+    expect(await runBackgroundCommand(args, "restart", { PATH: "/usr/bin:/bin" }, "darwin")).toBe(1);
+    expect(restart).not.toHaveBeenCalled();
+    expect(await readFile(operationPath, "utf8")).toBe("fixture unreadable state");
+    await writeFile(operationPath, valid);
+    expect(await runBackgroundCommand(args, "restart", { PATH: "/usr/bin:/bin" }, "darwin")).toBe(0);
+    expect(restart).toHaveBeenCalledOnce();
+    expect(await f.read()).toMatchObject({ reconnected: { operationId: f.id }, holdSuperseded: true });
+  } finally {
+    cwd.mockRestore(); checks.mockRestore(); capture.mockRestore(); deps.mockRestore(); restart.mockRestore(); runner.mockRestore();
+  }
+  await f.stop();
+  expect((await f.controller.previewOwnerRestore(f.path))?.review).toEqual({ status: "unavailable", reason: "already_used" });
+  const terminal = ownerTerminal(f.controller);
+  expect(await runRestoreSettings(f.path, terminal)).toBe(1);
+  expect(terminal.confirm).not.toHaveBeenCalled();
+  expect(terminal.error).toHaveBeenCalledWith(expect.stringContaining("the agent loaded the saved settings"));
+});
+
+it("refuses an unloaded restore while another worker still holds the real lease", async () => {
+  const f = await setup(); await f.stop();
+  const lease = await acquireBackgroundWorkerLease(f.path, { homeDir: f.home });
+  if (lease === undefined) throw new Error("Expected worker lease");
+  const saved = await readFile(f.path);
+  try {
+    expect((await f.controller.previewOwnerRestore(f.path))?.review).toEqual({ status: "unavailable", reason: "worker_running" });
+    expect(await readFile(f.path)).toEqual(saved);
+  } finally { await lease.release(); }
+});
+
+it("refuses an ambiguous non-113 launchctl failure, without offering terminal recovery", async () => {
+  const f = await setup(); await f.stop(); f.setUnloadedCode(5);
+  expect((await f.controller.previewOwnerRestore(f.path))?.review).toEqual({ status: "unavailable", reason: "target_changed" });
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ recovery: { status: "unavailable", reason: "target_changed" } });
+});
+
+it("refuses a config edit after the real unloaded restore preflight, through the CLI", async () => {
+  const f = await setup(); await f.stop();
+  const terminal = ownerTerminal(f.controller);
+  const edited = `${await readFile(f.path, "utf8")}\n`;
+  const backup = await readFile(`${f.path}.bak`);
+  terminal.confirm.mockImplementation(async () => { await writeFile(f.path, edited); return "restore"; });
+  expect(await runRestoreSettings(f.path, terminal)).toBe(1);
+  expect(terminal.confirm).toHaveBeenCalledOnce();
+  expect(terminal.error).toHaveBeenCalledWith("The config file no longer matches the saved revision. No start was requested.\n");
+  expect(await readFile(f.path, "utf8")).toBe(edited);
+  expect(await readFile(`${f.path}.bak`)).toEqual(backup);
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ recovery: { status: "unavailable", reason: "config_changed" } });
+});
+
+
+it("does not show an older verified save as current after a later file-only write", async () => {
+  const f = await setup();
+  f.advance(1_000);
+  f.ready(2720, (await f.capture()).snapshot);
+  expect(await f.controller.status(f.sourceId)).toMatchObject({ id: f.id, reconnect: "verified" });
+  await writeFile(f.path, `${await readFile(f.path, "utf8")}\n`);
+  expect(await f.controller.status(f.sourceId)).toBeNull();
+  expect(await f.controller.status(f.sourceId, f.id)).toMatchObject({ id: f.id, reconnect: "verified" });
+});
+
+
+it("requires a versioned recovery receipt and binds the true effects of restoring a weaker policy", async () => {
+  const f = await setup(true);
+  f.observe(undefined);
+  expect(await f.controller.previewRestore(f.sourceId, f.id)).toMatchObject({ status: "unavailable", reason: "prior_invalid" });
+  const review = await f.controller.previewRestoreV2!(f.sourceId, f.id);
+  expect(review).toMatchObject({ status: "ready", version: 2, effects: [{ code: "sandbox-weakened" }, { code: "network-expanded" }] });
+  if (review.status !== "ready") throw new Error("Expected a versioned review.");
+  expect(await f.controller.restore(f.sourceId, f.id, "legacy-attempt", review.receipt)).toMatchObject({ status: "unavailable" });
+  expect(await readFile(f.path, "utf8")).not.toBe(f.original);
+  await expect(f.controller.restoreV2!(f.sourceId, f.id, "restore-2", review.receipt)).resolves.toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
+  expect(f.runner.mock.calls.filter(([args]) => args[0] === "kickstart")).toHaveLength(1);
+  await expect(f.controller.restoreV2!(f.sourceId, f.id, "restore-3", review.receipt)).resolves.toMatchObject({ status: "unavailable", reason: "already_used" });
+});
+
+
+it.each([false, true])("restores unchanged linked MCP and prompt bindings, reviewing helper widening (owner=%s)", async (owner) => {
+  const f = await setup(true, true);
+  f.observe(undefined);
+  const review = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id);
+  expect(review).toMatchObject({ status: "ready", version: 2, effects: [{ code: "delegation-expanded" }] });
+  if (review?.status !== "ready") throw new Error("Expected a reviewed restore.");
+  const outcome = owner ? await f.controller.restoreForOwner(f.sourceId, f.id, "linked-restore", review.receipt)
+    : await f.controller.restoreV2!(f.sourceId, f.id, "linked-restore", review.receipt);
+  expect(outcome).toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
+  expect(f.runner.mock.calls.filter(([args]) => args[0] === "kickstart")).toHaveLength(owner ? 0 : 1);
+});

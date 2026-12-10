@@ -411,8 +411,8 @@ rules; validation does not connect to those servers. Tracing needs no enable
 step, and removed exporters remain unsupported. Host-preflight evidence can be
 optionally injected as a versioned projection; its absence implies nothing.
 The discovery route is read-only. App-owned operator drivers separately offer a
-Save-only settings editor with guarded preview, an exact config revision, and
-one-level Undo. The editor never activates settings or restarts the agent. Its
+settings editor with guarded preview, an exact config revision, and one-level
+Undo. Save only does not activate settings or restart the agent. Its
 candidate validator loads built-in configuration without invoking plugin factories.
 Preview and Save refuse any change to plugin declarations (`channels.plugins`), and
 Undo refuses a restore that would change them; plugins themselves are checked at
@@ -463,6 +463,27 @@ mono-agent start
 For a one-off setup without a global install, use
 `npm create mono-agent@latest init`; the `create-mono-agent` alias delegates to this
 same CLI.
+
+### Managed settings recovery
+
+A managed macOS agent supports Save & restart when the managed Console can
+verify the exact loaded worker and its pinned maintenance helper. Foreground,
+embedded, Linux and older agents retain Save only. A supervised restart can
+interrupt conversations, jobs and monitors. A save is never replayed and a
+restart is never taken as proof that the new worker loaded the saved settings.
+The Console confirms the keyed configuration fingerprint of a new ready worker.
+
+The worker retains one record per label in the owner-private
+`~/.mono-agent/managed-settings-operations/` directory. It holds private identity
+and publication evidence only; the guarded `.bak` remains the only backup.
+Authenticated maintenance defers during an unresolved operation for up to 24
+hours; expired holds do not undo or retry anything. A managed Console that can
+prove the agent is down can offer a separately confirmed **Undo & restart**.
+In the owner terminal, `mono-agent restore-settings --config <path>` previews
+and confirms the same guarded restore, including after `mono-agent stop` has
+unloaded the job if the retained binding and exact files still match. This
+command consumes the Undo slot and never starts the agent. Use an explicit
+`mono-agent start --config <path>` afterwards.
 
 ### Console restart approvals
 
@@ -877,7 +898,10 @@ CLI `update status` also reports whether a checkout update hold is present or
 unreadable and the last update operation; its JSON reports whether each owned
 agent's loaded recovery helper has the source guard. `mono-agent update`
 builds the target in a source checkout and restarts the owned running
-services onto it (see Update apply below).
+services onto it (see Update apply below). The managed console verifies its
+own controller again before admitting an update, compares the confirmed target
+against the refreshed preflight, and exposes only sanitized progress from the
+same owner-private journal. It does not own the updater process or its lifetime.
 
 `mono-agent validate` (and its `doctor` alias) reports the provenance of the CLI
 producing the report in its Runtime provenance section: a private managed marker

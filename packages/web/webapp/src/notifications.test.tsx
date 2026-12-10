@@ -26,6 +26,7 @@ vi.mock("./api", async (importOriginal) => {
 });
 
 import { api, ApiError } from "./api";
+import { dismissThreadNotifications, NOTIFICATION_SHOWN_MESSAGE_TYPE } from "./notification-dismissal";
 import {
   NOTIFICATIONS_STORAGE_KEY,
   NOTIFICATION_OPEN_CONVERSATION_EVENT,
@@ -36,9 +37,10 @@ import {
   NotificationBell,
   NotificationsProvider,
   responseArrivals,
-  responseNotificationTitle,
-  responsePreview,
+  responseNotification,
 } from "./notifications";
+
+const responsePreview = (...args: Parameters<typeof responseNotification>) => responseNotification(...args)?.body;
 
 const source = agent("agent", { label: "Research agent" });
 const running = thread("thread", "agent", {
@@ -58,6 +60,7 @@ const createStore = (currentThread = running) => ({
   agents: [source],
   threads: [currentThread],
   selectedThread: currentThread,
+  conversationVisible: false,
   selectThread: vi.fn(),
 });
 
@@ -88,6 +91,7 @@ const subscribe = vi.fn().mockResolvedValue(browserSubscription);
 const readyRegistration = { getNotifications, showNotification, pushManager: { getSubscription, subscribe } };
 const serviceWorker = {
   ready: Promise.resolve(readyRegistration),
+  getRegistration: vi.fn().mockResolvedValue(readyRegistration),
   controller: null as null | { postMessage: (message: unknown, ports: readonly unknown[]) => void },
   addEventListener: vi.fn(),
   removeEventListener: vi.fn(),
@@ -133,6 +137,7 @@ describe("response notifications", () => {
     getSubscription.mockResolvedValue(null);
     subscribe.mockResolvedValue(browserSubscription);
     unsubscribe.mockResolvedValue(true);
+    serviceWorker.getRegistration.mockResolvedValue(readyRegistration);
     serviceWorker.controller = null;
     serviceWorker.ready = Promise.resolve(readyRegistration);
     vi.mocked(api.pushSubscription).mockResolvedValue(activeServerSubscription);
@@ -324,18 +329,6 @@ describe("response notifications", () => {
     expect(malformed).toBe("password: [redacted]");
   });
 
-  it("marks cron and webhook arrivals in browser notification titles", () => {
-    expect(responseNotificationTitle("Research agent", complete)).toBe("Research agent replied");
-    expect(responseNotificationTitle("Research agent", {
-      ...complete,
-      trigger: { kind: "cron" },
-    })).toBe("Research agent · CRON");
-    expect(responseNotificationTitle("Research agent", {
-      ...complete,
-      trigger: { kind: "webhook" },
-    })).toBe("Research agent · WEBHOOK");
-  });
-
   it("shows one service-worker notification when a hidden console receives a response", async () => {
     localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
     storeMock.current = createStore(running);
@@ -368,16 +361,91 @@ describe("response notifications", () => {
 
     await waitFor(() => expect(api.thread).toHaveBeenCalledWith("thread"));
     await waitFor(() => expect(showNotification).toHaveBeenCalledWith(
-      "Research agent replied",
+      "Investigation",
       expect.objectContaining({
         body: "The investigation is complete.",
-        tag: "mono-agent-turn-turn-1",
+        tag: "mono-agent-thread-thread",
+        renotify: true,
         icon: "/icon-192.png",
         badge: "/badge-96.png",
         data: expect.objectContaining({ threadId: "thread" }),
       }),
     ));
     expect(showNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the same question formatter and tag when a later reply replaces a page notification", async () => {
+    localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
+    const next = { ...complete, runState: { id: "turn-2", status: "complete" as const } };
+    storeMock.current = createStore(complete);
+    getNotifications.mockResolvedValue([{ data: { turnId: "turn-1" } }]);
+    vi.mocked(api.thread).mockResolvedValue({
+      thread: next,
+      messages: [{
+        id: "response", threadId: "thread", turnId: "turn-2", role: "assistant",
+        parts: [{ type: "text", text: "The investigation is complete. Who should see the results?" }],
+        attachments: [], createdAt: "2026-07-20T10:00:00.000Z", updatedAt: "2026-07-20T10:00:00.000Z", status: "complete",
+      }],
+    });
+    const tree = () => <NotificationsProvider><NotificationBell /></NotificationsProvider>;
+    const view = render(tree());
+    storeMock.current = createStore(next);
+    view.rerender(tree());
+    await waitFor(() => expect(showNotification).toHaveBeenCalledWith("❓ Investigation", expect.objectContaining({
+      body: "Asks: Who should see the results?", tag: "mono-agent-thread-thread", renotify: true,
+    })));
+  });
+
+  it("dismisses notifications only for the conversation being read, including late arrivals", async () => {
+    const matchesByTag = vi.fn();
+    const matchesByData = vi.fn();
+    const otherThread = vi.fn();
+    getNotifications.mockResolvedValue([
+      { tag: "mono-agent-thread-thread", close: matchesByTag },
+      { tag: "legacy", data: { threadId: "thread" }, close: matchesByData },
+      { tag: "mono-agent-thread-other", data: { threadId: "other" }, close: otherThread },
+    ]);
+    storeMock.current = createStore(complete);
+    const tree = () => <NotificationsProvider><NotificationBell /></NotificationsProvider>;
+    const view = render(tree());
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    fireEvent.focus(window);
+    expect(getNotifications).not.toHaveBeenCalled(); // selected behind the Dashboard
+
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    storeMock.current = { ...createStore(complete), conversationVisible: true };
+    view.rerender(tree());
+    expect(getNotifications).not.toHaveBeenCalled(); // visible, but unfocused
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    fireEvent.focus(window);
+    await waitFor(() => expect(matchesByTag).toHaveBeenCalledTimes(1));
+    expect(matchesByData).toHaveBeenCalledTimes(1);
+    expect(otherThread).not.toHaveBeenCalled();
+
+    // Deliver to all page message handlers, just as navigator.serviceWorker would.
+    const late = new MessageEvent("message", { data: { type: NOTIFICATION_SHOWN_MESSAGE_TYPE, threadId: "thread" } });
+    for (const [type, handler] of serviceWorker.addEventListener.mock.calls) if (type === "message") handler(late);
+    await waitFor(() => expect(matchesByTag).toHaveBeenCalledTimes(2));
+    expect(otherThread).not.toHaveBeenCalled();
+  });
+
+  it("dismisses only the matching AskUser notification when an answer is accepted", async () => {
+    const ask = vi.fn();
+    const reply = vi.fn();
+    const other = vi.fn();
+    getNotifications.mockResolvedValue([
+      { tag: "mono-agent-thread-thread", data: { kind: "input.required" }, close: ask },
+      { tag: "mono-agent-thread-thread", data: { kind: "response.ready" }, close: reply },
+      { tag: "mono-agent-thread-other", data: { kind: "input.required" }, close: other },
+    ]);
+    await dismissThreadNotifications("thread", { inputOnly: true });
+    expect(ask).toHaveBeenCalledOnce();
+    expect(reply).not.toHaveBeenCalled();
+    expect(other).not.toHaveBeenCalled();
+    vi.stubGlobal("Notification", undefined);
+    await expect(dismissThreadNotifications("thread", { inputOnly: true })).resolves.toBeUndefined();
+    expect(ask).toHaveBeenCalledOnce();
   });
 
   it("does not notify when the snapshot behind the device listing failed", async () => {

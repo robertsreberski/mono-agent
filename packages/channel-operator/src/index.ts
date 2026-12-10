@@ -13,6 +13,7 @@ export type {
   TuiAdapterOptions,
   TuiAdapterStartResult,
   TuiRestartAuthority,
+  TuiHeldRestartPreparation,
   TuiRestartAcceptance,
   TuiRestartSupport,
   TuiCatalogModel,
@@ -69,3 +70,5 @@ export * from "./capability-actions.js";
 export * from "./credential-setup.js";
 
 export * from "./agent-settings.js";
+
+export * from "./agent-settings-v2.js";

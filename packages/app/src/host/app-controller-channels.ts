@@ -1,3 +1,7 @@
+import { loadedSettingsMcpInventory } from "../tools/settings-mcp-inventory.js";
+import { settingsToolRoster } from "../tools/settings-tool-roster.js";
+import { listTraceSources } from "@mono-agent/observability";
+import type { ManagedSettingsRestartWorker } from "../setup/managed-settings-restart.js";
 import { createAgentSettingsService } from "../setup/agent-settings.js";
 import { createCredentialSetupService } from "../setup/credential-setup.js";
 import { createCapabilityActionsService } from "../setup/capability-actions.js";
@@ -13,12 +17,13 @@ import {
   isAppCoreConfigError,
   loadAppCoreConfig,
   resolveAppArtifactDir,
+  resolveGlobalTraceRegistryDir,
 } from "../composition/app-config.js";
 import type { MonoAgentAppConfigInput } from "../composition/app-config.js";
 import type { ChannelDriver, ChannelId, ChannelStartInput, MonoAgentAppLogger, RunningChannel, ChannelStatus } from "../channels/types.js";
 import { resolvePostedMessageIndexPath } from "../delivery/posted-message-index.js";
 import { reasonOf } from "./app-controller-utils.js";
-import type { ConfigApplyResult, TraceabilityStatus } from "./app-controller-types.js";
+import type { ConfigApplyResult, SandboxStatus, TraceabilityStatus } from "./app-controller-types.js";
 import { notifyDestination as notifyDestinationForChannel } from "./app-controller-maintenance.js";
 import type { InteractionBridgeHandle } from "../mcp/interaction-bridge.js";
 import type { ContinuationServiceHandle } from "../continuations/continuation-service.js";
@@ -40,6 +45,7 @@ export interface ChannelsControllerPort {
   readonly configPath: string;
   readonly dotenvPath?: string | undefined;
   readonly privateRuntimePaths?: import("../composition/app-config.js").PrivateBackgroundRuntimePaths | undefined;
+  readonly sandboxStatusValue?: SandboxStatus | undefined;
   readonly logger: MonoAgentAppLogger | undefined;
   readonly drivers: readonly ChannelDriver[];
   readonly driversById: ReadonlyMap<ChannelId, ChannelDriver>;
@@ -54,6 +60,7 @@ export interface ChannelsControllerPort {
   readonly processJobsProtectionPosture?: ProcessJobsProtectionPosture | undefined;
   readonly providerAuthObservations?: ProviderAuthObservationTracker;
   readonly restartAuthority?: TuiRestartAuthority | undefined;
+  readonly managedSettingsRestart?: ManagedSettingsRestartWorker | undefined;
   readonly runtime?: import("@mono-agent/turn/host/types").MonoRuntimeLike | undefined;
   /** Launch-verified managed-runtime provenance; absent means the lazy process memo. */
   readonly verifiedRuntimeProvenanceDetail?: string | undefined;
@@ -319,6 +326,17 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
       driver.id === "tui" ? (catalog) => createAgentSettingsService({
         cwd: controller.cwd, configPath: controller.configPath, env: controller.env, loaded: coreConfig, catalog,
         provenance: runtimeProvenanceDetail, current: isCurrentGeneration, routeInputsKnown: controller.runtime === undefined,
+        policy: {
+          loadedSandbox: () => controller.sandboxStatusValue,
+          toolNames: () => settingsToolRoster(coreConfig),
+          loadedMcp: (path) => path === (controller.privateRuntimePaths?.authoredMcpConfigPath ?? coreConfig.tools.mcpConfigPath)
+            ? loadedSettingsMcpInventory(coreConfig) : undefined,
+          peerIdentities: async () => (await listTraceSources({ registryDir: resolveGlobalTraceRegistryDir(controller.env) })).sources
+            .filter((source) => source.health === "running" && source.sourceId !== observability.sourceId).slice(0, 128).map(({ sourceId }) => sourceId),
+        },
+        ...(controller.managedSettingsRestart === undefined || observability.sourceId === undefined ? {} : {
+          managedRestart: { worker: controller.managedSettingsRestart, sourceId: observability.sourceId },
+        }),
         log: (message) => {
           if (controller.logger?.info) controller.logger.info(message);
           else console.info(message);

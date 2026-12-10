@@ -6,7 +6,7 @@ import { extractChangelogSection } from "./changelog-section.js";
 import { scrubCredentials } from "./diagnostic-scrub.js";
 import type { GitRunner, GitRunResult } from "./git.js";
 import type { DetectedInstall } from "./install.js";
-import { installSummary } from "./install.js";
+import { installSummary, isSourceCheckoutKind } from "./install.js";
 import type { UpdateMetadataFetcher } from "./metadata.js";
 import { availabilityMessage, changesUnavailableMessage } from "./public-messages.js";
 import { compareSemver, isExactSemver } from "./semver.js";
@@ -109,7 +109,7 @@ export interface UpdateCheckContext {
 
 export async function computeUpdateCheck(context: UpdateCheckContext): Promise<UpdateCheckResult> {
   const { install } = context;
-  if (install.kind === "existing-checkout") return await checkCheckout(context, install.checkoutRoot!);
+  if (isSourceCheckoutKind(install.kind)) return await checkCheckout(context, install.checkoutRoot!);
   if (install.kind === "npm-install") return await checkNpmInstall(context);
   throw new UpdateCheckFailure("unsupported_install", `This install cannot be checked: ${install.unsupportedReason ?? "unsupported layout"}.`);
 }

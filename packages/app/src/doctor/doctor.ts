@@ -109,7 +109,7 @@ export async function validateMonoAgentFolder(
       options.verifiedCredentialModelRefs,
       staticTriggerCredentialRefs,
     ));
-    sections.push(await contextSection(coreConfig, options.cwd));
+    sections.push(await contextSection(coreConfig, options.cwd, options));
     sections.push(await memorySection(
       coreConfig,
       options.cwd,
@@ -135,7 +135,7 @@ export async function validateMonoAgentFolder(
   }
 
   sections.push(await runsSection(options, coreConfig));
-  sections.push(await launchdLogsSection(options.durableConfigPath ?? options.configPath));
+  if (options.subprocessProbes !== false) sections.push(await launchdLogsSection(options.durableConfigPath ?? options.configPath));
 
   for (const driver of drivers) {
     sections.push(await channelSection(driver, options));

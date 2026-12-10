@@ -1,4 +1,5 @@
 import type * as C from "@mono-agent/contracts";
+import type * as M from "./managed-settings.js";
 import type * as W from "./contracts.js";
 
 /** JSON body DTO registry. Names are stable references in the v1 route manifest.
@@ -30,6 +31,19 @@ export interface WebApiDtos {
   readonly ApiAgentSettingsPreview: W.WebAgentSettingsPreview;
   readonly ApiAgentSettingsSaveInput: W.WebAgentSettingsSaveInput;
   readonly ApiAgentSettingsSaved: W.WebAgentSettingsSaved;
+  readonly ApiSettingsV2Snapshot: W.SettingsV2Snapshot;
+  readonly ApiSettingsV2PreviewInput: W.SettingsV2PreviewInput;
+  readonly ApiSettingsV2Preview: W.SettingsV2Preview;
+  readonly ApiSettingsV2SaveInput: W.SettingsV2SaveInput;
+  readonly ApiSettingsV2Saved: W.SettingsV2Saved;
+  readonly ApiManagedSettingsV2Save: M.SettingsV2SaveRequest;
+  readonly ApiManagedSettingsV2RestoreReview: M.SettingsV2RestoreReview;
+  readonly ApiManagedSettingsEligibility: M.SettingsEligibility;
+  readonly ApiManagedSettingsStatus: M.ManagedSettingsStatus | null;
+  readonly ApiManagedSettingsSave: M.SettingsSaveRequest;
+  readonly ApiManagedSettingsRestoreReview: M.SettingsRestoreReview;
+  readonly ApiManagedSettingsRestore: { readonly confirmed: true; readonly receipt: string };
+  readonly ApiManagedSettingsRestored: { readonly result: M.SettingsRecovery; readonly operation: M.ManagedSettingsStatus | null };
   readonly ApiCapabilities: W.WebCapabilitySetupSnapshot;
   readonly ApiProviderUsage: C.ProviderUsageSnapshot;
   readonly ApiProviderUsageHistory: C.ProviderUsageHistory;
@@ -120,5 +134,8 @@ export interface WebApiDtos {
   readonly ApiDeltaVectors: readonly { readonly name: string; readonly prev: readonly W.WebMessagePart[]; readonly next: readonly W.WebMessagePart[]; readonly ops: readonly W.WebMessageDeltaOp[] }[];
   readonly ApiHostUpdate: W.WebHostUpdateView;
   readonly ApiHostUpdateCheck: W.WebHostUpdateCheckResult;
+  readonly ApiHostUpdateApplyRequest: W.WebHostUpdateApplyRequest;
+  readonly ApiHostUpdateApply: W.WebHostUpdateApplyResult;
+  readonly ApiHostUpdateOperation: W.WebHostUpdateOperationView;
   readonly ApiError: { readonly error: { readonly code: string; readonly message: string } | string };
 }
