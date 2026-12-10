@@ -18,7 +18,10 @@ export interface AgentLogo {
   readonly bytes: Uint8Array;
 }
 
-export function agentLogoUrl(sourceId: string, digest: string): string {
+export function agentLogoUrl(sourceId: string, digest: string): string | undefined {
+  // Dot segments would be normalized by the browser instead of reaching the
+  // selected agent's route. Never advertise an unusable asset URL.
+  if (!sourceId || sourceId === "." || sourceId === ".." || !/^[a-f0-9]{64}$/u.test(digest)) return undefined;
   return `/api/v1/agents/${encodeURIComponent(sourceId)}/logo/${digest}`;
 }
 

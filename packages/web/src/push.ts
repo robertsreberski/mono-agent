@@ -193,9 +193,10 @@ export function webPushPayload(
 
 function notificationLogo(delivery: ClaimedWebPushDelivery, origin: string): string | undefined {
   const { event, logoDigest } = delivery;
-  if (event.kind === "test" || !event.sourceId || logoDigest === undefined || !/^[a-f0-9]{64}$/u.test(logoDigest)
-    || event.sourceId === "." || event.sourceId === ".." || !/^https?:\/\//u.test(origin)) return undefined;
-  const icon = new URL(agentLogoUrl(event.sourceId, logoDigest), origin).href;
+  if (event.kind === "test" || event.sourceId === undefined || logoDigest === undefined || !/^https?:\/\//u.test(origin)) return undefined;
+  const path = agentLogoUrl(event.sourceId, logoDigest);
+  if (path === undefined) return undefined;
+  const icon = new URL(path, origin).href;
   return icon.length <= 1024 ? icon : undefined;
 }
 

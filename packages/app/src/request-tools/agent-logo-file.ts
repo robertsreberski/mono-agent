@@ -9,19 +9,28 @@ const openFd = promisify(open);
 const closeFd = promisify(close);
 const statFd = promisify(fstat);
 const readFd = promisify(read);
+const WORKSPACE_UNAVAILABLE = "The configured workspace is unavailable. Create or reconnect the workspace, then try again.";
 const BAD_FILE = "Choose an ordinary image file inside this workspace, outside private state. Links are not allowed.";
 
 export function workspaceAgentLogoReader(workspace: string, privateRoots: readonly string[]): (path: string) => Promise<Buffer<ArrayBuffer>> {
   const configured = resolve(workspace);
-  const rootIsPhysical = realpath(configured).then((path) => path === configured, () => false);
   return async (path) => {
     try {
-      if (!await rootIsPhysical || !["darwin", "linux"].includes(process.platform)
+      if (!["darwin", "linux"].includes(process.platform)
         || path.trim().length === 0 || Buffer.byteLength(path) > 4096
         || /[\u0000-\u001f\u007f\\]/u.test(path) || path.includes(":") || path.split("/").includes("..")) throw new Error(BAD_FILE);
-      const candidate = resolve(configured, path);
-      if (!isInside(configured, candidate) || candidate === configured
-        || relative(configured, candidate).split(sep).some(isSensitivePublicationComponent)) throw new Error(BAD_FILE);
+      // Resolve only the configured workspace. Recheck on each call so a
+      // workspace created after startup works and a configured alias is OK.
+      // Do not resolve model-chosen components below the trusted root to open
+      // the file: openWithoutLinks rejects even symlinks inside the workspace.
+      const root = await realpath(configured).catch(() => undefined);
+      if (root === undefined || !(await lstat(root).catch(() => undefined))?.isDirectory()) throw new Error(WORKSPACE_UNAVAILABLE);
+      const requested = resolve(configured, path);
+      const prefix = isInside(configured, requested) ? configured : root;
+      if (!isInside(prefix, requested) || requested === prefix) throw new Error(BAD_FILE);
+      const suffix = relative(prefix, requested);
+      if (suffix.split(sep).some(isSensitivePublicationComponent)) throw new Error(BAD_FILE);
+      const candidate = join(root, suffix);
       const blocked = await Promise.all(privateRoots.map(async (value) => {
         const absolute = resolve(value);
         return [absolute, await realpath(absolute).catch(() => absolute)];
@@ -29,7 +38,7 @@ export function workspaceAgentLogoReader(workspace: string, privateRoots: readon
       // Case-fold/NFD for the common case-insensitive, normalization-insensitive
       // macOS volume; be conservative on case-sensitive APFS as well.
       const comparable = (value: string) => process.platform === "darwin" ? value.normalize("NFD").toLowerCase() : value;
-      if (blocked.flat().some((value) => isInside(comparable(value), comparable(candidate)))) {
+      if (blocked.flat().some((value) => [requested, candidate].some((file) => isInside(comparable(value), comparable(file))))) {
         throw new Error(BAD_FILE);
       }
       const before = await lstat(candidate);
@@ -51,7 +60,8 @@ export function workspaceAgentLogoReader(workspace: string, privateRoots: readon
       } finally { await closeFd(fd); }
     } catch (error) {
       // Never pass a system error containing an operator path to the model.
-      throw new Error(error instanceof Error && error.message === AGENT_LOGO_FORMATS ? AGENT_LOGO_FORMATS : BAD_FILE);
+      const message = error instanceof Error ? error.message : undefined;
+      throw new Error(message === AGENT_LOGO_FORMATS || message === WORKSPACE_UNAVAILABLE ? message : BAD_FILE);
     }
   };
 }

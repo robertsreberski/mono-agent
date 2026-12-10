@@ -51,9 +51,37 @@ it("opens only regular single-link images inside the workspace without following
     "generated", "not-a-regular-file.png", "missing.png"]) {
     await expect(read(bad)).rejects.toThrow(/^Choose an ordinary image file inside this workspace, outside private state\. Links are not allowed\.$/u);
   }
-  await symlink(workspace, join(root, "workspace-alias"));
-  await expect(workspaceAgentLogoReader(join(root, "workspace-alias"), [])("generated/mark.png")).rejects.toThrow("Links are not allowed");
   await expect(read("big.png")).rejects.toThrow("512 KiB (524288 bytes) and 1024×1024 pixels");
+});
+
+it("canonicalizes the configured workspace alias without following a link below it", async () => {
+  const { root, workspace } = await temporaryWorkspace();
+  const alias = join(root, "workspace-alias");
+  const mark = join(workspace, "generated", "mark.png");
+  const bytes = Buffer.from("synthetic image bytes");
+  await symlink(workspace, alias);
+  await writeFile(mark, bytes);
+  await writeFile(join(workspace, "generated", "private.png"), bytes);
+  await symlink(join(workspace, "generated"), join(workspace, "shortcut"));
+  await symlink(mark, join(workspace, "shortcut.png"));
+  const read = workspaceAgentLogoReader(alias, [join(alias, "generated", "private.png")]);
+  for (const path of ["generated/mark.png", join(alias, "generated", "mark.png"), mark]) {
+    await expect(read(path)).resolves.toEqual(bytes);
+  }
+  for (const path of ["shortcut/mark.png", "shortcut.png", "generated/private.png", join(workspace, "generated", "private.png")]) {
+    await expect(read(path)).rejects.toThrow("Links are not allowed");
+  }
+});
+
+it("reports a missing workspace without exposing its path and recovers when created", async () => {
+  const { root } = await temporaryWorkspace();
+  const workspace = join(root, "created-later");
+  const read = workspaceAgentLogoReader(workspace, []);
+  await expect(read("mark.png")).rejects.toThrow(/^The configured workspace is unavailable\. Create or reconnect the workspace, then try again\.$/u);
+  const bytes = Buffer.from("synthetic image bytes");
+  await mkdir(workspace);
+  await writeFile(join(workspace, "mark.png"), bytes);
+  await expect(read("mark.png")).resolves.toEqual(bytes);
 });
 
 it("does not offer the tool on forged ineligible requests, denied policy or a console without the logo grant", async () => {

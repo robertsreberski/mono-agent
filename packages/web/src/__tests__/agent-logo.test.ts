@@ -2,7 +2,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { AGENT_LOGO_FORMATS, AGENT_LOGO_MAX_BYTES, validateAgentLogo } from "../agent-logo.js";
+import { AGENT_LOGO_FORMATS, AGENT_LOGO_MAX_BYTES, agentLogoUrl, validateAgentLogo } from "../agent-logo.js";
 import type { WebAgentSummary } from "../contracts.js";
 import { WebStore } from "../store.js";
 import { WEB_STORAGE_SCHEMA_VERSION } from "../store-migrations.js";
@@ -25,6 +25,13 @@ hugeJpeg.writeUInt16BE(1025, hugeJpeg.indexOf(Buffer.from([0xff, 0xc2])) + 7);
 const hugeLossless = Buffer.from(logoLosslessWebp);
 hugeLossless.writeUInt32LE((hugeLossless.readUInt32LE(21) & ~0x3fff) | 1024, 21);
 const fullPng = Buffer.concat([png.subarray(0, -12), pngChunk("tEXt", Buffer.alloc(AGENT_LOGO_MAX_BYTES - png.length - 12, 65)), png.subarray(-12)]);
+
+it("encodes a source as one path segment and never publishes a dot-segment URL", () => {
+  const digest = "a".repeat(64);
+  for (const id of ["", ".", ".."]) expect(agentLogoUrl(id, digest)).toBeUndefined();
+  expect(agentLogoUrl("alpha/beta #1", digest)).toBe(`/api/v1/agents/alpha%2Fbeta%20%231/logo/${digest}`);
+  expect(agentLogoUrl("alpha", "not-a-digest")).toBeUndefined();
+});
 
 describe("agent logo image header admission", () => {
   it.each([["PNG", png, "image/png"], ["progressive JPEG", logoJpeg, "image/jpeg"], ["lossy WebP", logoWebp, "image/webp"], ["lossless WebP", logoLosslessWebp, "image/webp"], ["extended WebP", extendedWebp(0), "image/webp"], ["PNG at the byte cap", fullPng, "image/png"]] as const)(

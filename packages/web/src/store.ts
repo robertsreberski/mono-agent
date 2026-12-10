@@ -8604,12 +8604,13 @@ function mapAgent(row: AgentRow): WebAgentSummary {
   const modelOptions = parseRecord(row.model_options_json);
   const providers = parseProviderSummary(row.providers_json);
   const runSettings = agentRunSettings(row);
+  const logoUrl = row.logo_digest === null ? undefined : agentLogoUrl(row.source_id, row.logo_digest);
   return {
     sourceId: row.source_id,
     label: row.label,
     status: row.status === "online" || row.status === "degraded" ? row.status : "offline",
     pinned: row.pinned === 1,
-    ...(row.logo_digest === null ? {} : { logoUrl: agentLogoUrl(row.source_id, row.logo_digest) }),
+    ...(logoUrl === undefined ? {} : { logoUrl }),
     ...(row.health === null ? {} : { health: row.health }),
     supportsAttachments: row.supports_attachments === 1,
     ...(row.supports_provider_auth === 1 ? { supportsProviderAuth: true } : {}),

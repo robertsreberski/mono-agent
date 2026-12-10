@@ -311,8 +311,7 @@ export async function createWebAgentLogoClient(
       throw new WebConsoleError("agent_logo_refused", message, response.status);
     }
     const logoUrl = parsed?.logoUrl;
-    if (typeof logoUrl !== "string" || !/^[a-f0-9]{64}$/u.test(logoUrl.slice(-64))
-      || logoUrl !== agentLogoUrl(scope.sourceId, logoUrl.slice(-64))) throw unknown();
+    if (typeof logoUrl !== "string" || logoUrl !== agentLogoUrl(scope.sourceId, logoUrl.slice(-64))) throw unknown();
     return logoUrl;
   };
 }
