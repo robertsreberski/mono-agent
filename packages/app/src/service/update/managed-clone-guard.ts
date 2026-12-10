@@ -3,6 +3,7 @@ import { join } from "node:path";
 import process from "node:process";
 
 import { readBoundedOwnerOnlyFile, writeJsonAtomic } from "../../durable-state/private-files.js";
+import { readApplyJournal } from "./apply-journal.js";
 import { readServiceRecord } from "../web/record.js";
 import { managedWebPaths } from "../web/web-maintenance-paths.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
@@ -30,6 +31,13 @@ import { ensurePrivateUpdatesDirectory, isErrno, readUpdatePolicy, updatePaths, 
  *   at all and no retained entry, is left alone;
  * - the clone's own stop reserves a label only when the evidence identifies
  *   the clone, and refuses (reserving nothing) when it is ambiguous.
+ *
+ * While a move from the npm installation to the managed clone is unresolved
+ * (npm policy, unfinished move journal), every caller but the clone's CLI is
+ * refused on the move's transferred and in-flight members: a member it
+ * brought up on the clone, is restarting, or has stop evidence. The npm
+ * policy does not protect them yet, and the commit never revisits them.
+ * This costs an npm host one journal read; other hosts read nothing more.
  *
  * Read-only commands and foreground runs never come here.
  */
@@ -70,6 +78,10 @@ export const MANAGED_CLONE_UNVERIFIABLE_REFUSAL = "Could not verify whether the 
 export const MANAGED_CLONE_STOP_UNVERIFIABLE_REFUSAL = "Could not verify which install controls this service; nothing was changed and nothing was reserved."
   + " Retry; if this persists, restart it with the CLI that should control it, then stop it.";
 
+/** Another CLI on a member of an unresolved move to the managed clone. */
+export const MANAGED_CLONE_MOVE_REFUSAL = "This service is being moved to the managed clone; nothing was changed."
+  + ` Run \`mono-agent update\` to finish the move, or use \`${MANAGED_CLONE_COMMAND}\` followed by the same command.`;
+
 /** The enrolled clone's location fails its proof: nobody is exempt and nothing it may hold is released. */
 export const MANAGED_CLONE_LAYOUT_REFUSAL = "The managed clone's location cannot be verified; nothing was changed."
   + " Restore ~/.mono-agent/updates/source/repo (see `update status`), or remove ~/.mono-agent/updates/policy.json to stop using the managed clone.";
@@ -90,10 +102,14 @@ export function managedCloneStoppedPath(homeDir: string): { readonly file: strin
  * exists (one lstat, no git or launchd); otherwise undefined (no guard).
  */
 async function managedClonePolicy(homeDir: string): Promise<
-  { readonly kind: "bound"; readonly home: string; readonly cliPath: string } | { readonly kind: "invalid"; readonly message: string } | undefined
+  | { readonly kind: "bound"; readonly home: string; readonly cliPath: string }
+  | { readonly kind: "invalid"; readonly message: string }
+  | { readonly kind: "npm" }
+  | undefined
 > {
   const paths = updatePaths(homeDir);
   const read = await readUpdatePolicy(paths);
+  if (read.kind === "valid" && read.policy.sourceKind === "npm-install") return { kind: "npm" };
   if (read.kind === "invalid") {
     let repo: string;
     try { repo = managedClonePaths(await realpath(homeDir)).repo; } catch { return undefined; }
@@ -150,6 +166,7 @@ export async function managedCloneLifecycleGuard(input: ManagedCloneGuardInput):
   const policy = await managedClonePolicy(input.homeDir);
   if (policy === undefined) return { kind: "not-applicable" };
   if (policy.kind === "invalid") return { kind: "refused", message: policy.message };
+  if (policy.kind === "npm") return await unresolvedMoveDecision(input);
   const git = input.git ?? await defaultGit(input.homeDir);
   const verified = await verifiedCloneCli(policy.home, policy.cliPath, git);
   // With an unverified layout nothing is followed through symlinks: the
@@ -184,6 +201,34 @@ export async function managedCloneLifecycleGuard(input: ManagedCloneGuardInput):
   if (evidence.kind === "managed-elsewhere") return { kind: "allowed" };
   if (evidence.kind === "unverifiable") return { kind: "refused", message: verified ? MANAGED_CLONE_UNVERIFIABLE_REFUSAL : message };
   return await retainedRefusal(input.homeDir, input.label, message) ?? { kind: "allowed" };
+}
+
+/**
+ * Under an npm policy: refuse every caller but the clone's CLI on a member
+ * an unresolved move transferred or is transferring. An unreadable journal
+ * refuses only while the managed clone's reservation exists (a move may be
+ * running); otherwise there is nothing to protect.
+ */
+async function unresolvedMoveDecision(input: ManagedCloneGuardInput): Promise<ManagedCloneLifecycleDecision> {
+  const read = await readApplyJournal(updatePaths(input.homeDir));
+  if (read.kind === "absent") return { kind: "not-applicable" };
+  if (read.kind === "invalid") {
+    let container: string;
+    try { container = managedClonePaths(await realpath(input.homeDir)).container; } catch { return { kind: "not-applicable" }; }
+    try {
+      await lstat(container);
+    } catch (error) {
+      if (isErrno(error, "ENOENT") || isErrno(error, "ENOTDIR")) return { kind: "not-applicable" };
+    }
+    return { kind: "refused", message: MANAGED_CLONE_UNVERIFIABLE_REFUSAL };
+  }
+  const journal = read.journal;
+  if (journal.handoff === undefined || journal.state === "terminal") return { kind: "not-applicable" };
+  const member = journal.services.find((service) => service.label === input.label);
+  const moving = member !== undefined && (member.state === "new" || member.state === "restarting" || member.stoppedDefinition !== undefined);
+  if (!moving) return { kind: "not-applicable" };
+  if (await canonicalOr(input.callerCli) === journal.handoff.plan.clone.cliPath) return { kind: "allowed" };
+  return { kind: "refused", message: MANAGED_CLONE_MOVE_REFUSAL };
 }
 
 async function recordsClone(controllerCli: string, cloneCli: string, verified: boolean): Promise<boolean> {

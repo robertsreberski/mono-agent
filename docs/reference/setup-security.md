@@ -364,7 +364,10 @@ trust model:
   are running at admission move; ownership is re-proved under each
   service's lifecycle lock, and either recorded controller (npm, or the
   clone for a service an earlier attempt moved) is accepted only for those
-  services. Services another install controls are never touched.
+  services. Services another install controls are never touched. Until the
+  move ends, any CLI but the clone's (including npm's `mono-agent`) is
+  refused on a member the move already moved or is moving, under that
+  member's lifecycle lock, so it cannot be taken back before the commit.
 - **Recovery.** A failure before any stop removes the partial clone and
   keeps the policy. After a stop, the move stays interrupted until the owner
   resumes it (same target and services); nothing else may start, and the
