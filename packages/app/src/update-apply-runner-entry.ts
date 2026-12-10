@@ -213,8 +213,9 @@ async function moveRun(
   note: (message: string) => void,
   mutate: (change: (journal: import("./service/update/apply-journal.js").ApplyJournal) => import("./service/update/apply-journal.js").ApplyJournal) => Promise<import("./service/update/apply-journal.js").ApplyJournal>,
 ): Promise<number> {
-  const [{ runHandoff, commitHandoff }, { createGitRunner, gitChildEnvironment }, { runBoundedProcess }, { handoffTransferOrder }, { readUpdatePolicy }] = await Promise.all([
+  const [{ runHandoff }, { commitHandoff }, { createGitRunner, gitChildEnvironment }, { runBoundedProcess }, { handoffTransferOrder }, { readUpdatePolicy }] = await Promise.all([
     import("./service/update/handoff-run.js"),
+    import("./service/update/handoff-commit.js"),
     import("./service/update/git.js"),
     import("./service/update/bounded-process.js"),
     import("./service/update/handoff-plan.js"),

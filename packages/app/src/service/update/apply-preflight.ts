@@ -25,8 +25,6 @@ import type { GitRunner } from "./git.js";
 import type { HostUpdateEnvironment } from "./host-update.js";
 import { detectInstall, effectiveInstall, isSourceCheckoutKind, readBuildAttestation } from "./install.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
-import type { HandoffPlan } from "./handoff-plan.js";
-import { runHandoffPreflight } from "./handoff-preflight.js";
 import { MANAGED_CLONE_COMMAND, managedCloneWorktreeRefusal } from "./managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
 import type { UpdateInventory } from "./types.js";
@@ -97,29 +95,6 @@ export interface ApplyRefusal {
 export type ApplyPreflightResult =
   | ({ readonly kind: "plan" | "already-built"; readonly plan: ApplyPlan } & ApplyRestartForecast)
   | { readonly kind: "refused"; readonly refusals: readonly ApplyRefusal[] };
-
-/** `mono-agent update` on any install: in place on a checkout, the first move on an npm host. */
-export type UpdatePreflightResult =
-  | ApplyPreflightResult
-  /** An npm host on nightly: the first move of its owned running services to the managed clone. */
-  | ({ readonly kind: "handoff"; readonly plan: HandoffPlan } & ApplyRestartForecast);
-
-/** Dispatch by the install this CLI belongs to (never by a request). */
-export async function runUpdatePreflight(input: ApplyPreflightInput): Promise<UpdatePreflightResult> {
-  const { env } = input;
-  if (env.platform === "darwin") {
-    const policyRead = await readUpdatePolicy(updatePaths(env.homeDir));
-    const install = effectiveInstall(await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir }), policyRead);
-    if (install.kind === "npm-install") {
-      const early: ApplyRefusal[] = [];
-      if (!await (input.guiDomain ?? defaultGuiDomain)()) {
-        early.push(refusal("no-gui-domain", "Run apply from your logged-in macOS session (the launchd GUI domain is not available)."));
-      }
-      return await runHandoffPreflight(input, install, policyRead, early);
-    }
-  }
-  return await runApplyPreflight(input);
-}
 
 /** What the cutover is expected to restart, from the preflight's own (read-only) evidence. */
 export interface ApplyRestartForecast {
@@ -833,7 +808,7 @@ function gib(bytes: number): string {
 }
 
 /** Read-only: `launchctl managername` answers "Aqua" inside a logged-in GUI session. */
-async function defaultGuiDomain(): Promise<boolean> {
+export async function defaultGuiDomain(): Promise<boolean> {
   const { runBoundedProcess } = await import("./bounded-process.js");
   const printed = await runBoundedProcess("/bin/launchctl", ["managername"], {
     env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" }, timeoutMs: 5_000, maxOutputBytes: 256,

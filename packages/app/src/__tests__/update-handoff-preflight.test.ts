@@ -3,8 +3,8 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { runUpdatePreflight } from "../service/update/apply-preflight.js";
-import type { UpdatePreflightResult } from "../service/update/apply-preflight.js";
+import { runUpdatePreflight } from "../service/update/handoff-preflight.js";
+import type { UpdatePreflightResult } from "../service/update/handoff-preflight.js";
 import { ensurePrivateUpdatesDirectory, updatePaths } from "../service/update/policy.js";
 import { createUpdateFixture, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";

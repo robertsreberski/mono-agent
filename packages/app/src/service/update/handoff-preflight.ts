@@ -4,7 +4,8 @@ import process from "node:process";
 import { readApplyJournal } from "./apply-journal.js";
 import { readUpdateHoldRecord } from "./apply-hold.js";
 import type { ApplyPlanService } from "./apply-plan.js";
-import type { ApplyPreflightInput, ApplyRefusal, ApplyRefusalCode, UpdatePreflightResult } from "./apply-preflight.js";
+import { defaultGuiDomain, runApplyPreflight } from "./apply-preflight.js";
+import type { ApplyPreflightInput, ApplyPreflightResult, ApplyRefusal, ApplyRefusalCode, ApplyRestartForecast } from "./apply-preflight.js";
 import { resolveGitExecutable } from "./git.js";
 import { HANDOFF_PLAN_SCHEMA, handoffTransferOrder, MIN_FREE_HANDOFF_BYTES } from "./handoff-plan.js";
 import type { HandoffPlan } from "./handoff-plan.js";
@@ -12,8 +13,9 @@ import { fixtureEndpointRefusal } from "./fixture-checkout.js";
 import { handoffEndpoint, resolveHandoffTips } from "./handoff-tips.js";
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
+import { detectInstall, effectiveInstall } from "./install.js";
 import { managedClonePaths } from "./managed-clone.js";
-import { ensurePrivateUpdatesDirectory, isErrno, updatePaths } from "./policy.js";
+import { ensurePrivateUpdatesDirectory, isErrno, readUpdatePolicy, updatePaths } from "./policy.js";
 import type { UpdatePolicyRead } from "./policy.js";
 import type { UpdateInventory } from "./types.js";
 
@@ -24,6 +26,29 @@ import type { UpdateInventory } from "./types.js";
  * cohort; it never creates, fetches into or builds the clone (the updater
  * does, after admission). Every refusal that applies is reported.
  */
+
+/** `mono-agent update` on any install: in place on a checkout, the first move on an npm host. */
+export type UpdatePreflightResult =
+  | ApplyPreflightResult
+  /** An npm host on nightly: the first move of its owned running services to the managed clone. */
+  | ({ readonly kind: "handoff"; readonly plan: HandoffPlan } & ApplyRestartForecast);
+
+/** Dispatch by the install this CLI belongs to (never by a request). */
+export async function runUpdatePreflight(input: ApplyPreflightInput): Promise<UpdatePreflightResult> {
+  const { env } = input;
+  if (env.platform === "darwin") {
+    const policyRead = await readUpdatePolicy(updatePaths(env.homeDir));
+    const install = effectiveInstall(await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir }), policyRead);
+    if (install.kind === "npm-install") {
+      const early: ApplyRefusal[] = [];
+      if (!await (input.guiDomain ?? defaultGuiDomain)()) {
+        early.push({ code: "no-gui-domain", message: "Run apply from your logged-in macOS session (the launchd GUI domain is not available)." });
+      }
+      return await runHandoffPreflight(input, install, policyRead, early);
+    }
+  }
+  return await runApplyPreflight(input);
+}
 
 /** Fixed public texts for the move's refusal codes (the CLI may append scrubbed detail; the console never does). */
 export const HANDOFF_REFUSAL_TEXT: Readonly<Partial<Record<ApplyRefusalCode, string>>> = {

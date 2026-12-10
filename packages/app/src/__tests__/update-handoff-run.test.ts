@@ -12,7 +12,8 @@ import { admitUpdaterJob, mutateApplyJournalLocked, reconcileEndedUpdater, UPDAT
 import { HANDOFF_PLAN_SCHEMA, handoffRevision } from "../service/update/handoff-plan.js";
 import type { HandoffPlan, HandoffProgress } from "../service/update/handoff-plan.js";
 import { claimSourceContainer, createScratch, publishScratch, reservationPaths } from "../service/update/handoff-reservation.js";
-import { commitHandoff, runHandoff } from "../service/update/handoff-run.js";
+import { commitHandoff } from "../service/update/handoff-commit.js";
+import { runHandoff } from "../service/update/handoff-run.js";
 import type { HandoffRunDeps } from "../service/update/handoff-run.js";
 import { managedCloneLayoutRefusal, managedClonePaths } from "../service/update/managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths } from "../service/update/policy.js";

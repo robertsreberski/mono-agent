@@ -6,9 +6,8 @@ import { appBuildStampRefusal } from "./app-build-stamp.js";
 import { abandonedBuildLockNote, APPLY_TIMEOUTS_MS, attestTarget, buildChildEnvironment, noteTail } from "./apply-build.js";
 import type { BuildCommandRunner } from "./apply-build.js";
 import type { CutoverResult } from "./apply-cutover.js";
-import { applyPaths, boundedDetail, readApplyJournal, withApplyPhase, writeApplyJournal } from "./apply-journal.js";
+import { boundedDetail, readApplyJournal, withApplyPhase } from "./apply-journal.js";
 import type { ApplyJournal, ApplyPhaseName } from "./apply-journal.js";
-import { clearUpdateHold } from "./apply-hold.js";
 import type { ApplyPlanTools } from "./apply-plan.js";
 import { defaultResolveTools, pnpmPinAt } from "./apply-preflight.js";
 import type { ApplyRefusal } from "./apply-preflight.js";
@@ -17,11 +16,11 @@ import { cloneIntoScratch, HandoffStepError } from "./handoff-clone.js";
 import type { HandoffStepCode } from "./handoff-clone.js";
 import { MIN_FREE_HANDOFF_BYTES } from "./handoff-plan.js";
 import type { HandoffPlan, HandoffProgress, HandoffRecord } from "./handoff-plan.js";
+import { handoffReservationPaths, handoffRetryLabels, handoffTouchedServices } from "./handoff-commit.js";
 import { claimSourceContainer, createScratch, identityOf, publishScratch, removeReservation } from "./handoff-reservation.js";
 import type { ReservationPaths } from "./handoff-reservation.js";
 import { packageVersionAt } from "./check.js";
 import { managedCloneLayoutRefusal } from "./managed-clone.js";
-import { readUpdatePolicy, UPDATE_POLICY_SCHEMA, withUpdateLock, writeUpdatePolicyLocked } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
 
 /**
@@ -68,21 +67,6 @@ export interface HandoffRunDeps {
   readonly resolveTools?: (checkout: string, pinned: string) => Promise<ApplyPlanTools | ApplyRefusal>;
   /** Tests: between the claim of `repo` and the rename. */
   readonly afterClaim?: () => Promise<void>;
-}
-
-export function handoffReservationPaths(plan: HandoffPlan): ReservationPaths {
-  const source = dirname(plan.clone.repo);
-  return { source, repo: plan.clone.repo, scratch: join(source, `.scratch-${plan.operationId}`) };
-}
-
-/** Whether any cohort member may have been stopped by this move (any attempt). */
-export function handoffTouchedServices(journal: Pick<ApplyJournal, "services">): boolean {
-  return journal.services.some((service) => service.wasRunning === true || service.state === "restarting" || service.state === "new");
-}
-
-/** Members an earlier attempt stopped and did not bring back on the clone. */
-export function handoffRetryLabels(journal: Pick<ApplyJournal, "services">): readonly string[] {
-  return journal.services.filter((service) => service.wasRunning === true && service.state !== "new").map((service) => service.label).sort();
 }
 
 const step = (code: HandoffStepCode, message: string): HandoffStepError => new HandoffStepError(code, message);
@@ -256,80 +240,6 @@ async function build(deps: HandoffRunDeps, pnpm: readonly string[], note: (messa
     if (result.timedOut) throw step("build-failed", `${label} timed out (its process group was killed)${lockNote}`);
     if (result.code !== 0) throw step("build-failed", `${label} exited ${String(result.code)}`);
   }
-}
-
-/**
- * Commit, under the policy lock and then the operation lock (never the
- * reverse): journal the intent, bind the policy to the clone (preserving the
- * trusted set, registry and opt-outs), end the move. Idempotent: an
- * interrupted commit is finished by the next reconciliation, whichever side
- * of the policy write it stopped on.
- */
-export async function commitHandoff(input: {
-  readonly paths: UpdatePaths;
-  readonly operationId: string;
-  readonly now: () => Date;
-  /** Runner: the journal must still be this running operation. Reconciliation: its updater is proven ended. */
-  readonly mode: "runner" | "reconcile";
-  readonly policyLocked?: boolean;
-}): Promise<ApplyJournal | string> {
-  const inner = async (): Promise<ApplyJournal | string> => await withUpdateLock(applyPaths(input.paths).operationLockPath, "The update apply operation",
-    async () => await commitHandoffLocked(input));
-  return input.policyLocked === true ? await inner()
-    : await withUpdateLock(input.paths.policyLockPath, "The update policy", inner);
-}
-
-/** Both locks held. */
-export async function commitHandoffLocked(input: {
-  readonly paths: UpdatePaths;
-  readonly operationId: string;
-  readonly now: () => Date;
-  readonly mode: "runner" | "reconcile";
-}): Promise<ApplyJournal | string> {
-  const read = await readApplyJournal(input.paths);
-  if (read.kind !== "valid" || read.journal.operationId !== input.operationId || read.journal.handoff === undefined) {
-    return "the apply journal no longer names this move";
-  }
-  let journal = read.journal;
-  const record = journal.handoff!;
-  if (input.mode === "runner" ? journal.state !== "running" : journal.state === "terminal") return "the move is not in progress";
-  if (record.progress.stage !== "transferring" && record.progress.stage !== "commit-intent") return "the move has not transferred its services";
-  const at = input.now().toISOString();
-  if (record.progress.stage !== "commit-intent") {
-    journal = withApplyPhase({ ...journal, handoff: { plan: record.plan, progress: { ...record.progress, stage: "commit-intent" } } }, "handoff:commit-intent", at);
-    await writeApplyJournal(input.paths, journal);
-  }
-  const plan = record.plan;
-  const policy = await readUpdatePolicy(input.paths);
-  const bound = policy.kind === "valid" && policy.policy.sourceKind === "updater-managed-clone"
-    && policy.policy.checkoutPath === plan.clone.repo && policy.policy.packageRoot === plan.clone.packageRoot;
-  const incumbent = policy.kind === "valid" && policy.policy.sourceKind === "npm-install" && policy.policy.packageRoot === plan.npm.packageRoot;
-  if (!bound && !incumbent) {
-    return "the update policy no longer enrolls the npm install that started the move; repair it, then resume";
-  }
-  if (!bound && policy.kind === "valid") {
-    const prior = policy.policy;
-    await writeUpdatePolicyLocked(input.paths, {
-      schema: UPDATE_POLICY_SCHEMA,
-      sourceKind: "updater-managed-clone",
-      packageRoot: plan.clone.packageRoot,
-      checkoutPath: plan.clone.repo,
-      channel: "nightly",
-      allowConsoleApply: prior.allowConsoleApply,
-      ...(prior.autoCheck === undefined ? {} : { autoCheck: prior.autoCheck }),
-      ...(prior.trustedUpstreams === undefined ? {} : { trustedUpstreams: prior.trustedUpstreams }),
-      ...(prior.registry === undefined ? {} : { registry: prior.registry }),
-      updatedAt: at,
-    });
-  }
-  const done = withApplyPhase(withApplyPhase(journal, "handoff:committed", at), "terminal", at, {
-    state: "terminal",
-    updater: { label: journal.updater.label, ...(journal.updater.pid === undefined ? {} : { pid: journal.updater.pid, processStartedAt: journal.updater.processStartedAt! }) },
-    outcome: { result: "succeeded", at, detail: `Moved to the managed clone; updates now run there. Use \`node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"\` for this host's services.` },
-  });
-  await writeApplyJournal(input.paths, done);
-  await clearUpdateHold(input.paths, input.operationId).catch(() => false);
-  return done;
 }
 
 function gib(bytes: number): string {

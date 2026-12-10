@@ -366,7 +366,7 @@ async function reconcileEndedHandoffLocked(
   now: () => Date,
   policyLocked: boolean,
 ): Promise<ApplyJournal | string> {
-  const { commitHandoffLocked, handoffReservationPaths, handoffTouchedServices } = await import("./handoff-run.js");
+  const { commitHandoffLocked, handoffReservationPaths, handoffTouchedServices } = await import("./handoff-commit.js");
   const record = journal.handoff!;
   const at = now().toISOString();
   if (record.progress.stage === "commit-intent") {

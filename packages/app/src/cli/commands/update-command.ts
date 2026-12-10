@@ -13,10 +13,10 @@ import { applyRetryLabels, buildFailureEffect, buildFailureRecovery, readApplyJo
 import { defaultLiveBuildProbes } from "../../service/update/apply-live-build-probes.js";
 import { scrubCredentials } from "../../service/update/diagnostic-scrub.js";
 import type { ApplyJournal, ApplyOperationSummary } from "../../service/update/apply-journal.js";
-import { applyHasNothingToDo, forecastServices, runUpdatePreflight } from "../../service/update/apply-preflight.js";
-import type {
-  ApplyPreflightInput, ApplySelectionRequest, ForecastInput, ServiceForecast, UpdatePreflightResult,
-} from "../../service/update/apply-preflight.js";
+import { applyHasNothingToDo, forecastServices } from "../../service/update/apply-preflight.js";
+import type { ApplyPreflightInput, ApplySelectionRequest, ForecastInput, ServiceForecast } from "../../service/update/apply-preflight.js";
+import { runUpdatePreflight } from "../../service/update/handoff-preflight.js";
+import type { UpdatePreflightResult } from "../../service/update/handoff-preflight.js";
 import type { ApplyPlan } from "../../service/update/apply-plan.js";
 import { handoffRevision } from "../../service/update/handoff-plan.js";
 import type { HandoffPlan } from "../../service/update/handoff-plan.js";
