@@ -668,12 +668,31 @@ describe("console Updates screen — moving an npm host to the managed clone", (
     await act(async () => { await vi.advanceTimersByTimeAsync(100); });
     fireEvent.click(screen.getByRole("button", { name: "Resume move" }));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm resume" })); });
-    // The host records the resume: same operation, new revision, active again.
-    const resumed = { ...moveInterrupted, result: "active", recoveryRequired: undefined, updatedAt: new Date(Date.parse(moveInterrupted.updatedAt) + 5_000).toISOString() };
+    // The host records the resume: same operation (and, with a fixed clock, the same updatedAt), new revision, active again.
+    const { recoveryRequired: _recovery, ...rest } = moveInterrupted;
+    const resumed = { ...rest, result: "active" as const, revision: `${moveInterrupted.updatedAt}#15` };
     apiMock.hostUpdateOperation.mockResolvedValue({ operation: resumed });
     await act(async () => { await vi.advanceTimersByTimeAsync(160_000); });
     expect(screen.queryByText(/did not start/u)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Looking for update progress…" })).not.toBeInTheDocument();
+  });
+
+  it("refreshes the status when a move is retried between two polls (interrupted again, new revision)", async () => {
+    vi.useFakeTimers();
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: moveInterrupted });
+    apiMock.hostUpdate.mockResolvedValue(view(resumeMove));
+    await act(async () => { render(<HostUpdatesScreen layout="split" onClose={() => undefined} />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    const reads = apiMock.hostUpdate.mock.calls.length;
+    // Same result and recovery flag, but the host moved on: the confirmation revision in the status is stale.
+    const retried = { ...moveInterrupted, revision: `${moveInterrupted.updatedAt}#22` };
+    apiMock.hostUpdate.mockResolvedValue(view({ ...resumeMove, apply: { ...resumeMove.apply, resumeTarget: { ...resumeMove.apply.resumeTarget!, revision: retried.revision } } }));
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: retried });
+    await act(async () => { await vi.advanceTimersByTimeAsync(7_000); });
+    expect(apiMock.hostUpdate.mock.calls.length).toBeGreaterThan(reads);
+    fireEvent.click(screen.getByRole("button", { name: "Resume move" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm resume" })); });
+    expect(apiMock.applyHostUpdate.mock.calls.at(-1)![0]).toMatchObject({ resume: { revision: retried.revision } });
   });
 
   it("names the managed clone's CLI after a successful move", async () => {

@@ -130,12 +130,12 @@ export const resumeMove: HostUpdateStatus = {
 };
 
 export const moveInterrupted: import("../types").HostUpdateOperation = {
-  operationId: "op-0123456789abcdef", kind: "move", target: { channel: "nightly", commit: B }, updatedAt: at,
+  operationId: "op-0123456789abcdef", kind: "move", target: { channel: "nightly", commit: B }, updatedAt: at, revision: `${at}#14`,
   stage: "restarting-services", result: "interrupted", recoveryRequired: true,
   services: [{ id: "svc_0000000000000001", kind: "agent", displayName: "atlas", state: "failed" }, { id: "svc_0000000000000002", kind: "web-console", displayName: "Web console", state: "pending" }],
 };
 
 export const moveSucceeded: import("../types").HostUpdateOperation = {
-  operationId: moveInterrupted.operationId, kind: "move", target: moveInterrupted.target, updatedAt: at, stage: "restarting-console", result: "succeeded",
+  operationId: moveInterrupted.operationId, kind: "move", target: moveInterrupted.target, updatedAt: at, revision: `${at}#30`, stage: "restarting-console", result: "succeeded",
   services: [{ id: "svc_0000000000000001", kind: "agent", displayName: "atlas", state: "new" }, { id: "svc_0000000000000002", kind: "web-console", displayName: "Web console", state: "new" }],
 };

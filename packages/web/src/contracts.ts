@@ -1693,6 +1693,12 @@ export interface WebHostUpdateOperation {
   readonly kind?: "update" | "move";
   readonly target: { readonly channel: WebHostUpdateChannel; readonly commit: string; readonly version?: string };
   readonly updatedAt: string;
+  /**
+   * A move only: its confirmation revision (as `apply.resumeTarget.revision`).
+   * It changes on every host transition, including one between two polls
+   * that leaves the result unchanged.
+   */
+  readonly revision?: string;
   /** `creating-clone`: a move fetches and publishes the managed clone (before `building`). */
   readonly stage: "preparing" | "creating-clone" | "building" | "restarting-services" | "restarting-console";
   readonly result: "active" | "succeeded" | "failed" | "interrupted";

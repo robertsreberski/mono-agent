@@ -12,6 +12,7 @@ import { defaultLiveBuildProbes } from "./apply-live-build-probes.js";
 import { selectedApplyRetryLabels, selectedCutoverServices } from "./apply-plan.js";
 import type { ApplyPlan } from "./apply-plan.js";
 import { applyHasNothingToDo, runApplyPreflight } from "./apply-preflight.js";
+import { handoffRevision } from "./handoff-plan.js";
 import type { HandoffPlan } from "./handoff-plan.js";
 import { HANDOFF_REFUSAL_TEXT, runUpdatePreflight } from "./handoff-preflight.js";
 import type { ApplyRefusalCode } from "./apply-preflight.js";
@@ -422,7 +423,7 @@ function projectOperation(journal: ApplyJournal, ended: boolean): WebHostUpdateO
   const retryServiceIds = journal.state === "terminal" ? applyRetryLabels({ kind: "valid", journal }).map(serviceId) : [];
   return {
     ...(retryServiceIds.length === 0 ? {} : { retryServiceIds }),
-    ...(move === undefined ? {} : { kind: "move" as const }),
+    ...(move === undefined ? {} : { kind: "move" as const, revision: handoffRevision(journal) }),
     operationId: journal.operationId, updatedAt: journal.updatedAt, stage, result,
     ...(result === "interrupted" ? { recoveryRequired: journal.state !== "terminal" } : {}),
     services: [...services.values()],

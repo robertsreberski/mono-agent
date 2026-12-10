@@ -201,7 +201,8 @@ describe("console — resuming an interrupted move", () => {
     const { env, plan } = await npmHost();
     await writeApplyJournal(updatePaths(env.homeDir), resumable(plan));
     const npm = await readConsoleApplyOperation(env, async () => true);
-    expect(npm).toMatchObject({ kind: "move", operationId: OP, result: "interrupted", recoveryRequired: true, stage: "restarting-services" });
+    // Its confirmation revision, the one the status's resume offer names, lets a follower see every transition.
+    expect(npm).toMatchObject({ kind: "move", operationId: OP, result: "interrupted", recoveryRequired: true, stage: "restarting-services", revision: handoffRevision(resumable(plan)) });
     const clone = await readConsoleApplyOperation({ ...env, packageRoot: plan.clone.packageRoot }, async () => true);
     expect(clone).toMatchObject({ kind: "move", operationId: OP });
     expect(await readConsoleApplyOperation({ ...env, packageRoot: "/opt/example/other" }, async () => true)).toBeNull();

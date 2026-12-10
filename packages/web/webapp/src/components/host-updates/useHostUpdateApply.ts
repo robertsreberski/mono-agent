@@ -12,15 +12,15 @@ type Watch = {
   readonly until: number;
   /**
    * A resume keeps its operation ID: it is observed when that same operation
-   * shows a different revision (`updatedAt`) than before the confirmation.
+   * shows a revision other than the one the confirmation named.
    */
-  readonly previousUpdatedAt?: string;
+  readonly confirmedRevision?: string;
 };
 
 /** Whether `latest` is the outcome a watch waits for. */
 function watched(watch: Watch, latest: DisplayUpdateOperation | null): boolean {
   if (latest === null) return false;
-  if (watch.previousUpdatedAt !== undefined) return latest.operationId === watch.expectedId && latest.updatedAt !== watch.previousUpdatedAt;
+  if (watch.confirmedRevision !== undefined) return latest.operationId === watch.expectedId && latest.revision !== watch.confirmedRevision;
   return latest.operationId === watch.expectedId || latest.operationId !== watch.previousId;
 }
 type ProgressRead = "loading" | "ready" | "offline" | "unavailable" | "unreadable";
@@ -70,7 +70,9 @@ export function useHostUpdateApply(enabled: boolean) {
           }
           if (latest !== null && latest.result !== "active" && latest.result !== "unknown"
             && (previous?.operationId !== latest.operationId || previous.result === "active" || previous.result === "unknown"
-              || previous.recoveryRequired !== latest.recoveryRequired)) {
+              || previous.recoveryRequired !== latest.recoveryRequired
+              // A move retried between two polls (interrupted → interrupted): the status's resume revision changed too.
+              || previous.revision !== latest.revision)) {
             void loadHostUpdate({ force: true });
           }
         } else if (Date.now() >= watch.until && !sending.current) {
@@ -113,7 +115,7 @@ export function useHostUpdateApply(enabled: boolean) {
     const previousId = observed.current?.operationId;
     const observing: Watch = {
       previousId, until: Date.now() + OBSERVATION_LIMIT_MS,
-      ...("resume" in input ? { expectedId: input.resume.operationId, previousUpdatedAt: observed.current?.operationId === input.resume.operationId ? observed.current.updatedAt : "" } : {}),
+      ...("resume" in input ? { expectedId: input.resume.operationId, confirmedRevision: input.resume.revision } : {}),
     };
     setWatch(observing);
     const request = new AbortController();

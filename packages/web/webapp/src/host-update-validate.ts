@@ -283,6 +283,7 @@ export function parseHostUpdateOperation(value: unknown): DisplayUpdateOperation
   return {
     operationId: op.operationId, result, stage, updatedAt: op.updatedAt, services,
     ...(op.kind === "move" ? { kind: "move" as const } : {}),
+    ...(isString(op.revision) && op.revision.length <= 128 ? { revision: op.revision } : {}),
     ...(retries.length === 0 ? {} : { retryServiceIds: retries }),
     ...(typeof op.recoveryRequired === "boolean" ? { recoveryRequired: op.recoveryRequired } : {}),
     target: { channel: op.target.channel, commit: op.target.commit, ...(isString(op.target.version) ? { version: op.target.version } : {}) },
