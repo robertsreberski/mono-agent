@@ -5011,6 +5011,7 @@ export class WebService {
       ...this.store.notificationContext(thread),
       question: question.question,
       header: question.header,
+      questionIndex: snapshot.activeQuestionIndex,
       questionCount: snapshot.questions.length,
     });
     if (notification === undefined) return;

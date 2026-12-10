@@ -107,7 +107,7 @@ import { aggregateUsageAnalytics, validateUsageAnalyticsRange } from "./usage-an
 import type { WebUsageAnalytics, WebUsageAnalyticsQuery } from "./contracts.js";
 import { isAskUserToolName, runActivityFromParts, sameRunActivity } from "./run-activity.js";
 import { runWebStorageMigrations, validateWebStorageMigrationRegistry, WEB_STORAGE_SCHEMA_VERSION } from "./store-migrations.js";
-import { formatNotification, notificationThreadTag } from "./notification-format.js";
+import { formatNotification, notificationThreadTag, previewQueuedNotificationTitle } from "./notification-format.js";
 import { webPushPreview } from "./push-preview.js";
 import { nextWakeOccurrence } from "./wake-schedule.js";
 import { prepareWebStatePaths, type WebStatePathOptions, type WebStatePaths } from "./state-paths.js";
@@ -7728,7 +7728,7 @@ export class WebStore {
     }
     const nextAttemptAt = input.notBefore ?? new Date(new Date(now).getTime() + 3_000).toISOString();
     const id = randomUUID();
-    const title = webPushPreview(input.title, "mono-agent");
+    const title = previewQueuedNotificationTitle(input.title);
     const body = webPushPreview(input.body);
     const topic = createHash("sha256")
       .update(input.logicalKey)

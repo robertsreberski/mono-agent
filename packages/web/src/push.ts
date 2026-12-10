@@ -188,8 +188,9 @@ export function webPushPayload(
 }
 
 export function webPushUrgency(kind: StoredWebPushEvent["kind"], title?: string): Urgency {
-  // response.ready remains compatible with the outbox CHECK constraint. Only
-  // actual AskUser events use input.required and its before-send staleness check.
+  // The outbox has no urgency field, and its kind constraint distinguishes
+  // actual AskUser events for before-send staleness checks. Only the formatter
+  // can add the reserved marker to reply titles; user titles have it stripped.
   if (kind === "input.required" || (kind === "response.ready" && title?.startsWith(INPUT_NEEDED_MARKER))) return "high";
   if (kind === "run.cancelled" || kind === "test") return "low";
   return "normal";

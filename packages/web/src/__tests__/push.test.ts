@@ -264,6 +264,22 @@ describe("Web Push safety and persistence", () => {
     store.close();
   });
 
+  it.each(["❓", "&amp;#10067;"])("does not raise a normal reply's urgency from its thread title (%s)", async (marker) => {
+    const now = () => new Date("2026-08-13T08:00:00.000Z");
+    const store = await storeAt(now);
+    try {
+      const identity = store.ensureWebPushIdentity(generateWebPushIdentity);
+      store.registerWebPushSubscription(subscriptionInput(identity.fingerprint));
+      const thread = store.createThread("agent-one");
+      store.patchThread(thread.id, { title: `${marker} Budget review` });
+      const turn = store.beginTurn({ threadId: thread.id, text: "Budget update", attachmentIds: [] });
+      store.completeTurn(turn.turnId, "The draft is ready.");
+      const event = store.webPushEventByLogicalKey(`turn:${turn.turnId}:terminal`)!;
+      expect(event.title).toBe("Budget review");
+      expect(webPushUrgency(event.kind, event.title)).toBe("normal");
+    } finally { store.close(); }
+  });
+
   it("validates public DNS endpoints and subscription key material", async () => {
     await expect(validateWebPushEndpoint("https://push.example.test/send", async () => [
       { address: "203.0.114.10", family: 4 },

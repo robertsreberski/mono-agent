@@ -1001,6 +1001,9 @@ for blocking questions, or “Asks” / “Quick replies” when a completed rep
 invites input. Errors and interruptions use **⚠️**. Cancelling a run does not
 send a notification. A reply preview is redacted and bounded to 180 code
 points; the agent name prefixes the body only on a multi-agent console.
+Beyond delivery metadata, a conversation push contains only the redacted,
+plain-text notification title and body (the conversation title, optional
+agent name, and preview) and the same-origin conversation link.
 
 New notifications replace the previous notification for the same conversation
 where the platform supports replacement. Opening a conversation in a focused

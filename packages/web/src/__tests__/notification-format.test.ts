@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { formatNotification } from "../notification-format.js";
+import { MAX_NOTIFICATION_QUESTION_SCAN_LENGTH } from "../push-preview.js";
 
 const context = { threadTitle: "Quarterly budget review", agentLabel: "Atlas", multipleAgents: true };
 const reply = (text: string) => formatNotification({ ...context, kind: "response.ready", text });
@@ -15,17 +16,28 @@ describe("conversation notification formatting", () => {
     expect(reply(" ")?.body).toBe("Atlas: Open the conversation to view the reply.");
   });
 
+  it.each(["❓", "❓️", "⚠", "⚠️", "⚠️ ❓", "&#10067;"])("reserves title markers (%s) for the formatter", (marker) => {
+    const marked = { ...context, threadTitle: `${marker} ${context.threadTitle}` };
+    expect(formatNotification({ ...marked, kind: "response.ready", text: "Ready" })?.title).toBe(context.threadTitle);
+    expect(formatNotification({ ...marked, kind: "response.ready", text: "Should I continue?" })?.title).toBe(`❓ ${context.threadTitle}`);
+    expect(formatNotification({ ...marked, kind: "run.failed" })?.title).toBe(`⚠️ ${context.threadTitle}`);
+  });
+
+  it("also reserves markers on the agent name used as a fallback title", () => {
+    expect(formatNotification({ kind: "response.ready", text: "Draft ready.", threadTitle: "❓", agentLabel: "⚠️ Atlas" })?.title).toBe("Atlas");
+  });
+
   it("keeps the input marker, question count and Unicode bounds with long titles and questions", () => {
     const result = formatNotification({ ...context, kind: "input.required", threadTitle: "🧪".repeat(200),
-      question: "Draft ".repeat(90) + "?", header: "Review", questionCount: 3 });
+      question: "Draft ".repeat(90) + "?", header: "Review", questionIndex: 1, questionCount: 3 });
     expect(result?.title).toMatch(/^❓ 🧪+…$/u);
     expect([...(result?.title ?? "")]).toHaveLength(180);
     expect([...(result?.body ?? "")]).toHaveLength(180);
-    expect(result?.body).toMatch(/^Atlas needs your answer: Draft .*… \(1 of 3\)$/u);
+    expect(result?.body).toMatch(/^Atlas needs your answer: Draft .*… \(2 of 3\)$/u);
   });
 
   it("shows the blocking question, not its chip label, unless the question is empty", () => {
-    const ask = { ...context, kind: "input.required" as const, question: "Who should review the draft?", header: "Reviewer", questionCount: 1 };
+    const ask = { ...context, kind: "input.required" as const, question: "Who should review the draft?", header: "Reviewer", questionIndex: 0, questionCount: 1 };
     expect(formatNotification(ask)).toEqual({ title: `❓ ${context.threadTitle}`, body: "Atlas needs your answer: Who should review the draft?" });
     expect(formatNotification({ ...ask, question: " ", multipleAgents: false })?.body).toBe("Needs your answer: Reviewer");
   });
@@ -35,6 +47,17 @@ describe("conversation notification formatting", () => {
       .toEqual({ title: `❓ ${context.threadTitle}`, body: "Atlas asks: Would you like to approve the draft?" });
     expect(reply("The report is ready.\n\n**Should I send it to Morgan?**")?.body).toBe("Atlas asks: Should I send it to Morgan?");
     expect(formatNotification({ kind: "response.ready", text: "Should I continue?" })?.body).toBe("Asks: Should I continue?");
+  });
+
+  it("recognizes prose questions that mention an HTML code tag", () => {
+    expect(reply("Can you explain the meaning of the <code> tag?")?.body)
+      .toBe("Atlas asks: Can you explain the meaning of the tag?");
+  });
+
+  it("falls back to the start of replies over the closing-question scan limit", () => {
+    const result = reply(`The report is ready. ${"x".repeat(MAX_NOTIFICATION_QUESTION_SCAN_LENGTH)}\n\nWho should read it?`);
+    expect(result?.title).toBe(context.threadTitle);
+    expect(result?.body).toMatch(/^Atlas: The report is ready\./u);
   });
 
   it.each(["1. Review now\n2. Save for later", "- Review now\n- Save for later"])("keeps short options (%s)", (options) => {
@@ -84,6 +107,12 @@ describe("conversation notification formatting", () => {
   it.each([["cron", "Scheduled"], ["webhook", "Webhook"], ["import", "Import"]])("humanizes %s in the body", (triggerKind, label) => {
     expect(formatNotification({ ...context, kind: "response.ready", text: "Draft ready.", triggerKind }))
       .toEqual({ title: context.threadTitle, body: `${label} · Atlas: Draft ready.` });
+  });
+
+  it("drops the scheduled origin when the closing question fills the preview", () => {
+    const text = "Would you like to review " + "the latest update and ".repeat(12) + "the new estimate?";
+    expect(formatNotification({ ...context, kind: "response.ready", text, triggerKind: "cron" })?.body)
+      .toMatch(/^Atlas asks: Would you like.*…$/u);
   });
 
   it("distinguishes errors, both kinds of interruption, and user cancellation", () => {
