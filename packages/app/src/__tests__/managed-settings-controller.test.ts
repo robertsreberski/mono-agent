@@ -622,17 +622,62 @@ it("does not offer offline recovery from a refused prior snapshot", async () => 
   } finally { capture.mockRestore(); }
 });
 
-it("does not attest a ready worker with refused triggers as applied", async () => {
+it.each(["refused", "mismatched"] as const)("confirms Save & restart and releases maintenance with %s trigger proof", async (variant) => {
   const f = await setup();
   const snapshot = (await f.capture()).snapshot;
-  const attest = () => withManagedSettingsLifecycle(f.target, (held) => attestManagedSettingsReady({
-    held, runner: f.runner, uid: 501, loadSources: f.loadSources,
-  }));
-  await f.ready(2720, { ...snapshot, triggerInputsRefused: true });
-  expect(await attest()).toBe(false);
-  expect(await f.controller.status(f.sourceId)).not.toHaveProperty("reconnect", "verified");
-  expect((await f.read())?.reconnected).toBeUndefined();
-  await f.ready(2721, snapshot);
-  expect(await attest()).toBe(true);
+  expect(managedSettingsMaintenanceHeld(await f.read())).toBe(true);
+  f.advance(1_000);
+  await f.ready(2720, variant === "refused" ? { ...snapshot, triggerInputsRefused: true }
+    : { ...snapshot, triggerInputsFingerprint: `${"1".repeat(64)}:${"2".repeat(64)}` });
+  const maintained = vi.fn(async () => 0);
+  const gate = {
+    runner: f.runner, getuid: () => 501, currentPid: () => 4999, isAlive: () => true,
+    acquireLifecycleLock: acquireFilesystemLifecycleLock, stderr: vi.fn(), loadReadySources: f.loadSources,
+  };
+  await expect(withLaunchdMaintenanceControllerLock(f.target, gate, maintained, async () => undefined)).resolves.toBe(0);
+  expect(maintained).toHaveBeenCalledOnce();
+  const record = await f.read();
+  expect(record?.reconnected).toMatchObject({ operationId: f.id });
+  expect(managedSettingsMaintenanceHeld(record)).toBe(false);
   expect(await f.controller.status(f.sourceId)).toHaveProperty("reconnect", "verified");
+});
+
+it.each(["refused", "mismatched"] as const)("confirms Undo & restart without retaining a hold for %s trigger proof", async (variant) => {
+  const f = await setup();
+  f.observe(undefined);
+  const review = await f.controller.previewRestore(f.sourceId, f.id);
+  if (review.status !== "ready") throw new Error("Expected fixture review.");
+  const undoId = "restore-1";
+  expect(await f.controller.restore(f.sourceId, f.id, undoId, review.receipt)).toEqual({ status: "available" });
+  const before = await f.read();
+  expect(before?.restore).toMatchObject({ phase: "start_accepted", operationId: undoId });
+  expect(managedSettingsMaintenanceHeld(before)).toBe(true);
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
+  f.advance(1_000);
+  const restored = (await f.capture()).snapshot;
+  await f.ready(2720, variant === "refused" ? { ...restored, triggerInputsRefused: true }
+    : { ...restored, triggerInputsFingerprint: `${"1".repeat(64)}:${"2".repeat(64)}` });
+  expect(await f.controller.status(f.sourceId, f.id)).toMatchObject({
+    reconnect: "not_running", restore: { id: undoId, reconnect: "verified" },
+  });
+  const record = await f.read();
+  expect(record?.reconnected).toMatchObject({ operationId: undoId });
+  expect(managedSettingsMaintenanceHeld(record)).toBe(false);
+  expect(f.runner.mock.calls.filter(([args]) => args[0] === "kickstart")).toHaveLength(1);
+});
+
+it("attests a Save & restart already in flight across upgrade with no trigger proof", async () => {
+  const f = await setup();
+  const path = join(f.anchor.managedRoot, "managed-settings-operations", `${f.anchor.label}.json`);
+  const legacy = JSON.parse(await readFile(path, "utf8"));
+  delete legacy.save.expectedTriggerInputsFingerprint;
+  legacy.binding.loadedSnapshot = encodeBackgroundSnapshot(backgroundSnapshotForMetadata(decodeBackgroundSnapshot(legacy.binding.loadedSnapshot)));
+  await writeFile(path, JSON.stringify(legacy));
+  f.advance(1_000);
+  // The replacement is ready, but its best-effort folder-proof write failed.
+  await f.ready(2720, backgroundSnapshotForMetadata((await f.capture()).snapshot), undefined, false);
+  expect(await f.controller.status(f.sourceId, f.id)).toHaveProperty("reconnect", "verified");
+  const record = await f.read();
+  expect(record?.reconnected).toMatchObject({ operationId: f.id });
+  expect(managedSettingsMaintenanceHeld(record)).toBe(false);
 });

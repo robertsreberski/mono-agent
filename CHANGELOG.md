@@ -5,15 +5,12 @@
 - Fix source installs and updates that use standalone pnpm so the release-age
   policy check runs with the native executable.
 
-- Refuse unsafe or oversized Cron and Webhook Markdown folders at startup.
-  Settings Review and managed recovery now refuse changed folder inputs.
-
 - Keep the agent online when upgrading with Cron or Webhook folder problems.
   Only the affected trigger waits for malformed, hard-linked, or group/world-
   writable Markdown files; missing, untrusted, or non-directory active folder
   bindings; or folders over 64 files, 64 KiB per file, or 1 MiB total. Review
-  and recovery still refuse unsafe or changed folder inputs. Restart status
-  distinguishes an agent coming back online from its trigger inputs applying.
+  and recovery still refuse unsafe or changed folder inputs. A terminal
+  restart warns separately if the trigger inputs cannot be confirmed.
 
 ## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
 
