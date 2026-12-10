@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { WEB_LAUNCHD_LABEL } from "../launchd/launchd.js";
 import type { LaunchctlRunner } from "../launchd/launchd.js";
 import type { WebReplacementApplyPolicy, WebReplacementStep } from "../web/service.js";
@@ -158,15 +160,29 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
     ...(deps.currentCliPath === undefined ? {} : { currentCliPath: deps.currentCliPath }),
     ...(deps.ensureManagedRuntime === undefined ? {} : { ensureManagedRuntime: deps.ensureManagedRuntime }),
     ...(deps.lifecycleLockWaitMs === undefined ? {} : { lifecycleLockWaitMs: deps.lifecycleLockWaitMs }),
-    ...(deps.verifyUnchanged === undefined ? {} : { verifyUnchanged: async () => {
-      const verdict = await deps.verifyUnchanged!();
+    // Under the web lifecycle lock, immediately before the stop: re-prove the
+    // console unchanged, then record the stop evidence (the definition being
+    // stopped). If it cannot be recorded, nothing is stopped.
+    verifyUnchanged: async () => {
+      const verdict = await deps.verifyUnchanged?.();
       if (typeof verdict === "object") {
         unprovable = verdict.unprovable;
         return unprovable;
       }
-      superseded = verdict;
-      return superseded;
-    } }),
+      if (verdict !== undefined) {
+        superseded = verdict;
+        return superseded;
+      }
+      try {
+        const definition = createHash("sha256").update(JSON.stringify([binding, environment])).digest("hex");
+        const at = deps.now().toISOString();
+        await record((journal) => withApplyService(journal, webEntry(at, "restarting", { ...ran, stoppedDefinition: definition })));
+        return undefined;
+      } catch (error) {
+        unprovable = `its stop could not be recorded (${error instanceof Error ? error.message : String(error)})`;
+        return unprovable;
+      }
+    },
     onStep: (step: WebReplacementStep) => { mark(`web-lifecycle:${step}`); },
     onMainLaunchBoundary: async () => {
       const at = deps.now().toISOString();

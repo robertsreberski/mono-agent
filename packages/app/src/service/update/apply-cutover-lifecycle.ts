@@ -236,6 +236,11 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
       return (error as { code?: unknown }).code === "ENOENT" ? "absent" : `unreadable:${errorText(error)}`;
     }
   };
+  /** Both plists on disk: the stop evidence a move records and a retry must match. */
+  const definitionOf = async (label: string): Promise<string> => {
+    const files = plistPaths(label);
+    return createHash("sha256").update(JSON.stringify([await plistBytes(files.main), await plistBytes(files.helper)])).digest("hex");
+  };
   /** Loaded state, loaded definition and both plists: what "the service the update planned" means. */
   const identityOf = async (label: string): Promise<string> => {
     const info = await worker(label);
@@ -283,6 +288,10 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
           if (definition === undefined) return "its loaded definition could not be read; restart it once with `mono-agent restart` from its folder";
         } else {
           if (options.stopped !== true) return "it stopped after it was inspected";
+          // Stopped by an earlier attempt of this operation: only exactly the definitions it stopped are started again.
+          if (options.stoppedDefinition !== undefined && await definitionOf(label) !== options.stoppedDefinition) {
+            return { changed: "its definitions changed since this update stopped it" };
+          }
           // Left stopped by an earlier failed update: its on-disk definition is the planned one.
           definition = await definitionOnDisk(plistPaths(label).main, label, input.homeDir);
           if (definition === undefined) return "its stopped definition could not be read; restart it once with `mono-agent restart` from its folder";
@@ -314,7 +323,7 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
       input.note?.(`step candidate-staged (${String(seen.size)} closure${seen.size === 1 ? "" : "s"})`);
       return undefined;
     },
-    restartAgent: async (prepared): Promise<AgentRestartResult> => {
+    restartAgent: async (prepared, hooks): Promise<AgentRestartResult> => {
       const agent = prepared as PreparedLifecycleAgent;
       const errors: string[] = [];
       const deps: BackgroundDeps = {
@@ -337,7 +346,15 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
           }
           changed = owner?.detail ?? (await identityOf(agent.label) === agent.identity
             ? undefined : "its loaded state, definition or owner changed since the update planned it");
-          return changed;
+          if (changed !== undefined || hooks?.beforeStop === undefined) return changed;
+          // The durable stop evidence, still under the lock: if it cannot be recorded, nothing is stopped.
+          try {
+            await hooks.beforeStop(await definitionOf(agent.label));
+          } catch (error) {
+            unprovable = `its stop could not be recorded (${errorText(error)})`;
+            return unprovable;
+          }
+          return undefined;
         },
       });
       if (!result.ok) {

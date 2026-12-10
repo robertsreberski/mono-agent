@@ -104,11 +104,21 @@ export interface ApplyCutoverDeps {
    * on refusal (the cutover fails before any stop), or `{ changed }` when the
    * agent changed owner since the plan (it alone is skipped, untouched).
    */
-  readonly prepareAgent: (label: string, options: { readonly stopped: boolean }) => Promise<PreparedAgentRestart | ChangedAgent | string>;
+  readonly prepareAgent: (label: string, options: {
+    readonly stopped: boolean;
+    /** The stop evidence an earlier attempt of this operation recorded: a stopped definition must still be exactly it. */
+    readonly stoppedDefinition?: string;
+  }) => Promise<PreparedAgentRestart | ChangedAgent | string>;
   /** Stage the candidate closure once for every prepared agent and the console. Returns a reason on failure. */
   readonly stageCandidate: (agents: readonly PreparedAgentRestart[]) => Promise<string | undefined>;
-  /** The existing `mono-agent restart` lifecycle with the candidate CLI (graceful stop, rewrite, start, wait ready). */
-  readonly restartAgent: (agent: PreparedAgentRestart) => Promise<AgentRestartResult>;
+  /**
+   * The existing `mono-agent restart` lifecycle with the candidate CLI
+   * (graceful stop, rewrite, start, wait ready). `beforeStop` runs under the
+   * agent's lifecycle lock, after the unchanged re-proof and immediately
+   * before the stop, with the digest of the definitions being stopped; if it
+   * throws, nothing is stopped.
+   */
+  readonly restartAgent: (agent: PreparedAgentRestart, hooks?: { readonly beforeStop?: (definition: string) => Promise<void> }) => Promise<AgentRestartResult>;
   /** Current launchd worker PID of a label (after the restart). */
   readonly workerPid: (label: string) => Promise<number | undefined>;
   readonly processStartedAt: (pid: number) => Promise<string | undefined>;
@@ -167,10 +177,13 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
   const elsewhere = deps.plan.managedElsewhere;
   const selectedNotRunning = deps.plan.notRunning.filter((label) => selected(label) && !retry.has(label));
 
-  // 0. Every selected service is listed `pending` before anything happens.
+  // 0. Every selected service is listed `pending` before anything happens
+  //    (keeping any stop evidence an earlier attempt of this operation recorded).
+  const stoppedDefinitions = new Map<string, string>();
   {
     const start = at();
     await deps.mutate((journal) => {
+      for (const entry of journal.services) if (entry.stoppedDefinition !== undefined) stoppedDefinitions.set(entry.label, entry.stoppedDefinition);
       let next = withApplyPhase(journal, "cutover:preflight", start);
       for (const service of services) next = withApplyService(next, entryFor(service, "pending", start, wasRunning(service.label)));
       for (const label of selectedNotRunning) {
@@ -235,7 +248,8 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     if (service.kind !== "agent") continue;
     let result: PreparedAgentRestart | ChangedAgent | string;
     try {
-      result = await deps.prepareAgent(service.label, { stopped: stopped === true });
+      const evidence = stopped === true ? stoppedDefinitions.get(service.label) : undefined;
+      result = await deps.prepareAgent(service.label, { stopped: stopped === true, ...(evidence === undefined ? {} : { stoppedDefinition: evidence }) });
     } catch (error) {
       result = errorText(error);
     }
@@ -283,7 +297,10 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     note(`${service.label}: restarting`);
     let result: AgentRestartResult;
     try {
-      result = await deps.restartAgent(prepared.get(service.label)!);
+      result = await deps.restartAgent(prepared.get(service.label)!, {
+        // Under the agent's lifecycle lock, immediately before the stop: the durable stop evidence.
+        beforeStop: async (definition) => { await setState(deps, service, "restarting", { ...before, stoppedDefinition: definition }); },
+      });
     } catch (error) {
       result = { ok: false, detail: errorText(error) };
     }

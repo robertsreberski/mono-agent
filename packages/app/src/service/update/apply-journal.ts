@@ -117,6 +117,12 @@ export interface ApplyServiceEntry {
    * update restarts it even when it is not loaded (`plan.retry`).
    */
   readonly wasRunning?: true;
+  /**
+   * Stop evidence: the digest of the service's definitions, recorded under
+   * its lifecycle lock immediately before the update stopped it. Once set it
+   * stays with the entry. A move retries an absent member only with it.
+   */
+  readonly stoppedDefinition?: string;
   readonly detail?: string;
 }
 
@@ -256,8 +262,9 @@ export function parseApplyJournal(value: unknown): ApplyJournal | string {
   const ids = new Set<string>();
   for (const service of value.services as unknown[]) {
     if (!isObject(service)
-      || !hasOnlyKeys(service, ["id", "kind", "label", "state", "updatedAt"], ["previousPid", "newPid", "newProcessStartedAt", "wasRunning", "detail"])
+      || !hasOnlyKeys(service, ["id", "kind", "label", "state", "updatedAt"], ["previousPid", "newPid", "newProcessStartedAt", "wasRunning", "stoppedDefinition", "detail"])
       || (service.wasRunning !== undefined && service.wasRunning !== true)
+      || (service.stoppedDefinition !== undefined && (typeof service.stoppedDefinition !== "string" || !/^[0-9a-f]{64}$/u.test(service.stoppedDefinition)))
       || (service.newProcessStartedAt !== undefined && (typeof service.newProcessStartedAt !== "string"
         || service.newProcessStartedAt.length === 0 || service.newProcessStartedAt.length > 64 || CONTROL.test(service.newProcessStartedAt)
         || service.newPid === undefined))
@@ -356,8 +363,11 @@ export function withApplyPhase(
   };
 }
 
+/** Replaces (or adds) the entry; its stop evidence, once recorded, is kept. */
 export function withApplyService(journal: ApplyJournal, input: ApplyServiceEntry): ApplyJournal {
-  const entry = input.detail === undefined ? input : { ...input, detail: boundedDetail(input.detail) };
+  const evidence = input.stoppedDefinition ?? journal.services.find((service) => service.id === input.id)?.stoppedDefinition;
+  const kept = evidence === undefined ? input : { ...input, stoppedDefinition: evidence };
+  const entry = kept.detail === undefined ? kept : { ...kept, detail: boundedDetail(kept.detail) };
   const services = journal.services.some((service) => service.id === entry.id)
     ? journal.services.map((service) => (service.id === entry.id ? entry : service))
     : [...journal.services, entry];

@@ -117,10 +117,11 @@ function deps(h: Host, overrides: Partial<HandoffRunDeps> & { readonly calls?: s
   };
 }
 
-/** Simulates the transfer stopping a member: it was running and is now mid-restart. */
-async function touch(h: Host, state: "restarting" | "failed" | "new" = "failed"): Promise<void> {
+/** Simulates the transfer stopping a member: its stop evidence was recorded under its lifecycle lock. */
+async function touch(h: Host, state: "restarting" | "failed" | "new" = "failed", evidence = true): Promise<void> {
   await mutateApplyJournalLocked(updatePaths(h.f.home), OP, (journal) => withApplyService(journal, {
     id: AGENT.label, kind: "agent", label: AGENT.label, state, updatedAt: AT, wasRunning: true,
+    ...(evidence ? { stoppedDefinition: "d".repeat(64) } : {}),
   }));
 }
 
@@ -343,6 +344,18 @@ describe("first move — crash recovery by the reconciler (launchd proves the at
     await reconcileEndedUpdater({ paths, runner: launchd, uid: 501, now: () => new Date(AT) });
     expect(await readApplyJournal(paths)).toMatchObject({ kind: "valid", journal: { state: "resumable" } });
     expect(existsSync(h.plan.clone.repo)).toBe(true);
+  });
+
+  it("treats a restart that never got its lifecycle lock (no stop evidence) as nothing stopped: it ends and removes its clone", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    const progress = await crashedAt(h, "published");
+    await writeApplyJournal(paths, journalFor(h.plan, { ...progress, stage: "transferring", build: { pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", targetVersion: "0.28.0" } }));
+    // `restarting` and `wasRunning` are written before the lock; without stop evidence nothing was stopped.
+    await touch(h, "restarting", false);
+    await reconcileEndedUpdater({ paths, runner: launchd, uid: 501, now: () => new Date(AT) });
+    expect(await readApplyJournal(paths)).toMatchObject({ kind: "valid", journal: { state: "terminal", outcome: { result: "abandoned" } } });
+    expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(false);
   });
 
   it.each([false, true])("finishes an interrupted commit on either side of the policy write (policy already written: %s)", async (written) => {

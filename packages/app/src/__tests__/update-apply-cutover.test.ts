@@ -552,6 +552,54 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     expect(host.approval.state).toBe("active");
   });
 
+  it("records the stop evidence (the definitions' digest) under the lifecycle lock, before the first bootout", async () => {
+    const host = fakeAgentHost(ALPHA);
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    let bootoutsAtEvidence: number | undefined;
+    const mutate = cutover.deps.mutate;
+    const result = await runApplyCutover({ ...cutover.deps, mutate: async (change) => {
+      const next = await mutate(change);
+      if (bootoutsAtEvidence === undefined && next.services.some((service) => service.stoppedDefinition !== undefined)) {
+        bootoutsAtEvidence = host.calls.filter((call) => call[0] === "bootout").length;
+      }
+      return next;
+    } });
+    expect(result).toMatchObject({ ok: true, restarted: 1 });
+    expect(bootoutsAtEvidence).toBe(0);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)).toMatchObject({ state: "new", stoppedDefinition: expect.stringMatching(/^[0-9a-f]{64}$/u) });
+  });
+
+  it("stops nothing when the stop evidence cannot be recorded", async () => {
+    const host = fakeAgentHost(ALPHA);
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    const mutate = cutover.deps.mutate;
+    const result = await runApplyCutover({ ...cutover.deps, mutate: async (change) => {
+      const next = change(cutover.journal());
+      if (next.services.some((service) => service.stoppedDefinition !== undefined)) throw new Error("No space left on device");
+      return await mutate(change);
+    } });
+    expect(result).toMatchObject({ ok: false, service: ALPHA, restarted: 0 });
+    expect(host.calls.filter((call) => call[0] === "bootout")).toEqual([]);
+    expect(host.main.loaded).toBe(true);
+    expect(cutover.journal().services.find((service) => service.id === ALPHA)?.stoppedDefinition).toBeUndefined();
+  });
+
+  it("starts a member an earlier attempt stopped only from exactly the definitions it stopped", async () => {
+    const host = fakeAgentHost(ALPHA, { neverReady: true });
+    const first = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    expect(await runApplyCutover(first.deps)).toMatchObject({ ok: false, service: ALPHA });
+    const evidence = first.journal().services.find((service) => service.id === ALPHA)?.stoppedDefinition;
+    expect(evidence).toMatch(/^[0-9a-f]{64}$/u);
+    expect(host.main.loaded).toBe(false);
+    const lifecycle = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    // The restored previous pair is exactly what was stopped: it passes the evidence check and goes on to
+    // read its on-disk definition (which this fake host keeps only in memory).
+    expect(await lifecycle.deps.prepareAgent(ALPHA, { stopped: true, stoppedDefinition: evidence! })).toMatch(/stopped definition could not be read/u);
+    // Different definitions on disk: changed since this update stopped it, never started.
+    expect(await lifecycle.deps.prepareAgent(ALPHA, { stopped: true, stoppedDefinition: "0".repeat(64) }))
+      .toEqual({ changed: "its definitions changed since this update stopped it" });
+  });
+
   it("parks the startup approval during a successful restart and discards it at commit", async () => {
     const host = fakeAgentHost(ALPHA);
     const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));

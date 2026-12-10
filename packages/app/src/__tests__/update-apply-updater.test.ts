@@ -613,6 +613,38 @@ describe("web console replacement", () => {
     expect(read.kind === "valid" && read.journal.services).toMatchObject([{ id: "web", state: "skipped-changed", previousPid: 777 }]);
   });
 
+  it("records the console's stop evidence under its lifecycle lock before the stop, and stops nothing without it", async () => {
+    const paths = await runningOperation();
+    let evidenceBeforeStop: string | undefined;
+    let pid = 777;
+    const result = await replaced(deps(paths, {
+      webPid: () => pid,
+      restartWeb: async (_options, policy) => {
+        if (await policy.verifyUnchanged?.() !== undefined) return 1;
+        const read = await readApplyJournal(paths);
+        evidenceBeforeStop = read.kind === "valid" ? read.journal.services.find((service) => service.id === "web")?.stoppedDefinition : undefined;
+        await policy.onMainLaunchBoundary?.();
+        pid = 888;
+        return 0;
+      },
+    }));
+    expect(evidenceBeforeStop).toMatch(/^[0-9a-f]{64}$/u);
+    expect(result.journal.services).toMatchObject([{ id: "web", state: "new", stoppedDefinition: evidenceBeforeStop }]);
+
+    const failing = await runningOperation();
+    let stopped = false;
+    const outcome = await replaceWebConsole(deps(failing, {
+      mutate: async (path, operationId, change) => {
+        const read = await readApplyJournal(path);
+        if (read.kind === "valid" && change(read.journal).services.some((service) => service.stoppedDefinition !== undefined)) throw new Error("No space left on device");
+        return await mutateApplyJournalLocked(path, operationId, change);
+      },
+      restartWeb: async (_options, policy) => (await policy.verifyUnchanged?.() !== undefined ? 1 : (stopped = true, 0)),
+    }));
+    expect(stopped).toBe(false);
+    expect(outcome).toMatchObject({ ok: false, detail: expect.stringMatching(/stop could not be recorded/u) });
+  });
+
   it("a console left down whose ownership cannot be re-proved before the start fails (never skipped as changed) and stays marked for retry", async () => {
     const paths = await runningOperation();
     let started = false;

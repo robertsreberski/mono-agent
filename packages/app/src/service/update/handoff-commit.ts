@@ -20,14 +20,19 @@ export function handoffReservationPaths(plan: HandoffPlan): ReservationPaths {
   return reservationPaths(dirname(dirname(dirname(dirname(plan.clone.repo)))));
 }
 
-/** Whether any cohort member may have been stopped by this move (any attempt). */
+/**
+ * Whether this move may have stopped a member (any attempt): only stop
+ * evidence (recorded under the member's lifecycle lock immediately before
+ * the stop) or a member it brought up on the clone counts. A restart that
+ * never got its lock stopped nothing.
+ */
 export function handoffTouchedServices(journal: Pick<ApplyJournal, "services">): boolean {
-  return journal.services.some((service) => service.wasRunning === true || service.state === "restarting" || service.state === "new");
+  return journal.services.some((service) => service.stoppedDefinition !== undefined || service.state === "new");
 }
 
-/** Members an earlier attempt stopped and did not bring back on the clone. */
+/** Members this move provably stopped (stop evidence) and did not bring back on the clone. */
 export function handoffRetryLabels(journal: Pick<ApplyJournal, "services">): readonly string[] {
-  return journal.services.filter((service) => service.wasRunning === true && service.state !== "new").map((service) => service.label).sort();
+  return journal.services.filter((service) => service.stoppedDefinition !== undefined && service.state !== "new").map((service) => service.label).sort();
 }
 
 /**
