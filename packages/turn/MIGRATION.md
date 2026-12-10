@@ -28,7 +28,26 @@ their original context.
 
 Contributors: run `pnpm run clean` once after updating a checkout built before this change.
 
-## Unreleased Pi 1.8.0 compatibility
+## Unreleased Pi 1.9.0 compatibility
+
+- Pi AI and Pi Agent Core are exact-pinned to `1.9.0`, including fixture pins
+  and packed-consumer resolution. The low-level agent loop is unchanged;
+  the mono-agent engine still owns admission, steering, and storage.
+- OpenCode Go now uses Pi's native MiniMax M4 (Anthropic Messages) and SubQ
+  Savant 1.4 Free (OpenAI Responses). Existing model refs, limits, and rates
+  are unchanged. Set MiniMax M4 effort to `none`, `minimal`, `low`, `medium`,
+  or `high`; it no longer offers `xhigh` or `max`. SubQ Savant still offers
+  `low`, `high`, and `max`, without explicit prompt-cache keys or extended
+  retention. It remains a free beta route without zero data retention.
+- The catalog drops `opencode-go:hy3`, `opencode-go:hy4-preview`,
+  `opencode:claude-sonnet-4-5`, and other retired provider models. Choose a
+  current route explicitly; mono-agent does not alias missing model IDs.
+- Google AI Ultra is not registered: Pi's new provider requires an app-owned
+  OAuth client. Existing Google AI Studio API-key and Copilot routes are
+  unchanged. Model `rank` and `label` are catalog metadata, not transcript
+  fields. Bedrock still uses the AWS SDK's request and retry policy.
+
+## Pi 1.8.0 compatibility (0.29.0)
 
 - Pi AI and Pi Agent Core are exact-pinned to `1.8.0`, including fixture pins
   and packed-consumer resolution. Agent Core's low-level run loop has not
@@ -287,7 +306,7 @@ The canonical adapter API is `resolveEngineTurnAdapter`,
 the optional resolver shares the same malformed-reference validation. Config,
 wire identifiers and the `"pi"` adapter id are unchanged.
 
-The runtime exact-pins Pi AI and Pi Agent Core at `1.8.0` (the terminal TUI
+The runtime exact-pins Pi AI and Pi Agent Core at `1.9.0` (the terminal TUI
 renderer is retired, so no Pi TUI pin remains). Pi Core removed its high-level
 harness. The Pi provider glue uses the runtime-owned engine for model-run admission,
 steering, journal/storage and compaction over upstream `runAgentLoop`; provider
@@ -1086,7 +1105,7 @@ falls back to its own env vars, exactly as returning `undefined` from the old ho
 did). **No host action needed** — `resolvePiApiKey` behaves as before.
 
 Current dependency pins: **`@earendil-works/pi-ai` and
-`@earendil-works/pi-agent-core` are both `1.8.0`** (the initial Pi 0.80
+`@earendil-works/pi-agent-core` are both `1.9.0`** (the initial Pi 0.80
 migration landed at `0.80.5`, from `^0.79.1`). Pi 0.85's durable lane harness is
 adapted behind the runtime's existing public API. Pi 0.86 folds request prompts
 and tool declarations into the transcript's leading system message (providers
@@ -1173,7 +1192,7 @@ Worklab's runtime fork:
    `@earendil-works/pi-ai`, its separate Pi version constraint, and local copies
    of provider bridge code. Move tests off Pi's faux-provider helpers too; until
    that is complete, isolate the fixture or pin its development-only dependencies
-  to the exact Pi AI `1.8.0` and Pi Agent Core `1.8.0` compatibility pins
+  to the exact Pi AI `1.9.0` and Pi Agent Core `1.9.0` compatibility pins
    rather than floating ranges. Do not restore the
    removed `pi-sdk.js` subpath.
 3. **Use the public Pi surfaces.** Run models through
@@ -1181,7 +1200,7 @@ Worklab's runtime fork:
    `listPiBuiltinModels`, `getPiBuiltinModel`,
    `reasoningLevelsForPiModel`, `resolvePiOAuthApiKey`, and `loginPiOAuth` for
    catalog and OAuth integration. Those façades keep Pi provider objects and the
-   exact Pi AI `1.8.0` and Pi Agent Core `1.8.0` compatibility pins inside the
+   exact Pi AI `1.9.0` and Pi Agent Core `1.9.0` compatibility pins inside the
    runtime and its engine dependency. OAuth login adapters
    must supply `onAuth`, `onDeviceCode`, `onPrompt`, and `onSelect`; the façade
    rejects an incomplete callback contract before starting provider login.

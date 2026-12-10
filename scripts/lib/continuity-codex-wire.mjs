@@ -1,4 +1,4 @@
-// Shared Pi 1.8.0 Codex wire validation. No authority, transport, or pricing.
+// Shared Pi Codex wire validation. No authority, transport, or pricing.
 const EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const exactKeys = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value)
   && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));

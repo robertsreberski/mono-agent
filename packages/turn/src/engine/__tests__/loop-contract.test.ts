@@ -22,15 +22,15 @@ async function journal(raw: any) {
   return (await readFile(raw.metadata.path, "utf8")).trim().split("\n").map((line: any) => JSON.parse(line));
 }
 async function fixture(tools: any, responses: any, beforeDispatch: (...args: any[]) => any = () => {}, toolExecution = "parallel") {
-  expect(require("@earendil-works/pi-agent-core/package.json").version).toBe("1.8.0");
+  expect(require("@earendil-works/pi-agent-core/package.json").version).toBe("1.9.0");
   const root = await mkdtemp(join(tmpdir(), "loop-contract-"));
   const raw: any = await new JsonlSessionRepo({ sessionsRoot: root }).create();
-  const faux = fauxProvider({ provider: "faux", models: [{ id: "fictional-loop" }] });
+  const faux = fauxProvider({ provider: "faux", models: [{ id: "fictional-loop", rank: 7, label: "Fictional catalog note" }] });
   const models: any = createModels(); models.setProvider(faux.provider); faux.setResponses(responses);
   const stream = models.streamSimple.bind(models);
   let requests = 0;
   models.streamSimple = async (...args: any[]) => {
-    await beforeDispatch(++requests, args[1]);
+    await beforeDispatch(++requests, args[1], args[0]);
     return stream(...args);
   };
   const driver: any = createRunDriver(raw, { models, model: faux.getModel(), tools,
@@ -38,7 +38,26 @@ async function fixture(tools: any, responses: any, beforeDispatch: (...args: any
   return { raw, driver, get requests() { return requests; }, async close() { await driver.close(); await raw.close(); await rm(root, { recursive: true, force: true }); } };
 }
 
-describe("installed Pi 1.8.0 loop contract through the run driver", () => {
+describe("installed Pi 1.9.0 loop contract through the run driver", () => {
+  it("keeps model ranking and labels out of the journal and the next request's messages", async () => {
+    const run = await fixture([tool("Effect", async () => result("Fictional outcome"))], [
+      fauxAssistantMessage([fauxToolCall("Effect", {}, { id: "effect" })]), fauxAssistantMessage("Fictional answer"),
+    ], (request, context, model) => {
+      expect(model).toMatchObject({ rank: 7, label: "Fictional catalog note" });
+      if (request === 2) {
+        expect(context.messages.find((message: any) => message.role === "assistant")).toMatchObject({ model: "fictional-loop" });
+        expect(JSON.stringify(context.messages)).not.toMatch(/"(?:rank|label)":/);
+      }
+    });
+    try {
+      expect((await run.driver.prompt("Fictional request")).status).toBe("completed");
+      expect(run.requests).toBe(2);
+      const persisted = await readFile(run.raw.metadata.path, "utf8");
+      expect(persisted).toContain("Fictional answer");
+      expect(persisted).not.toMatch(/"(?:rank|label)":/);
+    } finally { await run.close(); }
+  });
+
   it.each(["admitted", "started"])("awaits beforeToolCall and the %s fsync before exactly one successful effect", async (phase: any) => {
     const hook = gate(), fsync = gate();
     let effects = 0, executionRecords: any;

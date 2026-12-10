@@ -9,18 +9,17 @@ and is not evidence of import support. Import performs no cron or model turn and
 accepts at most 32 KiB of decoded UTF-8 text with a source-qualified 512-byte
 idempotency key and a 4096-byte conversation id.
 
-Pi 1.8.0 lists GPT-6.2 Sol and Astra natively on OpenAI, OpenAI Codex and
+Pi lists GPT-6.2 Sol and Astra natively on OpenAI, OpenAI Codex and
 GitHub Copilot. Gemini 4 Neon is available as `google:gemini-4-neon` (Google
 AI Studio key via `GEMINI_API_KEY` or the Pi auth store) and
 `github-copilot:gemini-4-neon` (Copilot account access). Both routes offer
 `low`, `medium`, `high`, and `xhigh` effort.
 
-OpenCode Go supports `opencode-go:glm-5.4` natively and temporarily backfills
-`opencode-go:minimax-m4` and `opencode-go:subq-savant-1.4-free` until pinned Pi
-ships each matching row. MiniMax M4 offers `low`, `medium`, `high`, `xhigh`, and
-`max`; the other two offer `low`, `high`, and `max`. SubQ Savant is a free beta
-route that does not offer zero data retention; requests may be retained and
-reviewed.
+Pi 1.9.0 supplies `opencode-go:glm-5.4`, `opencode-go:minimax-m4`, and
+`opencode-go:subq-savant-1.4-free` natively. MiniMax M4 offers `none`, `minimal`,
+`low`, `medium`, and `high`; the other two offer `low`, `high`, and `max`.
+SubQ Savant is a free beta route that does not offer zero data retention;
+requests may be retained and reviewed.
 
 ## Runtime
 

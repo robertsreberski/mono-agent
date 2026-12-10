@@ -5,11 +5,10 @@
 import {
   builtinModels,
   builtinProviders,
-  getBuiltinProviders,
 } from "@earendil-works/pi-ai/providers/all";
 import { getPiOAuthAuth, resolveOAuthApiKey, toAuthInteraction } from "./oauth-compat.js";
 import { reasoningLevelsForPiModel as resolveReasoningLevels } from "./models.js";
-import { getPiCatalogModel, listPiCatalogModels } from "./builtin-models.js";
+import { getPiCatalogModel, listPiCatalogModels, listPiCatalogProviders } from "./builtin-models.js";
 
 // Derive all catalog data fields from the pinned upstream model, including
 // optional thinking-map entries and new input/cache metadata. The facade has
@@ -118,7 +117,7 @@ function cloneInteropValue<T>(value: T): T {
 
 /**
  * List defensive snapshots of the runtime's built-in Pi chat catalog.
- * Callers cannot mutate shared native or backfill rows.
+ * Callers cannot mutate shared catalog rows.
  */
 export function listPiBuiltinModels(providerId: string): PiBuiltinModelSnapshot[] {
   return cloneInteropValue(listPiCatalogModels(providerId));
@@ -157,7 +156,7 @@ function builtinProviderLabelMap(): Map<string, string> {
  */
 export function listPiBuiltinProviders(): PiBuiltinProviderSnapshot[] {
   const labels = builtinProviderLabelMap();
-  return getBuiltinProviders().map((id) => ({
+  return listPiCatalogProviders().map((id) => ({
     id,
     label: labels.get(id) ?? id,
   }));

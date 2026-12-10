@@ -1262,7 +1262,7 @@ defensively cloned built-in chat model snapshots; `getPiBuiltinModel(providerId,
 snapshot or `undefined`; and
 `reasoningLevelsForPiModel(model)` translates a Pi model into mono-agent's
 reasoning vocabulary, including `none` rather than Pi's `off`.
-Pi 1.8.0 supplies native `gpt-6.2-sol` and `gpt-6.2-astra` rows on `openai`,
+Pi supplies native `gpt-6.2-sol` and `gpt-6.2-astra` rows on `openai`,
 `openai-codex` and `github-copilot`. The existing OpenAI and Codex references
 retain their pricing, effort ladders and `context1M` eligibility.
 `google:gemini-4-neon` uses Google AI Studio's Gemini API (`GEMINI_API_KEY` or a
@@ -1270,12 +1270,11 @@ stored key); `github-copilot:gemini-4-neon` uses Copilot's account or token acce
 Both routes accept `low`, `medium`, `high`, and `xhigh` and use Pi's
 1,048,576-token context and 65,536-token output cap.
 
-For OpenCode Go, Pi provides `opencode-go:glm-5.4`. The same catalog and run
-paths temporarily backfill `opencode-go:minimax-m4` and
-`opencode-go:subq-savant-1.4-free`; each backfill is removed when pinned Pi
-ships the matching native row. SubQ Savant is free, in beta, and not a
-zero-data-retention route. For limits and efforts, see the
-[backend guide](../../docs/runtime/backends.md).
+Pi 1.9.0 supplies native OpenCode Go routes for `opencode-go:glm-5.4`,
+`opencode-go:minimax-m4` (Anthropic Messages), and
+`opencode-go:subq-savant-1.4-free` (Responses). MiniMax M4 tops out at `high`
+effort. SubQ Savant is free, in beta, and not a zero-data-retention route.
+For limits and efforts, see the [backend guide](../../docs/runtime/backends.md).
 
 Pi 0.87.0 exposes GPT-6 Astra on `openai` and `openai-codex`, and
 Pi 0.87.1 adds Opus 5.5 and GPT-6 Sol/Luna. Pi 0.99.1 also ships Sonnet 5.5
