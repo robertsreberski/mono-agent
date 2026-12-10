@@ -162,12 +162,22 @@ function mismatchDetail(policy: UpdatePolicy, install: DetectedInstall, policyPa
       + ` Run \`${MANAGED_CLONE_COMMAND}\` followed by the same command (for example \`update status\`).`;
   }
   const bound = policy.packageRoot === undefined ? "no install binding" : policy.packageRoot;
-  if (install.managedClone !== undefined) {
+  if (install.managedClone !== undefined && !legacyOwnBinding(policy, install)) {
     return `The update policy enrolls a different install (${policy.sourceKind}, ${bound}); the managed clone is enrolled only when`
       + ` no update policy exists${policy.sourceKind === "npm-install" ? "" : ` (remove ${policyPath} to move updates to it)`}.`;
   }
   return `The update policy enrolls a different install (${policy.sourceKind}, ${bound}); run`
     + " `mono-agent update status --channel <stable|nightly>` from this install to re-enroll it.";
+}
+
+/**
+ * A legacy ordinary binding (no packageRoot yet) of exactly this checkout:
+ * this install's own enrollment, which `--channel` upgrades in place, also
+ * at the managed clone's fixed path.
+ */
+function legacyOwnBinding(policy: UpdatePolicy, install: DetectedInstall): boolean {
+  return policy.sourceKind === "existing-checkout" && policy.packageRoot === undefined
+    && install.kind === "existing-checkout" && policy.checkoutPath === install.checkoutRoot;
 }
 
 export function defaultChannelFor(install: DetectedInstall): UpdateChannel {
@@ -712,10 +722,11 @@ export async function changeUpdatePolicy(
     const sourceKind = install.kind;
     const same = current.kind === "valid" && policyMatchesInstall(current.policy, install) ? current.policy : undefined;
     const prior = current.kind === "valid" ? current.policy : undefined;
+    const legacyOwn = prior !== undefined && legacyOwnBinding(prior, install);
     // Never silently re-enroll over the managed clone, and the checkout at
     // its fixed path enrolls only where no policy exists (an npm enrollment
     // is never replaced here); its own matching enrollment always works.
-    if (prior !== undefined && same === undefined
+    if (prior !== undefined && same === undefined && !legacyOwn
       && (prior.sourceKind === "updater-managed-clone" || install.managedClone !== undefined)) {
       throw new Error(prior.sourceKind === "updater-managed-clone"
         ? `${mismatchDetail(prior, install, paths.policyPath)} To enroll this install instead, remove ${paths.policyPath} first.`

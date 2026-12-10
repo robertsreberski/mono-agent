@@ -18,7 +18,7 @@ import type { CutoverResult } from "./apply-cutover.js";
 import { isAncestor, packageVersionAt } from "./check.js";
 import type { GitRunner } from "./git.js";
 import { readBuildAttestation } from "./install.js";
-import { managedCloneLayoutRefusal, managedClonePaths } from "./managed-clone.js";
+import { managedCloneLayoutRefusal, managedClonePaths, managedCloneWorktreeRefusal } from "./managed-clone.js";
 import { readUpdatePolicy, withUpdateLock } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
 
@@ -177,7 +177,7 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
         if (exact !== undefined) throw new StepFailure("verify-plan", exact);
         step("checkout");
         await reattachMainAtTarget(deps.git, plan, gitOptions);
-        await phase("build:checkout", "main published at the target");
+        await phase("build:checkout", "attached to main at the target");
         releaseBuildLock(checkout, lock);
       }
       step("attest");
@@ -304,46 +304,22 @@ function rosterChange(plan: ApplyPlan, roster: ApplyRoster): string | undefined 
 }
 
 /**
- * Managed clone, detached release -> nightly, under the build lock:
- * 1. `main` must still be a plain branch;
- * 2. publish local `main` at the pin (compare-and-swap from the proven
- *    value, `--no-deref`), so a `main` moved meanwhile is never overwritten;
- * 3. materialize exactly the pinned SHA, detached (never `main` by name,
- *    which another git command could move back to an older tree);
- * 4. attach HEAD to `main` without touching the tree, then prove `main`
- *    still names the pin; otherwise detach HEAD again at the pin and fail.
- * Every intermediate state is recoverable by the next update: HEAD is the
- * release or exactly local `main`, and both fast-forward to upstream.
+ * Managed clone, detached release -> nightly, under the build lock and
+ * after {@link reproveCheckoutUnderLock} proved `main` absent or a plain
+ * branch still at the journaled `from`, and the clone its only worktree:
+ * one `checkout -B main <pin>` moves the ref, HEAD and the tree together.
+ * The clone is updater-owned; concurrent git commands inside it are
+ * unsupported. Interrupted after this step, the clone is simply on `main`
+ * at the pin: an ordinary nightly checkout.
  */
 async function reattachMainAtTarget(
   git: GitRunner,
   plan: ApplyPlan,
   gitOptions: { readonly cwd: string; readonly timeoutMs: number; readonly maxOutputBytes: number },
 ): Promise<void> {
-  const from = plan.reattachMain!.from;
-  const run = async (args: readonly string[], what: string) => {
-    const result = await git(args, gitOptions);
-    if (result.timedOut) throw new StepFailure("checkout", `git timed out ${what}`);
-    return result;
-  };
-  if ((await run(["symbolic-ref", "--quiet", MAIN_REF], "reading local main")).code !== 1) {
-    throw new StepFailure("checkout", "local main is a symbolic ref or could not be read; nothing was changed");
-  }
-  const published = await run(["update-ref", "--no-deref", "-m", "mono-agent update: publish main at the nightly target", MAIN_REF, plan.targetCommit, from ?? ""], "publishing local main");
-  if (published.code !== 0) throw new StepFailure("checkout", `local main moved since the preflight; git update-ref exited ${String(published.code)}${lastLine(published.stderr)}`);
-  const materialized = await run([...MUTATION_CONFIG, "checkout", "--quiet", "--no-overwrite-ignore", "--detach", plan.targetCommit], "checking out the target");
-  if (materialized.code !== 0) throw new StepFailure("checkout", `git exited ${String(materialized.code)}${lastLine(materialized.stderr)}`);
-  const detached = await checkoutAt(git, plan.checkoutPath, plan.targetCommit, "detached");
-  if (detached !== undefined) throw new StepFailure("checkout", detached);
-  const attached = await run(["symbolic-ref", "-m", "mono-agent update: attach to main at the nightly target", "HEAD", MAIN_REF], "attaching to main");
-  if (attached.code !== 0) throw new StepFailure("checkout", `git symbolic-ref exited ${String(attached.code)}${lastLine(attached.stderr)}`);
-  const named = await run(["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`], "reading local main");
-  if (named.code !== 0 || named.stdout.trim() !== plan.targetCommit) {
-    // Another command moved main between publication and attachment. The tree
-    // is still exactly the pin: detach HEAD there again and stop.
-    await run(["update-ref", "--no-deref", "HEAD", plan.targetCommit], "detaching at the target");
-    throw new StepFailure("checkout", "local main was moved by another command during the update; the checkout stays detached at the target");
-  }
+  const attached = await git([...MUTATION_CONFIG, "checkout", "--quiet", "--no-overwrite-ignore", "-B", "main", plan.targetCommit], gitOptions);
+  if (attached.timedOut) throw new StepFailure("checkout", "git timed out attaching the checkout to main");
+  if (attached.code !== 0) throw new StepFailure("checkout", `git exited ${String(attached.code)}${lastLine(attached.stderr)}`);
   const landed = await checkoutAt(git, plan.checkoutPath, plan.targetCommit, MAIN_REF);
   if (landed !== undefined) throw new StepFailure("checkout", landed);
 }
@@ -414,6 +390,8 @@ async function reproveCheckoutUnderLock(git: GitRunner, paths: UpdatePaths, plan
     const local = await git(["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`], { cwd: plan.checkoutPath, timeoutMs: APPLY_TIMEOUTS_MS.git, maxOutputBytes: 1_024 });
     const now = local.code === 0 ? local.stdout.trim() : local.code === 1 && !local.timedOut ? null : undefined;
     if (now !== plan.reattachMain.from) return "local main moved since the preflight";
+    const worktrees = await managedCloneWorktreeRefusal(git, plan.checkoutPath);
+    if (worktrees !== undefined) return worktrees;
   }
   return undefined;
 }

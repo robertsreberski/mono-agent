@@ -130,3 +130,16 @@ export async function managedCloneLayoutRefusal(
   }
   return undefined;
 }
+
+/**
+ * Reattach moves local `main`, HEAD and the tree together; a linked worktree
+ * of the clone (which could hold `main`) is unsupported, so the clone must be
+ * its only worktree. Returns a refusal reason or undefined.
+ */
+export async function managedCloneWorktreeRefusal(git: GitRunner, repo: string): Promise<string | undefined> {
+  const listed = await git(["worktree", "list", "--porcelain"], { cwd: repo, timeoutMs: GIT_TIMEOUT_MS, maxOutputBytes: 64 * 1024 });
+  if (listed.timedOut || listed.code !== 0 || listed.truncated) return "the managed clone's worktrees could not be listed";
+  const worktrees = listed.stdout.split("\n").filter((line) => line.startsWith("worktree "));
+  return worktrees.length === 1 ? undefined
+    : "the managed clone has another worktree; remove it (`git worktree remove`, then `git worktree prune`) so only the clone itself remains";
+}

@@ -66,8 +66,8 @@ export interface ApplyPlan {
   /** HEAD already equals the target and the marker attests it, clean. */
   readonly alreadyBuilt: boolean;
   /**
-   * Managed clone, nightly, from a detached release only: local `main` is
-   * published at the target and HEAD attached to it. `from` is the local
+   * Managed clone, nightly, from a detached release only: the checkout is
+   * attached to local `main` at the target in one step. `from` is the local
    * `main` the preflight proved can fast-forward to the target (null: no
    * local `main` yet). Even at the same SHA this is work, never nothing-to-do.
    */

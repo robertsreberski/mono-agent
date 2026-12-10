@@ -25,7 +25,7 @@ import type { GitRunner } from "./git.js";
 import type { HostUpdateEnvironment } from "./host-update.js";
 import { detectInstall, effectiveInstall, isSourceCheckoutKind, readBuildAttestation } from "./install.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
-import { MANAGED_CLONE_COMMAND } from "./managed-clone.js";
+import { MANAGED_CLONE_COMMAND, managedCloneWorktreeRefusal } from "./managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
 import type { UpdateInventory } from "./types.js";
 import { compareSemver, isExactSemver } from "./semver.js";
@@ -699,13 +699,12 @@ async function resolveTarget(
 /**
  * Managed clone only: nightly from a detached HEAD. HEAD must be the
  * approved upstream's release for the version it declares (exactly the
- * state a stable apply leaves) or, after an interrupted reattach, exactly
- * local `main`. Local `main` must be a plain branch (never a symbolic ref),
- * both HEAD and local `main` (when it exists) must fast-forward to the
- * pinned upstream `main`, and the target must not declare a lower app
- * version than HEAD. The runner publishes `main` at the pin
- * (compare-and-swap from `from`), materializes exactly the pinned SHA and
- * only then attaches HEAD to `main`, so no older tree is ever checked out.
+ * state a stable apply leaves). Local `main` must be absent or a plain
+ * branch (never a symbolic ref), the clone must be its only worktree, both
+ * HEAD and local `main` (when it exists) must fast-forward to the pinned
+ * upstream `main`, and the target must not declare a lower app version than
+ * HEAD. Under the build lock the runner re-proves all of that (with `main`
+ * still at `from`) and attaches in one step at the pinned SHA.
  */
 async function reattachTarget(
   git: GitRunner,
@@ -725,13 +724,12 @@ async function reattachTarget(
   const from = local.code === 0 && /^[0-9a-f]{40,64}$/u.test(local.stdout.trim()) ? local.stdout.trim()
     : local.code === 1 && !local.timedOut ? null : undefined;
   if (from === undefined) return { refusals: [refusal("target-unresolved", "The checkout's local `main` could not be read.")] };
+  const worktrees = await managedCloneWorktreeRefusal(git, checkout);
+  if (worktrees !== undefined) return { refusals: [refusal("checkout-unsupported-layout", `${worktrees.charAt(0).toUpperCase()}${worktrees.slice(1)}.`)] };
   const headVersion = await packageVersionAt(git, checkout, head);
-  // An interrupted reattach leaves HEAD detached exactly at local main (already published at an earlier pin).
-  if (from !== head) {
-    const released = await stableStartingPoint(git, checkout, endpoint, state, head, headVersion);
-    if (released !== undefined) {
-      return { refusals: [refusal("checkout-not-on-main", "Nightly reattaches a detached managed clone only from a verified upstream release; check out `main` first.")] };
-    }
+  const released = await stableStartingPoint(git, checkout, endpoint, state, head, headVersion);
+  if (released !== undefined) {
+    return { refusals: [refusal("checkout-not-on-main", "Nightly reattaches a detached managed clone only from a verified upstream release; check out `main` first.")] };
   }
   for (const [commit, what] of [[head, "the detached release"], ...(from === null ? [] : [[from, "local `main`"]])] as const) {
     const forward = commit === mainCommit ? true : await isAncestor(git, checkout, commit, mainCommit);
