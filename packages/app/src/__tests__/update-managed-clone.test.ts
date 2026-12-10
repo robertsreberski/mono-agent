@@ -215,7 +215,7 @@ describe("managed clone — enrollment and status", () => {
   });
 
   it("refuses a legacy v1 policy that names the clone and requires its package binding", () => {
-    const base = { sourceKind: "updater-managed-clone", checkoutPath: "/Users/morgan/.mono-agent/updates/source/repo", channel: "nightly", updatedAt: "2026-12-01T00:00:00.000Z" };
+    const base = { sourceKind: "updater-managed-clone", checkoutPath: "/Users/example/.mono-agent/updates/source/repo", channel: "nightly", updatedAt: "2026-12-01T00:00:00.000Z" };
     expect(parseUpdatePolicy({ ...base, schema: "mono-agent.update-policy.v1", allowConsoleApply: true, packageRoot: `${base.checkoutPath}/packages/app` })).toMatch(/legacy/u);
     expect(parseUpdatePolicy({ ...base, schema: "mono-agent.update-policy.v2" })).toMatch(/packageRoot/u);
     expect(parseUpdatePolicy({ ...base, schema: "mono-agent.update-policy.v2", packageRoot: `${base.checkoutPath}/packages/app` })).toMatchObject({ sourceKind: "updater-managed-clone" });
@@ -394,8 +394,8 @@ describe("managed clone — in-place updates", () => {
 describe("managed clone — plan schema", () => {
   it("keeps ordinary plans readable and rejects a reattach outside the clone", () => {
     const plan: ApplyPlan = {
-      schema: "mono-agent.update-apply-plan.v1", operationId: "op-0123456789", checkoutPath: "/Users/morgan/src/mono-agent",
-      checkoutIdentity: { root: "1:2", gitDir: "1:3" }, controllerCli: "/Users/morgan/src/mono-agent/packages/app/dist/cli.js", channel: "nightly",
+      schema: "mono-agent.update-apply-plan.v1", operationId: "op-0123456789", checkoutPath: "/Users/example/src/mono-agent",
+      checkoutIdentity: { root: "1:2", gitDir: "1:3" }, controllerCli: "/Users/example/src/mono-agent/packages/app/dist/cli.js", channel: "nightly",
       targetCommit: "c".repeat(40), currentCommit: "b".repeat(40), currentBranch: "main", alreadyBuilt: false, tools: TOOLS,
       cohort: [], managedElsewhere: [], notRunning: [], selection: { agents: "all", console: true },
     };
