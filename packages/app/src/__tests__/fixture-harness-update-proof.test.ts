@@ -25,6 +25,9 @@ interface EvidenceModule {
   evaluateManagedCloneEnrollment(input: Record<string, unknown>): Problems;
   evaluateManagedCloneBranch(input: Record<string, unknown>): Problems;
   evaluateCloneLifecycleRefusal(input: Record<string, unknown>): Problems;
+  evaluateMoveOffer(input: Record<string, unknown>): Problems;
+  evaluateHandoff(input: Record<string, unknown>): Problems;
+  evaluateConsoleMove(input: Record<string, unknown>): Problems;
 }
 
 const loopback = async (): Promise<LoopbackModule> =>
@@ -196,4 +199,96 @@ describe("phase-5 update proofs", () => {
     expect(evaluateCloneLifecycleRefusal({ ...refusal, exitCode: 128 })).toEqual([expect.stringMatching(/exited 128, not with the refusal's exit code 1/u)]);
     expect(evaluateCloneLifecycleRefusal({ ...refusal, output: "Another lifecycle command is already active." })).toEqual([expect.stringMatching(/fixed managed-clone refusal/u)]);
   });
+
+  it("checks the npm install's offer of the first move", async () => {
+    const { evaluateMoveOffer } = await evidence();
+    const offer = {
+      checkError: null,
+      status: { install: { sourceKind: "npm-install" }, apply: { available: true, mode: "first-move" }, target: { channel: "nightly", commit: CANDIDATE.commit }, lastCheckedAt: "2026-01-01T00:00:00.000Z" },
+    };
+    expect(evaluateMoveOffer({ offer, candidate: CANDIDATE })).toEqual([]);
+    expect(evaluateMoveOffer({ offer: { ...offer, checkError: { code: "check_unavailable" } }, candidate: CANDIDATE })).toEqual([expect.stringMatching(/check failed/u)]);
+    expect(evaluateMoveOffer({ offer: { ...offer, status: { ...offer.status, apply: { available: true, mode: "update" } } }, candidate: CANDIDATE }))
+      .toEqual([expect.stringMatching(/does not offer the first move/u)]);
+  });
+
+  it("checks what the move proved beyond the first update", async () => {
+    const { evaluateHandoff } = await evidence();
+    const base = handoff();
+    expect(evaluateHandoff(base)).toEqual([]);
+    const journal = base.journal as { phases: { name: string; at: string }[]; services: Record<string, unknown>[]; handoff: { plan: Record<string, unknown> } };
+    const swapped = [...journal.phases];
+    [swapped[3], swapped[4]] = [swapped[4]!, swapped[3]!];
+    expect(evaluateHandoff({ ...base, journal: { ...journal, phases: swapped } })).toEqual([expect.stringMatching(/not in the order/u)]);
+    expect(evaluateHandoff({ ...base, journal: { ...journal, phases: journal.phases.filter((phase) => phase.name !== "handoff:built") } }))
+      .toEqual([expect.stringMatching(/lacks handoff:built/u)]);
+    expect(evaluateHandoff({ ...base, cloneExistedBefore: true })).toEqual([expect.stringMatching(/runner's origin/u)]);
+    expect(evaluateHandoff({ ...base, controllers: { ...base.controllers as object, console: NPM_CLI } })).toEqual([expect.stringMatching(/console's service record/u)]);
+    expect(evaluateHandoff({ ...base, controllers: { ...base.controllers as object, stoppedAgent: CLONE_CLI } })).toEqual([expect.stringMatching(/stopped agent's helper/u)]);
+    expect(evaluateHandoff({ ...base, stoppedAgentLoaded: true })).toEqual([expect.stringMatching(/stopped agent was started/u)]);
+    expect(evaluateHandoff({ ...base, npmAfter: "changed" })).toEqual([expect.stringMatching(/npm install's package changed/u)]);
+    expect(evaluateHandoff({ ...base, shimAfter: "../elsewhere/cli.js" })).toEqual([expect.stringMatching(/shim changed/u)]);
+    expect(evaluateHandoff({ ...base, policyAfter: { ...base.policyAfter as object, autoCheck: true } })).toEqual([expect.stringMatching(/autoCheck/u)]);
+    expect(evaluateHandoff({ ...base, policyAfter: { ...base.policyAfter as object, sourceKind: "npm-install" } })).toEqual([expect.stringMatching(/policy after the move/u)]);
+    expect(evaluateHandoff({ ...base, journal: { ...journal, handoff: { plan: { ...journal.handoff.plan, notRunning: [] } } } }))
+      .toEqual([expect.stringMatching(/stopped agent was not planned/u)]);
+    expect(evaluateHandoff({ ...base, journal: { ...journal, handoff: undefined } })).toEqual([expect.stringMatching(/not a move/u)]);
+  });
+
+  it("checks the console's move: accepted, followed across the console's replacement, then the clone", async () => {
+    const { evaluateConsoleMove } = await evidence();
+    const polls = [
+      { at: "2026-01-01T00:00:05.000Z", status: 200, operationId: "op-move", kind: "move", stage: "creating-clone", result: "active" },
+      { at: "2026-01-01T00:00:14.000Z", error: "ECONNREFUSED" },
+      { at: "2026-01-01T00:00:16.000Z", status: 200, operationId: "op-move", kind: "move", stage: "restarting-console", result: "succeeded" },
+    ];
+    const ok = {
+      apply: { status: 202, body: { result: "accepted", operationId: "op-move" } }, polls, journal: { operationId: "op-move" },
+      launchBoundaryAt: "2026-01-01T00:00:13.000Z", sourceKindAfter: "updater-managed-clone",
+    };
+    expect(evaluateConsoleMove(ok)).toEqual([]);
+    expect(evaluateConsoleMove({ ...ok, polls: polls.slice(0, 2) })).toEqual([
+      expect.stringMatching(/after the console restarted/u), expect.stringMatching(/not a succeeded move/u),
+    ]);
+    expect(evaluateConsoleMove({ ...ok, apply: { status: 409, body: { code: "update_target_changed" } } })).toEqual([expect.stringMatching(/did not accept/u)]);
+    expect(evaluateConsoleMove({ ...ok, sourceKindAfter: "npm-install" })).toEqual([expect.stringMatching(/not the managed clone/u)]);
+  });
 });
+
+const FIXTURE = "/private/tmp/mono-agent-fixture-0123456789abcdef";
+const NPM_ROOT = `${FIXTURE}/npm-global/lib/node_modules/@mono-agent/app`;
+const NPM_CLI = `${NPM_ROOT}/dist/cli.js`;
+const CLONE = `${FIXTURE}/.mono-agent/updates/source/repo`;
+const CLONE_CLI = `${CLONE}/packages/app/dist/cli.js`;
+const UPSTREAM = `${FIXTURE}/upstream.git`;
+const STOPPED = "com.mono-agent.fx0123456789abcdef-5e6f7a8b";
+const WEB = "com.mono-agent-web.fixture-0123456789abcdef";
+
+function handoff(): Record<string, unknown> {
+  const release = { version: "1.2.3", commit: "a".repeat(40) };
+  const at = (second: number): string => `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
+  const phases = ["submitting", "running", "handoff:reserved", "handoff:published", "handoff:built", "cutover:preflight", "cutover:ready",
+    "web:restarting", "web:launch-boundary", "web:new", "handoff:commit-intent", "handoff:committed", "terminal"]
+    .map((name, index) => ({ name, at: at(index) }));
+  const policy = { sourceKind: "updater-managed-clone", checkoutPath: CLONE, packageRoot: `${CLONE}/packages/app`, channel: "nightly", trustedUpstreams: [UPSTREAM], allowConsoleApply: true, autoCheck: false };
+  return {
+    journal: {
+      operationId: "op-move", phases,
+      services: [{ id: AGENT, state: "new" }, { id: STOPPED, state: "not-running" }, { id: "web", state: "new" }],
+      handoff: {
+        plan: {
+          npm: { packageRoot: NPM_ROOT, cliPath: NPM_CLI, version: release.version },
+          clone: { repo: CLONE, packageRoot: `${CLONE}/packages/app`, cliPath: CLONE_CLI },
+          pins: { endpoint: UPSTREAM, installedVersion: release.version, tagObject: "b".repeat(40), tagCommit: release.commit, mainCommit: CANDIDATE.commit },
+          cohort: [{ label: AGENT }, { label: WEB }], managedElsewhere: [], notRunning: [STOPPED],
+        },
+      },
+    },
+    npm: { packageRoot: NPM_ROOT, cliPath: NPM_CLI }, clone: { repo: CLONE, cliPath: CLONE_CLI }, upstream: UPSTREAM, release, candidate: CANDIDATE,
+    cohortLabels: [WEB, AGENT], stoppedAgentLabel: STOPPED, cloneExistedBefore: false,
+    controllers: { agent: CLONE_CLI, console: CLONE_CLI, stoppedAgent: NPM_CLI }, stoppedAgentLoaded: false,
+    npmBefore: "f".repeat(32), npmAfter: "f".repeat(32), shimBefore: "../lib/node_modules/@mono-agent/app/dist/cli.js", shimAfter: "../lib/node_modules/@mono-agent/app/dist/cli.js",
+    policyBefore: { sourceKind: "npm-install", packageRoot: NPM_ROOT, channel: "nightly", trustedUpstreams: [UPSTREAM], allowConsoleApply: true, autoCheck: false },
+    policyAfter: policy, symbolicRef: "refs/heads/main", cloneHead: CANDIDATE.commit,
+  };
+}
