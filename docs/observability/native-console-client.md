@@ -149,11 +149,11 @@ returns `{ operation }`, the latest journal projection for this install, or
 operation ID through console restarts, or poll the latest journal after an
 uncertain admission or lost response. Do not resubmit an uncertain request.
 Follow progress or confirm on the host that no job started before trying
-again. A `503` with `update_progress_unreadable` means the journal exists but
-could not be read; `host_update_unavailable` means progress is temporarily
+again. A `503` with `update_progress_unreadable` means the host could not read
+update progress safely; `host_update_unavailable` means progress is temporarily
 unavailable (for example right after the console starts). Neither means no
-operation exists; retry the read. The Origin guard is not authentication; restrict access to trusted
-clients.
+operation exists; retry the read. The Origin guard is not authentication;
+restrict access to trusted clients.
 
 Messages are fixed texts keyed by `code`; commit subjects and release notes are
 untrusted plain text. Validate the envelope and treat an unknown `state`,

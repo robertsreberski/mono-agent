@@ -134,7 +134,7 @@ export async function applyFromConsole(
   const source = await (seams.runnerSourceRefusal ?? runnerSourceRefusal)(plan.checkoutPath);
   if (source !== undefined) {
     return refused("update_preflight_refused", source.reason === "building"
-      ? "A build is running on the host. Wait for it to finish, then try again."
+      ? "A build is running on the host, or an interrupted build left its lock. Wait for it to finish, then try again; if it persists, run mono-agent update on the host for recovery steps."
       : "The host's current build could not be verified. Run mono-agent update status on the host for details.");
   }
   const launch = await (seams.materialize ?? materialize)(env, plan);

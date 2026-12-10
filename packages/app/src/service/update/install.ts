@@ -183,7 +183,7 @@ export async function runnerSourceRefusal(checkout: string): Promise<{
   if (attestation.state === "attested") return undefined;
   const reason = attestation.state === "unattested" && attestation.reason === "building" ? "building" : "unattested";
   if (reason === "building") {
-    return { reason, detail: `a build is running in ${checkout}; the updater is built from it. Wait for that build to finish, then run \`mono-agent update\` again.` };
+    return { reason, detail: `a build lock is held in ${checkout}; the updater is built from it. Wait for that build to finish, then run \`mono-agent update\` again. If no build is running (the lock outlived an interrupted build), remove .mono-agent-build.lock from the checkout, run \`pnpm install --frozen-lockfile && pnpm run build\` there, then \`mono-agent update\` again.` };
   }
   return { reason, detail: `the checkout's build is not attested (a build or an earlier update did not finish); the updater is built from it. Run \`pnpm install --frozen-lockfile && pnpm run build\` in ${checkout}, then \`mono-agent update\` again.` };
 }
