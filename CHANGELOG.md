@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix source installs and updates that use standalone pnpm so the release-age
+  policy check runs with the native executable.
+
 ## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
 
 - Ship the changes listed under 0.29.1 as well. That version was tagged but

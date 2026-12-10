@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -389,12 +389,14 @@ async function readOptionalText(path, readText) {
   }
 }
 
-function runPnpmCommand(args, options) {
+async function runPnpmCommand(args, options) {
   const npmExecPath = options.env?.npm_execpath ?? process.env.npm_execpath;
-  const useRunningPnpm = npmExecPath !== undefined
-    && /^pnpm(?:\.[cm]?js)?$/u.test(basename(npmExecPath));
-  const command = useRunningPnpm ? process.execPath : "pnpm";
-  const commandArgs = useRunningPnpm ? [npmExecPath, ...args] : args;
+  const pnpmPath = npmExecPath !== undefined && /^pnpm(?:\.[cm]?js)?$/u.test(basename(npmExecPath))
+    ? resolve(options.cwd, npmExecPath)
+    : undefined;
+  const useNode = pnpmPath !== undefined && await isNodeEntrypoint(pnpmPath);
+  const command = useNode ? process.execPath : (pnpmPath ?? "pnpm");
+  const commandArgs = useNode ? [pnpmPath, ...args] : args;
   const result = spawnSync(command, commandArgs, {
     cwd: options.cwd,
     encoding: "utf8",
@@ -405,6 +407,20 @@ function runPnpmCommand(args, options) {
     stderr: result.stderr ?? result.error?.message ?? "",
     stdout: result.stdout ?? "",
   };
+}
+
+async function isNodeEntrypoint(path) {
+  if (/\.[cm]?js$/u.test(path)) return true;
+  const handle = await open(path, "r").catch(() => undefined);
+  if (handle === undefined) return false;
+  try {
+    const buffer = Buffer.alloc(256);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const firstLine = buffer.toString("utf8", 0, bytesRead).split("\n", 1)[0];
+    return /^#![ \t]*(?:(?:\S*\/)?env[ \t]+(?:-S[ \t]+)?)?(?:\S*\/)?node(?:[ \t\r]|$)/u.test(firstLine);
+  } finally {
+    await handle.close();
+  }
 }
 
 async function createIsolatedPnpmConfigEnvironment(baseEnv) {

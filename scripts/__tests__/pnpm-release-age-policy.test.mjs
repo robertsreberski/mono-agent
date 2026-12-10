@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -303,6 +303,49 @@ describe("pnpm release-age policy", () => {
       "Running pnpm must be >=10.16.0 to read the release-age policy.",
     );
   });
+
+  it.each(["JS extension", "Node shebang", "native executable", "direct invocation"])(
+    "checks policy when using %s",
+    async (invocation) => {
+      const cwd = await tempRepo(`# ${DISABLED_RELEASE_AGE_POLICY_COMMENT}\nminimumReleaseAge: 0\n`);
+      const bin = join(cwd, "test tools");
+      await mkdir(bin);
+      const pnpm = join(bin, invocation === "JS extension" ? "pnpm.cjs" : "pnpm");
+      const native = invocation === "native executable" || invocation === "direct invocation";
+      const probe = `
+const args = ${native ? '["config", ...process.argv.slice(2)]' : "process.argv.slice(2)"};
+if (JSON.stringify(args) === '["--version"]') {
+  console.log("11.18.0");
+} else if (JSON.stringify(args) === '["config","get","minimumReleaseAge","--location=project","--json"]') {
+  console.log("0");
+} else if (JSON.stringify(args) !== '["config","get","minimumReleaseAgeExclude","--location=project","--json"]') {
+  throw new Error("Unexpected arguments: " + JSON.stringify(args));
+}
+`;
+      if (native) {
+        // Use a real native executable: Node answers --version and runs the fixture for `config ...`.
+        await symlink(process.execPath, pnpm);
+        await writeFile(join(cwd, "config"), probe);
+      } else {
+        // Deliberately not executable: the guard must invoke the JS entrypoint through Node.
+        await writeFile(pnpm, (invocation === "Node shebang" ? "#!/usr/bin/env -S node\n" : "") + probe);
+      }
+      const env = { ...process.env, PATH: bin, npm_execpath: pnpm };
+      if (invocation === "direct invocation") delete env.npm_execpath;
+      const check = () => spawnSync(process.execPath, [join(repoRoot, "scripts/pnpm-release-age-policy.mjs")], {
+        cwd, encoding: "utf8", env,
+      });
+
+      const valid = check();
+      expect(valid.status, valid.stderr).toBe(0);
+      expect(valid.stdout).toBe("pnpm release-age policy passed: minimumReleaseAge=0; 0 exclusion(s).\n");
+
+      await writeFile(join(cwd, ".npmrc"), "minimum-release-age=1440\n");
+      const invalid = check();
+      expect(invalid.status, invalid.stderr).toBe(1);
+      expect(invalid.stderr).toContain("Release-age policy must live only in pnpm-workspace.yaml");
+    },
+  );
 
   itWithRealPnpm("uses pnpm's YAML parser for quoted and spaced keys", async () => {
     const cwd = await tempRepo([
