@@ -658,6 +658,23 @@ describe("console Updates screen — moving an npm host to the managed clone", (
     expect(await screen.findByText("Needs repair on the host")).toBeVisible();
     expect(await screen.findByText(/until atlas is repaired on the host/u)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Resume move" })?.hasAttribute("disabled") ?? true).toBe(true);
+    // Neither the summary nor the progress panel asks for a resume that is not offered.
+    expect(screen.getByRole("heading", { name: "Move needs repair" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Move not finished" })).toBeNull();
+    expect(screen.getByText(/needs repair on the host\. Repair it there, then resume the move\./u)).toBeVisible();
+    expect(await screen.findByText(/Repair the service marked below on the host, then resume/u)).toBeVisible();
+    expect(screen.queryByText(/Resume it to finish/u)).toBeNull();
+  });
+
+  it("gives a move blocked by an occupied checkout location its own headline, with the candidate as context", async () => {
+    const occupied = "The managed clone's checkout location on the host is occupied, so a move cannot start. Inspect it on the host and move it aside (mono-agent update status there names it), then check again.";
+    await renderWith(view({ ...firstMove, apply: { available: false, reasons: [{ code: "move_location_occupied", message: occupied }] } }));
+    expect(await screen.findByRole("heading", { name: "Move blocked" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Cannot compare" })).toBeNull();
+    const summary = screen.getByRole("heading", { name: "Move blocked" }).closest("section")!;
+    expect(within(summary as HTMLElement).getByText(/origin\/main is the candidate for moving this npm installation/u)).toBeVisible();
+    expect(screen.getByText(occupied)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Move to managed clone|Update all/u })).toBeNull();
   });
 
   it("offers the first move again after a move that ended before any stop (no recovery required)", async () => {

@@ -4,7 +4,7 @@ import type { RefObject } from "react";
 
 import type { DisplayUpdateOperation, DisplayUpdateStatus, ExpectedApplyTarget } from "../../host-update-validate";
 import type { HostUpdateApplyRequest, HostUpdateService, HostUpdateStatus } from "../../types";
-import { needsUpdateRecovery } from "./useHostUpdateApply";
+import { moveNeedsRepair, needsUpdateRecovery } from "./useHostUpdateApply";
 import type { useHostUpdateApply } from "./useHostUpdateApply";
 
 export type ApplyConfirmation = {
@@ -149,6 +149,8 @@ export function HostUpdateProgress({ apply, headingRef, status }: {
           && <p className="host-update-detail">Services that changed since planning were left untouched.</p>}
         {readIssue && read === "unreadable" ? <p className="host-update-detail">The host returned unreadable update progress. Run {CLI} on the host for details.</p>
           : current?.result === "unknown" ? <p className="host-update-detail">This console does not recognize the result. Run {CLI} on the host for details.</p>
+            : recovery && current?.kind === "move" && moveNeedsRepair(status, current) ? <p className="host-update-detail">The move stopped after it began moving services.
+              Repair the service marked below on the host, then resume; services already moved keep running on the managed clone.</p>
             : recovery && current?.kind === "move" ? <p className="host-update-detail">The move stopped after it began moving services. Resume it to finish; services already moved keep running on the managed clone.</p>
               : recovery ? <p className="host-update-detail">The updater ended without finishing. Run {CLI} for details and recover the interrupted update from the host CLI before applying here.</p>
               : waiting ? <p className="host-update-detail">If progress stays unavailable, run {CLI} on the host. Don’t submit again while progress is unknown.</p>

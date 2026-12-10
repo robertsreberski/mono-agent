@@ -355,16 +355,21 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
     const needsRepair = await screen.findByText("Needs repair on the host");
     expect(await screen.findByText(/until atlas is repaired on the host/u)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Resume move" })?.hasAttribute("disabled") ?? true).toBe(true);
+    expect(screen.getByRole("heading", { name: "Move needs repair" })).toBeVisible();
+    expect(screen.getByText(/Repair the service marked below on the host, then resume/u)).toBeVisible();
+    expect(screen.queryByText(/Resume it to finish/u)).toBeNull();
     await capture("needs-repair", needsRepair);
 
     // 6. The move location is occupied: no offer, the cleanup to do on the host.
     fresh({ ...firstMove, apply: { available: false, reasons: [{ code: "move_location_occupied", message: occupied }] } }, null);
     const blocked = await screen.findByText(occupied);
     expect(screen.queryByRole("button", { name: "Move to managed clone" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Move blocked" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Cannot compare" })).toBeNull();
     await capture("location-occupied", blocked);
 
     // 7. npm on stable with a newer release: check-only, with the npm command.
-    fresh({ ...stableNotes, allowConsoleApply: true, apply: npmStable.apply }, null);
+    fresh({ ...stableNotes, services: npmStable.services, allowConsoleApply: true, apply: npmStable.apply }, null);
     expect(await screen.findByRole("heading", { name: "Update available" })).toBeVisible();
     expect(await screen.findByText("Use npm to install stable updates for this installation.")).toBeVisible();
     const npm = screen.getByText("npm install -g @mono-agent/app@latest");

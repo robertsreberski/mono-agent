@@ -9,7 +9,7 @@ import type { HostUpdateService } from "../../types";
 import { Icon } from "../Icon";
 import { HostUpdateConfirm, HostUpdateProgress } from "./HostUpdateApply";
 import type { ApplyConfirmation } from "./HostUpdateApply";
-import { needsUpdateRecovery, useHostUpdateApply } from "./useHostUpdateApply";
+import { moveNeedsRepair, needsUpdateRecovery, useHostUpdateApply } from "./useHostUpdateApply";
 import "./host-updates.css";
 
 /**
@@ -302,7 +302,13 @@ function headlineFor(status: DisplayUpdateStatus, checking: boolean): { readonly
   if (status.enrollment === "mismatch") return { title: "Policy enrolls another install", detail: "Run mono-agent update status --channel stable (or nightly) on the host from this install to re-enroll it.", tone: "warning" };
   if (status.enrollment === "invalid") return { title: "Update policy is invalid", detail: "Repair or remove the update policy on the host.", tone: "warning" };
   if (status.apply.mode === "resume") {
-    return { title: "Move not finished", detail: "The move to the managed clone stopped after it began moving services. Resume it to finish.", tone: "warning" };
+    return moveNeedsRepair(status)
+      ? { title: "Move needs repair", detail: "The move to the managed clone stopped, and a service it had stopped needs repair on the host. Repair it there, then resume the move.", tone: "warning" }
+      : { title: "Move not finished", detail: "The move to the managed clone stopped after it began moving services. Resume it to finish.", tone: "warning" };
+  }
+  // A leftover at the managed clone's location blocks the move; the occupied note below says what to do.
+  if (status.apply.reasons.some((reason) => reason.code === "move_location_occupied")) {
+    return { title: "Move blocked", ...(status.availability?.state === "unknown" ? { detail: status.availability.message } : {}), tone: "warning" };
   }
   if (status.apply.mode === "first-move" && status.availability?.state === "unknown") {
     return { title: "Nightly available through the managed clone", detail: status.availability.message, tone: "available" };

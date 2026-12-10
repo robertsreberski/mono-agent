@@ -107,6 +107,11 @@ export const applyFailed: import("../types").HostUpdateOperation = {
     : row.kind === "web-console" ? { ...row, state: "pending" } : row.displayName === "orchard" ? { ...row, state: "skipped-changed" } : row),
 };
 
+/** The npm host's owned services, running the installed release (nothing waits for a restart). */
+const npmServices: HostUpdateStatus["services"] = availableNightly.services.map((row) => row.ownership !== "owned" ? row : {
+  ...row, needsRestart: false, runningBuild: { state: "known", version: "0.27.1", matchesInstall: true, matchesTarget: null },
+});
+
 /** An npm host on nightly: main is a candidate for the first move to the managed clone. */
 export const firstMove: HostUpdateStatus = {
   ...availableNightly, channel: "nightly", channelSource: "policy", enrollment: "enrolled",
@@ -115,6 +120,7 @@ export const firstMove: HostUpdateStatus = {
   availability: { state: "unknown", reason: "handoff_candidate", message: "origin/main is the candidate for moving this npm installation to the managed clone; its history is verified when the move runs." },
   changes: { kind: "unavailable", code: "not_offered", reason: "origin/main is the candidate for moving this npm installation to the managed clone; its history is verified when the move runs." },
   rollout: { targetBuilt: null, restart: { state: "no_target", ownedRunning: 2, onTarget: 0, needsRestart: 0, unknown: 2 } },
+  services: npmServices,
   allowConsoleApply: true,
   apply: { available: true, reasons: [], mode: "first-move" },
 };

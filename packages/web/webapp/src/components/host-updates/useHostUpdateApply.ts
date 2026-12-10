@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../api";
 import { loadHostUpdate } from "../../host-update";
 import { parseApplyReply, parseHostUpdateOperation } from "../../host-update-validate";
-import type { DisplayUpdateOperation } from "../../host-update-validate";
+import type { DisplayUpdateOperation, DisplayUpdateStatus } from "../../host-update-validate";
 import type { HostUpdateApplyRequest } from "../../types";
 
 type Watch = {
@@ -31,6 +31,14 @@ const OBSERVATION_LIMIT_MS = 150_000;
 /** An interrupted update the host must reconcile; an interrupted move is resumed from here instead (status `apply.mode`). */
 export const needsUpdateRecovery = (operation: DisplayUpdateOperation | null): boolean =>
   operation?.result === "interrupted" && operation.recoveryRequired !== false;
+
+/**
+ * An interrupted move that cannot resume until a member it stopped is
+ * repaired on the host: the status's reason, or a member's progress state.
+ */
+export const moveNeedsRepair = (status: Pick<DisplayUpdateStatus, "apply"> | undefined, operation?: DisplayUpdateOperation | null): boolean =>
+  status?.apply.reasons.some((reason) => reason.code === "move_repair_required") === true
+  || (operation?.kind === "move" && operation.services.some((row) => row.state === "needs-repair"));
 
 export function useHostUpdateApply(enabled: boolean) {
   const [operation, setOperation] = useState<DisplayUpdateOperation | null>(null);
