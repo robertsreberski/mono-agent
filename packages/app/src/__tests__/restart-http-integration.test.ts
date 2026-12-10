@@ -221,12 +221,16 @@ it("advertises settings groups independently of the managed restart port and no-
       const noOp = await f.review("Harbor");
       expect(noOp.kind).toBe("no-op"); expect(noOp).not.toHaveProperty("receipt");
       const info = await (await fetch(f.adapter.infoUrl)).json() as { capabilities: Record<string, unknown> };
+      expect(Object.keys(info.capabilities).filter((key) => key.startsWith("agentSettings")).sort()).toEqual(["agentSettings", "agentSettingsV2"]);
       expect(info.capabilities.agentSettings).toEqual({ version: 1, preview: true, save: true, undo: true });
       expect(info.capabilities.agentSettingsV2).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox"] });
       const negotiation = await fetch(`${f.url}/save-and-restart`);
       expect(negotiation.status).toBe(dark ? 404 : 200);
       expect(negotiation.headers.get("cache-control")).toContain("no-store");
       if (!dark) expect(await negotiation.json()).toEqual({ version: 1, saveAndRestart: true });
+      const expandedNegotiation = await fetch(`${f.adapter.baseUrl}/v2/agent-settings/save-and-restart`);
+      expect(expandedNegotiation.status).toBe(dark ? 501 : 200);
+      if (!dark) expect(await expandedNegotiation.json()).toEqual({ version: 2, saveAndRestart: true });
       const r = await f.post({ version: 1, process: noOp.process, operationId: "fixture", receipt: "a".repeat(64), confirmed: true });
       expect(r.status).toBe(dark ? 404 : 409);
       expect(await f.readOperation()).toBeUndefined();
@@ -517,4 +521,24 @@ it("binds a composed v2 receipt to the v2 compound route with the existing publi
     expect(f.publish).toHaveBeenCalledOnce();
     expect(JSON.parse(await readFile(f.files.configPath, "utf8"))).toMatchObject({ agent: { name: "Atlas" }, sandbox: { mode: "native" } });
   } finally { await f.cleanup(); }
+});
+
+
+it("does not give a sandbox-only operator service other groups’ preview authority", async () => {
+  const f = await compoundFixture({ dark: true });
+  const preview = vi.fn(f.service.v2.preview);
+  const adapter = await startTuiAdapter({ responder: { respond: async () => ({ text: "unused" }) },
+    agentSettings: { ...f.service, v2: { ...f.service.v2, groups: ["sandbox"], preview } } });
+  try {
+    const { process, revision } = await f.service.v2.read("sandbox");
+    const previewUrl = `${adapter.baseUrl}/v2/agent-settings/preview`;
+    for (const intent of [
+      { kind: "subagents-enable" },
+      { kind: "edit", basic: [], edits: [{ kind: "set", field: "tools.disallowedTools", value: ["Exec"] }] },
+    ]) expect((await f.post({ version: 2, process, revision, intent }, previewUrl)).status).toBe(501);
+    expect(preview).not.toHaveBeenCalled();
+    const supported = await f.post({ version: 2, process, revision, intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "sandbox.mode", value: "native" }] } }, previewUrl);
+    expect(supported.status).toBe(200);
+    expect(preview).toHaveBeenCalledOnce();
+  } finally { await adapter.stop(); await f.cleanup(); }
 });

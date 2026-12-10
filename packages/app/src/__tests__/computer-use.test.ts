@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import { createToolPolicy } from "@mono-agent/conversation";
 import { parseMcpServers } from "@mono-agent/turn/host/config";
+import { loadedSettingsMcpInventory } from "../tools/settings-mcp-inventory.js";
 import { createConfiguredConversationHarness } from "../composition/configured-agent.js";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
 import { computerUseSection, configuredToolPolicyInput, resolveCuaDriverCommand } from "../host/computer-use.js";
@@ -58,6 +59,7 @@ describe("computer-use MCP integration", () => {
     expect(Object.keys(configuredToolPolicyInput(enabled).mcpServers ?? {})).toEqual(["other", "computer-use"]);
     await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: { "computer-use": { command: "other" } } }));
     expect(() => configuredToolPolicyInput(enabled)).toThrow(/name "computer-use" is reserved/u);
+    expect(loadedSettingsMcpInventory(enabled)).toMatchObject([{ name: "other" }]);
     const { computerUse: _computerUse, ...disabledTools } = enabled.tools;
     expect(configuredToolPolicyInput(configWithTools(disabledTools)).mcpServers).toEqual({ "computer-use": { command: "other" } });
   });

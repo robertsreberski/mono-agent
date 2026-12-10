@@ -108,7 +108,7 @@ const show = (name: string, parent: string) => {
   row.scrollIntoView({ block: "start", behavior: "instant" });
   return within(row);
 };
-afterEach(async () => { cleanup(); vi.restoreAllMocks(); await commands.emulateColorScheme(null); });
+afterEach(async () => { cleanup(); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
 
 it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "light", 844]] as const)("edits real negotiated controls and reviews a composed change at %ipx %s (height %i)", async (width, color, height) => {
   const tall = height === 844;
@@ -140,7 +140,10 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
   await screen.findByText("What Atlas can do and how it is configured.");
   const helpers = show("subagents", "delegation-background");
   fireEvent.click(await helpers.findByRole("button", { name: "researcher" }));
-  expect(helpers.getByLabelText("Inline prompt")).toHaveValue("");
+  const prompt = helpers.getByLabelText("Inline prompt");
+  expect(prompt).toHaveValue("");
+  fireEvent.change(prompt, { target: { value: "界".repeat(2_736) } });
+  expect(prompt).toHaveValue("");
   const picker = helpers.getAllByRole("button", { name: "Model" })[0]!;
   expect(picker).toHaveTextContent("Atlas Fast");
   fireEvent.click(picker);
@@ -156,6 +159,11 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
   expect(helpers.getByRole("combobox", { name: "Helper timeout unit" })).toHaveValue("hours");
   const timeout = helpers.getByLabelText("Helper timeout");
   expect(timeout).toHaveAttribute("placeholder", "4");
+  const max = helpers.getByRole("spinbutton", { name: "Concurrent helpers" });
+  for (const invalid of ["-1", "1.5"]) {
+    fireEvent.change(max, { target: { value: invalid } });
+    expect(max).toHaveValue(null);
+  }
   fireEvent.change(helpers.getByRole("combobox", { name: "Helper timeout unit" }), { target: { value: "minutes" } });
   expect(timeout).toHaveAttribute("placeholder", "240");
   fireEvent.change(timeout, { target: { value: "2.5" } });
@@ -189,6 +197,9 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
   expect(within(newModelRow as HTMLElement).getByText("New model choice")).toBeVisible();
   await regular("01c-model-choices-new", modelChoices);
   fireEvent.click(newModel);
+  fireEvent.click(helpers.getByRole("button", { name: "Remove deep" }));
+  fireEvent.click(helpers.getByRole("button", { name: "Restore deep" }));
+  await waitFor(() => expect(within(modelChoices).getAllByRole("button", { name: "Model" })[1]).toHaveFocus());
   fireEvent.click(helpers.getByRole("button", { name: "Remove reviewer" }));
   fireEvent.click(helpers.getByRole("button", { name: "Add profile" }));
   if (width === 390 && matchMedia("(pointer: coarse)").matches) {
@@ -211,6 +222,9 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
   if (width === 1440) expect(Math.abs(retainedPeer.getBoundingClientRect().left - offlineReason.getBoundingClientRect().left)).toBeLessThan(2);
   expect(peers.getByRole("option", { name: "harbor · retained" })).toBeInTheDocument();
   await regular("01b-peers", document.getElementById("capability-peers"));
+  fireEvent.click(peers.getByRole("button", { name: "Remove harbor" }));
+  fireEvent.click(peers.getByRole("button", { name: "Restore harbor" }));
+  await waitFor(() => expect(peers.getAllByRole("combobox", { name: "Agent" })[1]).toHaveFocus());
   fireEvent.click(peers.getByRole("button", { name: "Add peer" }));
   const peerChoice = peers.getAllByRole("combobox", { name: "Agent" })[2]!;
   fireEvent.change(peerChoice, { target: { value: "grove" } });
@@ -237,6 +251,8 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
   expect(sandbox.getByRole("button", { name: "Remove .git/hooks/**" })).toBeVisible();
   expect(sandbox.getByRole("button", { name: `Remove ${absoluteDeny}` })).toBeVisible();
   const deny = sandbox.getByRole("textbox", { name: "Add a path" });
+  fireEvent.change(deny, { target: { value: "界".repeat(171) } });
+  expect(deny).toHaveValue("");
   fireEvent.change(deny, { target: { value: "future/" } });
   fireEvent.keyDown(deny, { key: "Enter" });
   await regular("03-sandbox", document.getElementById("capability-sandbox"));
@@ -292,4 +308,14 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
     document.getElementById("capability-sandbox")?.scrollIntoView({ block: "start", behavior: "instant" });
     await regular(prefix);
   }
+  groups.mockImplementation(async (_source, group) => {
+    if (group === "tools") throw new Error("Synthetic tools inspection failed");
+    return fixture(group);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  await waitFor(() => {
+    const summary = document.querySelector("#capability-files-history > summary");
+    expect(summary).toHaveTextContent("Unavailable");
+  });
+  expect(document.getElementById("capability-files-history")).toHaveTextContent("Editing is unavailable for this group. Refresh settings or use manual setup.");
 });

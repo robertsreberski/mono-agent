@@ -2335,7 +2335,7 @@ export class WebService {
     return result;
   }
 
-  async managedSettingsEligibility(sourceId: string): Promise<SettingsEligibility> {
+  async managedSettingsEligibility(sourceId: string, version?: 1 | 2): Promise<SettingsEligibility> {
     const controller = this.options.managedSettings;
     const connection = this.connections.get(sourceId);
     if (connection?.info.runtimePlatform === "linux") return { available: false, reason: "platform_unsupported" };
@@ -2344,7 +2344,7 @@ export class WebService {
       || this.store.getAgent(sourceId)?.status !== "online") return { available: false, reason: "target_unverified" };
     const app = await controller.eligibility(sourceId, { pid: connection.pid, startedAt: connection.startedAt });
     if (!app.available) return app;
-    if (!await connection.client.supportsManagedSettingsRestart()) return { available: false, reason: "protocol_unavailable" };
+    if (!await connection.client.supportsManagedSettingsRestart(version ?? (connection.info.agentSettingsV2Groups?.length ? 2 : 1))) return { available: false, reason: "protocol_unavailable" };
     if (this.connections.get(sourceId) !== connection) return { available: false, reason: "target_unverified" };
     const active = this.store.activeRestartOperation(sourceId);
     if (active !== undefined) {
@@ -2384,7 +2384,7 @@ export class WebService {
     const controller = this.options.managedSettings;
     const connection = this.connections.get(sourceId);
     if (controller === undefined || (input.version === 2 && !connection?.info.agentSettingsV2Groups?.length) || connection?.pid !== input.process.pid || connection.startedAt !== input.process.startedAt
-      || !(await this.managedSettingsEligibility(sourceId)).available || this.connections.get(sourceId) !== connection) {
+      || !(await this.managedSettingsEligibility(sourceId, input.version)).available || this.connections.get(sourceId) !== connection) {
       throw new WebConsoleError("agent_settings_conflict", "Review the settings again before saving and restarting.", 409);
     }
     const row = this.reserveSettingsRestart(sourceId, connection.processGeneration, "settings-save-restart");

@@ -480,11 +480,11 @@ export class OperatorClient {
     return parseSettingsV2RestartResult(JSON.parse(await readBoundedBody(response, SETTINGS_V2_RESPONSE_BYTES, "operator_agent_settings_too_large")));
   }
 
-  async supportsManagedSettingsRestart(): Promise<boolean> {
+  async supportsManagedSettingsRestart(version: 1 | 2 = 1): Promise<boolean> {
     try {
-      const response = await this.request(`${this.baseUrl}/v1/agent-settings/save-and-restart`, { headers: this.headers(false), signal: AbortSignal.timeout(1_000) });
+      const response = await this.request(`${this.baseUrl}/v${version}/agent-settings/save-and-restart`, { headers: this.headers(false), signal: AbortSignal.timeout(1_000) });
       const raw = JSON.parse(await readBoundedBody(response, 4096, "operator_agent_settings_too_large")) as { version?: unknown; saveAndRestart?: unknown };
-      return Object.keys(raw).length === 2 && raw.version === 1 && raw.saveAndRestart === true;
+      return Object.keys(raw).length === 2 && raw.version === version && raw.saveAndRestart === true;
     } catch { return false; }
   }
 

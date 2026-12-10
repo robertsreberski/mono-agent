@@ -87,15 +87,22 @@ export function createCapabilityActionsService(
     try { await validate(candidate, path); }
     catch (error) { if (error instanceof InvalidConfigCandidate) invalid(); throw error; }
   };
+  let probe: { key: string; verdict: Promise<boolean> } | undefined;
   const candidateValid = async (json: SettingsJson, version: string): Promise<boolean> => {
     try {
       const backup = await readSettingsJsonBackup(input.configPath, true);
       if (backup.status !== "ok" || backup.backup.previousMissing || backup.backup.intendedSha256 !== version) return false;
-      const bytes = Buffer.from(backup.backup.previousBase64, "base64");
-      if (!await compatible(json, bytes)) return false;
-      const temp = await privateTemp(input.configPath, bytes);
-      try { await validateCandidate(parseSettingsDocument(bytes), temp); return true; }
-      finally { await unlink(temp).catch(() => undefined); }
+      const key = `${version}:${backup.digest}`;
+      if (probe?.key === key) return await probe.verdict;
+      const verdict = (async () => {
+        const bytes = Buffer.from(backup.backup.previousBase64, "base64");
+        if (!await compatible(json, bytes)) return false;
+        const temp = await privateTemp(input.configPath, bytes);
+        try { await validateCandidate(parseSettingsDocument(bytes), temp); return true; }
+        finally { await unlink(temp).catch(() => undefined); }
+      })().catch(() => false);
+      probe = { key, verdict };
+      return await verdict;
     } catch { return false; }
   };
   const baseEligibility = async (action: CapabilityActionId, json: SettingsJson, version?: string): Promise<CapabilityActionReason> => {

@@ -7,6 +7,8 @@ import { lookup, record, type MutableJson } from "./agent-settings-registry.js";
 
 export const protectedFields = new Set<SettingsV2Field>(["sandbox.network.mode", "sandbox.network.allowlist", "sandbox.readableRoots", "sandbox.writableRoots", "sandbox.denyWrite"]);
 const mcpFields = new Set<SettingsV2Field>(["tools.mcpRequestContextServers", "tools.continuationServers"]);
+const pathField = (id: SettingsV2Field) => id === "tools.mcpConfigPath" || id.startsWith("tools.computerUse.")
+  || (id !== "sandbox.denyWrite" && SETTINGS_V2_FIELDS[id][2] === "folders");
 const desktopFields = new Set<SettingsV2Field>(["tools.computerUse.backend", "tools.computerUse.command"]);
 const unset: SettingsV2Value = { state: "unset" };
 const invalid: SettingsV2Value = { state: "invalid" };
@@ -65,10 +67,11 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
     } else if (Array.isArray(raw) && raw.length > SETTINGS_V2_MAX_ROWS) return oversized(raw.length);
     try { return parseSettingsV2Value(id, valued(raw)); } catch { return invalid; }
   }
-  function project(id: SettingsV2Field, json: SettingsJson, rev: string, loaded: MonoAgentConfig, desktopSupported: boolean): SettingsV2Projection {
+  function project(id: SettingsV2Field, json: SettingsJson, rev: string, loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform): SettingsV2Projection {
     const saved = value(id, json, rev);
     const unavailable: SettingsV2Projection["unavailable"] = saved.state === "oversized" ? { code: "collection-too-large" }
       : saved.state === "invalid" && id !== "sandbox.fallback" ? { code: "opaque-value" }
+      : platform === "win32" && pathField(id) ? { code: "path-platform-unsupported" }
       : desktopFields.has(id) && !desktopSupported ? { code: "desktop-unavailable" }
       : protectedFields.has(id) && lookup(json, "sandbox.mode") === "off" ? { code: "protection-off", target: "sandbox" }
       : id === "tools.conversationSearch.datedSnippets" && (loaded.memory?.mode !== "bujo" || loaded.memory.backend !== "bujo") ? { code: "needs-bujo", target: "memory" }
@@ -76,18 +79,24 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
       : SETTINGS_V2_FIELDS[id][1] === "subagent-instances" && !["Agent", "AgentManage"].every((name) =>
         (loaded.tools.allowedTools.includes("*") || loaded.tools.allowedTools.includes(name)) && !loaded.tools.disallowedTools.includes(name)) ? { code: "needs-agent-tools", target: "tool-policy" }
       : undefined;
-    return { id, saved, ...(id === "sandbox.denyWrite" ? { defaultTokens: DEFAULT_SANDBOX_DENY_WRITE } : {}), ...(unavailable === undefined ? {} : { unavailable }) };
+    return { id, saved, ...(id === "subagents.definitions" && platform === "win32" ? { promptPathUnavailable: "path-platform-unsupported" as const } : {}), ...(id === "sandbox.denyWrite" ? { defaultTokens: DEFAULT_SANDBOX_DENY_WRITE } : {}), ...(unavailable === undefined ? {} : { unavailable }) };
   }
-  function evaluate(json: SettingsJson, rev: string, edits: readonly SettingsV2Edit[], loaded: MonoAgentConfig, desktopSupported: boolean) {
+  function evaluate(json: SettingsJson, rev: string, edits: readonly SettingsV2Edit[], loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform) {
     const patch: MutableJson = {};
     const issues: SettingsV2Issue[] = [];
     const changed = new Map<SettingsV2Field, readonly string[] | undefined>();
     const issue = (field: SettingsV2Field, code: SettingsV2Issue["code"]) => { issues.push({ field, code }); };
+    const desktopOff = edits.some((edit) => edit.field === "tools.computerUse.backend" && edit.kind === "unset");
     for (const edit of edits) {
+      if (desktopOff && edit.field === "tools.computerUse.command") {
+        if (edit.kind !== "unset") issue(edit.field, "inapplicable");
+        continue;
+      }
       const id = edit.field;
       const kind = SETTINGS_V2_FIELDS[id][2];
       const previous = lookup(json, id);
-      const prior = project(id, json, rev, loaded, desktopSupported);
+      const prior = project(id, json, rev, loaded, desktopSupported, platform);
+      if (prior.unavailable?.code === "path-platform-unsupported" && edit.kind !== "unset") { issue(id, "path-platform-unsupported"); continue; }
       if (prior.unavailable?.code === "desktop-unavailable" && edit.kind !== "unset") { issue(id, "inapplicable"); continue; }
       if (prior.saved.state === "oversized") { issue(id, "collection-too-large"); continue; }
       if (prior.saved.state === "invalid" && id !== "sandbox.fallback") { issue(id, "invalid-value"); continue; }
@@ -104,6 +113,9 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
           const after = { ...before };
           const identity = id === "peers" ? "alias" : "name";
           let bad = false;
+          if (platform === "win32" && row.cells.promptPath != null && row.cells.promptPath !== before?.promptPath) {
+            issue(id, "path-platform-unsupported"); continue;
+          }
           for (const [key, cell] of Object.entries(row.cells)) {
             if (before && key === identity && (id !== "subagents.models" || before.name !== undefined) && cell !== before[key]) { bad = true; break; }
             // Profile prompt sources are mutually exclusive. The other source is

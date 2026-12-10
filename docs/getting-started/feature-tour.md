@@ -15,7 +15,7 @@ In builds with **Settings → This browser**, **Data & cache** and **Notificatio
 control this browser only. They are separate from agent configuration and shared
 console appearance.
 
-## Four ways to turn something on
+## Five ways to turn something on
 
 - **Console: Enable.** On a supporting agent, **Settings → Agent → Advanced → Capabilities** offers **Enable Memory Lite…** and **Enable cron controls…**. The Subagents row has **Review Enable**, which reviews delegation together with the required `Agent` allow entry without changing deny rules.
 - **Console: edit Capabilities.** Edit subagent profiles and model choices, persistent helper limits, peers, built-in tools, file and history access, MCP file binding, desktop control, and sandbox policy. Review the composed draft once before saving. Background shell job limits and web/provider definitions still use their existing setup surfaces.

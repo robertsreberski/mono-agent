@@ -15,7 +15,7 @@ it("round-trips Undo browser proxy → real agent → guarded restore, then refu
     root = await realpath(root);
     const configPath = join(root, "mono-agent.config.json");
     const original = JSON.stringify({ runtime: { model: "openai-codex:gpt-6.1-terra" }, context: { identityPath: "IDENTITY.md" }, tools: { allowedTools: ["Read"], disallowedTools: ["Bash"] } });
-    await writeFile(configPath, original); await writeFile(join(root, "IDENTITY.md"), "# Fictional Agent\n");
+    await writeFile(configPath, original, { mode: 0o600 }); await writeFile(join(root, "IDENTITY.md"), "# Fictional Agent\n");
     const responder = { respond: async () => ({ text: "No model calls" }) };
     const input = { cwd: root, configPath, env: {} };
     const agentSettings = createAgentSettingsService({ ...input, loaded: resolveJsonMonoAgentConfig({ cwd: root, json: JSON.parse(original) }),

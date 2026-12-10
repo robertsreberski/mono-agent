@@ -35,6 +35,7 @@ export const expandedLabels: Record<SettingsV2Field, string> = {
 const choices: Readonly<Record<string, string>> = { native: "Native sandbox", off: "Off", none: "No network", localhost: "This machine only",
   allowlist: "Listed hosts", all: "Any host", "fail-closed": "Stop the command", "unsafe-host-process": "Run on the host, unprotected", "cua-driver": "CuaDriver" };
 const reasons: Record<SettingsV2Unavailable["code"], string> = {
+  "path-platform-unsupported": "Path editing isn’t available on Windows. The console can’t verify path ownership on this host.",
   "protection-off": "Kept, but not applied while Protection is Off.", "desktop-unavailable": "Not available on this host. CuaDriver needs macOS or Windows.",
   "needs-bujo": "Needs BuJo memory.",
   "needs-agent-tools": "Needs the Agent and AgentManage tools. Allow both before starting persistent helpers.",
@@ -49,6 +50,11 @@ const rowLabels: Record<string, string> = {
   timeoutMs: "Timeout", context1M: "Context", sourceId: "Agent",
 };
 const bytes = (value: string) => new TextEncoder().encode(value).length;
+function textDraft(input: HTMLInputElement): string | number | undefined {
+  if (!input.value) return undefined;
+  if (input.type !== "number") return bytes(input.value) <= 512 ? input.value : undefined;
+  return Number.isSafeInteger(input.valueAsNumber) && input.valueAsNumber >= 0 ? input.valueAsNumber : undefined;
+}
 /* B1a control metrics: one drawn height, a 44px coarse band, 16px touch type. */
 const Select = ({ className, ...props }: ComponentProps<"select">) => <SelectWrap><select {...props} className={`cap-drawn cap-select${className ? ` ${className}` : ""}`} /></SelectWrap>;
 const Text = ({ className, ...props }: ComponentProps<"input">) => <label className={`cap-tap${props.type === "number" ? "" : " cap-text-wrap"}`} onClick={activateBand}>
@@ -98,7 +104,7 @@ function Tokens({ value, set, options, noun, disabled, describe }: { readonly va
   const [announcement, announce] = useState("");
   const id = useId();
   const add = (name: string) => {
-    if (!name || value.includes(name) || value.length >= SETTINGS_V2_MAX_ROWS) return;
+    if (!name || bytes(name) > 512 || value.includes(name) || value.length >= SETTINGS_V2_MAX_ROWS) return;
     set([...value, name]); setEntry(""); announce(`${name} added. ${value.length + 1} entries.`);
   };
   const remaining = options?.filter((name) => !value.includes(name));
@@ -115,7 +121,7 @@ function Tokens({ value, set, options, noun, disabled, describe }: { readonly va
     {remaining !== undefined ? <Select id={id} className="is-add" aria-label={`Add a ${noun}`} value="" disabled={disabled || value.length >= SETTINGS_V2_MAX_ROWS || !remaining.length} onChange={(event) => add(event.currentTarget.value)}>
       <option value="">Add a {noun}…</option>{remaining.map((name) => <option key={name}>{name}</option>)}
     </Select> : <div className="cap-token-entry"><Text id={id} aria-label={`Add a ${noun}`} placeholder={`Add a ${noun}`} value={entry} maxLength={512}
-      disabled={disabled || value.length >= SETTINGS_V2_MAX_ROWS} onChange={(event) => setEntry(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add(entry.trim()); } }} />
+      disabled={disabled || value.length >= SETTINGS_V2_MAX_ROWS} onChange={(event) => { if (bytes(event.currentTarget.value) <= 512) setEntry(event.currentTarget.value); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add(entry.trim()); } }} />
       <button type="button" className="settings-button cap-drawn" disabled={disabled || !entry.trim() || value.includes(entry.trim()) || value.length >= SETTINGS_V2_MAX_ROWS} onClick={() => { add(entry.trim()); document.getElementById(id)?.focus(); }}>Add</button></div>}
     {options !== undefined && value.some((name) => !options.includes(name)) && <p className="settings-row-note">Unrecognized entries stay as written until you remove them.</p>}
     <span className="sr-only" role="status">{announcement}</span>
@@ -198,9 +204,12 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
           else if (keyType === "boolean") control = <Select id={controlId} disabled={disabled} value={item == null ? "" : String(item)} onChange={(event) => handleCell(index, name, event.currentTarget.value === "" ? null : event.currentTarget.value === "true")}>
             <option value="">Default context</option><option value="false">Standard</option><option value="true">1M</option></Select>;
           else if (keyType === "duration") control = <Duration id={controlId} label={rowLabels[name] ?? name} value={item ?? undefined} disabled={disabled} set={(ms) => handleCell(index, name, ms ?? null)} />;
-          else control = <Text id={controlId} disabled={disabled} type={keyType === "integer" ? "number" : "text"} value={typeof item === "number" || typeof item === "string" ? item : ""}
+          else control = <Text id={controlId} disabled={disabled || (name === "promptPath" && field.promptPathUnavailable !== undefined)} type={keyType === "integer" ? "number" : "text"} value={typeof item === "number" || typeof item === "string" ? item : ""}
             maxLength={keyType === "id" ? 40 : 512} min={0} step={1} placeholder={keyType === "id" ? rowLabels[name] : ""}
-            onChange={(event) => handleCell(index, name, !event.currentTarget.value ? null : event.currentTarget.type === "number" ? event.currentTarget.valueAsNumber : event.currentTarget.value)} />;
+            onChange={(event) => {
+              const next = textDraft(event.currentTarget);
+              if (next !== undefined || (!event.currentTarget.value && !event.currentTarget.validity.badInput)) handleCell(index, name, next ?? null);
+            }} />;
           return <div className="cap-v2-cell" key={name}><label htmlFor={immutable || keyType === "model" ? undefined : controlId}>{rowLabels[name] ?? name}</label>
             <div className={profile ? "cap-row-control" : "cap-flat-control"}>{control}
               {keyType === "id" && !saved && <p className="settings-row-note">Lowercase letters, digits and hyphens. It can’t be changed after the first save.</p>}
@@ -209,7 +218,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
         const persistentMode = promptMode[key] ?? (cells.promptPath == null ? "prompt" : "promptPath");
         const inline = typeof cells.prompt === "string" ? cells.prompt : "";
         const advancedSet = ["disallowedTools", "mcpServers", "maxTurns", "timeoutMs"].filter((key) => cells[key] != null).length;
-        return <li key={key} data-dirty={!saved || Object.keys(row.cells).length > 0 || (type.ordered && stored[index]?.handle !== row.handle) || undefined}>
+        return <li id={`${id}-${key}-row`} key={key} data-dirty={!saved || Object.keys(row.cells).length > 0 || (type.ordered && stored[index]?.handle !== row.handle) || undefined}>
           <div className="cap-item-row" data-open={open || undefined}>
             <div className="cap-item-id">{profile ? <button id={`${id}-${key}-open`} type="button" className="settings-button is-ghost" aria-expanded={open} onClick={() => setOpened(open ? undefined : key)}><Icon name="chevron" size={12} />{name}</button> : <><small aria-hidden="true">{type.ordered ? index + 1 : ""}</small>{name}</>}</div>
             <div className="cap-item-summary">{profile ? <>{typeof cells.model === "string" ? <ModelName model={cells.model} catalog={catalog} /> : model}<small> · {typeof cells.effort === "string" ? cells.effort : "Default effort"} · {strings(cells.allowedTools).length || "Default"} tools</small></>
@@ -229,10 +238,11 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
             {cell("name", "id")}{cell("description", "text")}
             <div className="cap-v2-cell"><label htmlFor={`${id}-${key}-prompt-source`}>Prompt source</label><Select id={`${id}-${key}-prompt-source`} disabled={disabled}
               value={persistentMode} onChange={(event) => setPromptMode((previous) => ({ ...previous, [key]: event.currentTarget.value as "prompt" | "promptPath" }))}>
-              <option value="prompt">Written here</option><option value="promptPath">From a file</option></Select></div>
+              <option value="prompt">Written here</option><option value="promptPath" disabled={field.promptPathUnavailable !== undefined}>From a file</option></Select></div>
+            {field.promptPathUnavailable && <p className="settings-row-note">{reasons[field.promptPathUnavailable]}</p>}
             {persistentMode === "prompt" ? <div className="cap-v2-cell"><label htmlFor={`${id}-${key}-prompt`}>Inline prompt</label><div>
               <textarea id={`${id}-${key}-prompt`} rows={4} disabled={disabled} maxLength={SETTINGS_V2_PROMPT_BYTES} value={inline} placeholder={cells.prompt && typeof cells.prompt === "object" ? "Saved prompt is hidden. Enter text to replace it." : "Write the helper’s instructions"}
-                onChange={(event) => handleCell(index, "prompt", event.currentTarget.value || null)} />
+                onChange={(event) => { if (bytes(event.currentTarget.value) <= SETTINGS_V2_PROMPT_BYTES) handleCell(index, "prompt", event.currentTarget.value || null); }} />
               <p className="settings-row-note">{inline ? `${bytes(inline)} / ${SETTINGS_V2_PROMPT_BYTES} bytes` : "Review shows the prompt’s size, not its text."}</p></div></div> : cell("promptPath", "path")}
             {cell("model", "model")}{typeof cells.model !== "string" && cell("effort", ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"])}{cell("allowedTools", "tools")}
             <More title="Advanced" count={`4 settings${advancedSet ? ` · ${advancedSet} set` : ""}`}>
@@ -245,7 +255,9 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
         return <li data-dirty className="cap-item-row is-removed" key={row.handle}><s>{name}</s><span>Removed</span><button id={`${id}-${row.handle}-restore`} type="button" className="settings-button cap-drawn" aria-label={`Restore ${name}`} disabled={disabled} onClick={() => {
           const rowIndex = stored.indexOf(row), next = [...rows];
           const before = next.findIndex(({ handle }) => stored.findIndex((entry) => handle === entry.handle) > rowIndex);
-          next.splice(before < 0 ? next.length : before, 0, { handle: row.handle, cells: {} }); persist(next); announce(`${name} restored.`); focus(row.handle, "open");
+          next.splice(before < 0 ? next.length : before, 0, { handle: row.handle, cells: {} }); persist(next); announce(`${name} restored.`); if (profile) focus(row.handle, "open");
+          else if (peers) focus(row.handle, "sourceId");
+          else requestAnimationFrame(() => document.getElementById(`${id}-${row.handle}-row`)?.querySelector<HTMLElement>("[data-slot=model-selector-trigger]")?.focus());
         }}>Restore</button></li>;
       })}
     </List>
@@ -326,7 +338,10 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
     else if (kind === "duration") body = <Duration id={attrs.id} label={expandedLabels[id]} value={value} defaultMs={durationDefaults[id]} disabled={disabled} describe={attrs["aria-describedby"]} set={set} />;
     else body = <Text {...attrs} disabled={disabled || (id === "tools.computerUse.command" && backend !== "cua-driver")}
       type={kind === "integer" ? "number" : "text"} min={0} step={1} maxLength={512} placeholder={id === "tools.computerUse.command" ? "cua-driver" : defaultLabel ?? "Default"}
-      value={typeof value === "number" || typeof value === "string" ? value : ""} onChange={(event) => set(event.currentTarget.value === "" ? undefined : event.currentTarget.type === "number" ? event.currentTarget.valueAsNumber : event.currentTarget.value)} />;
+      value={typeof value === "number" || typeof value === "string" ? value : ""} onChange={(event) => {
+        const next = textDraft(event.currentTarget);
+        if (next !== undefined || (!event.currentTarget.value && !event.currentTarget.validity.badInput)) set(next);
+      }} />;
     if (id === "sandbox.network.allowlist" && network !== "allowlist" && !protectedOff && value === undefined) return null;
     return <div className="cap-v2-cell" id={controlId} key={id} data-dirty={editor.expanded[id] !== undefined || undefined}>
       <label htmlFor={attrs.id}>{expandedLabels[id]}</label><div>{body}{note && <p className="settings-row-note">{note}</p>}{reason}</div>
@@ -385,6 +400,7 @@ export function SettingsEffects({ effects, label, undo = false, basic }: { reado
     })}</section>;
 }
 export const expandedIssueText: Record<SettingsV2Issue["code"], string> = {
+  "path-platform-unsupported": "Path editing isn’t available on Windows. Change this binding in the owner terminal.",
   "invalid-value": "Check the value or choose a supported one.", "unknown-row": "The saved list changed. Refresh and review again.",
   inapplicable: "This setting isn’t applicable with the other settings in this draft.", "unsafe-path": "A path is missing or unsafe. Check it in the agent folder.",
   "collection-too-large": "At most 32 entries per list and 64 edits per review are supported.", "prompt-too-large": "An inline prompt exceeds 8 KiB.",
@@ -392,7 +408,7 @@ export const expandedIssueText: Record<SettingsV2Issue["code"], string> = {
   "candidate-invalid": "The composed settings did not pass validation. Check the draft or run mono-agent validate in the agent folder.",
   "undo-unavailable": "The exact backup could not be verified.", "plugin-declarations-changed": "Plugin declarations changed. Restore this file in the owner terminal.",
   "model-unavailable": "Choose a model available to the running agent.", "needs-agent-tools": "Allow the required Agent tools without changing deny rules.",
-  "mcp-unavailable": "Choose servers present in the selected MCP file with a supported transport.",
+  "mcp-unavailable": "The server list or reserved computer-use name could not be verified. Load the selected MCP file with the agent, or check its names and transports.",
 };
 function RowFacts({ row, catalog }: { readonly row: SettingsV2Row; readonly catalog: SettingsCatalog }) {
   const facts = Object.entries(row.cells).filter(([key]) => !["name", "alias"].includes(key));

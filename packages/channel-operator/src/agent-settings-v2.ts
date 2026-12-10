@@ -63,10 +63,10 @@ export type SettingsV2Edit = { readonly kind: "unset"; readonly field: SettingsV
   | { readonly kind: "rows"; readonly field: SettingsV2Field; readonly rows: readonly SettingsV2RowEdit[] };
 export type SettingsV2Value = { readonly state: "unset" | "invalid" } | { readonly state: "oversized"; readonly count: number }
   | { readonly state: "value"; readonly value: SettingsV2Scalar | readonly SettingsV2Row[] };
-const reasons = ["protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "opaque-value", "collection-too-large"] as const;
+const reasons = ["path-platform-unsupported","protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "opaque-value", "collection-too-large"] as const;
 const targets = ["memory", "tool-policy", "sandbox", "mcp"] as const;
 export interface SettingsV2Unavailable { readonly code: typeof reasons[number]; readonly target?: typeof targets[number] }
-export interface SettingsV2Projection { readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly defaultTokens?: readonly string[]; readonly unavailable?: SettingsV2Unavailable }
+export interface SettingsV2Projection { readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly defaultTokens?: readonly string[]; readonly promptPathUnavailable?: "path-platform-unsupported"; readonly unavailable?: SettingsV2Unavailable }
 export interface SettingsV2Sandbox {
   readonly configured: "native" | "off" | "omitted";
   readonly effective: "native" | "off" | "blocked" | "unsafe-host-process" | "unprobed";
@@ -111,7 +111,7 @@ export const SETTINGS_V2_EFFECTS = {
 export type SettingsV2EffectCode = keyof typeof SETTINGS_V2_EFFECTS;
 export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonly count?: number }
 export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
-const issueCodes = ["invalid-value", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable"] as const;
+const issueCodes = ["path-platform-unsupported","invalid-value", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable"] as const;
 export interface SettingsV2Issue { readonly code: typeof issueCodes[number]; readonly field?: SettingsV2Field }
 interface SettingsV2ReviewBody extends SettingsV2Envelope {
   readonly revision: string;
@@ -254,11 +254,13 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
   const group = parseSettingsV2Group(r.group);
   const expected = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group);
   const fields = entries(r.fields, expected.length).map((rawField) => {
-    const f = object(rawField, ["id", "saved", "defaultTokens", "unavailable"]);
+    const f = object(rawField, ["id", "saved", "defaultTokens", "promptPathUnavailable", "unavailable"]);
     const id = choice(f.id, expected);
     const reason = f.unavailable === undefined ? undefined : object(f.unavailable, ["code", "target"]);
+    if (f.promptPathUnavailable !== undefined && id !== "subagents.definitions") return invalid();
     if (f.defaultTokens !== undefined && id !== "sandbox.denyWrite") return invalid();
     return { id, saved: parseSettingsV2Value(id, f.saved),
+      ...(f.promptPathUnavailable === undefined ? {} : { promptPathUnavailable: choice(f.promptPathUnavailable, ["path-platform-unsupported"] as const) }),
       ...(f.defaultTokens === undefined ? {} : { defaultTokens: entries(f.defaultTokens).map((token) => text(token)) }), ...(reason === undefined ? {} : { unavailable: {
       code: choice(reason.code, reasons), ...(reason.target === undefined ? {} : { target: choice(reason.target, targets) }),
     } }) };

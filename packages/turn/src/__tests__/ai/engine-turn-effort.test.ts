@@ -2,7 +2,7 @@ import type { RuntimeSubagentRunRequest } from "../../contracts/runtime.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { createToolContext } from "../../tools/shared/tool-context.js";
-import { buildTurnTools, thinkingLevelForEffort } from "../../execution/pi/turn-runner.js";
+import { buildTurnTools, observedToolNames, thinkingLevelForEffort } from "../../execution/pi/turn-runner.js";
 
 describe("thinkingLevelForEffort", () => {
   it("keeps the documented ultra mapping specific to reasoning-capable Pi models", () => {
@@ -32,4 +32,10 @@ it("forwards the effective turn model and effort through the real Agent tool bui
   } finally {
     await built.closeRunTools();
   }
+});
+
+
+it("validates and deduplicates before capping the observed roster", () => {
+  const invalid = Array.from({ length: 129 }, (_, n) => ({ name: `invalid tool ${n}` }));
+  expect(observedToolNames([...invalid, { name: "x".repeat(129) }, { name: "Read" }, { name: "Read" }, { name: "mcp_grove.notes" }])).toEqual(["Read", "mcp_grove.notes"]);
 });

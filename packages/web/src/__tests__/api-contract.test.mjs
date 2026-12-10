@@ -126,7 +126,9 @@ it("pins agent settings DTOs and the exact-origin registrar", () => {
   expect(validate("ApiManagedSettingsV2RestoreReview", { ...restore, effects: [{ code: "fictional-invented-effect" }] })).toBe(false);
   const registrar = readFileSync(new URL("../agent-settings-routes.ts", import.meta.url), "utf8");
   for (const { path } of routes.filter((route) => route.path.includes("/v2/"))) {
-    expect(registrar.indexOf(`"${path}"`)).toBeLessThan(registrar.indexOf("app.use(path, (_req, res)"));
+    const offset = registrar.indexOf(path);
+    expect(offset).toBeGreaterThanOrEqual(0);
+    expect(offset).toBeLessThan(registrar.indexOf("app.use(path, (_req, res)"));
   }
   expect(routes.every((route) => route.originPolicy === "exact")).toBe(true);
   expect(discoverRoutes('import { registerAgentSettingsRoutes } from "./other.js"; registerAgentSettingsRoutes(app);')).toEqual([]);

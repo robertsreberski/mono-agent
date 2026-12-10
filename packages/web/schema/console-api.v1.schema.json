@@ -9684,6 +9684,7 @@
         "code": {
           "type": "string",
           "enum": [
+            "path-platform-unsupported",
             "invalid-value",
             "unknown-row",
             "inapplicable",
@@ -9937,6 +9938,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "promptPathUnavailable": {
+          "type": "string",
+          "const": "path-platform-unsupported"
         },
         "unavailable": {
           "$ref": "#/definitions/SettingsV2Unavailable"
@@ -10309,6 +10314,7 @@
         "code": {
           "type": "string",
           "enum": [
+            "path-platform-unsupported",
             "protection-off",
             "desktop-unavailable",
             "needs-bujo",

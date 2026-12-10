@@ -105,7 +105,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
   const receipts = new Map<string, Reviewed>();
   const receiptsV2 = new Map<string, ReviewedV2>();
   const expanded = expandedSettingsRegistry(token);
-  const desktopSupported = input.policy?.desktopSupported ?? (process.platform === "darwin" || process.platform === "win32");
+  const platform = input.policy?.account?.platform ?? process.platform;
+  const desktopSupported = input.policy?.desktopSupported ?? (platform === "darwin");
   const policyInput = { cwd: input.cwd, configPath: input.configPath, env: input.env, ...input.policy };
   const loadedSandbox = () => input.policy?.loadedSandbox?.();
   const path = resolve(input.configPath);
@@ -382,7 +383,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         ...(allow === config.tools.allowedTools ? [] : [{ kind: "set" as const, field: "tools.allowedTools" as const, value: allow }])];
     } else edits = intent.edits;
     const v1 = evaluate(base, intent.kind === "edit" ? intent.basic : []);
-    const v2 = expanded.evaluate(v1.json, base.digest, edits, input.loaded, desktopSupported);
+    const v2 = expanded.evaluate(v1.json, base.digest, edits, input.loaded, desktopSupported, platform);
     const patch = { ...v1.patch, ...v2.patch };
     return { patch, json: v2.candidate, changes: v2.changes, basicChanges: v1.changes,
       warnings: v1.warnings, basicIssues: v1.issues.slice(0, AGENT_SETTINGS_MAX_EDITS - 1), issues: [...issues, ...v2.issues].slice(0, AGENT_SETTINGS_MAX_EDITS) };
@@ -401,22 +402,12 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
   function candidateIssues(baseForCatalog: SettingsJson, policy: Awaited<ReturnType<typeof v2Policy>>, changed: readonly { readonly field: string }[]) {
     const ids = new Set(changed.map(({ field }) => field));
     const issues: SettingsV2Issue[] = [];
-    const { before, after, servers } = policy;
+    const { before, after } = policy;
     if (ids.has("subagents.enabled") && after.subagents?.enabled && !isAgentToolAllowed(after.tools.allowedTools, after.tools.disallowedTools)) {
       issues.push({ code: "needs-agent-tools", field: "subagents.enabled" });
     }
     if (ids.has("subagents.instances.enabled") && after.subagents?.instances?.enabled && !persistentSubagentsEnabled(after)) {
       issues.push({ code: "needs-agent-tools", field: "subagents.instances.enabled" });
-    }
-    const additions = (old: readonly string[] | undefined, next: readonly string[] | undefined) =>
-      (next ?? []).filter((name) => policy.mcpBindingChanged || !old?.includes(name));
-    const oldProfiles = new Map((before.subagents?.definitions ?? []).map((row) => [row.name, row.mcpServers]));
-    for (const [field, names, predicate] of [
-      ["tools.mcpRequestContextServers", additions(before.tools.mcpRequestContextServers, after.tools.mcpRequestContextServers), (row: NonNullable<typeof servers>[number]) => row.transport === "stdio"],
-      ["tools.continuationServers", additions(before.tools.continuationServers, after.tools.continuationServers), (row: NonNullable<typeof servers>[number]) => row.continuation],
-      ["subagents.definitions", (after.subagents?.definitions ?? []).flatMap((row) => additions(oldProfiles.get(row.name), row.mcpServers)), () => true],
-    ] as const) {
-      if (names.some((name) => !servers?.some((row) => row.name === name && predicate(row)))) issues.push({ code: "mcp-unavailable", field });
     }
     const eligible = catalogScope(baseForCatalog);
     for (const [field, rows, prior] of [["subagents.definitions", after.subagents?.definitions, before.subagents?.definitions],
@@ -438,7 +429,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const mcp = typeof mcpPath === "string" && group !== "sandbox" ? input.policy?.loadedMcp?.(resolve(input.cwd, mcpPath.trim())) : undefined;
       const fields = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group)
         .map((id) => {
-          const field = expanded.project(id, base.json, base.digest, input.loaded, desktopSupported);
+          const field = expanded.project(id, base.json, base.digest, input.loaded, desktopSupported, platform);
           if (field.unavailable === undefined && mcpPath !== undefined && mcp === undefined
               && (id === "tools.mcpRequestContextServers" || id === "tools.continuationServers")) {
             return { ...field, unavailable: { code: "mcp-unavailable" as const } };
@@ -449,7 +440,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const observed = input.policy?.toolNames?.();
       const roster = observed === undefined ? undefined : names(observed, /^[a-zA-Z0-9._-]{1,128}$/u, 128);
       const inventory = toolInventory(input.loaded, roster);
-      const mcpServers = (mcp ?? []).map(({ name, transport }) => ({ name, transport }));
+      const mcpServers = (mcp ?? []).filter(({ name }) => name.length <= 128).slice(0, 32).map(({ name, transport }) => ({ name, transport }));
       const peers = group !== "delegation" ? [] : names(await input.policy?.peerIdentities?.().catch(() => []) ?? [], /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u, 128);
       const sandbox = group !== "sandbox" ? undefined : sandboxProjection(input.loaded,
         await (input.policy?.sandboxBoundary ?? inspectEffectiveSandboxBoundary)(input.loaded, policyInput).catch(() => fail("agent_settings_unavailable")), loadedSandbox());
@@ -486,7 +477,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         let policy: Awaited<ReturnType<typeof v2Policy>>, bytes: string | Buffer, dependencies: string;
         try {
           policy = await v2Policy(base, candidate, undo !== undefined);
-          const issues = undo === undefined ? candidateIssues(base.json, policy, draft?.changes ?? []) : [];
+          const issues = [...policy.mcpIssues, ...(undo === undefined ? candidateIssues(base.json, policy, draft?.changes ?? []) : [])];
           if (issues.length) return { ...header, kind: "blocked", issues };
           bytes = undo?.bytes ?? serialized(candidate);
           dependencies = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath, catalogScope(undo === undefined ? base.json : candidate).hasDiscoveredRoute, policy.files, policy.retained));
@@ -500,7 +491,15 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         const receipt = scopedToken(randomBytes(32).toString("hex"));
         const changes = undo ? SETTINGS_V2_FIELD_IDS.filter((id) => !equal(lookup(base.json, id), lookup(candidate, id)))
           .map((id) => ({ field: id, before: expanded.value(id, base.json, base.digest), after: expanded.value(id, candidate, undo.backupDigest) })) : summary.changes;
-        const result = { ...summary, changes, kind: "ready", receipt, expiresAt: new Date(expires).toISOString(), effects: policy.effects, ...(policy.sandbox === undefined ? {} : { sandbox: policy.sandbox }),
+        const basicChanges = undo ? AGENT_SETTINGS_FIELD_IDS.flatMap((id): AgentSettingsChange[] => {
+          const project = (json: SettingsJson, digest: string) => id === "runtime.fallbacks"
+            ? projectFallbacks(json, handles(digest), catalogScope(json).canonical) : projectedScalar(id, json);
+          const prior = project(base.json, base.digest), after = project(candidate, undo.backupDigest);
+          const equalValue = id === "runtime.fallbacks" ? equal(rawFallbacks(base.json), rawFallbacks(candidate)) : equal(prior, after);
+          return equalValue ? [] : [{ field: id, before: prior, after } as AgentSettingsChange];
+        }) : summary.basicChanges;
+        if (basicChanges.length + changes.length > AGENT_SETTINGS_MAX_EDITS) return refuse("collection-too-large");
+        const result = { ...summary, changes, basicChanges, kind: "ready", receipt, expiresAt: new Date(expires).toISOString(), effects: policy.effects, ...(policy.sandbox === undefined ? {} : { sandbox: policy.sandbox }),
           ...(policy.mcpBindingChanged ? { restartUnavailable: "mcp-binding-changed" as const } : policy.promptBindingChanged ? { restartUnavailable: "prompt-binding-changed" as const } : {}) } as const;
         if (Buffer.byteLength(JSON.stringify(result)) > SETTINGS_V2_RESPONSE_BYTES) return refuse("response-too-large");
         if ((await source()).digest !== base.digest) return conflict();
@@ -557,6 +556,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       };
       if (undo === undefined && hash(serialized(candidate)) !== reviewed.result) return conflict();
       const policy = await attest();
+      if (policy.mcpIssues.length) return conflict();
       if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent)).changes).length) return conflict();
       const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files, policy.retained).catch(blocked);
       await attest();

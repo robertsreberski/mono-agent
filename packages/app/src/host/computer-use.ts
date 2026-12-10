@@ -66,9 +66,9 @@ const warnedMissingDriver = new WeakSet<MonoAgentConfig>();
 export function configuredToolPolicyInput(config: MonoAgentConfig, onWarning?: (message: string) => void, env?: NodeJS.ProcessEnv): ToolPolicyInput {
   const filePolicy = config.tools.mcpConfigPath === undefined ? undefined : loadToolPolicyFromJsonFileSync(config.tools.mcpConfigPath);
   let servers = filePolicy?.mcpServers;
+  if (config.tools.computerUse !== undefined) assertComputerUseServerNameAvailable(servers ?? {});
   if (filePolicy !== undefined) rememberSettingsMcpInventory(config, servers ?? {});
   if (config.tools.computerUse !== undefined) {
-    assertComputerUseServerNameAvailable(servers ?? {});
     const command = resolveCuaDriverCommand(config.tools.computerUse.command, { cwd: config.runtime.workspace, ...(env === undefined ? {} : { env }) });
     if (command === undefined) {
       if (onWarning !== undefined && !warnedMissingDriver.has(config)) {

@@ -103,7 +103,6 @@ export type PiHarnessOptions = {
   tools: PiTool[];
   toolExecutionMode: string;
   silentTurnState?: PiSilentTurn;
-  observeToolRoster?: (names: readonly string[]) => void;
   onEffectiveEffort?: PiOptions["onEffectiveEffort"];
   streamOptions: SimpleStreamOptions;
   retry: any;

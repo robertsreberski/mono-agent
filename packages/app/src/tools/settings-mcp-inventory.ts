@@ -11,10 +11,9 @@ export interface SettingsMcpIdentity {
 export function projectSettingsMcpInventory(servers: Readonly<Record<string, unknown>>): SettingsMcpIdentity[] {
   const result: SettingsMcpIdentity[] = [];
   for (const [name, spec] of Object.entries(servers)) {
-    if (!isValidMcpServerName(name) || name.length > 128) continue;
+    if (!isValidMcpServerName(name)) continue;
     const continuation = classifyContinuationMcpServerTransport(spec);
     result.push({ name, transport: isStdioMcpServerSpec(spec) ? "stdio" : continuation === "http" ? "loopback-http" : "remote", continuation: continuation !== "unsupported" });
-    if (result.length === 32) break;
   }
   return result;
 }

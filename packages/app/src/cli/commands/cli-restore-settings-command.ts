@@ -67,7 +67,7 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
   terminal.output(`Restore the exact settings saved before ${review.savedAt}. This consumes the single Undo slot and does not start the agent.\n`);
   if (review.effects.length) {
     terminal.output("What undoing allows:\n");
-    for (const effect of review.effects) terminal.output(`- ${SETTINGS_V2_EFFECT_TEXT[effect.code]}${effect.count === undefined ? "" : ` (${effect.count} folders)`}\n`);
+    for (const effect of review.effects) terminal.output(`- ${SETTINGS_V2_EFFECT_TEXT[effect.code]}${effect.count === undefined ? "" : ` (${effect.count} ${effect.count === 1 ? "folder" : "folders"})`}\n`);
   }
   let confirmed = false;
   try { confirmed = (await terminal.confirm("Type restore to confirm: ")).trim() === "restore"; } catch { /* No confirmation. */ }

@@ -90,9 +90,10 @@ function withDraft(drafts: ReadonlyMap<string, Draft>, source: string, next: Dra
 export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, active: boolean, source = agent?.sourceId) {
   const generation = agent?.generation;
   const groupKey = groupSet(agent?.agentSettingsV2Groups);
+  const hasBasic = agent?.agentSettingsVersion === 1;
   const canSubmit = agent?.status === "online" && (agent.agentSettingsVersion === 1 || groupKey.length > 0);
-  const owner = useRef({ source, generation, canSubmit, active, groupKey });
-  owner.current = { source, generation, canSubmit, active, groupKey };
+  const owner = useRef({ source, generation, canSubmit, active, groupKey, hasBasic });
+  owner.current = { source, generation, canSubmit, active, groupKey, hasBasic };
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(() => new Map());
   const [uncertain, setUncertain] = useState<ReadonlyMap<string, Flight>>(() => new Map());
@@ -122,7 +123,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   const drift = draft !== undefined && current !== undefined && (draft.base.generation !== generation || draft.base.snapshot.revision !== current.snapshot.revision);
   const complete = completion && completion.source === source && completion.generation === generation ? completion : undefined;
   const latest = useRef({ flight }); latest.current = { flight };
-  const sameOwner = (id: string, gen: string | undefined) => owner.current.canSubmit && owner.current.source === id && owner.current.generation === gen && owner.current.groupKey === groupKey;
+  const sameOwner = (id: string, gen: string | undefined) => owner.current.canSubmit && owner.current.source === id && owner.current.generation === gen && owner.current.groupKey === groupKey && owner.current.hasBasic === hasBasic;
   const load = useCallback(async (explicit = false, signal?: AbortSignal) => {
     if (source === undefined || !canSubmit) return;
     const sequence = ++readCall.current;
@@ -132,8 +133,9 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     setError(false);
     try {
       const groups = groupKey ? groupKey.split(",") as SettingsV2Group[] : [];
-      const [next, settledGroups] = await Promise.all([api.agentSettings(source, signal), Promise.allSettled(groups.map((group) => api.agentSettingsV2(source, group, signal)))]);
+      const [basic, settledGroups] = await Promise.all([hasBasic ? api.agentSettings(source, signal) : undefined, Promise.allSettled(groups.map((group) => api.agentSettingsV2(source, group, signal)))]);
       if (!isLatest()) return;
+      let anchor: Pick<AgentSettingsSnapshot, "revision" | "process"> | undefined = basic;
       const expandedGroups: SettingsV2Snapshot[] = [];
       const groupFailures: Snapshot["groupFailures"] = {};
       for (const [i, result] of settledGroups.entries()) {
@@ -142,11 +144,16 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
           groupFailures[id] = result.reason instanceof ApiError && result.reason.code === "agent_settings_response_too_large" ? "too-large" : "unavailable";
         } else {
           const group = result.value;
-          if (group.group !== id || group.revision !== next.revision || group.process.pid !== next.process.pid || group.process.startedAt !== next.process.startedAt) {
+          if (group.group !== id || (anchor !== undefined && (group.revision !== anchor.revision || group.process.pid !== anchor.process.pid || group.process.startedAt !== anchor.process.startedAt))) {
             groupFailures[id] = "changed";
-          } else expandedGroups.push(group);
+          } else { anchor ??= group; expandedGroups.push(group); }
         }
       }
+      // V2-only workers supply the identity and revision via a negotiated group.
+      // The editor's shared presentation base does not imply v1 wire authority.
+      const next = basic ?? (anchor && { version: 1 as const, revision: anchor.revision, process: anchor.process, fields: [], undo: "invalid" as const,
+        catalog: "current" as const, eligibleProviders: agent?.providers?.filter(({ configured }) => configured).map(({ id }) => id) ?? [] });
+      if (!next) { setError(true); return; }
       setSnapshot({ source, generation, snapshot: next, groups: expandedGroups, groupFailures });
       if (explicit && sampledFlight !== undefined && latest.current.flight === sampledFlight) {
         const matched = !sampledFlight.expanded && sampledFlight.intent === "edit" && reviewedChangesMatch(next, sampledFlight.changes);
@@ -163,7 +170,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       setReview((prior) => prior?.mode === "review" && prior.result.revision !== next.revision ? { mode: "stale", intent: prior.result.intent } : prior);
     } catch { if (isLatest()) setError(true); }
     finally { if (isLatest()) setPending(undefined); }
-  }, [source, generation, canSubmit, groupKey]);
+  }, [source, generation, canSubmit, groupKey, hasBasic, agent?.providers]);
 
   useEffect(() => {
     ++call.current;
@@ -190,7 +197,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     if (source !== undefined) setDrafts((prior) => withDraft(prior, source, undefined));
   }, [source]);
   const change = (field: FieldIdV1, next?: DraftValue) => {
-    if (source === undefined || writeInFlight.current || flight !== undefined) return;
+    if (!hasBasic || source === undefined || writeInFlight.current || flight !== undefined) return;
     ++call.current;
     // Drafts are keyed by source: editing one agent never replaces another's unsaved draft.
     setDrafts((prior) => {
@@ -262,8 +269,8 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     const { version, revision, process } = current.snapshot;
     try {
       const basic = draft === undefined ? [] : settingsEdits(draft.base.snapshot, draft.values);
-      const useV2 = rawIntent !== "edit" ? Boolean(current.groups?.length)
-        : draftKeys(draft).length > 0 || (Boolean(current.groups?.length) && Object.keys(current.groupFailures).length === 0);
+      const useV2 = !hasBasic || (rawIntent !== "edit" ? Boolean(current.groups?.length)
+        : draftKeys(draft).length > 0 || (Boolean(current.groups?.length) && Object.keys(current.groupFailures).length === 0));
       const extended = useV2 ? await api.previewAgentSettingsV2(source, { version: 2, revision, process,
         intent: rawIntent === "edit" ? { kind: "edit", edits: draftKeys(draft), basic } : { kind: rawIntent } }) : undefined;
       const result: AgentSettingsPreview = extended === undefined ? await api.previewAgentSettings(source, { version, revision, process, intent: intent === "undo" ? { kind: "undo" } : { kind: "edit", edits: basic } })

@@ -346,7 +346,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     const result = await evaluateSettingsInverse(inputs.active, inputs.priorJson, {
       cwd: record.binding.cwd, configPath: record.binding.configPath, env: environment, getuid: () => uid, desktopHome: environment.HOME ?? home,
     }, version === 1 ? { legacy: true } : {});
-    return result.kind === "requires-v2-review" ? undefined : result;
+    return result.kind === "requires-v2-review" || (result.kind === "reviewed" && result.mcpIssues.length > 0) ? undefined : result;
   }
   function restoreValidation(record: ManagedSettingsOperation, candidate: string, durable: Awaited<ReturnType<typeof captureForRestore>>, assessment: NonNullable<Awaited<ReturnType<typeof assessRestore>>>, provenance?: string) {
     return validateMonoAgentFolder({ cwd: record.binding.cwd, configPath: candidate,

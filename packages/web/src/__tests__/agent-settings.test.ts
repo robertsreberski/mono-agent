@@ -191,3 +191,32 @@ it("routes literal v2 paths before the legacy catch-all and refuses origin, scop
     ]));
   } finally { await web.stop(); }
 });
+
+
+it("does not reserve a managed v2 restart when only the v1 restart probe succeeds", async () => {
+  const root = await temporaryRoot(); roots.push(root);
+  const prepareSave = vi.fn(async () => ({ available: true as const }));
+  const probe = vi.fn();
+  const controller: import("../managed-settings.js").WebManagedSettingsController = {
+    eligibility: async () => ({ available: true }), prepareSave,
+    abandonSave: async () => undefined, status: async () => null,
+    previewRestore: async () => ({ status: "unavailable", reason: "down_unverified" }), restore: async () => ({ status: "unavailable", reason: "down_unverified" }),
+  };
+  const web = await startWebServer({ port: 0, voice: false, stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0, managedSettings: controller,
+    discoverImpl: async () => [discovered()], fetchImpl: async (target) => {
+      const address = String(target);
+      if (address.endsWith("/info")) return Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettings: AGENT_SETTINGS_CLAIM, agentSettingsV2: { version: 2, groups: ["tools"] } } });
+      probe(new URL(address).pathname);
+      return address.endsWith("/v1/agent-settings/save-and-restart") ? Response.json({ version: 1, saveAndRestart: true }) : new Response(null, { status: 501 });
+    } });
+  try {
+    const base = `${web.url}api/v1/agents/agent-one/agent-settings`;
+    const headers = { Origin: new URL(web.url).origin, "Content-Type": "application/json" };
+    const eligible = await fetch(`${base}/eligibility`, { headers });
+    expect(await eligible.json()).toMatchObject({ available: false, reason: "protocol_unavailable" });
+    const request = { ...save, version: 2, revision: "a".repeat(64), expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    expect((await fetch(`${base}/v2/save-and-restart`, { method: "POST", headers, body: JSON.stringify(request) })).status).toBe(409);
+    expect(prepareSave).not.toHaveBeenCalled();
+    expect(probe.mock.calls).toEqual([[expect.stringMatching(/\/v2\/agent-settings\/save-and-restart$/u)], [expect.stringMatching(/\/v2\/agent-settings\/save-and-restart$/u)]]);
+  } finally { await web.stop(); }
+});

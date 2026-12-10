@@ -900,6 +900,7 @@ discoverLocalProviders
 monoRuntimeSupportsLiveInput
 monoRuntimeSupportsMcpApps
 monoRuntimeSupportsSessionResume
+observeMonoToolRosterDuring
 prepareContinuityUpkeep
 ```
 

@@ -183,7 +183,7 @@ it("isolates failed or mixed-revision group reads and still reviews and saves B1
       fields: [], knownTools: [], callableTools: [], toolEvidence: "policy", mcpServers: [], peers: [] };
   });
   const preview = vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_source, input) => backend.preview(input));
-  const save = vi.spyOn(api, "saveAgentSettings").mockImplementation(async () => backend.save());
+  const save = vi.spyOn(api, "saveAgentSettings").mockImplementation(async (_source, input) => backend.save(input));
   const { result } = renderHook(() => useAgentSettingsEditor({ ...atlas, agentSettingsV2Groups: ["delegation", "tools", "sandbox"] }, true));
   await waitFor(() => expect(result.current.groupFailures).toEqual({ sandbox: "unavailable", tools: "changed" }));
   expect(result.current.error).toBe(false);
@@ -193,4 +193,26 @@ it("isolates failed or mixed-revision group reads and still reviews and saves B1
   expect(preview).toHaveBeenCalledOnce();
   await act(() => result.current.save());
   expect(save).toHaveBeenCalledOnce();
+  expect(backend.read().fields.find(({ id }) => id === "agent.name")?.saved).toEqual({ state: "value", value: "Grove Research" });
+});
+
+
+it("reads, edits and saves a V2-only group without consulting the legacy endpoint", async () => {
+  const read = vi.spyOn(api, "agentSettings").mockRejectedValue(new ApiError("Unsupported", 501, "agent_settings_unsupported"));
+  const base = fixtureSettings();
+  vi.spyOn(api, "agentSettingsV2").mockResolvedValue({ version: 2, group: "tools", process: base.process, revision: base.revision, undo: "eligible",
+    fields: [{ id: "tools.disallowedTools", saved: { state: "unset" } }], knownTools: [], callableTools: [], toolEvidence: "policy", mcpServers: [], peers: [] });
+  const preview = vi.spyOn(api, "previewAgentSettingsV2").mockResolvedValue({ version: 2, process: base.process, revision: base.revision,
+    intent: "edit", kind: "ready", receipt: "a".repeat(64), expiresAt: new Date(Date.now() + 60_000).toISOString(), effects: [], basicIssues: [], issues: [], warnings: [], basicChanges: [],
+    changes: [{ field: "tools.disallowedTools", before: { state: "unset" }, after: { state: "value", value: ["Exec"] } }] });
+  const save = vi.spyOn(api, "saveAgentSettingsV2").mockResolvedValue({ version: 2, process: base.process, kind: "saved", revision: "d".repeat(64), apply: "next-start" });
+  const { result } = renderHook(() => useAgentSettingsEditor({ ...atlas, agentSettingsVersion: undefined, agentSettingsV2Groups: ["tools"] }, true));
+  await waitFor(() => expect(result.current.groups).toHaveLength(1));
+  act(() => result.current.changeExpanded("tools.disallowedTools", { kind: "set", field: "tools.disallowedTools", value: ["Exec"] }));
+  await act(() => result.current.reviewChanges());
+  expect(preview).toHaveBeenCalledWith("atlas", { version: 2, process: base.process, revision: base.revision,
+    intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "tools.disallowedTools", value: ["Exec"] }] } });
+  await act(() => result.current.save());
+  expect(save).toHaveBeenCalledWith("atlas", { version: 2, process: base.process, receipt: "a".repeat(64), confirmed: true });
+  expect(read).not.toHaveBeenCalled();
 });

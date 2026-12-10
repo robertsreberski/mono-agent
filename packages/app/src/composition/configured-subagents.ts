@@ -78,7 +78,8 @@ export function inlineSubagentCeiling(config: MonoAgentConfig): readonly string[
     ...SUBAGENT_HARD_DENY as readonly string[],
     ...config.tools.disallowedTools.map(canonicalToolName),
   ]);
-  const ceiling = configured ?? parentTools.filter((name) => (BUILTIN_TOOL_NAMES as readonly string[]).includes(name));
+  const ceiling = configured === undefined ? parentTools.filter((name) => (BUILTIN_TOOL_NAMES as readonly string[]).includes(name))
+    : configured.length === 0 ? DEFAULT_SUBAGENT_TOOLS : configured;
   return ceiling.filter((name) => !denied.has(canonicalToolName(name)));
 }
 
@@ -93,9 +94,9 @@ function subagentToolPolicy(config: MonoAgentConfig, profile: ProfileToolPolicy)
 
 /** Operator profiles have their own grants; only the parent's denies carry down. */
 export function effectiveProfileTools(config: MonoAgentConfig, profile: ProfileToolPolicy): readonly string[] {
-  const policy = subagentToolPolicy(config, profile);
+  const policy = subagentToolPolicy(config, profile.allowedTools?.length === 0 ? { ...profile, allowedTools: DEFAULT_SUBAGENT_TOOLS } : profile);
   const denied = new Set(policy.disallowedTools.map(canonicalToolName));
-  return policy.allowedTools.map(canonicalToolName).filter((name) => !denied.has(name));
+  return [...policy.allowedTools.map(canonicalToolName), ...(persistentSubagentsEnabled(config) ? ["AskParent"] : [])].filter((name) => !denied.has(name));
 }
 
 interface SubagentRunRequest {
@@ -198,7 +199,7 @@ export function buildSubagentsOptions(
     systemPrompt: resolveSubagentPrompt(definition),
     ...(definition.model === undefined ? {} : { model: definition.model }),
     ...(definition.effort === undefined ? {} : { effort: definition.effort }),
-    allowedTools: definition.allowedTools ?? [...DEFAULT_SUBAGENT_TOOLS],
+    allowedTools: definition.allowedTools?.length ? definition.allowedTools : [...DEFAULT_SUBAGENT_TOOLS],
     disallowedTools: [...new Set([...(definition.disallowedTools ?? []), ...SUBAGENT_HARD_DENY])],
     mcpServers: selectMcpServers(availableMcpServers, definition.mcpServers, definition.name),
     ...(definition.maxTurns === undefined ? {} : { maxTurns: definition.maxTurns }),
@@ -368,6 +369,7 @@ export function buildSubagentsOptions(
       ? { ...result, ...continuity, subagentQuestion } : { ...result, ...continuity };
   };
 
+  const inlineTools = inlineSubagentCeiling(config);
   return {
     toolExposure: { persistentSubagents: persistentSubagentsEnabled(config) },
     subagents: {
@@ -381,9 +383,9 @@ export function buildSubagentsOptions(
       // Authoring is on unless an operator turns it off; the ceiling is what
       // keeps that safe, so it is always resolved here rather than left to the
       // kernel's conservative read-only fallback.
-      ...(config.subagents?.inline?.enabled === false
+      ...(config.subagents?.inline?.enabled === false || inlineTools.length === 0
         ? {}
-        : { inline: { allowedTools: inlineSubagentCeiling(config) } }),
+        : { inline: { allowedTools: inlineTools } }),
       ...(subagents.maxConcurrent === undefined ? {} : { maxConcurrent: subagents.maxConcurrent }),
       ...(subagents.maxPerTurn === undefined ? {} : { maxPerTurn: subagents.maxPerTurn }),
       ...(subagents.maxTurns === undefined ? {} : { maxTurns: subagents.maxTurns }),

@@ -8,9 +8,10 @@ import {
   managedProjectSkillsExist,
 } from "../skills/project-skills.js";
 import type { ValidationSection, ValidationStatus } from "./doctor-types.js";
+import type { ValidateMonoAgentFolderOptions } from "./options.js";
 import { pathExists } from "./format.js";
 
-export async function contextSection(config: MonoAgentConfig, cwd: string): Promise<ValidationSection> {
+export async function contextSection(config: MonoAgentConfig, cwd: string, settings?: Pick<ValidateMonoAgentFolderOptions, "attestedSettingsFiles" | "retainedSettingsBindings">): Promise<ValidationSection> {
   const details: string[] = [];
   let status: ValidationStatus = "ok";
   const warn = (message: string): void => {
@@ -20,6 +21,12 @@ export async function contextSection(config: MonoAgentConfig, cwd: string): Prom
   const activeSelectedSkills = activeProjectSkillSelections(config.context.selectedSkills);
   const retiredSelectedSkills = config.context.selectedSkills.filter(isRetiredProjectSkillName);
 
+  const scan = (path: string) => {
+    const bytes = settings?.attestedSettingsFiles?.get(path)?.bytes;
+    if (bytes !== undefined) return historyPromptReferences(bytes.toString("utf8"), path);
+    if (settings?.attestedSettingsFiles?.has(path) || settings?.retainedSettingsBindings?.prompts.has(path) || settings?.retainedSettingsBindings?.mcp?.path === path) return [];
+    return historySoulReferences(path);
+  };
   if (await pathExists(config.context.identityPath)) {
     details.push(`Identity: ${config.context.identityPath}`);
   } else {
@@ -30,7 +37,7 @@ export async function contextSection(config: MonoAgentConfig, cwd: string): Prom
   if (config.context.soulPath !== undefined) {
     if (await pathExists(config.context.soulPath)) {
       try {
-        const errors = await historySoulReferences(config.context.soulPath);
+        const errors = await scan(config.context.soulPath);
         if (errors.length) { status = "error"; details.push(...errors); }
       } catch {
         status = "error";
@@ -47,7 +54,7 @@ export async function contextSection(config: MonoAgentConfig, cwd: string): Prom
     ...definitions.flatMap(def => def.promptPath ? [def.promptPath] : [])];
   for (const path of warningPaths) {
     try {
-      for (const warning of await historySoulReferences(path)) warn(warning);
+      for (const warning of await scan(path)) warn(warning);
     } catch {
       warn(`Could not check ${path} for retired history tools: file cannot be read.`);
     }

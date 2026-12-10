@@ -18,6 +18,7 @@ export function effectiveSandboxBoundary(input: {
   readonly posture: ProcessJobsProtectionPosture;
   readonly protectedRoots: readonly string[];
   readonly startupProtectionRequired?: boolean;
+  readonly registeredRootCount?: number;
 }): {
   readonly policy: SandboxPolicy | undefined;
   readonly requiresEngine: boolean;
@@ -38,7 +39,7 @@ export function effectiveSandboxBoundary(input: {
     blocked,
     processJobsRequired,
     startupProtectionRequired: input.startupProtectionRequired === true,
-    retainedRootCount: input.startupProtectionRequired ? 0 : input.protectedRoots.length,
+    retainedRootCount: blocked || input.startupProtectionRequired ? 0 : input.registeredRootCount ?? 0,
   };
 }
 
@@ -64,6 +65,7 @@ export async function inspectEffectiveSandboxBoundary(config: MonoAgentConfig, i
     posture,
     protectedRoots: startupProtectionRequired ? [settings.stateDir] : processJobsProtectionPolicyRoots(registry),
     startupProtectionRequired,
+    registeredRootCount: registry.kind === "ready" ? registry.roots.length : 0,
   });
 }
 

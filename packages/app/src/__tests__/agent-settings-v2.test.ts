@@ -4,12 +4,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Intent, type SettingsV2Preview } from "@mono-agent/channel-operator";
 import { resolveConfiguredProviders, resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { readSettingsJson } from "@mono-agent/contracts";
+import { contextSection } from "../doctor/context.js";
+import { ADAPTER_SEND_TOOL_NAMES } from "../tools/known-tools.js";
 import { buildProviderModelCatalog } from "../providers/provider-model-catalog.js";
 import { configuredRuntimeModels } from "../composition/runtime-routes.js";
 import { effectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { createAgentSettingsService } from "../setup/agent-settings.js";
 import { createCapabilityActionsService } from "../setup/capability-actions.js";
-import { evaluateSettingsInverse, type SettingsPolicyInput } from "../setup/agent-settings-v2-policy.js";
+import { attestChangedSettingsPaths, evaluateSettingsInverse, type SettingsPolicyInput } from "../setup/agent-settings-v2-policy.js";
 import { cuaDriverCandidates, resolveCuaDriverCommand } from "../host/computer-use.js";
 import { settingsPathTrust } from "../setup/settings-path-trust.js";
 
@@ -46,7 +48,7 @@ async function fixture(extra = {}, options: { retained?: boolean; desktop?: bool
   const env = { HOME: cwd, PATH: cwd };
   const service = createAgentSettingsService({ cwd, configPath, env, loaded, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
     log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: options.desktop ?? false, getuid: () => process.getuid!(), peerIdentities: loadPeers,
-      sandboxBoundary: async (config) => effectiveSandboxBoundary({ config, posture: { kind: "inactive", suppressSyntheticSandbox: false, retainedRoots: retained.length > 0, requiresPiNative: false, unsafeAllowUnprotectedState: false }, protectedRoots: retained }),
+      sandboxBoundary: async (config) => effectiveSandboxBoundary({ config, posture: { kind: "inactive", suppressSyntheticSandbox: false, retainedRoots: retained.length > 0, requiresPiNative: false, unsafeAllowUnprotectedState: false }, protectedRoots: retained, registeredRootCount: retained.length }),
       ...options.policy,
     } });
   const review = async (intent: SettingsV2Intent) => {
@@ -67,6 +69,7 @@ it("combines the two generations of fields in one review; binds v2 receipts and 
   expect(group.revision).toBe((await f.service.read()).revision);
   expect(group).toMatchObject({ callableTools: ["Read"], knownTools: expect.arrayContaining(["Bash", "Read"]) });
   expect(group.knownTools).not.toContain("LegacyShell");
+  expect(group.knownTools).toEqual(expect.arrayContaining([...ADAPTER_SEND_TOOL_NAMES]));
   const plan = await f.review({ kind: "edit", basic: [{ kind: "set", field: "agent.name", value: "Atlas" }], edits: [{ kind: "set", field: "sandbox.network.mode", value: "none" }] });
   expect(plan).toMatchObject({ kind: "ready", sandbox: { configured: "native", effective: "unprobed", network: "none", fallback: "fail-closed" }, effects: [{ code: "sandbox-defaults" }], basicChanges: [{ field: "agent.name" }] });
   if (plan.kind !== "ready") return;
@@ -81,7 +84,7 @@ it("combines the two generations of fields in one review; binds v2 receipts and 
   await expect(actions.preview({ action: "config-undo", process })).rejects.toMatchObject({ code: "capability_action_invalid" });
   await expect(actions.save({ action: "config-undo", process, expectedVersion: (await readSettingsJson(f.configPath)).version, confirmed: true })).rejects.toMatchObject({ code: "capability_action_invalid" });
   const inverse = await f.review({ kind: "undo" });
-  expect(inverse).toMatchObject({ kind: "ready", effects: [{ code: "sandbox-weakened" }, { code: "network-expanded" }] });
+  expect(inverse).toMatchObject({ kind: "ready", effects: [{ code: "sandbox-weakened" }, { code: "network-expanded" }], basicChanges: [{ field: "agent.name", before: { state: "value" }, after: { state: "unset" } }] });
   await expect(f.save(inverse)).resolves.toMatchObject({ kind: "undone" });
   expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
   await expect(readFile(`${f.configPath}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
@@ -362,9 +365,9 @@ it("leaves unchanged MCP and prompt bindings alone, including after enabling and
   const tools = await f.service.v2.read("tools");
   expect(tools.fields.find(({ id }) => id === "tools.mcpRequestContextServers")).toMatchObject({ unavailable: { code: "mcp-unavailable" } });
   await f.save(await f.edit([{ kind: "set", field: "subagents.enabled", value: false }]));
-  expect(await f.edit([{ kind: "set", field: "subagents.enabled", value: true }])).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
+  expect(await f.edit([{ kind: "set", field: "subagents.enabled", value: true }])).toMatchObject({ kind: "blocked", issues: [{ code: "mcp-unavailable", field: "subagents.definitions" }] });
   const undo = await f.review({ kind: "undo" });
-  expect(undo).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
+  expect(undo).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-expanded" }, { code: "mcp-exposure" }]) });
   await f.save(undo);
   expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
   const rejected = await f.edit([{ kind: "set", field: "tools.mcpRequestContextServers", value: ["grove"] }]);
@@ -412,4 +415,125 @@ it("does not distinguish malformed newly selected MCP bytes from an unsafe path"
   const broken = await edit("broken.json");
   expect(broken).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
   expect(broken).toEqual(await edit("missing.json"));
+});
+
+
+it("exposes declared profile MCP servers when delegation becomes callable, without reading the retained file", async () => {
+  const f = await fixture({ tools: { mcpConfigPath: "never-opened.json", allowedTools: ["Read", "Agent"] },
+    subagents: { enabled: false, definitions: [{ name: "researcher", prompt: "Fictional instructions", description: "Research helper", mcpServers: ["harbor"] }] } },
+    { policy: { loadedMcp: () => [{ name: "harbor", transport: "stdio", continuation: true }] } });
+  expect(await f.edit([{ kind: "set", field: "subagents.enabled", value: true }])).toMatchObject({ kind: "ready", effects: [{ code: "delegation-expanded" }, { code: "mcp-exposure" }] });
+});
+
+it.each(["unavailable", "collision", "valid"] as const)("checks a new desktop reservation against the complete retained MCP binding (%s)", async (state) => {
+  const roster = state === "unavailable" ? undefined : [
+    ...Array.from({ length: 32 }, (_, i) => ({ name: `server-${i}`, transport: "stdio" as const, continuation: true })),
+    ...(state === "collision" ? [{ name: "computer-use", transport: "stdio" as const, continuation: true }] : []),
+  ];
+  const f = await fixture({ tools: { mcpConfigPath: "not-reopened.json" } }, { desktop: true, policy: { loadedMcp: () => roster } });
+  await writeFile(join(f.cwd, "cua-driver"), "#!/bin/sh\nexit 41\n", { mode: 0o700 });
+  const read = await f.service.v2.read("tools");
+  expect(read.mcpServers.some(({ name }) => name === "computer-use")).toBe(false);
+  const review = await f.edit([{ kind: "set", field: "tools.computerUse.backend", value: "cua-driver" }]);
+  if (state === "valid") expect(review).toMatchObject({ kind: "ready", effects: [{ code: "desktop-enabled" }] });
+  else expect(review).toMatchObject({ kind: "blocked", issues: [{ code: "mcp-unavailable", field: "tools.computerUse.backend" }] });
+  await f.save(await f.edit([{ kind: "set", field: "tools.disallowedTools", value: ["Exec"] }]));
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready" });
+});
+
+it("marks unverified Windows paths unavailable without hiding other settings", async () => {
+  const f = await fixture({}, { policy: { account: { platform: "win32" } } });
+  const { fields } = parseSettingsV2Snapshot(await f.service.v2.read("tools"));
+  for (const id of ["tools.computerUse.backend", "tools.mcpConfigPath", "tools.filesystem.readableRoots"]) {
+    expect(fields.find((field) => field.id === id)).toMatchObject({ unavailable: { code: "path-platform-unsupported" } });
+  }
+  expect((await f.service.v2.read("delegation")).fields).toEqual(expect.arrayContaining([expect.objectContaining({ id: "subagents.definitions", promptPathUnavailable: "path-platform-unsupported" })]));
+  expect(await f.edit([{ kind: "set", field: "tools.mcpConfigPath", value: "mcp.json" }])).toMatchObject({ kind: "blocked", issues: [{ code: "path-platform-unsupported", field: "tools.mcpConfigPath" }] });
+  expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ cells: { name: "helper", description: "Fictional helper", promptPath: "prompt.md" } }] }])).toMatchObject({ kind: "blocked", issues: [{ code: "path-platform-unsupported", field: "subagents.definitions" }] });
+  expect(await f.edit([{ kind: "set", field: "tools.disallowedTools", value: ["Exec"] }])).toMatchObject({ kind: "ready" });
+});
+
+it("reports normalized empty-list widening, persistent AskParent and the runtime retry default", async () => {
+  const f = await fixture({ tools: { allowedTools: ["Read", "Agent", "AgentManage"] },
+    subagents: { enabled: true, inline: { allowedTools: ["Read"] }, definitions: [{ name: "researcher", prompt: "Fictional instructions", description: "Research helper", allowedTools: ["Read"], disallowedTools: ["AskParent"] }] } });
+  const fields = (await f.service.v2.read("delegation")).fields;
+  const list = fields.find(({ id }) => id === "subagents.definitions")?.saved;
+  if (list?.state !== "value") throw new Error("Missing fixture profile.");
+  const handle = (list.value as readonly { handle: string }[])[0]!.handle;
+  const row = (cells: Record<string, readonly string[]>) => f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells }] }]);
+  expect(await row({ allowedTools: [] })).toMatchObject({ kind: "ready", effects: [{ code: "delegation-expanded" }] });
+  expect(await row({ disallowedTools: [] })).toMatchObject({ kind: "ready", effects: [{ code: "delegation-expanded" }] });
+  expect(await f.edit([{ kind: "set", field: "subagents.inline.allowedTools", value: [] }])).toMatchObject({ kind: "ready", effects: [{ code: "delegation-expanded" }] });
+  expect(await f.edit([{ kind: "set", field: "subagents.providerRetryBudgetMs", value: 130_000 }])).toMatchObject({ kind: "ready", effects: [{ code: "delegation-model-changed" }] });
+  expect(await f.edit([{ kind: "set", field: "subagents.providerRetryBudgetMs", value: 110_000 }])).toMatchObject({ kind: "ready", effects: [] });
+});
+
+it("does not resurrect a desktop backend when a review also edits its command", async () => {
+  const f = await fixture({ tools: { computerUse: { backend: "cua-driver", command: "fictional-old" } } }, { desktop: true });
+  const off = { kind: "unset", field: "tools.computerUse.backend" } as const;
+  const command = { kind: "set", field: "tools.computerUse.command", value: "fictional-new" } as const;
+  for (const edits of [[off, command], [command, off]]) {
+    expect(await f.edit(edits)).toMatchObject({ kind: "blocked", issues: [{ code: "inapplicable", field: "tools.computerUse.command" }] });
+  }
+  const remove = await f.edit([off, { kind: "unset", field: "tools.computerUse.command" }]);
+  expect(remove).toMatchObject({ kind: "ready" });
+  await f.save(remove);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).tools?.computerUse).toBeUndefined();
+});
+
+it("uses attested prompt bytes in the context scan and does not reopen a retained prompt", async () => {
+  const f = await fixture({ subagents: { definitions: [{ name: "helper", description: "Fictional helper", promptPath: "gone.md" }] } });
+  const resolved = resolveJsonMonoAgentConfig({ cwd: f.cwd, json: f.config });
+  const path = join(f.cwd, "gone.md");
+  await writeFile(path, "Fictional instructions", { mode: 0o600 });
+  await rm(path);
+  const attested = new Map([[path, { bytes: Buffer.from("Fictional attested instructions") }]]);
+  const retained = { prompts: new Set([path]) };
+  expect((await contextSection(resolved, f.cwd, { attestedSettingsFiles: attested })).details.join(" ")).not.toContain("Could not check");
+  expect((await contextSection(resolved, f.cwd, { retainedSettingsBindings: retained })).details.join(" ")).not.toContain("Could not check");
+  expect((await contextSection(resolved, f.cwd)).details.join(" ")).toContain("Could not check");
+});
+
+
+it("uses one attested byte sample when a changed MCP file is also the profile prompt", async () => {
+  const f = await fixture();
+  const path = join(f.cwd, "shared.json"), bytes = Buffer.from('{"mcpServers":{"harbor":{"command":"fictional-driver"}}}');
+  await writeFile(path, bytes, { mode: 0o600 });
+  const after = { ...f.config, tools: { mcpConfigPath: "shared.json" }, subagents: { definitions: [{ name: "helper", description: "Fictional helper", promptPath: "shared.json" }] } };
+  const proof = await attestChangedSettingsPaths(resolveJsonMonoAgentConfig({ cwd: f.cwd, json: f.config }), resolveJsonMonoAgentConfig({ cwd: f.cwd, json: after }), f.config, after, { cwd: f.cwd, configPath: f.configPath, env: f.env });
+  expect(proof.evidence).toHaveLength(1);
+  expect(proof.files.get(path)?.bytes).toEqual(bytes);
+  expect(proof.servers).toMatchObject([{ name: "harbor" }]);
+});
+
+it("counts registered ProcessJobs roots, not all fencing paths", async () => {
+  const f = await fixture();
+  const config = resolveJsonMonoAgentConfig({ cwd: f.cwd, json: f.config });
+  const posture = { kind: "inactive" as const, suppressSyntheticSandbox: false, retainedRoots: true, requiresPiNative: false, unsafeAllowUnprotectedState: false };
+  const input = { config, posture, protectedRoots: [join(f.cwd, "jobs"), join(f.cwd, "registry"), join(f.cwd, "lock")], registeredRootCount: 1 };
+  expect(effectiveSandboxBoundary(input).retainedRootCount).toBe(1);
+  expect(effectiveSandboxBoundary({ ...input, startupProtectionRequired: true }).retainedRootCount).toBe(0);
+  expect(effectiveSandboxBoundary({ ...input, posture: { ...posture, kind: "unavailable" } } as Parameters<typeof effectiveSandboxBoundary>[0]).retainedRootCount).toBe(0);
+});
+
+
+it("memoizes a compatible legacy Undo probe by the current and exact backup digest", async () => {
+  const f = await fixture();
+  const before = await f.service.read();
+  const plan = await f.service.preview({ version: 1, process: before.process, revision: before.revision, intent: { kind: "edit", edits: [{ kind: "set", field: "agent.name", value: "Grove" }] } });
+  if (plan.kind !== "ready") throw new Error("Expected a reviewed legacy edit.");
+  await f.service.save({ version: 1, process: plan.process, receipt: plan.receipt, confirmed: true });
+  const provenance = vi.fn(async () => "Fixture");
+  const actions = createCapabilityActionsService({ cwd: f.cwd, configPath: f.configPath, env: f.env }, { runtimeProvenanceDetail: provenance });
+  const undo = async () => (await actions.read()).actions.find(({ id }) => id === "config-undo")?.reason;
+  expect(await undo()).toBe("eligible");
+  const calls = provenance.mock.calls.length;
+  expect(calls).toBeGreaterThan(0);
+  expect(await undo()).toBe("eligible");
+  expect(provenance).toHaveBeenCalledTimes(calls);
+  const path = `${f.configPath}.bak`;
+  const saved = await readFile(path, "utf8");
+  await writeFile(path, saved + "\n");
+  expect(await undo()).toBe("eligible");
+  expect(provenance.mock.calls.length).toBeGreaterThan(calls);
 });

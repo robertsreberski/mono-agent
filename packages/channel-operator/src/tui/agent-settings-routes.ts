@@ -9,7 +9,7 @@ import {
 
 import { parseSettingsV2Group, parseSettingsV2PreviewInput, parseSettingsV2Preview, parseSettingsV2SaveInput, parseSettingsV2Saved,
   parseSettingsV2RestartInput, parseSettingsV2RestartResult, parseSettingsV2Snapshot, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES,
-  type SettingsV2Service,
+  SETTINGS_V2_FIELDS, type SettingsV2Service,
 } from "../agent-settings-v2.js";
 
 export function registerAgentSettingsRoutes(app: Express, basePath: string, service?: AgentSettingsService): void {
@@ -95,7 +95,7 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
     } else next();
   });
   const handle = (operation: "read" | "preview" | "save" | "save-and-restart") => async (req: Request, res: Response) => {
-    if (service === undefined || (operation === "save-and-restart" && !service.saveAndRestart)) {
+    if (service === undefined || !service.groups.length || (operation === "save-and-restart" && !service.saveAndRestart)) {
       fail(res, new AgentSettingsError("agent_settings_unsupported")); return;
     }
     const abort = new AbortController();
@@ -108,6 +108,11 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
         run = () => service.read(group).then(parseSettingsV2Snapshot);
       } else if (operation === "preview") {
         const input = parseSettingsV2PreviewInput(req.body);
+        const intent = input.intent;
+        if (intent.kind === "edit" && intent.edits.some(({ field }) => !service.groups.includes(SETTINGS_V2_FIELDS[field][0]))
+            || intent.kind === "subagents-enable" && !(service.groups.includes("delegation") && service.groups.includes("tools"))) {
+          fail(res, new AgentSettingsError("agent_settings_unsupported")); return;
+        }
         run = () => service.preview(input).then(parseSettingsV2Preview);
       } else if (operation === "save") {
         const input = parseSettingsV2SaveInput(req.body);
@@ -130,6 +135,10 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
         : new AgentSettingsError(operation.startsWith("save") ? "agent_settings_outcome_unknown" : "agent_settings_unavailable"));
     } finally { res.off("close", closed); }
   };
+  app.get(`${path}/save-and-restart`, (_req, res) => {
+    if (!service?.groups.length || !service.saveAndRestart) { fail(res, new AgentSettingsError("agent_settings_unsupported")); return; }
+    res.json({ version: 2, saveAndRestart: true });
+  });
   app.get(`${path}/:group`, handle("read"));
   for (const operation of ["preview", "save", "save-and-restart"] as const) app.post(`${path}/${operation}`, (req: Request, res: Response, next: NextFunction) => {
     if (!req.is("application/json") || ![undefined, "identity"].includes(req.headers["content-encoding"])) fail(res, new AgentSettingsError("agent_settings_invalid"), 415);

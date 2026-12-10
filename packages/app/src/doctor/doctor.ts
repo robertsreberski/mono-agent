@@ -109,7 +109,7 @@ export async function validateMonoAgentFolder(
       options.verifiedCredentialModelRefs,
       staticTriggerCredentialRefs,
     ));
-    sections.push(await contextSection(coreConfig, options.cwd));
+    sections.push(await contextSection(coreConfig, options.cwd, options));
     sections.push(await memorySection(
       coreConfig,
       options.cwd,

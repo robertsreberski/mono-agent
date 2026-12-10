@@ -403,7 +403,6 @@ async function inspectMcpConfiguration(config: MonoAgentConfig, attested?: Valid
   let configuredMcpServerNames: string[] = [];
   let configuredMcpServers: Record<string, unknown> = {};
   const retainedBinding = retained !== undefined && retained.path === config.tools.mcpConfigPath;
-  const knownRetained = new Map((retainedBinding ? retained.servers ?? [] : []).map((server) => [server.name, server]));
   if (retainedBinding) {
     // Existing selectors are not revalidated against mutable external files
     // in a Console review. New selections are checked by the settings owner.
@@ -428,7 +427,6 @@ async function inspectMcpConfiguration(config: MonoAgentConfig, attested?: Valid
   if (config.tools.computerUse !== undefined) {
     try {
       assertComputerUseServerNameAvailable(configuredMcpServers);
-      if (knownRetained.has(COMPUTER_USE_SERVER_NAME)) throw new Error("Computer-use server name is already in use.");
       configuredMcpServers[COMPUTER_USE_SERVER_NAME] = { command: config.tools.computerUse.command ?? "cua-driver", args: ["mcp"] };
       configuredMcpServerNames = Object.keys(configuredMcpServers);
       details.push("Computer-use MCP server is configured; external MCP tools bypass built-in allow/deny policy.");

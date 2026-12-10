@@ -541,7 +541,9 @@ async function fingerprintOptionalRegularFile(path: string, label: string, proof
  * original path stays in the snapshot; the proof and publication fence are
  * tied to the trusted canonical target. Other startup inputs stay no-follow. */
 async function readMcpFileProof(path: string, proofKey: Buffer) {
-  const canonical = await realpath(path);
+  const canonical = await realpath(path).catch((error: NodeJS.ErrnoException) => {
+    throw Object.assign(new Error("Could not read MCP config startup input."), { code: error.code, inputLabel: "MCP config" });
+  });
   if (canonical === path) return { ...await readRegularFileProof(path, "MCP config", proofKey), canonical: undefined };
   const trust = settingsPathTrust();
   const before = await trust.attest(path, "file", true);

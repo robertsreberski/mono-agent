@@ -182,7 +182,7 @@ export function expandedCapabilityGroups(groups: ReturnType<typeof capabilityGro
   return groups.map((group) => {
     if (group.id !== "delegation-background" && group.id !== "tools-web") return group;
     const nodes = [...group.nodes];
-    if (group.id === "tools-web" && projected.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === "files-history")) {
+    if (group.id === "tools-web" && (editor.groupFailures.tools !== undefined || projected.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === "files-history"))) {
       nodes.splice(1, 0, { id: "files-history", label: "Files and history", purpose: "Folders the file tools may use, and access to earlier conversations.", fields: [], state: "configured" });
     }
     return { ...group, nodes: nodes.map((node): CapabilityNode => {

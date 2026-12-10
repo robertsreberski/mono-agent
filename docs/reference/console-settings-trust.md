@@ -44,12 +44,13 @@ again at publication. The Console never runs a selected program in Review.
 ## What Review discloses
 
 A missing or unsafe path and a malformed newly selected MCP configuration file
-get the same refusal. Successful Review still reveals that the selected file or
-executable exists and passed the checks. MCP selectors disclose bounded server
+get the same refusal. Successful Review of a newly selected or changed binding
+reveals that the file or executable exists and passed the checks. MCP selectors disclose bounded server
 names and transport classes; checking a selector can reveal whether a name is
 configured. This remaining existence signal is part of the Console's
-owner-equivalent trust boundary. Settings responses never return file contents,
-commands, credentials, or MCP connection details.
+owner-equivalent trust boundary. Settings responses can show configured executable references (a name or an
+absolute path), but do not return file contents, command arguments,
+credentials, or MCP connection details.
 
 For unchanged MCP and prompt file bindings, settings validation does not reopen
 or re-attest the referenced files. MCP pickers use the running agent's loaded

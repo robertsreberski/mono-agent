@@ -1,16 +1,17 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
-import { AGENT_SETTINGS_FIELD_IDS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2Effect, type SettingsV2EffectCode, type SettingsV2Sandbox } from "@mono-agent/channel-operator";
+import { AGENT_SETTINGS_FIELD_IDS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2Effect, type SettingsV2EffectCode, type SettingsV2Issue, type SettingsV2Sandbox } from "@mono-agent/channel-operator";
 import { resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import { findDuplicateJsonKeyPaths, type SettingsJson } from "@mono-agent/contracts";
 import { createToolPolicy, type ToolPolicyInput } from "@mono-agent/conversation";
 import type { SandboxEffectiveState } from "@mono-agent/turn/host/types";
-import { cuaDriverCandidates } from "../host/computer-use.js";
+import { COMPUTER_USE_SERVER_NAME, cuaDriverCandidates } from "../host/computer-use.js";
+import { DEFAULT_HELPER_RETRY_BUDGET_MS } from "../composition/configured-runtime-options.js";
 import { effectiveProfileTools, inlineSubagentCeiling } from "../composition/configured-subagents.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { persistentSubagentsEnabled } from "../subagents/subagent-instances.js";
-import { APP_TOOL_NAMES, BUILTIN_TOOL_NAMES, CHILD_ONLY_TOOL_NAMES, canonicalToolName, isAgentToolAllowed } from "../tools/known-tools.js";
+import { ADAPTER_SEND_TOOL_NAMES, APP_TOOL_NAMES, BUILTIN_TOOL_NAMES, CHILD_ONLY_TOOL_NAMES, canonicalToolName, isAgentToolAllowed } from "../tools/known-tools.js";
 import { projectSettingsMcpInventory, type SettingsMcpIdentity } from "../tools/settings-mcp-inventory.js";
 import { withConfigCandidate } from "./config-candidate-validation.js";
 import { lookup, record } from "./agent-settings-registry.js";
@@ -87,8 +88,9 @@ export async function attestChangedSettingsPaths(before: MonoAgentConfig, after:
   const evidence: string[] = [];
   const files = new Map<string, { readonly evidence: string; readonly bytes?: Buffer }>();
   const file = async (path: string) => {
-    const { evidence: fingerprint } = await trust.attest(path, "file");
-    files.set(path, { evidence: fingerprint }); evidence.push(fingerprint);
+    if (files.has(path)) return;
+    const { evidence: fingerprint, bytes } = await trust.attest(path, "file", true);
+    files.set(path, { evidence: fingerprint, bytes: bytes! }); evidence.push(fingerprint);
   };
   const mcpBindingChanged = before.tools.mcpConfigPath !== after.tools.mcpConfigPath;
   const mcpPath = after.tools.mcpConfigPath;
@@ -111,7 +113,7 @@ export async function attestChangedSettingsPaths(before: MonoAgentConfig, after:
   }
   for (const path of changedPrompts) { retainedPrompts.delete(path); await file(path); }
   const retained = {
-    ...(!mcpBindingChanged && mcpPath !== undefined ? { mcp: { path: mcpPath, servers } } : {}),
+    ...(!mcpBindingChanged && mcpPath !== undefined ? { mcp: { path: mcpPath } } : {}),
     prompts: retainedPrompts,
   };
   const promptBindingChanged = !equal(priorPrompts, nextPrompts);
@@ -178,6 +180,28 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   const [oldFlow, flow] = await Promise.all([inspectOrUnavailable(before, input), candidatePolicyChanged
     ? withConfigCandidate(JSON.stringify(next), (configPath) => inspectOrUnavailable(after, { ...input, configPath })) : inspectOrUnavailable(after, input)]);
   const sandbox = flow === undefined || oldFlow === undefined ? undefined : sandboxProjection(after, flow, equal(oldFlow.policy, flow.policy) ? options.loadedSandbox : undefined);
+  const mcpIssues: SettingsV2Issue[] = [];
+  // Ordinary edits must prove newly selected servers, activation of profile
+  // servers, or a new desktop reservation. An exact inverse of unchanged MCP
+  // bindings never reopens them or requires a running inventory (offline
+  // recovery has none); a changed MCP file is still validated in either direction.
+  const mcpAdded = (old: readonly string[] | undefined, next: readonly string[] | undefined) =>
+    (next ?? []).filter((name) => trust.mcpBindingChanged || (!options.undo && !old?.includes(name)));
+  const priorDefinitions = new Map((before.subagents?.definitions ?? []).map((p) => [p.name, p.mcpServers]));
+  const active = (c: MonoAgentConfig) => c.subagents?.enabled === true && isAgentToolAllowed(c.tools.allowedTools, c.tools.disallowedTools);
+  const activatesProfiles = active(after) && !active(before);
+  const selectors = [
+    ["tools.mcpRequestContextServers", mcpAdded(before.tools.mcpRequestContextServers, after.tools.mcpRequestContextServers), (row: SettingsMcpIdentity) => row.transport === "stdio"],
+    ["tools.continuationServers", mcpAdded(before.tools.continuationServers, after.tools.continuationServers), (row: SettingsMcpIdentity) => row.continuation],
+    ["subagents.definitions", (after.subagents?.definitions ?? []).flatMap((p) => mcpAdded(activatesProfiles ? undefined : priorDefinitions.get(p.name), p.mcpServers)), () => true],
+  ] as const;
+  for (const [field, names, matches] of selectors) {
+    if (names.some((name) => !trust.servers?.some((row) => row.name === name && matches(row)))) mcpIssues.push({ code: "mcp-unavailable", field });
+  }
+  if (after.tools.computerUse !== undefined && (trust.mcpBindingChanged || (!options.undo && before.tools.computerUse === undefined))
+    && (trust.servers === undefined || trust.servers.some(({ name }) => name === COMPUTER_USE_SERVER_NAME))) {
+    mcpIssues.push({ code: "mcp-unavailable", field: "tools.computerUse.backend" });
+  }
   const current = oldFlow === undefined ? undefined : sandboxProjection(before, oldFlow, options.loadedSandbox);
   const effects = new Map<SettingsV2EffectCode, SettingsV2Effect>();
   const emit = (code: SettingsV2EffectCode, count?: number) => effects.set(code, { code, ...(count === undefined ? {} : { count }) });
@@ -209,7 +233,7 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   if ((allow.has("*") && !oldAllow.has("*")) || [...new Set([...allow, ...oldDeny])].some((tool) => can(allow, deny, tool) && !can(oldAllow, oldDeny, tool))) emit("tools-expanded");
   if (trust.desktopChanged && after.tools.computerUse !== undefined) emit("desktop-enabled");
   if ((trust.mcpBindingChanged && after.tools.mcpConfigPath !== undefined)
-    || (agent && (subs?.definitions ?? []).some((p) => add(oldProfiles.get(p.name)?.mcpServers ?? [], p.mcpServers ?? [])))) emit("mcp-exposure");
+    || (agent && (subs?.definitions ?? []).some((p) => add(oldAgent ? oldProfiles.get(p.name)?.mcpServers ?? [] : [], p.mcpServers ?? [])))) emit("mcp-exposure");
   if (add(before.tools.mcpRequestContextServers ?? [], after.tools.mcpRequestContextServers ?? []) || add(before.tools.continuationServers ?? [], after.tools.continuationServers ?? [])) emit("mcp-context");
   if ((after.tools.conversationRead?.enabled && !before.tools.conversationRead?.enabled) || (after.tools.conversationSearch?.datedSnippets && !before.tools.conversationSearch?.datedSnippets)) emit("history-access");
   if (widerRoots(before.tools.filesystem?.readableRoots ?? [], after.tools.filesystem?.readableRoots ?? []) || widerRoots(before.tools.filesystem?.writableRoots ?? [], after.tools.filesystem?.writableRoots ?? [])) emit("file-access-expanded");
@@ -225,11 +249,11 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   if (peers.some(([alias, row]) => before.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-audience");
   if (oldPeers.some(([alias, row]) => after.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-alias-retained");
   if (agent && (!equal(oldSubs?.models, subs?.models) || (subs?.definitions ?? []).some((p) => (p.model !== undefined || oldProfiles.get(p.name)?.model !== undefined || p.effort !== undefined)
-    && (!equal(oldProfiles.get(p.name)?.model, p.model) || oldProfiles.get(p.name)?.effort !== p.effort)) || (subs?.providerRetryBudgetMs ?? 180_000) > (oldSubs?.providerRetryBudgetMs ?? 180_000))) emit("delegation-model-changed");
+    && (!equal(oldProfiles.get(p.name)?.model, p.model) || oldProfiles.get(p.name)?.effort !== p.effort)) || (subs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS) > (oldSubs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS))) emit("delegation-model-changed");
   if (options.undo && (!equal(before.runtime.model, after.runtime.model) || !equal(before.runtime.fallbacks, after.runtime.fallbacks))) emit("model-route-restored");
   if (options.undo && !explains(old, next, expanded)) emit("other-config-restored");
   const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox])).digest("hex");
-  return { before, after, effects: [...effects.values()], dependencies, ...(sandbox === undefined ? {} : { sandbox }), ...trust };
+  return { before, after, mcpIssues, effects: [...effects.values()], dependencies, ...(sandbox === undefined ? {} : { sandbox }), ...trust };
 }
 
 /** One evaluator for every restore owner. Legacy callers can decide compatibility
@@ -241,7 +265,7 @@ export async function evaluateSettingsInverse(old: SettingsJson, prior: Settings
 }
 
 export function toolInventory(config: MonoAgentConfig, runtimeTools?: readonly string[]) {
-  const knownTools = [...new Set([...BUILTIN_TOOL_NAMES, ...APP_TOOL_NAMES, ...(runtimeTools ?? [])])].slice(0, 128);
+  const knownTools = [...new Set([...BUILTIN_TOOL_NAMES, ...APP_TOOL_NAMES, ...ADAPTER_SEND_TOOL_NAMES, ...(runtimeTools ?? [])])].slice(0, 128);
   const allow = toolSet(config), deny = denies(config);
   const callableTools = runtimeTools ?? BUILTIN_TOOL_NAMES.filter((tool) => !CHILD_ONLY_TOOL_NAMES.includes(tool)
     && (tool !== "Agent" || config.subagents?.enabled === true) && (tool !== "AgentManage" || persistentSubagentsEnabled(config))

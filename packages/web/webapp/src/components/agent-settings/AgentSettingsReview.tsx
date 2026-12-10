@@ -225,7 +225,7 @@ export function AgentSettingsNotices({ editor, catalog }: { readonly editor: Age
       return <p key={id}>{settingLabels[id]}: File <ObservedValue id={id} state={current?.saved} hint={current?.hint} catalog={catalog} /> · Your edit <ObservedValue id={id} state={draft} hint={current?.hint} catalog={catalog} /></p>;
     })}
     <button className="settings-button" type="button" disabled={!editor.canSubmit || !editor.reconcilePossible} onClick={() => editor.acceptReconciliation()}>Keep edits on this revision</button>
-    {!editor.reconcilePossible && <p>Revert or discard the list edits first. They belong to the previous file revision.</p>}
+    {!editor.reconcilePossible && <p>Revert or discard the edits from the previous revision first.</p>}
   </div>;
   if (editor.error) return <div className="settings-notice cap-reconcile">Saved settings are unavailable. <button className="settings-button" type="button" onClick={editor.refresh}>Refresh settings</button></div>;
   if (editor.complete?.kind === "match") return <p className="settings-notice" role="status">The file now matches every reviewed setting. That does not prove which write changed it.</p>;
