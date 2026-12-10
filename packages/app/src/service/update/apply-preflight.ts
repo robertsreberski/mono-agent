@@ -195,7 +195,7 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   } else if (policy.sourceKind !== install.kind || policy.checkoutPath !== checkout
     || (policy.packageRoot !== undefined && policy.packageRoot !== install.packageRoot)
     || (install.kind === "updater-managed-clone" && policy.packageRoot !== install.packageRoot)) {
-    refusals.push(refusal("policy-mismatch", await enrolledInstallMismatch(policy, env.homeDir)));
+    refusals.push(refusal("policy-mismatch", await enrolledInstallMismatch(policy, install, paths)));
   }
   const channel = policy?.channel ?? "stable";
 

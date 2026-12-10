@@ -343,7 +343,9 @@ for a direct host install); the view says stable is check-only there. Choose
 the channel using the enrolled install on the host with
 `mono-agent update status --channel <stable|nightly>`. If Updates reports a
 policy mismatch, use the enrolled install; changing the channel from this
-install cannot take over a live policy. Repair or remove an invalid policy
+install cannot take over a live policy. If the console says the binding needs
+a refresh, the policy already names this checkout in an older format: choose
+the channel from this checkout on the host. Repair or remove an invalid policy
 on the host before retrying. The console never chooses a channel, path or upstream.
 
 On an eligible managed macOS source checkout, use **Update all** or **Update**

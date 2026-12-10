@@ -21,7 +21,7 @@ import { handoffRevision } from "./handoff-plan.js";
 import { handoffEndpoint } from "./handoff-tips.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
 import type { GitRunner } from "./git.js";
-import { defaultPackageRoot, detectInstall, effectiveInstall, installerRootForPackage, installSummary, isSourceCheckoutKind } from "./install.js";
+import { defaultPackageRoot, detectInstall, effectiveInstall, installSummary, isSourceCheckoutKind } from "./install.js";
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, createLaunchctlPrinter } from "./inventory.js";
 import type { LaunchctlPrinter, UpdateInventoryDeps, WebRecordBinding } from "./inventory.js";
@@ -40,7 +40,7 @@ import {
   withUpdateLock,
 } from "./policy.js";
 import type { UpdatePaths, UpdatePolicy, UpdatePolicyRead } from "./policy.js";
-import { enrolledInstallMismatch, incumbentPackageMissing } from "./policy-binding.js";
+import { assessIncumbentBinding, enrolledInstallMismatch } from "./policy-binding.js";
 import { publicErrorMessage, RECENTLY_CHECKED_NO_RESULT_MESSAGE } from "./public-messages.js";
 import {
   readUpdateAttemptRecord,
@@ -162,6 +162,7 @@ interface Enrollment {
   readonly channelSource: "policy" | "default";
   readonly state: "enrolled" | "default" | "mismatch" | "invalid";
   readonly detail?: string;
+  readonly issue?: Extract<UpdateCheckErrorCode, "policy_invalid" | "policy_install_mismatch" | "policy_legacy_binding">;
   /** Only for `enrolled`: a mismatched policy never configures this install. */
   readonly policy?: UpdatePolicy;
 }
@@ -190,12 +191,11 @@ function enrollmentFor(read: UpdatePolicyRead, install: DetectedInstall): Enroll
   const fallback = defaultChannelFor(install);
   if (read.kind === "absent") return { channel: fallback, channelSource: "default", state: "default" };
   if (read.kind === "invalid") {
-    return { channel: fallback, channelSource: "default", state: "invalid", detail: `The update policy is invalid (${read.detail}); repair or remove it before retrying.` };
+    return { channel: fallback, channelSource: "default", state: "invalid", issue: "policy_invalid", detail: `The update policy is invalid (${read.detail}); repair or remove it before retrying.` };
   }
   if (!policyMatchesInstall(read.policy, install)) {
-    return { channel: fallback, channelSource: "default", state: "mismatch", detail: legacyOwnBinding(read.policy, install)
-      ? "The update policy names this checkout without a package binding. Run `mono-agent update status --channel <stable|nightly>` from this checkout to refresh its binding."
-      : publicErrorMessage("policy_install_mismatch") };
+    const issue = legacyOwnBinding(read.policy, install) ? "policy_legacy_binding" : "policy_install_mismatch";
+    return { channel: fallback, channelSource: "default", state: "mismatch", issue, detail: publicErrorMessage(issue) };
   }
   return { channel: read.policy.channel, channelSource: "policy", state: "enrolled", policy: read.policy };
 }
@@ -254,7 +254,7 @@ export function isFreshApplyCheck(checkedAt: string | null, now: Date): boolean 
 export const MOVE_LOCATION_OCCUPIED_MESSAGE = "The managed clone's checkout location on the host is occupied, so a move cannot start. "
   + "Inspect it on the host and move it aside (mono-agent update status there names it), then check again.";
 
-function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, pendingMove: PendingMove | undefined, moveBlocked = false): UpdateApplyAvailability {
+function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, pendingMove: PendingMove | undefined, issue: Enrollment["issue"], moveBlocked = false): UpdateApplyAvailability {
   const unavailable = (code: string, message: string): UpdateApplyAvailability => ({ available: false, reasons: [{ code, message }] });
   const npm = status.install.sourceKind === "npm-install";
   // An interrupted move is resumed before anything else, from its journal's
@@ -269,9 +269,7 @@ function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, p
     if (status.inventory !== "launchd") return unavailable("apply_unsupported", "Applying from the console requires a managed macOS install.");
     return { available: true, reasons: [], mode: "resume", resumeTarget: pendingMove.target };
   }
-  if (status.enrollment === "invalid" || status.enrollment === "mismatch") {
-    return unavailable("policy_unusable", publicErrorMessage(status.enrollment === "invalid" ? "policy_invalid" : "policy_install_mismatch"));
-  }
+  if (issue !== undefined) return unavailable(issue === "policy_legacy_binding" ? issue : "policy_unusable", publicErrorMessage(issue));
   if (!status.allowConsoleApply) return unavailable("console_apply_disabled", "Console-triggered updates are turned off in the host's update policy.");
   if (npm && status.channel === "stable") {
     return unavailable("npm_stable_check_only", "Use npm to install stable updates for this installation.");
@@ -425,7 +423,7 @@ export async function readHostUpdateStatus(
   const moveBlockedBy = move === undefined && install.kind === "npm-install" && enrollment.channel === "nightly"
     ? await occupiedCloneLocation(env.homeDir, paths) : undefined;
   return {
-    status: { ...status, apply: applyAvailability(status, now, pendingMove, moveBlockedBy !== undefined) },
+    status: { ...status, apply: applyAvailability(status, now, pendingMove, enrollment.issue, moveBlockedBy !== undefined) },
     detail: {
       ...(moveBlockedBy === undefined ? {} : { moveBlockedBy }),
       packageRoot: install.packageRoot,
@@ -435,8 +433,8 @@ export async function readHostUpdateStatus(
       statusPath: paths.statusPath,
       ...(updateHold === undefined ? {} : { updateHold }),
       ...(install.unsupportedReason === undefined ? {} : { unsupportedReason: install.unsupportedReason }),
-      ...(enrollment.detail === undefined ? {} : { enrollmentDetail: policyRead.kind === "valid" && enrollment.state === "mismatch" && !legacyOwnBinding(policyRead.policy, install)
-        ? await enrolledInstallMismatch(policyRead.policy, env.homeDir) : enrollment.detail }),
+      ...(enrollment.detail === undefined ? {} : { enrollmentDetail: policyRead.kind === "valid" && enrollment.issue === "policy_install_mismatch"
+        ? await enrolledInstallMismatch(policyRead.policy, install, paths) : enrollment.detail }),
       ...(controller === undefined ? {} : { controller }),
       ...(entry?.lastError === null || entry?.lastError === undefined ? {} : { lastErrorDetail: diagnostic(entry.lastError.message) }),
       services: inventory.details,
@@ -733,11 +731,11 @@ async function checkOnce(env: HostUpdateEnvironment, paths: UpdatePaths, trigger
       let entry: UpdateCacheEntry;
       let failure: OperationError | null = null;
       try {
-        if (enrollment.state === "invalid" || enrollment.state === "mismatch") {
+        if (enrollment.issue !== undefined) {
           throw new UpdateCheckFailure(
-            enrollment.state === "invalid" ? "policy_invalid" : "policy_install_mismatch",
-            read.kind === "valid" && !legacyOwnBinding(read.policy, install)
-              ? await enrolledInstallMismatch(read.policy, env.homeDir) : enrollment.detail!,
+            enrollment.issue,
+            read.kind === "valid" && enrollment.issue === "policy_install_mismatch"
+              ? await enrolledInstallMismatch(read.policy, install, paths) : enrollment.detail!,
           );
         }
         const result = await computeUpdateCheck({
@@ -838,13 +836,9 @@ export async function changeUpdatePolicy(
     const effective = effectiveInstall(detected, current);
     let same = prior !== undefined && (policyMatchesInstall(prior, effective) || legacyOwnBinding(prior, effective)) ? prior : undefined;
     if (prior !== undefined && same === undefined) {
-      if (explicit && prior.sourceKind === "npm-install" && effective.kind === "npm-install" && prior.packageRoot !== undefined) {
-        const root = await installerRootForPackage(effective.packageRoot);
-        if (root !== undefined && await installerRootForPackage(prior.packageRoot) === root) same = prior;
-      }
-      if (same === undefined && (!explicit || !await incumbentPackageMissing(prior))) {
-        throw new Error(await enrolledInstallMismatch(prior, env.homeDir));
-      }
+      const binding = await assessIncumbentBinding(prior, effective, paths);
+      if (!explicit || binding.kind === "different") throw new Error(await enrolledInstallMismatch(prior, effective, paths, binding));
+      if (binding.kind === "same-installer") same = prior;
     }
     // A standalone enrollment at the fixed path must prove the managed
     // layout and its approved origin. Its ordinary enrollment stays ordinary.

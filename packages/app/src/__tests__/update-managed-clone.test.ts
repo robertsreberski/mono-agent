@@ -278,7 +278,7 @@ describe("managed clone — enrollment and status", () => {
     // Another checkout's legacy binding is not this install's enrollment.
     const other = ordinary();
     f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "existing-checkout", packageRoot: undefined, checkoutPath: other.checkout });
-    await expect(changeUpdatePolicy(f.env(), { channel: "stable" })).rejects.toThrow(/enrolls a different install/u);
+    await expect(changeUpdatePolicy(f.env(), { channel: "stable" })).rejects.toThrow(/does not record an install binding/u);
     expect(JSON.parse(readFileSync(updatePaths(f.home).policyPath, "utf8"))).toMatchObject({ checkoutPath: other.checkout });
   });
 

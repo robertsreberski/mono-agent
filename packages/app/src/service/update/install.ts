@@ -141,24 +141,43 @@ export async function detectInstall(
   return unsupported("the running CLI is neither a source checkout nor an npm installation");
 }
 
-/** Policy-write equivalence only: services always use exact controller paths. */
-export async function installerRootForPackage(packageRoot: string): Promise<string | undefined> {
+interface InstallerGeneration {
+  readonly root: string;
+  readonly release: string;
+  readonly createdAt: number;
+}
+
+/** Recognize a recorded layout only if the canonical installer root still exists and is owner-private. */
+export async function installerGenerationAtRoot(packageRoot: string): Promise<InstallerGeneration | undefined> {
   // npm normally hoists the app; allow npm's nested placement under create-mono-agent too.
-  const layout = /^(.*)\/releases\/(gen-[0-9]+-[0-9]+)\/npm\/lib\/node_modules(?:\/create-mono-agent\/node_modules)?\/@mono-agent\/app$/u;
-  const [, root, generationName] = layout.exec(packageRoot) ?? [];
+  const layout = /^(.*)\/releases\/(gen-([0-9]+)-[0-9]+)\/npm\/lib\/node_modules(?:\/create-mono-agent\/node_modules)?\/@mono-agent\/app$/u;
+  const [, root, generationName, timestamp] = layout.exec(packageRoot) ?? [];
   const uid = process.getuid?.();
-  if (!root || generationName === undefined || uid === undefined) return undefined;
-  const releases = join(root, "releases");
-  const generation = join(releases, generationName);
+  const createdAt = Number(timestamp);
+  if (!root || generationName === undefined || !Number.isSafeInteger(createdAt) || uid === undefined) return undefined;
+  try {
+    const stats = await lstat(root);
+    if (!stats.isDirectory() || stats.uid !== uid || (stats.mode & 0o077) !== 0 || await realpath(root) !== root) return undefined;
+    return { root, release: join(root, "releases", generationName), createdAt };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Policy-write equivalence only: services always use exact controller paths. */
+export async function verifiedInstallerGeneration(packageRoot: string): Promise<InstallerGeneration | undefined> {
+  const generation = await installerGenerationAtRoot(packageRoot);
+  const uid = process.getuid?.();
+  if (generation === undefined || uid === undefined) return undefined;
   try {
     if (await realpath(packageRoot) !== packageRoot) return undefined;
-    for (const path of [root, releases, generation]) {
+    for (const path of [dirname(generation.release), generation.release]) {
       const stats = await lstat(path);
-      if (!stats.isDirectory() || stats.uid !== uid || (stats.mode & (path === root ? 0o077 : 0o022)) !== 0) return undefined;
+      if (!stats.isDirectory() || stats.uid !== uid || (stats.mode & 0o022) !== 0) return undefined;
     }
     if ((await readJsonObject(join(packageRoot, "package.json")))?.name !== APP_PACKAGE_NAME) return undefined;
     // The exact v1 record published by scripts/installer/finish.cjs, in the generation (not current/).
-    const value: unknown = JSON.parse(await readBoundedOwnerOnlyFile(join(generation, "install.json"), 4_096, "Installer manifest"));
+    const value: unknown = JSON.parse(await readBoundedOwnerOnlyFile(join(generation.release, "install.json"), 4_096, "Installer manifest"));
     if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
     const manifest = value as Record<string, unknown>;
     if (Object.keys(manifest).length !== 8 || manifest.schemaVersion !== 1 || manifest.installer !== "mono-agent-cli-installer-v1"
@@ -167,7 +186,7 @@ export async function installerRootForPackage(packageRoot: string): Promise<stri
       || (manifest.platform !== "darwin" && manifest.platform !== "linux")
       || (manifest.arch !== "arm64" && manifest.arch !== "x64")
       || typeof manifest.archiveSha256 !== "string" || !/^[0-9a-f]{64}$/u.test(manifest.archiveSha256)) return undefined;
-    return root;
+    return generation;
   } catch {
     return undefined;
   }

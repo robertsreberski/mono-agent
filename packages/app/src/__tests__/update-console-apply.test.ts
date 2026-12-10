@@ -142,6 +142,17 @@ describe("console update admission", () => {
     expect(f.preflight).toHaveBeenCalledWith(expect.objectContaining({ selection: { agents: "all" in selection ? "all" : [], console: true } }));
   });
 
+  it("gives path-free refresh guidance for a legacy binding of the same checkout", async () => {
+    const f = await fixture();
+    const policy = JSON.parse(await readFile(f.paths.policyPath, "utf8"));
+    delete policy.packageRoot;
+    await writeFile(f.paths.policyPath, JSON.stringify(policy), { mode: 0o600 });
+    const response = await applyFromConsole(f.reverify, input, { ...f, read: readHostUpdateStatus });
+    expect(response).toMatchObject({ result: "refused", code: "update_preflight_refused", message: expect.stringMatching(/legacy form.*--channel.*from this install/u) });
+    expect(JSON.stringify(response)).not.toContain(f.env.packageRoot);
+    expect(f.preflight).not.toHaveBeenCalled();
+  });
+
   it("enrolls a default install only if it still has no policy, independently of the echoed target", async () => {
     const f = await fixture({ enroll: false });
     const nightly = { channel: "nightly", commit: target.commit, checkedAt: at } as const;

@@ -87,7 +87,7 @@ export async function runHandoffPreflight(
     return { kind: "refused", refusals };
   }
   if (policy.sourceKind !== "npm-install" || policy.packageRoot !== install.packageRoot) {
-    refusals.push({ code: "policy-mismatch", message: await enrolledInstallMismatch(policy, env.homeDir) });
+    refusals.push({ code: "policy-mismatch", message: await enrolledInstallMismatch(policy, install, paths) });
     return { kind: "refused", refusals };
   }
   if (policy.channel === "stable") {

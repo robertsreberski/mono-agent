@@ -108,10 +108,13 @@ upgrading repeatedly. The installer does not stop, restart or update services
 or external managed runtimes.
 The prefix is fixed, not configurable. If a previous generation enrolled the
 host update policy, use the new generation's CLI to explicitly select its
-channel with `mono-agent update status --channel <stable|nightly>`. When both
-generations can be verified, this keeps the installer's update settings and
-rebinds the policy to the new package. It does not transfer service control
-from an older generation. An unrelated CLI cannot take over a live enrollment.
+channel with `mono-agent update status --channel <stable|nightly>`. This keeps
+the installer's update settings and rebinds the policy to the new package
+when both generations can be verified. It also keeps those settings if the
+old package is provably missing and its recorded generation belongs to the
+same surviving owner-private installer root. Rebinding does not transfer
+service control from an older generation. An unrelated CLI cannot take over
+a live enrollment.
 
 **Activate PATH:** the installer prints an absolute CLI path and a safely quoted
 `export PATH=…` command for your current shell. Run that printed command, then

@@ -251,13 +251,18 @@ mono-agent update --agent personal --console  # build the target, restart only t
   with its default channel if there is no policy). Another install is refused
   without a prompt or a policy write. Use the enrolled install; local status
   shows its command or package path when verified. To enroll a replacement
-  with `--channel`, the previous package root must be provably missing; an
-  unreadable or unknown binding is not absence. The replacement uses default
-  update settings rather than the previous install's opt-outs and keeps host
-  upstream and registry overrides. Repair or remove an invalid policy before
-  retrying. Valid generations under one installer root can explicitly refresh
-  their binding and keep their settings, but not take control of each other's
-  services.
+  with `--channel`, the previous package root must be provably missing on
+  the same filesystem as the update state directory. An unreadable path,
+  dangling symlink or unknown binding is not absence. A different install
+  starts with default update settings rather than the previous install's
+  opt-outs, but keeps host upstream and registry overrides. Valid generations
+  of the same installer can rebind and keep their settings without taking
+  control of each other's services. This includes a provably missing previous
+  generation whose recorded path belongs to the surviving private installer
+  root. Repair or remove an invalid policy before retrying. If a valid policy
+  lacks a package binding, `--channel` can refresh an older policy that names
+  this exact checkout. Otherwise first confirm that no other install controls
+  the services, then remove `~/.mono-agent/updates/policy.json` by hand and retry.
   Background checks are on by default; opt out with `"autoCheck": false` in
   the policy file. Eligible managed consoles can also apply from
   **Settings → Console → Updates**; set `"allowConsoleApply": false` to

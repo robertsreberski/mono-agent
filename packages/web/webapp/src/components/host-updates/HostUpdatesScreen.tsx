@@ -300,12 +300,17 @@ function Services({ services, inventory, retries, canConfirm, applyEnabled, onCo
 
 function headlineFor(status: DisplayUpdateStatus, checking: boolean): { readonly title: string; readonly detail?: string; readonly tone: "available" | "ok" | "neutral" | "warning" } {
   if (checking) return { title: "Checking for updates…", tone: "neutral" };
-  if (status.enrollment === "mismatch") return { title: "Policy enrolls another install", detail: "Use the enrolled install on the host.", tone: "warning" };
   if (status.enrollment === "invalid") return { title: "Update policy is invalid", detail: "Repair or remove the update policy on the host before retrying.", tone: "warning" };
   if (status.apply.mode === "resume") {
     return moveNeedsRepair(status)
       ? { title: "Move needs repair", detail: "The move to the managed clone stopped, and a service it had stopped needs repair on the host. Repair it there, then resume the move.", tone: "warning" }
       : { title: "Move not finished", detail: "The move to the managed clone stopped after it began moving services. Resume it to finish.", tone: "warning" };
+  }
+  if (status.enrollment === "mismatch") {
+    const legacy = status.apply.reasons.find((reason) => reason.code === "policy_legacy_binding");
+    return legacy === undefined
+      ? { title: "Policy enrolls another install", detail: "Use the enrolled install on the host.", tone: "warning" }
+      : { title: "Update policy needs a binding refresh", detail: legacy.message, tone: "warning" };
   }
   // A leftover at the managed clone's location blocks the move; the occupied note below says what to do.
   if (status.apply.reasons.some((reason) => reason.code === "move_location_occupied")) {

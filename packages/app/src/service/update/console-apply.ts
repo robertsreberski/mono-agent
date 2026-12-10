@@ -33,6 +33,7 @@ export const UPDATE_NOT_READY = refused("update_not_started", "The update did no
 const POLICY_BUSY = refused("update_in_progress", "The host update policy is busy. Try again shortly.");
 const POLICY_UNAVAILABLE = refused("update_preflight_refused", "The host update policy changed or is unusable. Review it on the host, then try again.");
 const POLICY_MISMATCH = refused("update_preflight_refused", publicErrorMessage("policy_install_mismatch"));
+const POLICY_LEGACY_BINDING = refused("update_preflight_refused", publicErrorMessage("policy_legacy_binding"));
 const POLICY_INVALID = refused("update_preflight_refused", publicErrorMessage("policy_invalid"));
 const DISABLED = refused("console_apply_disabled", "Console-triggered updates are turned off in the host's update policy.");
 const CHANGED = refused("update_target_changed", "The confirmed target changed or expired. Check now, then confirm the current target.");
@@ -82,7 +83,9 @@ export async function applyFromConsole(
   const { status, detail } = await (seams.read ?? readHostUpdateStatus)(env);
   // The pending move is the only exception: its replacement console may be
   // serving before the verified handoff commits the new policy binding.
-  if (status.enrollment === "mismatch" && !("resume" in input && status.apply.mode === "resume")) return POLICY_MISMATCH;
+  if (status.enrollment === "mismatch" && !("resume" in input && status.apply.mode === "resume")) {
+    return status.apply.reasons.some(({ code }) => code === "policy_legacy_binding") ? POLICY_LEGACY_BINDING : POLICY_MISMATCH;
+  }
   if (status.enrollment === "invalid") return POLICY_INVALID;
   if (policy.kind === "valid" && !policy.policy.allowConsoleApply) return DISABLED;
   // A move: started by the npm install, or resumed by either participant (the clone's console may be serving already).
