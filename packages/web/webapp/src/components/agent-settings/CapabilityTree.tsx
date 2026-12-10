@@ -98,7 +98,7 @@ function ManualSetup({ node, open, onOpen }: { readonly node: CapabilityNode; re
 }
 
 function Field({ field, control }: { readonly field: CapabilityField; readonly control: ReactNode }) {
-  if (field.disposition === "setting" && control != null) return control;
+  if ((field.disposition === "setting" || field.disposition === "expanded") && control != null) return control;
   if (field.disposition === "action" || field.disposition === "credential") {
     // The existing controls own their labels, preview/status and form lifecycle.
     return control == null ? null : <div className="cap-field cap-field-control" data-slot={field.id}>{control}</div>;

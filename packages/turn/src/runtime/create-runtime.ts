@@ -240,6 +240,10 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
         toolContext: runToolContext,
         observerHub: hub,
         onEvent: lifecycleGate.emit,
+        // Observe only ordinary parent loadouts, never a provider/access probe,
+        // child turn or no-tools continuation. Requests cannot inject the hook.
+        observeToolRoster: !options.manualCompaction && !options.providerCheckMaxTokens && !options.subagents?.depth
+          && options.allowedTools?.length !== 0 ? host.observeToolRoster : undefined,
         // The host gate is the sole persistence owner. Provider subscribe
         // callbacks are synchronous and must never await the storage sink.
         toolLifecycleSink: undefined,

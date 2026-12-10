@@ -2,8 +2,10 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { startTuiAdapter, type CapabilityActionsSnapshot, type CapabilityActionPreview, type CapabilityActionSaved, type CapabilityActionInput, type CapabilityActionSaveInput } from "@mono-agent/channel-operator";
+import { startTuiAdapter, type CapabilityActionsSnapshot, type CapabilityActionPreview, type CapabilityActionSaved, type CapabilityActionInput, type CapabilityActionSaveInput, type SettingsV2Snapshot, type SettingsV2Group, type SettingsV2Preview, type SettingsV2PreviewInput, type SettingsV2SaveInput, type SettingsV2Saved } from "@mono-agent/channel-operator";
 import { startWebServer } from "@mono-agent/web";
+import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
+import { createAgentSettingsService } from "../setup/agent-settings.js";
 import { createCapabilityActionsService } from "../setup/capability-actions.js";
 
 it("round-trips Undo browser proxy → real agent → guarded restore, then refuses a second Undo and a stale one", async () => {
@@ -15,18 +17,23 @@ it("round-trips Undo browser proxy → real agent → guarded restore, then refu
     const original = JSON.stringify({ runtime: { model: "openai-codex:gpt-6.1-terra" }, context: { identityPath: "IDENTITY.md" }, tools: { allowedTools: ["Read"], disallowedTools: ["Bash"] } });
     await writeFile(configPath, original); await writeFile(join(root, "IDENTITY.md"), "# Fictional Agent\n");
     const responder = { respond: async () => ({ text: "No model calls" }) };
-    const adapter = await startTuiAdapter({ port: 0, responder, capabilityActions: createCapabilityActionsService({ cwd: root, configPath, env: {} }) });
+    const input = { cwd: root, configPath, env: {} };
+    const agentSettings = createAgentSettingsService({ ...input, loaded: resolveJsonMonoAgentConfig({ cwd: root, json: JSON.parse(original) }),
+      routeInputsKnown: true, provenance: async () => "Fixture", catalog: { lookup: () => undefined, isEmbeddingOnly: () => false, listProviders: () => [] } });
+    const adapter = await startTuiAdapter({ port: 0, responder, capabilityActions: createCapabilityActionsService(input), agentSettings });
     cleanup.push(() => adapter.stop());
     const web = await startWebServer({ port: 0, stateDir: join(root, "web"), voice: false, discoveryIntervalMs: 0, purgeIntervalMs: 0,
       discoverImpl: async () => [adapter].map((server) => ({ baseUrl: server.baseUrl, source: { schema: "agent-runtime.trace-source.v1" as const, sourceId: "fictional", label: "Synthetic", artifactDir: join(root, "artifacts"), pid: process.pid, status: "running" as const, health: "running" as const, startedAt: new Date(performance.timeOrigin).toISOString(), updatedAt: new Date().toISOString(), warnings: [] } })) });
     cleanup.push(() => web.stop());
-    const url = `${web.url}api/v1/agents/fictional/capability-actions`;
     const nativeFetch = globalThis.fetch;
     const apiUrl = new URL("../../../web/webapp/src/api.ts", import.meta.url).href;
     const meterUrl = new URL("../../../web/webapp/src/data-usage.ts", import.meta.url).href;
     const { api: browserApi } = await import(apiUrl) as { api: {
       capabilityActions(sourceId: string): Promise<CapabilityActionsSnapshot>;
       previewCapabilityAction(sourceId: string, input: CapabilityActionInput): Promise<CapabilityActionPreview>;
+      agentSettingsV2(sourceId: string, group: SettingsV2Group): Promise<SettingsV2Snapshot>;
+      previewAgentSettingsV2(sourceId: string, input: SettingsV2PreviewInput): Promise<SettingsV2Preview>;
+      saveAgentSettingsV2(sourceId: string, input: SettingsV2SaveInput): Promise<SettingsV2Saved>;
       saveCapabilityAction(sourceId: string, input: CapabilityActionSaveInput): Promise<CapabilityActionSaved>;
     } };
     const { resetDataUsage } = await import(meterUrl) as { resetDataUsage(): void };
@@ -40,12 +47,14 @@ it("round-trips Undo browser proxy → real agent → guarded restore, then refu
     expect((await browserApi.saveCapabilityAction("fictional", { ...memory, expectedVersion: memoryPreview.expectedVersion, confirmed: true })).changed).toBe(true);
     expect(JSON.parse(await readFile(configPath, "utf8"))).toMatchObject({ memory: { mode: "lite" } });
     const undoable = await browserApi.capabilityActions("fictional");
-    expect(undoable.actions.find((action) => action.id === "config-undo")).toMatchObject({ available: true, reason: "eligible" });
-    const undo = { action: "config-undo" as const, process: undoable.process };
-    const undoPreview = await browserApi.previewCapabilityAction("fictional", undo);
-    expect(undoPreview.changes).toHaveLength(1);
-    expect(JSON.stringify(undoPreview)).not.toContain("fictional");
-    expect((await browserApi.saveCapabilityAction("fictional", { ...undo, expectedVersion: undoPreview.expectedVersion, confirmed: true })).changed).toBe(true);
+    expect(undoable.actions.find((action) => action.id === "config-undo")).toMatchObject({ available: false, reason: "candidate-invalid" });
+    await expect(browserApi.previewCapabilityAction("fictional", { action: "config-undo", process: undoable.process })).rejects.toMatchObject({ status: 409 });
+    const { version, revision, process: identity, undo } = await browserApi.agentSettingsV2("fictional", "sandbox");
+    expect(undo).toBe("requires-v2-review");
+    const undoPreview = await browserApi.previewAgentSettingsV2("fictional", { version, process: identity, revision, intent: { kind: "undo" } });
+    expect(undoPreview).toMatchObject({ kind: "ready", effects: [{ code: "other-config-restored" }] });
+    if (undoPreview.kind !== "ready") throw new Error("Expected a reviewed restore.");
+    expect((await browserApi.saveAgentSettingsV2("fictional", { version, process: identity, receipt: undoPreview.receipt, confirmed: true })).kind).toBe("undone");
     expect(await readFile(configPath, "utf8")).toBe(original);
     await expect(readFile(`${configPath}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
     const consumed = await browserApi.capabilityActions("fictional");

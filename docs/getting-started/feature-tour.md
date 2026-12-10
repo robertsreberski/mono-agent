@@ -17,7 +17,8 @@ console appearance.
 
 ## Four ways to turn something on
 
-- **Console: Enable.** On a supporting agent, **Settings → Agent → Advanced → Capabilities** has an Enable button for three features: **Enable Memory Lite…**, **Enable cron controls…**, and **Enable subagents…**. Each one previews the exact config it will write and saves only after **Confirm Save**.
+- **Console: Enable.** On a supporting agent, **Settings → Agent → Advanced → Capabilities** offers **Enable Memory Lite…** and **Enable cron controls…**. The Subagents row has **Review Enable**, which reviews delegation together with the required `Agent` allow entry without changing deny rules.
+- **Console: edit Capabilities.** Edit subagent profiles and model choices, persistent helper limits, peers, built-in tools, file and history access, MCP file binding, desktop control, and sandbox policy. Review the composed draft once before saving. Background shell job limits and web/provider definitions still use their existing setup surfaces.
 - **Console: credentials.** Some Capabilities rows have write-only fields for a secret such as a bot token or API key. The value goes to the agent's `.env` file and is never shown again. Saving a Telegram, Slack, or OpenAI-compatible API credential also turns that channel on in the config.
 - **Config.** Edit `mono-agent.config.json` (and `.env` for secrets), run `mono-agent validate`, then restart the agent. In Capabilities, expand a row marked **Terminal** and open **Manual setup** for a short guide and a link to the relevant documentation.
 - **CLI or always on.** A few features are a command (`mono-agent sandbox setup`, `mono-agent auth login`) or need no setup at all.

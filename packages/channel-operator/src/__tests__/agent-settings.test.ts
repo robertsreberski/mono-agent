@@ -1,6 +1,7 @@
+import { parseSettingsV2PreviewInput, parseSettingsV2RestartResult } from "../agent-settings-v2.js";
 import { expect, it, vi } from "vitest";
 import { startTuiAdapter } from "../index.js";
-import { AGENT_SETTINGS_CLAIM, AGENT_SETTINGS_FIELD_IDS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, parseAgentSettingsSnapshot } from "../agent-settings.js";
+import { AGENT_SETTINGS_CLAIM, AGENT_SETTINGS_FIELD_IDS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveAndRestartResult, parseAgentSettingsSaveInput, parseAgentSettingsSnapshot } from "../agent-settings.js";
 const processIdentity = { pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
 const base = { version: 1 as const, process: processIdentity };
 const revision = "a".repeat(64);
@@ -43,4 +44,12 @@ it("advertises its version, rejects malformed bytes and never leaks service erro
     expect(JSON.parse(previewBody)).toMatchObject({ error: { code: "agent_settings_unavailable" } });
     expect(previewBody).not.toContain("fixture");
   } finally { await adapter.stop(); }
+});
+
+
+it("keeps the v1 compound count closed while v2 supports composed larger reviews", () => {
+  const response = { ...base, operationId: "fixture", restart: "accepted", save: { kind: "committed", savedAt: processIdentity.startedAt, changeCount: AGENT_SETTINGS_FIELD_IDS.length + 1 } };
+  expect(() => parseAgentSettingsSaveAndRestartResult(response)).toThrow();
+  expect(parseSettingsV2RestartResult({ ...response, version: 2 }).save.changeCount).toBe(AGENT_SETTINGS_FIELD_IDS.length + 1);
+  expect(() => parseSettingsV2PreviewInput({ ...base, version: 2, revision, intent: { kind: "edit", basic: [], edits: [{ kind: "rows", field: "subagents.definitions", rows: [{ cells: { command: "/fictional/not-admitted" } }] }] } })).toThrow();
 });

@@ -9,7 +9,7 @@ function fixture() {
     restoreForOwner: vi.fn(async (): Promise<import("@mono-agent/web").SettingsRecovery> => ({ status: "available" })),
   };
   controller.previewOwnerRestore.mockResolvedValue({ id: "save-fixture", sourceId: "source-fixture", configPath: "/fictional/owner's config.json", review: {
-    status: "ready", receipt: "fictional-recovery-receipt", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
+    status: "ready", version: 2, effects: [], receipt: "fictional-recovery-receipt", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
   } });
   const terminal = { platform: "darwin" as const, interactive: true, output: vi.fn(), error: vi.fn(), confirm: vi.fn(async () => "restore"), controller: vi.fn(() => controller) };
   return { terminal, controller };
@@ -52,4 +52,20 @@ it("parses the guarded recovery command's explicit config path", () => {
   expect(parseCliArgs(["restore-settings", "--config", "/fictional/owner config.json"])).toMatchObject({
     command: "restore-settings", configPath: "/fictional/owner config.json",
   });
+});
+
+
+it("prints versioned effects before asking for terminal confirmation", async () => {
+  const f = fixture();
+  f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "save-fixture", sourceId: "source-fixture", configPath: "/fictional/config.json", review: {
+    status: "ready", version: 2, effects: [{ code: "sandbox-weakened" }], receipt: "fictional-preview", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
+  } });
+  f.terminal.confirm.mockImplementationOnce(async () => {
+    expect(f.terminal.output).toHaveBeenCalledWith("What undoing allows:\n");
+    expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("less protection"));
+    expect(f.controller.restoreForOwner).not.toHaveBeenCalled();
+    return "restore";
+  });
+  expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(0);
+  expect(f.controller.restoreForOwner).toHaveBeenCalledOnce();
 });

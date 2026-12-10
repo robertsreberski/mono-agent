@@ -24,6 +24,7 @@ export function effectiveSandboxBoundary(input: {
   readonly blocked: boolean;
   readonly processJobsRequired: boolean;
   readonly startupProtectionRequired: boolean;
+  readonly retainedRootCount: number;
 } {
   const blocked = input.posture.kind === "unavailable";
   const processJobsRequired = !input.posture.suppressSyntheticSandbox
@@ -37,6 +38,7 @@ export function effectiveSandboxBoundary(input: {
     blocked,
     processJobsRequired,
     startupProtectionRequired: input.startupProtectionRequired === true,
+    retainedRootCount: input.startupProtectionRequired ? 0 : input.protectedRoots.length,
   };
 }
 

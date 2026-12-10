@@ -1,3 +1,4 @@
+import { observeSettingsToolRoster } from "../tools/settings-tool-roster.js";
 import { createHistoryRuntimeExtension } from "../request-tools/history.js";
 import { DEFAULT_REPLY_FILE_STORAGE_MAX_BYTES } from "@mono-agent/config";
 import { effectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
@@ -205,6 +206,7 @@ export async function buildResponder(
     ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
   }, {
     suppressSandboxEngine: !boundary.requiresEngine,
+    ...(channelId === "tui" ? { observeToolRoster: (names: readonly string[]) => observeSettingsToolRoster(coreConfig, names) } : {}),
     configPath: controller.configPath,
   });
   if (!controller.activeRuntimes.includes(runtime)) {

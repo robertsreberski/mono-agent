@@ -77,6 +77,10 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
 - Proxy ephemeral, exact-origin provider-auth status and login sessions to the
   currently connected capability-advertising agent without storing credentials,
   prompt input, or session projections. Current agents serve these routes keylessly.
+- Proxy revision-bound Capabilities editing for delegation, tools and sandbox
+  only to workers that advertise those groups. Review explains effective
+  policy changes before Save or exact one-level Undo. Paths and runtime
+  dependencies stay owned by the agent, not the browser.
 - Restart one selected, supervised agent from settings or a persisted
   `ProposeRestart` reply card. The browser confirms interruptions before POST,
   polls one durable SQLite operation through reload, and reports success only
@@ -1607,6 +1611,8 @@ SettingsRecovery
 SettingsRestartDisposition
 SettingsRestoreReview
 SettingsSaveRequest
+SettingsV2RestoreReview
+SettingsV2SaveRequest
 StartWebLiveInputInput
 StartWebServerOptions
 StartWebSubmissionInput

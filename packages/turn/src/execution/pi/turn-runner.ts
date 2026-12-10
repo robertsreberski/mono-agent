@@ -219,6 +219,10 @@ export async function buildTurnTools(runState: PiRunState, {
       ...mcpInit.tools.map((tool) => ({ ...tool, executionMode: "sequential" })),
       ...(structuredTool ? [structuredTool] : []),
     ];
+    if (options.observeToolRoster) {
+      try { options.observeToolRoster(tools.slice(0, 128).map(({ name }) => name).filter((name) => typeof name === "string" && name.length <= 128)); }
+      catch { /* Observations do not affect a turn. */ }
+    }
     return {
       tools,
       structuredTool,

@@ -35,6 +35,8 @@ export interface ValidateMonoAgentFolderOptions extends MonoAgentAppConfigInput 
   readonly durableConfigPath?: string;
   /** Optional sandbox engine override for deterministic validation tests. */
   readonly sandboxEngine?: SandboxEngine;
+  /** Content already opened and attested by the settings owner. Never reopen those paths. */
+  readonly attestedSettingsFiles?: ReadonlyMap<string, { readonly bytes?: Buffer }>;
   /**
    * When false, validation must not create directories or otherwise mutate the
    * target filesystem. This is used for downstream consumer validation from a

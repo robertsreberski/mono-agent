@@ -1,3 +1,4 @@
+import { SETTINGS_V2_EFFECT_TEXT } from "@mono-agent/channel-operator";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import type { SettingsRecovery } from "@mono-agent/web";
@@ -64,6 +65,10 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
   }
   const { review } = candidate;
   terminal.output(`Restore the exact settings saved before ${review.savedAt}. This consumes the single Undo slot and does not start the agent.\n`);
+  if (review.effects.length) {
+    terminal.output("What undoing allows:\n");
+    for (const effect of review.effects) terminal.output(`- ${SETTINGS_V2_EFFECT_TEXT[effect.code]}${effect.count === undefined ? "" : ` (${effect.count} folders)`}\n`);
+  }
   let confirmed = false;
   try { confirmed = (await terminal.confirm("Type restore to confirm: ")).trim() === "restore"; } catch { /* No confirmation. */ }
   if (!confirmed) { terminal.output("Restore cancelled. Nothing was changed.\n"); return 1; }

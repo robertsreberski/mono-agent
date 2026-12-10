@@ -1,3 +1,5 @@
+import type { SettingsV2Service } from "./agent-settings-v2.js";
+
 /** B1a's closed, Save-only contract. There is deliberately no JSON path or restart input. */
 export const AGENT_SETTINGS_REQUEST_BYTES = 32 * 1024;
 export const AGENT_SETTINGS_RESPONSE_BYTES = 96 * 1024;
@@ -148,6 +150,7 @@ export interface AgentSettingsSaveAndRestartResult extends Envelope {
   readonly restart: "not_requested" | "refused" | "accepted" | "unknown";
 }
 export interface AgentSettingsService {
+  readonly v2?: SettingsV2Service;
   read(): Promise<AgentSettingsSnapshot>;
   preview(input: AgentSettingsPreviewInput): Promise<AgentSettingsPreview>;
   save(input: AgentSettingsSaveInput): Promise<AgentSettingsSaved>;
@@ -155,6 +158,10 @@ export interface AgentSettingsService {
 }
 export const AGENT_SETTINGS_ERRORS = {
   agent_settings_invalid: [400, "Invalid agent settings request."],
+  agent_settings_request_too_large: [413, "The settings request exceeds 64 KiB."],
+  agent_settings_response_too_large: [413, "This group exceeds the settings response limit."],
+  agent_settings_collection_too_large: [413, "Too many settings edits or collection entries."],
+  agent_settings_prompt_too_large: [413, "An inline prompt exceeds 8 KiB."],
   agent_settings_unsupported: [501, "This agent does not offer settings editing."],
   agent_settings_conflict: [409, "The settings or agent process changed. Refresh and review again."],
   agent_settings_expired: [409, "This review expired. Review again."],
@@ -278,12 +285,12 @@ export function parseAgentSettingsSaveAndRestartInput(value: unknown): AgentSett
   if (!isAgentSettingsOperationId(r.operationId) || r.confirmed !== true) return invalid();
   return { ...envelope(r), operationId: r.operationId, receipt: token(r.receipt), confirmed: true };
 }
-export function parseAgentSettingsSaveAndRestartResult(value: unknown): AgentSettingsSaveAndRestartResult {
+export function parseAgentSettingsSaveAndRestartResult(value: unknown, maxChanges = AGENT_SETTINGS_FIELD_IDS.length): AgentSettingsSaveAndRestartResult {
   const r = object(value, ["version", "process", "operationId", "save", "restart"]);
   const save = object(r.save, ["kind", "savedAt", "changeCount"]);
   if (!isAgentSettingsOperationId(r.operationId) || save.kind !== "committed") return invalid();
   return { ...envelope(r), operationId: r.operationId,
-    save: { kind: "committed", savedAt: date(save.savedAt), changeCount: int(save.changeCount, 1, AGENT_SETTINGS_FIELD_IDS.length) },
+    save: { kind: "committed", savedAt: date(save.savedAt), changeCount: int(save.changeCount, 1, maxChanges) },
     restart: choice(r.restart, ["not_requested", "refused", "accepted", "unknown"]),
   };
 }

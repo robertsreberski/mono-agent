@@ -808,6 +808,8 @@ export type CompactionRecordedPayload = {
  * host-integration callbacks (bound once, applied to every run via hostDefaults).
  */
 export type TurnHostOptions = {
+  /** App-owned, names-only observation from an ordinary tool loadout. Never a readiness probe. */
+  observeToolRoster?: (names: readonly string[]) => void;
   /** Optional host-owned help for a failed local permission operation. */
   readonly localPermissionHelp?: (failure: string) => string | undefined;
   workspace?: string;

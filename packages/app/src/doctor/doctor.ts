@@ -135,7 +135,7 @@ export async function validateMonoAgentFolder(
   }
 
   sections.push(await runsSection(options, coreConfig));
-  sections.push(await launchdLogsSection(options.durableConfigPath ?? options.configPath));
+  if (options.subprocessProbes !== false) sections.push(await launchdLogsSection(options.durableConfigPath ?? options.configPath));
 
   for (const driver of drivers) {
     sections.push(await channelSection(driver, options));

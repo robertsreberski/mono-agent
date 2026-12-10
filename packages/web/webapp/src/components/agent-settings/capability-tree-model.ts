@@ -1,3 +1,5 @@
+import { SETTINGS_V2_FIELDS, type SettingsV2Capability } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { expandedNodes, expandedTitles } from "./ExpandedSettings";
 import type { FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
 import { editorGroups, knownLoadedDifferent, settingLabels } from "./agent-settings-presentation";
 import { type AgentSettingsEditor } from "./use-agent-settings-editor";
@@ -5,17 +7,18 @@ import type { AgentSummary, WebCapabilityActionsSnapshot, WebCapabilitySetupSnap
 
 export type CapabilityCard = WebCapabilitySetupSnapshot["cards"][number];
 export type CapabilityAction = WebCapabilityActionsSnapshot["actions"][number];
-export type CapabilityState = "active" | "configured" | "checked" | "waiting" | "attention" | "pending" | "disabled" | "unreported";
+export type CapabilityState = "active" | "configured" | "checked" | "waiting" | "attention" | "pending" | "disabled" | "unreported" | "unavailable";
 
 export const stateLabel: Record<CapabilityState, string> = {
   active: "Active now", configured: "Configured", checked: "Checks passed", waiting: "Waiting",
-  attention: "Needs attention", pending: "Restart pending", disabled: "Disabled", unreported: "Not reported",
+  attention: "Needs attention", pending: "Restart pending", disabled: "Disabled", unreported: "Not reported", unavailable: "Unavailable",
 };
 
 // Slots describe ownership independently of a reported value. In particular a
 // recipe, config path, or positive doctor status is not a read of that field.
 export type CapabilityField = { readonly id: string; readonly label: string } & (
   | { readonly disposition: "read-only"; readonly value?: string; readonly provenance?: string; readonly modelRef?: string }
+  | { readonly disposition: "expanded"; readonly value: SettingsV2Capability }
   | { readonly disposition: "setting"; readonly fieldId: FieldIdV1; readonly value?: string }
   | { readonly disposition: "terminal"; readonly value?: string }
   | { readonly disposition: "action"; readonly value: CapabilityAction["id"] }
@@ -171,4 +174,29 @@ export function editableCapabilityGroups(groups: ReturnType<typeof capabilityGro
       ...(more === undefined ? {} : { disclosure: { id: more.id, title: more.title, fields: more.fields.map(setting), rollup: rollup(more.fields) } }),
     };
   }) });
+}
+
+export function expandedCapabilityGroups(groups: ReturnType<typeof capabilityGroups>, editor: AgentSettingsEditor): ReturnType<typeof capabilityGroups> {
+  if (!editor.groups.length) return groups;
+  const projected = editor.groups.flatMap((group) => group.fields);
+  return groups.map((group) => {
+    if (group.id !== "delegation-background" && group.id !== "tools-web") return group;
+    const nodes = [...group.nodes];
+    if (group.id === "tools-web" && projected.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === "files-history")) {
+      nodes.splice(1, 0, { id: "files-history", label: "Files and history", purpose: "File-tool folders and retained conversation evidence.", fields: [], state: "configured" });
+    }
+    return { ...group, nodes: nodes.map((node): CapabilityNode => {
+      const capability = (Object.keys(expandedNodes) as SettingsV2Capability[]).find((key) => expandedNodes[key] === node.id);
+      if (!capability) return node;
+      const fields = projected.filter(({ id }) => SETTINGS_V2_FIELDS[id][1] === capability);
+      if (!fields.length) return node;
+      const dirty = fields.filter(({ id }) => editor.expanded[id] !== undefined).length;
+      const issues = editor.expandedIssues.filter(({ field }) => field !== undefined && fields.some(({ id }) => id === field)).length;
+      return { ...node, state: fields.every(({ unavailable }) => unavailable !== undefined) ? "unavailable" : node.state,
+        ...((dirty || issues) ? { rollup: issues ? `${issues} to fix` : `${dirty} unsaved` } : {}),
+        fields: [{ id: `${node.id}-expanded`, label: expandedTitles[capability], disposition: "expanded", value: capability },
+          ...(capability === "subagent-instances" ? node.fields.filter((field) => field.id === "root") : []),
+          ...(capability === "computer-use" ? [{ disposition: "terminal" as const, id: "permissions", label: "System permissions" }] : [])] };
+    }) };
+  });
 }

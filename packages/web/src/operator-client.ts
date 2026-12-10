@@ -1,3 +1,6 @@
+import { parseSettingsV2Groups, parseSettingsV2Preview, parseSettingsV2RestartResult, parseSettingsV2Saved, parseSettingsV2Snapshot,
+  SETTINGS_V2_RESPONSE_BYTES, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2RestartInput, type SettingsV2SaveInput,
+} from "@mono-agent/channel-operator/client";
 import { parseAgentSettingsSaveAndRestartResult, type AgentSettingsSaveAndRestartInput } from "@mono-agent/channel-operator/client";
 import {
   AGENT_SETTINGS_ERRORS, AGENT_SETTINGS_RESPONSE_BYTES, parseAgentSettingsPreview, parseAgentSettingsSaved, parseAgentSettingsSnapshot,
@@ -166,6 +169,7 @@ export interface OperatorInfo {
   readonly supportsCapabilitySetup?: true;
   readonly supportsCapabilityActions?: true;
   readonly agentSettingsVersion?: 1;
+  readonly agentSettingsV2Groups?: readonly SettingsV2Group[];
   readonly runtimePlatform?: "darwin" | "linux";
   readonly supportsCredentialSetup?: true;
   readonly schema: number;
@@ -253,6 +257,7 @@ export interface OperatorClientOptions extends OperatorConnection {
  * and an incomplete stream must remain distinguishable from provider errors. */
 export class OperatorTurnFrameError extends WebConsoleError {}
 
+export type SettingsV2Call = ["read", SettingsV2Group] | ["preview", SettingsV2PreviewInput] | ["save", SettingsV2SaveInput];
 export type AgentSettingsCall = [operation: "read"] | [operation: "preview", input: AgentSettingsPreviewInput] | [operation: "save", input: AgentSettingsSaveInput];
 
 export class OperatorClient {
@@ -308,6 +313,9 @@ export class OperatorClient {
     const capabilities = record(body.capabilities);
     const cron = record(capabilities?.cron);
     const agentSettings = record(capabilities?.agentSettings);
+    const claimV2 = record(capabilities?.agentSettingsV2);
+    let settingsGroups: SettingsV2Group[] = [];
+    if (claimV2?.version === 2) { try { settingsGroups = parseSettingsV2Groups(claimV2.groups); } catch { /* No partial claim. */ } }
     const replyAttachments = parseReplyAttachmentsCapability(capabilities?.replyAttachments);
     const mcpApps = parseMcpAppsCapability(capabilities?.mcpApps);
     const contextImport = parseContextImportCapability(capabilities?.contextImport);
@@ -342,6 +350,7 @@ export class OperatorClient {
       ...(record(capabilities?.credentialSetup)?.version === 1 && record(capabilities?.credentialSetup)?.save === true ? { supportsCredentialSetup: true as const } : {}),
       ...(capabilities?.jobs === true ? { supportsJobs: true } : {}),
       ...(body.runtimePlatform === "darwin" || body.runtimePlatform === "linux" ? { runtimePlatform: body.runtimePlatform } : {}),
+      ...(settingsGroups.length ? { agentSettingsV2Groups: settingsGroups } : {}),
       ...(agentSettings?.version === 1 && agentSettings.preview === true && agentSettings.save === true && agentSettings.undo === true ? { agentSettingsVersion: 1 as const } : {}),
       ...(record(capabilities?.capabilityActions)?.version === 1 && record(capabilities?.capabilityActions)?.preview === true && record(capabilities?.capabilityActions)?.save === true ? { supportsCapabilityActions: true as const } : {}),
       ...(record(capabilities?.capabilitySetup)?.version === 1
@@ -437,6 +446,38 @@ export class OperatorClient {
       const [status, message] = AGENT_SETTINGS_ERRORS[code];
       throw new WebConsoleError(code, message, status);
     }
+  }
+
+  async settingsV2(...[operation, input]: SettingsV2Call) {
+    const codes = new Map(Object.entries(AGENT_SETTINGS_ERRORS).map(([code, [status]]) => [code, status]));
+    try {
+      const read = operation === "read";
+      const response = await this.request(`${this.baseUrl}/v2/agent-settings/${read ? input : operation}`, {
+        method: read ? "GET" : "POST", headers: this.headers(!read), signal: AbortSignal.timeout(35_000),
+        ...(read ? {} : { body: JSON.stringify(input) }),
+      }, codes);
+      let body: string;
+      try { body = await readBoundedBody(response, SETTINGS_V2_RESPONSE_BYTES, "operator_agent_settings_too_large"); }
+      catch (error) {
+        if (error instanceof WebConsoleError && error.code === "operator_agent_settings_too_large") throw new WebConsoleError("agent_settings_response_too_large", AGENT_SETTINGS_ERRORS.agent_settings_response_too_large[1], 413);
+        throw error;
+      }
+      const value: unknown = JSON.parse(body);
+      return read ? parseSettingsV2Snapshot(value) : operation === "preview" ? parseSettingsV2Preview(value) : parseSettingsV2Saved(value);
+    } catch (error) {
+      if (error instanceof WebConsoleError && codes.get(error.code) === error.status
+        && (operation !== "save" || ["agent_settings_conflict", "agent_settings_expired", "agent_settings_blocked", "agent_settings_unsupported", "agent_settings_invalid"].includes(error.code))) throw error;
+      const code = operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_unavailable";
+      throw new WebConsoleError(code, AGENT_SETTINGS_ERRORS[code][1], AGENT_SETTINGS_ERRORS[code][0]);
+    }
+  }
+
+  async saveAndRestartV2(input: SettingsV2RestartInput) {
+    const codes = new Map(Object.entries(AGENT_SETTINGS_ERRORS).map(([code, [status]]) => [code, status]));
+    const response = await this.request(`${this.baseUrl}/v2/agent-settings/save-and-restart`, {
+      method: "POST", headers: this.headers(true), body: JSON.stringify(input), signal: AbortSignal.timeout(40_000),
+    }, codes);
+    return parseSettingsV2RestartResult(JSON.parse(await readBoundedBody(response, SETTINGS_V2_RESPONSE_BYTES, "operator_agent_settings_too_large")));
   }
 
   async supportsManagedSettingsRestart(): Promise<boolean> {

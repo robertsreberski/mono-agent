@@ -211,7 +211,7 @@ async function compoundFixture(options: {
     cleanup: async () => { await adapter.stop(); await release?.(); await rm(cwd, { force: true, recursive: true }); } };
 }
 
-it("keeps negotiation dark by default and a no-op cannot obtain a restart receipt", async () => {
+it("advertises settings groups independently of the managed restart port and no-op cannot obtain a receipt", async () => {
   for (const dark of [true, false]) {
     const f = await compoundFixture({ dark });
     try {
@@ -222,7 +222,7 @@ it("keeps negotiation dark by default and a no-op cannot obtain a restart receip
       expect(noOp.kind).toBe("no-op"); expect(noOp).not.toHaveProperty("receipt");
       const info = await (await fetch(f.adapter.infoUrl)).json() as { capabilities: Record<string, unknown> };
       expect(info.capabilities.agentSettings).toEqual({ version: 1, preview: true, save: true, undo: true });
-      expect(Object.keys(info.capabilities).filter((key) => /settings/i.test(key))).toEqual(["agentSettings"]);
+      expect(info.capabilities.agentSettingsV2).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox"] });
       const negotiation = await fetch(`${f.url}/save-and-restart`);
       expect(negotiation.status).toBe(dark ? 404 : 200);
       expect(negotiation.headers.get("cache-control")).toContain("no-store");
@@ -497,5 +497,24 @@ it("defers the authenticated helper on a committed, unexpired hold and fails clo
     await writeFile(f.files.operationPath, JSON.stringify({ ...record, binding: { ...record.binding, holdUntil: "2000-01-01T00:00:00.000Z" } }));
     await expect(callGate()).resolves.toBe(0);
     expect(run).toHaveBeenCalledOnce();
+  } finally { await f.cleanup(); }
+});
+
+it("binds a composed v2 receipt to the v2 compound route with the existing publication fence", async () => {
+  const f = await compoundFixture();
+  try {
+    const { process, revision } = await f.service.v2.read("sandbox");
+    const review = await f.service.v2.preview({ version: 2, process, revision, intent: { kind: "edit", basic: [{ kind: "set", field: "agent.name", value: "Atlas" }], edits: [{ kind: "set", field: "sandbox.mode", value: "native" }] } });
+    if (review.kind !== "ready") throw new Error(`Not ready: ${JSON.stringify(review.issues)}`);
+    // Only the envelope version differs from the private v1 preparation fixture.
+    const wire = await f.prepare({ version: 1, process, revision, intent: "edit", kind: "ready", changes: review.basicChanges, warnings: [], issues: [], receipt: review.receipt, expiresAt: review.expiresAt }, { reviewVersion: 2 });
+    const older = await f.post(wire);
+    expect(older.status).toBe(409);
+    expect(await f.readOperation()).toMatchObject({ phase: "prepared" });
+    const response = await f.post({ ...wire, version: 2 }, `${f.adapter.baseUrl}/v2/agent-settings/save-and-restart`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ version: 2, operationId: wire.operationId, save: { kind: "committed", changeCount: 2 }, restart: "accepted" });
+    expect(f.publish).toHaveBeenCalledOnce();
+    expect(JSON.parse(await readFile(f.files.configPath, "utf8"))).toMatchObject({ agent: { name: "Atlas" }, sandbox: { mode: "native" } });
   } finally { await f.cleanup(); }
 });

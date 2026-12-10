@@ -1,3 +1,5 @@
+import { SETTINGS_V2_FIELDS, type SettingsV2Issue, type SettingsV2Unavailable } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { ExpandedCapability, expandedNodes } from "./ExpandedSettings";
 import type { useManagedSettingsOwner } from "./ManagedSettingsStatus";
 import { AgentSettingsField, type SettingsCatalog } from "./AgentSettingsField";
 import { AgentSettingsBar, AgentSettingsNotices, AgentSettingsRecovery, AgentSettingsReview } from "./AgentSettingsReview";
@@ -8,7 +10,7 @@ import { CredentialControls, CREDENTIAL_SAVE_UNCERTAIN, type CredentialNotice } 
 import type { ReactNode } from "react";
 import { Icon } from "../Icon";
 import { CapabilityTree, Terminal, type CapabilityExpansion, type CapabilityAnchor } from "./CapabilityTree";
-import { capabilityGroups, editableCapabilityGroups, subagentsStatus, type CapabilityAction, type CapabilityLink, type CapabilityNode } from "./capability-tree-model";
+import { capabilityGroups, editableCapabilityGroups, expandedCapabilityGroups, subagentsStatus, type CapabilityAction, type CapabilityLink, type CapabilityNode } from "./capability-tree-model";
 import { CapabilityActionControls, CAPABILITY_SAVE_UNCERTAIN, type CapabilityRestartState, type CapabilitySavedState } from "./CapabilityActionControls";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
@@ -165,8 +167,9 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   }, [identity, agent.sourceId, agent.status, agent.supportsCapabilityActions, revision, active, session.setErrorsBySource]);
   useEffect(() => { if (editor.settled > 0) setRevision((value) => value + 1); }, [editor.settled]);
   if (!active) return null;
-  const showEditor = editor.snapshot !== undefined && (agent.agentSettingsVersion === 1 || editor.count > 0 || editor.flight !== undefined);
-  const showB1aRecovery = agent.agentSettingsVersion === 1 || editor.flight !== undefined || editor.saving;
+  const supportsEditor = agent.agentSettingsVersion === 1 || Boolean(agent.agentSettingsV2Groups?.length);
+  const showEditor = editor.snapshot !== undefined && (supportsEditor || editor.count > 0 || editor.flight !== undefined);
+  const showB1aRecovery = supportsEditor || editor.flight !== undefined || editor.saving;
   const b1aRecovery = showB1aRecovery && (agent.status !== "offline" || !compoundWaiting) ? <AgentSettingsRecovery editor={editor} /> : null;
   const display = agent.status === "online" ? snapshot : null;
   const notice = agent.status === "offline" ? (compoundWaiting ? null : "This agent is offline. Capability status is unavailable; no readiness is assumed.")
@@ -202,7 +205,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
     if (action?.available && !action.active && !node.next) return { ...node, next: "Review and Save below, or use manual setup. Saving does not activate the feature." };
     return node;
   }) }));
-  const groups = showEditor ? editableCapabilityGroups(readOnlyGroups, editor) : readOnlyGroups;
+  const groups = showEditor ? expandedCapabilityGroups(editableCapabilityGroups(readOnlyGroups, editor), editor) : readOnlyGroups;
   const undo = actionSnapshot?.actions.find(item => item.id === "config-undo");
   const setOpen = (id: string, open: boolean) => session.setExpansionBySource(prior => {
     const entry = prior.get(agent.sourceId);
@@ -223,6 +226,25 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
       target?.focus();
     }));
   };
+  const jump = (target: NonNullable<SettingsV2Unavailable["target"]>) => {
+    const node = target === "memory" ? "memory" : expandedNodes[target];
+    const group = groups.find((group) => group.nodes.some(({ id }) => id === node));
+    if (group) setOpen(`capability-group-${group.id}`, true);
+    setOpen(`capability-${node}`, true);
+    requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector<HTMLElement>(`#capability-${node} > summary`)?.focus()));
+  };
+  const focusExpandedIssue = (issue: SettingsV2Issue) => {
+    if (!issue.field) return;
+    const [group, capability] = SETTINGS_V2_FIELDS[issue.field];
+    setOpen(group === "delegation" ? "capability-group-delegation-background" : "capability-group-tools-web", true);
+    setOpen(`capability-${expandedNodes[capability]}`, true);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const field = document.getElementById(`agent-setting-${issue.field}`);
+      const detail = field?.closest("details");
+      if (detail) detail.open = true;
+      field?.querySelector<HTMLElement>("input:not(:disabled),button:not(:disabled),select:not(:disabled)")?.focus();
+    }));
+  };
   const content = <>
     {notice && <div className="settings-notice">{notice}</div>}
     {error && errorNotice}
@@ -233,12 +255,16 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
       <button type="button" className="settings-button" aria-label="Refresh capability status" onClick={refresh}><Icon name="refresh" size={12} />Refresh</button>
     </div>}
     {display === null && !error && !notice && !compoundWaiting && <p role="status">Reading capability status… Checking this agent’s configuration; this can take a few seconds.</p>}
-    {agent.status === "online" && agent.agentSettingsVersion !== 1 && <p className="settings-row-note">This agent version can’t edit these settings here. Update the agent to use the editor.</p>}
+    {agent.status === "online" && !supportsEditor && <p className="settings-row-note">This agent version can’t edit these settings here. Update the agent to use the editor.</p>}
     {agent.supportsCapabilityActions !== true && <p className="settings-notice">This agent version has no console Enable actions. Use manual setup or update the agent.</p>}
     {actionsError && <p className="settings-notice">Enable availability could not be verified. Refresh capability status; no write is assumed.</p>}
     {!actionSnapshot && Object.values(saved).some(value => value.uncertain) && <p role="alert">{CAPABILITY_SAVE_UNCERTAIN}</p>}
     <CapabilityTree agent={agent} groups={groups} expansion={session.expansionBySource.get(agent.sourceId)} onOpen={setOpen} link={link} preflight={display?.hostPreflight} anchor={anchor}
       control={(node, field) => {
+        if (field.disposition === "expanded") {
+          const group = editor.groups.find((group) => group.fields.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === field.value));
+          return group ? <ExpandedCapability key={`${agent.sourceId}:${group.revision}:${field.value}`} capability={field.value} snapshot={group} editor={editor} catalog={catalog} jump={jump} /> : null;
+        }
         if (field.disposition === "setting") {
           const setting = editor.snapshot?.fields.find((item) => item.id === field.fieldId);
           return setting ? <AgentSettingsField field={setting} editor={editor} catalog={catalog} /> : null;
@@ -259,7 +285,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
     </article>}
     <p className="settings-row-note"><Terminal /> means these settings are changed in the agent folder, not in the console.</p>
     {showEditor && <><AgentSettingsBar editor={editor} agent={agent} restartLink={restartLink} onDiscard={() => requestAnimationFrame(() => document.querySelector<HTMLElement>("#capability-identity > summary")?.focus())} />
-      <AgentSettingsReview editor={editor} label={agent.label} catalog={catalog} onIssue={focusIssue} compound={compound} runningCount={runningCount} /></>}
+      <AgentSettingsReview editor={editor} label={agent.label} catalog={catalog} onIssue={focusIssue} onExpandedIssue={focusExpandedIssue} compound={compound} runningCount={runningCount} /></>}
   </>;
   return showEditor ? <div className="cap-editor">{content}</div> : content;
 }

@@ -1,0 +1,169 @@
+import { isDeepStrictEqual as equal } from "node:util";
+import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_MAX_ROWS, parseSettingsV2Value, settingsV2Rows, type SettingsV2Edit, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection, type SettingsV2Value } from "@mono-agent/channel-operator";
+import type { MonoAgentConfig } from "@mono-agent/config";
+import { mergeSettingsJsonPatch, type SettingsJson, type SettingsJsonValue } from "@mono-agent/contracts";
+import { lookup, record, type MutableJson } from "./agent-settings-registry.js";
+
+export const protectedFields = new Set<SettingsV2Field>(["sandbox.network.mode", "sandbox.network.allowlist", "sandbox.readableRoots", "sandbox.writableRoots", "sandbox.denyWrite"]);
+const mcpFields = new Set<SettingsV2Field>(["tools.mcpRequestContextServers", "tools.continuationServers"]);
+const desktopFields = new Set<SettingsV2Field>(["tools.computerUse.backend", "tools.computerUse.command"]);
+const unset: SettingsV2Value = { state: "unset" };
+const invalid: SettingsV2Value = { state: "invalid" };
+const valued = (value: unknown) => ({ state: "value", value });
+const oversized = (count: number): SettingsV2Value => ({ state: "oversized", count });
+const arrayRows = (raw: unknown): readonly unknown[] | undefined => Array.isArray(raw) ? raw : undefined;
+const rowsOf = (id: SettingsV2Field, raw: unknown): readonly unknown[] | undefined => id === "peers"
+  ? record(raw) && Object.entries(record(raw)!).map(([alias, row]) => ({ ...record(row), alias })) : arrayRows(raw);
+const rowOf = (id: SettingsV2Field, raw: unknown) => id === "subagents.models" && typeof raw === "string" ? { model: raw } : record(raw);
+const own = (raw: unknown, key: string) => record(raw) && Object.hasOwn(record(raw)!, key) ? record(raw)![key] : undefined;
+
+type KeyedDigest = (scope: string, value: string) => string;
+export function expandedSettingsRegistry(token: KeyedDigest) {
+  const handle = (rev: string, id: SettingsV2Field, row: number) => token(`v2-row:${id}`, `${rev}:${row}`);
+  function value(id: SettingsV2Field, json: SettingsJson, rev: string, handles?: readonly string[]): SettingsV2Value {
+    const kind = SETTINGS_V2_FIELDS[id][2];
+    let raw = lookup(json, id);
+    if (id === "sandbox.fallback") {
+      const allowed = lookup(json, "sandbox.unsafeAllowHostProcess");
+      if ((raw === "unsafe-host-process") !== (allowed === true)) return invalid;
+    }
+    if (raw === undefined) return unset;
+    if (settingsV2Rows(kind)) {
+      const rows = rowsOf(id, raw);
+      if (!rows) return invalid;
+      if (rows.length > SETTINGS_V2_MAX_ROWS) return oversized(rows.length);
+      const result = [];
+      for (const [index, rawRow] of rows.entries()) {
+        const row = rowOf(id, rawRow);
+        if (!row) return invalid;
+        const cells = Object.fromEntries(Object.keys(kind.keys).flatMap((key) => {
+          const cell = own(row, key);
+          if (cell === undefined) return [];
+          return [[key, key === "prompt" && typeof cell === "string" ? { bytes: Buffer.byteLength(cell), digest: token("inline-prompt", cell).slice(0, 12) } : cell]];
+        }));
+        const large = Object.values(cells).find((cell) => Array.isArray(cell) && cell.length > SETTINGS_V2_MAX_ROWS);
+        if (Array.isArray(large)) return oversized(large.length);
+        result.push({ handle: handles?.[index] ?? handle(rev, id, index), cells });
+      }
+      if (Buffer.byteLength(JSON.stringify(result)) > 48 * 1024) return oversized(rows.length);
+      raw = result;
+    } else if (Array.isArray(raw) && raw.length > SETTINGS_V2_MAX_ROWS) return oversized(raw.length);
+    try { return parseSettingsV2Value(id, valued(raw)); } catch { return invalid; }
+  }
+  function project(id: SettingsV2Field, json: SettingsJson, rev: string, loaded: MonoAgentConfig, desktopSupported: boolean): SettingsV2Projection {
+    const saved = value(id, json, rev);
+    const unavailable: SettingsV2Projection["unavailable"] = saved.state === "oversized" ? { code: "collection-too-large" }
+      : saved.state === "invalid" && id !== "sandbox.fallback" ? { code: "opaque-value" }
+      : desktopFields.has(id) && !desktopSupported ? { code: "desktop-unavailable" }
+      : protectedFields.has(id) && lookup(json, "sandbox.mode") === "off" ? { code: "protection-off", target: "sandbox" }
+      : id === "tools.conversationSearch.datedSnippets" && (loaded.memory?.mode !== "bujo" || loaded.memory.backend !== "bujo") ? { code: "needs-bujo", target: "memory" }
+      : mcpFields.has(id) && lookup(json, "tools.mcpConfigPath") === undefined ? { code: "needs-mcp-file", target: "mcp" }
+      : SETTINGS_V2_FIELDS[id][1] === "subagent-instances" && !["Agent", "AgentManage"].every((name) =>
+        (loaded.tools.allowedTools.includes("*") || loaded.tools.allowedTools.includes(name)) && !loaded.tools.disallowedTools.includes(name)) ? { code: "needs-agent-tools", target: "tool-policy" }
+      : undefined;
+    return { id, saved, ...(unavailable === undefined ? {} : { unavailable }) };
+  }
+  function evaluate(json: SettingsJson, rev: string, edits: readonly SettingsV2Edit[], loaded: MonoAgentConfig, desktopSupported: boolean) {
+    const patch: MutableJson = {};
+    const issues: SettingsV2Issue[] = [];
+    const changed = new Map<SettingsV2Field, readonly string[] | undefined>();
+    const issue = (field: SettingsV2Field, code: SettingsV2Issue["code"]) => { issues.push({ field, code }); };
+    for (const edit of edits) {
+      const id = edit.field;
+      const kind = SETTINGS_V2_FIELDS[id][2];
+      const previous = lookup(json, id);
+      const prior = project(id, json, rev, loaded, desktopSupported);
+      if (prior.unavailable?.code === "desktop-unavailable" && edit.kind !== "unset") { issue(id, "inapplicable"); continue; }
+      if (prior.saved.state === "oversized") { issue(id, "collection-too-large"); continue; }
+      if (prior.saved.state === "invalid" && id !== "sandbox.fallback") { issue(id, "invalid-value"); continue; }
+      let next: SettingsJsonValue | undefined;
+      let handles: readonly string[] | undefined;
+      if (edit.kind === "rows" && settingsV2Rows(kind)) {
+        const old = rowsOf(id, previous) ?? [];
+        const byHandle = new Map(old.map((row, i) => [handle(rev, id, i), { row, i }]));
+        const entries: { data: SettingsJsonValue; handle: string; i: number }[] = [];
+        for (const [i, row] of edit.rows.entries()) {
+          const original = row.handle === undefined ? undefined : byHandle.get(row.handle);
+          if (row.handle !== undefined && !original) { issue(id, "unknown-row"); continue; }
+          const before = original === undefined ? undefined : rowOf(id, original.row);
+          const after = { ...before };
+          const identity = id === "peers" ? "alias" : "name";
+          let bad = false;
+          for (const [key, cell] of Object.entries(row.cells)) {
+            if (before && key === identity && (id !== "subagents.models" || before.name !== undefined) && cell !== before[key]) { bad = true; break; }
+            // Profile prompt sources are mutually exclusive. The other source is
+            // deleted only upon an explicit replacement, never by redaction.
+            if (cell === null) delete after[key];
+            else {
+              if (key === "prompt" && !Object.hasOwn(row.cells, "promptPath")) delete after.promptPath;
+              if (key === "promptPath" && !Object.hasOwn(row.cells, "prompt")) delete after.prompt;
+              after[key] = cell;
+            }
+          }
+          if (bad) { issue(id, "invalid-value"); continue; }
+          entries.push({ data: (equal(after, before) ? original?.row : after) as SettingsJsonValue,
+            handle: row.handle ?? handle(rev, id, SETTINGS_V2_MAX_ROWS + i), i: original?.i ?? old.length + i });
+        }
+        if (issues.some((entry) => entry.field === id)) continue;
+        if (!kind.ordered) entries.sort((a, b) => a.i - b.i);
+        handles = entries.map((entry) => entry.handle);
+        if (id === "peers") {
+          const aliases = new Set<string>();
+          const target: MutableJson = {};
+          for (const item of entries) {
+            const row = record(item.data);
+            const alias = row?.alias;
+            if (typeof alias !== "string" || !/^[a-z][a-z0-9-]{0,39}$/u.test(alias) || alias.endsWith("-")
+              || ["constructor", "prototype"].includes(alias) || aliases.has(alias)) { issue(id, "invalid-value"); continue; }
+            aliases.add(alias);
+            const { alias: _alias, ...rest } = row!;
+            target[alias] = rest as SettingsJsonValue;
+          }
+          for (const key of Object.keys(record(previous) ?? {})) if (!aliases.has(key)) target[key] = undefined;
+          const applied = Object.fromEntries(Object.entries(target).filter(([, v]) => v !== undefined));
+          if (equal(applied, previous ?? {})) continue;
+          patch.peers = target as SettingsJsonValue;
+          changed.set(id, handles);
+          continue;
+        }
+        next = entries.map((entry) => entry.data);
+        if (equal(previous ?? [], next)) continue;
+      } else if (edit.kind === "set") {
+        next = edit.value;
+      } else if (edit.kind !== "unset") { issue(id, "invalid-value"); continue; }
+      if (equal(previous, next) && prior.saved.state !== "invalid") continue;
+      if (id === "tools.computerUse.backend" && next === undefined) {
+        set(patch, "tools.computerUse", undefined);
+      } else set(patch, id, next);
+      if (id === "sandbox.fallback") set(patch, "sandbox.unsafeAllowHostProcess", next === "unsafe-host-process" ? true : undefined);
+      changed.set(id, handles);
+    }
+    let candidate = mergeSettingsJsonPatch(json, patch);
+    // Materialize the exact bare-name lookup when turning the control on. The
+    // runtime's legacy implicit command may otherwise search outside durable PATH.
+    if (changed.has("tools.computerUse.backend") && lookup(candidate, "tools.computerUse.backend") === "cua-driver" && lookup(candidate, "tools.computerUse.command") === undefined) {
+      set(patch, "tools.computerUse.command", "cua-driver");
+      changed.set("tools.computerUse.command", undefined);
+      candidate = mergeSettingsJsonPatch(json, patch);
+    }
+    for (const id of changed.keys()) {
+      if (protectedFields.has(id) && lookup(candidate, "sandbox.mode") === "off") issue(id, "inapplicable");
+      if (id === "tools.conversationSearch.datedSnippets" && lookup(candidate, id) === true && (loaded.memory?.mode !== "bujo" || loaded.memory.backend !== "bujo")) issue(id, "inapplicable");
+      if (id === "tools.computerUse.command" && lookup(candidate, "tools.computerUse.backend") !== "cua-driver" && lookup(candidate, id) !== undefined) issue(id, "inapplicable");
+    }
+    if (changed.has("tools.computerUse.backend") && lookup(candidate, "tools.computerUse.backend") === undefined && lookup(json, "tools.computerUse.command") !== undefined) changed.set("tools.computerUse.command", undefined);
+    const changes = SETTINGS_V2_FIELD_IDS.filter((id) => changed.has(id)).map((id) => ({ field: id, before: value(id, json, rev), after: value(id, candidate, rev, changed.get(id)) }));
+    return { candidate, patch, changes, issues };
+  }
+  return { evaluate, value, project };
+}
+
+function set(patch: MutableJson, key: string, value: SettingsJsonValue | undefined) {
+  const parts = key.split(".");
+  let parent = patch;
+  for (const part of parts.slice(0, -1)) {
+    if (!record(parent[part])) parent[part] = {};
+    parent = parent[part] as MutableJson;
+  }
+  parent[parts.at(-1)!] = value;
+}

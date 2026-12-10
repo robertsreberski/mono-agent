@@ -48,6 +48,7 @@ export type PiOptions = Omit<Partial<RuntimeRequest>, "liveInput" | "piToolExecu
   dataDir?: string;
   qaOutputDir?: string;
   mcpApps?: any;
+  observeToolRoster?: (names: readonly string[]) => void;
   onEffectiveEffort?: (effort: string | undefined) => void;
 };
 export type PiRuntime = { model: PiModel; capabilities: PiCapabilities; apiKeys: Map<string, string> };
@@ -102,6 +103,7 @@ export type PiHarnessOptions = {
   tools: PiTool[];
   toolExecutionMode: string;
   silentTurnState?: PiSilentTurn;
+  observeToolRoster?: (names: readonly string[]) => void;
   onEffectiveEffort?: PiOptions["onEffectiveEffort"];
   streamOptions: SimpleStreamOptions;
   retry: any;

@@ -1,6 +1,7 @@
+import { SettingsEffects } from "./ExpandedSettings";
 import { Dialog } from "@base-ui/react/dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ManagedSettingsStatus, SettingsEligibility, SettingsRecovery, SettingsRestoreReview, SettingsSaveRequest } from "../../../../src/managed-settings.js";
+import type { ManagedSettingsStatus, SettingsEligibility, SettingsRecovery, SettingsRestoreReview, SettingsSaveRequest, SettingsV2RestoreReview, SettingsV2SaveRequest } from "../../../../src/managed-settings.js";
 import { api } from "../../api";
 
 export function eligibilityCopy(reason: Extract<SettingsEligibility, { available: false }>["reason"], label: string): string {
@@ -83,20 +84,20 @@ export function useManagedSettingsOwner(source: string | undefined) {
     const timer = waiting ? window.setInterval(() => { void refresh(abort.signal); }, 1500) : undefined;
     return () => { abort.abort(); if (timer !== undefined) window.clearInterval(timer); };
   }, [refresh, waiting]);
-  const save = useCallback(async (input: SettingsSaveRequest) => {
+  const save = useCallback(async (input: SettingsSaveRequest | SettingsV2SaveRequest) => {
     if (source === undefined || inFlight.current) return null;
     inFlight.current = true; setPending(source);
     try { const next = await api.saveAndRestartSettings(source, input); if (next !== null) { nextRequest(source); remember(source, next); } if (next !== null) requestAnimationFrame(() => document.getElementById("managed-settings-title")?.focus()); return next; }
     finally { inFlight.current = false; setPending(undefined); void refresh(); }
   }, [source, nextRequest, remember, refresh]);
-  const preview = useCallback(async (id: string) => {
+  const preview = useCallback(async (id: string, version: 1 | 2 = 1) => {
     if (source === undefined) return { status: "unavailable", reason: "controller_unavailable" } as const;
-    return await api.previewRestoreSettings(source, id);
+    return version === 2 ? await api.previewRestoreSettingsV2(source, id) : await api.previewRestoreSettings(source, id);
   }, [source]);
-  const restore = useCallback(async (id: string, receipt: string) => {
+  const restore = useCallback(async (id: string, receipt: string, version: 1 | 2 = 1) => {
     if (source === undefined || inFlight.current) return { status: "unavailable", reason: "busy" } as const;
     inFlight.current = true; setPending(source);
-    try { const next = await api.restoreAndRestartSettings(source, id, receipt); if (next.operation !== null) { nextRequest(source); remember(source, next.operation); } return next.result; }
+    try { const next = version === 2 ? await api.restoreAndRestartSettings(source, id, receipt, 2) : await api.restoreAndRestartSettings(source, id, receipt); if (next.operation !== null) { nextRequest(source); remember(source, next.operation); } return next.result; }
     finally { inFlight.current = false; setPending(undefined); void refresh(); }
   }, [source, nextRequest, remember, refresh]);
   return { status, currentReconnect, waiting, pending: source !== undefined && pending === source, save, refresh, preview, restore };
@@ -104,7 +105,7 @@ export function useManagedSettingsOwner(source: string | undefined) {
 
 export function ManagedSettingsStatusGroup({ owner, label, compact = false, offline = false }: { readonly owner: ReturnType<typeof useManagedSettingsOwner>; readonly label: string; readonly compact?: boolean; readonly offline?: boolean }) {
   const { status, pending, preview, restore, refresh } = owner;
-  const [review, setReview] = useState<{ id: string; result: SettingsRestoreReview }>();
+  const [review, setReview] = useState<{ id: string; result: SettingsRestoreReview | SettingsV2RestoreReview }>();
   const [loading, setLoading] = useState(false);
   const [refusal, setRefusal] = useState<{ id: string; result: SettingsRecovery }>();
   const [dismissed, setDismissed] = useState<string>();
@@ -142,13 +143,13 @@ export function ManagedSettingsStatusGroup({ owner, label, compact = false, offl
   const issue = rejected?.status === "unavailable" ? rejected : status.recovery.status === "unavailable" ? status.recovery : undefined;
   const open = async () => {
     setLoading(true); setRefusal(undefined);
-    try { setReview({ id: status.id, result: await preview(status.id) }); }
+    try { setReview({ id: status.id, result: await preview(status.id, status.reviewVersion) }); }
     catch { setRefusal({ id: status.id, result: { status: "unavailable", reason: "controller_unavailable" } }); }
     finally { setLoading(false); }
   };
   const confirm = async () => {
     if (review?.id !== status.id || review.result.status !== "ready") return;
-    try { setRefusal({ id: status.id, result: await restore(status.id, review.result.receipt) }); }
+    try { setRefusal({ id: status.id, result: await restore(status.id, review.result.receipt, "version" in review.result ? 2 : 1) }); }
     catch { setRefusal({ id: status.id, result: { status: "unavailable", reason: "controller_unavailable" } }); }
     finally { setReview(undefined); requestAnimationFrame(() => titleRef.current?.focus()); }
   };
@@ -176,7 +177,7 @@ export function ManagedSettingsStatusGroup({ owner, label, compact = false, offl
     {review?.id === status.id && <Dialog.Root open onOpenChange={open => { if (!open && !pending) setReview(undefined); }}>
       <Dialog.Portal><Dialog.Backdrop className="cap-review-backdrop" /><Dialog.Popup className="sheet cap-review">
         <header className="cap-review-head"><Dialog.Title>Undo &amp; restart {label}</Dialog.Title><Dialog.Description>{label} · restores its config file · starts {label}</Dialog.Description></header>
-        <div className="cap-review-body">{review.result.status === "ready" ? <><p>Restore the exact config from before {time(review.result.savedAt)} and start {label} once. This uses the single Undo slot. Credentials and environment files are unchanged.</p><p>If the config or backup has changed, nothing is replaced.</p></> : <p role="alert">{recoveryCopy[review.result.reason]}</p>}</div>
+        <div className="cap-review-body">{review.result.status === "ready" ? <>{"effects" in review.result && <SettingsEffects effects={review.result.effects} undo />}<p>Restore the exact config from before {time(review.result.savedAt)} and start {label} once. This uses the single Undo slot. Credentials and environment files are unchanged.</p><p>If the config or backup has changed, nothing is replaced.</p></> : <p role="alert">{recoveryCopy[review.result.reason]}</p>}</div>
         <footer className="cap-review-actions"><button className="settings-button" type="button" disabled={pending} onClick={() => setReview(undefined)}>Back</button>{review.result.status === "ready" && <button className="settings-button is-primary" type="button" disabled={pending} onClick={() => void confirm()}>{pending ? "Restoring…" : "Undo & restart"}</button>}</footer>
       </Dialog.Popup></Dialog.Portal>
     </Dialog.Root>}

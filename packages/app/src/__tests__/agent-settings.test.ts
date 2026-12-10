@@ -107,11 +107,17 @@ it("refuses an Undo after the reviewed raw backup changed and uses the legacy wr
   const v1 = createCapabilityActionsService({ cwd: f.cwd, configPath: f.configPath, env: {} }, { runtimeProvenanceDetail: f.owners.provenance, log: f.owners.log });
   const p = await v1.preview({ action: "memory-lite", process: (await f.service.read()).process });
   await v1.save({ action: p.action, process: p.process, expectedVersion: p.expectedVersion, confirmed: true });
-  const undo = await f.preview({ kind: "undo" });
+  const review = async () => {
+    const { version, process, revision } = await f.service.v2.read("delegation");
+    const undo = await f.service.v2.preview({ version, process, revision, intent: { kind: "undo" } });
+    if (undo.kind !== "ready") throw new Error(`Not ready: ${JSON.stringify(undo.issues)}`);
+    return () => f.service.v2.save({ version, process, receipt: undo.receipt, confirmed: true });
+  };
+  const undo = await review();
   const old = await readFile(`${f.configPath}.bak`, "utf8");
   await writeFile(`${f.configPath}.bak`, `${old} `);
-  await expect(f.save(undo)).rejects.toMatchObject({ code: "agent_settings_conflict" });
-  await f.save(await f.preview({ kind: "undo" }));
+  await expect(undo()).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  await (await review())();
   expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
 });
 

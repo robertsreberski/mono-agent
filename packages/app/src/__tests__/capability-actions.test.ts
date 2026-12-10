@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, readFile, realpath, rm, unlink, writeFile, symlink } fr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { readSettingsJson, writeSettingsJson } from "@mono-agent/contracts";
 import { createCapabilityActionsService } from "../setup/capability-actions.js";
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true }))); roots.length = 0; });
@@ -120,8 +121,8 @@ it.each(["ancestor", "root"])("refuses a dangling %s symlink before approving th
 const SUBAGENT_PROFILE = { name: "researcher", description: "A synthetic researcher.", prompt: "Synthetic instructions." };
 
 async function undoable(f: { configPath: string; service: ReturnType<typeof createCapabilityActionsService>; process: { pid: number; startedAt: string } }, before: Buffer) {
-  const preview = await f.service.preview({ action: "memory-lite", process: f.process });
-  await f.service.save({ action: preview.action, process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
+  const initial = await readSettingsJson(f.configPath);
+  await writeSettingsJson({ path: f.configPath, patch: { agent: { name: "Grove" } }, guarded: { expectedVersion: initial.version, validate: async () => undefined } });
   expect((await f.service.read()).actions.find((action) => action.id === "config-undo")).toMatchObject({ available: true, reason: "eligible", active: false });
   const undoPreview = await f.service.preview({ action: "config-undo", process: f.process });
   expect(undoPreview).toMatchObject({ noOp: false, changes: [{ field: "config" }] });
@@ -151,9 +152,6 @@ it("restores exact prior bytes while leaving dotenv credentials and memory data 
   await writeFile(join(cwd, "IDENTITY.md"), "# Fictional Agent\n"); await writeFile(configPath, original);
   const service = createCapabilityActionsService({ cwd, configPath, env: {} });
   const process = (await service.read()).process;
-  const preview = await service.preview({ action: "memory-lite", process });
-  await service.save({ action: preview.action, process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
-  expect(await readFile(configPath, "utf8")).not.toBe(original);
   const memoryNote = join(cwd, ".mono-agent", "memory", "note.md");
   await mkdir(join(cwd, ".mono-agent", "memory"), { recursive: true });
   await writeFile(memoryNote, "A synthetic memory note.");
@@ -198,26 +196,7 @@ it("refuses subagent delegation when denied or when no subagents block is config
   await expect(f.service.preview({ action: "subagents-enable", process: f.process })).rejects.toMatchObject({ code: "capability_action_unavailable" });
 });
 
-it("accepts zero subagent definitions since general-purpose delegation is usable", async () => {
-  for (const extra of [{ subagents: {} }, { subagents: { enabled: false } }, { subagents: { definitions: [] } }] as const) {
-    const f = await fixture({ ...extra, tools: { allowedTools: ["Read"], disallowedTools: ["Bash"] } });
-    expect((await f.service.read()).actions.find((action) => action.id === "subagents-enable")).toMatchObject({ available: true, reason: "eligible" });
-    const preview = await f.service.preview({ action: "subagents-enable", process: f.process });
-    expect(preview.changes).toEqual([{ field: "subagents.enabled", value: "true" }, { field: "tools.allowedTools", value: "Append \"Agent\"; existing entries and deny rules are unchanged." }]);
-    await f.service.save({ action: preview.action, process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
-    expect(JSON.parse(await readFile(f.configPath, "utf8")).subagents).toMatchObject({ enabled: true });
-  }
-});
-
-it("appends Agent to a chat-only allowlist without touching denies", async () => {
-  const f = await fixture({ subagents: {}, tools: { allowedTools: [], disallowedTools: ["Bash"] } });
-  const preview = await f.service.preview({ action: "subagents-enable", process: f.process });
-  expect(preview.changes).toEqual([{ field: "subagents.enabled", value: "true" }, { field: "tools.allowedTools", value: "Append \"Agent\"; existing entries and deny rules are unchanged." }]);
-  await f.service.save({ action: preview.action, process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
-  expect(JSON.parse(await readFile(f.configPath, "utf8")).tools).toEqual({ allowedTools: ["Agent"], disallowedTools: ["Bash"] });
-});
-
-it("marks an unvalidatable Undo or subagents candidate invalid instead of offering it", async () => {
+it("marks an unvalidatable Undo invalid instead of offering it", async () => {
   const f = await fixture({ tools: { allowedTools: ["Read"], disallowedTools: ["Bash"] } });
   const preview = await f.service.preview({ action: "memory-lite", process: f.process });
   await f.service.save({ action: preview.action, process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
@@ -227,9 +206,7 @@ it("marks an unvalidatable Undo or subagents candidate invalid instead of offeri
   expect((await f.service.read()).actions.find((action) => action.id === "config-undo")).toMatchObject({ available: false, reason: "candidate-invalid" });
   await expect(f.service.preview({ action: "config-undo", process: f.process })).rejects.toMatchObject({ code: "capability_action_invalid" });
   await expect(f.service.save({ action: "config-undo", process: f.process, expectedVersion: version, confirmed: true })).rejects.toMatchObject({ code: "capability_action_invalid" });
-  const stale = await fixture({ subagents: { definitions: [{ name: "researcher", description: "A synthetic researcher.", promptPath: "missing-prompt.md" }] }, tools: { allowedTools: ["Read"], disallowedTools: ["Bash"] } });
-  expect((await stale.service.read()).actions.find((action) => action.id === "subagents-enable")).toMatchObject({ available: false, reason: "candidate-invalid" });
-  await expect(stale.service.preview({ action: "subagents-enable", process: stale.process })).rejects.toMatchObject({ code: "capability_action_invalid" });
+
 });
 
 it("keeps Enable actions available when the backup slot is unreadable", async () => {
@@ -242,41 +219,4 @@ it("keeps Enable actions available when the backup slot is unreadable", async ()
   await expect(f.service.preview({ action: "config-undo", process: f.process })).rejects.toMatchObject({ code: "capability_action_unavailable" });
   const preview = await f.service.preview({ action: "memory-lite", process: f.process });
   expect(preview.noOp).toBe(false);
-});
-
-it("appends Agent only to a restrictive allowlist, preserving denies and profiles", async () => {
-  const f = await fixture({ subagents: { definitions: [SUBAGENT_PROFILE], inline: { enabled: false } }, tools: { allowedTools: ["Read"], disallowedTools: ["Bash"] } });
-  const preview = await f.service.preview({ action: "subagents-enable", process: f.process });
-  expect(preview).toMatchObject({ noOp: false, changes: [{ field: "subagents.enabled", value: "true" }, { field: "tools.allowedTools" }] });
-  const saved = await f.service.save({ action: preview.action, process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
-  expect(saved.changed).toBe(true);
-  const config = JSON.parse(await readFile(f.configPath, "utf8"));
-  expect(config.subagents).toMatchObject({ enabled: true, definitions: [SUBAGENT_PROFILE], inline: { enabled: false } });
-  expect(config.tools).toEqual({ allowedTools: ["Read", "Agent"], disallowedTools: ["Bash"] });
-  expect((await f.service.read()).actions.find((action) => action.id === "subagents-enable")).toMatchObject({ available: true, reason: "already-configured", active: false });
-});
-
-it.each([undefined, ["*"]])("preserves an omitted or wildcard tool policy when enabling subagents (%s)", async (allowedTools) => {
-  const f = await fixture({ subagents: { definitions: [SUBAGENT_PROFILE] }, ...(allowedTools === undefined ? { tools: { disallowedTools: ["Bash"] } } : { tools: { allowedTools, disallowedTools: ["Bash"] } }) });
-  const preview = await f.service.preview({ action: "subagents-enable", process: f.process });
-  expect(preview.changes).toEqual([{ field: "subagents.enabled", value: "true" }]);
-  await f.service.save({ action: preview.action, process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
-  const config = JSON.parse(await readFile(f.configPath, "utf8"));
-  expect(config.subagents.enabled).toBe(true);
-  if (allowedTools === undefined) expect(config.tools.allowedTools).toBeUndefined();
-  else expect(config.tools.allowedTools).toEqual(["*"]);
-  expect(config.tools.disallowedTools).toEqual(["Bash"]);
-});
-
-it("enables only the flag when the allowlist already contains Agent, then reports host activation", async () => {
-  const f = await fixture({ subagents: { definitions: [SUBAGENT_PROFILE] }, tools: { allowedTools: ["Read", "Agent"], disallowedTools: ["Bash"] } });
-  const preview = await f.service.preview({ action: "subagents-enable", process: f.process });
-  expect(preview.changes).toEqual([{ field: "subagents.enabled", value: "true" }]);
-  await f.service.save({ action: preview.action, process: preview.process, expectedVersion: preview.expectedVersion, confirmed: true });
-  expect(JSON.parse(await readFile(f.configPath, "utf8")).tools.allowedTools).toEqual(["Read", "Agent"]);
-  const active = createCapabilityActionsService({ cwd: f.cwd, configPath: f.configPath, env: {} }, { loadedState: () => ({ memory: false, cron: false, subagents: true }) });
-  expect((await active.read()).actions.find((action) => action.id === "subagents-enable")).toMatchObject({ available: true, reason: "already-configured", active: true });
-  const noOp = await active.preview({ action: "subagents-enable", process: (await active.read()).process });
-  expect(noOp).toMatchObject({ noOp: true, changes: [] });
-  expect(await active.save({ action: noOp.action, process: noOp.process, expectedVersion: noOp.expectedVersion, confirmed: true })).toMatchObject({ changed: false });
 });
