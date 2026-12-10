@@ -636,6 +636,8 @@ function underFixture(env: HostUpdateEnvironment): boolean {
  * proven layout, not the policy. Every other fixture console stays
  * `not_managed`. Checks remain gated by `runHostUpdateCheck` (only the npm
  * install may check under the fixture), so the clone's view is read-only.
+ * Neither console schedules a check under the fixture (see the console
+ * adapter's `fixture` option).
  */
 export async function fixtureConsoleHostUpdateAllowed(env: HostUpdateEnvironment): Promise<boolean> {
   if (await fixtureLocalNpmNightly(env, await readUpdatePolicy(updatePaths(env.homeDir)))) return true;

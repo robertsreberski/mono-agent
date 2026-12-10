@@ -161,6 +161,9 @@ describe("console host-update adapter", () => {
     const clock = timers();
     const npm = await started({ fixture: true, environment: ready(f.env({ packageRoot: npmRoot })), consoleProcess: { pid: 1, build: undefined }, setTimer: clock.setTimer });
     expect(await npm.status()).toMatchObject({ state: "ready", status: { install: { sourceKind: "npm-install" }, channel: "nightly" } });
+    // Only the scenario's explicit check contacts the fixture upstream: a scheduled one would start
+    // the paced check's minimum interval and hide the candidate pushed after it.
+    expect(clock.scheduled).toEqual([]);
     npm.stop();
     // Any other fixture console never gets a view (its check would fetch into the checkout), and never schedules one.
     for (const [packageRoot, channel] of [[f.packageRoot, "nightly"], [npmRoot, "stable"]] as const) {
@@ -177,12 +180,16 @@ describe("console host-update adapter", () => {
     fixtures.push(cloned);
     const cloneNpmRoot = npmInstall(cloned);
     cloned.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: cloneNpmRoot, checkoutPath: undefined, channel: "nightly", trustedUpstreams: [cloned.upstream] });
-    const clone = await started({ fixture: true, environment: ready(cloned.env()), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer });
+    const cloneClock = timers();
+    const clone = await started({ fixture: true, environment: ready(cloned.env()), consoleProcess: { pid: 1, build: undefined }, setTimer: cloneClock.setTimer });
     expect(await clone.status()).toMatchObject({ state: "ready" });
+    expect(cloneClock.scheduled).toEqual([]);
     clone.stop();
-    // Outside the fixture nothing changes: the same checkout console has its view.
-    const plain = await started({ environment: ready(f.env()), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer });
+    // Outside the fixture nothing changes: the same checkout console has its view and schedules its first check.
+    const plainClock = timers();
+    const plain = await started({ environment: ready(f.env()), consoleProcess: { pid: 1, build: undefined }, setTimer: plainClock.setTimer });
     expect(await plain.status()).toMatchObject({ state: "ready" });
+    await expect.poll(() => plainClock.scheduled.length).toBe(1);
     plain.stop();
   });
 

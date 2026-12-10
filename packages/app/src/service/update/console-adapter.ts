@@ -50,7 +50,8 @@ import type {
  * share one read and briefly reuse the updater probe for an unchanged journal.
  *
  * Background checks: once shortly after start, then about every 6 hours with
- * jitter, single-flight with manual checks. The engine re-reads `autoCheck`
+ * jitter, single-flight with manual checks (never under the fixture account
+ * home). The engine re-reads `autoCheck`
  * under the check lock. `stop()` closes the adapter first, then aborts every
  * lock wait, git child and metadata fetch; nothing is published afterwards.
  */
@@ -80,8 +81,11 @@ export interface ConsoleHostUpdateOptions {
   readonly homeDir?: string;
   /**
    * The internal fixture account home is active. The view then exists only
-   * for a fixture-local npm nightly install; any other install is
-   * `not_managed` (decided once the install is known, at initialize).
+   * for the npm-handoff consoles (`fixtureConsoleHostUpdateAllowed`); any
+   * other install is `not_managed` (decided once the install is known, at
+   * initialize). A fixture console never schedules a check: only an explicit
+   * one (the scenario's own) contacts the fixture upstream, so the paced
+   * check's minimum interval never hides a newer fixture candidate.
    */
   readonly fixture?: boolean;
   /** Tests: the fixture decision (default: `fixtureConsoleHostUpdateAllowed`). */
@@ -320,7 +324,8 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
         env = { ...resolved.env, signal: controller.signal };
         retry = !(await refresh());
         // The first check's jitter is small: the 30-minute interval jitter would often make it immediate.
-        if (!retry) schedule(options.initialDelayMs ?? INITIAL_DELAY_MS, options.initialJitterMs ?? INITIAL_JITTER_MS);
+        // Under the fixture only explicit checks run (see `fixture`).
+        if (!retry && options.fixture !== true) schedule(options.initialDelayMs ?? INITIAL_DELAY_MS, options.initialJitterMs ?? INITIAL_JITTER_MS);
       }
     } catch {
       retry = true;
