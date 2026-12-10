@@ -61,7 +61,7 @@ export async function validateMonoAgentFolder(
     }
     sections.push({
       id: "core", label: "Core config", status: "error",
-      details: error.details.migrations?.map(({ message }) => message) ?? [error.message],
+      details: error.details?.migrations?.map(({ message }) => message) ?? [error.message],
     });
   }
   // Duplicates are an error-level finding even though runtime keeps last-wins
