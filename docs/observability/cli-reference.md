@@ -97,8 +97,10 @@ mono-agent update --agent personal --console  # build the target, restart only t
   moves this host to the managed clone. Prerequisites: macOS, your logged-in
   session, git, the pnpm version the target pins (next to your Node or in
   `/opt/homebrew/bin` or `/usr/local/bin`), about 4 GiB free under your home,
-  and no `~/.mono-agent/updates/source` yet (it is never adopted or
-  replaced; move it aside first). The command pins trusted `main`, the
+  and a free `~/.mono-agent/updates/source` location. If it contains only
+  owner-private `discarded-op-*` directories from earlier moves, the
+  confirmed update relocates them; inspect and move aside any other contents
+  first. The command pins trusted `main`, the
   installed release's tag `v<installed version>` and the endpoint (the
   built-in HTTPS upstream, or the first `trustedUpstreams` entry), lists
   every refusal and starts a background updater from the npm installation's
@@ -122,7 +124,8 @@ mono-agent update --agent personal --console  # build the target, restart only t
   If the move fails or is abandoned before any service stops, the services
   and policy stay unchanged. The updater sets the partial clone aside under
   `~/.mono-agent/updates/discarded/<operation>/repo` so `mono-agent update`
-  can retry, and keeps only the newest discard it can prove it created. A
+  can retry. If the updater handles a failure itself, it keeps the newest
+  discard and prunes older checkouts it can prove it created. A
   confirmed retry also relocates a legacy `source/` containing only private
   `discarded-op-*` directories. Inspect mixed or unrecognized contents on
   the host; the updater leaves them alone. A failure after a stop leaves the

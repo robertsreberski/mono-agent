@@ -357,7 +357,7 @@ type ReconcileRefusal = Extract<AdmissionResult, { kind: "refused" }>;
 
 /**
  * Under the operation lock: an unfinished journal whose updater launchd
- * proves ended (absent, or listed with a numeric last exit code and no PID)
+ * proves ended (absent, or listed with exit or signal evidence and no PID)
  * is recorded `abandoned`; a terminal operation's leftover hold (same
  * operation id) is cleared; a terminal operation's provably ended job is
  * removed. A live or unknown job, an unreadable journal and a hold naming
@@ -501,14 +501,14 @@ type CleanupResult =
 
 /**
  * Ended means launchd says `not running`, shows no pid AND records a numeric
- * `last exit code`. A job that is alive prints `(never exited)`, and a job
- * bootstrapped a moment ago that has not spawned yet has no exit code at all;
- * neither may be reconciled as dead.
+ * exit code or terminating signal. A newly bootstrapped job that has not run
+ * yet has neither; `(never exited)` alone is not termination evidence.
  */
 export function isProvenEnded(probe: Extract<StrictLabelProbe, { state: "loaded" }>): boolean {
   return probe.pid === undefined
     && /^\tstate = not running$/mu.test(probe.output)
-    && /^\tlast exit code = -?\d+(?:: .*)?$/mu.test(probe.output);
+    && (/^\tlast exit code = -?\d+(?:: .*)?$/mu.test(probe.output)
+      || /^\tlast terminating signal = [^\r\n]+: [1-9]\d*$/mu.test(probe.output));
 }
 
 /** Caller holds the operation lock and has proven the journal terminal. */

@@ -648,12 +648,9 @@ function stepsFor(allow, uid, inputs) {
       detail: `candidate commit #1 on the fixture upstream's main (adds ${CANDIDATE_FILE}; plumbing only, inside the bare repository)`,
     },
     ...(npm && !viaConsole ? {
-      failMoveBuild: {
-        kind: "validate", detail: "publish a fixture-only main with a build that exits 42; run update, prove the original PIDs/policy and first discard, restore main",
-      },
       killMoveRunner: {
         kind: "launchctl", args: ["kill", "SIGKILL", target(allow.updaterLabel)],
-        detail: "publish a fixture-only main whose build waits; prove the runner is pre-cutover, kill only this label, reconcile, prove the original PIDs/policy and only the latest discard, restore main and retry without removing anything",
+        detail: "publish a fixture-only main whose build waits; prove the runner is pre-cutover, kill only this label, reconcile without harness bootout, prove the original PIDs/policy and the first discard, restore main",
       },
       reconcileMove: {
         kind: "spawn", env, cwd: home, writes: [updates],
@@ -666,6 +663,9 @@ function stepsFor(allow, uid, inputs) {
           if (outcome.kind !== "ok") process.exitCode = 1;
         `],
         detail: "the updater's own locked reconciliation from a fixture-scoped process, before retrying with the npm CLI",
+      },
+      failMoveBuild: {
+        kind: "validate", detail: "publish a fixture-only main with a build that exits 42; run update, prove the original PIDs/policy and that the runner retained only the newest discard, restore main and retry without removing anything",
       },
       moveOffer: {
         kind: "spawn", env, cwd: home, writes: [updates],
@@ -979,6 +979,7 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       pid: pid === undefined ? undefined : Number(pid),
       jobState: /^\tstate = (.+)$/mu.exec(printed.stdout)?.[1],
       lastExit: /^\tlast exit code = (.+)$/mu.exec(printed.stdout)?.[1],
+      lastSignal: /^\tlast terminating signal = (.+)$/mu.exec(printed.stdout)?.[1],
     };
   };
   // Same form as the runner's process-incarnation start id (UTC `ps lstart`).
@@ -1727,16 +1728,6 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
         return { exitCode: result.code, output: tail(result), journal, pids, starts, policyUnchanged, sourceFree, discards, head };
       };
       transcript.preCutover = { priorPids, priorStarts };
-      await timed("failed managed clone build", async () => {
-        await withFaultyTarget("failed handoff build", 'node -e "process.exit(42)"', async (fault) => {
-          const result = await spawnStep(steps.update1, { timeoutMs: 180_000 });
-          const journal = await journalNow();
-          transcript.preCutover.failed = await verifyUntouched(result, journal, fault, "failed");
-          if (!journal.phases.some((phase) => phase.name === "handoff:failed" && phase.detail?.includes("pnpm run build exited 42"))) {
-            throw new Error("the move did not fail at the injected build step");
-          }
-        });
-      });
       await timed("killed pre-cutover updater", async () => {
         // Bounded wait: no writes after the marker. Exit the build even if the
         // runner's isolated child group outlives the injected SIGKILL.
@@ -1766,16 +1757,21 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
             await new Promise((resolvePromise) => { setTimeout(resolvePromise, 100); });
           } while (true);
           if (await startIdentity(updater.pid) === running.updater.processStartedAt) throw new Error("the injected SIGKILL did not end the updater");
-          // launchd may report a terminating signal rather than a numeric exit
-          // code. Complete the fault injection by unloading the now-ended job
-          // if needed. Reconciliation itself still requires strict proof from launchd.
-          const unloaded = ended.state === "loaded" && !/^-?\d+(?:: .*)?$/u.test(ended.lastExit ?? "");
-          if (unloaded) must(await launchctl(steps.cleanupUpdater.args), "unload the killed fixture updater");
           const reconciled = must(await spawnStep(steps.reconcileMove, { timeoutMs: 30_000 }), "reconcile the killed move");
           const result = await following;
           const journal = await journalNow();
-          transcript.preCutover.abandoned = { updater, ended, unloaded, reconciliation: tail(reconciled),
+          transcript.preCutover.abandoned = { updater, ended, reconciliation: tail(reconciled),
             ...await verifyUntouched(result, journal, fault, "abandoned") };
+        });
+      });
+      await timed("failed managed clone build", async () => {
+        await withFaultyTarget("failed handoff build", 'node -e "process.exit(42)"', async (fault) => {
+          const result = await spawnStep(steps.update1, { timeoutMs: 180_000 });
+          const journal = await journalNow();
+          transcript.preCutover.failed = await verifyUntouched(result, journal, fault, "failed");
+          if (!journal.phases.some((phase) => phase.name === "handoff:failed" && phase.detail?.includes("pnpm run build exited 42"))) {
+            throw new Error("the move did not fail at the injected build step");
+          }
         });
       });
     }

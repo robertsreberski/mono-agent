@@ -343,7 +343,7 @@ async function pendingMoveFor(env: HostUpdateEnvironment, paths: UpdatePaths, in
     if (ended) {
       if (endedMoveDisposition(journal) === "abandon") {
         const reservation = reservationPaths(await realpath(env.homeDir).catch(() => env.homeDir));
-        return await canRetireSource(reservation, journal.handoff!.progress.reservation) ? { state: "abandonable" } : undefined;
+        return await canRetireSource(reservation, journal.handoff!.progress.reservation, journal.operationId) ? { state: "abandonable" } : undefined;
       }
       state = "resumable";
     }

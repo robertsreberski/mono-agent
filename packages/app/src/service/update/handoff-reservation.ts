@@ -36,6 +36,9 @@ export function identityOf(stats: Pick<Stats, "dev" | "ino">): string {
   return `${String(stats.dev)}:${String(stats.ino)}`;
 }
 
+/** Local diagnostic only; the console maps refusal codes to fixed, path-free text. */
+export const DISCARD_SPACE_HINT = "If you no longer need earlier failed checkouts, inspect ~/.mono-agent/updates/discarded and remove them to reclaim space.";
+
 const unsafe = (message: string): HandoffReservationError => new HandoffReservationError("managed-clone-path-unsafe", message);
 
 function statIfPresent(path: string): Stats | undefined {
@@ -120,6 +123,16 @@ export async function classifySourceLocation(paths: ReservationPaths): Promise<S
 interface DiscardRoot {
   readonly updates: string;
   readonly discarded: string;
+}
+
+function readDiscardRoot(paths: ReservationPaths): DiscardRoot | undefined {
+  verifyStatePath(paths);
+  const directory = statIfPresent(paths.discarded);
+  if (directory === undefined) return undefined;
+  return {
+    updates: privateIdentity(lstatSync(paths.state.directory), "the update state directory"),
+    discarded: privateIdentity(directory, "the discard directory"),
+  };
 }
 
 async function openDiscardRoot(paths: ReservationPaths): Promise<DiscardRoot> {
@@ -241,11 +254,81 @@ function checkRecordedSource(paths: ReservationPaths, recorded: RecordedReservat
   return { source: recorded.source, hasRepo: repo !== undefined };
 }
 
+type CheckoutProof = { readonly source: string; readonly repo: string };
+type DiscardState =
+  | { readonly kind: "missing" }
+  | { readonly kind: "incomplete"; readonly directory: string; readonly file?: Stats }
+  | { readonly kind: "recorded"; readonly directory: string };
+
+/** A retry can only replace an empty reservation, not an unproved checkout or a foreign receipt. */
+async function inspectDiscard(
+  paths: ReservationPaths, root: DiscardRoot, operationId: string, recorded: CheckoutProof, hasRepo: boolean,
+): Promise<DiscardState> {
+  verifyDiscardRoot(paths, root);
+  const directory = join(paths.discarded, operationId);
+  const present = statIfPresent(directory);
+  if (present === undefined) return { kind: "missing" };
+  const identity = privateIdentity(present, "the discard reservation");
+  const names = readdirSync(directory);
+  const target = join(directory, "repo");
+  if (hasRepo && names.length === 0) return { kind: "incomplete", directory: identity };
+  if (!names.includes(RECEIPT) || names.some((name) => name !== RECEIPT && name !== "repo")) {
+    throw unsafe("the discard reservation contains unrecorded entries");
+  }
+  const file = lstatSync(join(directory, RECEIPT));
+  try {
+    const receipt = await readReceipt(paths, root, operationId);
+    if (receipt.source !== recorded.source || receipt.repo !== recorded.repo || receipt.directory !== identity) {
+      throw unsafe("the discard receipt does not match this move");
+    }
+  } catch (error) {
+    // Only a private receipt that was safely read but has invalid JSON is an
+    // interrupted write. A readable but non-matching record is not ours.
+    if (!(error instanceof SyntaxError) || !hasRepo || names.length !== 1) throw error;
+    return { kind: "incomplete", directory: identity, file };
+  }
+  verifyDiscardRoot(paths, root);
+  verifyDirectory(directory, identity, "the discard reservation");
+  if (hasRepo) {
+    if (statIfPresent(target) !== undefined) throw unsafe("the discard destination is already occupied");
+  } else {
+    verifyDirectory(target, recorded.repo, "the discarded checkout");
+  }
+  return { kind: "recorded", directory: identity };
+}
+
+function clearIncompleteDiscard(
+  paths: ReservationPaths, root: DiscardRoot, directory: string, state: Extract<DiscardState, { kind: "incomplete" }>, recorded: CheckoutProof,
+): void {
+  verifyDiscardRoot(paths, root);
+  verifyReservation(paths, recorded);
+  verifyDirectory(directory, state.directory, "the incomplete discard reservation");
+  const names = readdirSync(directory);
+  if (state.file === undefined) {
+    if (names.length !== 0) throw unsafe("the incomplete discard reservation changed");
+  } else {
+    const path = join(directory, RECEIPT);
+    const file = lstatSync(path);
+    if (names.length !== 1 || names[0] !== RECEIPT || identityOf(file) !== identityOf(state.file)
+      || file.mode !== state.file.mode || file.uid !== state.file.uid || file.nlink !== state.file.nlink
+      || file.size !== state.file.size || file.mtimeMs !== state.file.mtimeMs || file.ctimeMs !== state.file.ctimeMs) {
+      throw unsafe("the incomplete discard receipt changed");
+    }
+    unlinkSync(path);
+  }
+  rmdirSync(directory); // A new child refuses cleanup rather than being removed.
+}
+
 /** Read-only offer for a launchd-proven ended move; cleanup repeats the proof under the lock. */
-export async function canRetireSource(paths: ReservationPaths, recorded: RecordedReservation | undefined): Promise<boolean> {
+export async function canRetireSource(paths: ReservationPaths, recorded: RecordedReservation | undefined, operationId: string): Promise<boolean> {
   try {
     await verifyUpdateStateChain(paths.state);
-    checkRecordedSource(paths, recorded);
+    if (!isApplyOperationId(operationId)) return false;
+    const { hasRepo } = checkRecordedSource(paths, recorded);
+    if (recorded?.source !== undefined && recorded.repo !== undefined) {
+      const root = readDiscardRoot(paths);
+      if (root !== undefined) await inspectDiscard(paths, root, operationId, { source: recorded.source, repo: recorded.repo }, hasRepo);
+    }
     return true;
   } catch { return false; }
 }
@@ -254,40 +337,41 @@ export async function canRetireSource(paths: ReservationPaths, recorded: Recorde
  * Caller holds the operation lock and supplies the durable journal's identities.
  * Record the exclusive destination before renaming: either side of the rename
  * (or removal of the emptied source) can be retried against the same evidence.
- * A directory created but not recorded, at either location, stays manual.
+ * An unrecorded source or checkout is always manual.
  */
 export async function retireReservation(
   paths: ReservationPaths,
-  recorded: { readonly source?: string; readonly repo?: string } | undefined,
+  recorded: RecordedReservation | undefined,
   operationId: string,
+  options: { readonly prune?: boolean } = {},
 ): Promise<ReservationCleanup> {
   try {
     await verifyUpdateStateChain(paths.state);
     if (!isApplyOperationId(operationId)) throw unsafe("invalid discard operation id");
     const { source, hasRepo } = checkRecordedSource(paths, recorded);
-    let destination: string | undefined;
     if (recorded?.source !== undefined && recorded.repo !== undefined && (hasRepo || statIfPresent(paths.discarded) !== undefined)) {
+      const proof = { source: recorded.source, repo: recorded.repo };
       const root = await openDiscardRoot(paths);
       const directory = join(paths.discarded, operationId);
       const target = join(directory, "repo");
-      verifyDiscardRoot(paths, root);
-      if (hasRepo && statIfPresent(directory) === undefined) {
+      let discard = await inspectDiscard(paths, root, operationId, proof, hasRepo);
+      if (hasRepo && discard.kind !== "recorded") {
+        if (discard.kind === "incomplete") clearIncompleteDiscard(paths, root, directory, discard, proof);
+        verifyDiscardRoot(paths, root);
         const identity = await createExclusively(directory, "the discard destination");
         verifyDiscardRoot(paths, root);
         verifyDirectory(directory, identity, "the discard reservation");
         await recordDiscard(directory, {
-          schema: RECEIPT_SCHEMA, operationId, directory: identity, root: root.discarded, source: recorded.source, repo: recorded.repo,
+          schema: RECEIPT_SCHEMA, operationId, directory: identity, root: root.discarded, ...proof,
         });
         await syncDirectory(paths.discarded);
+        discard = await inspectDiscard(paths, root, operationId, proof, hasRepo);
+        if (discard.kind !== "recorded") throw unsafe("the discard destination lost its updater receipt");
       }
-      if (statIfPresent(directory) !== undefined) {
-        const receipt = await readReceipt(paths, root, operationId);
-        if (receipt.source !== recorded.source || receipt.repo !== recorded.repo) throw unsafe("the discard receipt does not match this move");
+      if (discard.kind === "incomplete") throw unsafe("the discard destination has no complete receipt");
+      if (discard.kind === "recorded") {
         verifyDiscardRoot(paths, root);
-        verifyDirectory(directory, receipt.directory, "the discard reservation");
-        if (readdirSync(directory).some((entry) => entry !== RECEIPT && entry !== "repo")) {
-          throw unsafe("the discard reservation contains unrecorded entries");
-        }
+        verifyDirectory(directory, discard.directory, "the discard reservation");
         if (hasRepo) {
           verifyReservation(paths, { source: recorded.source, repo: recorded.repo });
           if (statIfPresent(target) !== undefined) throw unsafe("the discard destination is already occupied");
@@ -295,15 +379,10 @@ export async function retireReservation(
         }
         verifyDirectory(target, recorded.repo, "the discarded checkout");
         await syncDirectory(directory);
-        destination = target;
-      } else if (hasRepo) {
-        throw unsafe("the discard destination was replaced");
-      }
-      if (destination !== undefined) {
         if (source !== undefined) removeSource(paths, source);
-        // Only after the new discard is in place; a retry after rmdir also gets here.
-        await pruneOlderDiscards(paths, root, operationId).catch(() => undefined);
-        return { kind: "set-aside", detail: `The partial checkout was moved aside to ${destination}. Retry the move with \`mono-agent update\`` };
+        // Only a runner may recursively prune: reconciliation runs in the CLI or console.
+        if (options.prune === true) await pruneOlderDiscards(paths, root, operationId).catch(() => undefined);
+        return { kind: "set-aside", detail: `The partial checkout was moved aside to ${target}. Retry the move with \`mono-agent update\`` };
       }
     }
     if (source === undefined) return { kind: "absent" };

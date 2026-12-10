@@ -11,7 +11,7 @@ import type { ApplyJournal } from "../service/update/apply-journal.js";
 import { admitUpdaterJob, mutateApplyJournalLocked, reconcileEndedUpdater, UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
 import { HANDOFF_PLAN_SCHEMA, handoffRevision } from "../service/update/handoff-plan.js";
 import type { HandoffPlan, HandoffProgress } from "../service/update/handoff-plan.js";
-import { claimRepo, claimSourceContainer, identityOf, reservationPaths } from "../service/update/handoff-reservation.js";
+import { claimRepo, claimSourceContainer, identityOf, reservationPaths, retireReservation } from "../service/update/handoff-reservation.js";
 import { commitHandoff } from "../service/update/handoff-commit.js";
 import { runHandoff } from "../service/update/handoff-run.js";
 import type { HandoffRunDeps } from "../service/update/handoff-run.js";
@@ -405,6 +405,20 @@ describe("first move — crash recovery by the reconciler (launchd proves the at
     if (stage === "source") expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(false);
     else expectSetAside(h, (read as { journal: ApplyJournal }).journal);
     expect(await readUpdatePolicy(paths)).toMatchObject({ policy: { sourceKind: "npm-install" } });
+  });
+
+  it("reconciles an abandoned reservation without pruning an older discard from the console/CLI process", async () => {
+    const h = await host();
+    const reservation = reservationPaths(h.f.home);
+    const older = "op-earlier-failure";
+    const prior = await crashedAt(h, "published");
+    expect(await retireReservation(reservation, prior.reservation, older)).toMatchObject({ kind: "set-aside" });
+    await writeApplyJournal(reservation.state, journalFor(h.plan, await crashedAt(h, "published")));
+    expect(await reconcileEndedUpdater({ paths: reservation.state, runner: launchd, uid: 501, now: () => new Date(AT) })).toEqual({ kind: "ok" });
+    expect(existsSync(reservation.source)).toBe(false);
+    for (const id of [older, OP]) {
+      expect(readFileSync(join(reservation.discarded, id, "repo", "README.md"), "utf8")).toBe("fetched\n");
+    }
   });
 
   it("keeps a move resumable after a crash around the first stop", async () => {

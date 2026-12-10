@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  claimRepo, claimSourceContainer, classifySourceLocation, identityOf, prepareSourceLocation, reservationPaths, retireReservation, verifyReservation,
+  canRetireSource, claimRepo, claimSourceContainer, classifySourceLocation, identityOf, prepareSourceLocation, reservationPaths, retireReservation, verifyReservation,
 } from "../service/update/handoff-reservation.js";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -109,7 +109,7 @@ describe("managed clone reservation — exclusive creation, proven cleanup", () 
       const repo = await claimRepo(paths, source);
       writeFileSync(join(paths.repo, "file.txt"), id);
       const aside = join(paths.discarded, id, "repo");
-      expect(await retireReservation(paths, { source, repo }, id)).toMatchObject({ kind: "set-aside", detail: expect.stringContaining(aside) });
+      expect(await retireReservation(paths, { source, repo }, id, { prune: true })).toMatchObject({ kind: "set-aside", detail: expect.stringContaining(aside) });
       expect(existsSync(paths.source)).toBe(false);
       expect(readFileSync(join(aside, "file.txt"), "utf8")).toBe(id);
       expect(identityOf(lstatSync(aside))).toBe(repo);
@@ -142,15 +142,45 @@ describe("managed clone reservation — exclusive creation, proven cleanup", () 
     expect(await retireReservation(paths, undefined, OP)).toEqual({ kind: "absent" });
   });
 
-  it("never renames over an entry already at its set-aside name", async () => {
+  it.each([undefined, "", '{"schema":'])("recreates an interrupted private discard reservation (%j)", async (receipt) => {
     const paths = reservationPaths(home());
     const source = await claimSourceContainer(paths);
     const repo = await claimRepo(paths, source);
-    writeFileSync(join(paths.repo, "file.txt"), "built\n");
-    mkdirSync(join(paths.discarded, OP), { recursive: true, mode: 0o700 });
+    writeFileSync(join(paths.repo, "file.txt"), "built");
+    const directory = join(paths.discarded, OP);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (receipt !== undefined) writeFileSync(join(directory, "reservation.json"), receipt, { mode: 0o600 });
+    expect(await canRetireSource(paths, { source, repo }, OP)).toBe(true);
+    // Status did not touch the interruption evidence.
+    expect(readdirSync(directory)).toEqual(receipt === undefined ? [] : ["reservation.json"]);
+    expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "set-aside" });
+    expect(readFileSync(join(directory, "repo", "file.txt"), "utf8")).toBe("built");
+    expect(identityOf(lstatSync(join(directory, "repo")))).toBe(repo);
+    expect(existsSync(paths.source)).toBe(false);
+  });
+
+  it.each(["foreign-checkout", "foreign-receipt", "nonprivate", "symlink", "replaced-source"])("refuses an unsafe interrupted discard (%s)", async (kind) => {
+    const paths = reservationPaths(home());
+    const source = await claimSourceContainer(paths);
+    const repo = await claimRepo(paths, source);
+    writeFileSync(join(paths.repo, "file.txt"), "built");
+    const directory = join(paths.discarded, OP);
+    const receipt = join(directory, "reservation.json");
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (kind === "foreign-checkout") mkdirSync(join(directory, "repo"), { mode: 0o700 });
+    if (kind === "foreign-receipt") writeFileSync(receipt, '{"owner":"mine"}', { mode: 0o600 });
+    if (kind === "nonprivate") writeFileSync(receipt, "", { mode: 0o644 });
+    if (kind === "symlink") symlinkSync(join(paths.repo, "file.txt"), receipt);
+    if (kind === "replaced-source") {
+      writeFileSync(receipt, "", { mode: 0o600 });
+      renameSync(paths.repo, join(paths.source, "original"));
+      mkdirSync(paths.repo, { mode: 0o700 });
+    }
+    const before = readdirSync(directory);
+    expect(await canRetireSource(paths, { source, repo }, OP)).toBe(false);
     expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "left" });
-    expect(existsSync(join(paths.repo, "file.txt"))).toBe(true);
-    expect(readdirSync(join(paths.discarded, OP))).toEqual([]);
+    expect(existsSync(paths.repo)).toBe(true);
+    expect(readdirSync(directory)).toEqual(before);
   });
 
   it.each(["rename", "rmdir"])("retries a recorded discard after interruption at %s", async (boundary) => {
@@ -183,7 +213,7 @@ describe("managed clone reservation — exclusive creation, proven cleanup", () 
     writeFileSync(join(stranger, "foreign.txt"), "mine too");
     const again = await claimSourceContainer(paths);
     const next = await claimRepo(paths, again);
-    expect(await retireReservation(paths, { source: again, repo: next }, "op-newest")).toMatchObject({ kind: "set-aside" });
+    expect(await retireReservation(paths, { source: again, repo: next }, "op-newest", { prune: true })).toMatchObject({ kind: "set-aside" });
     expect(readFileSync(join(aside, "foreign.txt"), "utf8")).toBe("mine");
     expect(readFileSync(join(stranger, "foreign.txt"), "utf8")).toBe("mine too");
   });
@@ -203,7 +233,7 @@ describe("managed clone reservation — exclusive creation, proven cleanup", () 
     const [group] = readdirSync(paths.discarded);
     const source = await claimSourceContainer(paths);
     const repo = await claimRepo(paths, source);
-    expect(await retireReservation(paths, { source, repo }, OP)).toMatchObject({ kind: "set-aside" });
+    expect(await retireReservation(paths, { source, repo }, OP, { prune: true })).toMatchObject({ kind: "set-aside" });
     for (const name of legacy) expect(readFileSync(join(paths.discarded, group!, "source", name, "file.txt"), "utf8")).toBe(name);
   });
 

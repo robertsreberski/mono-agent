@@ -350,9 +350,9 @@ trust model:
   and clones in place. Each directory's inode is journaled. If a move fails
   or is reconciled as abandoned before stopping any service, the updater
   re-proves its partial checkout, moves it to `updates/discarded/<operation>/repo`,
-  and removes the now-empty `source` without recursion. It keeps the newest
-  proved discard and only prunes older checkouts whose private records and
-  directory identities still match. If `source` contains only private
+  and removes the now-empty `source` without recursion. After a handled
+  failure, the updater keeps the newest discard and prunes only older
+  checkouts whose private records and directory identities still match. If `source` contains only private
   `discarded-op-*` directories from the older layout, a confirmed move
   relocates them together under `updates/discarded/` without deleting them.
   Unrecorded, replaced, unreadable or mixed contents stay in place for inspection.

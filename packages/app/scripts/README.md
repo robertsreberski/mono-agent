@@ -22,11 +22,11 @@ pnpm --filter '@mono-agent/app...' run build
 | `src/__tests__/fixtures/subagent-observer-srt.mjs` | Real sandboxed observation, including Git/submodule/include denial; refuses an unsandboxed fallback. | See scoped SRT invocation below. | **Opt-in real managed SRT**, functional on the host; checkout-scoped cwd, HOME, cache, TMPDIR, and Git required. |
 | `src/__tests__/fixtures/worker-maintenance-smoke.mjs` | Built worker activity producer/helper round-trip; a busy ProcessJobs service prevents unattended maintenance stop. | `node packages/app/src/__tests__/fixtures/worker-maintenance-smoke.mjs` | Local child processes and `/bin/sleep`; no supervisor installation or model call. |
 
-The CLI `npm-handoff` scenario first injects a failed build and separately
-kills the fixture updater during a pre-cutover build. It checks that both
-original service incarnations and the policy are unchanged, that the managed
-checkout location is free, and that only the latest discard remains before
-retrying the move without filesystem cleanup.
+The CLI `npm-handoff` scenario kills the fixture updater before cutover and
+lets production reconciliation prove it ended, without a harness bootout. It
+then injects a failed build, whose runner also prunes the earlier discard.
+Both attempts must preserve the services' incarnations and the policy and
+free the checkout location. The fixture then retries without filesystem cleanup.
 
 ## Real-SRT opt-in
 

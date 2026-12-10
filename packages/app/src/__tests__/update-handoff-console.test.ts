@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -89,6 +89,17 @@ describe("console — the first move of an npm host to the managed clone", () =>
     expect(seams.preflightMove).toHaveBeenCalledWith(expect.objectContaining({ selection: { agents: "all", console: true } }));
     expect(seams.materializeMove).toHaveBeenCalledWith(env, plan);
     expect(seams.admitMove).toHaveBeenCalledWith(env, { plan, kind: "new" }, expect.anything(), undefined);
+  });
+
+  it("keeps the low-disk refusal path-free in the console", async () => {
+    const { env, seams } = await npmHost();
+    const response = await applyFromConsole(async () => env, firstMove, {
+      ...seams, preflightMove: async () => ({ kind: "refused", refusals: [
+        { code: "disk-space-low", message: "Inspect ~/.mono-agent/updates/discarded to reclaim space." },
+      ] }),
+    });
+    expect(response).toMatchObject({ result: "refused", message: expect.stringContaining("not have enough free disk space") });
+    expect(JSON.stringify(response)).not.toContain("updates/discarded");
   });
 
   it("refuses a subset, a changed target, a moved pin and stable", async () => {
@@ -240,6 +251,14 @@ describe("console — resuming an interrupted move", () => {
     expect(status.status.apply.reasons.map(({ code }) => code)).not.toContain("move_location_occupied");
     expect(existsSync(paths.repo)).toBe(true);
     expect(existsSync(paths.discarded)).toBe(false);
+    const destination = join(paths.discarded, OP);
+    mkdirSync(join(destination, "repo"), { recursive: true, mode: 0o700 });
+    expect((await readHostUpdateStatus(env)).status.apply.reasons.map(({ code }) => code)).toContain("move_location_occupied");
+    expect(existsSync(join(destination, "repo"))).toBe(true);
+    rmSync(join(destination, "repo"), { recursive: true });
+    writeFileSync(join(destination, "reservation.json"), "", { mode: 0o600 });
+    expect((await readHostUpdateStatus(env)).detail.moveBlockedBy).toBeUndefined();
+    expect(existsSync(join(destination, "reservation.json"))).toBe(true);
     writeFileSync(join(paths.source, "owner-notes.txt"), "keep this");
     expect((await readHostUpdateStatus(env)).status.apply.reasons.map(({ code }) => code)).toContain("move_location_occupied");
   });

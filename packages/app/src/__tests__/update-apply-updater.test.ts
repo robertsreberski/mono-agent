@@ -22,6 +22,7 @@ import {
   authenticateUpdaterRunner,
   buildUpdaterPlistXml,
   buildUpdaterProgramArguments,
+  isProvenEnded,
   mutateApplyJournalLocked,
   probeLaunchdLabelStrict,
   reconcileEndedUpdater,
@@ -87,6 +88,17 @@ function fakeLaunchctl(script: { print: () => { code: number; stdout: string; st
   };
   return { runner, calls };
 }
+
+// Termination lines from the real macOS `launchctl print` capture named
+// killedPrintOutput in DataDog/datadog-agent's launchd_test.go; fixture label/path substituted.
+// https://github.com/DataDog/datadog-agent/blob/main/pkg/fleet/installer/packages/launchd/launchd_test.go
+const SIGNAL_EXIT = `gui/501/${UPDATER_LAUNCHD_LABEL} = {
+\tactive count = 0
+\tstate = not running
+\truns = 1
+\tlast terminating signal = Killed: 9
+}
+`;
 
 const PLAN = {
   schema: "mono-agent.update-apply-plan.v1" as const, operationId: "op-0123456789", checkoutPath: "/home/example/checkout",
@@ -218,7 +230,15 @@ describe("admission", () => {
     expect(after.kind === "valid" && after.journal.operationId).toBe("op-0123456789");
   });
 
-  it("reconciles an ended updater before a new update's preflight, and keeps a live one pending", async () => {
+  it("requires a numeric termination signal and no live PID to prove a signal-ended job", () => {
+    expect(isProvenEnded({ state: "loaded", output: SIGNAL_EXIT })).toBe(true);
+    expect(isProvenEnded({ state: "loaded", output: SIGNAL_EXIT, pid: 4242 })).toBe(false);
+    expect(isProvenEnded({ state: "loaded", output: SIGNAL_EXIT.replace("not running", "running") })).toBe(false);
+    expect(isProvenEnded({ state: "loaded", output: SIGNAL_EXIT.replace("Killed: 9", "(never exited)") })).toBe(false);
+    expect(isProvenEnded({ state: "loaded", output: SIGNAL_EXIT.replace("\tlast terminating", "\tlast exit code = (never exited)\n\tlast terminating") })).toBe(true);
+  });
+
+  it.each(["exit code", "signal"])("reconciles an ended updater (%s) before preflight, and keeps a live one pending", async (proof) => {
     const paths = await freshPaths();
     const running = journal({
       operationId: "op-dead-000002", state: "running",
@@ -231,9 +251,10 @@ describe("admission", () => {
     const live = fakeLaunchctl({ print: () => ({ code: 0, stdout: "\tstate = running\n\tpid = 4242\n", stderr: "" }) });
     expect(await reconcileEndedUpdater({ paths, runner: live.runner, uid: 501, now: () => AT, lockWaitMs: 200 })).toMatchObject({ kind: "refused", reason: "pending-operation" });
     expect((await readUpdateHoldRecord(paths)).kind).toBe("valid");
-    // launchd proves it ended (listed, not running, numeric last exit code): abandoned, hold cleared, job removed.
+    // launchd proves it ended: abandoned, hold cleared, job removed by production reconciliation.
     let removed = false;
-    const ended = fakeLaunchctl({ print: () => (removed ? ABSENT : { code: 0, stdout: "\tstate = not running\n\tlast exit code = 1\n", stderr: "" }) });
+    const output = proof === "signal" ? SIGNAL_EXIT : "\tstate = not running\n\tlast exit code = 1\n";
+    const ended = fakeLaunchctl({ print: () => (removed ? ABSENT : { code: 0, stdout: output, stderr: "" }) });
     const runner: LaunchctlRunner = async (args) => { if (args[0] === "bootout") removed = true; return await ended.runner(args); };
     expect(await reconcileEndedUpdater({ paths, runner, uid: 501, now: () => AT, lockWaitMs: 200 })).toEqual({ kind: "ok" });
     const after = await readApplyJournal(paths);

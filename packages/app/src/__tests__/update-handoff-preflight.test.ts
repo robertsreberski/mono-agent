@@ -56,6 +56,9 @@ describe("first move preflight", () => {
     mkdirSync(join(f.home, ".mono-agent", "updates", "source"));
     const occupied = await preflight({ freeBytes: async () => ({ device: "1", free: 1024 ** 3 }) });
     expect(codes(occupied)).toEqual(["managed-clone-path-unsafe", "disk-space-low"]);
+    expect(occupied).toMatchObject({ kind: "refused", refusals: expect.arrayContaining([
+      expect.objectContaining({ code: "disk-space-low", message: expect.stringContaining("~/.mono-agent/updates/discarded") }),
+    ]) });
     expect(occupied.kind === "refused" && occupied.refusals[0]!.message).toMatch(/^The managed checkout location cannot be verified\./u);
     const missing = await npmHost();
     missing.f.git(missing.f.upstream, "tag", "-d", `v${STARTING_VERSION}`);

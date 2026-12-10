@@ -10,7 +10,7 @@ import { resolveGitExecutable } from "./git.js";
 import { HANDOFF_PLAN_SCHEMA, handoffTransferOrder, MIN_FREE_HANDOFF_BYTES } from "./handoff-plan.js";
 import type { HandoffPlan } from "./handoff-plan.js";
 import { fixtureEndpointRefusal } from "./fixture-checkout.js";
-import { classifySourceLocation, reservationPaths } from "./handoff-reservation.js";
+import { classifySourceLocation, DISCARD_SPACE_HINT, reservationPaths } from "./handoff-reservation.js";
 import { handoffEndpoint, resolveHandoffTips } from "./handoff-tips.js";
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
@@ -143,7 +143,7 @@ export async function runHandoffPreflight(
       return { device: "", free: measured.bavail * measured.bsize };
     }))(paths.directory);
     if (stats.free < MIN_FREE_HANDOFF_BYTES) {
-      refusals.push({ code: "disk-space-low", message: `The home volume has ${(stats.free / 1024 ** 3).toFixed(1)} GiB free; the move needs at least 4.0 GiB.` });
+      refusals.push({ code: "disk-space-low", message: `The home volume has ${(stats.free / 1024 ** 3).toFixed(1)} GiB free; the move needs at least 4.0 GiB. ${DISCARD_SPACE_HINT}` });
     }
   } catch {
     refusals.push({ code: "disk-space-low", message: "Free disk space could not be measured." });

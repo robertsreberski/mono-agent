@@ -17,7 +17,7 @@ import type { HandoffStepCode } from "./handoff-clone.js";
 import { MIN_FREE_HANDOFF_BYTES } from "./handoff-plan.js";
 import type { HandoffPlan, HandoffProgress, HandoffRecord } from "./handoff-plan.js";
 import { endedMoveDisposition, handoffReservationPaths, handoffRetryLabels } from "./handoff-commit.js";
-import { claimRepo, claimSourceContainer, identityOf, retireReservation, verifyReservation } from "./handoff-reservation.js";
+import { claimRepo, claimSourceContainer, DISCARD_SPACE_HINT, identityOf, retireReservation, verifyReservation } from "./handoff-reservation.js";
 import type { ReservationPaths } from "./handoff-reservation.js";
 import { packageVersionAt } from "./check.js";
 import { managedCloneLayoutRefusal } from "./managed-clone.js";
@@ -96,7 +96,7 @@ export async function runHandoff(deps: HandoffRunDeps): Promise<ApplyJournal> {
     const measured = await free(deps.paths.directory).catch(() => undefined);
     if (measured === undefined) throw step("disk-space-low", "free disk space could not be measured");
     if (measured.free < MIN_FREE_HANDOFF_BYTES) {
-      throw step("disk-space-low", `the home volume has ${gib(measured.free)} free; the move needs at least ${gib(MIN_FREE_HANDOFF_BYTES)}`);
+      throw step("disk-space-low", `the home volume has ${gib(measured.free)} free; the move needs at least ${gib(MIN_FREE_HANDOFF_BYTES)}. ${DISCARD_SPACE_HINT}`);
     }
   };
   try {
@@ -197,7 +197,7 @@ async function afterFailure(
       await writeApplyJournal(deps.paths, resumable);
       return resumable;
     }
-    const retired = await retireReservation(reservation, durable.reservation, journal.operationId);
+    const retired = await retireReservation(reservation, durable.reservation, journal.operationId, { prune: true });
     const cleanup = retired.kind === "left" || retired.kind === "set-aside" ? ` ${retired.detail}.` : "";
     const ended = withApplyPhase(withApplyPhase(journal, "handoff:failed", at, {}, detail), "terminal", at, {
       state: "terminal",
