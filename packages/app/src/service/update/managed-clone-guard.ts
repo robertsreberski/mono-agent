@@ -105,17 +105,22 @@ export async function recordManagedCloneLifecycle(
   if (decision.kind !== "clone-caller") return;
   if (command === "reset") return;
   if (command === "stop" && decision.ownedBefore !== true) return;
-  const paths = updatePaths(homeDir);
-  const { lock } = managedCloneStoppedPath(homeDir);
-  await ensurePrivateUpdatesDirectory(paths);
-  await withUpdateLock(lock, "The managed clone's stopped-service record", async () => {
-    const current = await readManagedCloneStopped(homeDir);
+  const next = (current: readonly string[] | "unreadable"): readonly string[] | undefined => {
     // An unreadable record is rebuilt from what this command proves.
     const labels = new Set(current === "unreadable" ? [] : current);
     if (command === "stop") labels.add(label);
     else labels.delete(label);
-    if (current !== "unreadable" && labels.size === current.length && current.every((entry) => labels.has(entry))) return;
-    await writeJsonAtomic(managedCloneStoppedPath(homeDir).file, { schema: STOPPED_SCHEMA, labels: [...labels].sort().slice(0, MAX_STOPPED_LABELS) }, true, MAX_STOPPED_BYTES);
+    const unchanged = current !== "unreadable" && labels.size === current.length && current.every((entry) => labels.has(entry));
+    return unchanged ? undefined : [...labels].sort().slice(0, MAX_STOPPED_LABELS);
+  };
+  // The common case (a start of a label that was never retained) writes nothing and takes no lock.
+  if (next(await readManagedCloneStopped(homeDir)) === undefined) return;
+  const paths = updatePaths(homeDir);
+  await ensurePrivateUpdatesDirectory(paths);
+  await withUpdateLock(managedCloneStoppedPath(homeDir).lock, "The managed clone's stopped-service record", async () => {
+    const labels = next(await readManagedCloneStopped(homeDir));
+    if (labels === undefined) return;
+    await writeJsonAtomic(managedCloneStoppedPath(homeDir).file, { schema: STOPPED_SCHEMA, labels }, true, MAX_STOPPED_BYTES);
   });
 }
 
