@@ -8,14 +8,17 @@ import type { AgentSettingsEditor } from "./use-agent-settings-editor";
 import { ModelName, RoutePicker, SelectWrap, activateBand, type SettingsCatalog } from "./AgentSettingsField";
 import { durations, exactDuration, naturalUnit, parseDuration, type DurationUnit } from "./agent-settings-presentation";
 import type { AgentSettingsEffort } from "@mono-agent/channel-operator/agent-settings";
+import { Terminal } from "./CapabilityTree";
 import { Icon } from "../Icon";
 
 export const expandedTitles: Record<SettingsV2Capability, string> = {
+  telegram: "Telegram", slack: "Slack",
   subagents: "Subagents", "subagent-instances": "Persistent subagents", peers: "Peers", "tool-policy": "Built-in tools",
   "files-history": "Files and history", mcp: "MCP servers", "computer-use": "Desktop control", sandbox: "Sandbox",
   "web-search": "Web search", "web-fetch": "Web fetch", "provider-definitions": "Provider definitions",
 };
 export const expandedNodes: Record<SettingsV2Capability, string> = {
+  telegram: "telegram", slack: "slack",
   subagents: "subagents", "subagent-instances": "persistent-subagents", peers: "peers", "tool-policy": "built-in-tools",
   "files-history": "files-history", mcp: "mcp", "computer-use": "desktop-control", sandbox: "sandbox",
   "web-search": "web-search", "web-fetch": "web-fetch", "provider-definitions": "provider-definitions",
@@ -42,10 +45,56 @@ export const expandedLabels: Record<SettingsV2Field, string> = {
   "providers.piNative.cacheRetention": "Cache retention", "providers.piNative.promptCacheDiagnostics": "Cache diagnostics",
   "providers.piNative.piMaxRetries": "Request retries", "providers.piNative.maxRetryDelayMs": "Maximum retry delay",
   "providers.piNative.requestRetryBudgetMs": "Request retry budget",
+  "telegram.enabled": "Telegram",
+  "telegram.allowedChatIds": "Allowed chats",
+  "telegram.allowAllChats": "Chat audience",
+  "telegram.groupMode": "In groups, answer",
+  "telegram.stripMentionText": "Strip mention text",
+  "telegram.topics": "Topics",
+  "telegram.commands": "Commands",
+  "telegram.reactions": "Reactions",
+  "telegram.quietHours.start": "Quiet hours start",
+  "telegram.quietHours.end": "Quiet hours end",
+  "telegram.quietHours.timezone": "Time zone",
+  "telegram.sendTools.scope": "Send to the conversation that asked",
+  "telegram.sendTools.pathScope": "Only files the run produced",
+  "telegram.projects.enabled": "Topics as projects",
+  "telegram.attachments.maxBytes": "Largest download",
+  "telegram.attachments.downloadTimeoutMs": "Download timeout",
+  "telegram.attachments.maxUploadBytes": "Largest upload",
+  "telegram.transport.ipFamily": "Network",
+  "telegram.pollWatchdogMs": "Polling watchdog",
+  "slack.enabled": "Slack",
+  "slack.allowedChannelIds": "Allowed channels",
+  "slack.allowAllChannels": "Channel audience",
+  "slack.botUserIds": "Bot user IDs",
+  "slack.mentionTextAliases": "Mention aliases",
+  "slack.stripMentionText": "Strip mention text",
+  "slack.unfurlLinks": "Unfurl links",
+  "slack.unfurlMedia": "Unfurl media",
+  "slack.resolveUserNames": "Resolve user names",
+  "slack.resolveChannelNames": "Resolve channel names",
+  "slack.threadContext.enabled": "Thread context",
+  "slack.threadContext.maxMessages": "Messages",
+  "slack.threadContext.requestLimit": "Requests",
+  "slack.threadContext.timeoutMs": "Timeout",
+  "slack.threadContext.includeBotMessages": "Include bot messages",
+  "slack.shortcuts": "Shortcuts",
+  "slack.homeTab.enabled": "Home tab",
+  "slack.homeTab.headerText": "Header text",
+  "slack.homeTab.buttons": "Home buttons",
+  "slack.heartbeatIntervalMs": "Heartbeat interval",
+  "slack.heartbeatTimeoutMs": "Heartbeat timeout",
+  "slack.reconnectInitialBackoffMs": "Initial reconnect delay",
+  "slack.reconnectMaxBackoffMs": "Maximum reconnect delay",
+  "slack.reconnectStabilityMs": "Reconnect stability",
+  "slack.reconnectStartupGraceMs": "Reconnect startup grace",
+  "slack.drainDeadlineMs": "Shutdown deadline",
 };
 const inlineUngrantable = (name: string) => INLINE_SUBAGENT_UNGRANTABLE.some((denied) => denied.toLowerCase() === name.toLowerCase());
 const choices: Readonly<Record<string, string>> = { native: "Native sandbox", off: "Off", none: "No network", localhost: "This machine only",
   allowlist: "Listed hosts", all: "Any host", "fail-closed": "Stop the command", "unsafe-host-process": "Run on the host, unprotected", "cua-driver": "CuaDriver", never: "Never", auto: "Automatic", process: "Per agent process", host: "Shared across the host",
+  any: "Every message", mention: "Mentions and replies", listen: "Mentions and replies, reading what came between", inherit: "Same as the group",
   ollama: "Ollama", lmstudio: "LM Studio", openai_compat: "OpenAI-compatible" };
 const reasons: Record<SettingsV2Unavailable["code"], string> = {
   "path-platform-unsupported": "Path editing isn’t available on Windows. The console can’t verify path ownership on this host.",
@@ -57,10 +106,18 @@ const reasons: Record<SettingsV2Unavailable["code"], string> = {
   "credential-bound": "Locked while a key is bound. Detach it in the owner terminal and restart before changing the address.",
   "opaque-value": "This saved value can’t be safely represented here. Edit it in the agent folder.",
   "collection-too-large": "This saved list exceeds the editor’s limit. It stays intact; edit it in the agent folder.",
+  "environment": "Set by the environment.",
+  "needs-token": "Needs a bot token. Store it here before turning Telegram on.",
+  "needs-both-tokens": "Needs both tokens. Store a bot token and an app token before turning Slack on.",
+  "needs-audience": "Choose who can talk to the agent. An empty list lets no one in; it never means everyone.",
+  "setup-unfinished": "Token setup is unfinished. Review setup before turning this channel on or off.",
+  "save-not-confirmed": "The token save was not confirmed. Review setup; don’t enter the token again yet.",
 };
 const rowLabels: Record<string, string> = {
   name: "Name", alias: "Alias", model: "Model", description: "Description", promptPath: "Prompt file", effort: "Effort",
   allowedTools: "Allowed tools", disallowedTools: "Blocked tools", mcpServers: "MCP servers", maxTurns: "Turn limit",
+  chatId: "Chat ID", topicId: "Topic number", groupMode: "In this topic, answer", command: "Command", callbackId: "Callback ID",
+  actionId: "Action ID", label: "Label", channelId: "Posts to", ackText: "First reply", threadReply: "Reply in thread", prompt: "Prompt",
   timeoutMs: "Timeout", context1M: "Context", sourceId: "Agent",
 };
 const bytes = (value: string) => new TextEncoder().encode(value).length;
@@ -73,8 +130,8 @@ function textDraft(input: HTMLInputElement): string | number | undefined {
 const Select = ({ className, ...props }: ComponentProps<"select">) => <SelectWrap><select {...props} className={`cap-drawn cap-select${className ? ` ${className}` : ""}`} /></SelectWrap>;
 const Text = ({ className, ...props }: ComponentProps<"input">) => <label className={`cap-tap${props.type === "number" ? "" : " cap-text-wrap"}`} onClick={activateBand}>
   <input {...props} className={`cap-drawn cap-input${props.type === "number" ? " is-number" : ""}${className ? ` ${className}` : ""}`} /></label>;
-const More = ({ title, count, children }: { readonly title: string; readonly count: string; readonly children: ReactNode }) => <details className="cap-manual cap-editor-more cap-v2-advanced">
-  <summary><Icon name="chevron" size={12} className="cap-tree-chevron" />{title} <small>{count}</small></summary>{children}</details>;
+const More = ({ title, count, children, summaryId }: { readonly summaryId?: string; readonly title: string; readonly count: string; readonly children: ReactNode }) => <details className="cap-manual cap-editor-more cap-v2-advanced">
+  <summary id={summaryId}><Icon name="chevron" size={12} className="cap-tree-chevron" />{title} <small>{count}</small></summary>{children}</details>;
 const Reason = ({ text }: { readonly text: string }) => { const cut = text.indexOf(". "); return cut < 0 ? <strong>{text}</strong> : <><strong>{text.slice(0, cut + 1)}</strong>{" "}{text.slice(cut + 2)}</>; };
 function Checkbox({ id, value, disabled, describe, defaultOn = false, set }: { readonly id: string; readonly value?: unknown; readonly disabled: boolean;
   readonly describe?: string; readonly defaultOn?: boolean; readonly set: (value: boolean) => void }) {
@@ -108,19 +165,32 @@ function Duration({ id, label, value, defaultMs, disabled, describe, set }: { re
     </Select>
   </div>;
 }
+function Megabytes({ attrs, value, set }: { readonly attrs: ComponentProps<"input">; readonly value?: unknown; readonly set: (value: number | undefined) => void }) {
+  const [typing, type] = useState<string>();
+  const rendered = typeof value === "number" ? (value / 1_000_000).toFixed(6).replace(/\.?0+$/u, "") : "";
+  return <div className="cap-duration"><Text {...attrs} inputMode="decimal" maxLength={16} placeholder="Default" value={typing ?? rendered} onBlur={() => type(undefined)} onChange={(event) => {
+    const raw = event.currentTarget.value;
+    if (raw === "") { type(undefined); set(undefined); return; }
+    if (!/^\d+(?:\.\d{0,6})?$/u.test(raw)) return;
+    type(raw);
+    const [mb, fraction = ""] = raw.split(".");
+    const bytes = Number(mb) * 1_000_000 + Number(fraction.padEnd(6, "0"));
+    if (Number.isSafeInteger(bytes) && bytes > 0) set(bytes);
+  }} /><span>MB</span></div>;
+}
 const defaultLabels: Partial<Record<SettingsV2Field, string>> = { "subagents.maxConcurrent": "5", "subagents.maxPerTurn": "20", "subagents.maxTurns": "100",
   "sandbox.network.mode": "No network", "sandbox.fallback": "Stop the command", "tools.computerUse.backend": "Off", "tools.web.coordination": "Per agent process", "tools.web.fetch.render": "Never",
   "tools.web.fetch.browserCommand": "agent-browser", "tools.web.search.maxRequestsPerRun": "4", "tools.web.search.codex.model": "gpt-5.6-luna",
   "tools.web.search.ollama.baseUrl": "http://127.0.0.1:11434", "providers.piNative.cacheRetention": "Long" };
 const durationDefaults: Partial<Record<SettingsV2Field, number>> = { "subagents.timeoutMs": 14_400_000, "subagents.instances.idleTtlMs": 86_400_000, "subagents.commandTimeoutMs": 1_800_000,
   "tools.mcpCallTimeoutMs": 120_000, "tools.mcpCallMaxTotalTimeoutMs": 2_700_000 };
-function Tokens({ value, set, options, noun, disabled, describe, ineffective }: { readonly value: readonly string[]; readonly set: (value: readonly string[]) => void;
-  readonly options?: readonly string[]; readonly ineffective?: (name: string) => boolean; readonly noun: string; readonly disabled: boolean; readonly describe?: string }) {
+function Tokens({ value, set, options, noun, disabled, describe, ineffective, accepts }: { readonly value: readonly string[]; readonly set: (value: readonly string[]) => void;
+  readonly options?: readonly string[]; readonly accepts?: (name: string) => boolean; readonly ineffective?: (name: string) => boolean; readonly noun: string; readonly disabled: boolean; readonly describe?: string }) {
   const [entry, setEntry] = useState("");
   const [announcement, announce] = useState("");
   const id = useId();
   const add = (name: string) => {
-    if (!name || bytes(name) > 512 || value.includes(name) || value.length >= SETTINGS_V2_MAX_ROWS) return;
+    if (!name || accepts?.(name) === false || bytes(name) > 512 || value.includes(name) || value.length >= SETTINGS_V2_MAX_ROWS) return;
     set([...value, name]); setEntry(""); announce(`${name} added. ${value.length + 1} entries.`);
   };
   const remaining = options?.filter((name) => !value.includes(name));
@@ -139,7 +209,7 @@ function Tokens({ value, set, options, noun, disabled, describe, ineffective }: 
       <option value="">Add a {noun}…</option>{remaining.map((name) => <option key={name}>{name}</option>)}
     </Select> : <div className="cap-token-entry"><Text id={id} aria-label={`Add a ${noun}`} placeholder={`Add a ${noun}`} value={entry} maxLength={512}
       disabled={disabled || value.length >= SETTINGS_V2_MAX_ROWS} onChange={(event) => { if (bytes(event.currentTarget.value) <= 512) setEntry(event.currentTarget.value); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add(entry.trim()); } }} />
-      <button type="button" className="settings-button cap-drawn" disabled={disabled || !entry.trim() || value.includes(entry.trim()) || value.length >= SETTINGS_V2_MAX_ROWS} onClick={() => { add(entry.trim()); document.getElementById(id)?.focus(); }}>Add</button></div>}
+      <button type="button" className="settings-button cap-drawn" disabled={disabled || !entry.trim() || accepts?.(entry.trim()) === false || value.includes(entry.trim()) || value.length >= SETTINGS_V2_MAX_ROWS} onClick={() => { add(entry.trim()); document.getElementById(id)?.focus(); }}>Add</button></div>}
     {options !== undefined && value.some((name) => !ineffective?.(name) && !options.includes(name)) && <p className="settings-row-note">Unrecognized entries stay as written until you remove them.</p>}
     <span className="sr-only" role="status">{announcement}</span>
   </div>;
@@ -148,7 +218,7 @@ const strings = (raw: unknown): readonly string[] => Array.isArray(raw) ? raw.fi
 const collection = (raw: SettingsV2Value): readonly SettingsV2Row[] => raw.state === "value" && Array.isArray(raw.value) ? raw.value as readonly SettingsV2Row[] : [];
 const scalar = (raw: SettingsV2Value): SettingsV2Scalar | undefined => raw.state === "value" ? raw.value as SettingsV2Scalar : undefined;
 
-function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: { readonly label: string; readonly field: SettingsV2Projection; readonly snapshot: SettingsV2Snapshot;
+function Rows({ field, snapshot, editor, catalog, label, disabled, describe, topicChats }: { readonly topicChats?: readonly string[] | undefined; readonly label: string; readonly field: SettingsV2Projection; readonly snapshot: SettingsV2Snapshot;
   readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly disabled: boolean; readonly describe?: string }) {
   const id = useId();
   const [opened, setOpened] = useState<string>();
@@ -158,7 +228,13 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
   if (!settingsV2Rows(type)) return null;
   const profile = field.id === "subagents.definitions";
   const peers = field.id === "peers";
-  const singular = profile ? "profile" : peers ? "peer" : "model choice";
+  const channelRow = field.id === "telegram.topics" ? { singular: "topic", key: "topicId", note: "A topic can answer differently from its group. It never lets a chat in." }
+    : field.id === "telegram.commands" ? { singular: "command", key: "command", note: "Shown in Telegram's menu in this order." }
+    : field.id === "slack.shortcuts" ? { singular: "shortcut", key: "callbackId", note: "Each one starts work from Slack’s shortcut menu." }
+    : field.id === "slack.homeTab.buttons" ? { singular: "button", key: "actionId", note: "Shown in this order." } : undefined;
+  const flatTopic = channelRow?.key === "topicId";
+  const expandable = profile || channelRow !== undefined && !flatTopic;
+  const singular = channelRow?.singular ?? (profile ? "profile" : peers ? "peer" : "model choice");
   const stored = collection(field.saved);
   const originals = new Map(stored.map((row) => [row.handle, row.cells]));
   const draft = editor.expanded[field.id];
@@ -187,25 +263,36 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
   const List = type.ordered ? "ol" : "ul";
   const cancelled = stored.filter((row) => !rows.some(({ handle }) => row.handle === handle));
   return <section className="cap-list" aria-label={expandedLabels[field.id]} aria-describedby={describe}>
-    {!peers && <header><strong>{expandedLabels[field.id]} <small>{rows.length}</small></strong><span className="settings-row-note">{profile ? `Named helpers ${label} can start.` : `Shown in this order when ${label} delegates.`}</span></header>}
+    {!peers && <header><strong>{expandedLabels[field.id]} <small>{rows.length}</small></strong><span className="settings-row-note">{channelRow?.note ?? (profile ? `Named helpers ${label} can start.` : `Shown in this order when ${label} delegates.`)}</span></header>}
     <List>
       {rows.map((row, index) => {
         const key = rowKey(row, index);
         const cells = renderCells(row);
         const alias = cells.alias ?? cells.name;
         const model = typeof cells.model === "string" ? cells.model : "Same as agent";
-        const name = typeof alias === "string" && alias ? alias : profile ? "New profile" : peers ? "New peer" : row.handle === undefined ? "New model choice" : model;
+        const channelName = channelRow && (cells.label ?? cells[channelRow.key]);
+        const name = channelRow ? (channelName == null ? `New ${singular}` : `${flatTopic ? "Topic " : channelRow.key === "command" && !String(channelName).startsWith("/") ? "/" : ""}${String(channelName)}`) : typeof alias === "string" && alias ? alias : profile ? "New profile" : peers ? "New peer" : row.handle === undefined ? "New model choice" : model;
         const open = opened === key;
         const saved = row.handle !== undefined;
         const offline = peers && saved && typeof cells.sourceId === "string" && !snapshot.peers.includes(cells.sourceId);
         const cell = (name: string, keyType: string | readonly string[]) => {
           const item = cells[name];
           const controlId = `${id}-${key}-${name}`;
-          const immutable = saved && (name === "alias" || (name === "name" && originals.get(row.handle ?? "")?.name !== undefined));
+          const immutable = saved && (name !== "topicId" && name === channelRow?.key || name === "alias" || (name === "name" && originals.get(row.handle ?? "")?.name !== undefined));
           let control: ReactNode;
           if (immutable) control = <span><code>{String(item)}</code><small className="settings-row-note"> Fixed after save. To rename, add a new {singular} and remove this one.</small></span>;
+          else if (name === "chatId" && topicChats !== undefined) control = <Select id={controlId} disabled={disabled} value={typeof item === "string" ? item : ""}
+            onChange={(event) => handleCell(index, name, event.currentTarget.value || null)}>
+            <option value="">Choose a listed chat</option>
+            {typeof item === "string" && !topicChats.includes(item) && <option value={item}>{item} · not listed</option>}
+            {topicChats.map((chat) => <option value={chat} key={chat}>{chat}</option>)}
+          </Select>;
+          else if (name === "threadReply") control = <Checkbox id={controlId} value={item ?? undefined} disabled={disabled} set={(v) => handleCell(index, name, v)} />;
+          else if (name === "prompt") control = <textarea id={controlId} rows={3} disabled={disabled} value={typeof item === "string" ? item : ""} maxLength={SETTINGS_V2_PROMPT_BYTES}
+            placeholder={typeof item === "object" && item !== null ? "Saved prompt is hidden. Enter text to replace it." : "Write the instructions"}
+            onChange={(event) => { if (bytes(event.currentTarget.value) <= SETTINGS_V2_PROMPT_BYTES) handleCell(index, name, event.currentTarget.value || null); }} />;
           else if (typeof keyType !== "string") control = <Select id={controlId} disabled={disabled} value={typeof item === "string" ? item : ""}
-            onChange={(event) => handleCell(index, name, event.currentTarget.value || null)}><option value="">Default</option>{keyType.map((choice) => <option key={choice}>{choice}</option>)}</Select>;
+            onChange={(event) => handleCell(index, name, event.currentTarget.value || null)}><option value="">Default</option>{keyType.map((choice) => <option key={choice} value={choice}>{choices[choice] ?? choice}</option>)}</Select>;
           else if (keyType === "tools" || keyType === "servers") control = <Tokens noun={keyType === "tools" ? "tool" : "server"} value={strings(item)}
             options={keyType === "tools" ? snapshot.knownTools.filter((tool) => !["Agent", "AgentManage"].includes(tool)) : snapshot.mcpServers.map(({ name }) => name)}
             disabled={disabled} set={(list) => handleCell(index, name, list)} />;
@@ -221,7 +308,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
           else if (keyType === "boolean") control = <Select id={controlId} disabled={disabled} value={item == null ? "" : String(item)} onChange={(event) => handleCell(index, name, event.currentTarget.value === "" ? null : event.currentTarget.value === "true")}>
             <option value="">Default context</option><option value="false">Standard</option><option value="true">1M</option></Select>;
           else if (keyType === "duration") control = <Duration id={controlId} label={rowLabels[name] ?? name} value={item ?? undefined} disabled={disabled} set={(ms) => handleCell(index, name, ms ?? null)} />;
-          else control = <Text id={controlId} disabled={disabled || (name === "promptPath" && field.promptPathUnavailable !== undefined)} type={keyType === "integer" ? "number" : "text"} value={typeof item === "number" || typeof item === "string" ? item : ""}
+          else control = <Text id={controlId} disabled={disabled || (name === "promptPath" && field.promptPathUnavailable !== undefined)} type={keyType === "integer" || keyType === "positive" ? "number" : "text"} value={typeof item === "number" || typeof item === "string" ? item : ""}
             maxLength={keyType === "id" ? 40 : 512} min={0} step={1} placeholder={keyType === "id" ? rowLabels[name] : ""}
             onChange={(event) => {
               const next = textDraft(event.currentTarget);
@@ -237,8 +324,9 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
         const advancedSet = ["disallowedTools", "mcpServers", "maxTurns", "timeoutMs"].filter((key) => cells[key] != null).length;
         return <li id={`${id}-${key}-row`} key={key} data-dirty={!saved || Object.keys(row.cells).length > 0 || (type.ordered && stored[index]?.handle !== row.handle) || undefined}>
           <div className="cap-item-row" data-open={open || undefined}>
-            <div className="cap-item-id">{profile ? <button id={`${id}-${key}-open`} type="button" className="settings-button is-ghost" aria-expanded={open} onClick={() => setOpened(open ? undefined : key)}><Icon name="chevron" size={12} />{name}</button> : <><small aria-hidden="true">{type.ordered ? index + 1 : ""}</small>{name}</>}</div>
-            <div className="cap-item-summary">{profile ? <>{typeof cells.model === "string" ? <ModelName model={cells.model} catalog={catalog} /> : model}<small> · {typeof cells.effort === "string" ? cells.effort : "Default effort"} · {strings(cells.allowedTools).length || "Default"} tools</small></>
+            <div className="cap-item-id">{expandable ? <button id={`${id}-${key}-open`} type="button" className="settings-button is-ghost" aria-expanded={open} onClick={() => setOpened(open ? undefined : key)}><Icon name="chevron" size={12} />{name}</button> : <><small aria-hidden="true">{type.ordered ? index + 1 : ""}</small>{name}</>}</div>
+            <div className="cap-item-summary">{channelRow ? flatTopic ? Object.entries(type.keys).map(([field, kind]) => cell(field, kind))
+              : typeof cells.description === "string" ? cells.description : (cells.channelId == null ? "Posts where it was started" : `Posts to ${String(cells.channelId)}`) : profile ? <>{typeof cells.model === "string" ? <ModelName model={cells.model} catalog={catalog} /> : model}<small> · {typeof cells.effort === "string" ? cells.effort : "Default effort"} · {strings(cells.allowedTools).length || "Default"} tools</small></>
               : peers ? <>{!saved && cell("alias", "id")}{cell("sourceId", "peer")}</> : <>{!saved && cell("name", "id")}{cell("model", "model")}{cell("context1M", "boolean")}</>}</div>
             <span className="cap-item-state">{!saved ? "New" : offline ? "Offline" : undefined}</span>
             <div className="cap-item-actions cap-route-actions">{type.ordered && [-1, 1].map((delta) => <button key={delta} id={`${id}-${key}-move-${delta}`} type="button" className="settings-button is-ghost cap-drawn" data-move={delta}
@@ -251,6 +339,9 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
                 onClick={() => { persist(rows.filter((_, i) => i !== index)); announce(`${name} removed.${saved ? " Restore is available until you save." : ""}`); saved ? focus(key, "restore") : focus("add", "add"); }}><Icon name="close" size={14} strokeWidth={2} /></button></div>
           </div>
           {offline && <p className="settings-row-note cap-item-reason">Kept as configured; {label} can’t reach it until it is back.</p>}
+          {channelRow && expandable && open && <div className="cap-item-body">{Object.entries(type.keys).map(([key, kind]) => cell(key, kind))}
+            {cells.threadReply === true && !cells.ackText && <p className="settings-row-note" role="status">Set First reply before choosing Reply in thread.</p>}
+          </div>}
           {profile && open && <div className="cap-item-body">
             {cell("name", "id")}{cell("description", "text")}
             <div className="cap-v2-cell"><label htmlFor={`${id}-${key}-prompt-source`}>Prompt source</label><Select id={`${id}-${key}-prompt-source`} disabled={disabled}
@@ -268,11 +359,12 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
         </li>;
       })}
       {cancelled.map((row) => {
-        const name = String(row.cells.name ?? row.cells.alias ?? row.cells.model ?? singular);
+        const name = String(row.cells.name ?? row.cells.alias ?? row.cells.model ?? (channelRow ? row.cells.label ?? row.cells[channelRow.key] : undefined) ?? singular);
         return <li data-dirty className="cap-item-row is-removed" key={row.handle}><s>{name}</s><span>Removed</span><button id={`${id}-${row.handle}-restore`} type="button" className="settings-button cap-drawn" aria-label={`Restore ${name}`} disabled={disabled} onClick={() => {
           const rowIndex = stored.indexOf(row), next = [...rows];
           const before = next.findIndex(({ handle }) => stored.findIndex((entry) => handle === entry.handle) > rowIndex);
-          next.splice(before < 0 ? next.length : before, 0, { handle: row.handle, cells: {} }); persist(next); announce(`${name} restored.`); if (profile) focus(row.handle, "open");
+          next.splice(before < 0 ? next.length : before, 0, { handle: row.handle, cells: {} }); persist(next); announce(`${name} restored.`); if (expandable) focus(row.handle, "open");
+          else if (flatTopic) focus(row.handle, "topicId");
           else if (peers) focus(row.handle, "sourceId");
           else requestAnimationFrame(() => document.getElementById(`${id}-${row.handle}-row`)?.querySelector<HTMLElement>("[data-slot=model-selector-trigger]")?.focus());
         }}>Restore</button></li>;
@@ -280,7 +372,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe }: {
     </List>
     <button id={`${id}-add-add`} type="button" className="settings-button is-ghost cap-drawn cap-add-trigger" disabled={disabled || rows.length >= SETTINGS_V2_MAX_ROWS} onClick={() => {
       const key = `new-${rows.length}`; persist([...rows, { cells: {} }]); setOpened(key); announce(`${singular} added. ${rows.length + 1} entries.`);
-      focus(key, peers ? "alias" : "name");
+      focus(key, channelRow?.key ?? (peers ? "alias" : "name"));
     }}><Icon name="new" size={14} />Add {singular}</button>
     <span className="sr-only" role="status">{announcement}</span>
   </section>;
@@ -481,8 +573,8 @@ export function SandboxSummary({ value, label, preview = false }: { readonly val
   return <div className="cap-v2-cell cap-effective" role="status"><strong>{preview ? "After restart" : "In effect"}</strong><div><strong className="cap-live" data-effect={value.effective}><i aria-hidden="true" />{effective}</strong>
     <p className="settings-row-note">{explanation}</p></div></div>;
 }
-export function ExpandedCapability({ capability, snapshot, editor, catalog, label, memoryMode, jump, providerLink }: { readonly capability: SettingsV2Capability; readonly snapshot: SettingsV2Snapshot;
-  readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string; readonly memoryMode?: string; readonly jump: (target: NonNullable<SettingsV2Unavailable["target"]>) => void; readonly providerLink?: ReactNode }) {
+export function ExpandedCapability({ capability, snapshot, editor, catalog, label, memoryMode, jump, providerLink, channelKeys }: { readonly capability: SettingsV2Capability; readonly snapshot: SettingsV2Snapshot;
+  readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string; readonly memoryMode?: string; readonly jump: (target: NonNullable<SettingsV2Unavailable["target"]>) => void; readonly providerLink?: ReactNode; readonly channelKeys?: ReactNode }) {
   const [toolSelection, setToolSelection] = useState(false);
   const fields = snapshot.fields.filter((field) => SETTINGS_V2_FIELDS[field.id][1] === capability);
   const resolved = (id: SettingsV2Field) => {
@@ -496,23 +588,36 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
   const protectedOff = (resolved("sandbox.mode") ?? snapshot.sandbox?.configured) === "off";
   const network = resolved("sandbox.network.mode");
   const backend = resolved("tools.computerUse.backend");
+  const channel = capability === "telegram" || capability === "slack" ? capability : undefined;
+  const allField = channel === "telegram" ? "telegram.allowAllChats" : "slack.allowAllChannels";
+  const audienceField = channel === "telegram" ? "telegram.allowedChatIds" : "slack.allowedChannelIds";
+  const all = resolved(allField) === true;
+  const audience = strings(resolved(audienceField));
+  const [quietDraft, setQuietDraft] = useState<boolean>();
+  const [reactionSelection, setReactionSelection] = useState(false);
+  const quietFields = ["telegram.quietHours.start", "telegram.quietHours.end", "telegram.quietHours.timezone"] as const;
+  const quiet = quietDraft ?? quietFields.some((id) => resolved(id) !== undefined);
+  const activation = snapshot.channelSetup?.activation;
   const locked = !editor.canSubmit || editor.saving || editor.flight !== undefined || editor.drift;
   const render = (field: SettingsV2Projection) => {
     const id = field.id, kind = SETTINGS_V2_FIELDS[id][2], value = resolved(id);
     const controlId = `agent-setting-${id}`;
     const helpId = `${controlId}-reason`;
     const protectedControl = id.startsWith("sandbox.") && id !== "sandbox.mode" && id !== "sandbox.fallback";
-    const unavailable = protectedControl ? protectedOff ? { code: "protection-off" as const } : field.unavailable?.code === "protection-off" ? undefined : field.unavailable : field.unavailable;
+    const authoredUnavailable = field.unavailable?.code === "needs-audience" && (all || audience.length > 0) ? undefined : field.unavailable;
+    const unavailable = protectedControl ? protectedOff ? { code: "protection-off" as const } : field.unavailable?.code === "protection-off" ? undefined : field.unavailable : authoredUnavailable;
     const renderUnsupported = id === "tools.web.fetch.render" && unavailable?.code === "path-platform-unsupported";
     const disabled = locked || unavailable !== undefined && !renderUnsupported;
     const repeated = unavailable !== undefined && ((unavailable.code === "protection-off" && id !== "sandbox.network.mode") || (unavailable.code === "desktop-unavailable" && id !== "tools.computerUse.backend"));
     const reason = unavailable === undefined || repeated ? undefined : <p id={helpId} className="settings-row-note cap-v2-reason"><Reason text={renderUnsupported ? "Automatic rendering is unavailable on Windows. The console can’t verify the browser command on this host." : reasons[unavailable.code]} />
       {unavailable.code === "needs-bujo" && memoryMode && ` Memory is set to ${memoryMode}.`}
+      {field.environment && <> <code>{field.environment}</code> wins over the config file. Change it in the owner terminal.</>}
+      {id === `${channel}.enabled` && activation && <button className="cap-revert" type="button" onClick={() => document.getElementById(`channel-${channel}-${activation.target}`)?.focus()}>Go to {activation.target === "bot" ? "Bot token" : activation.target === "app" ? "App token" : activation.target === "audience" ? "Audience" : "Review setup"}</button>}
       {field.saved.state === "oversized" && ` ${field.saved.count} entries retained.`}
       {"target" in unavailable && unavailable.target !== undefined && <button className="cap-revert" type="button" onClick={() => jump(unavailable.target!)}>Go to {unavailable.target === "memory" ? "Memory" : expandedTitles[unavailable.target]}</button>}</p>;
     const set = (next: SettingsV2Scalar | undefined) => editor.changeExpanded(id, next === undefined ? { kind: "unset", field: id } : { kind: "set", field: id, value: next });
     if (id === "providers") return <div key={id} id={controlId}><ProviderRows field={field} editor={editor} disabled={disabled} providerLink={providerLink} label={label} />{reason}</div>;
-    if (settingsV2Rows(kind)) return <div id={controlId} key={id}><Rows field={field} snapshot={snapshot} editor={editor} catalog={catalog} label={label} disabled={disabled} describe={unavailable && helpId} />{reason}</div>;
+    if (settingsV2Rows(kind)) return <div id={controlId} key={id}><Rows field={field} snapshot={snapshot} editor={editor} catalog={catalog} label={label} disabled={disabled} describe={unavailable && helpId} topicChats={all ? undefined : audience} />{reason}</div>;
     if (id === "tools.web.search.backend" || id === "tools.web.fetch.provider") return <div id={controlId} key={id}>
       <WebChain id={id} allowed={SETTINGS_V2_FIELDS[id][2].chain} selected={value === undefined ? id === "tools.web.search.backend" ? ["parallel", "ollama"] : ["local"] : strings(value)}
         disabled={disabled} isDefault={value === undefined} dirty={editor.expanded[id] !== undefined} set={set} revert={() => editor.changeExpanded(id)} />{reason}</div>;
@@ -525,14 +630,40 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
       : id === "tools.web.search.ollama.baseUrl" ? "Use the exact https://ollama.com origin for hosted search. Save it before adding a key."
       : id === "tools.web.fetch.render" ? "Automatic rendering can run page scripts. Requires Local in the provider chain."
       : id === "tools.web.fetch.browserCommand" ? "One bare executable name or absolute path. No arguments." : undefined;
-    const note = webNote ?? (offDraft ? (snapshot.sandbox?.retainedJobs ?? 0) > 0
+    const channelNote = id === "telegram.groupMode" ? "Direct chats and commands always get an answer."
+      : id === "slack.threadContext.enabled" ? "Earlier messages in the thread are sent to the model." : undefined;
+    const note = channelNote ?? webNote ?? (offDraft ? (snapshot.sandbox?.retainedJobs ?? 0) > 0
       ? "After restart, retained ProcessJobs protection still applies."
       : `After restart, commands run directly on the host with ${label}’s own permissions.`
       : id.startsWith("tools.filesystem") ? `Relative paths start at ${label}’s agent folder.` : id === "sandbox.denyWrite" ? "Use absolute paths or patterns from the workspace. Deny rules win over write access. An empty list uses the defaults."
       : protectedControl && kind === "folders" ? "Relative paths start at the workspace." : id === "tools.computerUse.command" ? "One bare executable name or absolute path. No arguments."
         : id === "tools.mcpConfigPath" ? "Attach an existing trusted file. Server commands and credentials stay in that file."
           : id === "tools.disallowedTools" ? "Blocked tools stay blocked, whatever is allowed above." : undefined);
-    if (id === "tools.allowedTools") {
+    if (channel && id === audienceField) {
+      const allProjection = fields.find((field) => field.id === allField);
+      body = <><Select {...attrs} id={`channel-${channel}-audience`} aria-label={expandedLabels[id]} disabled={disabled || allProjection?.unavailable !== undefined} value={all ? "all" : "listed"}
+        onChange={(event) => editor.changeExpanded(allField, { kind: "set", field: allField, value: event.currentTarget.value === "all" })}>
+        <option value="listed">Listed {channel === "telegram" ? "chats" : "channels"}</option><option value="all">All {channel === "telegram" ? "chats" : "channels"}</option></Select>
+        <div className={all ? "cap-audience-kept" : undefined}><Tokens noun={channel === "telegram" ? "chat ID" : "channel ID"}
+          value={audience} disabled={disabled || all} set={set} accepts={(value) => channel === "telegram" ? /^-?[1-9]\d{0,15}$/u.test(value) : /^[A-Za-z0-9]{1,64}$/u.test(value) && !audience.some((item) => item.toLowerCase() === value.toLowerCase())} /></div>
+        <p className="settings-row-note" aria-live="polite">{all ? <><strong>Anyone who finds the bot can talk to {label}.</strong> The {audience.length} listed IDs are kept for switching back.</>
+          : audience.length ? `Only these ${channel === "telegram" ? "chats" : "channels"} can talk to ${label}.` : "An empty list lets no one in; it never means everyone."}</p>
+        {allProjection?.environment && <p className="settings-row-note">Set by the environment: <code>{allProjection.environment}</code>.</p>}
+        {editor.expanded[allField] && <button className="settings-button is-ghost cap-drawn" type="button" onClick={() => editor.changeExpanded(allField)}>Revert audience mode</button>}</>;
+    } else if (id === "telegram.reactions") {
+      const flags = ["working", "done", "error"];
+      const selected = strings(value);
+      body = <><Select {...attrs} value={reactionSelection ? "selected" : selected.length === 0 ? "off" : selected.length === flags.length ? "all" : "selected"}
+        onChange={(event) => { const mode = event.currentTarget.value; setReactionSelection(mode === "selected"); set(mode === "all" ? flags : mode === "off" ? [] : selected); }}>
+        <option value="off">Off</option><option value="all">All</option><option value="selected">Selected</option></Select>
+        {(reactionSelection || selected.length > 0 && selected.length < flags.length) && flags.map((flag) => <label key={flag} className="cap-tap cap-checkbox">
+          <input type="checkbox" disabled={disabled} checked={selected.includes(flag)} onChange={(event) => set(event.currentTarget.checked ? [...selected, flag] : selected.filter((item) => item !== flag))} />{flag[0]!.toUpperCase() + flag.slice(1)}</label>)}</>;
+    } else if (kind === "bytes") body = <Megabytes attrs={attrs} value={value} set={set} />;
+    else if (kind === "ip-family") body = <Select {...attrs} value={typeof value === "number" ? value : ""} onChange={(event) => set(event.currentTarget.value ? Number(event.currentTarget.value) : undefined)}>
+      <option value="">Automatic</option><option value="4">IPv4</option><option value="6">IPv6</option></Select>;
+    else if (id === "telegram.sendTools.scope" || id === "telegram.sendTools.pathScope") body = <Checkbox id={attrs.id} disabled={disabled}
+      describe={attrs["aria-describedby"]} value={value !== undefined} set={(next) => set(next ? SETTINGS_V2_FIELDS[id][2][0] : undefined)} />;
+    else if (id === "tools.allowedTools") {
       const list = strings(value);
       const mode = value === undefined ? "default" : list.includes("*") ? "all" : !list.length && !toolSelection ? "none" : "selected";
       body = <><Select {...attrs} value={mode} onChange={(event) => {
@@ -547,8 +678,8 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
     else if (typeof kind !== "string") body = "chain" in kind ? null : <Select {...attrs} value={typeof value === "string" ? value : field.saved.state === "invalid" && !editor.expanded[id] ? "invalid" : ""} onChange={(event) => set(event.currentTarget.value || undefined)}>
       {field.saved.state === "invalid" && <option value="invalid" disabled>Invalid — choose a replacement</option>}<option value="">{defaultLabel ? `Default · ${defaultLabel}` : "Default"}</option>
       {kind.map((item) => <option key={item} value={item} disabled={renderUnsupported && item === "auto"}>{id === "tools.web.fetch.render" && item === "auto" ? "When a page needs it" : choices[item] ?? item}</option>)}</Select>;
-    else if (["tools", "servers", "hosts", "folders"].includes(kind)) body = <Tokens value={strings(value).length === 0 && id === "sandbox.denyWrite" ? field.defaultTokens ?? [] : strings(value)}
-      noun={kind === "tools" ? "tool" : kind === "servers" ? "server" : kind === "hosts" ? "host" : id === "sandbox.denyWrite" ? "path" : "folder"}
+    else if (["tools", "servers", "hosts", "folders", "channel-ids", "tokens"].includes(kind)) body = <Tokens value={strings(value).length === 0 && id === "sandbox.denyWrite" ? field.defaultTokens ?? [] : strings(value)}
+      noun={kind === "channel-ids" ? "user ID" : kind === "tokens" ? "mention alias" : kind === "tools" ? "tool" : kind === "servers" ? "server" : kind === "hosts" ? "host" : id === "sandbox.denyWrite" ? "path" : "folder"}
       options={kind === "tools" ? id === "subagents.inline.allowedTools" ? snapshot.knownTools.filter((name) => !inlineUngrantable(name)) : snapshot.knownTools : kind === "servers" ? snapshot.mcpServers.filter((server) => id === "tools.mcpRequestContextServers" ? server.transport === "stdio" : server.transport !== "remote").map(({ name }) => name) : undefined}
       {...(id === "subagents.inline.allowedTools" ? { ineffective: inlineUngrantable } : {})}
       disabled={disabled} describe={unavailable && !repeated ? helpId : undefined} set={set} />;
@@ -561,14 +692,46 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
       }} />;
     if (id === "sandbox.network.allowlist" && network !== "allowlist" && !protectedOff && value === undefined) return null;
     return <div className="cap-v2-cell" id={controlId} key={id} data-dirty={editor.expanded[id] !== undefined || undefined}>
-      <label htmlFor={attrs.id}>{expandedLabels[id]}</label><div>{body}{note && <p className="settings-row-note">{note}</p>}{reason}</div>
-      {unavailable && !renderUnsupported ? unavailable.code === "protection-off" || repeated ? null : <span className="cap-v2-aside">Unavailable</span>
+      <label htmlFor={id === audienceField && channel ? `channel-${channel}-audience` : attrs.id}>{expandedLabels[id]}</label><div>{body}{note && <p className="settings-row-note">{note}</p>}{reason}</div>
+      {unavailable && !renderUnsupported ? unavailable.code === "protection-off" || repeated ? null : <span className="cap-v2-aside">{field.environment ? "Environment" : "Unavailable"}</span>
         : <div className="cap-v2-aside">{value === undefined ? <span>Default</span> : <button type="button" className="settings-button is-ghost cap-drawn" aria-label={`Use default for ${expandedLabels[id]}`} disabled={disabled} onClick={() => set(undefined)}>Use default</button>}
           {editor.expanded[id] && <button type="button" className="cap-revert" disabled={locked} onClick={() => editor.changeExpanded(id)}>Revert</button>}</div>}</div>;
   };
+  const byId = (id: SettingsV2Field) => fields.filter((field) => field.id === id).map(render);
+  const except = (excluded: readonly SettingsV2Field[]) => fields.filter(({ id }) => !excluded.includes(id)).map(render);
+  const tAdvance = ["telegram.attachments.maxBytes", "telegram.attachments.downloadTimeoutMs", "telegram.attachments.maxUploadBytes", "telegram.transport.ipFamily", "telegram.pollWatchdogMs"] as const;
+  const sMentions = ["slack.botUserIds", "slack.mentionTextAliases", "slack.stripMentionText", "slack.unfurlLinks", "slack.unfurlMedia", "slack.resolveUserNames", "slack.resolveChannelNames"] as const;
   return <div className="cap-v2" key={`${snapshot.revision}:${capability}`}>
     {capability === "sandbox" && snapshot.sandbox && <SandboxSummary value={snapshot.sandbox} label={label} />}
-    {capability === "subagents" ? <>{fields.filter(({ id }) => ["subagents.enabled", "subagents.definitions", "subagents.models"].includes(id)).map(render)}
+    {channel ? <>{byId(`${channel}.enabled`)}{channelKeys}
+      {activation?.target === "credential-setup" && <More title="Credential change not confirmed · Review setup" count="" summaryId={`channel-${channel}-credential-setup`}>
+        <p className="settings-row-note">Check that the saved tokens are the ones you intend to use. Review only changes whether the channel turns on; it never enters a token again.</p>
+        <div className="settings-row-actions"><button className="settings-button cap-drawn" type="button" disabled={locked || editor.count > 0}
+          onClick={() => void editor.reviewChanges({ kind: "credential-reconcile", card: channel, choice: "finish" })}>Finish setup</button>
+          <button className="settings-button cap-drawn" type="button" disabled={locked || editor.count > 0}
+            onClick={() => void editor.reviewChanges({ kind: "credential-reconcile", card: channel, choice: "keep-disabled" })}>Keep disabled</button></div>
+      </More>}{byId(audienceField)}
+      {channel === "telegram" ? <>{byId("telegram.groupMode")}{byId("telegram.topics")}{byId("telegram.commands")}
+        <More title="Reactions and quiet hours" count="3 settings">{byId("telegram.reactions")}
+          <div className="cap-v2-cell"><label htmlFor="telegram-quiet-mode">Quiet hours</label><Select id="telegram-quiet-mode" value={quiet ? "set" : "off"} disabled={locked} onChange={(event) => {
+            const on = event.currentTarget.value === "set"; setQuietDraft(on);
+            for (const [index, field] of quietFields.entries()) editor.changeExpanded(field, on ? { kind: "set", field, value: ["22:00", "07:00", "UTC"][index]! } : { kind: "unset", field });
+          }}><option value="off">Off</option><option value="set">Set hours</option></Select></div>
+          {quiet && quietFields.map(byId)}{byId("telegram.stripMentionText")}</More>
+        <More title="Files and projects" count="3 settings">{byId("telegram.sendTools.scope")}{byId("telegram.sendTools.pathScope")}{byId("telegram.projects.enabled")}</More>
+        <More title="Advanced" count="5 settings">{tAdvance.map(byId)}</More>
+        <div className="cap-v2-cell"><strong>API server</strong><p className="settings-row-note">Set in the agent folder. It decides where the bot token is sent.</p><Terminal /></div>
+        <div className="cap-v2-cell"><strong>Voice transcription</strong><p className="settings-row-note">Set in the agent folder. It decides where voice messages are sent.</p><Terminal /></div></>
+      : <><div className="cap-v2-cell"><label htmlFor="slack-default-channel">Default channel</label><div><Select id="slack-default-channel" value={audience[0] ?? ""}
+        disabled={locked || audience.length === 0 || fields.some(({ id, unavailable }) => id === audienceField && unavailable !== undefined)}
+        onChange={(event) => { const choice = event.currentTarget.value; editor.changeExpanded(audienceField, { kind: "set", field: audienceField, value: [choice, ...audience.filter((id) => id !== choice)] }); }}>
+        {!audience.length && <option value="">No listed channels</option>}{audience.map((id) => <option key={id}>{id}</option>)}</Select>
+        <p className="settings-row-note">Where a shortcut posts when it was not started in a channel.</p></div></div>
+        {byId("slack.threadContext.enabled")}<More title="Thread limits" count="4 settings">{fields.filter(({ id }) => id.startsWith("slack.threadContext.") && id !== "slack.threadContext.enabled").map(render)}</More>
+        {byId("slack.shortcuts")}{byId("slack.homeTab.enabled")}{byId("slack.homeTab.headerText")}{byId("slack.homeTab.buttons")}
+        <More title="Mentions, names and links" count="7 settings">{sMentions.map(byId)}</More>
+        <More title="Advanced" count="7 settings">{except(["slack.enabled", "slack.allowedChannelIds", "slack.allowAllChannels", "slack.shortcuts", "slack.homeTab.enabled", "slack.homeTab.headerText", "slack.homeTab.buttons", ...sMentions, ...fields.filter(({ id }) => id.startsWith("slack.threadContext.")).map(({ id }) => id)])}</More></>}
+    </> : capability === "subagents" ? <>{fields.filter(({ id }) => ["subagents.enabled", "subagents.definitions", "subagents.models"].includes(id)).map(render)}
       {resolved("subagents.enabled") !== true && <button className="settings-button cap-drawn" type="button" disabled={locked || editor.count > 0 || !editor.groups.some((group) => group.group === "tools")} onClick={() => void editor.reviewChanges("subagents-enable")}>Turn on delegation…</button>}
       <More title="Limits" count="6 settings">{fields.filter(({ id }) => !["subagents.enabled", "subagents.definitions", "subagents.models"].includes(id) && !id.includes(".inline.")).map(render)}</More>
       <More title="Inline helpers" count="2 settings">{fields.filter(({ id }) => id.includes(".inline.")).map(render)}</More></>
@@ -617,6 +780,14 @@ const effectCopy = (label: string) => ({
   "pricing-probe-changed": ["Check access may test a different model.", "When model prices are comparable, the check picks the lowest estimated cost. These prices don’t change what the provider bills."],
   "embedding-only-route": ["An embedding-only model is not a text route.", "It won’t appear in the text model picker."],
   "search-budget-model": ["Web search model use or request budget changes.", "This can affect usage or quota."],
+  "channel-activation": ["Channel activation changes."],
+  "group-trigger-changed": ["Telegram answers a different set of group messages."],
+  "interaction-starts-run": ["Changed interactions can start work."],
+  "attachment-budget-changed": ["Telegram’s file limits change."],
+  "channel-allow-all": ["When on, anyone who finds the bot can talk to the agent.", "The listed IDs are kept for switching back."],
+  "channel-audience-changed": ["The audience or default destination changes."],
+  "channel-context-changed": ["Slack thread context changes.", "Earlier messages may be sent to the model."],
+  "send-scope": ["Telegram’s send scope or project topic mirroring changes."],
   "other-config-restored": ["Undo also restores settings this page does not show.", "Check the file in the owner terminal if you need to see them."],
 } satisfies Record<SettingsV2Effect["code"], readonly [string, string?]>);
 export function SettingsEffects({ effects, label, undo = false, basic }: { readonly label: string; readonly effects: readonly SettingsV2Effect[]; readonly undo?: boolean;
@@ -628,12 +799,15 @@ export function SettingsEffects({ effects, label, undo = false, basic }: { reado
     {(Object.keys(headings) as (keyof typeof headings)[]).map((heading) => {
       const rows = effects.filter(({ code }) => SETTINGS_V2_EFFECTS[code][0] === heading);
       if (rows.length === 0 && !basic?.[heading]?.length) return null;
-      return <div className="cap-effect-category" key={heading}><h4>{headings[heading]}</h4><ul>{rows.map(({ code, count, order, strict }) => {
+      return <div className="cap-effect-category" key={heading}><h4>{headings[heading]}</h4><ul>{rows.map(({ code, count, order, strict, channel, names, before, after, label: parameter }) => {
         const capability = SETTINGS_V2_EFFECTS[code][1];
         const first = order?.[0];
         const lead = code === "ollama-credential-required" && strict === true ? "Web search is unavailable until a key is bound."
           : first === undefined ? copy[code][0] : `${code === "search-audience" ? "Search queries" : "Fetch URLs"} go to ${settingsV2WebBackendLabel(first)}${order!.length > 1 ? " first" : ""}.`;
-        return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map(settingsV2WebBackendLabel).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" ? "Config file" : expandedTitles[capability]}</small></li>;
+        if (channel) return <li key={`${code}:${channel}`}><strong>{code === "channel-activation" ? `${expandedTitles[channel]} turns ${after === "On" ? "on" : "off"}.` : lead}</strong>
+          {copy[code][1] ? ` ${copy[code][1]}` : ""}{count === undefined ? "" : ` (${count})`}{names?.length ? ` ${names.join(", ")}.` : ""}
+          {before !== undefined && after !== undefined && code !== "channel-activation" ? ` ${parameter ? `${parameter}: ` : ""}${before} → ${after}.` : ""} <small>{expandedTitles[channel]}</small></li>;
+        return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map(settingsV2WebBackendLabel).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" || capability === "channels" ? "Config file" : expandedTitles[capability]}</small></li>;
       })}{basic?.[heading]?.map((row, i) => <li key={i}>{row}</li>)}</ul></div>;
     })}</section>;
 }
@@ -650,6 +824,14 @@ export const expandedIssueText: Record<SettingsV2Issue["code"], string> = {
   "credential-bound": "Locked while a key is bound. Detach it in the owner terminal and restart before changing its destination. Credential changes cannot be undone here.",
   "route-stranded": "A configured text route would become unavailable. Select a compatible loaded route first or include its replacement in this review.",
   "opaque-row": "This row has settings the console can’t safely replace or remove. Keep it or edit it in the agent folder.",
+  "environment": "Set by the environment.",
+  "needs-token": "Needs a bot token. Store it here before turning Telegram on.",
+  "needs-both-tokens": "Needs both tokens. Store a bot token and an app token before turning Slack on.",
+  "needs-audience": "Choose who can talk to the agent. An empty list lets no one in; it never means everyone.",
+  "setup-unfinished": "Token setup is unfinished. Review setup before turning this channel on or off.",
+  "save-not-confirmed": "The token save was not confirmed. Review setup; don’t enter the token again yet.",
+  "topic-chat": "Enter a valid chat ID. In Listed chats, the chat must be on the allowed list.",
+  "thread-reply-needs-ack": "Set First reply before choosing Reply in thread.",
 };
 function RowFacts({ row, catalog }: { readonly row: SettingsV2ModelRow; readonly catalog: SettingsCatalog }) {
   const facts = Object.entries(row.cells).filter(([key]) => !["name", "alias", "id"].includes(key));

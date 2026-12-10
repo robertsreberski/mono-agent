@@ -163,6 +163,47 @@ export async function loadSlackAdapterConfig(
 ): Promise<SlackAdapterConfig> {
   const json = input.json ?? (input.jsonPath === undefined ? {} : (await readSettingsJson(input.jsonPath)).json);
   const env = layerSlackJsonOntoEnv(json, input.env);
+  const base = readSlackBase(env);
+  const { enabled, allowedChannelIds, allowAllChannels } = base;
+
+  // A disabled channel never validates its credentials: the status surface reads
+  // it as "disabled", not "waiting for config". Only an enabled channel demands
+  // its tokens (a missing token then becomes a real "waiting" reason).
+  if (!enabled) {
+    return {
+      ...base,
+      botToken: "",
+      appToken: "",
+      shortcuts: [],
+      homeTab: { enabled: false, buttons: [] },
+      threadContext: readSlackThreadContext(env),
+    };
+  }
+
+  const botToken = readRequired(env.MONO_AGENT_SLACK_BOT_TOKEN, "MONO_AGENT_SLACK_BOT_TOKEN", missingConfig);
+  const appToken = readRequired(env.MONO_AGENT_SLACK_APP_TOKEN, "MONO_AGENT_SLACK_APP_TOKEN", missingConfig);
+
+  if (!allowAllChannels && allowedChannelIds.length === 0) {
+    throw missingConfig(
+      "Slack adapter requires MONO_AGENT_SLACK_ALLOWED_CHANNEL_IDS or MONO_AGENT_SLACK_ALLOW_ALL_CHANNELS=true.",
+      { env: "MONO_AGENT_SLACK_ALLOWED_CHANNEL_IDS" },
+    );
+  }
+
+  return { ...base, botToken, appToken, ...readSlackStructure(json, env) };
+}
+
+/** Parse editable channel structure without requiring or returning credentials. */
+export function parseSlackAdapterStructure(
+  json: SettingsJson,
+  environment: Record<string, string | undefined>,
+): Omit<SlackAdapterConfig, "botToken" | "appToken"> {
+  const env = layerSlackJsonOntoEnv(json, environment);
+  const base = readSlackBase(env);
+  return { ...base, ...readSlackStructure(json, env) };
+}
+
+function readSlackBase(env: Record<string, string | undefined>) {
   const enabled = readBoolean(env.MONO_AGENT_SLACK_ENABLED, "MONO_AGENT_SLACK_ENABLED", false, invalidConfig);
   const allowedChannelIds = readCsv(env.MONO_AGENT_SLACK_ALLOWED_CHANNEL_IDS);
   const allowAllChannels = readBoolean(
@@ -213,48 +254,8 @@ export async function loadSlackAdapterConfig(
     invalidConfig,
   );
 
-  // A disabled channel never validates its credentials: the status surface reads
-  // it as "disabled", not "waiting for config". Only an enabled channel demands
-  // its tokens (a missing token then becomes a real "waiting" reason).
-  if (!enabled) {
-    return {
-      enabled: false,
-      botToken: "",
-      appToken: "",
-      allowedChannelIds,
-      allowAllChannels,
-      botUserIds,
-      mentionTextAliases,
-      ...(stripMentionText === undefined ? {} : { stripMentionText }),
-      ...(unfurlLinks === undefined ? {} : { unfurlLinks }),
-      ...(unfurlMedia === undefined ? {} : { unfurlMedia }),
-      shortcuts: [],
-      homeTab: { enabled: false, buttons: [] },
-      resolveUserNames,
-      resolveChannelNames,
-      threadContext: readSlackThreadContext(env),
-    };
-  }
-
-  const botToken = readRequired(env.MONO_AGENT_SLACK_BOT_TOKEN, "MONO_AGENT_SLACK_BOT_TOKEN", missingConfig);
-  const appToken = readRequired(env.MONO_AGENT_SLACK_APP_TOKEN, "MONO_AGENT_SLACK_APP_TOKEN", missingConfig);
-
-  if (!allowAllChannels && allowedChannelIds.length === 0) {
-    throw missingConfig(
-      "Slack adapter requires MONO_AGENT_SLACK_ALLOWED_CHANNEL_IDS or MONO_AGENT_SLACK_ALLOW_ALL_CHANNELS=true.",
-      { env: "MONO_AGENT_SLACK_ALLOWED_CHANNEL_IDS" },
-    );
-  }
-
-  // Shortcut bindings and the Home tab are structured config, so they are read
-  // straight from the JSON section rather than via env layering.
-  const shortcuts = readSlackShortcuts(json);
-  const homeTab = readSlackHomeTab(json);
-
   return {
-    enabled: true,
-    botToken,
-    appToken,
+    enabled,
     allowedChannelIds,
     allowAllChannels,
     botUserIds,
@@ -262,10 +263,20 @@ export async function loadSlackAdapterConfig(
     ...(stripMentionText === undefined ? {} : { stripMentionText }),
     ...(unfurlLinks === undefined ? {} : { unfurlLinks }),
     ...(unfurlMedia === undefined ? {} : { unfurlMedia }),
-    shortcuts,
-    homeTab,
     resolveUserNames,
     resolveChannelNames,
+  };
+}
+
+function readSlackStructure(json: SettingsJson, env: Record<string, string | undefined>) {
+  // Shortcut bindings and the Home tab are structured config, so they are read
+  // straight from the JSON section rather than via env layering.
+  const shortcuts = readSlackShortcuts(json);
+  const homeTab = readSlackHomeTab(json);
+
+  return {
+    shortcuts,
+    homeTab,
     threadContext: readSlackThreadContext(env),
     ...readSlackSocketTuning(env),
   };

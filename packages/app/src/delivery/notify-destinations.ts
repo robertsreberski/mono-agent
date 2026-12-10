@@ -1,7 +1,8 @@
 import type { NotifyDestination } from "@mono-agent/contracts";
 
-import type { MonoAgentAppConfigInput } from "../composition/app-config.js";
-import type { ChannelId, MonoAgentAppLogger } from "../channels/types.js";
+import type { ChannelId } from "../channels/types.js";
+import type { LoadedMessaging } from "../channels/loaded-messaging.js";
+import { telegramTargetFromConversation } from "../channels/telegram/telegram-destination.js";
 import { channelIdForConversation, isNotifyCapableChannel } from "./proactive-notify.js";
 import { listSeenNotifyDestinations } from "./seen-conversations.js";
 import type { SeenConversation } from "./seen-conversations.js";
@@ -10,27 +11,13 @@ import type { SeenConversation } from "./seen-conversations.js";
 // historical export from this module.
 export type { NotifyDestination } from "@mono-agent/contracts";
 
-// Lazy per this module (mirrors channels.ts): the calls below are already
-// gated by `opts.isRunning(...)`, so the adapter package only loads when the
-// channel is actually up.
-type SlackAdapterModule = typeof import("@mono-agent/channel-slack");
-type TelegramAdapterModule = typeof import("@mono-agent/channel-telegram");
-let slackModule: SlackAdapterModule | undefined;
-let telegramModule: TelegramAdapterModule | undefined;
-const loadSlackModule = async (): Promise<SlackAdapterModule> =>
-  (slackModule ??= await import("@mono-agent/channel-slack"));
-const loadTelegramModule = async (): Promise<TelegramAdapterModule> =>
-  (telegramModule ??= await import("@mono-agent/channel-telegram"));
-
-
 interface ResolveNotifyDestinationsInput {
-  readonly input: MonoAgentAppConfigInput;
+  readonly loaded: LoadedMessaging;
   readonly artifactDir: string;
   /** App-lifetime cached sightings; omitted by standalone callers for a direct scan. */
   readonly seenDestinations?: readonly SeenConversation[];
   /** Whether a given channel is currently running (only running channels can deliver). */
   readonly isRunning: (id: ChannelId) => boolean;
-  readonly logger?: MonoAgentAppLogger | undefined;
 }
 
 /**
@@ -50,9 +37,21 @@ export async function resolveNotifyDestinations(
   const out: NotifyDestination[] = [];
   const present = new Set<string>();
 
+  const { telegram, slack } = opts.loaded;
+  const allowed = (id: string, channel: ChannelId) => {
+    if (channel === "telegram" && telegram !== undefined) {
+      const target = telegramTargetFromConversation(id);
+      return target !== undefined && (telegram.allowAllChats || telegram.allowedChatIds.includes(String(target.chatId)));
+    }
+    if (channel === "slack" && slack !== undefined) {
+      const target = id.split(":")[1]?.split("#")[0]?.toLowerCase();
+      return target !== undefined && (slack.allowAllChannels || slack.allowedChannelIds.some((channelId) => channelId.toLowerCase() === target));
+    }
+    return true; // Other drivers own their own conversation namespaces and delivery checks.
+  };
   const seen = opts.seenDestinations ?? await listSeenNotifyDestinations(opts.artifactDir);
   for (const sighting of seen) {
-    if (!isNotifyCapableChannel(sighting.channelId) || !opts.isRunning(sighting.channelId)) {
+    if (!isNotifyCapableChannel(sighting.channelId) || !opts.isRunning(sighting.channelId) || !allowed(sighting.conversationId, sighting.channelId)) {
       continue;
     }
     out.push({
@@ -63,13 +62,13 @@ export async function resolveNotifyDestinations(
     present.add(sighting.conversationId);
   }
 
-  if (opts.isRunning("telegram")) {
-    for (const chatId of await telegramAllowlist(opts)) {
+  if (opts.isRunning("telegram") && telegram && !telegram.allowAllChats) {
+    for (const chatId of telegram.allowedChatIds) {
       addAllowlisted(out, present, `telegram:${chatId}`, "telegram");
     }
   }
-  if (opts.isRunning("slack")) {
-    for (const channelId of await slackAllowlist(opts)) {
+  if (opts.isRunning("slack") && slack && !slack.allowAllChannels) {
+    for (const channelId of slack.allowedChannelIds) {
       addAllowlisted(out, present, `slack:${channelId}`, "slack");
     }
   }
@@ -94,32 +93,4 @@ function addAllowlisted(
   }
   present.add(conversationId);
   out.push({ conversationId, channelId, fromAllowlist: true });
-}
-
-/** Allowlisted Telegram chat ids (empty when allow-all, disabled, or unavailable — no enumerable candidate). */
-async function telegramAllowlist(opts: ResolveNotifyDestinationsInput): Promise<readonly string[]> {
-  try {
-    const adapter = await loadTelegramModule();
-    const config = await adapter.loadTelegramAdapterConfig({ env: opts.input.env, jsonPath: opts.input.configPath });
-    return config.enabled && !config.allowAllChats ? config.allowedChatIds : [];
-  } catch (error) {
-    opts.logger?.warn?.("notify destinations: telegram allowlist unavailable.", { reason: reasonOf(error) });
-    return [];
-  }
-}
-
-/** Allowlisted Slack channel ids (empty when allow-all, disabled, or unavailable). */
-async function slackAllowlist(opts: ResolveNotifyDestinationsInput): Promise<readonly string[]> {
-  try {
-    const adapter = await loadSlackModule();
-    const config = await adapter.loadSlackAdapterConfig({ env: opts.input.env, jsonPath: opts.input.configPath });
-    return config.enabled && !config.allowAllChannels ? config.allowedChannelIds : [];
-  } catch (error) {
-    opts.logger?.warn?.("notify destinations: slack allowlist unavailable.", { reason: reasonOf(error) });
-    return [];
-  }
-}
-
-function reasonOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

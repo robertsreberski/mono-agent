@@ -16,7 +16,7 @@ import { parseWebLogMaintenanceArguments } from "../service/web/web-log-maintena
 
 const WEB_CONSOLE_NAME_MAX_CHARACTERS = 80 satisfies typeof import("@mono-agent/web").WEB_CONSOLE_NAME_MAX_CHARACTERS;
 
-export const PUBLIC_COMMANDS = ["preflight", "init", "setup", "validate", "doctor", "auth", "sandbox", "config", "presets", "start", "restart", "restore-settings", "stop", "status", "logs", "web", "bridge", "install-skill", "runs", "memory", "continuations", "jobs", "web-control", "update"] as const;
+export const PUBLIC_COMMANDS = ["preflight", "init", "setup", "validate", "doctor", "auth", "sandbox", "config", "presets", "start", "restart", "restore-settings", "reconcile-credentials", "stop", "status", "logs", "web", "bridge", "install-skill", "runs", "memory", "continuations", "jobs", "web-control", "update"] as const;
 const KNOWN_COMMANDS = [
   ...PUBLIC_COMMANDS,
   INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND,
@@ -72,6 +72,7 @@ type CliCommand =
 export interface ParsedCliArgs {
   readonly command: CliCommand;
   readonly configPath?: string;
+  readonly credentialCard?: "telegram" | "slack";
   /** init: public agent name; web: console display label. */
   readonly name?: string;
   readonly model?: string;
@@ -274,6 +275,7 @@ const CLI_VALUE_FLAGS = new Set([
   "--auth-method",
   "--with",
   "--env-file",
+  "--card",
   "--controller-cli",
   "--agent-cwd",
   "--agent-path",
@@ -402,6 +404,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   const isLogs = cmd === "logs" || (cmd === "web" && rest[0] === "logs");
 
   let configPath: string | undefined;
+  let credentialCard: ParsedCliArgs["credentialCard"];
   let name: string | undefined;
   let model: string | undefined;
   const fallbacks: CliFallbackArg[] = [];
@@ -491,6 +494,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     const flag = rest[i];
     if (flag !== "--fallback-effort") canAssignFallbackEffort = false;
     switch (flag) {
+      case "--card": {
+        const value = requireValue(rest, ++i, flag);
+        if (value !== "telegram" && value !== "slack") throw new Error("Choose telegram or slack for --card.");
+        credentialCard = value;
+        break;
+      }
       case "--config":
         configPath = requireValue(rest, ++i, flag);
         break;
@@ -1016,8 +1025,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   if (json && cmd === "sandbox" && (positionals[0] === "setup" || positionals[0] === "check")) {
     throw new Error("--json is only supported for `mono-agent sandbox status`, not setup or check.");
   }
+  assertFlagCommand(credentialCard !== undefined, "--card", cmd, ["reconcile-credentials"]);
   assertFlagCommand(configPath !== undefined, "--config", cmd, [
-    "init", "validate", "auth", "config", "start", "restart", "restore-settings", "stop", "status", "logs",
+    "init", "validate", "auth", "config", "start", "restart", "restore-settings", "reconcile-credentials", "stop", "status", "logs",
     "runs", "memory", "continuations", "jobs", INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND,
   ]);
   assertFlagCommand(envFile !== undefined, "--env-file", cmd, [
@@ -1109,6 +1119,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   return {
     command: cmd,
     ...(configPath === undefined ? {} : { configPath }),
+    ...(credentialCard === undefined ? {} : { credentialCard }),
     ...(name === undefined ? {} : { name }),
     ...(model === undefined ? {} : { model }),
     ...(fallbacks.length === 0 ? {} : { fallbacks }),

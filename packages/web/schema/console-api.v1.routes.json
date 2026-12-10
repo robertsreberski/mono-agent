@@ -307,7 +307,7 @@
     {
       "method": "POST",
       "path": "/api/v1/agents/:id/agent-settings/v2/operations/:operationId/restore-preview",
-      "requestType": "ApiEmpty",
+      "requestType": "ApiManagedSettingsV2RestorePreviewInput",
       "responseType": "ApiManagedSettingsV2RestoreReview",
       "successStatus": [
         200
@@ -318,7 +318,7 @@
     {
       "method": "POST",
       "path": "/api/v1/agents/:id/agent-settings/v2/operations/:operationId/restore",
-      "requestType": "ApiManagedSettingsRestore",
+      "requestType": "ApiManagedSettingsV2RestoreInput",
       "responseType": "ApiManagedSettingsRestored",
       "successStatus": [
         200

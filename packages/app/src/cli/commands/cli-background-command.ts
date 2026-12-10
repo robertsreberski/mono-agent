@@ -1,3 +1,4 @@
+import { CREDENTIAL_RESTART_REFUSAL, hasCredentialFence } from "../../setup/channel-credential-fence.js";
 import { launchdWorkerInfo } from "../../service/launchd/launchd-worker.js";
 import { refuseManagedRuntimeLaunch } from "../../service/managed-runtime/runtime-launch-refusal.js";
 import { ensureStartable } from "../../service/start-preflight.js";
@@ -399,6 +400,10 @@ async function runForeground(
   const managedSettingsTarget = managedBackgroundWorker && !systemdBackgroundWorker && dispatchPlatform === "darwin";
   const cwd = process.cwd();
   const configPath = await canonicalBackgroundConfigPath(cwd, args.configPath);
+  if (hasCredentialFence(configPath)) {
+    process.stderr.write(ui.errorLine(CREDENTIAL_RESTART_REFUSAL));
+    return managedBackgroundWorker || systemdBackgroundWorker ? 0 : 1;
+  }
 
   let managedRuntime: ManagedRuntimeLaunchVerification | undefined;
   if (managedBackgroundWorker) {
@@ -561,6 +566,7 @@ async function runForeground(
       logger: consoleLogger(),
       ...(backgroundSnapshot === undefined ? {} : { backgroundSnapshot }),
       ...(restartAuthority === undefined ? {} : { restartAuthority }),
+      ...(restartLatch === undefined ? {} : { canWriteCredentials: () => restartLatch.exitCode === 0 }),
     };
     app = managedRuntime === undefined
       ? await startMonoAgentApp(appOptions)
@@ -643,6 +649,10 @@ export async function runBackgroundCommand(
   env: Record<string, string | undefined> = process.env,
   dispatchPlatform: NodeJS.Platform = process.platform,
 ): Promise<number> {
+  if ((command === "start" || command === "restart") && hasCredentialFence(await canonicalBackgroundConfigPath(process.cwd(), args.configPath))) {
+    process.stderr.write(ui.errorLine(CREDENTIAL_RESTART_REFUSAL));
+    return 1;
+  }
   if (dispatchPlatform === "linux") {
     const { runSystemdAgentCommand } = await import("../../service/systemd/systemd-command.js");
     return await runSystemdAgentCommand(args, command, env);

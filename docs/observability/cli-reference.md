@@ -966,6 +966,20 @@ On start the CLI prints per-section status blocks:
 
 A channel shown as `disabled` is opted out via its `enabled` flag rather than misconfigured. See [Channels overview](/channels/) and [Artifacts & traces](/observability/artifacts-and-traces/).
 
+## `reconcile-credentials`
+
+```bash
+mono-agent reconcile-credentials --config ./mono-agent.config.json --card slack
+```
+
+Use the interactive owner terminal to resolve an unconfirmed Telegram or Slack
+token write. The command uses the dotenv destination recorded during the write,
+reports only key presence and saved activation, and asks for explicit confirmation.
+**Finish setup** enables the channel only when the stored tokens and explicit
+audience are valid; **Keep disabled** leaves the tokens as they are and saves the
+channel off. Neither option rewrites tokens or starts the agent. An unreadable
+owner-private fence remains blocked for owner repair; there is no force option.
+
 ## `restart`
 
 Restarts the background instance for this config, starting it if stopped. Like `start`, it gates on a present, valid config before touching launchd or systemd.

@@ -18,6 +18,9 @@ import { lookup, record } from "./agent-settings-registry.js";
 import { settingsPathTrust, UnsafeSettingsPath, type SettingsPathIdentity } from "./settings-path-trust.js";
 
 import { retainedProviderMetadata } from "./settings-provider-rows.js";
+import { channelSettingsPolicy } from "./settings-channel-policy.js";
+import type { SettingsDurableEnvironment } from "./settings-durable-environment.js";
+import type { SettingsV2Channel } from "@mono-agent/channel-operator";
 import { webProviderPolicy } from "./settings-web-provider-policy.js";
 
 export interface SettingsPolicyInput {
@@ -25,6 +28,8 @@ export interface SettingsPolicyInput {
   readonly cwd: string;
   readonly configPath: string;
   readonly env: Record<string, string | undefined>;
+  readonly durableEnvironment?: SettingsDurableEnvironment;
+  readonly channelPending?: (channel: SettingsV2Channel) => "setup-unfinished" | "save-not-confirmed" | undefined;
   readonly getuid?: () => number;
   readonly account?: SettingsPathIdentity;
   readonly desktopHome?: string;
@@ -191,7 +196,9 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
     ? withConfigCandidate(JSON.stringify(next), (configPath) => inspectOrUnavailable(after, { ...input, configPath })) : inspectOrUnavailable(after, input)]);
   const sandbox = flow === undefined || oldFlow === undefined ? undefined : sandboxProjection(after, flow, equal(oldFlow.policy, flow.policy) ? options.loadedSandbox : undefined);
   const webProviders = webProviderPolicy(before, after, old, next, input.loadedSettings);
-  const issues: SettingsV2Issue[] = [...webProviders.issues];
+  const durable = input.durableEnvironment;
+  const channelReview = channelSettingsPolicy(old, next, durable?.env ?? input.env, input.env, input.channelPending);
+  const issues: SettingsV2Issue[] = [...webProviders.issues, ...channelReview.issues];
   // Ordinary edits must prove newly selected servers, activation of profile
   // servers, or a new desktop reservation. An exact inverse of unchanged MCP
   // bindings never reopens them or requires a running inventory (offline
@@ -268,8 +275,8 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
     if (!equal(retainedProviderMetadata(oldProviders), retainedProviderMetadata(nextProviders)) || !explains(pi(oldProviders), pi(nextProviders), expanded)
         || !explains(oldRest, nextRest, expanded)) emit("other-config-restored");
   }
-  const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox])).digest("hex");
-  return { before, after, issues, effects: [...effects.values(), ...webProviders.effects], dependencies, ...(sandbox === undefined ? {} : { sandbox }), ...trust };
+  const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox, durable?.fingerprint])).digest("hex");
+  return { before, after, issues, effects: [...effects.values(), ...webProviders.effects, ...channelReview.effects], dependencies, ...(sandbox === undefined ? {} : { sandbox }), ...trust };
 }
 
 /** One evaluator for every restore owner. Legacy callers can decide compatibility

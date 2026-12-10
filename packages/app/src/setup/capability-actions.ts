@@ -78,7 +78,7 @@ export function createCapabilityActionsService(
   const assertIdentity = (request: CapabilityActionInput): void => {
     if (request.process.pid !== identity.pid || request.process.startedAt !== identity.startedAt) fail("capability_action_conflict");
   };
-  const validate = configCandidateValidator(input, runtimeProvenance);
+  const validate = configCandidateValidator(input, runtimeProvenance, true);
   const compatible = async (json: SettingsJson, prior: Buffer) => {
     try { return (await evaluateSettingsInverse(json, parseSettingsDocument(prior), input, { legacy: true })).kind === "legacy"; }
     catch { return false; }

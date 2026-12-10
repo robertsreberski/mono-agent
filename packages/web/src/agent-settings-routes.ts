@@ -1,7 +1,7 @@
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import { findDuplicateJsonKeyPaths } from "@mono-agent/contracts";
 import {
-  AgentSettingsError, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES, parseSettingsV2Group, parseSettingsV2PreviewInput, parseSettingsV2SaveInput,
+  AgentSettingsError, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES, parseSettingsV2Group, parseSettingsV2Groups, parseSettingsV2PreviewInput, parseSettingsV2SaveInput,
   AGENT_SETTINGS_ERRORS, AGENT_SETTINGS_REQUEST_BYTES, AGENT_SETTINGS_RESPONSE_BYTES,
   isAgentSettingsOperationId, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsErrorCode,
 } from "@mono-agent/channel-operator/client";
@@ -141,14 +141,14 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
     return await service.managedSettingsSave(source, { ...parseSettingsV2SaveInput(save), revision, expiresAt });
   }, true), parseErrorV2);
   app.post("/api/v1/agents/:id/agent-settings/v2/operations/:operationId/restore-preview", exact((req) => exactRequestOrigin(req)), encoding, parserV2, compound(async (source, req) => {
-    strictBody(req.body, []);
-    return await service.managedSettingsRestoreReviewV2(source, requireId(req.params.operationId));
+    const { groups } = strictBody(req.body, ["groups"]);
+    return await service.managedSettingsRestoreReviewV2(source, requireId(req.params.operationId), groups === undefined ? undefined : parseSettingsV2Groups(groups));
   }, true), parseErrorV2);
   app.post("/api/v1/agents/:id/agent-settings/v2/operations/:operationId/restore", exact((req) => exactRequestOrigin(req)), encoding, parserV2, compound(async (source, req) => {
-    const { receipt, confirmed } = strictBody(req.body, ["receipt", "confirmed"]);
+    const { receipt, confirmed, groups } = strictBody(req.body, ["receipt", "confirmed", "groups"]);
     if (confirmed !== true || typeof receipt !== "string" || !/^\d{13}\.[a-f0-9]{64}$/u.test(receipt)) return invalid();
     req.body = undefined;
-    return await service.managedSettingsRestore(source, requireId(req.params.operationId), receipt, 2);
+    return await service.managedSettingsRestore(source, requireId(req.params.operationId), receipt, 2, groups === undefined ? undefined : parseSettingsV2Groups(groups));
   }, true), parseErrorV2);
   app.use(path, (_req, res) => fail(res, "agent_settings_invalid", 404));
 }

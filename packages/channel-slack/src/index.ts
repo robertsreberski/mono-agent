@@ -120,6 +120,7 @@ export type {
 } from "./start.js";
 export {
   loadSlackAdapterConfig,
+  parseSlackAdapterStructure,
   SLACK_CONFIG_FIELDS,
   SlackAdapterConfigError,
 } from "./config.js";

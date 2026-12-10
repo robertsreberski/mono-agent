@@ -1,3 +1,4 @@
+import type { SettingsJson } from "@mono-agent/contracts";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -18,6 +19,7 @@ export function adapterSendToolsMcpServerSpec(
   allowedTools: readonly string[],
   context?: AdapterSendToolsChildContext,
   interaction?: AdapterSendToolsInteractionEnv,
+  loadedConfig?: SettingsJson,
 ): Record<string, unknown> {
   const spec: Record<string | symbol, unknown> = {
     type: "stdio",
@@ -38,6 +40,13 @@ export function adapterSendToolsMcpServerSpec(
     value: true,
     enumerable: false,
   });
+  if (loadedConfig !== undefined) {
+    // Host-only launch data. The ordinary serialized MCP spec must never
+    // contain channel credentials, and SRT must not be granted extra paths.
+    Object.defineProperty(spec, Symbol.for("@mono-agent/private-stdio-environment"), {
+      value: Object.freeze({ MONO_AGENT_ADAPTER_TOOLS_PRIVATE_CONFIG: JSON.stringify(loadedConfig) }), enumerable: false,
+    });
+  }
   return appOwnedMcpServerSpec(ADAPTER_SEND_TOOLS_MCP_SERVER_NAME, spec);
 }
 
@@ -57,6 +66,7 @@ export function createAdapterSendToolsRuntimeExtension(
   deliveryHistoryCapabilityIssuer?: AdapterSendToolsDeliveryHistoryCapabilityIssuer,
   /** `telegram.projects`: the file tool also needs the bridge to resolve `projectId`. */
   telegramProjects = false,
+  loadedConfig?: SettingsJson,
 ): (input: AdapterSendToolsRequestInput) => Promise<AdapterSendToolsRuntimeExtension> {
   return async (input) => {
     const conversationId = input?.request?.conversationId;
@@ -122,6 +132,7 @@ export function createAdapterSendToolsRuntimeExtension(
             allowedTools,
             context,
             interaction,
+            loadedConfig,
           ),
         },
       },

@@ -1,3 +1,4 @@
+import { beginCredentialPublication, clearCredentialPublication, credentialPendingByChannel, hasCredentialFence, readCredentialFence, verifyCredentialPublication, withCredentialPublication } from "./channel-credential-fence.js";
 import { extraCredentialDefinition, extraCredentialPatch, extraCredentialPrerequisite, extraCredentialReady, isExtraCredentialCard, validateExtraCredential } from "./credential-extra-targets.js";
 import { resolveCredentialEnvironmentName } from "./credential-names.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -6,8 +7,8 @@ import { realpath } from "node:fs/promises";
 import { parseEnv } from "node:util";
 import { readSettingsJson, writeSettingsJson, type SettingsJson, type SettingsJsonValue, readBoolean } from "@mono-agent/contracts";
 import { loadMonoAgentConfig } from "@mono-agent/config";
-import { loadTelegramAdapterConfig } from "@mono-agent/channel-telegram";
-import { loadSlackAdapterConfig } from "@mono-agent/channel-slack";
+import { loadTelegramAdapterConfig, parseTelegramAdapterStructure } from "@mono-agent/channel-telegram";
+import { loadSlackAdapterConfig, parseSlackAdapterStructure } from "@mono-agent/channel-slack";
 import { loadOpenAIApiAdapterConfig } from "@mono-agent/channel-openai-api";
 import { CREDENTIAL_CARDS, CredentialSetupError, parseCredentialRequest, parseCredentialSaveRequest, type CredentialCardId, type CredentialRequest, type CredentialSaveRequest, type CredentialSetupService, type CredentialSaved } from "@mono-agent/channel-operator";
 import { readVerifiedFile } from "../durable-state/secure-file-replace.js";
@@ -27,7 +28,7 @@ type Pending = { readonly card: CredentialCardId; readonly allowedIds?: string; 
 
 /** App-owned, write-only two-file workflow. No values, paths or exception prose leave this service. */
 export function createCredentialSetupService(input: {
-  readonly cwd: string; readonly configPath: string; readonly dotenvPath?: string; readonly env: Record<string, string | undefined>;
+  readonly cwd: string; readonly configPath: string; readonly dotenvPath?: string; readonly canWrite?: () => boolean; readonly env: Record<string, string | undefined>;
 }, dependencies: {
   readonly merge?: typeof mergeSecretEnvFile;
   readonly writeConfig?: typeof writeSettingsJson;
@@ -45,13 +46,16 @@ export function createCredentialSetupService(input: {
   /** Structural folder validation of a config path; console saves never re-hash the managed runtime per call. */
   const structurallyValid = async (configPath: string, env: Record<string, string | undefined>): Promise<boolean> => (await validateMonoAgentFolder({
     cwd: input.cwd, configPath, env, allowFilesystemWrites: false, liveness: false, subprocessProbes: false,
+    builtInChannelsOnly: true, durableConfigPath: input.configPath,
     verifiedRuntimeProvenanceDetail: await runtimeProvenance(),
   })).structurallyValid;
   const safe = async <T>(work: () => Promise<T>): Promise<T> => {
     try { return await work(); } catch (error) { if (error instanceof CredentialSetupError) throw error; throw new CredentialSetupError("credential_unavailable", 409); }
   };
   const readSource = async () => {
-    const config = await readSettingsJson(input.configPath);
+    const configPath = resolve(input.configPath);
+    if (await realpath(configPath) !== configPath) fail();
+    const config = await readSettingsJson(configPath);
     if (config.missing || config.duplicateKeyPaths.length > 0) fail();
     let bytes: Buffer | undefined;
     if (input.dotenvPath !== undefined) {
@@ -171,41 +175,86 @@ export function createCredentialSetupService(input: {
   return {
     read: () => safe(async () => {
       const source = await readSource();
+      const outstanding = await credentialPendingByChannel(input.configPath);
       return { version: 1, process: identity, fence: source.fence, cards: await Promise.all(CREDENTIAL_CARDS.map(async (id) => {
         const why = await reason(id, source.config.json, effectiveEnv(source.env));
-        return { id, available: why === "ready", reason: why, fields: Object.entries(definition(id, source.config.json).keys).map(([field, name]) => ({ id: field as "bot" | "app" | "bearer" | "credential", state: source.env[name]?.trim() ? "set" as const : "not-set" as const })), ...(environmentOverrides(id, source.config.json, effectiveEnv(source.env)) ? { environmentOverrides: true as const } : {}), configReady: (!isExtraCredentialCard(id) || why === "ready") && configReady(id, source.config.json, effectiveEnv(source.env)), configPending: pending.has(id) };
+        return { id, available: why === "ready", reason: why, fields: Object.entries(definition(id, source.config.json).keys).map(([field, name]) => ({ id: field as "bot" | "app" | "bearer" | "credential", state: source.env[name]?.trim() ? "set" as const : "not-set" as const })), ...(environmentOverrides(id, source.config.json, effectiveEnv(source.env)) ? { environmentOverrides: true as const } : {}), configReady: (!isExtraCredentialCard(id) || why === "ready") && configReady(id, source.config.json, effectiveEnv(source.env)), configPending: pending.has(id) || ((id === "telegram" || id === "slack") && outstanding?.(id) !== undefined) };
       })) };
     }),
     save: (raw) => exclusive(async () => {
       let request: CredentialSaveRequest;
       try { request = parseCredentialSaveRequest(raw); } catch { fail("credential_invalid"); }
       const source = await readSource(); await assertRequest(request, source);
+      if (hasCredentialFence(input.configPath) || input.canWrite?.() === false) fail("credential_conflict");
       const intent: Pending = { card: request.card, ...(isExtraCredentialCard(request.card) ? { destination: Object.values(definition(request.card, source.config.json).keys)[0]! } : {}), ...(request.fields.allowedIds === undefined ? {} : { allowedIds: request.fields.allowedIds }) };
       const d = definition(request.card, source.config.json);
-      const changes = patch(intent, source.config.json, effectiveEnv(source.env));
+      const channel = request.card === "slack" || request.card === "telegram";
+      if (request.mode === "tokens-only" && !channel) fail("credential_invalid");
+      if (channel && request.mode !== "tokens-only") {
+        const def = channelDefinitions[request.card as "telegram" | "slack"];
+        if (!overridden(effectiveEnv(source.env), `${def.prefix}ENABLED`) && object(source.config.json[def.section]).enabled !== true) fail();
+      }
+      const changes = request.mode === "tokens-only" ? {} : patch(intent, source.config.json, effectiveEnv(source.env));
       const values: Record<string, string> = {};
       for (const [field, name] of Object.entries(d.keys)) { const value = request.fields[field as keyof typeof request.fields]; if (value !== undefined) values[name] = value; }
       if (Object.keys(values).length === 0) fail("credential_invalid");
       if (intent.destination !== undefined && Object.values(values).some((value) => value.trim() === intent.destination)) fail("credential_invalid");
       if (intent.allowedIds !== undefined && [...Object.values(values), ...Object.values(d.keys).map((name) => source.env[name])].some((value) => value && intent.allowedIds!.split(",").some((id) => id.trim() === value))) fail("credential_invalid");
       const candidate = { ...source.config.json, [d.section]: { ...object(source.config.json[d.section]), ...object(changes[d.section]) } };
-      if (isExtraCredentialCard(request.card)) await prevalidateExtra(source, changes, request.card, effectiveEnv(source.env, values));
-      else await validateUnchangedPrerequisites(effectiveEnv(source.env, values));
-      await validate(request.card, candidate, effectiveEnv(source.env, values));
+      if (request.mode === "tokens-only") {
+        // Both candidate loaders are strictly structural; storing the first
+        // Slack token is intentionally allowed without activating anything.
+        const structure = request.card === "slack" ? parseSlackAdapterStructure(candidate, effectiveEnv(source.env)) : parseTelegramAdapterStructure(candidate, effectiveEnv(source.env));
+        if (structure.enabled && Object.values(d.keys).some((name) => !(values[name] ?? source.env[name])?.trim())) fail("credential_invalid");
+      } else {
+        if (isExtraCredentialCard(request.card)) await prevalidateExtra(source, changes, request.card, effectiveEnv(source.env, values));
+        else await validateUnchangedPrerequisites(effectiveEnv(source.env, values));
+        await validate(request.card, candidate, effectiveEnv(source.env, values));
+      }
       const options = { replaceKeys: Object.keys(values), expectedEnvRevision: source.bytes === undefined ? { exists: false as const } : { exists: true as const, contents: source.bytes } };
       await merge(dotenvPath!, values, { ...options, dryRun: true });
-      pending.delete(request.card); // An attempted replacement invalidates any earlier config-only intent.
-      try { await merge(dotenvPath!, values, options); }
-      catch { throw new CredentialSetupError("credential_outcome_unknown", 503); }
-      pending.set(request.card, intent); // Retain only nonsecret config intent after confirmed dotenv completion.
-      return await applyConfig(intent);
+      const publish = async () => {
+        if ((await readSource()).fence !== source.fence) fail("credential_conflict");
+        const fence = request.card === "slack" || request.card === "telegram"
+          ? await beginCredentialPublication(input.configPath, dotenvPath!, request.card, input.canWrite) : undefined;
+        pending.delete(request.card);
+        try {
+          await merge(dotenvPath!, values, options);
+          if (fence !== undefined) {
+            const durable = await readSource();
+            if (durable.config.version !== source.config.version || Object.entries(values).some(([name, value]) => durable.env[name] !== value)) throw new Error("Publication not verified.");
+            await verifyCredentialPublication(fence);
+          }
+        } catch { throw new CredentialSetupError("credential_outcome_unknown", 503); }
+        if (request.mode === "tokens-only") {
+          if (fence !== undefined) await clearCredentialPublication(fence).catch(() => { throw new CredentialSetupError("credential_outcome_unknown", 503); });
+          return { card: request.card, process: identity, outcome: "saved" as const };
+        }
+        pending.set(request.card, intent);
+        const result = await applyConfig(intent);
+        if (result.outcome === "saved" && fence !== undefined) await clearCredentialPublication(fence).catch(() => { throw new CredentialSetupError("credential_outcome_unknown", 503); });
+        return result;
+      };
+      return await (channel ? withCredentialPublication(input.configPath, publish) : publish());
     }),
     retry: (raw) => exclusive(async () => {
       let request: CredentialRequest;
       try { request = parseCredentialRequest(raw); } catch { fail("credential_invalid"); }
       const source = await readSource(); await assertRequest(request, source);
       const intent = pending.get(request.card); if (intent === undefined) fail();
-      return await applyConfig(intent);
+      if (request.card !== "telegram" && request.card !== "slack") return await applyConfig(intent);
+      return await withCredentialPublication(input.configPath, async () => {
+        const fence = await readCredentialFence(input.configPath);
+        if (fence?.phase !== "verified" || fence.card !== request.card || fence.dotenvPath !== dotenvPath || (await readSource()).fence !== source.fence) fail("credential_conflict");
+        // A legacy retry can update only the same safe rotation's nonsecret
+        // configuration. If someone disabled the channel in the meantime, it
+        // must never re-enable it.
+        const section = channelDefinitions[request.card as "telegram" | "slack"];
+        if (!overridden(effectiveEnv(source.env), `${section.prefix}ENABLED`) && object(source.config.json[section.section]).enabled !== true) fail();
+        const result = await applyConfig(intent);
+        if (result.outcome === "saved") await clearCredentialPublication(fence);
+        return result;
+      });
     }),
   };
 }

@@ -121,7 +121,8 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
   const saving = review.mode === "saving";
   const changeCount = extended?.intent === "subagents-enable" ? extended.changes.length : editor.count;
   const issueCount = (result?.issues.length ?? 0) + editor.expandedIssues.length;
-  const title = undo ? "Undo the last console save" : result?.kind === "no-op" ? "Nothing to save" : `Review ${changeCount} ${changeCount === 1 ? "change" : "changes"}`;
+  const reconcileSetup = extended?.intent === "credential-reconcile";
+  const title = reconcileSetup ? "Review credential setup" : undo ? "Undo the last console save" : result?.kind === "no-op" ? "Nothing to save" : `Review ${changeCount} ${changeCount === 1 ? "change" : "changes"}`;
   const back = () => {
     editor.closeReview();
     const first = result?.issues.find((issue) => issue.field !== undefined);
@@ -176,19 +177,19 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
                 </div>
               </div>)}</section>;
             })}
-            <p className="sheet-footnote">Saving writes these changes to {label}'s config file and keeps every other setting. Formatting may change, and required ignore entries may be added. Stored keys and sign-ins are not part of Save or Undo. Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. Undo restores the file exactly as it was before this save, until the next console save.</p>
+            <p className="sheet-footnote">Saving writes these changes to {label}'s config file and keeps every other setting. Formatting may change, and required ignore entries may be added. Stored keys and sign-ins are not part of Save or Undo. Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. Undo restores the file exactly as it was before this save, until the next console save. {extended?.changes.some(({ field }) => field.startsWith("telegram.") || field.startsWith("slack.")) && "Nothing is sent, opened or run to check channel settings."}</p>
           </>)}
         </div>
         {receipt !== undefined && compound !== undefined && <p id="cap-restart-cost" className={`cap-restart-cost${canRestart ? " is-warning" : ""}`}>
           {canRestart ? <><strong>Save &amp; restart interrupts work in progress.</strong> {runningCount === undefined ? "Running conversations" : `About ${runningCount} running ${runningCount === 1 ? "conversation" : "conversations"}`}, and any jobs and monitors, will stop. Save only applies on next start. If {label} does not come back after Save &amp; restart, nothing is undone automatically; the console offers Undo &amp; restart.</>
-            : <><strong>Applies on next start.</strong> {extended?.restartUnavailable !== undefined ? `${extended.restartUnavailable === "mcp-binding-changed" ? "The MCP file" : extended.restartUnavailable === "prompt-binding-changed" ? "A prompt file" : "The browser executable"} binding changed. Use Save only; the console cannot verify a combined restart and recovery for this change.` : decision?.available === false ? eligibilityCopy(decision.reason, label) : "Checking restart availability…"}</>}
+            : <><strong>Applies on next start.</strong> {extended?.restartUnavailable === "credential-setup-unfinished" ? "Restart isn’t offered while token setup is unfinished. Review setup under Telegram or Slack first." : extended?.restartUnavailable !== undefined ? `${extended.restartUnavailable === "mcp-binding-changed" ? "The MCP file" : extended.restartUnavailable === "prompt-binding-changed" ? "A prompt file" : "The browser executable"} binding changed. Use Save only; the console cannot verify a combined restart and recovery for this change.` : decision?.available === false ? eligibilityCopy(decision.reason, label) : "Checking restart availability…"}</>}
         </p>}
         <footer className={`cap-review-actions${canRestart ? " has-restart" : ""}`}><button className={`settings-button${result?.kind === "blocked" || result?.kind === "no-op" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
           {result?.kind === "blocked" ? null : review.mode === "stale" ? <button className="settings-button is-primary" type="button" onClick={editor.refresh}>Refresh settings</button>
             : review.mode === "expired" || review.mode === "refused" ? <button className="settings-button is-primary" type="button" onClick={() => void editor.reviewChanges(undo ? "undo" : "edit")}>Review again</button>
             : result?.kind === "no-op" ? <button className="settings-button" type="button" onClick={editor.discard}>Discard edits</button>
             : <><button className={`settings-button${canRestart ? "" : " is-primary"}`} type="button" disabled={saving || result?.kind !== "ready" || !editor.canSubmit}
-                onClick={() => { setSelected("save"); void editor.save(); }}>{saving && selected === "save" ? "Saving…" : undo ? "Confirm Undo" : "Save only"}</button>
+                onClick={() => { setSelected("save"); void editor.save(); }}>{saving && selected === "save" ? "Saving…" : undo ? "Confirm Undo" : reconcileSetup ? "Confirm setup" : "Save only"}</button>
               {canRestart && <button className="settings-button is-primary cap-save-restart" type="button" aria-describedby="cap-restart-cost"
                 disabled={saving || review.mode !== "review" || result?.kind !== "ready" || !editor.canSubmit} onClick={() => { setSelected("restart"); void editor.save(compound); }}>
                 {saving && selected === "restart" ? "Saving…" : "Save & restart"}</button>}</>}

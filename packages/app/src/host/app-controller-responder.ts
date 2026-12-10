@@ -1,3 +1,4 @@
+import { messagingConfig, messagingToolConfig } from "../channels/loaded-messaging.js";
 import { observeMonoToolRosterDuring } from "@mono-agent/turn/host";
 import { observeSettingsToolRoster } from "../tools/settings-tool-roster.js";
 import { createHistoryRuntimeExtension } from "../request-tools/history.js";
@@ -95,6 +96,7 @@ export interface ResponderControllerPort {
   readonly cwd: string;
   readonly configPath: string;
   readonly configReadPath: string;
+  readonly loadedChannelConfigs?: ReadonlyMap<ChannelId, unknown>;
   readonly privateRuntimePaths?: import("../composition/app-config.js").PrivateBackgroundRuntimePaths | undefined;
   readonly env: Record<string, string | undefined>;
   readonly logger: MonoAgentAppLogger | undefined;
@@ -297,7 +299,8 @@ export async function buildResponder(
   const datedConversationSearch = coreConfig.memory?.mode === "bujo" && coreConfig.memory.backend === "bujo" && coreConfig.tools.conversationSearch?.datedSnippets === true;
   const consoleProjectsExtension = observabilityContext.sourceId === undefined ? undefined : createConsoleProjectsRuntimeExtension({
     sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
-    channelProjects: await telegramProjectsConfigured(controller.configReadPath),
+    channelProjects: controller.loadedChannelConfigs === undefined ? await telegramProjectsConfigured(controller.configReadPath)
+      : messagingConfig(controller.loadedChannelConfigs).telegram?.projects?.enabled === true,
     datedSnippets: datedConversationSearch,
     readConversation: coreConfig.tools.conversationRead?.enabled === true,
     onUnavailable: () => { controller.logger?.warn?.(datedConversationSearch ? "conversation_search_unavailable" : "Console project tools could not authenticate the active turn; tools are unavailable."); },
@@ -528,37 +531,38 @@ export async function adapterSendToolsRuntimeOptions(controller: ResponderContro
           ? null
           : Number(bridgeEnv.MONO_AGENT_ASK_USER_TIMEOUT_MS),
       };
-  const settings = await resolveAdapterSendToolsSettings(input, {
+  const load = () => controller.loadedChannelConfigs === undefined ? undefined : messagingConfig(controller.loadedChannelConfigs);
+  const resolveSettings = (loaded = load()) => resolveAdapterSendToolsSettings(input, {
     allowedTools: coreConfig.tools.allowedTools,
     disallowedTools: coreConfig.tools.disallowedTools,
     logger: controller.logger,
     suppressInteractionTools: false,
+    ...(loaded === undefined ? {} : { loaded }),
     ...(appOwnedInteraction === undefined ? {} : { interaction: appOwnedInteraction }),
   });
-  if (settings === undefined) {
+  const settings = await resolveSettings();
+  if (settings === undefined && controller.loadedChannelConfigs === undefined) {
     return { blockingToolNames: [] };
   }
-  const toolNames = adapterSendToolNames(settings);
+  const toolNames = settings === undefined ? [] : adapterSendToolNames(settings);
   const blockingToolNames = toolNames.filter((name) => !isInteractionToolName(name));
   controller.logger?.info?.("Adapter send tools enabled.", { tools: toolNames });
   // Forward the posted-message index path so `SlackSendMessage` links each post
   // back to the producing conversation (so a later in-thread reply resumes it).
   const indexPath = resolvePostedMessageIndexPath(await resolveAppArtifactDir(input));
-  const interactionForChild = settings.askUser;
-  const runOutputRoot = settings.telegram?.sendTools?.pathScope === "run-output"
-    ? agentArtifactDerivedRoots(coreConfig.artifacts.dir).outbound
-    : undefined;
   const createExtension = (
     suppressInteractionTools: (metadata: Record<string, unknown> | undefined) => boolean,
   ): RuntimeOptionsExtension => async (requestInput) => {
-    const effectiveToolNames = suppressInteractionTools(requestInput.request.metadata)
-      ? toolNames.filter((name) => !isInteractionToolName(name))
-      : toolNames;
+    const loaded = load();
+    const active = loaded === undefined ? settings : await resolveSettings(loaded);
+    const activeTools = active === undefined ? [] : adapterSendToolNames(active);
+    const effectiveToolNames = suppressInteractionTools(requestInput.request.metadata) ? activeTools.filter((name) => !isInteractionToolName(name)) : activeTools;
+    const runOutputRoot = active?.telegram?.sendTools?.pathScope === "run-output" ? agentArtifactDerivedRoots(coreConfig.artifacts.dir).outbound : undefined;
     if (effectiveToolNames.length === 0) {
       return { runtimeOptions: {}, cleanup: async () => {} };
     }
     const effectiveInteraction = effectiveToolNames.some(isInteractionToolName)
-      ? interactionForChild
+      ? active?.askUser
       : undefined;
     return await createAdapterSendToolsRuntimeExtension(
       controller.configReadPath,
@@ -568,7 +572,11 @@ export async function adapterSendToolsRuntimeOptions(controller: ResponderContro
       effectiveInteraction,
       runOutputRoot,
       controller.interactionBridge,
-      settings.telegram?.projects === true,
+      active?.telegram?.projects === true,
+      loaded === undefined ? undefined : messagingToolConfig({
+        ...(loaded.slack !== undefined && effectiveToolNames.includes("SlackSendMessage") ? { slack: loaded.slack } : {}),
+        ...(loaded.telegram !== undefined && effectiveToolNames.some((name) => name === "TelegramSendMessage" || name === "TelegramSendFile") ? { telegram: loaded.telegram } : {}),
+      }),
     )(requestInput);
   };
   return { createExtension, blockingToolNames };

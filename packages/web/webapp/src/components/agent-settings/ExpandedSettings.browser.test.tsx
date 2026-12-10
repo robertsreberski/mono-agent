@@ -559,3 +559,105 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("shows unava
   expect(sheet.queryByText(/next backend|other backends|may test a different model/i)).toBeNull();
   await shot("05b-web-review-unavailable", width, color);
 });
+
+it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Telegram and Slack in the real shell with fictional data at %ipx %s", async (width, color) => {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(width, 900);
+  await commands.emulateColorScheme(color);
+  await commands.emulateReducedMotion("reduce");
+  const value = (value: Extract<SettingsV2Projection["saved"], { state: "value" }>["value"]): SettingsV2Projection["saved"] => ({ state: "value", value });
+  let pending = false;
+  const settings: Partial<Record<SettingsV2Field, SettingsV2Projection["saved"]>> = {
+    "telegram.enabled": value(true), "telegram.allowedChatIds": value(["-100101", "101"]), "telegram.groupMode": value("mention"),
+    "telegram.topics": value([{ handle: "1".repeat(64), cells: { chatId: "-100101", topicId: 12, groupMode: "any" } }]),
+    "telegram.commands": value([{ handle: "2".repeat(64), cells: { command: "harvest", description: "Summarize the garden log", prompt: { bytes: 42, digest: "b".repeat(12) } } }, { handle: "3".repeat(64), cells: { command: "status", description: "What is running now" } }]),
+    "telegram.quietHours.start": value("22:00"), "telegram.quietHours.end": value("07:00"), "telegram.quietHours.timezone": value("Europe/Rome"),
+    "telegram.attachments.maxBytes": value(20_000_000), "telegram.attachments.maxUploadBytes": value(50_000_000),
+    "telegram.reactions": value(["working", "done"]), "telegram.projects.enabled": value(true),
+    "slack.enabled": value(false), "slack.allowedChannelIds": value(["CGROVE01", "CHARBOR02"]), "slack.threadContext.enabled": value(true),
+    "slack.shortcuts": value([{ handle: "4".repeat(64), cells: { callbackId: "summarize", ackText: "Working", threadReply: true, prompt: { bytes: 42, digest: "b".repeat(12) } } }]),
+    "slack.homeTab.enabled": value(true), "slack.homeTab.headerText": value("Atlas · garden desk"),
+    "slack.homeTab.buttons": value([{ handle: "5".repeat(64), cells: { actionId: "daily", label: "Daily brief", channelId: "CGROVE01" } }, { handle: "6".repeat(64), cells: { actionId: "open", label: "Open tasks", channelId: "CHARBOR02" } }]),
+  };
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => ({ ...fixture(group), fields: fixture(group).fields.map((field) => ({ ...field,
+    saved: settings[field.id] ?? field.saved,
+    ...(field.id === "slack.enabled" ? { unavailable: { code: pending ? "save-not-confirmed" as const : "needs-both-tokens" as const } } : {}),
+    ...(field.id === "telegram.groupMode" ? { environment: "MONO_AGENT_TELEGRAM_GROUP_MODE", unavailable: { code: "environment" as const } } : {}),
+  })), channelSetup: group === "slack" ? { bot: "stored", app: "not-set", activation: pending ? { code: "save-not-confirmed", target: "credential-setup" } : { code: "needs-both-tokens", target: "app" } } : { bot: "stored" } }));
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  vi.spyOn(api, "managedSettingsStatus").mockResolvedValue(null);
+  vi.spyOn(api, "managedSettingsEligibility").mockResolvedValue({ available: true });
+  vi.spyOn(api, "credentials").mockImplementation(async () => ({ version: 1, process: baseline.process, fence: "12345678-1234-4234-8234-123456789012", cards: [
+    { id: "telegram", available: true, reason: "ready", fields: [{ id: "bot", state: "set" }], configReady: true, configPending: false },
+    { id: "slack", available: true, reason: "ready", fields: [{ id: "bot", state: "set" }, { id: "app", state: "not-set" }], configReady: false, configPending: pending },
+  ] }));
+  const preview = vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    const request = parseSettingsV2PreviewInput(raw);
+    expect(request.groups).toEqual(["telegram", "slack"]);
+    if (request.intent.kind !== "edit") throw new Error("Expected fictional channel edits");
+    return { version: 2, process: request.process, revision: request.revision, intent: "edit", kind: "ready", receipt: "a".repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      warnings: [], basicIssues: [], issues: [], basicChanges: [],
+      changes: [{ field: "telegram.allowAllChats", before: { state: "unset" }, after: value(true) }, { field: "slack.allowedChannelIds", before: settings["slack.allowedChannelIds"]!, after: value(["CHARBOR02", "CGROVE01"]) }],
+      effects: [{ code: "channel-allow-all", channel: "telegram", count: 2 }, { code: "channel-audience-changed", channel: "slack", label: "default channel", before: "CGROVE01", after: "CHARBOR02" }],
+      ...(pending ? { restartUnavailable: "credential-setup-unfinished" } : {}),
+    };
+  });
+  render(<CapabilityBrowserPreview width={width} editable credentials managed synthetic settingsGroups={["telegram", "slack"]} />);
+  await screen.findByText("What Atlas can do and how it is configured.");
+  const parent = "channels-automation";
+  const telegram = show("telegram", parent);
+  await telegram.findByRole("combobox", { name: "Allowed chats" });
+  const bot = telegram.getByText("Bot token…", { selector: "summary" });
+  expect(bot).toHaveTextContent("Stored");
+  fireEvent.click(bot);
+  const password = await telegram.findByLabelText("Bot credential", { selector: "input" });
+  expect(password).toHaveAttribute("type", "password");
+  expect(telegram.queryByText("Allowed chat IDs", { selector: "label" })).toBeNull();
+  fireEvent.click(bot);
+  fireEvent.click(telegram.getByRole("button", { name: "/harvest" }));
+  expect(telegram.getByLabelText("Prompt")).toHaveValue("");
+  await shot("01-telegram", width, color, document.getElementById("capability-telegram"));
+  fireEvent.change(telegram.getByRole("combobox", { name: "Allowed chats" }), { target: { value: "all" } });
+  expect(telegram.getByText("Anyone who finds the bot can talk to Atlas.")).toBeVisible();
+  expect(telegram.getByRole("textbox", { name: "Chat ID" })).toHaveValue("-100101");
+  await shot("01b-allowed-chats", width, color, document.getElementById("agent-setting-telegram.allowedChatIds"));
+  for (const name of ["Reactions and quiet hours", "Files and projects", "Advanced"]) fireEvent.click(telegram.getByText(name, { selector: "summary", exact: false }));
+  await shot("01c-telegram-disclosures", width, color, telegram.getByText("Reactions and quiet hours", { selector: "summary", exact: false }));
+  expect(telegram.getByRole("combobox", { name: "In groups, answer" })).toBeDisabled();
+  await shot("07-terminal-and-environment", width, color, telegram.getByText("API server"));
+  const slack = show("slack", parent);
+  await slack.findByRole("combobox", { name: "Allowed channels" });
+  expect(document.getElementById("agent-setting-slack.enabled-input")).toBeDisabled();
+  expect(slack.getByText("Needs both tokens.", { selector: "strong" })).toBeVisible();
+  expect(slack.getByText("App token…", { selector: "summary" })).toHaveTextContent("Not set");
+  await shot("02-slack", width, color, document.getElementById("capability-slack"));
+  if (width === 390) await shot("p-a-phone", width, color, document.getElementById("capability-slack"));
+  fireEvent.change(slack.getByRole("combobox", { name: "Default channel" }), { target: { value: "CHARBOR02" } });
+  fireEvent.click(slack.getByRole("button", { name: "summarize" }));
+  fireEvent.click(slack.getByText("Advanced", { selector: "summary", exact: false }));
+  await shot("02c-slack-shortcuts-and-home", width, color, document.getElementById("agent-setting-slack.shortcuts"));
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  let sheet = await screen.findByRole("dialog");
+  expect(await within(sheet).findByText(/default channel: CGROVE01 → CHARBOR02/u)).toBeVisible();
+  await shot("06-review", width, color);
+  fireEvent.click(within(sheet).getByRole("button", { name: "Back to edits" }));
+  pending = true;
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  sheet = await screen.findByRole("dialog");
+  expect(await within(sheet).findByText(/Restart isn’t offered while token setup is unfinished/u)).toBeVisible();
+  expect(within(sheet).queryByRole("button", { name: "Save & restart" })).toBeNull();
+  await shot("06c-pending-review", width, color);
+  fireEvent.click(within(sheet).getByRole("button", { name: "Back to edits" }));
+  // Refresh uses the same shell and same revision; only the fictional credential state changes.
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard changes" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  const reconcile = await slack.findByText("Credential change not confirmed · Review setup", { selector: "summary" });
+  fireEvent.click(reconcile);
+  expect(slack.getByRole("button", { name: "Finish setup" })).toBeVisible();
+  await shot("02b-slack-token-state", width, color, document.getElementById("capability-slack"));
+  expect(preview).toHaveBeenCalledTimes(2);
+});

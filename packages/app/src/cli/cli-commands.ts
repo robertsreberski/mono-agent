@@ -243,6 +243,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return runPresets(args);
     case "start":
       return await runStart(args, undefined, managedBackgroundWorker, systemdBackgroundWorker);
+    case "reconcile-credentials": {
+      if (argv.length !== 5 || argv[1] !== "--config" || argv[3] !== "--card" || args.configPath === undefined || args.credentialCard === undefined) {
+        process.stderr.write("Usage: mono-agent reconcile-credentials --config <path> --card <telegram|slack>\n");
+        return 2;
+      }
+      const { runReconcileCredentials } = await import("./commands/cli-reconcile-credentials-command.js");
+      return await runReconcileCredentials(args.configPath, args.credentialCard);
+    }
     case "restore-settings": {
       if (argv.length !== 3 || argv[1] !== "--config" || args.configPath === undefined) {
         process.stderr.write("Usage: mono-agent restore-settings --config <path>\n");

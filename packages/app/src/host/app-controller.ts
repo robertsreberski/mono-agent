@@ -120,6 +120,7 @@ export interface MonoAgentAppOptions {
   readonly memoryHealthWorkerTimeoutMs?: number;
   readonly activityTracker?: WorkerActivityTracker;
   readonly restartAuthority?: TuiRestartAuthority;
+  readonly canWriteCredentials?: () => boolean;
 }
 
 export interface MonoAgentApp {
@@ -217,6 +218,7 @@ async function startMonoAgentAppInternal(
       ...(options.memoryHealthWorkerTimeoutMs === undefined ? {} : { memoryHealthWorkerTimeoutMs: options.memoryHealthWorkerTimeoutMs }),
       ...(options.activityTracker === undefined ? {} : { activityTracker: options.activityTracker }),
       ...(options.restartAuthority === undefined ? {} : { restartAuthority: options.restartAuthority }),
+      ...(options.canWriteCredentials === undefined ? {} : { canWriteCredentials: options.canWriteCredentials }),
       ...(managedSettingsRestart === undefined ? {} : { managedSettingsRestart }),
       trustedRuntimeReadRoots: verification === undefined ? [] : [verification.installRoot],
       ...(verification === undefined ? {} : { verifiedRuntimeProvenanceDetail: verification.provenanceDetail }),
@@ -293,6 +295,7 @@ interface MonoAgentAppControllerInput {
   readonly memoryHealthWorkerTimeoutMs?: number;
   readonly activityTracker?: WorkerActivityTracker;
   readonly restartAuthority?: TuiRestartAuthority;
+  readonly canWriteCredentials?: () => boolean;
   readonly managedSettingsRestart?: ManagedSettingsRestartWorker;
   readonly trustedRuntimeReadRoots: readonly string[];
   /** Launch-verified runtime provenance of a managed worker; console validations reuse it. */
@@ -329,6 +332,7 @@ export class MonoAgentAppController implements MonoAgentApp {
   readonly backgroundSnapshot: BackgroundSnapshot | undefined;
   readonly activityTracker: WorkerActivityTracker;
   readonly restartAuthority: TuiRestartAuthority | undefined;
+  readonly canWriteCredentials: (() => boolean) | undefined;
   readonly managedSettingsRestart: ManagedSettingsRestartWorker | undefined;
   readonly trustedRuntimeReadRoots: readonly string[];
   readonly verifiedRuntimeProvenanceDetail: string | undefined;
@@ -417,6 +421,7 @@ export class MonoAgentAppController implements MonoAgentApp {
     readonly protectionPosture: ProcessJobsProtectionPosture;
     readonly registration?: ProcessJobsRootRegistrationProof;
   } | undefined;
+  readonly loadedChannelConfigs = new Map<ChannelId, unknown>();
   /** One bounded scan cache for artifact-derived native-notify destinations. */
   readonly seenNotifyDestinations = createSeenNotifyDestinationCache();
   /** Shared by operator reads and every channel; no request-scoped vendor caches. */
@@ -460,6 +465,7 @@ export class MonoAgentAppController implements MonoAgentApp {
     this.traceDefaults = input.traceDefaults;
     this.backgroundSnapshot = input.backgroundSnapshot;
     this.restartAuthority = input.restartAuthority;
+    this.canWriteCredentials = input.canWriteCredentials;
     this.managedSettingsRestart = input.managedSettingsRestart;
     this.memoryHealthWorker = new MemoryHealthWorkerClient({
       ...(input.memoryHealthWorkerUrl === undefined ? {} : { workerUrl: input.memoryHealthWorkerUrl }),

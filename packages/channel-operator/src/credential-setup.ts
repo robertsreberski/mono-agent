@@ -10,7 +10,7 @@ export interface CredentialRequest {
   readonly fence: string;
   readonly confirmed: true;
 }
-export interface CredentialSaveRequest extends CredentialRequest { readonly fields: Partial<Record<CredentialFieldId, string>> }
+export interface CredentialSaveRequest extends CredentialRequest { readonly fields: Partial<Record<CredentialFieldId, string>>; readonly mode?: "tokens-only" }
 export interface CredentialCardStatus {
   readonly id: CredentialCardId;
   readonly available: boolean;
@@ -60,12 +60,13 @@ export function parseCredentialRequest(value: unknown): CredentialRequest {
   return { card: card(r.card), process: identity(r.process), fence: fence(r.fence), confirmed: true };
 }
 export function parseCredentialSaveRequest(value: unknown): CredentialSaveRequest {
-  const r = record(value, ["card", "process", "fence", "confirmed", "fields"]);
+  const r = record(value, ["card", "process", "fence", "confirmed", "fields", "mode"]);
   const base = parseCredentialRequest({ card: r.card, process: r.process, fence: r.fence, confirmed: r.confirmed });
   const allowed = base.card === "telegram" ? ["bot", "allowedIds"] : base.card === "slack" ? ["bot", "app", "allowedIds"] : ["openai-api", "a2a"].includes(base.card) ? ["bearer"] : ["credential"];
   const fields = record(r.fields, allowed);
   if (Object.keys(fields).length === 0 || Object.keys(fields).length > 3 || Object.values(fields).some((item) => typeof item !== "string" || new TextEncoder().encode(item).length > 4096 || item.trim().length === 0 || /[\u0000-\u001f\u007f]/u.test(item))) throw new Error("Invalid credential fields.");
-  return { ...base, fields: fields as CredentialSaveRequest["fields"] };
+  if (r.mode !== undefined && (r.mode !== "tokens-only" || (base.card !== "telegram" && base.card !== "slack") || fields.allowedIds !== undefined)) throw new Error("Invalid credential mode.");
+  return { ...base, fields: fields as CredentialSaveRequest["fields"], ...(r.mode === "tokens-only" ? { mode: r.mode } : {}) };
 }
 export function parseCredentialSnapshot(value: unknown): CredentialSnapshot {
   const r = record(value, ["version", "process", "fence", "cards"]);

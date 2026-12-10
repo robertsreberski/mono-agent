@@ -1,3 +1,5 @@
+import type { SettingsJson } from "@mono-agent/contracts";
+import type { LoadedMessaging } from "../../channels/loaded-messaging.js";
 import type { SlackWebApi } from "@mono-agent/channel-slack";
 import type { TelegramMessageSender } from "@mono-agent/channel-telegram";
 
@@ -113,6 +115,10 @@ export interface AdapterSendToolsRequestInput {
 }
 
 export interface AdapterSendToolsResolveOptions {
+  /** When supplied by the host, absence means this adapter was not loaded. */
+  readonly loaded?: LoadedMessaging;
+  /** The child has a host-owned copy of the exact loaded adapter config. */
+  readonly frozenConfig?: SettingsJson;
   readonly allowedTools?: readonly string[] | undefined;
   readonly disallowedTools?: readonly string[] | undefined;
   readonly logger?: {

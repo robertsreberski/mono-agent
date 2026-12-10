@@ -222,6 +222,52 @@ export async function loadTelegramAdapterConfig(
 ): Promise<TelegramAdapterConfig> {
   const json = input.json ?? (input.jsonPath === undefined ? {} : (await readSettingsJson(input.jsonPath)).json);
   const env = layerTelegramJsonOntoEnv(json, input.env);
+  const base = readTelegramBase(env);
+  const { enabled, allowedChatIds, allowAllChats } = base;
+
+  // A disabled channel never validates its credentials: the status surface reads
+  // it as "disabled", not "waiting for config". Only an enabled channel demands
+  // its required fields (a missing token then becomes a real "waiting" reason).
+  if (!enabled) {
+    return {
+      ...base,
+      botToken: "",
+    };
+  }
+
+  const botToken = readRequired(
+    env.MONO_AGENT_TELEGRAM_BOT_TOKEN,
+    "MONO_AGENT_TELEGRAM_BOT_TOKEN",
+    missingRequiredConfig,
+  );
+
+  if (!allowAllChats && allowedChatIds.length === 0) {
+    throw missingRequiredConfig(
+      "Telegram adapter requires MONO_AGENT_TELEGRAM_ALLOWED_CHAT_IDS or MONO_AGENT_TELEGRAM_ALLOW_ALL_CHATS=true.",
+      { env: "MONO_AGENT_TELEGRAM_ALLOWED_CHAT_IDS" },
+    );
+  }
+
+  const structure = readTelegramStructure(json, env, base);
+  const apiRoot = readTelegramApiRoot(env.MONO_AGENT_TELEGRAM_API_ROOT);
+  const transcription = readTelegramTranscription(env);
+  return { ...base, botToken, ...structure,
+    ...(apiRoot === undefined ? {} : { apiRoot }),
+    ...(transcription === undefined ? {} : { transcription }),
+  };
+}
+
+/** Parse editable channel structure without requiring or returning credentials. */
+export function parseTelegramAdapterStructure(
+  json: SettingsJson,
+  environment: Record<string, string | undefined>,
+): Omit<TelegramAdapterConfig, "botToken" | "apiRoot" | "transcription"> {
+  const env = layerTelegramJsonOntoEnv(json, environment);
+  const base = readTelegramBase(env);
+  return { ...base, ...readTelegramStructure(json, env, base) };
+}
+
+function readTelegramBase(env: Record<string, string | undefined>) {
   const enabled = readBoolean(
     env.MONO_AGENT_TELEGRAM_ENABLED,
     "MONO_AGENT_TELEGRAM_ENABLED",
@@ -249,33 +295,16 @@ export async function loadTelegramAdapterConfig(
     invalidConfig,
   );
 
-  // A disabled channel never validates its credentials: the status surface reads
-  // it as "disabled", not "waiting for config". Only an enabled channel demands
-  // its required fields (a missing token then becomes a real "waiting" reason).
-  if (!enabled) {
-    return {
-      enabled: false,
-      botToken: "",
-      allowedChatIds,
-      allowAllChats,
-      groupMode,
-      stripMentionText,
-    };
-  }
+  return {
+    enabled,
+    allowedChatIds,
+    allowAllChats,
+    groupMode,
+    stripMentionText,
+  };
+}
 
-  const botToken = readRequired(
-    env.MONO_AGENT_TELEGRAM_BOT_TOKEN,
-    "MONO_AGENT_TELEGRAM_BOT_TOKEN",
-    missingRequiredConfig,
-  );
-
-  if (!allowAllChats && allowedChatIds.length === 0) {
-    throw missingRequiredConfig(
-      "Telegram adapter requires MONO_AGENT_TELEGRAM_ALLOWED_CHAT_IDS or MONO_AGENT_TELEGRAM_ALLOW_ALL_CHATS=true.",
-      { env: "MONO_AGENT_TELEGRAM_ALLOWED_CHAT_IDS" },
-    );
-  }
-
+function readTelegramStructure(json: SettingsJson, env: Record<string, string | undefined>, { allowedChatIds, allowAllChats }: ReturnType<typeof readTelegramBase>) {
   const ipFamily = readIpFamily(env.MONO_AGENT_TELEGRAM_IP_FAMILY);
   const pollWatchdogRaw = normalizeOptionalString(env.MONO_AGENT_TELEGRAM_POLL_WATCHDOG_MS);
   const pollWatchdogMs =
@@ -291,26 +320,16 @@ export async function loadTelegramAdapterConfig(
   const quietHours = readTelegramQuietHours(json);
   const commands = readTelegramCommands(json);
   const reactions = readTelegramReactions(json, env);
-  const apiRoot = readTelegramApiRoot(env.MONO_AGENT_TELEGRAM_API_ROOT);
   const attachments = readTelegramAttachments(env);
-  const transcription = readTelegramTranscription(env);
 
   return {
-    enabled: true,
-    botToken,
-    allowedChatIds,
-    allowAllChats,
-    groupMode,
-    stripMentionText,
     ...(topics.length === 0 ? {} : { topics }),
-    ...(apiRoot === undefined ? {} : { apiRoot }),
     ...(attachments === undefined ? {} : { attachments }),
     ...(ipFamily === undefined ? {} : { ipFamily }),
     ...(pollWatchdogMs === undefined ? {} : { pollWatchdogMs }),
     ...(quietHours === undefined ? {} : { quietHours }),
     ...(commands.length === 0 ? {} : { commands }),
     ...(reactions === undefined ? {} : { reactions }),
-    ...(transcription === undefined ? {} : { transcription }),
     ...(sendTools === undefined ? {} : { sendTools }),
     ...(projects === undefined ? {} : { projects }),
   };

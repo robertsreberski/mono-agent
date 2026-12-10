@@ -1,5 +1,5 @@
 import { SETTINGS_V2_FIELDS } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import type { SettingsV2Edit, SettingsV2Group, SettingsV2Issue, SettingsV2Preview, SettingsV2Snapshot } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import type { SettingsV2Edit, SettingsV2Group, SettingsV2Intent, SettingsV2Issue, SettingsV2Preview, SettingsV2Snapshot } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import type { ManagedSettingsStatus, SettingsSaveRequest, SettingsV2SaveRequest } from "../../../../src/managed-settings.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../api";
@@ -247,12 +247,12 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     if (flight) setUncertain((prior) => { const next = new Map(prior); next.delete(source); return next; });
     setReview(undefined);
   };
-  const reviewChanges = async (rawIntent: AgentSettingsIntent["kind"] | "subagents-enable" = "edit") => {
+  const reviewChanges = async (rawIntent: AgentSettingsIntent["kind"] | "subagents-enable" | Extract<SettingsV2Intent, { kind: "credential-reconcile" }> = "edit") => {
     if (source === undefined || current === undefined || !canSubmit || !active || writeInFlight.current || flight !== undefined || drift || expandedUnavailable) return;
-    const intent = rawIntent === "subagents-enable" ? "edit" : rawIntent;
+    const intent = rawIntent === "undo" ? "undo" : "edit";
     const undo = current.groups?.[0]?.undo ?? current.snapshot.undo;
     if (intent === "undo" && (count !== 0 || !["eligible", "requires-v2-review"].includes(undo))) return;
-    if (rawIntent === "subagents-enable" && count) return;
+    if ((rawIntent === "subagents-enable" || typeof rawIntent !== "string") && count) return;
     const sequence = ++call.current;
     setIssues([]);
     setExpandedIssues([]);
@@ -271,8 +271,10 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       const basic = draft === undefined ? [] : settingsEdits(draft.base.snapshot, draft.values);
       const useV2 = !hasBasic || (rawIntent !== "edit" ? Boolean(current.groups?.length)
         : draftKeys(draft).length > 0 || (Boolean(current.groups?.length) && Object.keys(current.groupFailures).length === 0));
+      const groups = current.groups?.map(({ group }) => group) ?? [];
       const extended = useV2 ? await api.previewAgentSettingsV2(source, { version: 2, revision, process,
-        intent: rawIntent === "edit" ? { kind: "edit", edits: draftKeys(draft), basic } : { kind: rawIntent } }) : undefined;
+        ...(groups.some((group) => group === "telegram" || group === "slack") ? { groups } : {}),
+        intent: rawIntent === "edit" ? { kind: "edit", edits: draftKeys(draft), basic } : typeof rawIntent === "string" ? { kind: rawIntent } : rawIntent }) : undefined;
       const result: AgentSettingsPreview = extended === undefined ? await api.previewAgentSettings(source, { version, revision, process, intent: intent === "undo" ? { kind: "undo" } : { kind: "edit", edits: basic } })
         : { ...extended, version: 1, intent, changes: extended.basicChanges, issues: extended.basicIssues };
       if (sequence !== call.current || !sameOwner(source, generation) || !owner.current.active) return;

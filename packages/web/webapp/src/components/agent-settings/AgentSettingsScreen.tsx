@@ -147,7 +147,10 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   useEffect(() => { if (opensAgentOwners) setVisitedAgent(true); }, [opensAgentOwners]);
   const providerKey = agent ? `${agent.sourceId}:${agent.generation ?? "unknown"}` : null;
   const provider = providerOwner?.key === providerKey ? providerOwner.state : null;
-  const restart = agent ? restartOwners.get(agent.sourceId)?.state ?? null : null;
+  const credentialFence = editor.groups.some(({ channelSetup }) => channelSetup?.activation?.target === "credential-setup");
+  const restarting = agent ? restartOwners.get(agent.sourceId)?.state ?? null : null;
+  const restart = restarting === null || !credentialFence ? restarting : { ...restarting, confirming: false,
+    disabled: "Restart isn’t offered while token setup is unfinished. Review setup under Telegram or Slack first." };
   // Retain already admitted work while another source is being inspected. A
   // confirmation alone is not admitted work and is discarded on leaving.
   const restartAgents = agent && (visitedAgent || opensAgentOwners) ? [agent] : [];

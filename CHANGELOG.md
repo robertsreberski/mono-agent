@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Edit Telegram and Slack in Capabilities, including who can talk to the agent
+  and which commands, topics, shortcuts, and Home buttons are available.
+  Review access changes before saving. Save only leaves the loaded audiences
+  unchanged. Store tokens separately; unconfirmed token writes block restart
+  until reviewed in the console or with `mono-agent reconcile-credentials`.
+
 ## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
 
 - Ship the changes listed under 0.29.1 as well. That version was tagged but

@@ -11,9 +11,20 @@ import { createAdapterSendToolsClients } from "./clients.js";
 import { createAdapterSendToolsServer } from "./server.js";
 
 async function main(): Promise<void> {
+  const serializedConfig = process.env.MONO_AGENT_ADAPTER_TOOLS_PRIVATE_CONFIG;
+  delete process.env.MONO_AGENT_ADAPTER_TOOLS_PRIVATE_CONFIG;
+  let frozenConfig: import("@mono-agent/contracts").SettingsJson | undefined;
+  if (serializedConfig !== undefined) {
+    try {
+      const parsed = JSON.parse(serializedConfig);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid snapshot.");
+      frozenConfig = parsed;
+    } catch { throw new Error("Invalid loaded adapter settings."); }
+  }
   const childConfig = adapterSendToolsChildConfigFromEnv(process.env, process.cwd());
   const settings = await resolveAdapterSendToolsSettings(childConfig.input, {
     allowedTools: childConfig.allowedTools,
+    ...(frozenConfig === undefined ? {} : { frozenConfig }),
   });
   if (settings === undefined) {
     throw new Error("no adapter send tools configured.");

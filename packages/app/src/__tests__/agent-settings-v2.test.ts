@@ -1,7 +1,13 @@
+import * as net from "node:net";
+import dns from "node:dns";
+import dnsPromises from "node:dns/promises";
+import { resolveConfiguredChannelPlugins } from "../channels/channel-plugins.js";
+import { deliverWebNotification } from "@mono-agent/web";
+import { settingsDurableEnvironment } from "../setup/settings-durable-environment.js";
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { basename, delimiter, join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { delimiter, join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Intent, type SettingsV2Preview } from "@mono-agent/channel-operator";
 import { resolveConfiguredProviders, resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { readSettingsJson } from "@mono-agent/contracts";
@@ -23,6 +29,8 @@ const roots: string[] = [];
 const probes = vi.hoisted(() => [] as string[]);
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
+  const { promisify } = await import("node:util");
+  const { basename } = await import("node:path");
   type ProcessFn = (...args: unknown[]) => unknown;
   const forbidden = /(?:^|[\s/])(?:launchctl|ps|sysctl|codesign|cua-driver|srt|bwrap|sandbox-exec|chromium|agent-browser)(?:$|\s)/u;
   const invoke = (target: ProcessFn, owner: unknown, args: unknown[]) => {
@@ -56,8 +64,25 @@ vi.mock("node:child_process", async (original) => {
   return { ...actual, execFile: guard(actual.execFile), execFileSync: guard(actual.execFileSync), spawn: guard(actual.spawn), spawnSync: guard(actual.spawnSync),
     exec: guard(actual.exec), execSync: guard(actual.execSync) };
 });
+const uncalled = (surface: string) => () => { probes.push(surface); throw new Error("An actual host probe is forbidden in a settings review."); };
+vi.mock("../channels/channel-plugins.js", async (original) => ({
+  ...await original<typeof import("../channels/channel-plugins.js")>(),
+  resolveConfiguredChannelPlugins: () => { probes.push("plugin"); throw new Error("plugin import forbidden"); },
+}));
+vi.mock("@mono-agent/web", async (original) => ({
+  ...await original<typeof import("@mono-agent/web")>(),
+  deliverWebNotification: () => { probes.push("notify"); throw new Error("notification forbidden"); },
+}));
+beforeEach(() => {
+  vi.spyOn(net.Server.prototype, "listen").mockImplementation(uncalled("listen"));
+  vi.spyOn(net.Socket.prototype, "connect").mockImplementation(uncalled("connect"));
+  vi.spyOn(dns, "lookup").mockImplementation(uncalled("dns"));
+  vi.spyOn(dnsPromises, "lookup").mockImplementation(uncalled("dns"));
+  vi.stubGlobal("fetch", uncalled("fetch"));
+});
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((cwd) => rm(cwd, { force: true, recursive: true })));
+  vi.restoreAllMocks(); vi.unstubAllGlobals();
   expect(probes.splice(0)).toEqual([]);
 });
 it("cannot bypass the probe guard through a promisified child process", async () => {
@@ -66,7 +91,7 @@ it("cannot bypass the probe guard through a promisified child process", async ()
   expect(probes.splice(0)).toEqual(["ps"]);
 });
 const model = "openai-codex:gpt-6.1-terra";
-async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; policy?: Parameters<typeof createAgentSettingsService>[0]["policy"] } = {}) {
+async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; durable?: boolean; policy?: Parameters<typeof createAgentSettingsService>[0]["policy"] } = {}) {
   const parent = await realpath(process.cwd());
   const cwd = await mkdtemp(join(parent, ".worklab-b2a-")); roots.push(cwd);
   const configPath = join(cwd, "mono-agent.config.json");
@@ -80,13 +105,14 @@ async function fixture(extra = {}, options: { retained?: boolean; desktop?: bool
   const loadPeers = vi.fn(async () => ["grove", "harbor", "unrepresentable-source!", ...Array.from({ length: 140 }, (_, i) => `peer-${i}`)]);
   const env = { HOME: cwd, PATH: cwd };
   const service = createAgentSettingsService({ cwd, configPath, env, loaded, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
+    ...(options.durable ? { readDurableEnvironment: settingsDurableEnvironment({ cwd, env, dotenvPath: join(cwd, "channel-test.env") }) } : {}),
     log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: options.desktop ?? false, getuid: () => process.getuid!(), peerIdentities: loadPeers,
       sandboxBoundary: async (config) => effectiveSandboxBoundary({ config, posture: { kind: "inactive", suppressSyntheticSandbox: false, retainedRoots: retained.length > 0, requiresPiNative: false, unsafeAllowUnprotectedState: false }, protectedRoots: retained, registeredRootCount: retained.length }),
       ...options.policy,
     } });
-  const review = async (intent: SettingsV2Intent) => {
+  const review = async (intent: SettingsV2Intent, groups?: readonly ("telegram" | "slack")[]) => {
     const { version, process, revision } = await service.v2.read("delegation");
-    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent }));
+    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }));
   };
   const edit = (edits: readonly SettingsV2Edit[]) => review({ kind: "edit", basic: [], edits });
   const save = async (plan: SettingsV2Preview) => {
@@ -884,4 +910,83 @@ it("does not run the web-control transaction during settings Preview", async () 
     expect(await readdir(directory)).toEqual(["state.json"]);
     expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
   } finally { inspect.mockRestore(); }
+});
+
+
+it("records forbidden I/O even when a caller swallows the refusal", () => {
+  for (const attempt of [() => new net.Server().listen(0), () => new net.Socket().connect(0), () => dns.lookup("example.com", () => undefined),
+    () => dnsPromises.lookup("example.com"), () => fetch("https://example.com"), () => resolveConfiguredChannelPlugins({ cwd: "", env: {}, configPath: "" }),
+    () => deliverWebNotification(undefined as never)]) {
+    try { void attempt(); } catch { /* The recorder, not the exception, is the assertion. */ }
+  }
+  expect(probes.splice(0)).toEqual(["listen", "connect", "dns", "dns", "fetch", "plugin", "notify"]);
+});
+
+const channelEdit = (edits: readonly SettingsV2Edit[]): SettingsV2Intent => ({ kind: "edit", basic: [], edits });
+it("reviews explicit Telegram All, keeps the limited list, and masks inverse effects from legacy v2", async () => {
+  const f = await fixture({ telegram: { enabled: false, allowedChatIds: ["101"] } });
+  const intent = channelEdit([{ kind: "set", field: "telegram.allowAllChats", value: true }]);
+  await expect(f.review(intent)).rejects.toMatchObject({ code: "agent_settings_unsupported" });
+  const plan = await f.review(intent, ["telegram"]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "channel-allow-all", channel: "telegram", count: 1 }] });
+  await f.save(plan);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).telegram).toEqual({ enabled: false, allowedChatIds: ["101"], allowAllChats: true });
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects: [{ code: "other-config-restored" }] });
+  const inverse = await f.review({ kind: "undo" }, ["telegram"]);
+  expect(inverse).toMatchObject({ kind: "ready", effects: [{ code: "channel-audience-changed", channel: "telegram" }] });
+  await f.save(inverse);
+  expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+  expect(await f.review(channelEdit([{ kind: "set", field: "telegram.allowedChatIds", value: [] }]), ["telegram"])).toMatchObject({ kind: "blocked", issues: [{ code: "needs-audience", field: "telegram.allowedChatIds" }] });
+});
+
+it("checks disabled channel rows without requiring or returning a token", async () => {
+  const f = await fixture({ telegram: { allowedChatIds: ["101"] }, slack: { enabled: false, allowedChannelIds: ["CGROVE01"] } });
+  for (const [group, edit, code] of [
+    ["telegram", { kind: "rows", field: "telegram.commands", rows: [{ cells: { command: "/harvest", description: "Garden note" } }, { cells: { command: "harvest", description: "Another note" } }] }, "invalid-value"],
+    ["telegram", { kind: "rows", field: "telegram.topics", rows: [{ cells: { chatId: "102", topicId: 1 } }] }, "topic-chat"],
+    ["slack", { kind: "rows", field: "slack.shortcuts", rows: [{ cells: { callbackId: "garden", prompt: "Summarize the garden", threadReply: true } }] }, "thread-reply-needs-ack"],
+  ] as const) {
+    expect(await f.review(channelEdit([edit]), [group])).toMatchObject({ kind: "blocked", issues: [{ code, field: edit.field }] });
+  }
+  const plan = await f.review(channelEdit([{ kind: "rows", field: "telegram.topics", rows: [{ cells: { chatId: "102", topicId: 1 } }] },
+    { kind: "set", field: "telegram.allowAllChats", value: true }]), ["telegram"]);
+  expect(plan.kind).toBe("ready");
+  await f.save(plan);
+  expect((await f.service.v2.read("telegram")).channelSetup).toMatchObject({ activation: { code: "needs-token", target: "bot" } });
+});
+
+it("uses durable dotenv for guided activation and refuses drift at Save and Undo", async () => {
+  const f = await fixture({ telegram: { allowedChatIds: ["101"] } }, { durable: true });
+  const path = join(f.cwd, "channel-test.env");
+  const enable = channelEdit([{ kind: "set", field: "telegram.enabled", value: true }]);
+  expect(await f.review(enable, ["telegram"])).toMatchObject({ kind: "blocked", issues: [{ code: "needs-token", field: "telegram.enabled" }] });
+  const fake = ["fictional", "test", "credential"].join("-");
+  const bytes = `MONO_AGENT_TELEGRAM_BOT_TOKEN=${fake}\n`;
+  await writeFile(path, bytes, { mode: 0o600 });
+  const plan = await f.review(enable, ["telegram"]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "channel-activation", channel: "telegram", before: "Off", after: "On" }] });
+  expect(JSON.stringify([plan, await f.service.v2.read("telegram")])).not.toContain(fake);
+  await writeFile(path, bytes + "# changed\n");
+  await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  await f.save(await f.review(enable, ["telegram"]));
+  const undo = await f.review({ kind: "undo" }, ["telegram"]);
+  await writeFile(path, bytes);
+  await expect(f.save(undo)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+});
+
+it("projects environment ownership, locks oversize lists, and reviews Slack default channel reordering", async () => {
+  const f = await fixture({ telegram: { allowedChatIds: Array.from({ length: 33 }, (_, i) => String(i + 100)) }, slack: { allowedChannelIds: ["CGROVE01", "CHARBOR02"] } }, { durable: true });
+  await writeFile(join(f.cwd, "channel-test.env"), "MONO_AGENT_SLACK_STRIP_MENTION_TEXT=false\n", { mode: 0o600 });
+  expect((await f.service.v2.read("telegram")).fields).toEqual(expect.arrayContaining([expect.objectContaining({ id: "telegram.allowedChatIds", saved: { state: "oversized", count: 33 }, unavailable: { code: "collection-too-large" } })]));
+  expect((await f.service.v2.read("slack")).fields).toEqual(expect.arrayContaining([expect.objectContaining({ id: "slack.stripMentionText", environment: "MONO_AGENT_SLACK_STRIP_MENTION_TEXT" })]));
+  expect(await f.review(channelEdit([{ kind: "set", field: "slack.allowedChannelIds", value: ["CHARBOR02", "CGROVE01"] }]), ["slack"])).toMatchObject({ kind: "ready", effects: [{ code: "channel-audience-changed", label: "default channel", before: "CGROVE01", after: "CHARBOR02" }] });
+  expect(await f.review(channelEdit([{ kind: "set", field: "slack.stripMentionText", value: true }]), ["slack"])).toMatchObject({ kind: "blocked", issues: [{ code: "environment", field: "slack.stripMentionText" }] });
+});
+
+it.each([[true, false, "pricing-probe-unavailable"], [false, true, "pricing-probe-unavailable"], [true, true, undefined]] as const)("compares Check access selection when the model list changes (priced %s + priced %s)", async (priced, newPriced, effect) => {
+  const f = await fixture({ providers: { atlas: { ...atlasProvider, models: [{ name: "small", ...(priced ? { pricing: { input_per_million: 0.1, output_per_million: 0.1 } } : {}) }] } } });
+  const [atlas] = await providerRows(f);
+  const plan = await f.edit([providerEdit([{ handle: atlas!.handle, cells: {}, models: [{ handle: atlas!.models![0]!.handle, cells: {} },
+    { cells: { name: "large", ...(newPriced ? { "pricing.input_per_million": 0.4, "pricing.output_per_million": 0.4 } : {}) } }] }])]);
+  expect(plan).toMatchObject({ kind: "ready", effects: effect === undefined ? [] : [{ code: effect }] });
 });

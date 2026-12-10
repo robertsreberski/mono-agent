@@ -1,3 +1,4 @@
+import { CREDENTIAL_RESTART_REFUSAL, hasCredentialFence } from "../../setup/channel-credential-fence.js";
 import type { TuiRestartAuthority, TuiRestartSupport } from "@mono-agent/channel-operator";
 import { createSupervisedRestartLatch, type SupervisedRestartLatch } from "./supervised-restart-latch.js";
 import { verifySupervisedRestart, type PreparedSupervisedRestartInputs, type SupervisedRestartDeps } from "./supervised-restart.js";
@@ -18,6 +19,7 @@ export function createSupervisedRestartAuthority(
   deps: SupervisedRestartDeps,
   latch: SupervisedRestartLatch = createSupervisedRestartLatch(),
 ): TuiRestartAuthority {
+  const credentialRefusal = { supported: false, reason: CREDENTIAL_RESTART_REFUSAL };
   let cached: { readonly verdict: TuiRestartSupport; readonly expiresAt: number } | undefined;
   let background: Promise<void> | undefined;
   let revision = 0;
@@ -51,6 +53,7 @@ export function createSupervisedRestartAuthority(
   refresh();
   return {
     async verify() {
+      if (hasCredentialFence(deps.configPath)) return credentialRefusal;
       // Stale-while-revalidate: an expired verdict is still served while one
       // bounded refresh runs, so the advertised capability does not flip to
       // "pending" every TTL. Only a worker that has never finished an
@@ -60,6 +63,7 @@ export function createSupervisedRestartAuthority(
       return cached?.verdict ?? PENDING;
     },
     verifyFresh() {
+      if (hasCredentialFence(deps.configPath)) return Promise.resolve(credentialRefusal);
       if (fresh !== undefined) return fresh;
       let deadline = Date.now() + INSPECTION_TIMEOUT_MS + INPUT_TIMEOUT_MS;
       fresh = (async () => {
@@ -112,7 +116,7 @@ export function createSupervisedRestartAuthority(
     },
     ...(deps.prepareHeldStartupInputs === undefined ? {} : {
       async prepareHeld(ownership: object, signal: AbortSignal) {
-        if (signal.aborted || !(await inspect(true)).supported || signal.aborted) return undefined;
+        if (signal.aborted || hasCredentialFence(deps.configPath) || !(await inspect(true)).supported || signal.aborted) return undefined;
         // Unlike a bare restart, the caller owns the lock already. Await cleanup
         // and never race a mutating preparation against an abandoned timer.
         const prepared = await deps.prepareHeldStartupInputs!(ownership, signal);
@@ -126,6 +130,7 @@ export function createSupervisedRestartAuthority(
           accept() {
             if (!usable || signal.aborted) return { kind: "refused", reason: "Startup approval preparation expired." } as const;
             usable = false;
+            if (hasCredentialFence(deps.configPath)) return latch.accept(credentialRefusal);
             return latch.accept(prepared, prepared.publish);
           },
           dispose() { usable = false; return prepared.dispose(); },
@@ -146,7 +151,7 @@ export function createSupervisedRestartAuthority(
       }
       freshTokens.delete(verified);
       clearTimeout(token.timer);
-      const result = latch.accept(verified, token.prepared?.publish);
+      const result = hasCredentialFence(deps.configPath) ? latch.accept(credentialRefusal) : latch.accept(verified, token.prepared?.publish);
       void token.prepared?.dispose().catch(() => undefined);
       return result;
     },

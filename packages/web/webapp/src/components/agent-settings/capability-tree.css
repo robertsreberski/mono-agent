@@ -475,3 +475,10 @@
   .cap-list-foot > .cap-revert, .cap-web-chain-actions > .cap-revert { min-height: var(--settings-hit-height); }
   .cap-editor :is(.cap-list-foot, .cap-web-chain-actions) > .cap-revert::after { display: none; }
 }
+
+.cap-audience-kept {
+  border: 1px dashed var(--border-subtle);
+  border-radius: 6px;
+  color: var(--text-muted);
+  padding-inline: 5px;
+}

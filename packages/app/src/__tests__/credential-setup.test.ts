@@ -16,7 +16,7 @@ async function fixture(extra = {}) {
   return { cwd, configPath, dotenvPath, env: {} };
 }
 it.each(["telegram", "slack", "openai-api"] as const)("saves %s write-only credentials, owner-only dotenv and guarded config without mutating running env", async (card) => {
-  const f = await fixture(); const log = vi.spyOn(console, "info");
+  const f = await fixture(card === "openai-api" ? {} : { [card]: { enabled: true } }); const log = vi.spyOn(console, "info");
   const service = createCredentialSetupService(f); const before = await service.read();
   const fields = card === "telegram" ? { bot: plantedValue, allowedIds: "123,-456" } : card === "slack" ? { bot: plantedValue, app: `${plantedValue}-app`, allowedIds: "C123" } : { bearer: plantedValue };
   const result = await service.save({ card, process: before.process, fence: before.fence, confirmed: true, fields });
@@ -46,7 +46,7 @@ it("rejects stale fences/process identity and racing replacements without overwr
   expect(await readFile(f.dotenvPath, "utf8")).toBe("# another writer won\n");
 });
 it("retains only nonsecret pending intent and retries config from fresh durable prerequisites without writing credentials again", async () => {
-  const f = await fixture(); const merge = vi.fn(mergeSecretEnvFile); let blocked = true;
+  const f = await fixture({ telegram: { enabled: true, allowedChatIds: ["100"] } }); const merge = vi.fn(mergeSecretEnvFile); let blocked = true;
   const { writeSettingsJson } = await import("@mono-agent/contracts");
   const service = createCredentialSetupService(f, { merge, writeConfig: async (input) => { if (blocked) throw new Error(plantedValue); return writeSettingsJson(input); } });
   const view = await service.read();
@@ -84,7 +84,7 @@ it("shares credential defaults, preserves custom names and rejects reserved oper
 });
 
 it("replaces only the submitted credential, preserves comments/unrelated values, and refuses credential text in nonsecret config", async () => {
-  const f = await fixture();
+  const f = await fixture({ slack: { enabled: true, allowedChannelIds: ["C123"], botToken: undefined } });
   await writeFile(f.dotenvPath, "# Preserve comment\nUNRELATED_SETTING=fictional\nMONO_AGENT_OPENAI_API_KEY=old-fictional-value\n", { mode: 0o600 });
   const service = createCredentialSetupService(f), before = await service.read();
   const request = { card: "openai-api" as const, process: before.process, fence: before.fence, confirmed: true as const, fields: { bearer: plantedValue } };
@@ -117,7 +117,7 @@ it.each([
   ["slack", { MONO_AGENT_SLACK_ALLOW_ALL_CHANNELS: "true" }],
   ["openai-api", { MONO_AGENT_OPENAI_API_ENABLED: "false" }],
 ] as const)("allows %s entry under noncredential environment overrides without changing those settings", async (card, env) => {
-  const f = await fixture(); const service = createCredentialSetupService({ ...f, env }); const view = await service.read();
+  const f = await fixture(card === "openai-api" ? {} : { [card]: { enabled: true } }); const service = createCredentialSetupService({ ...f, env }); const view = await service.read();
   expect(view.cards.find((item) => item.id === card)).toMatchObject({ available: true, reason: "ready", environmentOverrides: true });
   const fields = card === "telegram" ? { bot: plantedValue, allowedIds: "456" } : card === "slack" ? { bot: plantedValue, app: `${plantedValue}-app` } : { bearer: plantedValue };
   expect(await service.save({ card, process: view.process, fence: view.fence, confirmed: true, fields })).toMatchObject({ outcome: "saved" });
@@ -128,7 +128,7 @@ it.each([
   expect(await readFile(f.dotenvPath, "utf8")).toContain(plantedValue);
 });
 it.each(["telegram", "slack"] as const)("checks %s allowlist syntax/count boundaries and never synthesizes allow-all", async (card) => {
-  const f = await fixture(); const service = createCredentialSetupService(f); const view = await service.read();
+  const f = await fixture({ [card]: { enabled: true } }); const service = createCredentialSetupService(f); const view = await service.read();
   const fields = card === "telegram" ? { bot: plantedValue } : { bot: plantedValue, app: `${plantedValue}-app` };
   const base = { card, process: view.process, fence: view.fence, confirmed: true as const };
   for (const ids of [undefined, card === "telegram" ? "12x" : "C-123", Array.from({ length: 101 }, (_, i) => card === "telegram" ? String(i + 1) : `C${i}`).join(",")]) await expect(service.save({ ...base, fields: { ...fields, ...(ids === undefined ? {} : { allowedIds: ids }) } })).rejects.toMatchObject({ code: "credential_invalid" });
@@ -138,7 +138,7 @@ it.each(["telegram", "slack"] as const)("checks %s allowlist syntax/count bounda
   const json = JSON.parse(await readFile(f.configPath, "utf8")); expect(json[card][card === "telegram" ? "allowedChatIds" : "allowedChannelIds"]).toHaveLength(100); expect(json[card][card === "telegram" ? "allowAllChats" : "allowAllChannels"]).toBeUndefined();
 });
 it("compares whole allowlist tokens, not credential substrings", async () => {
-  const f = await fixture(); const service = createCredentialSetupService(f); const view = await service.read();
+  const f = await fixture({ telegram: { enabled: true } }); const service = createCredentialSetupService(f); const view = await service.read();
   expect(await service.save({ card: "telegram", process: view.process, fence: view.fence, confirmed: true, fields: { bot: "123", allowedIds: "1234,-1235" } })).toMatchObject({ outcome: "saved" });
   const after = await service.read();
   await expect(service.save({ card: "telegram", process: after.process, fence: after.fence, confirmed: true, fields: { bot: plantedValue, allowedIds: "123" } })).rejects.toMatchObject({ code: "credential_invalid" });
@@ -165,4 +165,50 @@ it.each(["validation", "writer-conflict"] as const)("keeps confirmed dotenv save
   if (failure === "validation") { inject = false; await writeFile(f.configPath, original); }
   const after = await service.read(); expect(after.cards[2]?.configPending).toBe(true);
   expect(await service.retry({ ...base, fence: after.fence })).toMatchObject({ outcome: "saved" }); expect(merge).toHaveBeenCalledTimes(2);
+});
+
+it("stores the missing Slack token separately, refuses legacy Enable, and keeps both keys out of config", async () => {
+  const f = await fixture({ slack: { enabled: false, allowedChannelIds: ["CGROVE01"] } });
+  const service = createCredentialSetupService(f);
+  const input = async () => {
+    const { fence, process } = await service.read();
+    return { card: "slack" as const, fence, process, confirmed: true as const };
+  };
+  const original = await readFile(f.configPath, "utf8");
+  await expect(service.save({ ...await input(), fields: { bot: plantedValue, app: `${plantedValue}-app` } })).rejects.toMatchObject({ code: "credential_unavailable" });
+  await expect(service.save({ ...await input(), mode: "tokens-only", fields: { bot: plantedValue, allowedIds: "CGROVE01" } })).rejects.toMatchObject({ code: "credential_invalid" });
+  await expect(service.save({ ...await input(), mode: "tokens-only", fields: { bot: plantedValue } })).resolves.toMatchObject({ outcome: "saved" });
+  await expect(service.save({ ...await input(), mode: "tokens-only", fields: { app: `${plantedValue}-app` } })).resolves.toMatchObject({ outcome: "saved" });
+  expect(await readFile(f.configPath, "utf8")).toBe(original);
+  expect(JSON.stringify(await service.read())).not.toContain(plantedValue);
+});
+
+it.each(["before-merge", "after-merge"] as const)("persists a content-free fence when interrupted %s, and reconciles without replay", async (wedge) => {
+  const { hasCredentialFence, readCredentialFence } = await import("../setup/channel-credential-fence.js");
+  const { runReconcileCredentials } = await import("../cli/commands/cli-reconcile-credentials-command.js");
+  const f = await fixture({ slack: { enabled: false, allowedChannelIds: ["CGROVE01"] } });
+  const merge = vi.fn(async (...args: Parameters<typeof mergeSecretEnvFile>) => {
+    if (args[2]?.dryRun) { expect(hasCredentialFence(f.configPath)).toBe(false); return mergeSecretEnvFile(...args); }
+    expect(hasCredentialFence(f.configPath)).toBe(true);
+    expect(await readCredentialFence(f.configPath)).toMatchObject({ card: "slack", phase: "publishing" });
+    if (wedge === "after-merge") await mergeSecretEnvFile(...args);
+    throw new Error(plantedValue);
+  });
+  const service = createCredentialSetupService(f, { merge });
+  const { fence, process } = await service.read();
+  await expect(service.save({ card: "slack", process, fence, mode: "tokens-only", confirmed: true, fields: { bot: plantedValue, app: `${plantedValue}-app` } })).rejects.toMatchObject({ code: "credential_outcome_unknown" });
+  expect(hasCredentialFence(f.configPath)).toBe(true);
+  expect(JSON.stringify(await readCredentialFence(f.configPath))).not.toContain(plantedValue);
+  const replacement = await createCredentialSetupService(f).read();
+  expect(replacement.cards.find(({ id }) => id === "slack")?.configPending).toBe(true);
+  const output = vi.fn();
+  await expect(runReconcileCredentials(f.configPath, "slack", { interactive: false, print: output, ask: async () => "finish" })).resolves.toBe(1);
+  expect(hasCredentialFence(f.configPath)).toBe(true);
+  const existing = await readFile(f.dotenvPath, "utf8").catch(() => undefined);
+  await expect(runReconcileCredentials(f.configPath, "slack", { interactive: true, print: output, ask: async () => wedge === "after-merge" ? "finish" : "keep-disabled" })).resolves.toBe(0);
+  expect(await readFile(f.dotenvPath, "utf8").catch(() => undefined)).toBe(existing);
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).slack.enabled).toBe(wedge === "after-merge");
+  expect(hasCredentialFence(f.configPath)).toBe(false);
+  expect(merge).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(output.mock.calls)).not.toContain(plantedValue);
 });

@@ -137,8 +137,9 @@ async function resolveSlackSendToolSettings(
 ): Promise<SlackSendToolSettings | undefined> {
   try {
     const adapter = await loadSlackModule();
-    const config = await adapter.loadSlackAdapterConfig({ env: input.env, jsonPath: input.configPath });
-    if (!config.enabled) {
+    const config = options.loaded !== undefined ? options.loaded.slack : await adapter.loadSlackAdapterConfig(options.frozenConfig === undefined
+      ? { env: input.env, jsonPath: input.configPath } : { env: {}, json: options.frozenConfig });
+    if (!config?.enabled) {
       return undefined;
     }
     return {
@@ -161,8 +162,9 @@ async function resolveTelegramSendToolSettings(
 ): Promise<TelegramSendToolSettings | undefined> {
   try {
     const adapter = await loadTelegramModule();
-    const config = await adapter.loadTelegramAdapterConfig({ env: input.env, jsonPath: input.configPath });
-    if (!config.enabled) {
+    const config = options.loaded !== undefined ? options.loaded.telegram : await adapter.loadTelegramAdapterConfig(options.frozenConfig === undefined
+      ? { env: input.env, jsonPath: input.configPath } : { env: {}, json: options.frozenConfig });
+    if (!config?.enabled) {
       return undefined;
     }
     const producingConversationId = optionalString(input.env.MONO_AGENT_ADAPTER_TOOLS_PRODUCING_CONVERSATION_ID);
