@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Move an npm installation to the managed clone on nightly: after
+  `mono-agent update status --channel nightly`, `mono-agent update` (or
+  **Move to managed clone** in Settings → Console → Updates) creates and
+  builds a private checkout of trusted `main` at
+  `~/.mono-agent/updates/source/repo` before anything stops, then restarts
+  every running agent on it (busy ones are interrupted) and the console last,
+  and binds the update policy to it. It needs about 4 GB free, the pnpm
+  version the target pins and nothing at `~/.mono-agent/updates/source`.
+  Status shows nightly `main` as the candidate without cloning. A move that
+  fails before any service stops changes nothing; one interrupted later is
+  resumed with `mono-agent update` or **Resume move**, and nothing else can
+  start until then. Stable on an npm installation stays check-only, and the
+  npm installation and `PATH` are not changed.
+
 - Use Pi 1.9.0's native OpenCode Go routes for MiniMax M4 and SubQ Savant 1.4
   Free without changing their model IDs, limits, or prices. MiniMax M4 now uses
   Anthropic Messages and offers `none` through `high` effort; replace `xhigh`

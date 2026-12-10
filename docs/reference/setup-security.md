@@ -330,6 +330,48 @@ After those checks, guided init prints **Agent ready** plus the browser-first ha
 
 Exact background file bytes are committed with a per-config 256-bit HMAC key stored under owner-only `~/.mono-agent/background-snapshot-keys/`. The controller creates the key and managed workers load it. Process arguments and trace metadata contain neither the plaintext files nor an offline-testable unkeyed credential digest.
 
+## Moving an npm install to the managed clone
+
+`mono-agent update` on an npm installation whose update channel is nightly
+moves that host's owned running services to the *managed clone*, a private
+source checkout at `~/.mono-agent/updates/source/repo`. What changes in the
+trust model:
+
+- **Trust and pins.** The move uses exactly one endpoint: the built-in HTTPS
+  upstream, or the first `trustedUpstreams` entry of the owner-private
+  policy, never a fallback. Status and admission only `ls-remote` trusted
+  `main` and the installed release's tag; the updater fetches them into one
+  object store and must find exactly the pinned objects, proves the
+  installed release is that tag on trusted `main` and refuses a lower
+  target version. The browser never chooses a channel, path or upstream.
+- **Private reservation.** The updater, never a request, creates
+  `~/.mono-agent/updates/source` itself (owner only) and refuses to start
+  when anything already exists there. It publishes the clone by claiming
+  the name `repo` exclusively and renaming its scratch checkout over only
+  that empty claim, so nothing is ever replaced; recovery removes only what
+  the move created, identified by inode.
+- **Runner versus candidate.** The updater that performs the move is the
+  npm installation's own packaged runner, launched from a verified closure
+  exactly as an in-place update's runner is; the fetched checkout is only
+  the candidate. The candidate is installed with `pnpm install
+  --frozen-lockfile` and built with `pnpm run build` from trusted `main`, as
+  the owner: unlike the guided-setup path above, this runs the target's
+  install and build scripts. Its build is attested and must report exactly
+  the pinned commit before anything stops, and every moved service is then
+  started on the updater's Node.
+- **Scoped ownership.** Only services the npm installation owns and that
+  are running at admission move; ownership is re-proved under each
+  service's lifecycle lock, and either recorded controller (npm, or the
+  clone for a service an earlier attempt moved) is accepted only for those
+  services. Services another install controls are never touched.
+- **Recovery.** A failure before any stop removes the partial clone and
+  keeps the policy. After a stop, the move stays interrupted until the owner
+  resumes it (same target and services); nothing else may start, and the
+  policy cannot change, meanwhile. The policy is bound to the clone only
+  after every member moved, under the policy lock; an interrupted commit is
+  finished by the next reconciliation. The npm installation, `PATH` and npm's
+  global packages are never changed.
+
 ## Related references
 
 | Topic | Canonical page |
