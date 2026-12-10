@@ -629,13 +629,18 @@ function underFixture(env: HostUpdateEnvironment): boolean {
 
 /**
  * Under the fixture account home, the console's host-update view exists only
- * for what the fixture may check: an npm install enrolled on nightly with a
- * fixture-local upstream (the npm-handoff scenarios). Every other fixture
- * console stays `not_managed`, so it never runs a check (a check would
- * fetch into the checkout).
+ * for the npm-handoff scenarios' two consoles: the npm install enrolled on
+ * nightly with a fixture-local upstream (it offers the move), and the
+ * managed clone's console at the fixed path that replaces it. That console
+ * starts before the commit binds the policy, so it is recognized by its
+ * proven layout, not the policy. Every other fixture console stays
+ * `not_managed`. Checks remain gated by `runHostUpdateCheck` (only the npm
+ * install may check under the fixture), so the clone's view is read-only.
  */
 export async function fixtureConsoleHostUpdateAllowed(env: HostUpdateEnvironment): Promise<boolean> {
-  return await fixtureLocalNpmNightly(env, await readUpdatePolicy(updatePaths(env.homeDir)));
+  if (await fixtureLocalNpmNightly(env, await readUpdatePolicy(updatePaths(env.homeDir)))) return true;
+  const install = await detectInstall(env.packageRoot, env.git, { homeDir: env.homeDir });
+  return install.managedClone?.eligible === true;
 }
 
 async function fixtureLocalNpmNightly(env: HostUpdateEnvironment, read: UpdatePolicyRead): Promise<boolean> {

@@ -150,7 +150,7 @@ describe("console host-update adapter", () => {
     }
   });
 
-  it("under the fixture account home, exposes the view for a fixture-local npm nightly install and stays not_managed otherwise", async () => {
+  it("under the fixture account home, exposes the view for the npm-handoff consoles only and stays not_managed otherwise", async () => {
     const f = fixture();
     const npmRoot = npmInstall(f);
     const enroll = (channel: "nightly" | "stable") => {
@@ -171,6 +171,15 @@ describe("console host-update adapter", () => {
       expect(await adapter.check()).toEqual({ update: { state: "unsupported", reason: "not_managed" }, checkError: null });
       expect(other.scheduled).toEqual([]);
     }
+    // The managed clone's console that replaces the npm one starts before the commit binds the policy
+    // (still npm here): recognized by its proven fixed-path layout, so progress and status stay readable.
+    const cloned = createUpdateFixture({ managedClone: true });
+    fixtures.push(cloned);
+    const cloneNpmRoot = npmInstall(cloned);
+    cloned.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: cloneNpmRoot, checkoutPath: undefined, channel: "nightly", trustedUpstreams: [cloned.upstream] });
+    const clone = await started({ fixture: true, environment: ready(cloned.env()), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer });
+    expect(await clone.status()).toMatchObject({ state: "ready" });
+    clone.stop();
     // Outside the fixture nothing changes: the same checkout console has its view.
     const plain = await started({ environment: ready(f.env()), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer });
     expect(await plain.status()).toMatchObject({ state: "ready" });
