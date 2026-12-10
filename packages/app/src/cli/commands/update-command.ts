@@ -6,23 +6,24 @@ import {
   changeUpdatePolicy,
   defaultHostUpdateEnvironment,
   readHostUpdateStatus,
-  readWebRecordBinding,
   runHostUpdateCheck,
 } from "../../service/update/host-update.js";
 import type { HostUpdateEnvironment } from "../../service/update/host-update.js";
 import { applyRetryLabels, buildFailureEffect, buildFailureRecovery, readApplyJournal, summarizeApplyJournal } from "../../service/update/apply-journal.js";
+import { defaultLiveBuildProbes } from "../../service/update/apply-live-build-probes.js";
 import { scrubCredentials } from "../../service/update/diagnostic-scrub.js";
 import type { ApplyJournal, ApplyOperationSummary } from "../../service/update/apply-journal.js";
 import { applyHasNothingToDo, forecastServices, runApplyPreflight } from "../../service/update/apply-preflight.js";
 import type {
-  ApplyPreflightInput, ApplyPreflightResult, ApplySelectionRequest, ForecastInput, RunningBuildEvidence, ServiceForecast,
+  ApplyPreflightInput, ApplyPreflightResult, ApplySelectionRequest, ForecastInput, ServiceForecast,
 } from "../../service/update/apply-preflight.js";
 import type { ApplyPlan } from "../../service/update/apply-plan.js";
 import type { AdmissionResult } from "../../service/update/apply-updater.js";
 import { terminateActiveProcessGroups } from "../../service/update/bounded-process.js";
+import { runnerSourceRefusal } from "../../service/update/install.js";
 import { readUpdatePolicy, updatePaths } from "../../service/update/policy.js";
 import { UPDATE_CHANNELS } from "../../service/update/types.js";
-import type { BuildAttestation, HostUpdateReport, UpdateChannel, UpdateCheckError } from "../../service/update/types.js";
+import type { HostUpdateReport, UpdateChannel, UpdateCheckError } from "../../service/update/types.js";
 
 export const UPDATE_USAGE = `Usage: mono-agent update [--agent <name>]... [--console] [--channel <stable|nightly>] [--json]
        mono-agent update status [--channel <stable|nightly>] [--json]
@@ -40,7 +41,7 @@ const RETIRED: Readonly<Record<string, string>> = {
   check: "`update check` is now part of `mono-agent update status`.",
   apply: "`update apply` is now `mono-agent update`.",
   channel: "`update channel` is now `--channel <stable|nightly>` on `mono-agent update status` or `mono-agent update`.",
-  "console-apply": "`update console-apply` was removed. The console cannot start updates in this version (run `mono-agent update`); `\"allowConsoleApply\": false` in ~/.mono-agent/updates/policy.json is kept as the opt-out for when it can.",
+  "console-apply": "`update console-apply` was removed. Console-started updates are on by default (Settings → Console → Updates); set `\"allowConsoleApply\": false` in ~/.mono-agent/updates/policy.json to opt out.",
   "auto-check": "`update auto-check` was removed: opt out of background checks with `\"autoCheck\": false` in ~/.mono-agent/updates/policy.json.",
 };
 
@@ -108,7 +109,7 @@ export interface UpdateApplySeams {
   /** Reconcile an updater that ended without finishing (default: launchd-proven, under the operation lock). */
   readonly reconcile?: (env: HostUpdateEnvironment) => Promise<void>;
   /** Live running-build probes for the forecast (default: console bootstrap, agents' own registries). */
-  readonly probes?: (env: HostUpdateEnvironment) => LiveBuildProbes;
+  readonly probes?: (env: HostUpdateEnvironment) => ReturnType<typeof defaultLiveBuildProbes>;
   readonly preflight?: (input: ApplyPreflightInput) => Promise<ApplyPreflightResult>;
   readonly submit?: (env: HostUpdateEnvironment, plan: ApplyPlan) => Promise<AdmissionResult>;
   readonly follow?: (env: HostUpdateEnvironment, operationId: string, write: (text: string) => void) => Promise<ApplyJournal | undefined>;
@@ -154,39 +155,6 @@ async function selectChannel(env: HostUpdateEnvironment, channel: UpdateChannel,
   }
 }
 
-interface LiveBuildProbes {
-  readonly consoleBuild?: () => Promise<RunningBuildEvidence | undefined>;
-  readonly agentBuild?: (label: string) => Promise<RunningBuildEvidence | undefined>;
-}
-
-/**
- * Read-only running-build evidence the inventory lacks: the console's served
- * build (its `/api/v1/bootstrap`, with source provenance) and, for agents
- * with a private trace registry, the manifest in that registry.
- */
-function defaultLiveBuildProbes(env: HostUpdateEnvironment): LiveBuildProbes {
-  if (env.platform !== "darwin") return {};
-  return {
-    consoleBuild: async () => {
-      const binding = await readWebRecordBinding(env.homeDir);
-      if (binding?.host === undefined || binding.port === undefined) return undefined;
-      const { fetchConsoleServedBuild } = await import("../../service/update/apply-runner.js");
-      return await fetchConsoleServedBuild(binding.host, binding.port);
-    },
-    agentBuild: async (label) => {
-      const [{ agentRunningState }, { makeLaunchctlRunner }] = await Promise.all([
-        import("../../service/update/apply-cutover-lifecycle.js"),
-        import("../../service/launchd/launchd.js"),
-      ]);
-      const state = await agentRunningState({
-        runner: makeLaunchctlRunner(), uid: env.uid, homeDir: env.homeDir,
-        globalSources: async () => await env.inventory?.traceSources?.(),
-      }, label);
-      return state.state === "running" ? state.build : undefined;
-    },
-  };
-}
-
 async function defaultReconcile(env: HostUpdateEnvironment): Promise<void> {
   if (env.platform !== "darwin") return;
   const [{ reconcileEndedUpdater }, { makeLaunchctlRunner }] = await Promise.all([
@@ -206,7 +174,7 @@ const FORECAST_TEXT: Readonly<Record<ServiceForecast["forecast"], string>> = {
 };
 
 /** The read-only plan view: what `mono-agent update` would do to each service for the checked target. */
-async function statusForecast(report: HostUpdateReport, env: HostUpdateEnvironment, probes: LiveBuildProbes): Promise<readonly ServiceForecast[] | undefined> {
+async function statusForecast(report: HostUpdateReport, env: HostUpdateEnvironment, probes: ReturnType<typeof defaultLiveBuildProbes>): Promise<readonly ServiceForecast[] | undefined> {
   const targetCommit = report.status.target?.commit;
   if (targetCommit === undefined || report.status.inventory === "unsupported") return undefined;
   const services: ForecastInput[] = report.status.services.flatMap((service) => {
@@ -323,24 +291,10 @@ function displayLabel(label: string): string {
   return label.replace(/^com\.mono-agent\./u, "").replace(/-[0-9a-f]{8}$/u, "");
 }
 
-/**
- * The runner closure is materialized from the checkout's current build, so
- * that build must be attested: after a failed build (invalid marker, a
- * possibly half-written `dist`) an update refuses with the recovery
- * instruction instead of running an updater built from it.
- */
-export function runnerSourceRefusal(attestation: BuildAttestation, checkout: string): string | undefined {
-  if (attestation.state === "attested") return undefined;
-  const why = attestation.state === "unattested" && attestation.reason === "building"
-    ? "a build is running in the checkout" : "the checkout's build is not attested (a build or an earlier update did not finish)";
-  return `${why}; the updater is built from it. Run \`pnpm install --frozen-lockfile && pnpm run build\` in ${checkout}, then \`mono-agent update\` again.`;
-}
-
 /** Materialize the runner closure from this install's attested build and admit the one-shot updater job. */
 async function submitUpdate(env: HostUpdateEnvironment, plan: ApplyPlan): Promise<AdmissionResult> {
-  const { readBuildAttestation } = await import("../../service/update/install.js");
-  const refusal = runnerSourceRefusal((await readBuildAttestation(plan.checkoutPath)).attestation, plan.checkoutPath);
-  if (refusal !== undefined) return { kind: "refused", reason: "submission-failed", detail: refusal };
+  const refusal = await runnerSourceRefusal(plan.checkoutPath);
+  if (refusal !== undefined) return { kind: "refused", reason: "submission-failed", detail: refusal.detail };
   const [{ admitUpdaterJob }, { materializeRunnerLaunch }, { ensureManagedBackgroundRuntime }, { makeLaunchctlRunner }] = await Promise.all([
     import("../../service/update/apply-updater.js"),
     import("../../service/update/apply-runner-launch.js"),
@@ -474,7 +428,8 @@ export function renderUpdateReport(report: HostUpdateReport): string {
     lines.push(`      running: ${runningLine(service.runningBuild)}${service.needsRestart ? " — needs restart" : ""}`);
     if (serviceDetail?.controllerCliPath !== undefined) lines.push(`      controller: ${serviceDetail.controllerCliPath}`);
   }
-  lines.push(`Console-started updates: not offered by this version${status.allowConsoleApply ? "" : " (and turned off in the update policy)"}`);
+  lines.push(`Console-started updates: ${status.apply.available ? "available in Settings → Console → Updates"
+    : status.apply.reasons[0]?.message ?? "unavailable on this host"}`);
   lines.push(`Background checks: ${status.autoCheck ? "enabled (managed console, about every 6 hours)" : "disabled"}`);
   lines.push("Update: run `mono-agent update` to build the target and restart every owned running service (`--agent <name>`, `--console` select).");
   return terminalSafe(`${lines.join("\n")}\n`);

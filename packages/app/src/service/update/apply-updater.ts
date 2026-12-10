@@ -343,7 +343,7 @@ type CleanupResult =
  * bootstrapped a moment ago that has not spawned yet has no exit code at all;
  * neither may be reconciled as dead.
  */
-function isProvenEnded(probe: Extract<StrictLabelProbe, { state: "loaded" }>): boolean {
+export function isProvenEnded(probe: Extract<StrictLabelProbe, { state: "loaded" }>): boolean {
   return probe.pid === undefined
     && /^\tstate = not running$/mu.test(probe.output)
     && /^\tlast exit code = -?\d+(?:: .*)?$/mu.test(probe.output);

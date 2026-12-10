@@ -2,20 +2,27 @@ import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const apiMock = vi.hoisted(() => ({ hostUpdate: vi.fn(), checkHostUpdate: vi.fn() }));
-vi.mock("../../api", () => ({ api: apiMock }));
+const apiMock = vi.hoisted(() => ({ hostUpdate: vi.fn(), checkHostUpdate: vi.fn(), hostUpdateOperation: vi.fn(), applyHostUpdate: vi.fn() }));
+vi.mock("../../api", async (original) => ({ ...await original<typeof import("../../api")>(), api: apiMock }));
 
 import fixtures from "../../../../schema/console-api.v1.fixtures.json";
+import { ApiError } from "../../api";
 import { resetHostUpdateState } from "../../host-update";
-import { parseHostUpdateView } from "../../host-update-validate";
+import { parseHostUpdateOperation, parseHostUpdateView } from "../../host-update-validate";
 import {
-  availableNightly, checkFailed, neverChecked, notOffered, restartPending, stableNotes, upToDate, view,
+  applyAvailable, applyCurrent, applyDisabled, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, neverChecked, notOffered, restartPending, stableNotes, upToDate, view,
 } from "../../test/host-update-fixtures";
 import type { HostUpdateView } from "../../types";
 import { HostUpdateIndicator } from "./HostUpdateIndicator";
 import { HostUpdatesScreen } from "./HostUpdatesScreen";
 
-beforeEach(() => { resetHostUpdateState(); apiMock.hostUpdate.mockReset(); apiMock.checkHostUpdate.mockReset(); });
+beforeEach(() => {
+  resetHostUpdateState();
+  apiMock.hostUpdate.mockReset();
+  apiMock.checkHostUpdate.mockReset();
+  apiMock.hostUpdateOperation.mockReset().mockResolvedValue({ operation: null });
+  apiMock.applyHostUpdate.mockReset();
+});
 afterEach(() => { vi.useRealTimers(); });
 
 async function renderWith(next: HostUpdateView) {
@@ -41,7 +48,7 @@ describe("console Updates screen", () => {
     expect(within(services).getByText(/Running 0\.27\.0 · cccccccc \(differs from install\)/u)).toBeVisible();
     expect(screen.getByText("Source checkout")).toBeVisible();
     expect(screen.getByText("0.27.1 · aaaaaaaa")).toBeVisible();
-    expect(screen.getByText(/To update, run/u)).toBeVisible();
+    expect(screen.getByText(/On the host, use/u)).toBeVisible();
   });
 
   it("renders stable release notes as plain text", async () => {
@@ -409,5 +416,201 @@ describe("header update indicator", () => {
     render(<HostUpdateIndicator />);
     await waitFor(() => expect(apiMock.hostUpdate).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole("button", { name: /Open updates/u })).toBeNull();
+  });
+});
+
+describe("apply from Console Updates", () => {
+  async function renderWithTimers() {
+    apiMock.hostUpdate.mockResolvedValue(view(applyAvailable));
+    await act(async () => { render(<HostUpdatesScreen layout="split" onClose={() => undefined} />); });
+  }
+
+  async function begin(button: string, confirmation: string) {
+    const trigger = await screen.findByRole("button", { name: button });
+    await waitFor(() => expect(trigger).toBeEnabled());
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(apiMock.applyHostUpdate).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: confirmation }));
+  }
+
+  it.each([
+    ["Update atlas", { agents: ["svc_0000000000000001"], console: false }],
+    ["Update Web console", { agents: [], console: true }],
+  ] as const)("confirms only the selected service via %s and shows a no-op", async (button, selection) => {
+    apiMock.applyHostUpdate.mockResolvedValue({ result: "nothing-to-do" });
+    await renderWith(view(applyAvailable));
+    expect(screen.queryByRole("button", { name: "Update beacon" })).not.toBeInTheDocument();
+    await begin(button, "Confirm update");
+    expect(apiMock.applyHostUpdate).toHaveBeenCalledExactlyOnceWith({
+      confirmed: true, selection, expectedTarget: { channel: "nightly", commit: "b".repeat(40), checkedAt: applyAvailable.lastCheckedAt },
+    }, expect.any(AbortSignal));
+    expect(await screen.findByText(/Nothing to do/u)).toBeVisible();
+  });
+
+  it("shows policy opt-out and never offers a foreground console an Apply control", async () => {
+    await renderWith(view(applyDisabled));
+    expect(await screen.findByText(/turned off in the host/u)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Update all" })).not.toBeInTheDocument();
+    apiMock.hostUpdate.mockResolvedValue({ update: { state: "unsupported", reason: "not_managed" }, checking: false });
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(await screen.findByText(/managed console on macOS only|reported by the managed console/u)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Update all" })).not.toBeInTheDocument();
+    expect(apiMock.applyHostUpdate).not.toHaveBeenCalled();
+  });
+
+  it("requires a fresh check and a new confirmation after a target conflict", async () => {
+    apiMock.applyHostUpdate.mockRejectedValueOnce(new ApiError("The confirmed target changed. Check now, then confirm the current target.", 409, "update_target_changed"));
+    await renderWith(view(applyAvailable));
+    await begin("Update all", "Confirm update all");
+    expect(await screen.findByText(/confirmed target changed/u)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Update all" })).toBeDisabled();
+    const refreshed = { ...applyAvailable, lastCheckedAt: "2030-01-02T12:02:00.000Z", target: { ...applyAvailable.target!, commit: "d".repeat(40) } };
+    apiMock.checkHostUpdate.mockResolvedValue({ ...view(refreshed), checkError: null });
+    apiMock.hostUpdate.mockResolvedValue(view(refreshed));
+    apiMock.applyHostUpdate.mockResolvedValue({ result: "nothing-to-do" });
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Update all" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Update all" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(/dddddddd/u)).toBeVisible();
+    expect(apiMock.applyHostUpdate).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm update all" }));
+    expect(await screen.findByText(/Nothing to do/u)).toBeVisible();
+    expect(apiMock.applyHostUpdate).toHaveBeenLastCalledWith(expect.objectContaining({ expectedTarget: expect.objectContaining({ commit: "d".repeat(40) }) }), expect.any(AbortSignal));
+  });
+
+  it("reattaches after a lost response and displays an interrupted terminal result without retrying", async () => {
+    apiMock.applyHostUpdate.mockImplementationOnce(async () => {
+      apiMock.hostUpdateOperation.mockResolvedValue({ operation: { ...applyRestarting, result: "interrupted", recoveryRequired: false } });
+      throw new Error("connection closed");
+    });
+    await renderWith(view(applyAvailable));
+    await begin("Update all", "Confirm update all");
+    expect(await screen.findByRole("heading", { name: "Update interrupted" })).toBeVisible();
+    expect(screen.getByText(/on the host for details before retrying/u)).toBeVisible();
+    expect(apiMock.applyHostUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("can show journal progress even while the Apply response is still pending", async () => {
+    let reply!: (result: unknown) => void;
+    apiMock.applyHostUpdate.mockImplementationOnce(async () => {
+      apiMock.hostUpdateOperation.mockResolvedValue({ operation: applyRestarting });
+      return await new Promise<unknown>((resolve) => { reply = resolve; });
+    });
+    await renderWith(view(applyAvailable));
+    await begin("Update all", "Confirm update all");
+    expect(await screen.findByRole("heading", { name: "Console restarting — reconnecting…" })).toBeVisible();
+    await act(async () => { reply({ result: "accepted", operationId: applyRestarting.operationId }); });
+    expect(apiMock.applyHostUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [503, "update_not_started", "The update did not start. Try again shortly."],
+    [409, "update_preflight_refused", "The host's current build could not be verified. Run mono-agent update status on the host for details."],
+  ] as const)("shows a definite refusal (%s, %s) and re-enables Apply without another check or submit", async (status, code, message) => {
+    apiMock.applyHostUpdate.mockRejectedValueOnce(new ApiError(message, status, code));
+    await renderWith(view(applyAvailable));
+    await begin("Update all", "Confirm update all");
+    expect(await screen.findByText(message)).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Update all" })).toBeEnabled());
+    expect(screen.queryByRole("heading", { name: "Looking for update progress…" })).not.toBeInTheDocument();
+    expect(apiMock.checkHostUpdate).not.toHaveBeenCalled();
+    expect(apiMock.applyHostUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds an uncertain 503 wait, but only concludes not started with a readable unchanged journal", async () => {
+    vi.useFakeTimers();
+    apiMock.applyHostUpdate.mockRejectedValueOnce(new ApiError("Admission unknown", 503, "update_admission_unknown"));
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: applyFailed });
+    await renderWithTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Update all" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm update all" })); });
+    expect(screen.getByRole("heading", { name: "Looking for update progress…" })).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(149_000); });
+    const update = screen.getByRole("button", { name: "Update all" });
+    expect(update).toBeDisabled();
+    apiMock.hostUpdateOperation.mockRejectedValue(new Error("Offline"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.queryByText(/The update did not start/u)).not.toBeInTheDocument();
+    expect(update).toBeDisabled();
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: applyFailed });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(screen.getByText(/The update did not start/u)).toBeVisible();
+    expect(update).toBeEnabled();
+    expect(apiMock.applyHostUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps recovery on the host until an interrupted operation is reconciled", async () => {
+    vi.useFakeTimers();
+    const interrupted = { ...applyRestarting, result: "interrupted", recoveryRequired: true } as const;
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: interrupted });
+    await renderWithTimers();
+    const update = screen.getByRole("button", { name: "Update all" });
+    expect(screen.getByText(/recover the interrupted update from the host CLI/u)).toBeVisible();
+    expect(update).toBeDisabled();
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: { ...interrupted, recoveryRequired: false } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(6200); });
+    expect(update).toBeEnabled();
+    expect(screen.getByText(/Last update interrupted/u)).toBeVisible();
+  });
+
+  it("handles newer stages and service states, keeps unknown outcomes blocked, and distinguishes unreadable from offline", async () => {
+    vi.useFakeTimers();
+    const newer = { ...applyRestarting, stage: "verifying-new-build",
+      services: [{ ...applyRestarting.services[0], state: "on-newer-build" }] };
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: newer });
+    await renderWithTimers();
+    expect(screen.getByRole("heading", { name: "Updating…" })).toBeVisible();
+    const progress = screen.getByRole("region", { name: "Update progress" });
+    expect(within(progress).getByText("Unknown")).toBeVisible();
+    apiMock.hostUpdateOperation.mockRejectedValue(new ApiError("Unreadable", 503, "update_progress_unreadable"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(screen.getByRole("heading", { name: "Update progress unreadable" })).toBeVisible();
+    expect(screen.queryByText(/Connection lost/u)).not.toBeInTheDocument();
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: { ...newer, result: "finished-with-skips" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(screen.getByRole("heading", { name: "Update result unknown" })).toBeVisible();
+    expect(screen.getByText(/does not recognize the result/u)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Update all" })).toBeDisabled();
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: { ...newer, result: "succeeded" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(6100); });
+    expect(screen.getByRole("heading", { name: "Update succeeded" })).toBeVisible();
+    expect(within(progress).getByText("Unknown")).toBeVisible();
+  });
+
+  it("hides update controls for the built target when all services, or a specific row, are already on it", async () => {
+    await renderWith(view(applyCurrent));
+    expect(await screen.findByText("Everything is up to date.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Update all" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update atlas" })).not.toBeInTheDocument();
+    const pending = { ...applyCurrent, rollout: { ...applyCurrent.rollout, restart: { ...applyCurrent.rollout.restart, state: "restart_pending" as const, onTarget: 1, needsRestart: 1 } },
+      services: [applyAvailable.services[0]!, applyCurrent.services[1]!] };
+    apiMock.hostUpdate.mockResolvedValue(view(pending));
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(await screen.findByRole("button", { name: "Update atlas" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Update Web console" })).not.toBeInTheDocument();
+  });
+
+  it("offers a stopped service left by the updater a restart retry even when running services are already on target", async () => {
+    const stopped = { ...applyCurrent.services[0]!, loaded: false, runningBuild: { state: "unknown", reason: "not_running" } } as const;
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: { ...applyFailed, retryServiceIds: [stopped.id] } });
+    await renderWith(view({ ...applyCurrent, services: [stopped, applyCurrent.services[1]!] }));
+    expect(await screen.findByText("Retry restart")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Update all" })).toBeEnabled();
+    expect(screen.queryByText("Everything is up to date.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Update atlas" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(/Services left stopped by a previous update may restart/u)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Update Web console" })).not.toBeInTheDocument();
+  });
+
+  it("rejects malformed progress instead of treating it as success", () => {
+    expect(parseHostUpdateOperation({ operation: null })).toBe(null);
+    expect(parseHostUpdateOperation({ operation: applySucceeded })).toEqual(applySucceeded);
+    expect(parseHostUpdateOperation({ operation: applyFailed })).toEqual(applyFailed);
+    expect(parseHostUpdateOperation({ operation: { ...applySucceeded, result: "new-result" } })?.result).toBe("unknown");
+    expect(parseHostUpdateOperation({ operation: { ...applySucceeded, updatedAt: "yesterday" } })).toBeUndefined();
+    expect(parseHostUpdateOperation({ operation: { ...applySucceeded, services: [{}] } })).toBeUndefined();
   });
 });

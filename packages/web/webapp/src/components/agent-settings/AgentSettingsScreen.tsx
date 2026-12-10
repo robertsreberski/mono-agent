@@ -60,7 +60,7 @@ const leaves = {
   agent: { scope: "Agent", title: "Restart & status", summary: "Restart this agent and review its latest operation." },
   "agent-about": { scope: "Agent", title: "About this agent", summary: "The running agent build, source and supported features." },
   console: { scope: "Console", title: "Appearance", summary: null },
-  updates: { scope: "Console", title: "Updates", summary: "Host update status and the builds running on this host." },
+  updates: { scope: "Console", title: "Updates", summary: "Check for updates and manage the builds running on this host." },
   "console-about": { scope: "Console", title: "About this console", summary: "The build serving this console across all agents." },
   "browser-data": { scope: "This browser", title: "Data & cache", summary: "Choose how much this browser loads and keeps. Applies to this device only." },
   "browser-notifications": { scope: "This browser", title: "Notifications", summary: "Choose whether this browser receives notifications. Applies to this device only." },

@@ -69,6 +69,7 @@ const DRAWER_SWIPE_EXCLUDED = [
   "[role='dialog']",
   "[role='alertdialog']",
   ".browser-cache-backdrop",
+  ".host-update-confirm-backdrop",
   "[data-slot='composer-trigger-popover']",
   "[data-slot='model-selector-content']",
   ".context-display-popover",

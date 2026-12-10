@@ -872,6 +872,12 @@ export const api = {
     { method: "POST", body: "{}", headers: { "X-Mono-Agent-Web-Origin": window.location.origin },
       ...(signal === undefined ? {} : { signal }) }),
 
+  applyHostUpdate: (input: import("./types").HostUpdateApplyRequest, signal: AbortSignal) => request<unknown>("/api/v1/host/update/apply",
+    { method: "POST", body: JSON.stringify(input), headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal, cache: "no-store" }),
+
+  hostUpdateOperation: (signal: AbortSignal) => request<unknown>("/api/v1/host/update/operation",
+    { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal, cache: "no-store" }),
+
   requestAgentRestart: (sourceId: string, signal?: AbortSignal) => request<RestartOperation>(
     `/api/v1/agents/${encodeURIComponent(sourceId)}/restart`,
     { method: "POST", body: "{}", headers: { "X-Mono-Agent-Web-Origin": window.location.origin },

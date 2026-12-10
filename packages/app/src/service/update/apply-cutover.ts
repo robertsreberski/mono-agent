@@ -1,6 +1,6 @@
 import { boundedDetail, withApplyPhase, withApplyService } from "./apply-journal.js";
 import type { ApplyJournal, ApplyServiceEntry } from "./apply-journal.js";
-import { selectedCutoverServices } from "./apply-plan.js";
+import { selectedApplyRetryLabels, selectedCutoverServices } from "./apply-plan.js";
 import type { ApplyPlan, ApplyPlanService } from "./apply-plan.js";
 import type { WebReplacementOutcome } from "./apply-runner.js";
 
@@ -145,13 +145,8 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
   const at = (): string => deps.now().toISOString();
   const selected = (label: string): boolean => deps.plan.selection.agents === "all" || deps.plan.selection.agents.includes(label);
   const cohortServices = selectedCutoverServices(deps.plan);
-  const consoleLabels = new Set(deps.plan.cohort.filter((service) => service.kind === "web-console").map((service) => service.label));
-  // Services an earlier failed update stopped mid-restart: restarted even though they are not loaded now
-  // (agents when selected; the console when selected and still in this install's roster).
-  const retry = new Set((deps.plan.retry ?? []).filter((label) => (consoleLabels.has(label)
-    ? deps.plan.selection.console
-    : selected(label))));
-  const retryOnly: ApplyPlanService[] = [...retry].filter((label) => !consoleLabels.has(label) && !cohortServices.some((service) => service.label === label))
+  const retry = new Set(selectedApplyRetryLabels(deps.plan));
+  const retryOnly: ApplyPlanService[] = [...retry].filter((label) => !cohortServices.some((service) => service.label === label))
     .map((label) => ({ id: label, kind: "agent", label, helperSourceGuard: null }));
   const services: readonly ApplyPlanService[] = [
     ...[...cohortServices.filter((service) => service.kind === "agent"), ...retryOnly]

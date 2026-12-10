@@ -61,6 +61,8 @@ export const ROUTES: readonly ContractRoute[] = [
   route("PATCH", "/console/appearance", "ApiPatchConsoleAppearance", "ApiConsoleIdentity", [200], "exact"),
   route("GET", "/host/update", "NoBody", "ApiHostUpdate", [200], "claimed"),
   route("POST", "/host/update/check", "ApiEmpty", "ApiHostUpdateCheck", [200], "exact"),
+  route("POST", "/host/update/apply", "ApiHostUpdateApplyRequest", "ApiHostUpdateApply", [200, 202], "exact", { requiresOriginHeader: true }),
+  route("GET", "/host/update/operation", "NoBody", "ApiHostUpdateOperation", [200], "claimed"),
   route("POST", "/agents/:id/restart", "ApiEmpty", "ApiRestart", [200], "exact"),
   route("GET", "/agents/:id/restart", "NoBody", "ApiLatestRestart", [200], "exact"),
   route("GET", "/agents/:id/restart/:operationId", "NoBody", "ApiRestart", [200], "exact"),

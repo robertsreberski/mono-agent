@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { request } from "node:http";
 import { startWebServer } from "../server.js";
+import type { StartWebServerOptions } from "../server.js";
 import type { WebHostUpdate, WebHostUpdateAdapter, WebHostUpdateStatus } from "../contracts.js";
 
 const roots: string[] = [];
@@ -26,11 +27,11 @@ const status: WebHostUpdateStatus = {
   autoCheck: true, allowConsoleApply: false, apply: { available: false, reasons: [{ code: "apply_unavailable", message: "Not available." }] },
 };
 
-async function serve(hostUpdate?: WebHostUpdateAdapter) {
+async function serve(hostUpdate?: WebHostUpdateAdapter, options: Pick<StartWebServerOptions, "logger" | "env"> = {}) {
   const path = await root();
   const server = await startWebServer({
     port: 0, host: "127.0.0.1", voice: false, stateDir: join(path, "web"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
-    discoverImpl: async () => [], ...(hostUpdate === undefined ? {} : { hostUpdate }),
+    ...options, discoverImpl: async () => [], ...(hostUpdate === undefined ? {} : { hostUpdate }),
   });
   const origin = new URL(server.url).origin;
   return { server, origin, url: `${server.url}api/v1/host/update` };
@@ -205,4 +206,133 @@ describe("host update routes", () => {
       expect(await response.json()).toEqual({ update: ready, checking: true, checkError: null });
     } finally { await server.stop(); }
   });
+});
+
+const input = {
+  confirmed: true, selection: { agents: ["svc_0000000000000001"], console: false },
+  expectedTarget: { channel: "stable", version: "1.3.0", commit: "b".repeat(40), checkedAt: at },
+} as const;
+const readOnlyAdapter = {
+  status: async (): Promise<WebHostUpdate> => ({ state: "ready", status }),
+  check: async () => ({ update: { state: "ready", status } as const, checkError: null }),
+  checking: () => false,
+};
+
+it("requires the browser's exact Origin and strictly parses apply before invoking the adapter", async () => {
+  const apply = vi.fn(async () => ({ result: "accepted", operationId: "op-0000000000000001" }) as const);
+  const { server, origin, url } = await serve({ ...readOnlyAdapter, apply });
+  try {
+    const post = (body: unknown, headers: Record<string, string> = { Origin: origin }, suffix = "") => fetch(`${url}/apply${suffix}`, {
+      method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
+    });
+    const { version: _, ...missingVersion } = input.expectedTarget;
+    for (const response of await Promise.all([
+      post(input, { "X-Mono-Agent-Web-Origin": origin }),
+      post(input, { Origin: "https://foreign.invalid", "X-Mono-Agent-Web-Origin": origin }),
+    ])) {
+      expect(response.status).toBe(403);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+    }
+    for (const response of await Promise.all([
+      post(input, { Origin: origin }, "?target=main"), post(input, { Origin: origin, "Content-Type": "text/plain" }),
+      post({ ...input, confirmed: false }), post({ ...input, selection: { all: true, console: false } }),
+      post({ ...input, selection: { agents: [], console: false } }),
+      post({ ...input, selection: { agents: ["com.mono-agent.atlas"], console: true } }),
+      post({ ...input, selection: { agents: ["svc_0000000000000001", "svc_0000000000000001"], console: false } }),
+      post({ ...input, expectedTarget: missingVersion }), post({ ...input, expectedTarget: { ...input.expectedTarget, ref: "refs/heads/main" } }),
+      post({ ...input, expectedTarget: { ...input.expectedTarget, checkedAt: "yesterday" } }),
+    ])) {
+      expect(response.status).toBe(400);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+    }
+    expect(apply).not.toHaveBeenCalled();
+    const accepted = await post(input);
+    expect(accepted.status).toBe(202);
+    expect(accepted.headers.get("cache-control")).toContain("no-store");
+    expect(await accepted.json()).toEqual({ result: "accepted", operationId: "op-0000000000000001" });
+    expect(apply).toHaveBeenCalledExactlyOnceWith(input);
+  } finally { await server.stop(); }
+});
+
+it("returns no job for nothing-to-do and maps host refusals safely", async () => {
+  const apply = vi.fn<NonNullable<WebHostUpdateAdapter["apply"]>>()
+    .mockResolvedValueOnce({ result: "nothing-to-do" })
+    .mockResolvedValueOnce({ result: "refused", code: "update_target_changed", message: "Check again." })
+    .mockResolvedValueOnce({ result: "refused", code: "update_in_progress", message: "An update is already active." })
+    .mockResolvedValueOnce({ result: "refused", code: "console_apply_disabled", message: "Disabled by the host." })
+    .mockRejectedValueOnce(new Error("/home/example/private/source"));
+  const { server, origin, url } = await serve({ ...readOnlyAdapter, apply });
+  try {
+    const post = () => fetch(`${url}/apply`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(input) });
+    const nothing = await post();
+    expect(nothing.status).toBe(200);
+    expect(await nothing.json()).toEqual({ result: "nothing-to-do" });
+    for (const [statusCode, code] of [[409, "update_target_changed"], [409, "update_in_progress"], [403, "console_apply_disabled"], [503, "update_not_started"]] as const) {
+      const response = await post();
+      expect(response.status).toBe(statusCode);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      const body = await response.text();
+      expect(body).toContain(code);
+      expect(body).not.toContain("/home/example");
+    }
+  } finally { await server.stop(); }
+});
+
+it("refuses apply without a managed adapter; reads only the latest operation", async () => {
+  const operation = { operationId: "op-0000000000000001", result: "succeeded", stage: "restarting-console", updatedAt: at,
+    target: { channel: "stable", version: "1.3.0", commit: "b".repeat(40) }, services: [] } as const;
+  const read = vi.fn(async () => operation);
+  const { server, origin, url } = await serve({ ...readOnlyAdapter, operation: read });
+  try {
+    const result = await fetch(`${url}/apply`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(input) });
+    expect(result.status).toBe(403);
+    expect(await result.text()).toContain("console_apply_unsupported");
+    expect((await fetch(`${url}/operation`)).status).toBe(403);
+    const headers = { "X-Mono-Agent-Web-Origin": origin };
+    expect((await fetch(`${url}/operation?operationId=other`, { headers })).status).toBe(400);
+    expect(read).not.toHaveBeenCalled();
+    const progress = await fetch(`${url}/operation`, { headers });
+    expect(progress.headers.get("cache-control")).toContain("no-store");
+    expect(await progress.json()).toEqual({ operation });
+    expect(read).toHaveBeenCalledTimes(1);
+  } finally { await server.stop(); }
+});
+
+
+it("distinguishes a definite pre-admission exception from an uncertain admission and logs original diagnostics redacted", async () => {
+  const marker = "fictional-diagnostic-value";
+  const logger = { error: vi.fn() };
+  const apply = vi.fn<NonNullable<WebHostUpdateAdapter["apply"]>>()
+    .mockRejectedValueOnce(new Error(`Permission unavailable: ${marker}`))
+    .mockResolvedValueOnce({ result: "uncertain", diagnostic: new Error(`Bootstrap exception: ${marker}`) })
+    .mockResolvedValueOnce({ result: "accepted", operationId: "op-0000000000000001", diagnostic: new Error(`Unlock exception: ${marker}`) });
+  const { server, origin, url } = await serve({ ...readOnlyAdapter, apply }, { logger, env: { EXAMPLE_TOKEN: marker } });
+  try {
+    const post = () => fetch(`${url}/apply`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(input) });
+    const before = await post();
+    expect(before.status).toBe(503);
+    expect(await before.json()).toMatchObject({ error: { code: "update_not_started", message: expect.stringContaining("did not start") } });
+    const ambiguous = await post();
+    expect(ambiguous.status).toBe(503);
+    expect(await ambiguous.json()).toMatchObject({ error: { code: "update_admission_unknown" } });
+    const accepted = await post();
+    expect(accepted.status).toBe(202);
+    expect(await accepted.json()).toEqual({ result: "accepted", operationId: "op-0000000000000001" });
+    const logged = JSON.stringify(logger.error.mock.calls);
+    expect(logged).toContain("Permission unavailable");
+    expect(logged).toContain("Bootstrap exception");
+    expect(logged).toContain("Unlock exception");
+    expect(logged).not.toContain(marker);
+  } finally { await server.stop(); }
+});
+
+it("identifies a readable console reporting an unreadable operation", async () => {
+  const operation = vi.fn(async () => "unreadable" as const);
+  const { server, origin, url } = await serve({ ...readOnlyAdapter, operation });
+  try {
+    const response = await fetch(`${url}/operation`, { headers: { "X-Mono-Agent-Web-Origin": origin } });
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.json()).toMatchObject({ error: { code: "update_progress_unreadable" } });
+  } finally { await server.stop(); }
 });

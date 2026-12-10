@@ -98,6 +98,13 @@ export function selectedCutoverServices(plan: Pick<ApplyPlan, "cohort" | "select
   return [...ordered, ...web];
 }
 
+/** Failed prior cutovers may have left selected agents or the selected console stopped. */
+export function selectedApplyRetryLabels(plan: Pick<ApplyPlan, "cohort" | "selection" | "retry">): readonly string[] {
+  const consoleLabels = new Set(plan.cohort.filter((service) => service.kind === "web-console").map((service) => service.label));
+  return (plan.retry ?? []).filter((label) => consoleLabels.has(label)
+    ? plan.selection.console : plan.selection.agents === "all" || plan.selection.agents.includes(label));
+}
+
 // SHA-1 or SHA-256 object names (the journal uses the same rule).
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;

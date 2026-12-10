@@ -1191,6 +1191,125 @@
       }
     },
     {
+      "name": "host-update-confirm-stable",
+      "type": "ApiHostUpdateApplyRequest",
+      "value": {
+        "confirmed": true,
+        "selection": {
+          "all": true
+        },
+        "expectedTarget": {
+          "channel": "stable",
+          "version": "1.3.0",
+          "commit": "dddddddddddddddddddddddddddddddddddddddd",
+          "checkedAt": "2030-01-02T12:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "host-update-confirm-selection",
+      "type": "ApiHostUpdateApplyRequest",
+      "value": {
+        "confirmed": true,
+        "selection": {
+          "agents": [
+            "svc_0000000000000001"
+          ],
+          "console": false
+        },
+        "expectedTarget": {
+          "channel": "nightly",
+          "commit": "dddddddddddddddddddddddddddddddddddddddd",
+          "checkedAt": "2030-01-02T12:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "host-update-accepted",
+      "type": "ApiHostUpdateApply",
+      "value": {
+        "result": "accepted",
+        "operationId": "op-0000000000000001"
+      }
+    },
+    {
+      "name": "host-update-nothing-to-do",
+      "type": "ApiHostUpdateApply",
+      "value": {
+        "result": "nothing-to-do"
+      }
+    },
+    {
+      "name": "host-update-operation",
+      "type": "ApiHostUpdateOperation",
+      "value": {
+        "operation": {
+          "operationId": "op-0000000000000001",
+          "target": {
+            "channel": "nightly",
+            "commit": "dddddddddddddddddddddddddddddddddddddddd"
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "stage": "restarting-console",
+          "result": "active",
+          "services": [
+            {
+              "id": "svc_0000000000000001",
+              "kind": "agent",
+              "displayName": "Example agent",
+              "state": "new"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "host-update-interrupted",
+      "type": "ApiHostUpdateOperation",
+      "value": {
+        "operation": {
+          "operationId": "op-0000000000000001",
+          "target": {
+            "channel": "nightly",
+            "commit": "dddddddddddddddddddddddddddddddddddddddd"
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "stage": "preparing",
+          "result": "interrupted",
+          "recoveryRequired": true,
+          "services": []
+        }
+      }
+    },
+    {
+      "name": "host-update-skipped-changed-sha-256",
+      "type": "ApiHostUpdateOperation",
+      "value": {
+        "operation": {
+          "operationId": "op-0000000000000002",
+          "target": {
+            "channel": "stable",
+            "version": "1.3.0",
+            "commit": "0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd"
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "stage": "restarting-services",
+          "result": "failed",
+          "retryServiceIds": [
+            "svc_0000000000000001"
+          ],
+          "services": [
+            {
+              "id": "svc_0000000000000001",
+              "kind": "agent",
+              "displayName": "Example agent",
+              "state": "skipped-changed"
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "host-update-available",
       "type": "ApiHostUpdate",
       "value": {
@@ -1287,15 +1406,10 @@
             "staleReason": null,
             "error": null,
             "autoCheck": true,
-            "allowConsoleApply": false,
+            "allowConsoleApply": true,
             "apply": {
-              "available": false,
-              "reasons": [
-                {
-                  "code": "apply_unavailable",
-                  "message": "Applying updates is not available in this version; this view is read-only."
-                }
-              ]
+              "available": true,
+              "reasons": []
             }
           }
         },
@@ -1395,8 +1509,8 @@
               "available": false,
               "reasons": [
                 {
-                  "code": "apply_unavailable",
-                  "message": "Applying updates is not available in this version; this view is read-only."
+                  "code": "console_apply_disabled",
+                  "message": "Console-triggered updates are turned off in the host policy."
                 }
               ]
             }
@@ -1479,8 +1593,8 @@
               "available": false,
               "reasons": [
                 {
-                  "code": "apply_unavailable",
-                  "message": "Applying updates is not available in this version; this view is read-only."
+                  "code": "console_apply_disabled",
+                  "message": "Console-triggered updates are turned off in the host policy."
                 }
               ]
             }
@@ -1581,8 +1695,8 @@
               "available": false,
               "reasons": [
                 {
-                  "code": "apply_unavailable",
-                  "message": "Applying updates is not available in this version; this view is read-only."
+                  "code": "console_apply_disabled",
+                  "message": "Console-triggered updates are turned off in the host policy."
                 }
               ]
             }
@@ -1719,8 +1833,8 @@
               "available": false,
               "reasons": [
                 {
-                  "code": "apply_unavailable",
-                  "message": "Applying updates is not available in this version; this view is read-only."
+                  "code": "console_apply_disabled",
+                  "message": "Console-triggered updates are turned off in the host policy."
                 }
               ]
             }

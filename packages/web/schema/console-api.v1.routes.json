@@ -375,6 +375,30 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/host/update/apply",
+      "requestType": "ApiHostUpdateApplyRequest",
+      "responseType": "ApiHostUpdateApply",
+      "successStatus": [
+        200,
+        202
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact",
+      "requiresOriginHeader": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/host/update/operation",
+      "requestType": "NoBody",
+      "responseType": "ApiHostUpdateOperation",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "claimed"
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/agents/:id/restart",
       "requestType": "ApiEmpty",
       "responseType": "ApiRestart",

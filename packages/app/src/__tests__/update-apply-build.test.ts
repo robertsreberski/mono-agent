@@ -7,7 +7,6 @@ import { buildChildEnvironment, reproveApplyPlan, runApplyBuild, runPlannedApply
 import type { ApplyBuildDeps, BuildCommandRunner } from "../service/update/apply-build.js";
 import { clearUpdateHold, readUpdateHoldRecord } from "../service/update/apply-hold.js";
 import { APPLY_JOURNAL_SCHEMA, buildFailureEffect, buildFailureRecovery, readApplyJournal, writeApplyJournal } from "../service/update/apply-journal.js";
-import { runnerSourceRefusal } from "../cli/commands/update-command.js";
 import { mutateApplyJournalLocked } from "../service/update/apply-updater.js";
 import { inspectMaintenanceSource } from "../service/update/maintenance-source.js";
 import { acquireFilesystemLifecycleLock } from "../service/launchd/launchd-lifecycle-lock.js";
@@ -16,7 +15,7 @@ import type { ApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyPlan } from "../service/update/apply-plan.js";
 import { runApplyPreflight } from "../service/update/apply-preflight.js";
 import { runBoundedProcess } from "../service/update/bounded-process.js";
-import { readBuildAttestation } from "../service/update/install.js";
+import { readBuildAttestation, runnerSourceRefusal } from "../service/update/install.js";
 import { updatePaths } from "../service/update/policy.js";
 import { createUpdateFixture, fakeMetadata } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
@@ -181,8 +180,10 @@ describe("in-place build — nightly", () => {
     expect((await readBuildAttestation(f.checkout)).attestation).toEqual({ state: "unattested", reason: "missing" });
     expect(existsSync(join(f.checkout, ".mono-agent-build.lock"))).toBe(false);
     // The next `mono-agent update` would build its updater from this unattested checkout: it refuses with the recovery steps.
-    expect(runnerSourceRefusal((await readBuildAttestation(f.checkout)).attestation, f.checkout))
-      .toMatch(/not attested.*Run `pnpm install --frozen-lockfile && pnpm run build` in .*, then `mono-agent update` again\./u);
+    expect(await runnerSourceRefusal(f.checkout)).toEqual({
+      reason: "unattested",
+      detail: `the checkout's build is not attested (a build or an earlier update did not finish); the updater is built from it. Run \`pnpm install --frozen-lockfile && pnpm run build\` in ${f.checkout}, then \`mono-agent update\` again.`,
+    });
     expect(buildFailureRecovery("install: pnpm install exited 1")).toContain("pnpm run build");
     expect(buildFailureRecovery("drain: a recovery helper did not finish in time")).toBe("Run `mono-agent update` again.");
     // The terminal journal write clears the operation's hold (mutateApplyJournalLocked).
@@ -194,7 +195,7 @@ describe("in-place build — nightly", () => {
     const retry = deps(f, retryPlan, { calls: [] });
     expect(await runApplyBuild(retry)).toEqual({ ok: true, built: true });
     expect((await readBuildAttestation(f.checkout)).attestation).toMatchObject({ state: "attested", commit: target });
-    expect(runnerSourceRefusal((await readBuildAttestation(f.checkout)).attestation, f.checkout)).toBeUndefined();
+    expect(await runnerSourceRefusal(f.checkout)).toBeUndefined();
   });
 
   it("fails a failed build and a marker for another commit", async () => {

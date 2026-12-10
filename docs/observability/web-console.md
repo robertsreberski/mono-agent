@@ -252,8 +252,9 @@ colors. Theme choice is explicit rather than inferred from the hostname.
 
 **Settings → Console → Updates** (or **Settings: Updates** in the command
 palette, which works even when no agent is discovered or selected) opens a
-host-level, read-only view of what the managed console's install offers:
-channel and source, installed build, target, last check, what changed (nightly
+host-level view of what the managed console's install offers and lets you apply
+it on eligible hosts. It shows the channel and source, installed build, target,
+last check, what changed (nightly
 commit subjects or stable release notes, shown as plain text), and the managed
 services grouped as this install / managed elsewhere / unknown. Each service
 shows its running build as matching or differing from the install, and a
@@ -280,20 +281,42 @@ nightly on a source checkout fetches from the trusted git upstream; stable on a
 source checkout reads the npm registry and fetches the release tag from the git
 upstream; stable on an npm install reads the npm registry and requests the
 GitHub release notes only when an update is offered; nightly on an npm install
-makes no upstream request. The view is read-only. To update a macOS source
-checkout, run `mono-agent update` on the host (it builds the target and
-restarts every owned running service not already on it, agents first and the
-console last); an npm install is upgraded with npm instead
+makes no upstream request. Upgrade an npm install with npm instead
 (`npm update -g create-mono-agent`, or `npm update -g @mono-agent/app` for a
-direct host install). Choose the channel with
-`mono-agent update status --channel <stable|nightly>`. Busy agents are interrupted by the
-update; agents that are not running are not started. A console still running
-a build from before the two-command `update` reports its update policy as
-invalid until the console itself is updated. A foreground `web run`, a console on another platform, a console
-started before this version (until one `mono-agent web restart`), or a console
-whose loaded definition no longer matches its service record reports that the
-view is unavailable; an older console server reports that updates are not
-supported. See the [`update` command](/observability/cli-reference/#update).
+direct host install). Choose the channel on the host with
+`mono-agent update status --channel <stable|nightly>`.
+
+On an eligible managed macOS source checkout, use **Update all** or **Update**
+next to an owned agent or the web console in the service list. Confirm the
+shown target and restart scope. The same background updater as
+`mono-agent update` builds the target, then restarts only the selected owned
+running services that need it. Busy agents are interrupted, normally stopped
+agents are not started, and services managed by another install are left alone.
+If an earlier update left a selected service stopped mid-restart, a new update
+can retry it. Services that changed ownership, state, or definition after
+planning are not restarted under the stale plan. A console left offline after
+a failed replacement must be recovered from the host.
+If selected, the console restarts last. Expect roughly 10 seconds of
+connection loss in that case. The page reconnects and reads the latest
+operation and each service's result without clearing drafts or retrying
+Apply. If the console stays offline, run `mono-agent update status` on the
+host for details. See the [`update` command](/observability/cli-reference/#update).
+
+A current successful check is required to apply. If the target changed or the
+check expired, use **Check now** and confirm again. A foreground `web run`,
+an unsupported platform or install, or a console that cannot verify its loaded
+service against the controller record cannot apply. An older managed console
+may need a one-time `mono-agent web restart` on the host to record its install.
+A console build from before the two-command `update` reports the new policy
+as invalid until the console itself is updated.
+
+Console-started updates are enabled by default for eligible hosts. To opt out,
+set `"allowConsoleApply": false` in `~/.mono-agent/updates/policy.json` on the
+host. **Check now**, progress for CLI-started operations, and applying from the
+host CLI are still available. The exact-Origin check protects against
+cross-origin browser requests; it is **not authentication**. Anyone who can
+reach the console on an opted-in host can trigger an update and restart
+services. Use the host firewall or tailnet policy to control who can reach it.
 
 ## Security boundary: trusted network, no login
 

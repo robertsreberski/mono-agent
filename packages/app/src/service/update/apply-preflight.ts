@@ -7,7 +7,7 @@ import { appBuildStampRefusal } from "./app-build-stamp.js";
 import { fixtureCheckoutRefusal } from "./fixture-checkout.js";
 import { applyRetryLabels, readApplyJournal } from "./apply-journal.js";
 import { readUpdateHoldRecord } from "./apply-hold.js";
-import { APPLY_SELECT_EVERYTHING, selectedCutoverServices } from "./apply-plan.js";
+import { APPLY_SELECT_EVERYTHING, selectedApplyRetryLabels, selectedCutoverServices } from "./apply-plan.js";
 import type { ApplyCheckoutIdentity, ApplyPlan, ApplyPlanService, ApplyPlanTools, ApplySelection } from "./apply-plan.js";
 import { describeBuildLock, inspectBuildLock } from "./build-lock.js";
 import {
@@ -432,10 +432,7 @@ export async function forecastServices(input: {
 
 async function restartForecast(plan: ApplyPlan, services: readonly ForecastInput[], input: ApplyPreflightInput): Promise<ApplyRestartForecast> {
   const selected = new Set(selectedCutoverServices(plan).map((service) => service.label));
-  const consoleLabels = new Set(plan.cohort.filter((service) => service.kind === "web-console").map((service) => service.label));
-  const retry = (plan.retry ?? []).filter((label) => (consoleLabels.has(label)
-    ? plan.selection.console
-    : plan.selection.agents === "all" || plan.selection.agents.includes(label)));
+  const retry = selectedApplyRetryLabels(plan);
   const forecast = await forecastServices({
     targetCommit: plan.targetCommit,
     ...(plan.targetVersion === undefined ? {} : { targetVersion: plan.targetVersion }),

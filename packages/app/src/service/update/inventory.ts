@@ -707,7 +707,7 @@ function knownBuild(build: BuildIdentity | undefined): UpdateRunningBuild {
 }
 
 /** Stable, path-free id for HTTP consumers. */
-function serviceId(label: string): string {
+export function serviceId(label: string): string {
   return `svc_${createHash("sha256").update(`mono-agent.update-service.v1\0${label}`).digest("hex").slice(0, 16)}`;
 }
 

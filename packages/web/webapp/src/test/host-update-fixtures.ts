@@ -31,7 +31,7 @@ export const availableNightly: HostUpdateStatus = {
       runningBuild: { state: "unknown", reason: "not_running" } },
   ],
   lastCheckedAt: at, lastAttemptAt: at, stale: false, staleReason: null, error: null, autoCheck: true, allowConsoleApply: false,
-  apply: { available: false, reasons: [{ code: "apply_unavailable", message: "Applying updates is not available in this version; this view is read-only." }] },
+  apply: { available: false, reasons: [{ code: "console_apply_disabled", message: "Console-triggered updates are turned off in the host policy." }] },
 };
 
 export const upToDate: HostUpdateStatus = {
@@ -70,3 +70,39 @@ export const notOffered = (reason: string, message: string): HostUpdateStatus =>
 });
 
 export const view = (status: HostUpdateStatus, checking = false): HostUpdateView => ({ update: { state: "ready", status }, checking });
+
+export const applyAvailable: HostUpdateStatus = { ...availableNightly, allowConsoleApply: true, apply: { available: true, reasons: [] } };
+export const applyCurrent: HostUpdateStatus = {
+  ...upToDate, allowConsoleApply: true, apply: { available: true, reasons: [] },
+  install: { ...upToDate.install, build: { state: "attested", commit: B, sourceState: "clean", completedAt: at } },
+  target: { channel: "nightly", ref: "main", commit: B },
+  rollout: { ...upToDate.rollout, restart: { ...upToDate.rollout.restart, ownedRunning: 2, onTarget: 2 } },
+  services: availableNightly.services.map((row) => row.ownership !== "owned" ? row : {
+    ...row, needsRestart: false, runningBuild: { state: "known", version: "0.27.1", commit: B, sourceState: "clean", matchesInstall: true, matchesTarget: true },
+  }),
+};
+export const applyDisabled: HostUpdateStatus = {
+  ...availableNightly, apply: { available: false, reasons: [{ code: "console_apply_disabled", message: "Console-triggered updates are turned off in the host's update policy." }] },
+};
+
+export const applyRestarting: import("../types").HostUpdateOperation = {
+  operationId: "op-0000000000000001", result: "active", stage: "restarting-console", updatedAt: at,
+  target: { channel: "nightly", commit: B },
+  services: [
+    { id: availableNightly.services[0]!.id, kind: "agent", displayName: "atlas", state: "new" },
+    { id: availableNightly.services[1]!.id, kind: "web-console", displayName: "Web console", state: "restarting" },
+    { id: "svc_0000000000000005", kind: "agent", displayName: "orchard", state: "not-running" },
+    { id: availableNightly.services[2]!.id, kind: "agent", displayName: "beacon", state: "skipped-managed-elsewhere" },
+  ],
+};
+
+export const applySucceeded: import("../types").HostUpdateOperation = {
+  ...applyRestarting, result: "succeeded", updatedAt: "2030-01-02T12:01:00.000Z",
+  services: applyRestarting.services.map((row) => row.kind === "web-console" ? { ...row, state: "new" } : row),
+};
+
+export const applyFailed: import("../types").HostUpdateOperation = {
+  ...applySucceeded, result: "failed", stage: "restarting-services",
+  services: applyRestarting.services.map((row) => row.displayName === "atlas" ? { ...row, state: "failed" }
+    : row.kind === "web-console" ? { ...row, state: "pending" } : row.displayName === "orchard" ? { ...row, state: "skipped-changed" } : row),
+};

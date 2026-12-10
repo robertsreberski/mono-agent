@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Update all running services, a single agent, or just the console from
+  **Settings → Console → Updates** on a managed macOS source checkout. Confirm
+  the target and restart scope, then follow per-service progress and the final
+  result even if the console restarts. Busy agents being updated are interrupted.
+  Both entry points require a verified current build before starting the updater.
+  The latest result stays visible after it finishes, and Apply can be retried if
+  the host reports no new operation after an uncertain submission.
+
 - Fix `mono-agent restore-settings --config <path>` argument handling and keep
   competing restart requests out while Undo is preparing. Keep recovery status
   tied to the latest reviewed change.
@@ -31,12 +39,10 @@
   itself and shows what an update would do to each service; `update check`,
   `update channel`, `update console-apply` and `update auto-check` are
   removed (use `--channel <stable|nightly>` on either command).
-  Updates are started from the CLI; the console's Updates view stays
-  read-only in this release. `"allowConsoleApply": false` in
-  `~/.mono-agent/updates/policy.json` is kept as the opt-out for
-  console-started updates once the console offers them; `"autoCheck": false`
-  turns off background checks. The update policy file moves to a new version: a console still running an older build shows its Updates
-  view's policy as invalid until it is updated too.
+  Set `"allowConsoleApply": false` in `~/.mono-agent/updates/policy.json`
+  to opt out of console-started updates, or `"autoCheck": false` to turn off
+  background checks. The update policy file moves to a new version: a console
+  still running an older build shows its policy as invalid until it is updated.
 
 - Keep what earlier attempts spent when a turn retries or falls back to
   another model. A run's cost, its streamed cost updates and its recorded

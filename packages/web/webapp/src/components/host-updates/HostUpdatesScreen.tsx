@@ -3,14 +3,18 @@ import type { ReactNode } from "react";
 
 import { checkHostUpdateNow, loadHostUpdate, retryHostUpdate, useHostUpdate } from "../../host-update";
 import type { HostUpdateDisplay } from "../../host-update";
+import { expectedApplyTarget } from "../../host-update-validate";
 import type { DisplayUpdateStatus } from "../../host-update-validate";
 import type { HostUpdateService } from "../../types";
 import { Icon } from "../Icon";
+import { HostUpdateConfirm, HostUpdateProgress } from "./HostUpdateApply";
+import type { ApplyConfirmation } from "./HostUpdateApply";
+import { needsUpdateRecovery, useHostUpdateApply } from "./useHostUpdateApply";
 import "./host-updates.css";
 
 /**
- * Console-wide (host-level) update view. Read-only: it shows what the host's
- * install offers and which services run a build that differs from it. Commit
+ * Console-wide update view: shows the host target and service status, and
+ * controls Apply without reloading or replacing the rest of the console. Commit
  * subjects and release notes are untrusted plain text and render as text.
  */
 // The console embeds this page; focused tests also render the standalone shell.
@@ -24,12 +28,16 @@ export function HostUpdatesScreen({ layout, onClose, embedded = false }: { reado
     if (embedded) return;
     titleRef.current?.focus({ preventScroll: true });
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[role="dialog"][aria-modal="true"]')) { event.preventDefault(); onClose(); }
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')) { event.preventDefault(); onClose(); }
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [embedded, onClose]);
   const update = host.view?.update;
+  const apply = useHostUpdateApply(update?.state === "ready" || update === undefined);
+  const [confirmation, setConfirmation] = useState<ApplyConfirmation>();
+  const confirmSource = useRef<HTMLButtonElement>(null);
+  const progressHeading = useRef<HTMLHeadingElement>(null);
   const serverChecking = host.view?.checking === true && !host.requesting;
   const [unconfirmed, setUnconfirmed] = useState(false);
   const checking = host.requesting || (host.view?.checking === true && !unconfirmed);
@@ -71,6 +79,19 @@ export function HostUpdatesScreen({ layout, onClose, embedded = false }: { reado
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [serverChecking]);
+  const target = update?.state === "ready" ? expectedApplyTarget(update.status) : undefined;
+  const applyEnabled = target !== undefined && target.checkedAt !== apply.requiresCheck && !checking
+    && apply.read === "ready" && !apply.submitting && apply.watch === undefined
+    && apply.operation?.result !== "active" && apply.operation?.result !== "unknown" && !needsUpdateRecovery(apply.operation);
+  const retries = new Set(apply.operation?.retryServiceIds);
+  const retriesStoppedServices = update?.state === "ready" && update.status.services.some((row) =>
+    row.ownership === "owned" && row.loaded === false && retries.has(row.id));
+  const openConfirm = (source: HTMLButtonElement, service?: HostUpdateService): void => {
+    if (target === undefined || !applyEnabled) return;
+    confirmSource.current = source;
+    setConfirmation({ target, retriesStoppedServices: service === undefined ? retriesStoppedServices : service.loaded === false && retries.has(service.id),
+      ...(service === undefined ? {} : { service }) });
+  };
   const content = <>
         <div className="sr-only" role="status" aria-atomic="true">{checking ? "Checking for updates." : host.checkFeedback?.message ?? ""}</div>
         {update === undefined
@@ -86,11 +107,17 @@ export function HostUpdatesScreen({ layout, onClose, embedded = false }: { reado
                 Status not confirmed: the host has not reported the end of its check yet.{" "}
                 <button type="button" className="settings-button host-update-refresh" onClick={() => { void loadHostUpdate({ force: true }); }}>Refresh status</button>
               </p>}
-              <ReadyView status={update.status} checking={checking} feedback={host.checkFeedback} />
+              <ReadyView status={update.status} checking={checking} feedback={host.checkFeedback}
+                applyEnabled={applyEnabled} canConfirm={target !== undefined} retries={retries} retriesStoppedServices={retriesStoppedServices} onConfirm={openConfirm}
+                progress={<HostUpdateProgress apply={apply} headingRef={progressHeading} status={update.status} />} />
             </>
             : <p className="host-update-note" data-state={update.state}>{unavailableText(update)}</p>}
         {host.loadError && update !== undefined && <p className="host-update-note is-warning">The latest status could not be loaded; showing the previous one.</p>}
-        <p className="host-update-note">Read-only here. To update, run <code>mono-agent update</code> on the host: it builds the target, then restarts each owned running service not already on it, agents first and this console last. Choose the channel with <code>mono-agent update status --channel stable</code> (or nightly).</p>
+        {update?.state !== "ready" && <HostUpdateProgress apply={apply} headingRef={progressHeading} />}
+        <HostUpdateConfirm confirmation={confirmation} source={confirmSource} progressHeading={progressHeading}
+          disabled={!applyEnabled || confirmation?.target.checkedAt !== target?.checkedAt || confirmation?.target.commit !== target?.commit}
+          close={() => setConfirmation(undefined)} apply={(input) => { void apply.apply(input); }} />
+        <p className="host-update-note">On the host, use <code>mono-agent update status</code> for details, or <code>mono-agent update</code> to apply. Choose the channel with <code>mono-agent update status --channel stable</code> (or nightly).</p>
   </>;
   if (embedded) return <div className="host-update-pane">{content}</div>;
   return <div className="settings-screen host-updates" data-modal-surface="settings" data-section="updates">
@@ -133,25 +160,40 @@ function unavailableText(update: Exclude<HostUpdateDisplay, { readonly state: "r
   return <>Update status is not available in this console version. Run {status} on the host instead.</>;
 }
 
-function ReadyView({ status, checking, feedback }: {
+function ReadyView({ status, checking, feedback, canConfirm, applyEnabled, retries, retriesStoppedServices, onConfirm, progress }: {
   readonly status: DisplayUpdateStatus; readonly checking: boolean;
   readonly feedback: { readonly tone: "ok" | "warning"; readonly message: string } | null;
+  readonly canConfirm: boolean;
+  readonly applyEnabled: boolean;
+  readonly onConfirm: (source: HTMLButtonElement, service?: HostUpdateService) => void;
+  readonly progress: ReactNode;
+  readonly retries: ReadonlySet<string>;
+  readonly retriesStoppedServices: boolean;
 }) {
   const headline = headlineFor(status, checking);
+  const everythingCurrent = status.rollout.targetBuilt === true && status.rollout.restart.state === "on_target" && !retriesStoppedServices;
   return <>
     <section className={`host-update-summary is-${headline.tone}`} aria-labelledby="host-update-headline">
       <div className="host-update-summary-copy">
         <h2 id="host-update-headline" className="host-update-headline">{headline.title}</h2>
         {headline.detail !== undefined && <p className="host-update-detail">{headline.detail}</p>}
+        {canConfirm && everythingCurrent && !checking && <p className="host-update-detail">Everything is up to date.</p>}
+        {canConfirm && retriesStoppedServices && !checking && <p className="host-update-detail">An earlier update left a service stopped. Update again to retry its restart.</p>}
         {status.staleReason === "check_failed" && status.error !== null && <p className="host-update-detail is-warning">
           Last check failed {formatTime(status.error.at)}: {status.error.message} Showing the last known result.
         </p>}
       </div>
-      <button type="button" className="settings-button host-update-check" disabled={checking} aria-busy={checking || undefined}
-        onClick={() => { void checkHostUpdateNow(); }}>
-        <Icon name="refresh" size={14} /><span>{checking ? "Checking…" : "Check now"}</span>
-      </button>
+      <div className="host-update-actions">
+        {canConfirm && !everythingCurrent && <button type="button" className="settings-button host-update-primary" disabled={!applyEnabled}
+          onClick={(event) => onConfirm(event.currentTarget)}>Update all</button>}
+        <button type="button" className="settings-button host-update-check" disabled={checking} aria-busy={checking || undefined}
+          onClick={() => { void checkHostUpdateNow(); }}>
+          <Icon name="refresh" size={14} /><span>{checking ? "Checking…" : "Check now"}</span>
+        </button>
+      </div>
     </section>
+    {progress}
+    {!canConfirm && status.apply.reasons[0] !== undefined && <p className="host-update-note">{status.apply.reasons[0].message}</p>}
     {feedback !== null && !checking && <p className={`host-update-note${feedback.tone === "warning" ? " is-warning" : ""}`}>{feedback.message}</p>}
     <dl className="host-update-facts">
       <Fact label="Channel" value={status.channel === "unknown" ? "Unknown channel" : `${status.channel}${status.channelSource === "default" ? " (default)" : ""}`} />
@@ -161,8 +203,8 @@ function ReadyView({ status, checking, feedback }: {
       <Fact label="Last checked" value={status.lastCheckedAt === null ? "Never" : formatTime(status.lastCheckedAt)} />
       <Fact label="Background checks" value={status.autoCheck ? "On (about every 6 hours)" : "Off"} />
     </dl>
+    <Services services={status.services} inventory={status.inventory} retries={retries} canConfirm={canConfirm} applyEnabled={applyEnabled} onConfirm={onConfirm} />
     <Changes status={status} />
-    <Services services={status.services} inventory={status.inventory} />
   </>;
 }
 
@@ -197,7 +239,14 @@ const GROUPS = [
   ["unknown", "Unknown"],
 ] as const;
 
-function Services({ services, inventory }: { readonly services: readonly HostUpdateService[]; readonly inventory: DisplayUpdateStatus["inventory"] }) {
+function Services({ services, inventory, retries, canConfirm, applyEnabled, onConfirm }: {
+  readonly services: readonly HostUpdateService[];
+  readonly inventory: DisplayUpdateStatus["inventory"];
+  readonly retries: ReadonlySet<string>;
+  readonly canConfirm: boolean;
+  readonly applyEnabled: boolean;
+  readonly onConfirm: (source: HTMLButtonElement, service: HostUpdateService) => void;
+}) {
   return <section className="host-update-section" aria-labelledby="host-update-services-title">
     <h2 id="host-update-services-title" className="settings-section-title">Services</h2>
     {inventory === "unsupported" ? <p className="host-update-detail">The service roster is available on macOS launchd only.</p>
@@ -208,15 +257,24 @@ function Services({ services, inventory }: { readonly services: readonly HostUpd
           return <div className="host-update-group" key={ownership}>
             <h3 className="host-update-group-title">{title}</h3>
             <ul className="host-update-services">
-              {members.map((service) => <li key={service.id} className="host-update-service">
-                <div className="host-update-service-head">
-                  <b>{service.displayName}</b>
-                  <span className="host-update-service-state">{service.loaded === null ? "state unknown" : service.loaded ? "running" : "not running"}</span>
-                  {service.needsRestart && <span className="host-update-badge">Needs restart</span>}
-                </div>
-                <span className="host-update-service-build">{runningLabel(service)}</span>
-                <span className="host-update-service-reason">{service.ownershipReason}</span>
-              </li>)}
+              {members.map((service) => {
+                const retry = service.ownership === "owned" && service.loaded === false && retries.has(service.id);
+                return <li key={service.id} className="settings-row host-update-service">
+                  <div className="settings-row-copy">
+                    <div className="host-update-service-head">
+                      <b className="settings-row-title">{service.displayName}</b>
+                      <span className="host-update-service-state">{service.loaded === null ? "state unknown" : service.loaded ? "running" : "not running"}</span>
+                      {retry ? <span className="host-update-badge">Retry restart</span> : service.needsRestart && <span className="host-update-badge">Needs restart</span>}
+                    </div>
+                    <span className="host-update-service-build">{runningLabel(service)}</span>
+                    <span className="settings-row-note host-update-service-reason">{service.ownershipReason}</span>
+                  </div>
+                  {canConfirm && service.ownership === "owned" && service.loaded !== null
+                    && (retry || !(service.runningBuild.state === "known" && service.runningBuild.matchesTarget === true)) && <button type="button"
+                    className="settings-button host-update-single" disabled={!applyEnabled} aria-label={`Update ${service.displayName}`}
+                    onClick={(event) => onConfirm(event.currentTarget, service)}>Update</button>}
+                </li>;
+              })}
             </ul>
           </div>;
         })}

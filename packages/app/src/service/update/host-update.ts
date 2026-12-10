@@ -219,17 +219,34 @@ async function trustInputs(env: HostUpdateEnvironment, install: DetectedInstall,
   };
 }
 
-function applyAvailability(allowConsoleApply: boolean): UpdateApplyAvailability {
-  return {
-    available: false,
-    reasons: [
-      { code: "apply_unavailable", message: "Applying updates from the console is not available in this version; run `mono-agent update` on the host." },
-      ...(allowConsoleApply ? [] : [{
-        code: "console_apply_disabled",
-        message: "Console-triggered updates are also turned off in the host's update policy (`\"allowConsoleApply\": false`).",
-      }]),
-    ],
-  };
+// Two schedule intervals: a stale or deliberately disabled background check
+// must not leave an old confirmation actionable indefinitely.
+const APPLY_TARGET_MAX_AGE_MS = 12 * 60 * 60_000;
+
+export function isFreshApplyCheck(checkedAt: string | null, now: Date): boolean {
+  const age = checkedAt === null ? Number.NaN : now.getTime() - Date.parse(checkedAt);
+  return age >= 0 && age <= APPLY_TARGET_MAX_AGE_MS;
+}
+
+function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date): UpdateApplyAvailability {
+  const unavailable = (code: string, message: string): UpdateApplyAvailability => ({ available: false, reasons: [{ code, message }] });
+  if (status.enrollment === "invalid" || status.enrollment === "mismatch") {
+    return unavailable("policy_unusable", "Repair or re-enroll the update policy on the host before applying.");
+  }
+  if (!status.allowConsoleApply) return unavailable("console_apply_disabled", "Console-triggered updates are turned off in the host's update policy.");
+  if (status.inventory !== "launchd" || status.install.sourceKind !== "existing-checkout") {
+    return unavailable("apply_unsupported", "Applying from the console requires a managed macOS source checkout.");
+  }
+  if (!status.services.some((service) => service.kind === "web-console" && service.ownership === "owned" && service.loaded === true)) {
+    return unavailable("controller_unverified", "This console could not verify that it is managed by this install.");
+  }
+  if (status.stale || !isFreshApplyCheck(status.lastCheckedAt, now) || status.target?.commit === undefined) {
+    return unavailable("check_required", "Check now to confirm the current target before applying.");
+  }
+  if (status.availability?.state !== "available" && status.availability?.state !== "up-to-date") {
+    return unavailable("no_target", "This install has no applicable target.");
+  }
+  return { available: true, reasons: [] };
 }
 
 /** Local-only snapshot: policy, install, cached check and launchd roster. */
@@ -280,30 +297,31 @@ export async function readHostUpdateStatus(
   const summary = projectInstall(installSummary(install));
   const services = inventory.services.map((service) => compareRunning(service, summary, comparable ? target : null));
 
+  const now = env.now();
+  const status: Omit<HostUpdateStatus, "apply"> = {
+    schema: HOST_UPDATE_STATUS_SCHEMA,
+    generatedAt: now.toISOString(),
+    channel: enrollment.channel,
+    channelSource: enrollment.channelSource,
+    enrollment: enrollment.state,
+    install: summary,
+    target,
+    relation: comparable ? projectRelation(result.relation) : null,
+    availability,
+    changes: comparable && availability !== null ? projectChanges(result.changes, availability, target?.ref ?? null) : null,
+    rollout: rolloutFor(targetBuilt, services),
+    inventory: inventory.platform,
+    services,
+    lastCheckedAt: entry?.checkedAt ?? null,
+    lastAttemptAt: entry?.lastAttemptAt ?? null,
+    stale: staleReason !== null,
+    staleReason,
+    error: entry?.lastError === null || entry?.lastError === undefined ? null : projectError(entry.lastError),
+    allowConsoleApply,
+    autoCheck: autoCheckEnabled(enrollment),
+  };
   return {
-    status: {
-      schema: HOST_UPDATE_STATUS_SCHEMA,
-      generatedAt: env.now().toISOString(),
-      channel: enrollment.channel,
-      channelSource: enrollment.channelSource,
-      enrollment: enrollment.state,
-      install: summary,
-      target,
-      relation: comparable ? projectRelation(result.relation) : null,
-      availability,
-      changes: comparable && availability !== null ? projectChanges(result.changes, availability, target?.ref ?? null) : null,
-      rollout: rolloutFor(targetBuilt, services),
-      inventory: inventory.platform,
-      services,
-      lastCheckedAt: entry?.checkedAt ?? null,
-      lastAttemptAt: entry?.lastAttemptAt ?? null,
-      stale: staleReason !== null,
-      staleReason,
-      error: entry?.lastError === null || entry?.lastError === undefined ? null : projectError(entry.lastError),
-      allowConsoleApply,
-      autoCheck: autoCheckEnabled(enrollment),
-      apply: applyAvailability(allowConsoleApply),
-    },
+    status: { ...status, apply: applyAvailability(status, now) },
     detail: {
       packageRoot: install.packageRoot,
       cliPath: install.cliPath,
@@ -351,7 +369,8 @@ export function compareRunning(service: UpdateServiceEntry, install: InstallSumm
   if (target !== null) {
     if (target.commit !== undefined) {
       // A source target needs a comparable commit and source state; version-only evidence is insufficient.
-      matchesTarget = sameSourceBuild(running, target.commit, "clean");
+      matchesTarget = target.channel === "stable" && target.version !== undefined && running.version !== target.version
+        ? false : sameSourceBuild(running, target.commit, "clean");
     } else if (target.version !== undefined) {
       // npm targets only: versions are the identity.
       matchesTarget = running.version === target.version && running.sourceState !== "dirty";
@@ -614,6 +633,7 @@ export interface UpdatePolicyChange {
 export async function changeUpdatePolicy(
   env: HostUpdateEnvironment,
   change: { readonly channel?: UpdateChannel; readonly allowConsoleApply?: boolean; readonly autoCheck?: boolean },
+  options: { readonly onlyIfAbsent?: boolean } = {},
 ): Promise<UpdatePolicyChange> {
   const install = await detectInstall(env.packageRoot, env.git);
   if (install.kind === "unsupported") {
@@ -628,6 +648,7 @@ export async function changeUpdatePolicy(
   let previousChannel: UpdateChannel | null = null;
   let enrolled = false;
   const policy = await mutateUpdatePolicy(paths, (current) => {
+    if (options.onlyIfAbsent === true && current.kind !== "absent") throw new Error("An update policy already exists.");
     if (current.kind === "invalid") {
       throw new Error(`The update policy is invalid (${current.detail}); repair or remove it first.`);
     }
