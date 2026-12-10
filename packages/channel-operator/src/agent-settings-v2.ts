@@ -67,9 +67,10 @@ const reasons = ["path-platform-unsupported","protection-off", "desktop-unavaila
 const targets = ["memory", "tool-policy", "sandbox", "mcp"] as const;
 export interface SettingsV2Unavailable { readonly code: typeof reasons[number]; readonly target?: typeof targets[number] }
 export interface SettingsV2Projection { readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly defaultTokens?: readonly string[]; readonly promptPathUnavailable?: "path-platform-unsupported"; readonly unavailable?: SettingsV2Unavailable }
+export type SettingsV2SandboxMode = "native" | "off" | "omitted";
 export interface SettingsV2Sandbox {
-  readonly configured: "native" | "off" | "omitted";
-  readonly loadedMode?: SettingsV2Sandbox["configured"];
+  readonly configured: SettingsV2SandboxMode;
+  readonly loadedMode?: SettingsV2SandboxMode;
   readonly effective: "native" | "off" | "blocked" | "unsafe-host-process" | "unprobed";
   readonly network: "none" | "localhost" | "allowlist" | "all";
   readonly fallback: "fail-closed" | "unsafe-host-process";

@@ -490,6 +490,7 @@ SettingsV2RestartResult
 SettingsV2Row
 SettingsV2RowEdit
 SettingsV2Sandbox
+SettingsV2SandboxMode
 SettingsV2SaveInput
 SettingsV2Saved
 SettingsV2Scalar
@@ -657,6 +658,7 @@ SettingsV2RestartResult
 SettingsV2Row
 SettingsV2RowEdit
 SettingsV2Sandbox
+SettingsV2SandboxMode
 SettingsV2SaveInput
 SettingsV2Saved
 SettingsV2Scalar

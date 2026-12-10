@@ -10048,15 +10048,10 @@
       "type": "object",
       "properties": {
         "configured": {
-          "type": "string",
-          "enum": [
-            "native",
-            "off",
-            "omitted"
-          ]
+          "$ref": "#/definitions/SettingsV2SandboxMode"
         },
         "loadedMode": {
-          "$ref": "#/definitions/SettingsV2Sandbox"
+          "$ref": "#/definitions/SettingsV2SandboxMode"
         },
         "effective": {
           "type": "string",
@@ -10096,6 +10091,14 @@
         "retainedJobs"
       ],
       "additionalProperties": false
+    },
+    "SettingsV2SandboxMode": {
+      "type": "string",
+      "enum": [
+        "native",
+        "off",
+        "omitted"
+      ]
     },
     "SettingsV2Saved": {
       "type": "object",
