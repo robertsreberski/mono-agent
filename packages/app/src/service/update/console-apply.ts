@@ -76,7 +76,10 @@ export async function applyFromConsole(
   if (policy.kind === "valid" && !policy.policy.allowConsoleApply) return DISABLED;
   if (policy.kind === "invalid") return POLICY_UNAVAILABLE;
   const { status, detail } = await (seams.read ?? readHostUpdateStatus)(env);
-  if (status.install.sourceKind === "npm-install" && status.inventory === "launchd") return await moveFromConsole(env, reverify, input, status, policy, seams);
+  // A move: started by the npm install, or resumed by either participant (the clone's console may be serving already).
+  if ((status.install.sourceKind === "npm-install" || ("resume" in input && status.apply.mode === "resume")) && status.inventory === "launchd") {
+    return await moveFromConsole(env, reverify, input, status, policy, seams);
+  }
   if (!("expectedTarget" in input)) return CHANGED;
   if (!isSourceCheckoutKind(status.install.sourceKind) || status.inventory !== "launchd") return CONSOLE_APPLY_UNSUPPORTED;
   if (status.enrollment === "enrolled" && !status.allowConsoleApply) return DISABLED;

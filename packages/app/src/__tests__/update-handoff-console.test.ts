@@ -134,6 +134,43 @@ describe("console — resuming an interrupted move", () => {
     await expect(changeUpdatePolicy(env, {})).resolves.toMatchObject({ policy: { channel: "nightly" } });
   });
 
+  it("offers the resume of a killed runner's move once launchd proves the attempt ended, and only if it may have stopped something", async () => {
+    const { env, plan } = await npmHost();
+    const running: ApplyJournal = { ...resumable(plan), state: "running", updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "start-1" },
+      phases: [{ name: "submitting", at }, { name: "running", at }],
+      services: [{ id: "web", kind: "web", label: "com.mono-agent-web", state: "restarting", updatedAt: at, stoppedDefinition: "d".repeat(64) }] };
+    await writeApplyJournal(updatePaths(env.homeDir), running);
+    // Absent updater label (the fixture's launchctl answers 113): the attempt ended.
+    expect((await readHostUpdateStatus(env)).status.apply).toEqual({
+      available: true, reasons: [], mode: "resume", resumeTarget: { operationId: OP, commit: main, revision: handoffRevision(running) },
+    });
+    // Still loaded with a PID: running.
+    const live = { ...env, launchctl: vi.fn(async () => ({ code: 0, stdout: "\tpid = 4242\n\tstate = running\n", stderr: "" })) };
+    expect((await readHostUpdateStatus(live)).status.apply).toMatchObject({ available: false, mode: "resume", reasons: [{ code: "update_in_progress" }] });
+    // Ended before any stop: nothing to resume (the next admission ends it).
+    await writeApplyJournal(updatePaths(env.homeDir), { ...running, services: [] });
+    expect((await readHostUpdateStatus(env)).status.apply.mode).not.toBe("resume");
+  });
+
+  it("offers and submits the resume from the clone's console too, and honors the console opt-out in status", async () => {
+    const { env, plan, seams, report } = await npmHost();
+    const journal = resumable(plan);
+    await writeApplyJournal(updatePaths(env.homeDir), journal);
+    const cloneEnv = { ...env, packageRoot: plan.clone.packageRoot };
+    const status = await readHostUpdateStatus(cloneEnv);
+    expect(status.status.apply).toMatchObject({ available: true, mode: "resume", resumeTarget: { operationId: OP, revision: handoffRevision(journal) } });
+    seams.read.mockResolvedValue({ ...report(status.status.apply), status: { ...report(status.status.apply).status, install: { sourceKind: "existing-checkout", packageVersion: "0.28.0", build: { state: "not-applicable" } } } });
+    const resume = { confirmed: true, selection: { all: true }, resume: status.status.apply.resumeTarget! } as const;
+    expect(await applyFromConsole(async () => cloneEnv, resume, seams)).toEqual({ result: "accepted", operationId: OP });
+    expect(seams.admitMove).toHaveBeenCalledWith(cloneEnv, { plan, kind: "resume" }, undefined, handoffRevision(journal));
+    // The opt-out: status says so (and POST refuses, as before).
+    const policy = updatePaths(env.homeDir).policyPath;
+    const { readFileSync } = await import("node:fs");
+    writeFileSync(policy, JSON.stringify({ ...JSON.parse(readFileSync(policy, "utf8")), allowConsoleApply: false }), { mode: 0o600 });
+    expect((await readHostUpdateStatus(env)).status.apply).toMatchObject({ available: false, mode: "resume", reasons: [{ code: "console_apply_disabled" }] });
+    expect(await applyFromConsole(async () => env, resume, seams)).toMatchObject({ result: "refused", code: "console_apply_disabled" });
+  });
+
   it("lets either console participant read the move's progress", async () => {
     const { env, plan } = await npmHost();
     await writeApplyJournal(updatePaths(env.homeDir), resumable(plan));

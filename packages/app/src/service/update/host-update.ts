@@ -13,6 +13,8 @@ import { computeUpdateCheck, resolveApprovedUpstream, UpdateCheckFailure } from 
 import type { UpstreamResolution } from "./check.js";
 import { scrubCredentials } from "./diagnostic-scrub.js";
 import { fixtureCheckoutRefusal, fixtureEndpointRefusal } from "./fixture-checkout.js";
+import { isProvenEnded, probeLaunchdLabelStrict, UPDATER_LAUNCHD_LABEL } from "./apply-updater.js";
+import { handoffTouchedServices } from "./handoff-commit.js";
 import { handoffRevision } from "./handoff-plan.js";
 import { handoffEndpoint } from "./handoff-tips.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
@@ -258,9 +260,11 @@ export function isFreshApplyCheck(checkedAt: string | null, now: Date): boolean 
 function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, pendingMove: PendingMove | undefined): UpdateApplyAvailability {
   const unavailable = (code: string, message: string): UpdateApplyAvailability => ({ available: false, reasons: [{ code, message }] });
   const npm = status.install.sourceKind === "npm-install";
-  // An interrupted move is resumed before anything else, from its journal's frozen target.
-  if (npm && pendingMove !== undefined) {
+  // An interrupted move is resumed before anything else, from its journal's
+  // frozen target, by either participant (the npm install or the clone).
+  if (pendingMove !== undefined) {
     if (pendingMove.state !== "resumable") return { ...unavailable("update_in_progress", "The move to the managed clone is still running."), mode: "resume" };
+    if (!pendingMove.allowConsoleApply) return { ...unavailable("console_apply_disabled", "Console-triggered updates are turned off in the host's update policy."), mode: "resume" };
     if (status.inventory !== "launchd") return unavailable("apply_unsupported", "Applying from the console requires a managed macOS install.");
     return { available: true, reasons: [], mode: "resume", resumeTarget: pendingMove.target };
   }
@@ -292,19 +296,42 @@ function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, p
 }
 
 interface PendingMove {
+  /** `resumable` also for an attempt launchd proves ended without recording it (a killed runner). */
   readonly state: "submitting" | "running" | "resumable";
   readonly target: { readonly operationId: string; readonly commit: string; readonly revision: string };
+  /** The move's policy (the npm enrollment) allows console-started updates. */
+  readonly allowConsoleApply: boolean;
 }
 
-/** The unfinished move to the managed clone this npm install started, if any (journal only). */
-async function pendingMoveFor(paths: UpdatePaths, install: DetectedInstall): Promise<PendingMove | undefined> {
-  if (install.kind !== "npm-install") return undefined;
+/**
+ * The unfinished move to the managed clone, for either participant: the npm
+ * install that started it, or the clone it is creating (whose console may
+ * already be serving). Journal, policy and one read-only launchd probe.
+ */
+async function pendingMoveFor(env: HostUpdateEnvironment, paths: UpdatePaths, install: DetectedInstall, policy: UpdatePolicyRead): Promise<PendingMove | undefined> {
   const read = await readApplyJournal(paths);
   if (read.kind !== "valid" || read.journal.handoff === undefined || read.journal.state === "terminal") return undefined;
-  if (read.journal.handoff.plan.npm.packageRoot !== install.packageRoot) return undefined;
+  const journal = read.journal;
+  const plan = journal.handoff!.plan;
+  if (install.packageRoot !== plan.npm.packageRoot && install.packageRoot !== plan.clone.packageRoot) return undefined;
+  let state = journal.state as PendingMove["state"];
+  if (state !== "resumable") {
+    // A killed runner leaves `running`: offer the resume once launchd proves
+    // the attempt ended and it may have stopped something (admission
+    // re-proves it under the locks); an ended attempt that stopped nothing
+    // is ended by the next admission instead.
+    const probe = await probeLaunchdLabelStrict(async (args) => await env.launchctl(args), UPDATER_LAUNCHD_LABEL, env.uid);
+    const ended = probe.state === "absent" || (probe.state === "loaded" && isProvenEnded(probe));
+    if (ended) {
+      const record = journal.handoff!;
+      if (!handoffTouchedServices(journal) && record.progress.attempt === 1 && record.progress.stage !== "commit-intent") return undefined;
+      state = "resumable";
+    }
+  }
   return {
-    state: read.journal.state,
-    target: { operationId: read.journal.operationId, commit: read.journal.handoff.plan.pins.mainCommit, revision: handoffRevision(read.journal) },
+    state,
+    target: { operationId: journal.operationId, commit: plan.pins.mainCommit, revision: handoffRevision(journal) },
+    allowConsoleApply: policy.kind === "valid" && policy.policy.allowConsoleApply,
   };
 }
 
@@ -382,7 +409,7 @@ export async function readHostUpdateStatus(
     autoCheck: autoCheckEnabled(enrollment),
   };
   return {
-    status: { ...status, apply: applyAvailability(status, now, await pendingMoveFor(paths, install)) },
+    status: { ...status, apply: applyAvailability(status, now, await pendingMoveFor(env, paths, install, policyRead)) },
     detail: {
       packageRoot: install.packageRoot,
       cliPath: install.cliPath,
