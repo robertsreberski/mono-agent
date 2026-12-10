@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -68,7 +68,8 @@ describe("managed clone reservation — exclusive creation, proven cleanup", () 
     const paths = reservationPaths(home());
     const source = await claimSourceContainer(paths);
     const repo = await claimRepo(paths, source);
-    rmSync(paths.repo, { recursive: true });
+    // Keep the original alive so the replacement cannot reuse its inode (Linux reuses freed inodes).
+    renameSync(paths.repo, `${paths.repo}.replaced`);
     mkdirSync(paths.repo, { mode: 0o700 });
     writeFileSync(join(paths.repo, "theirs.txt"), "x");
     await expect(verifyReservation(paths, { source, repo })).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
@@ -79,7 +80,8 @@ describe("managed clone reservation — exclusive creation, proven cleanup", () 
   it("refuses a source container that was replaced after the claim", async () => {
     const paths = reservationPaths(home());
     const source = await claimSourceContainer(paths);
-    rmSync(paths.source, { recursive: true });
+    // Keep the original alive so the replacement cannot reuse its inode (Linux reuses freed inodes).
+    renameSync(paths.source, `${paths.source}.replaced`);
     mkdirSync(paths.source, { mode: 0o700 });
     await expect(claimRepo(paths, source)).rejects.toMatchObject({ code: "managed-clone-path-unsafe" });
     expect(existsSync(paths.repo)).toBe(false);
@@ -121,7 +123,8 @@ describe("managed clone reservation — exclusive creation, proven cleanup", () 
     expect(await retireReservation(paths, { source }, OP)).toMatchObject({ kind: "left" });
     expect(existsSync(join(paths.source, "foreign.txt"))).toBe(true);
     // Another container at the path: left in place.
-    rmSync(paths.source, { recursive: true });
+    // Keep the original alive so the replacement cannot reuse its inode (Linux reuses freed inodes).
+    renameSync(paths.source, `${paths.source}.replaced`);
     mkdirSync(paths.source, { mode: 0o700 });
     expect(await retireReservation(paths, { source }, OP)).toMatchObject({ kind: "left" });
     expect(existsSync(paths.source)).toBe(true);
