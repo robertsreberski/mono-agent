@@ -123,4 +123,3 @@ export async function commitHandoffLocked(input: {
   await clearUpdateHold(input.paths, input.operationId).catch(() => false);
   return done;
 }
-
