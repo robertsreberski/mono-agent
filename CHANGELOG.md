@@ -10,8 +10,8 @@
   `main` is a plain branch that fast-forwards to the target and the clone is
   its only worktree. While the policy enrolls it, other mono-agent CLIs
   refuse to start, restart or stop the services it controls, or to reset its
-  console, and name the clone's command instead. Ordinary checkouts and npm installations are
-  unchanged.
+  console, and name the clone's command instead. Hosts without a managed
+  clone are unchanged.
 
 - Update all running services, a single agent, or just the console from
   **Settings → Console → Updates** on a managed macOS source checkout. Confirm
