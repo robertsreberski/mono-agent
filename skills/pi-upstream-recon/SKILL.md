@@ -121,6 +121,11 @@ npm view @earendil-works/pi-ai@latest version exports --registry https://registr
   `builtinProviders()`; omit it from mono-agent's built-in catalog until
   an app owns its OAuth client. Model `rank` and `label` stay outside session
   messages. Bedrock rejects unsupported custom fetch instead of ignoring it.
+- Mono-agent temporarily backfills `gpt-6.3-astra` on `openai` and
+  `openai-codex` (`packages/turn/src/providers/pi/supplement.ts`). When a Pi
+  upgrade ships both native rows, the supplement test's gap precondition fails:
+  delete the module, its `builtin-models.ts`/`run.ts` hooks and the supplement
+  tests, and keep native coverage for the rows.
 - Pi's standalone OAuth registry remains unavailable at runtime.
   `packages/turn/src/providers/pi/oauth-compat.ts` owns the compatibility
   surface over `provider.auth.oauth`; do not bypass it with private upstream

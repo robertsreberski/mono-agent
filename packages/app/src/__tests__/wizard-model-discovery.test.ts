@@ -33,6 +33,20 @@ describe("supported wizard model catalog", () => {
       expect(row?.supportedEfforts).toEqual(sibling?.supportedEfforts);
     }
   });
+  it("lists the backfilled GPT-6.3 Astra routes with GPT-6.2 Astra efforts in guided init", async () => {
+    const result = await discoverWizardModelCandidates({
+      inspectPiAuthStore: missingAuthStore,
+      execFile: async () => { throw new Error("fictional unavailable CLI"); },
+      fetch: unavailableFetch as never,
+    });
+    for (const provider of ["openai", "openai-codex"]) {
+      const row = result.candidates.find((candidate) => candidate.value === `${provider}:gpt-6.3-astra`);
+      const sibling = result.candidates.find((candidate) => candidate.value === `${provider}:gpt-6.2-astra`);
+      expect(row).toMatchObject({ source: "pi", authState: "auth_required" });
+      expect(row?.supportedEfforts).toEqual(sibling?.supportedEfforts);
+    }
+    expect(result.candidates.some((candidate) => candidate.value === "github-copilot:gpt-6.3-astra")).toBe(false);
+  });
   it("lists Gemini 4 Neon from Google and Copilot with route-specific effort and auth", async () => {
     const result = await discoverWizardModelCandidates({
       inspectPiAuthStore: missingAuthStore,

@@ -90,6 +90,16 @@ pricing and `context1M` eligibility. Sol costs $2/$10 and Astra $8/$40 per milli
 input/output tokens; above 272K prompt tokens, input/cache rates double and
 output is 1.5x for the whole request.
 
+`openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra` are available before
+Pi publishes them through a temporary mono-agent backfill of the pinned Pi
+1.9.0 catalog. Each row copies GPT-6.2 Astra on the same provider, as Pi's
+upstream row does: the same effort levels (no `none`), 272K window with
+`context1M` eligibility, $8/$40 pricing with the same long-prompt tier, and the
+same sign-in. The routes appear in the web picker and guided setup and pass
+`doctor`/`validate`. A native Pi row with the same provider and model ID always
+takes precedence, and the backfill is deleted on the next Pi upgrade. GitHub
+Copilot and Azure do not get a GPT-6.3 Astra row.
+
 OpenCode Go offers these routes with text and image input through Pi:
 
 | Model route | Effort levels | Context / maximum output tokens |
