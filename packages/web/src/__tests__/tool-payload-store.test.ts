@@ -70,27 +70,40 @@ describe("ToolPayloadStore", () => {
     expect(() => ToolPayloadStore.open(path)).toThrow(expect.objectContaining({ code: "unsupported_storage_schema" }));
   });
 
-  it("collects only unreferenced bodies older than the grace cutoff, in batches", async () => {
+  it("marks before it deletes, and a reuse clears the mark so the body survives", async () => {
     const store = ToolPayloadStore.open(await storePath());
-    const bodies = Array.from({ length: 7 }, (_, index) => `body-${index}-`.repeat(1_000));
-    store.putMany(new Map(bodies.slice(0, 6).map((text) => [sha(text), text])), "2026-01-01T00:00:00.000Z");
-    store.putMany(new Map([[sha(bodies[6]!), bodies[6]!]]), "2026-01-03T00:00:00.000Z");
-    const kept = new Set([sha(bodies[0]!), sha(bodies[3]!)]);
-    let deleted = 0;
-    let after: { createdAt: string; digest: string } | undefined;
-    for (;;) {
-      const batch = store.collectGarbageBatch({
-        createdBefore: "2026-01-02T00:00:00.000Z", limit: 2,
-        referenced: (digests) => new Set(digests.filter((digest) => kept.has(digest))),
-        ...(after === undefined ? {} : { after }),
-      });
-      deleted += batch.deleted;
-      if (batch.next === undefined) break;
-      after = batch.next;
-    }
-    expect(deleted).toBe(4);
-    expect(new Set(store.digests())).toEqual(new Set([...kept, sha(bodies[6]!)]));
+    const [kept, reused, orphan] = ["kept-", "reused-", "orphan-"].map((prefix) => prefix.repeat(2_000));
+    store.putMany(new Map([kept!, reused!, orphan!].map((text) => [sha(text), text])), "2026-01-01T00:00:00.000Z");
+    const all = [kept!, reused!, orphan!].map(sha);
+    // First pass: nothing is deleted, unreferenced bodies are only marked.
+    expect(store.collect({ referenced: [sha(kept!)], unreferenced: [sha(reused!), sha(orphan!)], now: "2026-01-02T00:00:00.000Z" }))
+      .toEqual({ marked: 2, deleted: 0 });
+    expect(store.scan("", 10).map((row) => row.unreferencedSince)).toHaveLength(3);
+    // A writer reuses one marked body before the next pass.
+    store.putMany(new Map([[sha(reused!), reused!]]), "2026-01-03T00:00:00.000Z");
+    const second = store.collect({
+      referenced: [sha(kept!)], unreferenced: [sha(reused!), sha(orphan!)], now: "2026-01-04T00:00:00.000Z",
+      deleteMarkedBefore: "2026-01-03T12:00:00.000Z",
+    });
+    // The reused body was re-marked at 01-04, after the cutoff, so it stays.
+    expect(second).toEqual({ marked: 1, deleted: 1 });
+    expect(new Set(store.digests())).toEqual(new Set(all.filter((digest) => digest !== sha(orphan!))));
+    expect(store.touch([sha(orphan!), sha(kept!)], "2026-01-05T00:00:00.000Z")).toEqual([sha(orphan!)]);
     store.incrementalVacuum();
     store.close();
+  });
+
+  it("maps damaged row metadata to tool_payload_unavailable", async () => {
+    const path = await storePath();
+    const store = ToolPayloadStore.open(path);
+    const text = "z".repeat(10_000);
+    store.putMany(new Map([[sha(text), text]]), "2026-01-01T00:00:00.000Z");
+    store.close();
+    const raw = new DatabaseSync(path);
+    raw.prepare("UPDATE payloads SET chars = 9007199254740993 WHERE digest = ?").run(sha(text));
+    raw.close();
+    const reopened = ToolPayloadStore.open(path);
+    expect(() => reopened.get(sha(text))).toThrow(expect.objectContaining({ code: "tool_payload_unavailable" }));
+    reopened.close();
   });
 });

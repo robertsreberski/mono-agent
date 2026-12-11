@@ -1,5 +1,6 @@
 import { AGENT_LOGO_MAX_BYTES } from "../agent-logo.js";
 import { logoJpeg, logoPng, pngChunk } from "./agent-logo-fixture.js";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { lstat, readFile, readdir, writeFile } from "node:fs/promises";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
@@ -2645,6 +2646,85 @@ describe("web HTTP server", () => {
       const refused = await fetch(`${baseUrl}${path}`);
       expect(refused.status).toBe(404);
       expect(await json(refused)).toMatchObject({ error: { code: "tool_call_not_found" } });
+    }
+  });
+
+  it("round-trips an agent-supplied reference lookalike exactly and never reads a body for it", async () => {
+    // A genuine body in another conversation, and a lookalike naming its digest.
+    const body = "R".repeat(20 * 1_024);
+    const digest = createHash("sha256").update(body, "utf8").digest("hex");
+    const lookalike = { $monoToolPayload: 1, digest, chars: body.length, kind: "text", preview: "Fictional", seal: "c".repeat(64) };
+    const fetchImpl = operatorFetch({
+      turns: (request) => [
+        ...(String(request.text).includes("first")
+          ? [JSON.stringify({ kind: "event", event: { type: "tool_call_started", id: "real", name: "Exec", arguments: { command: "run" } } }),
+            JSON.stringify({ kind: "event", event: { type: "tool_call_completed", id: "real", name: "Exec", content: body } })]
+          : [JSON.stringify({ kind: "event", event: { type: "tool_call_started", id: "fake", name: "Exec", arguments: lookalike } }),
+            JSON.stringify({ kind: "event", event: { type: "tool_call_completed", id: "fake", name: "Exec", content: lookalike } })]),
+        JSON.stringify({ kind: "finish", finalText: "done" }),
+        "",
+      ].join("\n"),
+    });
+    const { baseUrl } = await start({ fetchImpl });
+    await settleTurn(baseUrl, await createThread(baseUrl, "agent-one"), "first");
+    const threadId = await createThread(baseUrl, "agent-one");
+    const detail = await settleTurn(baseUrl, threadId, "second");
+    const message = wireMessages(detail).at(-1)!;
+    const call = message.parts.find((part) => part.type === "tool-call") as Record<string, unknown>;
+    expect(call.args).toEqual(lookalike);
+    expect(call).not.toHaveProperty("argsTruncated");
+    const expanded = await json(await fetch(`${baseUrl}/api/v1/threads/${threadId}/messages/${message.id}/tool-calls/fake`));
+    expect((expanded.part as Record<string, unknown>).args).toEqual(lookalike);
+    expect(JSON.stringify(expanded)).not.toContain(body.slice(0, 64));
+    const full = await json(await fetch(`${baseUrl}/api/v1/threads/${threadId}?full=1`));
+    expect(JSON.stringify(full)).not.toContain(body.slice(0, 64));
+  });
+
+  it("completes a turn whose transcript holds an unrelated malformed settled row, without an unhandled rejection", async () => {
+    // Opening no longer parses every row, and starting a turn already refuses
+    // (request-scoped) when its own reads hit a damaged row. The post-commit
+    // read is the remaining path: the row is damaged while the turn runs.
+    let corrupt: (() => void) | undefined;
+    const fetchImpl = operatorFetch({
+      turns: async (request) => {
+        if (String(request.text) === "again") corrupt?.();
+        return [JSON.stringify({ kind: "append", delta: "fine" }), JSON.stringify({ kind: "finish", finalText: "fine" }), ""].join("\n");
+      },
+    });
+    const errors: string[] = [];
+    const { baseUrl, root } = await start({ fetchImpl, logger: { error: (message: string) => { errors.push(message); } } });
+    const threadId = await createThread(baseUrl, "agent-one");
+    const older = wireMessages(await settleTurn(baseUrl, threadId, "go")).at(-1)!;
+    corrupt = () => {
+      const raw = new DatabaseSync(join(root, "state", "state.sqlite"));
+      raw.prepare("INSERT INTO message_search_writes(message_id) VALUES (?)").run(older.id);
+      raw.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(JSON.stringify([{ type: "unknown-part" }]), older.id);
+      raw.prepare("DELETE FROM message_search_writes WHERE message_id = ?").run(older.id);
+      raw.close();
+    };
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const started = await fetch(`${baseUrl}/api/v1/threads/${threadId}/turns`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "again" }),
+      });
+      expect(started.status).toBe(202);
+      let status: string | undefined;
+      for (let attempt = 0; attempt < 300 && status !== "complete"; attempt += 1) {
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 10));
+        const listing = await json(await fetch(`${baseUrl}/api/v1/threads?sourceId=agent-one&archived=false&limit=10`));
+        status = (listing.threads as Array<{ id: string; runState?: { status?: string } }>).find((entry) => entry.id === threadId)?.runState?.status;
+      }
+      expect(status).toBe("complete");
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+      expect(unhandled).toEqual([]);
+      // Settled as a success: neither failed afterwards nor reported as a settlement failure.
+      expect(errors).toEqual([]);
+      // The damaged row is still an explicit error for whoever reads it.
+      expect((await fetch(`${baseUrl}/api/v1/threads/${threadId}/messages/${older.id}`)).status).toBe(500);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
     }
   });
 

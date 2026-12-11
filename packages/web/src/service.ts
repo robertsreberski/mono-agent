@@ -138,7 +138,7 @@ import { errorCode, errorMessage, WebConsoleError } from "./errors.js";
 import { collectKnownWebSecrets, createSecretSafeWebLogger, redactWebSecretText } from "./log-redaction.js";
 import { OperatorClient, OperatorTurnFrameError, type AgentSettingsCall, type OperatorInfo, type SettingsV2Call } from "./operator-client.js";
 import { isAskUserToolName } from "./run-activity.js";
-import { payloadPreview, shapedArgs, wholePayloadDigest } from "./tool-payloads.js";
+import { payloadPreview, shapedArgs, wholePayloadDigest, type ToolPayloadTrust } from "./tool-payloads.js";
 import { volumeFreeBytes } from "./tool-payload-store.js";
 import {
   generateWebPushIdentity,
@@ -181,6 +181,12 @@ const DEFAULT_PURGE_INTERVAL_MS = 60 * 60 * 1_000;
 const DEFAULT_TOOL_PAYLOAD_BACKFILL_INTERVAL_MS = 250;
 const TOOL_PAYLOAD_BACKFILL_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024;
 const TOOL_PAYLOAD_BACKFILL_LOW_SPACE_RETRY_MS = 60_000;
+const TOOL_PAYLOAD_BACKFILL_RETRY_BASE_MS = 1_000;
+const TOOL_PAYLOAD_BACKFILL_RETRY_MAX_MS = 5 * 60_000;
+const TOOL_PAYLOAD_LOG_INTERVAL_MS = 10 * 60_000;
+/** A slice of the body walk per tick; a full cycle over a large archive takes minutes, not one blocking pass. */
+const DEFAULT_TOOL_PAYLOAD_GC_INTERVAL_MS = 60_000;
+const TOOL_PAYLOAD_GC_BODIES_PER_TICK = 512;
 const INFO_TIMEOUT_MS = 2_500;
 /** Only bound a human steer after its target turn has settled. */
 export const SETTLED_TURN_LIVE_INPUT_GRACE_MS = 60_000;
@@ -318,13 +324,13 @@ function shapeTelemetryPart(part: WebTelemetryPart): WebTelemetryPart {
   };
 }
 
-function shapeToolCall(call: WebToolCall): WebToolCall {
+function shapeToolCall(call: WebToolCall, trust: ToolPayloadTrust): WebToolCall {
   // AskUser's arguments and answer ARE the card the console renders, and they
   // are bounded at the emitter. `structuredResult` is never shaped here: MCP
   // and canonical host outcomes are already bounded and remain opaque.
   if (isAskUserToolName(call.toolName)) return call;
-  const args = shapedArgs(call.args);
-  const result = payloadPreview(call.result);
+  const args = shapedArgs(call.args, trust);
+  const result = payloadPreview(call.result, trust);
   if (args === undefined && result === undefined) return call;
   return {
     ...call,
@@ -337,13 +343,13 @@ function shapeToolCall(call: WebToolCall): WebToolCall {
   };
 }
 
-function shapeToolCallPart(part: WebToolCallPart): WebToolCallPart {
-  return { ...shapeToolCall(part), type: "tool-call" };
+function shapeToolCallPart(part: WebToolCallPart, trust: ToolPayloadTrust): WebToolCallPart {
+  return { ...shapeToolCall(part, trust), type: "tool-call" };
 }
 
-function shapeSubagentPart(part: WebSubagentPart): WebSubagentPart {
-  const args = shapedArgs(part.args);
-  const result = payloadPreview(part.result);
+function shapeSubagentPart(part: WebSubagentPart, trust: ToolPayloadTrust): WebSubagentPart {
+  const args = shapedArgs(part.args, trust);
+  const result = payloadPreview(part.result, trust);
   return {
     ...part,
     ...(args === undefined
@@ -352,7 +358,7 @@ function shapeSubagentPart(part: WebSubagentPart): WebSubagentPart {
     ...(result === undefined
       ? {}
       : { result: result.preview, resultTruncated: true, resultBytes: result.length, resultDigest: result.digest }),
-    calls: part.calls.map(shapeToolCall),
+    calls: part.calls.map((call) => shapeToolCall(call, trust)),
   };
 }
 
@@ -368,9 +374,9 @@ function shapeSubagentPart(part: WebSubagentPart): WebSubagentPart {
  * child is answered by synthesizing that child as the tool-call part it would
  * have been, which comes back through here as a part in its own right.
  */
-function nameWholePayloads(part: WebToolCallPart | WebSubagentPart): WebToolCallPart | WebSubagentPart {
-  const args = wholePayloadDigest(part.args);
-  const result = wholePayloadDigest(part.result);
+function nameWholePayloads(part: WebToolCallPart | WebSubagentPart, trust: ToolPayloadTrust): WebToolCallPart | WebSubagentPart {
+  const args = wholePayloadDigest(part.args, trust);
+  const result = wholePayloadDigest(part.result, trust);
   if (args === undefined && result === undefined) return part;
   return {
     ...part,
@@ -430,6 +436,8 @@ export interface CreateWebServiceOptions extends WebStatePathOptions, DiscoverOp
   readonly toolPayloadBackfillIntervalMs?: number;
   /** The backfill pauses while the state volume has less free space than this. Default 2 GiB. */
   readonly toolPayloadBackfillMinFreeBytes?: number;
+  /** Delay between bounded tool-payload garbage-collection slices; `0` disables online collection. */
+  readonly toolPayloadGcIntervalMs?: number;
   /** Test seam: free bytes on the state volume. Production uses `statfs`. */
   readonly freeSpaceImpl?: (path: string) => Promise<number>;
   readonly discoverImpl?: (options: DiscoverOperatorAgentsOptions) => Promise<readonly DiscoveredOperatorAgent[]>;
@@ -667,7 +675,10 @@ export class WebService {
   private wakeTimer: ReturnType<typeof setInterval> | undefined;
   private purgePromise: Promise<void> | undefined;
   private toolPayloadBackfillTimer: ReturnType<typeof setTimeout> | undefined;
-  private toolPayloadBackfillTotals = { batches: 0, scanned: 0, rewritten: 0, lowSpaceLogged: false };
+  private toolPayloadBackfillTotals = {
+    batches: 0, scanned: 0, rewritten: 0, skipped: 0, failures: 0, lowSpaceLogged: false, lastFailureLogAt: -Infinity, lastSkipLogAt: -Infinity,
+  };
+  private toolPayloadGcTimer: ReturnType<typeof setTimeout> | undefined;
   private refreshPromise: Promise<void> | undefined;
   private refreshController: AbortController | undefined;
   private eventSequence = 0;
@@ -1282,13 +1293,16 @@ export class WebService {
       (part): part is WebToolCallPart | WebSubagentPart =>
         (part.type === "tool-call" || part.type === "subagent") && part.toolCallId === toolCallId,
     );
-    if (owned !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(owned));
+    // Hydrated parts hold no reference any more, so the digest is computed over
+    // the whole body -- the same name the preview carried.
+    const trust = this.store.toolPayloadTrust(message.id);
+    if (owned !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(message.id, owned), trust);
     for (const part of message.parts) {
       if (part.type !== "subagent") continue;
       const call = part.calls.find((candidate) => candidate.toolCallId === toolCallId);
       // A subagent's child owns no part of its own, so it answers as the
       // tool-call part it would have been outside the delegation.
-      if (call !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads({ type: "tool-call" as const, ...call }));
+      if (call !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(message.id, { type: "tool-call" as const, ...call }), trust);
     }
     throw new WebConsoleError("tool_call_not_found", "The tool call is unavailable.", 404);
   }
@@ -2742,7 +2756,7 @@ export class WebService {
       ...(requestedModel === undefined ? {} : { requestedModel }),
       ...(requestedEffort === undefined ? {} : { requestedEffort }),
     });
-    this.launchTurn(started, connection.client, quotedText);
+    this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, quotedText).completion);
     // The operator's own row, inserted by `beginTurn` and announced by nothing
     // else. A console that did not issue this turn holds neither it nor the
     // assistant row the deltas are about to describe, and it no longer answers
@@ -2863,7 +2877,7 @@ export class WebService {
     });
 
     if (claimed.created && started !== undefined) {
-      this.launchTurn(started, connection.client, quotedText);
+      this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, quotedText).completion);
       this.emit("message.changed", threadId, { messageId: started.userMessageId, updatedAt: started.thread.updatedAt });
       this.emit("turn.changed", threadId, { turn: started.thread.runState });
       this.emitThread("threads.changed", { thread: started.thread });
@@ -3088,6 +3102,7 @@ export class WebService {
     if (this.purgeTimer !== undefined) clearInterval(this.purgeTimer);
     if (this.wakeTimer !== undefined) clearInterval(this.wakeTimer);
     if (this.toolPayloadBackfillTimer !== undefined) clearTimeout(this.toolPayloadBackfillTimer);
+    if (this.toolPayloadGcTimer !== undefined) clearTimeout(this.toolPayloadGcTimer);
     const pendingRefresh = this.refreshPromise;
     const pendingPurge = this.purgePromise;
     this.refreshController?.abort(new Error("Web service is stopping."));
@@ -3332,6 +3347,21 @@ export class WebService {
     return redactWebSecretText(errorMessage(failure), this.knownSecrets).slice(0, 1_000);
   }
 
+  /**
+   * A launch nobody awaits. A settlement failure is logged rather than left
+   * as an unhandled rejection, which Node's default handling turns into a
+   * process exit; a throwing logger cannot re-detach it.
+   */
+  private detachTurn(threadId: string, completion: Promise<void>): void {
+    completion.catch((error: unknown) => {
+      try {
+        this.options.logger?.error?.("Turn settlement failed.", { threadId, errorCode: errorCode(error) ?? "unknown" });
+      } catch {
+        // Nothing left to report to.
+      }
+    });
+  }
+
   private launchTurn(
     started: StoredTurnExecution,
     client: OperatorClient,
@@ -3549,7 +3579,7 @@ export class WebService {
           this.failTurnBeforeDispatch(threadId, started.turnId, operatorText.length);
           continue;
         }
-        this.launchTurn(started, connection.client, started.text);
+        this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, started.text).completion);
         // BOTH rows. `promoteNextQueuedLiveInput` rewrites the queued operator
         // message (its live-input status becomes "applied") as well as opening
         // the assistant row, and a console that heard only about the second was
@@ -4600,23 +4630,40 @@ export class WebService {
       this.purgeTimer.unref();
     }
     this.scheduleToolPayloadBackfill(this.options.toolPayloadBackfillIntervalMs ?? DEFAULT_TOOL_PAYLOAD_BACKFILL_INTERVAL_MS);
+    this.scheduleToolPayloadGc(this.options.toolPayloadGcIntervalMs ?? DEFAULT_TOOL_PAYLOAD_GC_INTERVAL_MS);
   }
 
   /**
    * Move existing large tool payloads out of `parts_json`, one bounded batch
    * per tick, until the persisted cursor reaches the end. Pauses while the
    * volume is short of space: the payload file grows before compaction can
-   * shrink `state.sqlite`. Logs counts only, never content.
+   * shrink `state.sqlite`. A failed tick (a rejected free-space probe, a full
+   * disk, a busy database) is retried with capped exponential backoff and a
+   * rate-limited warning; it never stops the pass and never spins. Logs counts
+   * only, never content.
    */
   private scheduleToolPayloadBackfill(delayMs: number): void {
     const interval = this.options.toolPayloadBackfillIntervalMs ?? DEFAULT_TOOL_PAYLOAD_BACKFILL_INTERVAL_MS;
-    if (interval <= 0 || this.stopped || this.store.toolPayloadBackfillComplete()) return;
+    if (interval <= 0 || this.stopped) return;
     this.toolPayloadBackfillTimer = setTimeout(() => {
       this.toolPayloadBackfillTimer = undefined;
       void this.runToolPayloadBackfillTick().then(
-        (next) => { if (next !== undefined) this.scheduleToolPayloadBackfill(next); },
+        (next) => {
+          this.toolPayloadBackfillTotals.failures = 0;
+          if (next !== undefined) this.scheduleToolPayloadBackfill(next);
+        },
         (error: unknown) => {
-          this.options.logger?.warn?.("Tool payload backfill failed; it will resume on the next start.", { errorCode: errorCode(error) ?? "unknown" });
+          const totals = this.toolPayloadBackfillTotals;
+          totals.failures += 1;
+          const retryMs = Math.min(TOOL_PAYLOAD_BACKFILL_RETRY_MAX_MS, TOOL_PAYLOAD_BACKFILL_RETRY_BASE_MS * 2 ** Math.min(totals.failures - 1, 16));
+          const now = Date.now();
+          if (now - totals.lastFailureLogAt >= TOOL_PAYLOAD_LOG_INTERVAL_MS) {
+            totals.lastFailureLogAt = now;
+            this.options.logger?.warn?.("Tool payload backfill batch failed; retrying.", {
+              errorCode: errorCode(error) ?? "unknown", failures: totals.failures, retryMs,
+            });
+          }
+          this.scheduleToolPayloadBackfill(retryMs);
         },
       );
     }, delayMs);
@@ -4625,7 +4672,7 @@ export class WebService {
 
   /** One backfill batch; resolves the delay before the next one, or `undefined` when done. */
   private async runToolPayloadBackfillTick(): Promise<number | undefined> {
-    if (this.stopped) return undefined;
+    if (this.stopped || this.store.toolPayloadBackfillComplete()) return undefined;
     const interval = this.options.toolPayloadBackfillIntervalMs ?? DEFAULT_TOOL_PAYLOAD_BACKFILL_INTERVAL_MS;
     const minimum = this.options.toolPayloadBackfillMinFreeBytes ?? TOOL_PAYLOAD_BACKFILL_MIN_FREE_BYTES;
     const free = await (this.options.freeSpaceImpl ?? volumeFreeBytes)(this.store.paths.root);
@@ -4643,14 +4690,39 @@ export class WebService {
     totals.batches += 1;
     totals.scanned += batch.scanned;
     totals.rewritten += batch.rewritten;
+    totals.skipped += batch.skipped;
+    const counts = { batches: totals.batches, scanned: totals.scanned, rewritten: totals.rewritten, skipped: totals.skipped };
     if (batch.done) {
-      this.options.logger?.info?.("Tool payload backfill complete.", { batches: totals.batches, scanned: totals.scanned, rewritten: totals.rewritten });
+      this.options.logger?.info?.("Tool payload backfill complete.", counts);
       return undefined;
     }
-    if (totals.batches % 200 === 0) {
-      this.options.logger?.info?.("Tool payload backfill progress.", { batches: totals.batches, scanned: totals.scanned, rewritten: totals.rewritten });
+    if (batch.skipped > 0 && Date.now() - totals.lastSkipLogAt >= TOOL_PAYLOAD_LOG_INTERVAL_MS) {
+      totals.lastSkipLogAt = Date.now();
+      this.options.logger?.warn?.("Tool payload backfill left unreadable messages in place.", counts);
     }
+    if (totals.batches % 200 === 0) this.options.logger?.info?.("Tool payload backfill progress.", counts);
     return interval;
+  }
+
+  /**
+   * Collect unreferenced payload bodies a bounded slice per tick, resuming
+   * from the store's cursor, so a large archive never holds the event loop.
+   */
+  private scheduleToolPayloadGc(delayMs: number): void {
+    const interval = this.options.toolPayloadGcIntervalMs ?? DEFAULT_TOOL_PAYLOAD_GC_INTERVAL_MS;
+    if (interval <= 0 || this.stopped) return;
+    this.toolPayloadGcTimer = setTimeout(() => {
+      this.toolPayloadGcTimer = undefined;
+      if (this.stopped) return;
+      try {
+        const outcome = this.store.collectToolPayloadGarbage({ maxBodies: TOOL_PAYLOAD_GC_BODIES_PER_TICK });
+        if (outcome.deleted > 0) this.options.logger?.info?.("Removed unreferenced tool payload bodies.", { count: outcome.deleted });
+      } catch (error) {
+        this.options.logger?.warn?.("Tool payload collection failed; retrying.", { errorCode: errorCode(error) ?? "unknown" });
+      }
+      this.scheduleToolPayloadGc(interval);
+    }, delayMs);
+    this.toolPayloadGcTimer.unref();
   }
 
   private purgeOrphans(): Promise<void> {
@@ -4670,8 +4742,6 @@ export class WebService {
     if (count > 0 || partialCount > 0 || unreferencedCount > 0) {
       this.options.logger?.info?.("Purged orphaned web uploads.", { count, partialCount, unreferencedCount });
     }
-    const payloads = this.store.collectToolPayloadGarbage();
-    if (payloads.deleted > 0) this.options.logger?.info?.("Removed unreferenced tool payload bodies.", { count: payloads.deleted });
   }
 
   /**
@@ -5528,7 +5598,7 @@ export class WebService {
     // `?full=1` promises whole bodies: a stored reference is read back and
     // verified, and a missing or damaged body is an explicit error.
     if (options.full === true) {
-      return part.type === "tool-call" || part.type === "subagent" ? this.store.hydrateToolPayloads(part) : part;
+      return part.type === "tool-call" || part.type === "subagent" ? this.store.hydrateToolPayloads(message.id, part) : part;
     }
     if (message.role === "assistant"
       && message.turnId === undefined
@@ -5537,8 +5607,8 @@ export class WebService {
       return parseCronReplyContext(part.text) ?? part;
     }
     if (part.type === "telemetry") return shapeTelemetryPart(part);
-    if (part.type === "tool-call") return shapeToolCallPart(part);
-    if (part.type === "subagent") return shapeSubagentPart(part);
+    if (part.type === "tool-call") return shapeToolCallPart(part, this.store.toolPayloadTrust(message.id));
+    if (part.type === "subagent") return shapeSubagentPart(part, this.store.toolPayloadTrust(message.id));
     return part;
   }
 

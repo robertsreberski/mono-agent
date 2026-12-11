@@ -15,7 +15,9 @@ const PAYLOADS_SHAPE = `(
   chars INTEGER NOT NULL CHECK (chars > 0),
   stored_bytes INTEGER NOT NULL CHECK (stored_bytes >= 0),
   body BLOB NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  last_used_at TEXT NOT NULL,
+  unreferenced_since TEXT
 )`;
 
 export interface ToolPayloadStoreStats {
@@ -91,7 +93,7 @@ export class ToolPayloadStore {
     if (version === 0) {
       this.database.exec(`BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS payloads ${PAYLOADS_SHAPE};
-        CREATE INDEX IF NOT EXISTS payloads_by_created ON payloads(created_at, digest);
+        CREATE INDEX IF NOT EXISTS payloads_gc ON payloads(digest, unreferenced_since);
         PRAGMA user_version = ${TOOL_PAYLOAD_STORE_SCHEMA_VERSION};
         COMMIT;`);
     }
@@ -108,80 +110,100 @@ export class ToolPayloadStore {
   /**
    * Store every body not already present, in ONE durable transaction.
    *
-   * Callers write the message row (and its reference rows) only after this
-   * returns, which is what makes the two-file write crash-safe.
+   * A body that is already present is REUSED: its age restarts and any
+   * "unreferenced since" mark is cleared, in the same transaction, so garbage
+   * collection -- which only deletes a body still marked, under that mark's
+   * own timestamp -- can never remove it between this call and the commit of
+   * the row that names it. Callers write the message row (and its reference
+   * rows) only after this returns, which is what makes the two-file write
+   * crash-safe.
    */
   putMany(bodies: ReadonlyMap<string, string>, now: string): number {
     if (bodies.size === 0) return 0;
-    const exists = this.database.prepare("SELECT 1 FROM payloads WHERE digest = ?");
-    const insert = this.database.prepare(`INSERT OR IGNORE INTO payloads (digest, encoding, chars, stored_bytes, body, created_at)
-      VALUES (?, 'gzip', ?, ?, ?, ?)`);
-    let written = 0;
-    this.database.exec("BEGIN IMMEDIATE");
-    try {
+    const reuse = this.database.prepare("UPDATE payloads SET last_used_at = ?, unreferenced_since = NULL WHERE digest = ?");
+    const insert = this.database.prepare(`INSERT INTO payloads (digest, encoding, chars, stored_bytes, body, created_at, last_used_at)
+      VALUES (?, 'gzip', ?, ?, ?, ?, ?)`);
+    return this.write(() => {
+      let written = 0;
       for (const [digest, text] of bodies) {
-        if (exists.get(digest) !== undefined) continue;
+        if (Number(reuse.run(now, digest).changes) > 0) continue;
         if (payloadDigest(text) !== digest) throw new Error("Tool payload digest mismatch.");
         const body = gzipSync(Buffer.from(text, "utf8"));
-        written += Number(insert.run(digest, text.length, body.length, body, now).changes);
+        written += Number(insert.run(digest, text.length, body.length, body, now, now).changes);
       }
+      return written;
+    });
+  }
+
+  /**
+   * Mark bodies as used again (a reference row is about to name them).
+   * Returns the digests that are not stored at all.
+   */
+  touch(digests: Iterable<string>, now: string): string[] {
+    const reuse = this.database.prepare("UPDATE payloads SET last_used_at = ?, unreferenced_since = NULL WHERE digest = ?");
+    return this.write(() => [...digests].filter((digest) => Number(reuse.run(now, digest).changes) === 0));
+  }
+
+  /** The verified text of one body; a missing or damaged body -- data or metadata -- is an explicit error. */
+  get(digest: string): string {
+    try {
+      const row = this.database.prepare("SELECT encoding, chars, body FROM payloads WHERE digest = ?").get(digest) as
+        { encoding: string; chars: number; body: Uint8Array } | undefined;
+      if (row === undefined || row.encoding !== "gzip") throw toolPayloadUnavailable();
+      const text = gunzipSync(row.body).toString("utf8");
+      if (text.length !== row.chars || payloadDigest(text) !== digest) throw toolPayloadUnavailable();
+      return text;
+    } catch {
+      // Row conversion (an out-of-range integer, a non-blob body), gunzip and
+      // verification failures all mean the same thing to a reader.
+      throw toolPayloadUnavailable();
+    }
+  }
+
+  /** One page of the garbage-collection walk, in digest order after `after`. */
+  scan(after: string, limit: number): Array<{ readonly digest: string; readonly unreferencedSince: string | null }> {
+    return (this.database.prepare(`SELECT digest, unreferenced_since FROM payloads WHERE digest > ?
+      ORDER BY digest LIMIT ?`).all(after, limit) as Array<{ digest: string; unreferenced_since: string | null }>)
+      .map((row) => ({ digest: row.digest, unreferencedSince: row.unreferenced_since }));
+  }
+
+  /**
+   * Apply one garbage-collection decision batch atomically: clear the mark of
+   * bodies found referenced, mark newly unreferenced ones, then delete those
+   * whose mark is at or before `deleteMarkedBefore`. The delete re-checks the
+   * mark, so a body reused (and so unmarked) since the scan survives.
+   */
+  collect(input: {
+    readonly referenced: readonly string[];
+    readonly unreferenced: readonly string[];
+    readonly now: string;
+    readonly deleteMarkedBefore?: string;
+  }): { readonly marked: number; readonly deleted: number } {
+    return this.write(() => {
+      if (input.referenced.length > 0) {
+        this.database.prepare(`UPDATE payloads SET unreferenced_since = NULL
+          WHERE digest IN (SELECT value FROM json_each(?)) AND unreferenced_since IS NOT NULL`).run(JSON.stringify(input.referenced));
+      }
+      if (input.unreferenced.length === 0) return { marked: 0, deleted: 0 };
+      const marked = Number(this.database.prepare(`UPDATE payloads SET unreferenced_since = ?
+        WHERE digest IN (SELECT value FROM json_each(?)) AND unreferenced_since IS NULL`).run(input.now, JSON.stringify(input.unreferenced)).changes);
+      const deleted = input.deleteMarkedBefore === undefined ? 0 : Number(this.database.prepare(`DELETE FROM payloads
+        WHERE digest IN (SELECT value FROM json_each(?)) AND unreferenced_since IS NOT NULL AND unreferenced_since <= ?`)
+        .run(JSON.stringify(input.unreferenced), input.deleteMarkedBefore).changes);
+      return { marked, deleted };
+    });
+  }
+
+  private write<T>(operation: () => T): T {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
       this.database.exec("COMMIT");
+      return result;
     } catch (error) {
       if (this.database.isTransaction) this.database.exec("ROLLBACK");
       throw error;
     }
-    return written;
-  }
-
-  /** The verified text of one body; a missing or damaged body is an explicit error. */
-  get(digest: string): string {
-    const row = this.database.prepare("SELECT encoding, chars, body FROM payloads WHERE digest = ?").get(digest) as
-      { encoding: string; chars: number; body: Uint8Array } | undefined;
-    if (row === undefined || row.encoding !== "gzip") throw toolPayloadUnavailable();
-    let text: string;
-    try {
-      text = gunzipSync(row.body).toString("utf8");
-    } catch {
-      throw toolPayloadUnavailable();
-    }
-    if (text.length !== row.chars || payloadDigest(text) !== digest) throw toolPayloadUnavailable();
-    return text;
-  }
-
-  /**
-   * One batch of garbage collection: bodies older than `createdBefore` that no
-   * reference names. `referenced` answers from the main database; the check
-   * and the delete run in one synchronous call, so no write can name a body
-   * between the two.
-   */
-  collectGarbageBatch(input: {
-    readonly createdBefore: string;
-    readonly after?: { readonly createdAt: string; readonly digest: string };
-    readonly limit: number;
-    readonly referenced: (digests: readonly string[]) => ReadonlySet<string>;
-  }): { readonly scanned: number; readonly deleted: number; readonly next?: { readonly createdAt: string; readonly digest: string } } {
-    const rows = (input.after === undefined
-      ? this.database.prepare(`SELECT digest, created_at FROM payloads WHERE created_at < ?
-          ORDER BY created_at, digest LIMIT ?`).all(input.createdBefore, input.limit)
-      : this.database.prepare(`SELECT digest, created_at FROM payloads WHERE created_at < ?
-          AND (created_at > ? OR (created_at = ? AND digest > ?))
-          ORDER BY created_at, digest LIMIT ?`).all(
-        input.createdBefore, input.after.createdAt, input.after.createdAt, input.after.digest, input.limit,
-      )) as Array<{ digest: string; created_at: string }>;
-    if (rows.length === 0) return { scanned: 0, deleted: 0 };
-    const referenced = input.referenced(rows.map((row) => row.digest));
-    const doomed = rows.filter((row) => !referenced.has(row.digest)).map((row) => row.digest);
-    let deleted = 0;
-    if (doomed.length > 0) {
-      deleted = Number(this.database.prepare("DELETE FROM payloads WHERE digest IN (SELECT value FROM json_each(?))")
-        .run(JSON.stringify(doomed)).changes);
-    }
-    const last = rows.at(-1)!;
-    return {
-      scanned: rows.length,
-      deleted,
-      ...(rows.length < input.limit ? {} : { next: { createdAt: last.created_at, digest: last.digest } }),
-    };
   }
 
   /** Return free pages to the filesystem without copying the file. */

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 import type { WebMessagePart, WebToolCall } from "./contracts.js";
 import { WebConsoleError } from "./errors.js";
@@ -33,6 +33,14 @@ export const TOOL_PAYLOAD_REF_KEY = "$monoToolPayload";
  * carries the reference along unchanged. `kind` records whether the body is a
  * string (`text`) or JSON text to parse (`json`); the body itself is only text,
  * so equal text of either kind shares one content-addressed body.
+ *
+ * SHAPE IS NOT TRUST. Tool arguments and results are arbitrary JSON, so an
+ * agent, an operator, or a pre-upgrade row can hold an object of exactly this
+ * shape. Only storage can mint `seal`: an HMAC, under a key kept in the
+ * database, over the owning message id and the body's identity. A value is a
+ * reference only when its seal verifies for the message it is read from;
+ * anything else -- including a lookalike copied between messages -- is an
+ * ordinary literal value and round-trips exactly as stored.
  */
 export interface ToolPayloadRef {
   readonly $monoToolPayload: 1;
@@ -43,15 +51,17 @@ export interface ToolPayloadRef {
   readonly kind: "text" | "json";
   /** Exactly what a browser read serves in place of the value. */
   readonly preview: unknown;
+  /** Storage-minted proof that this message owns the reference; see {@link ToolPayloadTrust}. */
+  readonly seal: string;
 }
 
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
 /** In `u` mode a well-formed pair is one astral code point, so only a lone surrogate matches. */
 const LONE_SURROGATE = /\p{Cs}/u;
-const REF_KEYS = new Set([TOOL_PAYLOAD_REF_KEY, "digest", "chars", "kind", "preview"]);
+const REF_KEYS = new Set([TOOL_PAYLOAD_REF_KEY, "digest", "chars", "kind", "preview", "seal"]);
 
-/** Only the exact shape counts, so an unusual tool value never becomes a validation failure. */
-export function isToolPayloadRef(value: unknown): value is ToolPayloadRef {
+/** The stored shape only. Never sufficient on its own: see {@link ToolPayloadTrust}. */
+export function hasToolPayloadRefShape(value: unknown): value is ToolPayloadRef {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record);
@@ -61,7 +71,42 @@ export function isToolPayloadRef(value: unknown): value is ToolPayloadRef {
     && typeof record.digest === "string" && DIGEST_PATTERN.test(record.digest)
     && Number.isSafeInteger(record.chars) && (record.chars as number) > 0
     && (record.kind === "text" || record.kind === "json")
-    && record.preview !== undefined;
+    && record.preview !== undefined
+    && typeof record.seal === "string" && DIGEST_PATTERN.test(record.seal);
+}
+
+/**
+ * Decides which stored values are references, for ONE message.
+ *
+ * `seal` mints the proof for a reference this message is about to store;
+ * `isRef` accepts only a value whose proof verifies for this message.
+ */
+export interface ToolPayloadTrust {
+  isRef(value: unknown): value is ToolPayloadRef;
+  seal(identity: { readonly digest: string; readonly kind: "text" | "json"; readonly chars: number }): string;
+}
+
+/** Trust nothing: every value is literal. What a reader without the key must assume. */
+export const UNTRUSTED_TOOL_PAYLOADS: ToolPayloadTrust = {
+  isRef: (_value: unknown): _value is ToolPayloadRef => false,
+  seal: () => { throw new Error("This reader cannot mint tool payload references."); },
+};
+
+/** The HMAC trust for one message under the store's sealing key. */
+export function toolPayloadTrust(key: Buffer, messageId: string): ToolPayloadTrust {
+  const seal = (identity: { readonly digest: string; readonly kind: "text" | "json"; readonly chars: number }): string =>
+    createHmac("sha256", key)
+      .update(`mono-tool-payload-v1\0${messageId}\0${identity.digest}\0${identity.kind}\0${String(identity.chars)}`, "utf8")
+      .digest("hex");
+  return {
+    seal,
+    isRef(value: unknown): value is ToolPayloadRef {
+      if (!hasToolPayloadRefShape(value)) return false;
+      const expected = Buffer.from(seal(value), "hex");
+      const actual = Buffer.from(value.seal, "hex");
+      return expected.length === actual.length && timingSafeEqual(expected, actual);
+    },
+  };
 }
 
 /**
@@ -106,9 +151,9 @@ export interface PayloadPreview {
  * cannot be serialized, in which case it is left exactly as stored). A stored
  * reference answers from its own fields without touching the body.
  */
-export function payloadPreview(value: unknown): PayloadPreview | undefined {
+export function payloadPreview(value: unknown, trust: ToolPayloadTrust): PayloadPreview | undefined {
   if (value === undefined) return undefined;
-  if (isToolPayloadRef(value)) return refPreview(value);
+  if (trust.isRef(value)) return refPreview(value);
   const text = serializedPayload(value);
   if (text === undefined || text.length <= TOOL_PAYLOAD_PREVIEW_CHARS) return undefined;
   return { preview: resultPreviewText(text), length: text.length, digest: payloadDigest(text) };
@@ -119,9 +164,9 @@ function resultPreviewText(text: string): string {
 }
 
 /** The same name the shaper gives a payload, for a whole one. See {@link payloadDigest}. */
-export function wholePayloadDigest(value: unknown): string | undefined {
+export function wholePayloadDigest(value: unknown, trust: ToolPayloadTrust): string | undefined {
   if (value === undefined) return undefined;
-  if (isToolPayloadRef(value)) return value.digest;
+  if (trust.isRef(value)) return value.digest;
   const text = serializedPayload(value);
   return text === undefined ? undefined : payloadDigest(text);
 }
@@ -139,9 +184,9 @@ function refPreview(ref: ToolPayloadRef): PayloadPreview {
  * question. Every under-budget object args paid for both, on every transcript
  * read and now on every streamed delta.
  */
-export function shapedArgs(args: unknown): PayloadPreview | undefined {
+export function shapedArgs(args: unknown, trust: ToolPayloadTrust): PayloadPreview | undefined {
   if (args === undefined) return undefined;
-  if (isToolPayloadRef(args)) return refPreview(args);
+  if (trust.isRef(args)) return refPreview(args);
   const text = serializedPayload(args);
   // Under budget, or nothing JSON can express: left exactly as stored.
   if (text === undefined || text.length <= TOOL_PAYLOAD_PREVIEW_CHARS) return undefined;
@@ -206,6 +251,8 @@ export interface EncodedToolPayloadParts {
 export interface EncodeToolPayloadOptions {
   /** A settled message externalizes even calls still marked running (an interrupted call never resumes). */
   readonly settled: boolean;
+  /** The owning message's trust: keeps its genuine references, seals new ones. */
+  readonly trust: ToolPayloadTrust;
 }
 
 /**
@@ -237,8 +284,8 @@ export function encodeToolPayloadPart(
   }
   if (part.type !== "subagent") return part;
   const own = part.status !== "running" || options.settled;
-  const args = own ? encodeValue(part.args, "args", bodies) : part.args;
-  const result = own ? encodeValue(part.result, "result", bodies) : part.result;
+  const args = own ? encodeValue(part.args, "args", bodies, options.trust) : part.args;
+  const result = own ? encodeValue(part.result, "result", bodies, options.trust) : part.result;
   let callsChanged = false;
   const calls = part.calls.map((call) => {
     const next = encodeToolCall(call, options, bodies);
@@ -257,8 +304,8 @@ export function encodeToolPayloadPart(
 function encodeToolCall<T extends WebToolCall>(call: T, options: EncodeToolPayloadOptions, bodies: ToolPayloadBodies): T {
   if (isAskUserToolName(call.toolName)) return call;
   if (call.status === "running" && !options.settled) return call;
-  const args = encodeValue(call.args, "args", bodies);
-  const result = encodeValue(call.result, "result", bodies);
+  const args = encodeValue(call.args, "args", bodies, options.trust);
+  const result = encodeValue(call.result, "result", bodies, options.trust);
   if (args === call.args && result === call.result) return call;
   return {
     ...call,
@@ -267,8 +314,9 @@ function encodeToolCall<T extends WebToolCall>(call: T, options: EncodeToolPaylo
   };
 }
 
-function encodeValue(value: unknown, role: "args" | "result", bodies: ToolPayloadBodies): unknown {
-  if (value === undefined || isToolPayloadRef(value)) return value;
+function encodeValue(value: unknown, role: "args" | "result", bodies: ToolPayloadBodies, trust: ToolPayloadTrust): unknown {
+  // A genuine reference stays; a lookalike is a literal value like any other.
+  if (value === undefined || trust.isRef(value)) return value;
   const kind = typeof value === "string" ? "text" : "json";
   const text = serializedPayload(value);
   if (text === undefined || text.length <= TOOL_PAYLOAD_EXTERNAL_CHARS) return value;
@@ -278,15 +326,18 @@ function encodeValue(value: unknown, role: "args" | "result", bodies: ToolPayloa
   const digest = payloadDigest(text);
   const preview = role === "result" ? resultPreviewText(text) : argsPreviewOf(value, text).preview;
   bodies.set(digest, text);
-  const ref: ToolPayloadRef = { $monoToolPayload: 1, digest, chars: text.length, kind, preview };
+  const ref: ToolPayloadRef = {
+    $monoToolPayload: 1, digest, chars: text.length, kind, preview,
+    seal: trust.seal({ digest, kind, chars: text.length }),
+  };
   return ref;
 }
 
-/** Every body the parts name, so the message's reference rows can be synced to it. */
-export function toolPayloadDigests(parts: readonly WebMessagePart[]): Set<string> {
+/** Every body the parts' genuine references name, so the message's reference rows can be synced to it. */
+export function toolPayloadDigests(parts: readonly WebMessagePart[], trust: ToolPayloadTrust): Set<string> {
   const digests = new Set<string>();
   const visit = (value: unknown): void => {
-    if (isToolPayloadRef(value)) digests.add(value.digest);
+    if (trust.isRef(value)) digests.add(value.digest);
   };
   for (const part of parts) {
     if (part.type === "tool-call") {
@@ -304,11 +355,6 @@ export function toolPayloadDigests(parts: readonly WebMessagePart[]): Set<string
   return digests;
 }
 
-/** Whether any tool payload in these parts is a reference. */
-export function hasToolPayloadRefs(parts: readonly WebMessagePart[]): boolean {
-  return toolPayloadDigests(parts).size > 0;
-}
-
 export function toolPayloadUnavailable(): WebConsoleError {
   return new WebConsoleError(
     "tool_payload_unavailable",
@@ -320,9 +366,9 @@ export function toolPayloadUnavailable(): WebConsoleError {
 /** Reads a body by digest; must verify it and throw {@link toolPayloadUnavailable} otherwise. */
 export type ToolPayloadReader = (digest: string) => string;
 
-/** The original value a reference stands for, verified against its digest and length. */
-export function hydrateToolPayloadValue(value: unknown, read: ToolPayloadReader): unknown {
-  if (!isToolPayloadRef(value)) return value;
+/** The original value a genuine reference stands for, verified against its digest and length; anything else as is. */
+export function hydrateToolPayloadValue(value: unknown, read: ToolPayloadReader, trust: ToolPayloadTrust): unknown {
+  if (!trust.isRef(value)) return value;
   const text = read(value.digest);
   if (text.length !== value.chars || payloadDigest(text) !== value.digest) throw toolPayloadUnavailable();
   if (value.kind === "text") return text;
@@ -333,25 +379,25 @@ export function hydrateToolPayloadValue(value: unknown, read: ToolPayloadReader)
   }
 }
 
-function hydrateToolCall<T extends WebToolCall>(call: T, read: ToolPayloadReader): T {
-  if (!isToolPayloadRef(call.args) && !isToolPayloadRef(call.result)) return call;
-  const args = hydrateToolPayloadValue(call.args, read);
-  const result = hydrateToolPayloadValue(call.result, read);
+function hydrateToolCall<T extends WebToolCall>(call: T, read: ToolPayloadReader, trust: ToolPayloadTrust): T {
+  if (!trust.isRef(call.args) && !trust.isRef(call.result)) return call;
+  const args = hydrateToolPayloadValue(call.args, read, trust);
+  const result = hydrateToolPayloadValue(call.result, read, trust);
   return { ...call, ...(args === undefined ? {} : { args }), ...(result === undefined ? {} : { result }) };
 }
 
-/** One part with every reference replaced by its whole body. */
-export function hydrateToolPayloadPart<T extends WebMessagePart>(part: T, read: ToolPayloadReader): T {
-  if (part.type === "tool-call") return hydrateToolCall(part as Extract<WebMessagePart, { type: "tool-call" }>, read) as T;
+/** One part with every genuine reference replaced by its whole body. */
+export function hydrateToolPayloadPart<T extends WebMessagePart>(part: T, read: ToolPayloadReader, trust: ToolPayloadTrust): T {
+  if (part.type === "tool-call") return hydrateToolCall(part as Extract<WebMessagePart, { type: "tool-call" }>, read, trust) as T;
   if (part.type !== "subagent") return part;
   const subagent = part as Extract<WebMessagePart, { type: "subagent" }>;
-  if (toolPayloadDigests([subagent]).size === 0) return part;
-  const args = hydrateToolPayloadValue(subagent.args, read);
-  const result = hydrateToolPayloadValue(subagent.result, read);
+  if (toolPayloadDigests([subagent], trust).size === 0) return part;
+  const args = hydrateToolPayloadValue(subagent.args, read, trust);
+  const result = hydrateToolPayloadValue(subagent.result, read, trust);
   return {
     ...subagent,
     ...(args === undefined ? {} : { args }),
     ...(result === undefined ? {} : { result }),
-    calls: subagent.calls.map((call) => hydrateToolCall(call, read)),
+    calls: subagent.calls.map((call) => hydrateToolCall(call, read, trust)),
   } as unknown as T;
 }

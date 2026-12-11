@@ -99,7 +99,7 @@ describe("tool payload storage", () => {
     // Stored form hydrates back to the original parts exactly.
     const message = reopened.getMessage(ids[0]!)!;
     const call = message.parts[1]!;
-    expect(reopened.hydrateToolPayloads(call)).toEqual(preview!.parts[1]);
+    expect(reopened.hydrateToolPayloads(ids[0]!, call)).toEqual(preview!.parts[1]);
     // Rerunning an independent pass writes nothing.
     expect(reopened.backfillToolPayloads({ cursor: 0 }).rewritten).toBe(0);
 
@@ -148,5 +148,185 @@ describe("tool payload storage", () => {
     const stored = JSON.parse(rawRow(stateDir, ids[0]!).parts_json) as Array<Record<string, unknown>>;
     expect(stored[1]!.result).toMatchObject({ $monoToolPayload: 1, digest: sha(bashOutput), chars: bashOutput.length, kind: "text" });
     reopened.close();
+  });
+});
+
+function writeRawParts(stateDir: string, id: string, partsJson: string): void {
+  const raw = new DatabaseSync(join(stateDir, "state.sqlite"));
+  // Bypass the search trigger, which would itself refuse malformed JSON.
+  raw.prepare("INSERT INTO message_search_writes(message_id) VALUES (?)").run(id);
+  raw.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(partsJson, id);
+  raw.prepare("DELETE FROM message_search_writes WHERE message_id = ?").run(id);
+  raw.close();
+}
+
+function deleteMessage(stateDir: string, id: string): void {
+  const raw = new DatabaseSync(join(stateDir, "state.sqlite"));
+  raw.exec("PRAGMA foreign_keys = ON");
+  raw.prepare("DELETE FROM messages WHERE id = ?").run(id);
+  raw.close();
+}
+
+function clockAt(iso: string): { now: () => Date; set(next: string): void } {
+  let current = new Date(iso);
+  return { now: () => current, set(next: string) { current = new Date(next); } };
+}
+
+describe("tool payload storage hardening", () => {
+  it("never adopts or hydrates a legacy lookalike; it stays the literal value it was", async () => {
+    const { store, stateDir, ids } = await storeWithMessages(1);
+    store.close();
+    const otherBody = "a body that belongs to someone else\n".repeat(400);
+    const lookalikes = [
+      { $monoToolPayload: 1, digest: sha(otherBody), chars: otherBody.length, kind: "text", preview: "looks like a ref" },
+      { $monoToolPayload: 1, digest: sha(otherBody), chars: otherBody.length, kind: "text", preview: "x", seal: "b".repeat(64) },
+    ];
+    const parts: WebMessagePart[] = [
+      { type: "text", text: "Literal objects for Morgan." },
+      { type: "tool-call", toolCallId: "ref-args", toolName: "Exec", status: "complete", args: lookalikes[0], result: lookalikes[1] },
+      { type: "tool-call", toolCallId: "big", toolName: "Bash", status: "complete", result: bashOutput },
+    ];
+    writeLegacyParts(stateDir, ids[0]!, parts);
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const before = reopened.getMessage(ids[0]!)!;
+      expect(reopened.backfillToolPayloads().rewritten).toBe(1);
+      const stored = JSON.parse(rawRow(stateDir, ids[0]!).parts_json) as Array<Record<string, unknown>>;
+      expect(stored[1]).toEqual(parts[1]);
+      expect(reopened.toolPayloadStats()).toMatchObject({ bodies: 1, references: 1 });
+      const after = reopened.getMessage(ids[0]!)!;
+      expect(reopened.hydrateToolPayloads(ids[0]!, after.parts[1]!)).toEqual(before.parts[1]);
+      expect(reopened.hydrateToolPayloads(ids[0]!, after.parts[2]!)).toEqual(before.parts[2]);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("measures grace from when a body was found unreferenced, not from when it was created", async () => {
+    const { store, stateDir, ids } = await storeWithMessages(1);
+    store.close();
+    writeLegacyParts(stateDir, ids[0]!, legacyParts());
+    const clock = clockAt("2026-01-01T00:00:00.000Z");
+    const reopened = await WebStore.open({ stateDir, clock: clock.now });
+    try {
+      reopened.backfillToolPayloads();
+      clock.set("2026-02-01T00:00:00.000Z");
+      deleteMessage(stateDir, ids[0]!);
+      // A month-old body that only now lost its last reference is marked, not deleted.
+      expect(reopened.collectToolPayloadGarbage()).toMatchObject({ marked: 1, deleted: 0 });
+      clock.set("2026-02-01T23:00:00.000Z");
+      expect(reopened.collectToolPayloadGarbage()).toMatchObject({ deleted: 0 });
+      clock.set("2026-02-02T01:00:00.000Z");
+      expect(reopened.collectToolPayloadGarbage()).toMatchObject({ deleted: 1 });
+      expect(reopened.toolPayloadStats().bodies).toBe(0);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("keeps an old marked orphan that another connection reuses before committing its reference", async () => {
+    const { store, stateDir, ids } = await storeWithMessages(2);
+    store.close();
+    writeLegacyParts(stateDir, ids[0]!, legacyParts());
+    const clock = clockAt("2026-01-01T00:00:00.000Z");
+    const collector = await WebStore.open({ stateDir, clock: clock.now });
+    const writer = await WebStore.open({ stateDir, clock: clock.now });
+    try {
+      collector.backfillToolPayloads();
+      deleteMessage(stateDir, ids[0]!);
+      expect(collector.collectToolPayloadGarbage()).toMatchObject({ marked: 1, deleted: 0 });
+      clock.set("2026-01-10T00:00:00.000Z");
+      // The writer reuses the old orphan, then "crashes" before its row commits.
+      writeLegacyParts(stateDir, ids[1]!, legacyParts());
+      expect(() => writer.backfillToolPayloads({ beforeCommit: () => { throw new Error("injected crash"); } })).toThrow("injected crash");
+      // Long past the original mark: the reuse restarted the clock, so nothing goes.
+      expect(collector.collectToolPayloadGarbage()).toMatchObject({ deleted: 0 });
+      expect(writer.backfillToolPayloads().rewritten).toBe(1);
+      clock.set("2026-01-20T00:00:00.000Z");
+      expect(collector.collectToolPayloadGarbage()).toMatchObject({ deleted: 0 });
+      const message = writer.getMessage(ids[1]!)!;
+      expect(writer.hydrateToolPayloads(ids[1]!, message.parts[1]!)).toMatchObject({ result: bashOutput });
+    } finally {
+      writer.close();
+      collector.close();
+    }
+  });
+
+  it("bounds online collection per call and resumes from a cursor", async () => {
+    const { store, stateDir, ids } = await storeWithMessages(1);
+    store.close();
+    writeLegacyParts(stateDir, ids[0]!, legacyParts());
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      reopened.backfillToolPayloads();
+      const { ToolPayloadStore } = await import("../tool-payload-store.js");
+      const side = ToolPayloadStore.open(join(stateDir, "tool-payloads.sqlite"));
+      const orphans = Array.from({ length: 300 }, (_, index) => `orphan ${String(index)} `.repeat(50));
+      side.putMany(new Map(orphans.map((text) => [sha(text), text])), "2026-01-01T00:00:00.000Z");
+      side.close();
+      const first = reopened.collectToolPayloadGarbage({ maxBodies: 100 });
+      expect(first.scanned).toBe(100);
+      expect(reopened.collectToolPayloadGarbage({ maxBodies: 100 }).scanned).toBe(100);
+      expect(reopened.collectToolPayloadGarbage({ maxBodies: 150 }).scanned).toBe(101);
+      expect(reopened.toolPayloadStats().bodies).toBe(301);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("skips and counts a backfill row that does not parse, and moves past it", async () => {
+    const { store, stateDir, ids } = await storeWithMessages(2);
+    store.close();
+    writeRawParts(stateDir, ids[0]!, JSON.stringify([{ type: "unknown-part", pad: "p".repeat(9_000) }]));
+    writeLegacyParts(stateDir, ids[1]!, legacyParts());
+    const before = rawRow(stateDir, ids[0]!).parts_json;
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      expect(reopened.backfillToolPayloads()).toMatchObject({ skipped: 1, rewritten: 1 });
+      expect(reopened.backfillToolPayloads().done).toBe(true);
+      expect(rawRow(stateDir, ids[0]!).parts_json).toBe(before);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("accepts JSON SQLite cannot parse (deep nesting) and validates before stamping an upgrade", async () => {
+    const { store, stateDir, ids } = await storeWithMessages(2);
+    store.close();
+    let nested: unknown = "leaf";
+    for (let depth = 0; depth < 1_100; depth += 1) nested = [nested];
+    writeRawParts(stateDir, ids[0]!, JSON.stringify([{ type: "tool-call", toolCallId: "deep", toolName: "Exec", status: "complete", result: nested }]));
+    const deep = await WebStore.open({ stateDir });
+    deep.close();
+    // A genuinely corrupt row refuses the upgrade before the v47 stamp commits.
+    writeRawParts(stateDir, ids[1]!, "{not json");
+    const raw = new DatabaseSync(join(stateDir, "state.sqlite"));
+    raw.exec("DROP TABLE tool_payload_refs; DROP TABLE tool_payload_backfill; PRAGMA user_version = 46;");
+    raw.close();
+    await expect(WebStore.open({ stateDir })).rejects.toMatchObject({ code: "storage_corrupt" });
+    const check = new DatabaseSync(join(stateDir, "state.sqlite"), { readOnly: true });
+    expect(check.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 46 });
+    check.close();
+  });
+
+  it("makes a conversation row over 2 MiB readable to ReadConversation once its payload moves out", async () => {
+    const { store, stateDir, ids, threads } = await storeWithMessages(2);
+    store.close();
+    const huge = "h".repeat(2 * 1024 * 1024 + 10);
+    writeLegacyParts(stateDir, ids[0]!, [
+      { type: "text", text: "Readable prose for Morgan." },
+      { type: "tool-call", toolCallId: "huge", toolName: "Bash", status: "complete", result: huge },
+    ]);
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const scope = { sourceId: "agent-one", threadId: threads[1]!, turnId: "reader-turn" } as Parameters<WebStore["readConsoleConversation"]>[0];
+      const read = () => JSON.stringify(reopened.readConsoleConversation(scope, { conversationId: threads[0]! }));
+      expect(read()).not.toContain("Readable prose for Morgan.");
+      reopened.backfillToolPayloads();
+      expect(read()).toContain("Readable prose for Morgan.");
+      expect(read()).not.toContain("hhhh");
+    } finally {
+      reopened.close();
+    }
   });
 });

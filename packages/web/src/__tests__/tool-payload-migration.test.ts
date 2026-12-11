@@ -199,15 +199,16 @@ describe("v46 → v47 tool payload migration", () => {
       final.patchThread(fixture.threads.b, { archived: true });
       await final.deleteArchivedThread(fixture.threads.b);
       final.collectToolPayloadGarbage({ graceMs: 0 });
-      expect(final.hydrateToolPayloads({ type: "tool-call", toolCallId: "probe", toolName: "Bash", status: "complete",
-        result: JSON.parse(stored("sharedA"))[1].result })).toMatchObject({ result: fixture.bodies.shared });
+      const sharedRef = JSON.parse(stored("sharedA"))[1].result;
+      expect(final.hydrateToolPayloads(fixture.messages.sharedA, { type: "tool-call", toolCallId: "probe", toolName: "Bash", status: "complete",
+        result: sharedRef })).toMatchObject({ result: fixture.bodies.shared });
       final.patchThread(fixture.threads.a, { archived: true });
       await final.deleteArchivedThread(fixture.threads.a);
       expect(final.collectToolPayloadGarbage({ graceMs: 0 }).deleted).toBeGreaterThan(0);
       expect(final.toolPayloadStats()).toMatchObject({ bodies: 0, references: 0 });
-      expect(() => final.hydrateToolPayloads({ type: "tool-call", toolCallId: "probe", toolName: "Bash", status: "complete",
-        result: { $monoToolPayload: 1, digest: sharedDigest, chars: fixture.bodies.shared.length, kind: "text", preview: "x" } }))
-        .toThrow(expect.objectContaining({ code: "tool_payload_unavailable" }));
+      expect(sharedRef.digest).toBe(sharedDigest);
+      expect(() => final.hydrateToolPayloads(fixture.messages.sharedA, { type: "tool-call", toolCallId: "probe", toolName: "Bash", status: "complete",
+        result: sharedRef })).toThrow(expect.objectContaining({ code: "tool_payload_unavailable" }));
     } finally {
       final.close();
     }
