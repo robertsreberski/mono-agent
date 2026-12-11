@@ -1,0 +1,150 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { agent, attachment, bootstrap, thread } from "../test/fixtures";
+import type { UploadLimits, WebAttachment } from "../types";
+import "../styles.css";
+
+const EXTENSION_ID = "kehghgpcncogfhnhfjcflnclopebgfcj";
+const EXTENSION_ORIGIN = `chrome-extension://${EXTENSION_ID}`;
+const limits: UploadLimits = { maxFileBytes: 1024 * 1024, maxFilesPerTurn: 10, maxTurnBytes: 4 * 1024 * 1024, accept: ["image/png", "text/markdown"] };
+
+const storeMock = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
+
+vi.mock("../console-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../console-store")>();
+  return { ...actual, useConsoleStore: () => storeMock.current, useUploadLimits: () => limits };
+});
+vi.mock("../api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api")>();
+  return { ...actual, api: { createUpload: vi.fn(), deleteUpload: vi.fn() }, uploadContent: vi.fn() };
+});
+
+import { api, uploadContent } from "../api";
+import { Composer } from "./Composer";
+import { SidePanelBridge } from "./SidePanelBridge";
+import { WebRuntimeProvider } from "../runtime";
+import { resetExtensionBridgeForTests, setSidePanelEmbedForTests } from "../extension-bridge";
+
+const alpha = agent("alpha");
+const open = thread("thread-one", "alpha", { title: "Fictional checkout page" });
+
+function store(): Record<string, unknown> {
+  return {
+    bootstrap: { ...bootstrap([alpha], [open]), browserExtension: { ids: [EXTENSION_ID] } },
+    agents: [alpha], threads: [open], visibleThreads: [open],
+    selectedAgent: alpha, selectedThread: open, detail: null,
+    selectedAgentId: alpha.sourceId, selectedThreadId: open.id,
+    loading: false, detailLoading: false, selectionLoading: false, selectionError: null,
+    error: null, actionError: null, connection: "live", showArchived: false,
+    model: "", effort: "", modelOptions: [], effortOptions: [],
+    skillRegistry: { status: "ready", items: [], total: 0 },
+    selectAgent: vi.fn(), selectThread: vi.fn(), createThread: vi.fn(), sendTurn: vi.fn(),
+    sendSubmission: vi.fn().mockResolvedValue(undefined), sendLiveInput: vi.fn(),
+    cancelTurn: vi.fn().mockResolvedValue(undefined), setModel: vi.fn(), setEffort: vi.fn(),
+  };
+}
+
+async function screenshotPng(): Promise<Blob> {
+  const canvas = new OffscreenCanvas(24, 12);
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = "#2f6f4f";
+  context.fillRect(0, 0, 24, 12);
+  return await canvas.convertToBlob({ type: "image/png" });
+}
+
+async function pick(overrides: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  return {
+    type: "mono-agent/pick", version: 1, id: "pick-1",
+    page: { url: "http://localhost:5173/checkout", title: "Checkout — Example shop" },
+    element: { selector: "#pay", html: "<button id=\"pay\">Pay now</button>", text: "Pay now", rect: { x: 10, y: 20, width: 80, height: 30 } },
+    screenshot: await screenshotPng(),
+    ...overrides,
+  };
+}
+
+function deliver(data: unknown, { origin = EXTENSION_ORIGIN, source = window.parent as MessageEventSource | null } = {}): void {
+  window.dispatchEvent(new MessageEvent("message", { data, origin, source }));
+}
+
+const chipNames = () => [...document.querySelectorAll(".composer-attachments .attachment-name")].map((node) => node.textContent);
+
+describe("Chrome side panel picks", () => {
+  let uploads: WebAttachment[];
+  let parentPost: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    expect(window.parent).not.toBe(window); // the browser runner frames every test document
+    resetExtensionBridgeForTests();
+    setSidePanelEmbedForTests(true);
+    storeMock.current = store();
+    uploads = [];
+    let next = 0;
+    vi.mocked(api.createUpload).mockImplementation(async (file: File) => {
+      const value = attachment(`upload-${String(++next)}`, { name: file.name, contentType: file.type, sizeBytes: file.size });
+      uploads.push(value);
+      return value;
+    });
+    vi.mocked(uploadContent).mockImplementation(async (value) => ({ ...value, uploaded: true }));
+    vi.mocked(api.deleteUpload).mockResolvedValue(undefined);
+    parentPost = vi.spyOn(window.parent, "postMessage").mockImplementation(() => undefined);
+  });
+
+  afterEach(async () => {
+    // Unmount while the upload mocks still answer: unsent attachments are deleted then.
+    cleanup();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    parentPost.mockRestore();
+    setSidePanelEmbedForTests(false);
+    resetExtensionBridgeForTests();
+    vi.resetAllMocks();
+  });
+
+  const mount = () => render(<WebRuntimeProvider><SidePanelBridge /><Composer /></WebRuntimeProvider>);
+
+  it("announces itself and the open conversation only to the allowed extension origin", async () => {
+    mount();
+    await waitFor(() => expect(parentPost).toHaveBeenCalledWith({ type: "mono-agent/ready", version: 1 }, EXTENSION_ORIGIN));
+    expect(parentPost).toHaveBeenCalledWith({
+      type: "mono-agent/context", version: 1, threadId: open.id, sourceId: alpha.sourceId, title: "Fictional checkout page",
+    }, EXTENSION_ORIGIN);
+    expect(parentPost.mock.calls.every(([, origin]) => origin === EXTENSION_ORIGIN)).toBe(true);
+  });
+
+  it("turns a pick from the framing extension into a screenshot and a note in the composer", async () => {
+    mount();
+    await screen.findByRole("combobox", { name: "Message" });
+    deliver(await pick());
+    await waitFor(() => expect(chipNames()).toEqual(["picked-element.png", "picked-element.md"]));
+    await waitFor(() => expect(uploads.map((upload) => upload.contentType)).toEqual(["image/png", "text/markdown"]));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Message" })));
+    const labels = [...document.querySelectorAll(".composer-attachments .attachment-chip")].map((chip) => chip.getAttribute("aria-label"));
+    expect(labels).toEqual(["image attachment", "document attachment"]);
+  });
+
+  it("ignores picks from another origin, another window, or a malformed payload", async () => {
+    mount();
+    await screen.findByRole("combobox", { name: "Message" });
+    deliver(await pick(), { origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop" });
+    deliver(await pick(), { origin: window.location.origin });
+    deliver(await pick(), { source: window });
+    deliver(await pick({ version: 2 }));
+    deliver(await pick({ page: { url: "javascript:alert(1)", title: "x" } }));
+    deliver(await pick({ screenshot: new Blob(["<svg/>"], { type: "image/svg+xml" }) }));
+    deliver("mono-agent/pick");
+    // A valid pick afterwards still arrives, so the ones above were dropped, not delayed.
+    deliver(await pick({ id: "pick-2", screenshot: undefined }));
+    await waitFor(() => expect(chipNames()).toEqual(["picked-element.md"]));
+    expect(api.createUpload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing outside embed mode", async () => {
+    setSidePanelEmbedForTests(false);
+    mount();
+    await screen.findByRole("combobox", { name: "Message" });
+    deliver(await pick());
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(chipNames()).toEqual([]);
+    expect(parentPost).not.toHaveBeenCalled();
+  });
+});

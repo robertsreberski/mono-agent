@@ -12380,6 +12380,10 @@
         "console": {
           "$ref": "#/definitions/WebConsoleIdentity"
         },
+        "browserExtension": {
+          "$ref": "#/definitions/WebBrowserExtensionBootstrap",
+          "description": "Chrome extensions whose side panel may frame this console and post picked page elements into it. Absent on older servers: the console accepts none."
+        },
         "push": {
           "$ref": "#/definitions/WebPushBootstrap"
         },
@@ -12500,6 +12504,22 @@
       },
       "additionalProperties": false,
       "description": "What a bootstrap should carry, when the console knows.\n\nA bootstrap used to carry every discovered agent's conversations -- one 200-row bucket per agent per archive state -- and the console then re-read the single bucket its sidebar shows. `sourceId` names the bucket it wants; an absent or unknown one falls back rather than failing, because the first request a fresh console makes has no selection to name yet."
+    },
+    "WebBrowserExtensionBootstrap": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Extension ids (`chrome-extension://<id>`), the pinned production id first."
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "additionalProperties": false
     },
     "WebCancelOrigin": {
       "type": "string",

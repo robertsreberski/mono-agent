@@ -39,3 +39,14 @@ regexTarget = "line"
 regexes = [
   '''^\s*"cli:[^"]*"\s*:\s*"[0-9a-f]{64}",?\s*$''',
 ]
+
+[[allowlists]]
+description = "Public (non-secret) Chrome extension manifest key that pins the extension id"
+condition = "AND"
+paths = [
+  '''(?:^|/)packages/web/(?:src|dist)/browser-extension\.(?:ts|js|d\.ts)$''',
+]
+regexTarget = "secret"
+regexes = [
+  '''^MIIB[A-Za-z0-9+/]+={0,2}$''',
+]

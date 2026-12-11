@@ -25,7 +25,11 @@ export default defineConfig({
         importScripts: ["notification-sw.js"],
         globPatterns: ["**/*.{js,css,html,svg,png,ico,woff2}"],
         globIgnores: ["icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.ico"],
-        navigateFallbackDenylist: [/^\/api\//, /^\/healthz$/, /^\/(?:manifest\.webmanifest|icon(?:-192\.png|-512\.png|\.svg)|apple-touch-icon\.png|favicon\.ico|console-icon-preview\.png)(?:\?|$)/],
+        // The Chrome side panel loads `/?embed=sidepanel` (the console keeps the
+        // param while embedded). Serving that navigation from the precache would
+        // replay the shell's headers from install time; a stale
+        // `frame-ancestors` would then block the panel until the next build.
+        navigateFallbackDenylist: [/[?&]embed=/, /^\/api\//, /^\/healthz$/, /^\/(?:manifest\.webmanifest|icon(?:-192\.png|-512\.png|\.svg)|apple-touch-icon\.png|favicon\.ico|console-icon-preview\.png)(?:\?|$)/],
         cleanupOutdatedCaches: true
       }
     })

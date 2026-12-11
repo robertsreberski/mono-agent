@@ -6,10 +6,15 @@ import { RenderErrorBoundary, RootErrorFallback } from "./components/RenderError
 import { ConsoleStoreProvider } from "./console-store";
 import { observeTransferredResources } from "./data-usage";
 import { NotificationsProvider } from "./notifications";
+import { initSidePanelEmbed } from "./extension-bridge";
 import { WebRuntimeProvider } from "./runtime";
 import { registerServiceWorkerUpdates } from "./service-worker-update";
 import { installVisualViewport } from "./visual-viewport";
 import "./styles.css";
+
+// Before anything writes history: the Chrome side panel frames the console
+// with `?embed=sidepanel`; the app's own route writes drop that query.
+initSidePanelEmbed(window);
 
 const disposeVisualViewport = installVisualViewport();
 if (import.meta.hot) import.meta.hot.dispose(disposeVisualViewport);

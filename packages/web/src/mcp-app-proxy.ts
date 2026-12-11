@@ -11,15 +11,22 @@ const BRIDGE_MESSAGE_MAX_BYTES = 1024 * 1024 + 64 * 1024;
  * inline bootstrap and layout style still work while this envelope retains
  * non-clipping containment.
  */
-export const MCP_APP_PROXY_CONTENT_SECURITY_POLICY = [
-  "script-src 'unsafe-inline'",
-  "form-action 'none'",
-  "object-src 'none'",
-  "worker-src 'none'",
-  "manifest-src 'none'",
-  "navigate-to 'none'",
-  "frame-ancestors 'self'",
-].join("; ");
+export function mcpAppProxyContentSecurityPolicy(extraFrameAncestors: readonly string[] = []): string {
+  return [
+    "script-src 'unsafe-inline'",
+    "form-action 'none'",
+    "object-src 'none'",
+    "worker-src 'none'",
+    "manifest-src 'none'",
+    "navigate-to 'none'",
+    // The console frames the proxy; the extension side panel may frame the
+    // console. `frame-ancestors` is checked against every ancestor.
+    ["frame-ancestors 'self'", ...extraFrameAncestors].join(" "),
+  ].join("; ");
+}
+
+/** The proxy policy when no extension may frame the console. */
+export const MCP_APP_PROXY_CONTENT_SECURITY_POLICY = mcpAppProxyContentSecurityPolicy();
 
 /**
  * Fixed trusted outer proxy for the MCP Apps double-iframe model.

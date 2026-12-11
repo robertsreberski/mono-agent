@@ -16,6 +16,7 @@ import { isSettingsSection, mobileHistoryEntry, ownedSettingsEntry, pushMobileHi
 import { closeSettingsHistory, consoleHandoffTarget, navigateSettingsHistory, parseSettingsParam, pushSettingsEntries, stripSettingsParam } from "./settings-navigation";
 import { BrandMark } from "./components/BrandMark";
 import { Chat } from "./components/Chat";
+import { SidePanelBridge } from "./components/SidePanelBridge";
 import type { AgentSummary } from "./types";
 import { AgentMark } from "./components/dashboard/AgentMark";
 import { Dashboard } from "./components/dashboard/Dashboard";
@@ -1090,6 +1091,7 @@ export function App() {
       onTouchEnd={finishDrawerGesture}
       onTouchCancel={cancelDrawerGesture}
     >
+      <SidePanelBridge />
       {/*
         * ONE Dashboard, mounted once. It is the desktop left column and the
         * phone's entrance screen, and the difference between them is these

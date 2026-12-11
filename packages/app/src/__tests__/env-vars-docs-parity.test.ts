@@ -114,6 +114,9 @@ function codeEnvKeys(root: string): Set<string> {
     join(root, "packages/app/src/delivery/send-tools/child-config.ts"),
     join(root, "packages/app/src/cli/commands/web-command.ts"),
     join(root, "packages/app/src/service/web/service.ts"),
+    // The console process reads its development extension ids directly; the
+    // managed launcher does not forward them (docs/config/env-vars.md).
+    join(root, "packages/web/src/browser-extension.ts"),
     // Harness-owned request capability keys are injected into opted stdio MCPs;
     // they are real runtime env, although operators do not configure them.
     join(root, "packages/conversation/src/harness/index.ts"),

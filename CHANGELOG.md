@@ -28,6 +28,19 @@
   endpoints that start or stop accepting requests, and when the built-in
   endpoint is replaced or returns.
 
+- Let the web console run inside the side panel of the "mono-agent for
+  Chrome" extension, opened as `http://localhost:5050/?embed=sidepanel`. Only
+  that extension (pinned id `kehghgpcncogfhnhfjcflnclopebgfcj`) may frame the
+  console: the app shell sends `frame-ancestors chrome-extension://<id>`
+  instead of `X-Frame-Options: DENY`, and the MCP App proxy allows the same
+  ancestor. Add development extension ids with `MONO_AGENT_WEB_EXTENSION_IDS`
+  or `startWebServer({ extensionIds })`; `GET /api/v1/bootstrap` reports them
+  as `browserExtension.ids`. An element picked on a page arrives in the
+  composer as two attachments, a cropped screenshot and a Markdown note with
+  its page, selector, text and HTML excerpt. Messages from any other origin
+  or window are ignored. The panel always loads the current shell rather than
+  a service-worker copy, and its push-notification controls are hidden.
+
 - Edit scheduled jobs (`cron.jobs`) in Capabilities. Each job shows whether it
   comes from the config file, the jobs folder, `MONO_AGENT_CRON_JOBS_JSON` or
   the older single-job fields; only config jobs are edited, and the console
