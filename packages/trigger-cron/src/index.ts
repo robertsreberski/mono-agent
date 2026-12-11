@@ -40,13 +40,20 @@ export {
   MAX_CRON_JOB_ID_BYTES,
   MAX_CRON_JOBS,
   MAX_CRON_TIMEZONE_BYTES,
+  checkCronJobDefinition,
+  cronJobListSource,
   loadCronAdapterConfig,
+  loadCronJobSources,
+  normalizeCronJobConfig,
   redactCronAdapterConfig,
   toCronJobs,
 } from "./config.js";
 export type {
   CronAdapterConfig,
   CronJobConfig,
+  CronJobDefinitionIssue,
+  CronJobListSource,
+  CronJobSources,
   LoadCronAdapterConfigInput,
   CronFolderReader,
   RedactedCronAdapterConfig,
@@ -54,5 +61,6 @@ export type {
 
 export {
   loadCronJobsFromDirectory,
+  parseCronFolderJobs,
   parseCronJobMarkdown,
 } from "./jobs-dir.js";

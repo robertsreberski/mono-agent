@@ -90,3 +90,57 @@ it.each([
   expect(f.terminal.output.mock.invocationCallOrder[effectIndex]).toBeLessThan(f.terminal.confirm.mock.invocationCallOrder[0]!);
   expect(f.controller.restoreForOwner).not.toHaveBeenCalled();
 });
+
+it("prints Scheduled jobs effects with named per-job values and no prompt or command text", async () => {
+  const f = fixture();
+  const schedule = (name: string, before: string, after: string) => ({ name, before: { expression: before, timezone: "Europe/Rome" }, after: { expression: after, timezone: "UTC" } });
+  f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "save-fixture", sourceId: "source-fixture", configPath: "/fictional/config.json", review: {
+    status: "ready", version: 2, effects: [
+      { code: "trigger-schedule-changed", channel: "cron", count: 5, schedules: [schedule("morning-brief", "30 6 * * 1-5", "0 7 * * 1-5"),
+        schedule("harbor-digest", "0 9 * * 1", "0 10 * * 1"), schedule("seed-order", "0 10 1 * *", "0 11 1 * *")] },
+      { code: "cron-override-retained", channel: "cron", count: 1, names: ["seed-order"], override: "paused" },
+      { code: "notification-destination-changed", channel: "cron", count: 2, targets: [
+        { name: "morning-brief", before: { kind: "chosen", label: "Telegram · -1001234500011" }, after: { kind: "inherited" } },
+        { name: "harbor-digest", after: { kind: "off" } }] },
+      { code: "trigger-route-changed", channel: "cron", count: 1, routes: [{ name: "morning-brief", before: {}, after: { model: "openai-codex:gpt-6.1-terra", effort: "high" } }] },
+      { code: "trigger-volume-changed", channel: "cron", volume: { before: 2, after: 3 } },
+      { code: "interaction-starts-run", channel: "cron", count: 1, names: ["seed-order"] },
+    ],
+    receipt: "fictional-preview", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
+  } });
+  f.terminal.confirm.mockResolvedValueOnce("cancel");
+  expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
+  const printed = f.terminal.output.mock.calls.map(([message]) => message).join("");
+  expect(printed).toContain("Scheduled jobs. morning-brief: 30 6 * * 1-5 (Europe/Rome) → 0 7 * * 1-5 (UTC). harbor-digest: 0 9 * * 1 (Europe/Rome) → 0 10 * * 1 (UTC). seed-order: 0 10 1 * * (Europe/Rome) → 0 11 1 * * (UTC). And 2 more.");
+  expect(printed).toContain("seed-order. Paused in Automations. Nothing here clears it.");
+  expect(printed).toContain("morning-brief: Telegram · -1001234500011 → Inherited. harbor-digest: Off.");
+  expect(printed).toContain("morning-brief: the agent's model → openai-codex:gpt-6.1-terra, high effort.");
+  expect(printed).toContain("Enabled jobs: 2 → 3.");
+  expect(printed).toContain("- A scheduled job can start work. Scheduled jobs. seed-order.");
+  expect(printed).not.toMatch(/commands, shortcuts/u);
+  expect(printed).not.toMatch(/folders?\)/u);
+});
+
+it("qualifies Scheduled jobs counts and checks when the pause state is unknown", async () => {
+  const f = fixture();
+  f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "save-fixture", sourceId: "source-fixture", configPath: "/fictional/config.json", review: {
+    status: "ready", version: 2, effects: [
+      { code: "preflight-armed", channel: "cron", count: 1, names: ["seed-order"], pauseUnknown: true },
+      { code: "trigger-volume-changed", channel: "cron", volume: { before: 1, after: 2 }, pauseUnknown: true },
+      { code: "trigger-schedule-changed", channel: "cron", count: 1, schedules: [{ name: "morning-brief", before: { expression: "0 7 * * 1-5", timezone: "Europe/Rome" }, after: { expression: "30 6 * * 1-5", timezone: "Europe/Rome" } }], pauseUnknown: true },
+      { code: "notification-destination-changed", channel: "cron", count: 1, targets: [{ name: "morning-brief", before: { kind: "off" }, after: { kind: "chosen", label: "Telegram · -1001234500011" } }], pauseUnknown: true },
+      { code: "trigger-route-changed", channel: "cron", count: 1, routes: [{ name: "morning-brief", after: { model: "openai-codex:gpt-6.1-sol" } }], pauseUnknown: true },
+    ],
+    receipt: "fictional-preview", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
+  } });
+  f.terminal.confirm.mockResolvedValueOnce("cancel");
+  expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
+  const printed = f.terminal.output.mock.calls.map(([message]) => message).join("");
+  expect(printed).toContain("- A job with a check may run. Scheduled jobs. seed-order. Pause state unknown.");
+  expect(printed).toContain("Jobs set to run: 1 → 2. Pause state unknown, so Automations may still hold some.");
+  expect(printed).not.toContain("Enabled jobs");
+  // Schedules, destinations and models are configured changes, never a claim that the job runs.
+  expect(printed).toContain("- A scheduled job is set to run at a different time. Scheduled jobs. morning-brief: 0 7 * * 1-5 (Europe/Rome) → 30 6 * * 1-5 (Europe/Rome). Pause state unknown.");
+  expect(printed).toContain("- Scheduled job results are set to go to a different destination. Scheduled jobs. morning-brief: Off → Telegram · -1001234500011. Pause state unknown.");
+  expect(printed).toContain("- A scheduled job is set to use a different model. Scheduled jobs. morning-brief: openai-codex:gpt-6.1-sol. Pause state unknown.");
+});

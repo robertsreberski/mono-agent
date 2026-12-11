@@ -1157,3 +1157,25 @@ it("aborts both managed settings mutations at the fallback bound without AbortSi
     vi.useRealTimers();
   }
 });
+
+describe("Scheduled jobs negotiation", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const process = { pid: 4242, startedAt: "2030-01-02T12:00:00.000Z" };
+  const revision = "a".repeat(64);
+  const headerOf = (init: RequestInit | undefined) => new Headers(init?.headers).get("X-Mono-Agent-Settings-Cron");
+
+  it("sends the Cron header on every v2 read, Preview and restore, never on Save", async () => {
+    const blocked = { version: 2, process, revision, intent: "edit", kind: "blocked", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [{ code: "candidate-invalid" }] };
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => new Response(JSON.stringify(url.endsWith("/preview") ? blocked : url.endsWith("/restore-preview") ? { status: "unavailable", reason: "busy" }
+      : url.endsWith("/restore") ? { result: { status: "unavailable", reason: "busy" }, operation: null } : url.endsWith("/save") ? { version: 2, process, revision, kind: "saved" } : {}),
+      { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.previewAgentSettingsV2("agent-one", { version: 2, process, revision, groups: ["cron"], intent: { kind: "undo" } });
+    await api.previewRestoreSettingsV2("agent-one", "operation-one");
+    await api.restoreAndRestartSettings("agent-one", "operation-one", "b".repeat(64), 2);
+    await api.agentSettingsV2("agent-one", "cron").catch(() => undefined);
+    await api.saveAgentSettingsV2("agent-one", { version: 2, process, receipt: "c".repeat(64), confirmed: true }).catch(() => undefined);
+    const sent = fetchMock.mock.calls.map(([url, init]) => [String(url).split("/").slice(-1)[0], headerOf(init)]);
+    expect(sent).toEqual([["preview", "1"], ["restore-preview", "1"], ["restore", "1"], ["cron", "1"], ["save", null]]);
+  });
+});

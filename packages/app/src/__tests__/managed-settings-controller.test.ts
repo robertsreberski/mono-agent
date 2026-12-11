@@ -5,7 +5,7 @@ import { loadBackgroundSnapshotKey } from "../service/background/background-snap
 import { publishLoadedTriggerProof, readLoadedTriggerProof } from "../service/background/loaded-trigger-proof.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { beginCredentialPublication, credentialFencePath, withCredentialPublication } from "../setup/channel-credential-fence.js";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { readSettingsJson, writeSettingsJson } from "@mono-agent/contracts";
@@ -51,12 +51,20 @@ vi.mock("node:fs/promises", async (original) => {
   } };
 });
 vi.mock("../host/account-home.js", () => ({ accountHomeDirectory: () => state.home }));
+// Read-only Automations inspection, observable per call; the real store by default.
+const cronInspection = vi.hoisted(() => ({ atPublish: undefined as ((cwd: string) => Promise<unknown>) | undefined, always: undefined as ((cwd: string) => Promise<unknown>) | undefined }));
+vi.mock("../cron/cron-control-store.js", async (original) => {
+  const actual = await original<typeof import("../cron/cron-control-store.js")>();
+  return { ...actual, inspectCronControlStore: (cwd: string) => cronInspection.always !== undefined ? cronInspection.always(cwd) as ReturnType<typeof actual.inspectCronControlStore>
+    : cronInspection.atPublish !== undefined && (new Error().stack ?? "").includes("verifyBeforePublish")
+      ? cronInspection.atPublish(cwd) as ReturnType<typeof actual.inspectCronControlStore> : actual.inspectCronControlStore(cwd) };
+});
 vi.mock("../service/managed-runtime/managed-runtime-maintenance-entry.js", () => ({ readManagedRuntimeUpdateCapabilities: async () => ["managed-settings-operation-1"] }));
 vi.mock("../service/managed-runtime/background-runtime.js", async (original) => ({ ...await original<typeof import("../service/managed-runtime/background-runtime.js")>(), verifyManagedRuntimeLaunch: async () => ({ provenanceDetail: "test fixture" }) }));
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))); });
 
-async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false, listener?: { readonly host: string; readonly withBearer: boolean; readonly proposedHost?: string }) {
+async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false, listener?: { readonly host: string; readonly withBearer: boolean; readonly proposedHost?: string }, cronJobs: false | "schedule" | "prompt" = false) {
   const home = trustedTestScratch(".settings-recovery-"); roots.push(home); state.home = home;
   const path = join(home, "mono-agent.config.json");
   let original = expanded ? ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" }, "sandbox": { "mode": "off" } }\n'
@@ -76,6 +84,8 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
     original = `${JSON.stringify({ ...JSON.parse(original), openaiApi: { enabled: true, host: listener.host, allowNonLoopback: true } })}\n`;
     if (listener.withBearer) await writeFile(join(home, ".env"), "MONO_AGENT_OPENAI_API_KEY=fictional-recovery-bearer\n", { mode: 0o600 });
   }
+  const job = { id: "morning-brief", expression: "0 7 * * 1-5", timezone: "Europe/Rome", prompt: "Fictional Harbor brief." };
+  if (cronJobs) original = `${JSON.stringify({ ...JSON.parse(original), cron: { jobs: [job] } })}\n`;
   await writeFile(path, original);
   await writeFile(join(home, "IDENTITY.md"), "# Identity\nA fictional fixture.\n");
   if (triggerFolder !== undefined) {
@@ -127,7 +137,7 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
   expect(await controller.prepareSave(sourceId, id, { version: expanded ? 2 : 1, process, confirmed: true, receipt: "a".repeat(64), revision: "b".repeat(64), expiresAt: new Date(clock + 60_000).toISOString() })).toEqual({ available: true });
   if (!prepareOnly) await withManagedSettingsLifecycle(target, async (held) => {
     await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saving" });
-    await writeSettingsJson({ path, patch: listener !== undefined ? { openaiApi: { enabled: false, ...(listener.proposedHost === undefined ? {} : { host: listener.proposedHost }) } } : webProviders ? { tools: { web: { search: { backend: ["ollama", "parallel"] } } }, providers: {
+    await writeSettingsJson({ path, patch: cronJobs ? { cron: { jobs: [cronJobs === "schedule" ? { ...job, expression: "30 6 * * 1-5" } : { ...job, prompt: "Fictional Grove brief." }] } } : listener !== undefined ? { openaiApi: { enabled: false, ...(listener.proposedHost === undefined ? {} : { host: listener.proposedHost }) } } : webProviders ? { tools: { web: { search: { backend: ["ollama", "parallel"] } } }, providers: {
       grove: { baseUrl: "http://127.0.0.1:8081/v1" }, piNative: { cacheRetention: "long" },
     } } : linkedBindings ? { subagents: { definitions: [{ name: "reviewer", description: "Fictional helper", promptPath: "prompt-link.md", allowedTools: ["Read"], mcpServers: ["harbor"] }] } } : expanded ? { sandbox: { mode: "native", network: { mode: "none" } } } : { agent: { name: "Fixture startup failure" } }, guarded: { expectedVersion: (await readSettingsJson(path)).version,
       validate: async () => undefined, commit: { signal: new AbortController().signal,
@@ -711,6 +721,75 @@ it.each([false, true])("runs the durable listener evaluator in offline restore (
     : await f.controller.restoreV2!(f.sourceId, f.id, "listener-restore", review.receipt, undefined, ["openai-api"]);
   expect(result).toEqual({ status: "available" });
   expect(await readFile(f.path, "utf8")).toBe(f.original);
+});
+
+it.each([false, true])("runs the Scheduled jobs evaluator in offline restore and scopes its effects (owner=%s)", async (owner) => {
+  const f = await setup(true, false, false, undefined, false, undefined, "schedule");
+  f.observe(undefined);
+  expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, ["slack"])).toMatchObject({ status: "ready", effects: [{ code: "other-config-restored" }] });
+  const review = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id, ["cron"]);
+  expect(review).toMatchObject({ status: "ready", effects: [expect.objectContaining({ code: "trigger-schedule-changed", channel: "cron", count: 1,
+    schedules: [{ name: "morning-brief", before: { expression: "30 6 * * 1-5", timezone: "Europe/Rome" }, after: { expression: "0 7 * * 1-5", timezone: "Europe/Rome" } }] })] });
+  if (review?.status !== "ready") throw new Error("Expected fictional Cron recovery review.");
+  const result = owner ? await f.controller.restoreForOwner(f.sourceId, f.id, "cron-restore", review.receipt)
+    : await f.controller.restoreV2!(f.sourceId, f.id, "cron-restore", review.receipt, undefined, ["cron"]);
+  expect(result).toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
+  await expect(lstat(join(f.home, ".mono-agent", "cron-control-v1"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each([
+  { owner: false, groups: ["cron"] as const, reason: "automations_changed" },
+  { owner: true, groups: ["cron"] as const, reason: "automations_changed" },
+  { owner: false, groups: ["slack"] as const, reason: "review_expired" },
+])("refuses an offline restore when Automations changes after its last recheck (owner=$owner, $groups)", async ({ owner, groups, reason }) => {
+  const f = await setup(true, false, false, undefined, false, undefined, "schedule");
+  f.observe(undefined);
+  const review = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id, [...groups]);
+  if (review?.status !== "ready") throw new Error("Expected fictional Cron recovery review.");
+  // The pause appears only at the final check under the settings lock.
+  cronInspection.atPublish = async () => ({ status: "ready", overrides: new Map([["morning-brief", false]]) });
+  try {
+    const result = owner ? await f.controller.restoreForOwner(f.sourceId, f.id, "cron-restore", review.receipt)
+      : await f.controller.restoreV2!(f.sourceId, f.id, "cron-restore", review.receipt, undefined, [...groups]);
+    expect(result).toEqual({ status: "unavailable", reason });
+  } finally { cronInspection.atPublish = undefined; }
+  expect(await readFile(f.path, "utf8")).not.toBe(f.original);
+  // Review again sees the current state and restores.
+  const again = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id, [...groups]);
+  if (again?.status !== "ready") throw new Error(`Expected a fresh review: ${JSON.stringify(again)}`);
+  expect(owner ? await f.controller.restoreForOwner(f.sourceId, f.id, "cron-restore-2", again.receipt)
+    : await f.controller.restoreV2!(f.sourceId, f.id, "cron-restore-2", again.receipt, undefined, [...groups])).toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
+});
+
+it.each([
+  { owner: false, groups: ["cron"] as const, reason: "automations_changed" },
+  { owner: true, groups: ["cron"] as const, reason: "automations_changed" },
+  { owner: false, groups: ["slack"] as const, reason: "review_expired" },
+])("names a pause set between Review and confirmation apart from an expired review (owner=$owner, $groups)", async ({ owner, groups, reason }) => {
+  const f = await setup(true, false, false, undefined, false, undefined, "schedule");
+  f.observe(undefined);
+  const review = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id, [...groups]);
+  if (review?.status !== "ready") throw new Error("Expected fictional Cron recovery review.");
+  const confirm = (receipt: string) => owner ? f.controller.restoreForOwner(f.sourceId, f.id, "cron-restore", receipt)
+    : f.controller.restoreV2!(f.sourceId, f.id, "cron-restore", receipt, undefined, [...groups]);
+  // A pause from Automations after Review: every inspection now sees it.
+  cronInspection.always = async () => ({ status: "ready", overrides: new Map([["morning-brief", false]]) });
+  try {
+    expect(await confirm(review.receipt)).toEqual({ status: "unavailable", reason });
+    // A receipt this controller never issued stays an expired review, never a named change.
+    const [expiry] = review.receipt.split(".");
+    expect(await confirm(`${expiry}.${"0".repeat(64)}`)).toEqual({ status: "unavailable", reason: "review_expired" });
+  } finally { cronInspection.always = undefined; }
+  expect(await readFile(f.path, "utf8")).not.toBe(f.original);
+});
+
+it("discloses a Scheduled jobs change without effects generically to an un-negotiated console", async () => {
+  const f = await setup(true, false, false, undefined, false, undefined, "prompt");
+  f.observe(undefined);
+  expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, ["slack"])).toMatchObject({ status: "ready", effects: [{ code: "other-config-restored" }] });
+  expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, ["cron"])).toMatchObject({ status: "ready", effects: [] });
 });
 
 it.each([

@@ -355,6 +355,31 @@ opt into a Telegram snapshot’s loaded polling watchdog and polling-watchdog
 review effects. Without the header, responses omit those additions so strict
 older readers can still edit Telegram settings.
 
+The `cron` group (Scheduled jobs) is served only to callers that send
+`X-Mono-Agent-Settings-Cron: 1` (`SETTINGS_V2_CRON_HEADER`,
+`SETTINGS_V2_CRON_HEADER_VALUE`; `settingsV2CronNegotiated` treats any other
+value as an older console). A future breaking change to the Cron wire needs a
+new header value. Without it, reads
+of the group and `cron.jobs` edits are refused, and `settingsV2CronScope` drops
+`cron` from a preview scope, so Undo shows the generic `other-config-restored`
+disclosure instead of Scheduled jobs effect codes. The group projects config
+rows with preflight presence only, locked environment, folder and older
+single-job rows (identity, file and schedule), read-only Automations pause
+state, `partial` when a job count from the rows is not verified by each start's
+own loader, `runOnlyPartial` when a list this shell loads is not among the
+run-only rows, up to 64
+loaded result destinations and `runOnly` sources only a start
+from this shell uses (its list and folder rows carry `runOnly: true`; unmarked
+rows are the next managed start's). A list edit that one start would reject is
+refused with `cron-start-rejected`, naming the `start` (`managed` or `shell`)
+and a bounded `reason`; a folder trust failure in one start alone stays
+`unsafe-path` and carries that `start`. Cron effects carry up to three named per-job transitions
+(`schedules`, `targets`, `routes`; `SETTINGS_V2_CRON_EFFECT_JOBS`) and
+`pauseUnknown` when Automations' state could not be read (counts, checks,
+schedules, destinations and models). A Save that a pause
+changed after Review is refused with `agent_settings_automations_changed`, only
+for callers that reviewed the `cron` group.
+
 
 ### Start here
 
@@ -470,6 +495,10 @@ RedactedTuiAdapterConfig
 RequestToolEnvironmentConfig
 SETTINGS_V2_CLAIM
 SETTINGS_V2_CREDENTIAL_CHANNELS
+SETTINGS_V2_CRON_DESTINATIONS
+SETTINGS_V2_CRON_EFFECT_JOBS
+SETTINGS_V2_CRON_HEADER
+SETTINGS_V2_CRON_HEADER_VALUE
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
 SETTINGS_V2_FIELDS
@@ -486,9 +515,19 @@ SettingsV2Change
 SettingsV2Channel
 SettingsV2ChannelSetup
 SettingsV2CredentialChannel
+SettingsV2CronChange
+SettingsV2CronControl
+SettingsV2CronDestination
+SettingsV2CronProjection
+SettingsV2CronRoute
+SettingsV2CronRow
+SettingsV2CronSchedule
+SettingsV2CronSource
+SettingsV2CronTarget
 SettingsV2Edit
 SettingsV2Effect
 SettingsV2EffectCode
+SettingsV2EffectScope
 SettingsV2Field
 SettingsV2Group
 SettingsV2Intent
@@ -577,6 +616,8 @@ parseSettingsV2Saved
 parseSettingsV2Snapshot
 parseSettingsV2Value
 redactTuiAdapterConfig
+settingsV2CronNegotiated
+settingsV2CronScope
 settingsV2Rows
 settingsV2WatchdogView
 settingsV2WebBackendLabel
@@ -656,6 +697,10 @@ MAX_CAPABILITY_SETUP_BYTES
 OperatorStreamFrameTooLargeError
 SETTINGS_V2_CLAIM
 SETTINGS_V2_CREDENTIAL_CHANNELS
+SETTINGS_V2_CRON_DESTINATIONS
+SETTINGS_V2_CRON_EFFECT_JOBS
+SETTINGS_V2_CRON_HEADER
+SETTINGS_V2_CRON_HEADER_VALUE
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
 SETTINGS_V2_FIELDS
@@ -672,9 +717,19 @@ SettingsV2Change
 SettingsV2Channel
 SettingsV2ChannelSetup
 SettingsV2CredentialChannel
+SettingsV2CronChange
+SettingsV2CronControl
+SettingsV2CronDestination
+SettingsV2CronProjection
+SettingsV2CronRoute
+SettingsV2CronRow
+SettingsV2CronSchedule
+SettingsV2CronSource
+SettingsV2CronTarget
 SettingsV2Edit
 SettingsV2Effect
 SettingsV2EffectCode
+SettingsV2EffectScope
 SettingsV2Field
 SettingsV2Group
 SettingsV2Intent
@@ -741,6 +796,8 @@ parseSettingsV2Saved
 parseSettingsV2Snapshot
 parseSettingsV2Value
 readOperatorStreamFrames
+settingsV2CronNegotiated
+settingsV2CronScope
 settingsV2Rows
 settingsV2WatchdogView
 settingsV2WebBackendLabel

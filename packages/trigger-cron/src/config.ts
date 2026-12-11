@@ -16,7 +16,8 @@ import {
 } from "@mono-agent/contracts";
 import type { JsonEnvFieldSpec, SettingsJson } from "@mono-agent/contracts";
 
-import { loadCronJobsFromDirectory, parseCronJobsFromFiles } from "./jobs-dir.js";
+import { validateCronExpression } from "./cron-expression.js";
+import { loadCronJobsFromDirectory, parseCronFolderJobs } from "./jobs-dir.js";
 import {
   normalizeCronPreflightArgv,
   normalizeCronPreflightTimeoutMs,
@@ -92,7 +93,7 @@ const invalidConfig = (message: string, details?: Record<string, unknown>): Cron
 export async function loadCronAdapterConfig(input: LoadCronAdapterConfigInput): Promise<CronAdapterConfig> {
   const json = input.json ?? (input.jsonPath === undefined ? {} : (await readSettingsJson(input.jsonPath)).json);
   const configJobs = loadConfigJobs(json, input.env);
-  const directoryJobs = await loadDirectoryJobs(json, input);
+  const directoryJobs = (await loadDirectoryJobs(json, input)).map(({ job }) => job);
   const layered = layerCronJsonOntoEnv(json, input.env);
   const operatorActionsEnabled = readBoolean(
     layered.MONO_AGENT_CRON_OPERATOR_ACTIONS_ENABLED,
@@ -116,6 +117,63 @@ export async function loadCronAdapterConfig(input: LoadCronAdapterConfigInput): 
     }
     throw error;
   }
+}
+
+/** Which inline source supplies the job list; folder jobs always merge in. */
+export type CronJobListSource = "environment" | "config" | "legacy" | "none";
+
+/**
+ * Resolve the inline precedence without validating job definitions:
+ * `MONO_AGENT_CRON_JOBS_JSON`, then a present `cron.jobs` array (even an
+ * empty one), then the older single-job fields.
+ */
+export function cronJobListSource(json: SettingsJson, env: Record<string, string | undefined>): CronJobListSource {
+  if (normalizeOptionalString(env.MONO_AGENT_CRON_JOBS_JSON) !== undefined) return "environment";
+  if (readJsonSection(json, "cron").jobs !== undefined) return "config";
+  let layered: Record<string, string | undefined>;
+  try { layered = layerCronJsonOntoEnv(json, env); } catch { return "legacy"; }
+  if (normalizeOptionalString(layered.MONO_AGENT_CRON_EXPRESSION) !== undefined
+    || normalizeOptionalString(layered.MONO_AGENT_CRON_PROMPT) !== undefined) return "legacy";
+  try {
+    return readBoolean(layered.MONO_AGENT_CRON_ENABLED, "MONO_AGENT_CRON_ENABLED", false, invalidConfig) ? "legacy" : "none";
+  } catch { return "legacy"; }
+}
+
+export interface CronJobSources {
+  readonly list: CronJobListSource;
+  /** Jobs from the winning inline source, in authored order. */
+  readonly inline: readonly CronJobConfig[];
+  /** Folder jobs with the Markdown file that defines each one (absent for the unverified reader). */
+  readonly folder: readonly { readonly file?: string; readonly job: CronJobConfig }[];
+}
+
+/** Load each job source separately, before merging, so a host can attribute rows. */
+export async function loadCronJobSources(input: LoadCronAdapterConfigInput): Promise<CronJobSources> {
+  const json = input.json ?? (input.jsonPath === undefined ? {} : (await readSettingsJson(input.jsonPath)).json);
+  return { list: cronJobListSource(json, input.env), inline: loadConfigJobs(json, input.env), folder: await loadDirectoryJobs(json, input) };
+}
+
+export type CronJobDefinitionIssue = "id" | "schedule" | "bounds" | "preflight";
+
+/**
+ * Check one job the way loading and scheduling would, including disabled
+ * jobs: identity, five-field expression in its time zone, wire bounds and
+ * preflight syntax. Returns the first failing part, or undefined.
+ */
+export function checkCronJobDefinition(job: CronJobConfig): CronJobDefinitionIssue | undefined {
+  if (normalizeOptionalString(job.id) === undefined || job.id !== job.id.trim()) return "id";
+  try { assertCronOperatorWireBounds([job]); } catch { return "bounds"; }
+  if (!validateCronExpression(job.expression, { timezone: job.timezone, hashSeed: job.id }).ok) return "schedule";
+  try {
+    normalizeCronPreflightArgv(job.preflight, "cron.jobs[].preflight");
+    normalizeCronPreflightTimeoutMs(job.preflightTimeoutMs, "cron.jobs[].preflightTimeoutMs");
+  } catch { return "preflight"; }
+  return undefined;
+}
+
+/** Normalize one inline `cron.jobs[]` entry with the loader's own rules. */
+export function normalizeCronJobConfig(entry: unknown, index = 0): CronJobConfig {
+  return normalizeJobConfig(entry, index);
 }
 
 /**
@@ -193,7 +251,7 @@ function loadConfigJobs(
 async function loadDirectoryJobs(
   json: SettingsJson,
   input: LoadCronAdapterConfigInput,
-): Promise<CronJobConfig[]> {
+): Promise<{ readonly file?: string; readonly job: CronJobConfig }[]> {
   if (input.cwd === undefined) {
     return [];
   }
@@ -208,9 +266,9 @@ async function loadDirectoryJobs(
   const path = resolve(input.cwd, binding ?? DEFAULT_CRON_DIR);
   if (input.readFolder !== undefined) {
     const files = await input.readFolder({ path, explicit: binding !== undefined });
-    return parseCronJobsFromFiles(files.map(({ name, bytes }) => ({ name, content: Buffer.from(bytes).toString("utf8") })));
+    return parseCronFolderJobs(files.map(({ name, bytes }) => ({ name, content: Buffer.from(bytes).toString("utf8") })));
   }
-  return await loadCronJobsFromDirectory(path);
+  return (await loadCronJobsFromDirectory(path)).map((job) => ({ job }));
 }
 
 /** Combine inline-config jobs with cron-folder jobs; a duplicate id is a hard error. */

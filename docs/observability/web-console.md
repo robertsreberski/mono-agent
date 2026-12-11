@@ -595,6 +595,68 @@ start; a refused listener does not stop the rest of the agent. Webhook endpoint
 rows stay in the agent folder. The API model name is what clients see, not a
 model route.
 
+**Scheduled jobs** edits the `cron.jobs` list. Every row carries its source:
+**CONFIG** rows open and are edited here; **FOLDER**, **ENVIRONMENT** and
+**LEGACY** rows are locked and show only the job ID, file and schedule, never a
+prompt or a command. When `MONO_AGENT_CRON_JOBS_JSON` sets the next managed
+start's list, config rows are kept but marked not used and are read-only. When
+only a start from this shell has that list, the config rows stay normal and
+editable, and the shell's list is shown **This run only**. Sources are read for two
+starts: the next managed start, which reads only the saved dotenv and the
+operational allowlist (never values this process inherited), and, when its
+Cron values differ, a start from this shell, where this process's own values
+win. Each start's winning list and folder are shown; those only this shell
+uses are marked **This run only** (a folder both starts load is one folder,
+however each names it); the Jobs count is what the next managed
+start loads, including a config list too long to edit here, with "· N more in
+this run only" beside it. Both figures are the saved jobs each start's own
+loader accepts; a drafted job counts once saved. When a total can't be verified
+(an unreadable saved environment, list or folder, a list that start's loader
+would refuse, a folder that changed while it was read, or a job the console
+doesn't list), no number is shown. The run-only figure is also left out when
+this shell loads a list not marked This run only (a blank override of the saved
+environment list falls through to the config list). Every edit, and a
+change of the primary model, is fully validated for each distinct start, and
+one either would reject is refused, naming that start and why: too many jobs
+with its folder's jobs added, two jobs sharing an ID, a job its loader rejects,
+or a folder that fails its trust check. A new primary model is checked against
+the effort each inheriting job keeps, for every job either start loads. While the older single-job
+`cron.*` fields are in effect, they appear as one **LEGACY** row and new list
+rows are refused until the job is moved into the list in the agent folder. The
+console never writes an empty list: removing the last row unsets `cron.jobs`,
+and is refused if that would bring the older single-job fields back. Job IDs are
+fixed once saved (remove and add to rename), and duplicates are refused even on
+disabled rows or against folder and environment jobs. Schedules are five fields
+and a time zone as typed. A model or effort change is checked against the
+model the job will use, including the agent's own model. Settings the console
+does not know on a job row are kept, compared as they are; any edit that would
+drop one, including removing the job or the whole list, is refused and names the
+setting. **Check before running** shows only whether a check
+exists; its command stays in the agent folder. **Send the result to** offers
+**Off**, each chat or channel the running agent may message, and **New web
+conversation**; **Inherited** appears only while it is the saved value, with
+what it resolves to when exactly one destination exists. Nothing is sent to
+test a destination. A job paused or resumed from **Automations** shows that
+state next to the configured value; settings never resume, clear or prune
+Automations state, and **Pause state unknown** is never treated as proof: Review
+then counts jobs set to run, says a job with a check may run, and describes
+schedule, destination and model changes as what a job is set to do. Review names up
+to three jobs' schedule, model and destination changes each, before and after,
+with the rest counted; the enabled-job count; a pause or resume an added job ID
+picks up; and a pause that stays recorded for a removed ID. A destination must
+be allowed by the chats or channels the saved settings and this review allow,
+even when the review leaves that list alone; one the same review removes names
+both rows. If
+Automations pauses or resumes a job between Review and Save, Save is refused
+with that reason and the page refreshes the state, keeping your edits. The
+config and its backup are checked again after that last read, so a terminal
+edit made meanwhile is never overwritten. The Automations writer is not
+coordinated with Save: a pause it sets between that read and the file
+replacement is a race with no timing bound, and is shown at the next read. **Run now and pause** keeps its guided action; run now, pause and history
+stay in Automations. The group is served only to consoles that send
+`X-Mono-Agent-Settings-Cron: 1` (any other value counts as an older console); older consoles keep their earlier groups and
+see Cron changes in Undo as settings this page does not show.
+
 The Webhook and OpenAI-compatible **Client bearer** rows only store or rotate
 the bearer; they never enable a listener. Restart is held while a bearer write
 is unconfirmed. Managed `mono-agent start` is also held if the service is running,
@@ -663,7 +725,12 @@ safely. Unverifiable or malformed ownership is never guessed away and may need
 owner-terminal inspection. Identity and bytes are rechecked immediately before
 rename, but editors that ignore the lock can still race that final check. This
 is not an atomic compare-and-swap against manual edits; the `.bak` envelope holds
-the prior bytes for owner-controlled recovery. There is no operation journal,
+the prior bytes for owner-controlled recovery. A refused save rolls its `.bak`
+slot back only while the slot is still the file it wrote (same identity and
+bytes), rechecked after the restore copy is staged and immediately before the
+slot is replaced or deleted; a slot another writer changed is left as found and
+logged. A terminal write between that final recheck and the rename or delete is
+a remaining race with no timing guarantee. There is no operation journal,
 arbitrary patch/path/command input or terminal Enable command.
 
 A **Configuration recovery** panel offers one-level **Undo last console save…**

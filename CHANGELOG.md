@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Edit scheduled jobs (`cron.jobs`) in Capabilities. Each job shows whether it
+  comes from the config file, the jobs folder, `MONO_AGENT_CRON_JOBS_JSON` or
+  the older single-job fields; only config jobs are edited, and the console
+  never writes an empty list. Results go to **Off** or a destination the
+  running agent can message; **Inherited** stays only while saved. Jobs paused
+  in Automations show that state, and settings never clear it; a pause set
+  after Review refuses Save. Edits are validated for the next managed start
+  (the saved dotenv, never values the running worker inherited) and, when its
+  Cron values differ, for a start from this shell; a refusal names the start.
+  Sources only this shell uses are marked **This run only**. Settings the
+  console does not know on a job are never dropped. Review and
+  `mono-agent restore-settings` name each job's schedule, model and
+  destination changes, enabled-job and retained-pause changes, and qualify
+  them when the pause state is unknown; checks before running stay in the
+  agent folder.
+
 - Fix an open web console tab or installed PWA staying on the old build after
   the console is updated or restarted (**Update** in Settings → Console →
   Updates, `mono-agent update` or `mono-agent web restart`) until a hard

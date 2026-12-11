@@ -1,24 +1,24 @@
 import { INLINE_SUBAGENT_UNGRANTABLE } from "../../../../../contracts/src/subagent-tools.js";
 import { Fragment, useId, useState, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
-import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_MAX_ROWS, SETTINGS_V2_PROMPT_BYTES, isSettingsV2Listener, parseSettingsV2Edit, settingsV2Rows, settingsV2WebBackendLabel,
+import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_EFFECT_TEXT, SETTINGS_V2_MAX_ROWS, SETTINGS_V2_PROMPT_BYTES, isSettingsV2Listener, parseSettingsV2Edit, settingsV2Rows, settingsV2WebBackendLabel,
   type SettingsV2Capability, type SettingsV2Change, type SettingsV2Effect, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection,
-  type SettingsV2ListenerProjection, type SettingsV2ModelRow, type SettingsV2ModelRowEdit, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Sandbox, type SettingsV2Scalar, type SettingsV2Snapshot, type SettingsV2Unavailable, type SettingsV2Value,
+  type SettingsV2CronProjection, type SettingsV2CronRoute, type SettingsV2CronRow, type SettingsV2CronTarget, type SettingsV2ListenerProjection, type SettingsV2ModelRow, type SettingsV2ModelRowEdit, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Sandbox, type SettingsV2Scalar, type SettingsV2Snapshot, type SettingsV2Unavailable, type SettingsV2Value,
 } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import type { AgentSettingsEditor } from "./use-agent-settings-editor";
 import { ModelName, RoutePicker, SelectWrap, activateBand, type SettingsCatalog } from "./AgentSettingsField";
-import { durations, durationDisplay, exactDuration, listenerLoopback, naturalUnit, parseDuration, type DurationUnit } from "./agent-settings-presentation";
+import { canonicalRef, durations, durationDisplay, editorEffort, exactDuration, listenerLoopback, naturalUnit, parseDuration, type DurationUnit } from "./agent-settings-presentation";
 import type { AgentSettingsEffort } from "@mono-agent/channel-operator/agent-settings";
 import { Terminal } from "./CapabilityTree";
 import { Icon } from "../Icon";
 
 export const expandedTitles: Record<SettingsV2Capability, string> = {
-  telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API",
+  telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API", cron: "Scheduled jobs",
   subagents: "Subagents", "subagent-instances": "Persistent subagents", peers: "Peers", "tool-policy": "Built-in tools",
   "files-history": "Files and history", mcp: "MCP servers", "computer-use": "Desktop control", sandbox: "Sandbox",
   "web-search": "Web search", "web-fetch": "Web fetch", "provider-definitions": "Provider definitions",
 };
 export const expandedNodes: Record<SettingsV2Capability, string> = {
-  telegram: "telegram", slack: "slack", webhook: "webhook", "openai-api": "openai-api",
+  telegram: "telegram", slack: "slack", webhook: "webhook", "openai-api": "openai-api", cron: "cron",
   subagents: "subagents", "subagent-instances": "persistent-subagents", peers: "peers", "tool-policy": "built-in-tools",
   "files-history": "files-history", mcp: "mcp", "computer-use": "desktop-control", sandbox: "sandbox",
   "web-search": "web-search", "web-fetch": "web-fetch", "provider-definitions": "provider-definitions",
@@ -94,7 +94,7 @@ export const expandedLabels: Record<SettingsV2Field, string> = {
   "webhook.defaultMode": "Answer", "webhook.retentionMs": "Keep request statuses", "webhook.maxStoredRequests": "Stored requests",
   "webhook.maxRunMs": "Longest run", "webhook.maxAttachmentBytes": "Largest attachment",
   "openaiApi.enabled": "API listener", "openaiApi.host": "Address", "openaiApi.port": "Port", "openaiApi.allowNonLoopback": "Other machines",
-  "openaiApi.basePath": "Path", "openaiApi.modelId": "Model name shown",
+  "openaiApi.basePath": "Path", "openaiApi.modelId": "Model name shown", "cron.jobs": "Jobs",
 };
 const inlineUngrantable = (name: string) => INLINE_SUBAGENT_UNGRANTABLE.some((denied) => denied.toLowerCase() === name.toLowerCase());
 const choices: Readonly<Record<string, string>> = { native: "Native sandbox", off: "Off", none: "No network", localhost: "This machine only",
@@ -121,6 +121,7 @@ const reasons: Record<SettingsV2Unavailable["code"], string> = {
   "credential-fence-unreadable": "Token setup can’t be verified. Use the owner terminal to identify the file that needs repair.",
   "durable-env-unavailable": "The saved environment could not be verified. Check the selected dotenv in the owner terminal.",
   "save-not-confirmed": "Token save not confirmed. Don’t enter the token again yet. Nothing restarts until this is settled.",
+  "cron-legacy": "This job comes from the older single-job settings. Move it into the job list in the agent folder before adding jobs here.",
 };
 const rowLabels: Record<string, string> = {
   name: "Name", alias: "Alias", model: "Model", description: "Description", promptPath: "Prompt file", effort: "Effort",
@@ -128,6 +129,8 @@ const rowLabels: Record<string, string> = {
   chatId: "Chat ID", topicId: "Topic number", groupMode: "In this topic, answer", command: "Command", callbackId: "Callback ID",
   actionId: "Action ID", label: "Label", channelId: "Posts to", ackText: "First reply", threadReply: "Reply in thread", prompt: "Prompt",
   timeoutMs: "Timeout", context1M: "Context", sourceId: "Agent",
+  id: "Job", enabled: "Scheduled", expression: "Schedule", timezone: "Time zone", conversationId: "Conversation", maxRunMs: "Longest run",
+  notify: "Send the result", notifyConversationId: "Send the result to", notifyFailureCooldownHours: "Failure notices",
 };
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 function textDraft(input: HTMLInputElement): string | number | undefined {
@@ -406,6 +409,240 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
       const key = `new-${rows.length}`; persist([...rows, { cells: {} }]); setOpened(key); announce(`${singular} added. ${rows.length + 1} entries.`);
       focus(key, channelRow?.key ?? (peers ? "alias" : "name"));
     }}><Icon name="new" size={14} />Add {singular}</button>
+    <span className="sr-only" role="status">{announcement}</span>
+  </section>;
+}
+
+const channelNames: Readonly<Record<string, string>> = { telegram: "Telegram", slack: "Slack", messenger: "Messenger", whatsapp: "WhatsApp", a2a: "A2A", web: "Web" };
+/** The same label the agent derives: channel, then chat or channel ID, with a typographic minus. */
+export function destinationLabel(value: string): string {
+  if (value === "web:new") return "New web conversation";
+  const colon = value.indexOf(":");
+  const channel = colon > 0 ? value.slice(0, colon) : value;
+  return `${channelNames[channel] ?? channel}${colon > 0 ? ` · ${value.slice(colon + 1)}` : ""}`.replace(/(^|\s)-(\d)/gu, "$1−$2");
+}
+const minus = (text: string) => text.replace(/(^|\s)-(\d)/gu, "$1−$2");
+const defaultCronRunMs = 20 * 60_000;
+const defaultFailureNoticeHours = 6;
+const cronSchedule = (expression: unknown, timezone: unknown) => `${typeof expression === "string" ? expression : "Not set"} · ${typeof timezone === "string" ? timezone : "UTC"}`;
+const destinationName = (cells: CronCells) => { const target = cronDestination(cells); return target === "off" ? "Off" : target === "inherited" ? "Inherited" : destinationLabel(target); };
+type CronCells = Readonly<Record<string, unknown>>;
+const cronDestination = (cells: CronCells) => cells.notify !== true ? "off" : typeof cells.notifyConversationId === "string" ? cells.notifyConversationId : "inherited";
+function SourceChip({ source }: { readonly source: "config" | "folder" | "environment" | "legacy" }) {
+  return <span className="cap-source-chip">{source === "config" ? "CONFIG" : source === "folder" ? "FOLDER" : source === "environment" ? "ENVIRONMENT" : "LEGACY"}</span>;
+}
+function pauseState(control: SettingsV2CronProjection["control"] | undefined, id: unknown): "paused" | "resumed" | "unknown" | undefined {
+  if (control === undefined || typeof id !== "string") return undefined;
+  if (control.state === "unknown") return "unknown";
+  // Automations keys a pause by the job's runtime ID: the saved ID as the adapter trims it.
+  const runtime = id.trim();
+  return control.paused.includes(runtime) ? "paused" : control.resumed.includes(runtime) ? "resumed" : undefined;
+}
+const pauseWords = { paused: "Paused in Automations", resumed: "Resumed in Automations", unknown: "Pause state unknown" } as const;
+/** The configured value and Automations' state stay visible together. */
+const cronStateWord = (enabled: boolean, pause: ReturnType<typeof pauseState>) => pause === undefined ? enabled ? undefined : "Off" : enabled ? pauseWords[pause] : `Off · ${pauseWords[pause]}`;
+const RUN_ONLY = "This process’s own value. The next managed start reads the saved environment instead; to keep it, set it in the agent folder or the saved environment.";
+const checkNote = <><strong>A check runs before this job.</strong> It runs a command from the agent folder. Set there; nothing here runs it.</>;
+
+function LockedCronRow({ row, control, reasonId, runOnly }: { readonly row: SettingsV2CronRow; readonly control: SettingsV2CronProjection["control"] | undefined; readonly reasonId?: string; readonly runOnly: boolean }) {
+  const pause = pauseState(control, row.id);
+  return <li className="cap-item" data-locked data-source={row.source}><div className="cap-item-row is-locked">
+    <span className="cap-item-id cap-locked-name">{row.id}</span>
+    <span className="cap-item-summary"><SourceChip source={row.source} />{runOnly && <span className="cap-source-chip">THIS RUN ONLY</span>}<span className="cap-cron-facts">{row.source === "folder" && <><span className="cap-cron-file" title={row.file}>{row.file}</span><span className="cap-cron-sep"> · </span></>}<span className="cap-cron-when"><code>{row.expression}</code> · {row.timezone}</span></span></span>
+    <span className="cap-item-state" data-tone={pause === "paused" ? "warning" : "quiet"}>{cronStateWord(row.enabled, pause)}</span>
+    <span className="cap-item-actions"><Terminal /></span>
+  </div>{row.source === "legacy" && <p id={reasonId} className="settings-row-note cap-item-reason cap-v2-reason"><Reason text={reasons["cron-legacy"]} /></p>}
+  {row.source === "legacy" && row.preflight && <p className="settings-row-note cap-item-reason">{checkNote}</p>}</li>;
+}
+
+function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }: { readonly field: SettingsV2Projection; readonly snapshot: SettingsV2Snapshot; readonly editor: AgentSettingsEditor;
+  readonly catalog: SettingsCatalog; readonly label: string; readonly locked: boolean; readonly describe?: string | undefined }) {
+  const id = useId();
+  const [opened, setOpened] = useState<string>();
+  const [announcement, announce] = useState("");
+  const cron = snapshot.cron;
+  const control = cron?.control;
+  const environment = cron?.list === "environment";
+  const legacy = cron?.list === "legacy";
+  const stored = collection(field.saved);
+  const originals = new Map(stored.map((row) => [row.handle, row]));
+  const draft = editor.expanded["cron.jobs"];
+  const rows: readonly SettingsV2RowEdit[] = draft?.kind === "rows" ? draft.rows : draft?.kind === "unset" ? [] : stored.map(({ handle }) => ({ handle, cells: {} }));
+  const editable = field.unavailable === undefined && field.saved.state !== "invalid";
+  const disabled = locked || !editable;
+  const persist = (next: readonly SettingsV2RowEdit[]) => editor.changeExpanded("cron.jobs",
+    next.length === stored.length && next.every((row, i) => row.handle === stored[i]?.handle && !Object.keys(row.cells).length) ? undefined : { field: "cron.jobs", kind: "rows", rows: next });
+  const cellsOf = (row: SettingsV2RowEdit): CronCells => {
+    const values: Record<string, unknown> = { ...originals.get(row.handle ?? "")?.cells };
+    for (const [key, value] of Object.entries(row.cells)) { if (value === null) delete values[key]; else values[key] = value; }
+    return values;
+  };
+  const setCells = (index: number, patch: Readonly<Record<string, SettingsV2Scalar | null>>) => {
+    const row = rows[index]!;
+    const cells = { ...row.cells };
+    const saved = originals.get(row.handle ?? "")?.cells ?? {};
+    for (const [key, value] of Object.entries(patch)) {
+      // A job is on unless the file says otherwise; ticking it back is not an edit.
+      const same = JSON.stringify(value ?? null) === JSON.stringify(saved[key] ?? null) || key === "enabled" && value === true && saved.enabled === undefined;
+      if (row.handle === undefined ? value === null : same) delete cells[key]; else cells[key] = value;
+    }
+    persist(rows.map((item, i) => i === index ? { ...row, cells } : item));
+  };
+  const focus = (key: string, slot: string) => requestAnimationFrame(() => document.getElementById(`${id}-${key}-${slot}`)?.focus());
+  const destinations = Array.isArray(cron?.destinations) ? cron.destinations : [];
+  const removed = stored.filter((row) => !rows.some(({ handle }) => handle === row.handle));
+  const folder = cron?.rows.filter(({ source }) => source === "folder") ?? [];
+  const external = cron?.rows.filter(({ source }) => source !== "folder") ?? [];
+  const runOnly = new Set(cron?.runOnly ?? []);
+  // The Add refusal points at the first older single-job row; a second one (another start's) keeps its own ID.
+  const firstLegacy = external.findIndex(({ source }) => source === "legacy");
+  // This shell's own list names its kind; the managed start's list labels the group.
+  // A run-only list with no rows is an empty environment list (older settings always show one).
+  const shellList = external.find((row) => row.runOnly)?.source ?? "environment";
+  // The jobs the next managed start loads; a start from this shell's own differ, and struck-through config rows load in neither.
+  // The saved config list, past the editor's row limit too: the server verified that count with the managed
+  // start's own loader (not `partial`); a draft is not a loaded job until it is saved. Unverified: no number.
+  const configured = environment ? 0 : field.saved.state === "oversized" ? field.saved.count : field.saved.state === "invalid" ? undefined : stored.length;
+  const count = cron === undefined || cron.partial || cron.folder === "unavailable" || configured === undefined ? undefined
+    : [...external, ...folder].filter((row) => !row.runOnly).length + configured;
+  // A list this shell loads that is not shown as This run only leaves that figure unverified: no number.
+  const shellOnly = cron?.runOnlyPartial ? 0 : [...external, ...folder].filter((row) => row.runOnly).length;
+  return <section className="cap-list cap-cron-list" aria-label="Jobs" aria-describedby={describe}>
+    <header><strong>Jobs{count !== undefined && <> <small>{count}</small>{shellOnly > 0 && <> <small>· {shellOnly} more in this run only</small></>}</>}</strong><span className="settings-row-note">Config jobs are edited here. Folder jobs are files in the agent folder.</span></header>
+    <ul className="cap-list-items">
+      {external.map((row, index) => <LockedCronRow key={`${row.source}:${row.runOnly ? "run" : "managed"}:${row.id}`} row={row} control={control}
+        reasonId={index === firstLegacy ? `${id}-legacy` : `${id}-legacy-${index}`} runOnly={row.runOnly === true} />)}
+      {environment ? stored.map((row) => <li className="cap-item" key={row.handle} data-locked><div className="cap-item-row is-locked is-unused">
+        <s className="cap-item-id cap-locked-name">{String(row.cells.id ?? "Job")}</s>
+        <span className="cap-item-summary"><SourceChip source="config" /><span><s><code>{String(row.cells.expression ?? "")}</code></s> · not used</span></span>
+        <span className="cap-item-state" /><span className="cap-item-actions"><Terminal /></span></div></li>)
+      : rows.map((row, index) => {
+        const key = row.handle ?? `new-${index}`;
+        const saved = row.handle !== undefined;
+        const base = originals.get(row.handle ?? "");
+        const cells = cellsOf(row);
+        const name = typeof cells.id === "string" && cells.id ? cells.id : "New job";
+        const open = opened === key;
+        const pause = saved ? pauseState(control, base?.cells.id) : undefined;
+        const enabled = cells.enabled !== false;
+        const target = cronDestination(cells);
+        const savedTarget = base === undefined ? undefined : cronDestination(base.cells);
+        const control_ = (slot: string) => `${id}-${key}-${slot}`;
+        const dirty = (...keys: string[]) => keys.some((item) => Object.hasOwn(row.cells, item)) || !saved;
+        const revert = (...keys: string[]) => saved && keys.some((item) => Object.hasOwn(row.cells, item)) ? <button type="button" className="cap-revert" disabled={disabled}
+          onClick={() => setCells(index, Object.fromEntries(keys.map((item) => [item, (base?.cells[item] as SettingsV2Scalar | undefined) ?? null])))}>Revert</button> : null;
+        const result = target === "off" ? "result off" : target === "inherited" ? "result inherited" : `result to ${destinationLabel(target).split(" · ")[0]}`;
+        const advancedSet = ["conversationId", "maxRunMs", "notifyFailureCooldownHours"].filter((item) => cells[item] !== undefined).length;
+        const promptSaved = base?.cells.prompt;
+        return <li className="cap-item" key={key} id={control_("row")} data-dirty={!saved || Object.keys(row.cells).length > 0 || undefined}>
+          <div className="cap-item-row" data-open={open || undefined}>
+            <div className="cap-item-id"><button id={control_("open")} type="button" className="settings-button is-ghost" aria-expanded={open} aria-controls={control_("body")}
+              onClick={() => setOpened(open ? undefined : key)}><Icon name="chevron" size={12} className="cap-tree-chevron" />{name}</button></div>
+            <span className="cap-item-summary"><SourceChip source="config" /><span><code>{typeof cells.expression === "string" ? cells.expression : "Not set"}</code> · {typeof cells.timezone === "string" ? cells.timezone : "UTC"} · {result}</span></span>
+            <span className="cap-item-state" data-tone={pause === "paused" ? "warning" : "quiet"}>{!saved ? "New" : cronStateWord(enabled, pause)}</span>
+            <div className="cap-item-actions cap-route-actions"><button type="button" className="settings-button is-ghost cap-drawn" disabled={disabled} aria-label={`Remove ${name}`}
+              onClick={() => { persist(rows.filter((_, i) => i !== index)); announce(`${name} removed.${saved ? " Restore is available until you save." : ""}${pause === "paused" ? " Its pause stays recorded for that ID." : ""}`);
+                if (saved) focus(row.handle!, "restore"); else focus("add", "add"); }}><Icon name="close" size={14} strokeWidth={2} /></button></div>
+          </div>
+          {open && <div className="cap-item-body" id={control_("body")}>
+            <div className="cap-v2-cell"><label htmlFor={saved ? undefined : control_("id")}>Job</label><div>{saved ? <div className="cap-fixed-cell"><code>{name}</code>
+              <p className="settings-row-note">Fixed after the first save. To rename it, remove this job and add a new one.</p></div>
+              : <><Text id={control_("id")} disabled={disabled} maxLength={64} spellCheck={false} autoComplete="off" placeholder="morning-brief" value={typeof cells.id === "string" ? cells.id : ""}
+                onChange={(event) => { const value = event.currentTarget.value; if (/^[A-Za-z0-9._-]{0,64}$/u.test(value)) setCells(index, { id: value || null }); }} />
+                <p className="settings-row-note">Letters, digits, dots, hyphens and underscores. Fixed after the first save.</p></>}</div></div>
+            <div className="cap-v2-cell" data-dirty={dirty("enabled") || undefined}><label htmlFor={control_("enabled")}>Scheduled</label><div>
+              <Checkbox id={control_("enabled")} value={enabled} disabled={disabled} describe={pause ? control_("pause") : undefined} set={(on) => setCells(index, { enabled: on })} />
+              {pause === "paused" && <p id={control_("pause")} className="settings-row-note"><strong>Paused from Automations.</strong> The config says {enabled ? "On" : "Off"}; the pause set in Automations wins until it is resumed there.</p>}
+              {pause === "resumed" && <p id={control_("pause")} className="settings-row-note"><strong>Resumed from Automations.</strong> The config says {enabled ? "On" : "Off"}; the state set in Automations wins until it is changed there.</p>}
+              {pause === "unknown" && <p id={control_("pause")} className="settings-row-note"><strong>Pause state unknown.</strong> {label} could not read Automations’ state. The config value is shown; it is not proof the job runs.</p>}</div>
+              <div className="cap-v2-aside">{revert("enabled")}</div></div>
+            <div className="cap-v2-cell" data-dirty={dirty("expression", "timezone") || undefined}><label htmlFor={control_("expression")}>Schedule</label><div>
+              <div className="cap-listener-controls cap-cron-schedule"><Text id={control_("expression")} className="cap-cron-expression" aria-label="Schedule, five fields" disabled={disabled} maxLength={256} spellCheck={false} autoComplete="off"
+                placeholder="0 7 * * 1-5" value={typeof cells.expression === "string" ? cells.expression : ""} onChange={(event) => setCells(index, { expression: event.currentTarget.value || null })} />
+                <Text className="cap-zone" aria-label="Time zone" disabled={disabled} maxLength={96} spellCheck={false} autoComplete="off" placeholder="UTC"
+                  value={typeof cells.timezone === "string" ? cells.timezone : ""} onChange={(event) => setCells(index, { timezone: event.currentTarget.value || null })} /></div>
+              <p className="settings-row-note">Five fields: minute, hour, day of month, month, day of week.</p></div>
+              <div className="cap-v2-aside">{revert("expression", "timezone")}</div></div>
+            <div className="cap-v2-cell" data-dirty={dirty("prompt") || undefined}><label htmlFor={control_("prompt")}>Prompt</label><div>
+              <textarea id={control_("prompt")} rows={3} disabled={disabled} maxLength={SETTINGS_V2_PROMPT_BYTES} value={typeof cells.prompt === "string" ? cells.prompt : ""}
+                placeholder={typeof promptSaved === "object" && promptSaved !== null ? "Saved prompt is hidden. Enter text to replace it." : "Write the instructions"}
+                onChange={(event) => { if (bytes(event.currentTarget.value) <= SETTINGS_V2_PROMPT_BYTES) setCells(index, { prompt: event.currentTarget.value || null }); }} />
+              <p className="settings-row-note">Review shows the prompt’s size, not its text.</p></div><div className="cap-v2-aside">{revert("prompt")}</div></div>
+            <div className="cap-v2-cell" data-dirty={dirty("notify", "notifyConversationId") || undefined}><label htmlFor={control_("destination")}>Send the result to</label><div>
+              <Select id={control_("destination")} disabled={disabled || (cron?.destinations === "collection-too-large" && target !== "off")} value={target} aria-describedby={control_("destination-note")}
+                onChange={(event) => {
+                  const choice = event.currentTarget.value;
+                  if (choice === "inherited") setCells(index, { notify: base?.cells.notify as SettingsV2Scalar ?? null, notifyConversationId: null });
+                  else if (choice === "off") setCells(index, { notify: null, notifyConversationId: null });
+                  else setCells(index, { notify: true, notifyConversationId: choice });
+                }}>
+                {savedTarget === "inherited" && <option value="inherited">Inherited{cron?.inherited ? ` · ${minus(cron.inherited.label.replace(" · ", " "))}` : ""}</option>}
+                <option value="off">Off</option>
+                {target !== "off" && target !== "inherited" && !destinations.some(({ value }) => value === target) && <option value={target}>{destinationLabel(target)} · not listed</option>}
+                {destinations.map(({ value, label: name }) => <option key={value} value={value}>{minus(name)}</option>)}
+              </Select>
+              <p id={control_("destination-note")} className="settings-row-note">{target === "inherited"
+                ? cron?.inherited ? <><strong>Inherited, not pinned.</strong> {label} sends to the only chat it is allowed to message. Adding another chat would change this. Choose a destination to pin it.</>
+                  : <><strong>Inherited, not pinned.</strong> {label} can’t tell where this would go now: it sends only when exactly one chat is allowed. Choose a destination to pin it.</>
+                : cron?.destinations === "collection-too-large" ? reasons["collection-too-large"]
+                : cron?.destinations === "unknown" ? `${label} hasn’t reported where it can send. Off is still available.`
+                : target === "off" ? undefined : `Only chats and channels ${label} is allowed to message are listed. Nothing is sent to test it.`}</p></div>
+              <div className="cap-v2-aside">{revert("notify", "notifyConversationId")}</div></div>
+            <div className="cap-v2-cell" data-dirty={dirty("model", "effort") || undefined}><label htmlFor={control_("model")}>Model</label><div className="cap-cron-model">
+              <RoutePicker id={control_("model")} empty={`${label}’s model`} catalog={catalog} used={new Map()} label="Model" disabled={disabled}
+                route={typeof cells.model === "string" ? { model: cells.model, ...(typeof cells.effort === "string" ? { effort: cells.effort as AgentSettingsEffort } : {}) } : undefined}
+                onModel={(model) => setCells(index, { model })} onEffort={typeof cells.model === "string" ? (effort) => setCells(index, { effort: effort ?? null }) : undefined} />
+              {typeof cells.model === "string" && <button type="button" className="settings-button is-ghost cap-drawn" disabled={disabled} onClick={() => setCells(index, { model: null, effort: null })}>Use {label}’s model</button>}</div>
+              <div className="cap-v2-aside">{revert("model", "effort")}</div></div>
+            <More title="Advanced" count={`3 settings${advancedSet ? ` · ${advancedSet} set` : ""}`}>
+              <div className="cap-v2-cell" data-dirty={dirty("conversationId") || undefined}><label htmlFor={control_("conversation")}>Conversation</label><div>
+                <Text id={control_("conversation")} disabled={disabled} maxLength={512} spellCheck={false} autoComplete="off" placeholder="A new one for each run"
+                  value={typeof cells.conversationId === "string" ? cells.conversationId : ""} onChange={(event) => setCells(index, { conversationId: event.currentTarget.value || null })} />
+                <p className="settings-row-note">Runs continue this conversation when it is set.</p></div><div className="cap-v2-aside">{revert("conversationId")}</div></div>
+              <div className="cap-v2-cell" data-dirty={dirty("maxRunMs") || undefined}><label htmlFor={control_("run")}>Longest run</label><div>
+                <Duration id={control_("run")} label="Longest run" value={cells.maxRunMs} defaultMs={defaultCronRunMs} disabled={disabled} set={(ms) => setCells(index, { maxRunMs: ms === 0 ? null : ms ?? null })} />
+                <p className="settings-row-note">Default · {runLimitDisplay(defaultCronRunMs)}. A run that takes longer is stopped.</p></div><div className="cap-v2-aside">{revert("maxRunMs")}</div></div>
+              <div className="cap-v2-cell" data-dirty={dirty("notifyFailureCooldownHours") || undefined}><label htmlFor={control_("failures")}>Failure notices</label><div>
+                <div className="cap-duration"><Text id={control_("failures")} type="number" min={1} step={1} disabled={disabled} placeholder={String(defaultFailureNoticeHours)}
+                  value={typeof cells.notifyFailureCooldownHours === "number" ? cells.notifyFailureCooldownHours : ""} onChange={(event) => {
+                    const value = event.currentTarget.valueAsNumber;
+                    if (event.currentTarget.value === "") setCells(index, { notifyFailureCooldownHours: null });
+                    else if (Number.isSafeInteger(value) && value >= 1) setCells(index, { notifyFailureCooldownHours: value });
+                  }} /><span>hours</span></div>
+                <p className="settings-row-note">When every model fails, a notice goes to the chosen destination at most once per this many hours. Default · {defaultFailureNoticeHours} hours.</p></div>
+                <div className="cap-v2-aside">{revert("notifyFailureCooldownHours")}</div></div>
+            </More>
+            <ChannelTerminalRow label="Check before running">{base?.preflight ? checkNote
+              : <><strong>None.</strong> A check can be added in the agent folder; nothing here runs one.</>}</ChannelTerminalRow>
+          </div>}
+        </li>;
+      })}
+      {!environment && removed.map((row) => {
+        const name = String(row.cells.id ?? "Job");
+        const pause = pauseState(control, row.cells.id);
+        return <li className="cap-item" data-dirty key={row.handle}><div className="cap-item-row is-removed"><s>{name}</s><span>Removed</span>
+          <button id={`${id}-${row.handle}-restore`} type="button" className="settings-button cap-drawn" aria-label={`Restore ${name}`} disabled={disabled} onClick={() => {
+            const index = stored.indexOf(row), next = [...rows];
+            const before = next.findIndex(({ handle }) => stored.findIndex((entry) => entry.handle === handle) > index);
+            next.splice(before < 0 ? next.length : before, 0, { handle: row.handle, cells: {} }); persist(next); announce(`${name} restored.`); focus(row.handle, "open");
+          }}>Restore</button></div>
+          {pause === "paused" && <p className="settings-row-note cap-item-reason">Its pause stays recorded in Automations for this ID. A job added later with the same ID starts paused.</p>}</li>;
+      })}
+      {folder.map((row) => <LockedCronRow key={`folder:${row.runOnly ? "run" : "managed"}:${row.file ?? row.id}`} row={row} control={control} runOnly={row.runOnly === true} />)}
+    </ul>
+    {environment && <p className="settings-row-note cap-v2-reason"><strong>The job list is set by the environment.</strong> <code>MONO_AGENT_CRON_JOBS_JSON</code> replaces the jobs in the config file.{stored.length === 1 ? " The job written there is kept but not used." : stored.length > 1 ? ` The ${stored.length} jobs written there are kept but not used.` : ""} Folder jobs still run.</p>}
+    {runOnly.has("list") && <p className="settings-row-note cap-v2-reason"><strong>{shellList === "legacy" ? "Older single-job settings" : "Job list"}: this run only.</strong> {shellList === "environment" && !environment
+      // The managed start loads the config rows; only this shell's start replaces them.
+      ? <>A start from this shell uses the job list from <code>MONO_AGENT_CRON_JOBS_JSON</code> instead.</> : RUN_ONLY}</p>}
+    {runOnly.has("folder") && <p className="settings-row-note cap-v2-reason"><strong>Folder binding: this run only.</strong> {RUN_ONLY}</p>}
+    {runOnly.size > 0 && <p className="settings-row-note cap-v2-reason"><strong>Two starts read different jobs.</strong> Rows marked This run only are what a start from this shell uses; the other rows are what the next managed start uses. Both are checked.</p>}
+    {cron?.folder === "unavailable" && <p className="settings-row-note cap-v2-reason"><strong>Folder jobs could not be read.</strong> Run <code>mono-agent validate</code> in the agent folder.</p>}
+    {field.unavailable && !environment && !legacy && <p className="settings-row-note cap-v2-reason"><Reason text={reasons[field.unavailable.code]} />{field.saved.state === "oversized" && ` ${field.saved.count} entries retained.`}</p>}
+    <button id={`${id}-add-add`} type="button" className="settings-button is-ghost cap-drawn cap-add-trigger" disabled={disabled || rows.length >= SETTINGS_V2_MAX_ROWS}
+      aria-describedby={legacy ? `${id}-legacy` : undefined} onClick={() => {
+        const key = `new-${rows.length}`; persist([...rows, { cells: { enabled: true, timezone: "UTC" } }]); setOpened(key); announce(`Job added. ${rows.length + 1} jobs in the config file.`); focus(key, "id");
+      }}><Icon name="new" size={14} />Add job</button>
+    {legacy && !external.some(({ source }) => source === "legacy") && <p id={`${id}-legacy`} className="settings-row-note cap-v2-reason"><Reason text={reasons["cron-legacy"]} /></p>}
     <span className="sr-only" role="status">{announcement}</span>
   </section>;
 }
@@ -722,6 +959,7 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
       {"target" in unavailable && unavailable.target !== undefined && <button className="cap-revert" type="button" onClick={() => jump(unavailable.target!)}>Go to {unavailable.target === "memory" ? "Memory" : expandedTitles[unavailable.target]}</button>}</div>;
     const set = (next: SettingsV2Scalar | undefined) => editor.changeExpanded(id, next === undefined ? { kind: "unset", field: id } : { kind: "set", field: id, value: next });
     if (id === "providers") return <div key={id} id={controlId}><ProviderRows field={field} editor={editor} disabled={disabled} providerLink={providerLink} label={label} />{reason}</div>;
+    if (id === "cron.jobs") return <div id={controlId} key={id}><CronJobs field={field} snapshot={snapshot} editor={editor} catalog={catalog} label={label} locked={locked} describe={unavailable && helpId} /></div>;
     if (settingsV2Rows(kind)) return <div id={controlId} key={id}><Rows field={field} snapshot={snapshot} editor={editor} catalog={catalog} label={label} disabled={disabled} describe={unavailable && helpId} topicChats={all ? undefined : audience} slackChannels={channel === "slack" ? audience : undefined} />{reason}</div>;
     if (id === "tools.web.search.backend" || id === "tools.web.fetch.provider") return <div id={controlId} key={id}>
       <WebChain id={id} allowed={SETTINGS_V2_FIELDS[id][2].chain} selected={value === undefined ? id === "tools.web.search.backend" ? ["parallel", "ollama"] : ["local"] : strings(value)}
@@ -970,8 +1208,77 @@ const effectCopy = (label: string) => ({
   "channel-retention-changed": ["Webhook request status retention changes."],
   "webhook-run-limit-changed": ["The default Webhook run limit changes."],
   "telegram-poll-watchdog-changed": ["The Telegram polling watchdog changes."],
+  "trigger-schedule-changed": ["A scheduled job runs at a different time."],
+  "cron-override-retained": ["A pause or resume set in Automations stays recorded for a job ID."],
+  "preflight-armed": ["A job with a check before running can run.", "The check runs a command from the agent folder."],
+  "notification-destination-changed": ["Scheduled job results go to a different destination."],
+  "trigger-route-changed": ["A scheduled job uses a different model.", "Usage and cost can change with it."],
+  "trigger-volume-changed": ["The number of enabled scheduled jobs changes."],
   "other-config-restored": ["Undo also restores settings this page does not show.", "Check the file in the owner terminal if you need to see them."],
 } satisfies Record<SettingsV2Effect["code"], readonly [string, string?]>);
+const jobNames = (names: readonly string[] | undefined, count: number | undefined) => {
+  const listed = names ?? [];
+  const more = (count ?? listed.length) - listed.length;
+  return listed.length ? `${listed.join(", ")}${more > 0 ? ` and ${more} more` : ""}` : `${count ?? 0} jobs`;
+};
+/** Names a model through the loaded catalog, with the effort's display name. Unset is the agent's own model. */
+export function cronRouteLabel(label: string, { model, effort }: SettingsV2CronRoute, catalog?: SettingsCatalog): string {
+  const name = model === undefined ? `${label}’s model` : catalog?.labels.get(canonicalRef(model)) ?? model;
+  return effort === undefined ? name : `${name}, ${editorEffort(effort).toLowerCase()} effort`;
+}
+/** A chosen destination reads "Telegram −1001234500011" in a sentence; the list keeps its separator. */
+const chosenLabel = (label: string) => minus(label.replace(" · ", " "));
+const targetLabel = (target: SettingsV2CronTarget) => target.kind === "off" ? "Off" : target.kind === "inherited" ? "the inherited destination" : chosenLabel(target.label);
+/** Appended to a configured change when Automations' state could not be read. */
+const UNKNOWN = "Pause state unknown.";
+const moreJobs = (count: number | undefined, shown: number) => (count ?? shown) > shown ? ` And ${(count ?? shown) - shown} more.` : "";
+const cronEffect = (label: string, { code, count, names, schedules, targets, routes, override, removed, volume, pauseUnknown }: SettingsV2Effect, catalog?: SettingsCatalog): readonly [string, string?] => {
+  const jobs = jobNames(names, count), one = count === 1 && names?.length === 1 ? names[0]! : undefined;
+  const route = (value: SettingsV2CronRoute) => cronRouteLabel(label, value, catalog);
+  const unknownTail = pauseUnknown ? ` ${UNKNOWN}` : "";
+  switch (code) {
+    case "trigger-schedule-changed": {
+      const times = schedules === undefined ? `${jobs}.` : `${schedules.map(({ name, before, after }) => before!.timezone === after.timezone ? `${name}: ${after.expression} instead of ${before!.expression}, ${after.timezone}.`
+        : `${name}: ${after.expression}, ${after.timezone} instead of ${before!.expression}, ${before!.timezone}.`).join(" ")}${moreJobs(count, schedules.length)}`;
+      // Without Automations' state, the configured schedule changes; whether the job runs is not known.
+      if (pauseUnknown) return [one !== undefined || schedules?.length === 1 && count === 1 ? `${one ?? schedules![0]!.name} is set to run at a different time.` : "Scheduled jobs are set to run at different times.", `${times}${unknownTail}`];
+      return [count === 1 ? "A scheduled job runs at a different time." : "Scheduled jobs run at different times.", times];
+    }
+    case "cron-override-retained": {
+      const state = override === "paused" ? "pause" : override === "resumed" ? "resume" : "pause or resume";
+      return removed ? [`${one ?? jobs}’s ${state} from Automations stays recorded.`, `A job added later with ${one ? "this ID" : "these IDs"} picks it up. Nothing here clears it.`]
+        : [`${one ?? jobs} ${one ? "keeps" : "keep"} the ${state} set in Automations.`, override === "paused" ? "It stays paused until it is resumed there." : "The state set there wins over the config file."];
+    }
+    case "preflight-armed": return pauseUnknown ? [count === 1 ? "A job with a check may run." : "Jobs with a check may run.", `Pause state unknown. ${jobs}. The check runs a command from the agent folder.`]
+      : [count === 1 ? "A job with a check before running can run." : "Jobs with a check before running can run.", `${jobs}. The check runs a command from the agent folder.`];
+    case "interaction-starts-run": return pauseUnknown ? [count === 1 ? "A scheduled job may start work." : "Scheduled jobs may start work.", `${jobs}. Pause state unknown.`]
+      : [count === 1 ? "A scheduled job can start work." : "Scheduled jobs can start work.", `${jobs}.`];
+    case "notification-destination-changed": {
+      const single = targets?.length === 1 && count === 1 ? targets[0]! : undefined;
+      const set = pauseUnknown ? "are set to go" : "go";
+      if (single !== undefined) {
+        const { name, before, after } = single;
+        const went = before === undefined || before.kind === "off" ? "" : `They went to ${targetLabel(before)}.`;
+        if (after.kind === "off") return [`${name} results are no longer sent.`, `${went}${pauseUnknown ? `${went ? " " : ""}${UNKNOWN}` : ""}` || undefined];
+        if (after.kind === "inherited") return [`${name} results ${set} back to the inherited destination.`, `It is not pinned.${unknownTail}`];
+        return [`${name} results ${set} to a chosen destination.`, `${before === undefined || before.kind === "off" ? `${chosenLabel(after.label)}.` : `${chosenLabel(after.label)}, instead of ${targetLabel(before)}.`}${unknownTail}`];
+      }
+      return [`Scheduled job results ${set} to different destinations.`, `${targets === undefined ? `${jobs}.` : `${targets.map(({ name, before, after }) => after.kind === "off"
+        ? `${name}: no longer sent.${before === undefined || before.kind === "off" ? "" : ` It went to ${targetLabel(before)}.`}`
+        : `${name}: ${targetLabel(after)}${before === undefined || before.kind === "off" ? "" : `, instead of ${targetLabel(before)}`}.`).join(" ")}${moreJobs(count, targets.length)}`}${unknownTail}`];
+    }
+    case "trigger-route-changed": {
+      const single = routes?.length === 1 && count === 1 ? routes[0]! : undefined;
+      if (single !== undefined) return [`${single.name} ${pauseUnknown ? "is set to use" : "uses"} a different model.`, `${route(single.after)}${single.before === undefined ? "" : ` instead of ${route(single.before)}`}. Usage and cost can change with it.${unknownTail}`];
+      return [pauseUnknown ? "Scheduled jobs are set to use different models." : "Scheduled jobs use different models.", `${routes === undefined ? `${jobs}. Usage and cost can change with them.`
+        : `${routes.map(({ name, before, after }) => `${name}: ${route(after)}${before === undefined ? "" : ` instead of ${route(before)}`}.`).join(" ")}${moreJobs(count, routes.length)} Usage and cost can change with them.`}${unknownTail}`];
+    }
+    case "trigger-volume-changed": return volume === undefined ? ["The number of enabled scheduled jobs changes."]
+      : pauseUnknown ? [`${volume.after} ${volume.after === 1 ? "job" : "jobs"} set to run`, `instead of ${volume.before}. Pause state unknown, so Automations may still hold some.`]
+        : [volume.after > volume.before ? "More scheduled jobs run." : "Fewer scheduled jobs run.", `${volume.after} enabled instead of ${volume.before}.`];
+    default: return [SETTINGS_V2_EFFECT_TEXT[code]];
+  }
+};
 const channelEffect = (label: string, { channel, code, count, names, before, after, address, port, mb, retention, runLimit, pollWatchdog, label: parameter }: SettingsV2Effect, changes: readonly SettingsV2Change[]) => {
   const name = channel === undefined ? "Channel" : expandedTitles[channel];
   const socket = port === undefined ? undefined : port === 0 ? `${address ? `${address}, ` : ""}automatic port` : address ? `${address}, port ${port}` : `port ${port}`;
@@ -1027,8 +1334,8 @@ const channelEffect = (label: string, { channel, code, count, names, before, aft
     default: return [];
   }
 };
-export function SettingsEffects({ effects, label, changes = [], undo = false, basic }: { readonly label: string; readonly effects: readonly SettingsV2Effect[]; readonly changes?: readonly SettingsV2Change[]; readonly undo?: boolean;
-  readonly basic?: Partial<Record<keyof typeof headings, readonly ReactNode[]>> }) {
+export function SettingsEffects({ effects, label, changes = [], undo = false, basic, catalog }: { readonly label: string; readonly effects: readonly SettingsV2Effect[]; readonly changes?: readonly SettingsV2Change[]; readonly undo?: boolean;
+  readonly basic?: Partial<Record<keyof typeof headings, readonly ReactNode[]>>; readonly catalog?: SettingsCatalog }) {
   const copy = effectCopy(label);
   const count = effects.length + Object.values(basic ?? {}).reduce((sum, items) => sum + items.length, 0);
   if (!count) return null;
@@ -1043,8 +1350,8 @@ export function SettingsEffects({ effects, label, changes = [], undo = false, ba
         const lead = code === "ollama-credential-required" && strict === true ? "Web search is unavailable until a key is bound."
           : first === undefined ? copy[code][0] : `${code === "search-audience" ? "Search queries" : "Fetch URLs"} go to ${settingsV2WebBackendLabel(first)}${order!.length > 1 ? " first" : ""}.`;
         if (channel) {
-          const [title, detail] = channelEffect(label, effect, changes);
-          return <li key={`${code}:${channel}`}><strong>{title ?? lead}</strong>{detail ? ` ${detail}` : ""} <small>{expandedTitles[channel]}</small></li>;
+          const [title, detail] = channel === "cron" ? cronEffect(label, effect, catalog) : channelEffect(label, effect, changes);
+          return <li key={`${code}:${channel}:${effect.removed ? "removed" : ""}`}><strong>{title ?? lead}</strong>{detail ? ` ${detail}` : ""} <small>{expandedTitles[channel]}</small></li>;
         }
         return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map(settingsV2WebBackendLabel).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" || capability === "channels" ? "Config file" : expandedTitles[capability]}</small></li>;
       })}{basic?.[heading]?.map((row, i) => <li key={i}>{row}</li>)}</ul></div>;
@@ -1074,7 +1381,33 @@ export const expandedIssueText: Record<SettingsV2Issue["code"], string> = {
   "save-not-confirmed": "Token save not confirmed. Check the stored tokens before continuing.",
   "topic-chat": "Enter a valid chat ID. In Listed chats, the chat must be on the allowed list.",
   "thread-reply-needs-ack": "Set First reply before choosing Reply in thread.",
+  "invalid-schedule": "Check the schedule: five fields (minute, hour, day of month, month, day of week) and a time zone such as Europe/Rome or UTC.",
+  "duplicate-job": "Each job needs its own ID, including disabled jobs and jobs from the folder or the environment.",
+  "cron-legacy": "This job comes from the older single-job settings. Move it into the job list in the agent folder before adding jobs here.",
+  "cron-legacy-revealed": "Removing the last job would bring back the older single-job settings in the config file. Remove those in the agent folder first, or keep a job here.",
+  "destination-unavailable": "Choose Off or a listed destination. Inherited can’t be chosen again once changed.",
+  "destination-removed": "A job’s result goes to a chat or channel this review removes from the allowed list. Keep it listed or choose another destination.",
+  "cron-unknown-setting": "This job has settings the console doesn’t know. Edit it in the agent folder.",
+  "cron-start-rejected": "The next start would reject the job list. Check the jobs here and in the folder.",
+  "effort-unsupported": "Use an effort this job’s model supports, or the model’s default.",
 };
+const startRejections = {
+  "too-many-jobs": "it would load more jobs than the agent runs, with that folder’s jobs added",
+  "duplicate-job": "two of its jobs would share an ID",
+  "invalid": "a job there doesn’t load",
+} satisfies Record<NonNullable<SettingsV2Issue["reason"]>, string>;
+/** The refusal text for one issue, naming an unknown Cron key in code, or the start that would reject the job list. */
+export function expandedIssueContent(issue: SettingsV2Issue): ReactNode {
+  if (issue.code === "cron-unknown-setting" && issue.key !== undefined) return <>This job has settings the console doesn’t know (<code>{issue.key}</code>). Edit it in the agent folder.</>;
+  if (issue.code === "cron-start-rejected" && issue.start !== undefined && issue.reason !== undefined) {
+    return `${issue.start === "shell" ? "A start from this shell" : "The next managed start"} would reject the job list: ${startRejections[issue.reason]}.`;
+  }
+  if (issue.code === "unsafe-path" && issue.start !== undefined) {
+    return `${issue.start === "shell" ? "A start from this shell" : "The next managed start"} would refuse its scheduled jobs folder: it is missing or unsafe. Folders must be trusted and fit within 64 Markdown files, 64 KiB per file, and 1 MiB total.`;
+  }
+  if (issue.code === "destination-removed" && issue.field !== undefined && issue.field !== "cron.jobs") return "A scheduled job sends its result here, and this review removes it. Keep it listed or change that job’s destination.";
+  return expandedIssueText[issue.code];
+}
 function RowFacts({ row, catalog }: { readonly row: SettingsV2ModelRow; readonly catalog: SettingsCatalog }) {
   const facts = Object.entries(row.cells).filter(([key]) => !["name", "alias", "id"].includes(key));
   return <>{facts.map(([key, cell], index) => <span key={key}>{index > 0 && " · "}{key === "prompt" && typeof cell === "object" && "digest" in cell
@@ -1117,7 +1450,38 @@ function DefinitionDiff({ before, after, catalog }: { readonly before: readonly 
     })}</div>;
 }
 
-export function ExpandedDiff({ change, catalog }: { readonly change: SettingsV2Change; readonly catalog: SettingsCatalog }) {
+function CronDiff({ before, after, catalog, label }: { readonly before: readonly SettingsV2Row[]; readonly after: readonly SettingsV2Row[]; readonly catalog: SettingsCatalog; readonly label: string }) {
+  const id = (row: SettingsV2Row) => String(row.cells.id ?? "Job");
+  const prompt = (cell: unknown) => typeof cell === "object" && cell !== null && "bytes" in cell && "digest" in cell ? cell as { readonly bytes: number; readonly digest: string } : undefined;
+  const promptSize = (cell: unknown) => prompt(cell) === undefined ? "Not set" : `Written here, ${prompt(cell)!.bytes} bytes`;
+  const model = (cells: CronCells) => typeof cells.model === "string" ? catalog.labels.get(canonicalRef(cells.model)) ?? cells.model : `${label}’s model`;
+  const lines: readonly (readonly [string, (cells: CronCells) => string])[] = [
+    ["Scheduled", (cells) => cells.enabled === false ? "Off" : "On"],
+    ["Schedule", (cells) => cronSchedule(cells.expression, cells.timezone)],
+    ["Send the result to", destinationName],
+    ["Model", model],
+    ["Effort", (cells) => typeof cells.effort === "string" ? editorEffort(cells.effort) : "Provider default"],
+    ["Conversation", (cells) => typeof cells.conversationId === "string" ? cells.conversationId : "A new one for each run"],
+    ["Longest run", (cells) => runLimitDisplay(typeof cells.maxRunMs === "number" ? cells.maxRunMs : defaultCronRunMs)],
+    ["Failure notices", (cells) => `At most every ${typeof cells.notifyFailureCooldownHours === "number" ? cells.notifyFailureCooldownHours : defaultFailureNoticeHours} hours`],
+  ];
+  return <div className="cap-row-diff">
+    {before.filter((row) => !after.some((item) => id(item) === id(row))).map((row) => <div key={row.handle}><s>{id(row)}</s> · Removed</div>)}
+    {after.flatMap((row) => {
+      const prior = before.find((item) => id(item) === id(row));
+      if (!prior) return [<div key={row.handle}><strong>{id(row)}</strong> · Added <small>{cronSchedule(row.cells.expression, row.cells.timezone)} · {cronDestination(row.cells) === "off" ? "result off" : `result to ${destinationName(row.cells)}`} · {promptSize(row.cells.prompt)}</small></div>];
+      // Prompts compare by digest: a same-length replacement is still a change, and the text never shows.
+      const was = prompt(prior.cells.prompt), now = prompt(row.cells.prompt);
+      const promptLine = was?.digest === now?.digest ? null : was !== undefined && now !== undefined && was.bytes === now.bytes
+        ? <div className="cap-diff-line" key="Prompt"><strong>Prompt replaced · {now.bytes} bytes</strong></div>
+        : <div className="cap-diff-line" key="Prompt"><span className="cap-before">Prompt: {promptSize(prior.cells.prompt)}</span><span aria-hidden="true">→</span><strong>{promptSize(row.cells.prompt)}</strong></div>;
+      const shown = lines.flatMap(([name, show], index) => [...(index === 2 && promptLine ? [promptLine] : []),
+        ...(show(prior.cells) === show(row.cells) ? [] : [<div className="cap-diff-line" key={name}><span className="cap-before">{name}: {show(prior.cells)}</span><span aria-hidden="true">→</span><strong>{show(row.cells)}</strong></div>])]);
+      return shown.length ? [<div key={row.handle}><small>{id(row)}</small>{shown}</div>] : [];
+    })}
+  </div>;
+}
+export function ExpandedDiff({ change, catalog, label: agentLabel = "The agent" }: { readonly change: SettingsV2Change; readonly catalog: SettingsCatalog; readonly label?: string }) {
   const kind = SETTINGS_V2_FIELDS[change.field][2];
   if (["tools", "servers", "hosts", "folders"].includes(String(kind)) && change.before.state === "value" && change.after.state === "value") {
     const old = strings(change.before.value), next = strings(change.after.value);
@@ -1127,6 +1491,7 @@ export function ExpandedDiff({ change, catalog }: { readonly change: SettingsV2C
       {removed.map((item) => <li key={`remove:${item}`}><s>{item}</s> Removed</li>)}
     </ul>;
   }
+  if (change.field === "cron.jobs" && change.before.state !== "oversized" && change.after.state !== "oversized") return <CronDiff before={collection(change.before)} after={collection(change.after)} catalog={catalog} label={agentLabel} />;
   if (change.field === "providers" && change.before.state !== "oversized" && change.after.state !== "oversized") return <DefinitionDiff catalog={catalog} before={collection(change.before)} after={collection(change.after)} />;
   if (change.field === "telegram.pollWatchdogMs") {
     const named = (value: SettingsV2Value) => value.state === "unset" ? pollWatchdogDisplay(defaultPollWatchdogMs)

@@ -1,5 +1,5 @@
 import { parseSettingsV2Groups, parseSettingsV2Preview, parseSettingsV2RestartResult, parseSettingsV2Saved, parseSettingsV2Snapshot,
-  SETTINGS_V2_RESPONSE_BYTES, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2RestartInput, type SettingsV2SaveInput,
+  SETTINGS_V2_RESPONSE_BYTES, SETTINGS_V2_CRON_HEADER, SETTINGS_V2_CRON_HEADER_VALUE, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2RestartInput, type SettingsV2SaveInput,
 } from "@mono-agent/channel-operator/client";
 import { parseAgentSettingsSaveAndRestartResult, type AgentSettingsSaveAndRestartInput } from "@mono-agent/channel-operator/client";
 import {
@@ -454,7 +454,7 @@ export class OperatorClient {
       const read = operation === "read";
       const response = await this.request(`${this.baseUrl}/v2/agent-settings/${read ? input : operation}`, {
         method: read ? "GET" : "POST", headers: {
-          ...this.headers(!read), ...(operation !== "save" ? { [SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER]: "1" } : {}),
+          ...this.headers(!read), ...(operation !== "save" ? { [SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER]: "1", [SETTINGS_V2_CRON_HEADER]: SETTINGS_V2_CRON_HEADER_VALUE } : {}),
         }, signal: AbortSignal.timeout(35_000),
         ...(read ? {} : { body: JSON.stringify(input) }),
       }, codes);
@@ -468,7 +468,7 @@ export class OperatorClient {
       return read ? parseSettingsV2Snapshot(value) : operation === "preview" ? parseSettingsV2Preview(value) : parseSettingsV2Saved(value);
     } catch (error) {
       if (error instanceof WebConsoleError && codes.get(error.code) === error.status
-        && (operation !== "save" || ["agent_settings_conflict", "agent_settings_expired", "agent_settings_blocked", "agent_settings_unsupported", "agent_settings_invalid"].includes(error.code))) throw error;
+        && (operation !== "save" || ["agent_settings_conflict", "agent_settings_expired", "agent_settings_automations_changed", "agent_settings_blocked", "agent_settings_unsupported", "agent_settings_invalid"].includes(error.code))) throw error;
       const code = operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_unavailable";
       throw new WebConsoleError(code, AGENT_SETTINGS_ERRORS[code][1], AGENT_SETTINGS_ERRORS[code][0]);
     }

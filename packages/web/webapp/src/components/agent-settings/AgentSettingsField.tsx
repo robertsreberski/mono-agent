@@ -68,11 +68,13 @@ export function SelectWrap({ children }: { readonly children: ReactNode }) {
   return <label className="cap-tap" onClick={activateBand}>{children}<Icon className="cap-select-chevron" name="arrow-down" size={14} /></label>;
 }
 
-export function RoutePicker({ catalog, used, route, onModel, onEffort, onContext, disabled, label, invalid, descriptionId, add }: {
+export function RoutePicker({ catalog, used, route, onModel, onEffort, onContext, disabled, label, invalid, descriptionId, add, id, empty }: {
   readonly catalog: SettingsCatalog; readonly used: ReadonlyMap<string, string>; readonly route?: AgentSettingsRoute;
   readonly onModel: (model: string) => void; readonly onEffort?: ((effort: AgentSettingsEffort | undefined) => void) | undefined;
   readonly onContext?: ((context: boolean | undefined) => void) | undefined;
   readonly disabled: boolean; readonly label: string; readonly invalid?: boolean; readonly descriptionId?: string; readonly add?: boolean;
+  /** The trigger's ID, for a visible label; and what an unset route means, instead of "Select model". */
+  readonly id?: string; readonly empty?: string;
 }) {
   const ref = route?.model ?? "";
   const key = canonicalRef(route?.canonical ?? ref);
@@ -91,7 +93,8 @@ export function RoutePicker({ catalog, used, route, onModel, onEffort, onContext
     effort={effort ?? ""} context1M={route?.context1M ?? null} onValueChange={(next) => { if (next !== ref) onModel(next); }}
     onEffortChange={(next) => { if (next === "" || pickableEffort(next)) onEffort?.(next || undefined); }} disabled={disabled}
     agentProviders={catalog.providers} {...(current === undefined && ref && catalog.status === "current" ? { badge: "custom" as const } : {})}
-    editor={{ label, catalog: catalog.status, add, invalid, descriptionId, ...(onContext === undefined ? {} : { onContextChange: (choice) => onContext(choice ?? undefined) }) }} />;
+    editor={{ label, catalog: catalog.status, add, invalid, descriptionId, ...(id === undefined ? {} : { id }), ...(empty === undefined ? {} : { empty }),
+      ...(onContext === undefined ? {} : { onContextChange: (choice) => onContext(choice ?? undefined) }) }} />;
 }
 
 const applicabilityText = {

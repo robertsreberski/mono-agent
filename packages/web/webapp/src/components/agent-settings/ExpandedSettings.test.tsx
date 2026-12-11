@@ -81,3 +81,120 @@ it("shows the zero Telegram polling watchdog as Off in Review, its effect and In
   expect(screen.getByText("Polling watchdog: Off")).toBeVisible();
   expect(screen.queryByText(/Saved:/u)).toBeNull();
 });
+
+it("reviews Scheduled jobs with named values, readable units and no prompt text", () => {
+  const job = (cells: SettingsV2Row["cells"]): SettingsV2Row => ({ handle: String(cells.id), cells: { prompt: { bytes: 212, digest: "123456789abc" }, ...cells } });
+  const brief = job({ id: "morning-brief", expression: "0 7 * * 1-5", timezone: "Europe/Rome", notify: true });
+  const labelled: SettingsCatalog = { ...catalog, labels: new Map([["harbor:deep", "Harbor Deep"]]) };
+  render(<>
+    <ExpandedDiff catalog={labelled} label="Atlas" change={{ field: "cron.jobs", before: value([brief, job({ id: "seed-order", expression: "0 10 1 * *" })]),
+      after: value([{ ...brief, cells: { ...brief.cells, expression: "30 6 * * 1-5", notifyConversationId: "telegram:-1001234500011", maxRunMs: 600000, model: "harbor:deep", effort: "xhigh" } },
+        job({ id: "harbor-digest", expression: "0 9 * * 1", timezone: "UTC" })]) }} />
+    <SettingsEffects label="Atlas" catalog={labelled} effects={[
+      { code: "trigger-schedule-changed", channel: "cron", count: 1, schedules: [{ name: "morning-brief", before: { expression: "0 7 * * 1-5", timezone: "Europe/Rome" }, after: { expression: "30 6 * * 1-5", timezone: "Europe/Rome" } }] },
+      { code: "cron-override-retained", channel: "cron", count: 1, names: ["seed-order"], override: "paused", removed: true },
+      { code: "notification-destination-changed", channel: "cron", count: 1, targets: [{ name: "morning-brief", before: { kind: "inherited" }, after: { kind: "chosen", label: "Telegram · -1001234500011" } }] },
+      { code: "trigger-route-changed", channel: "cron", count: 1, routes: [{ name: "morning-brief", before: {}, after: { model: "harbor:deep", effort: "high" } }] },
+      { code: "trigger-volume-changed", channel: "cron", volume: { before: 1, after: 2 } },
+    ]} />
+  </>);
+  expect(screen.getByText("seed-order").tagName).toBe("S");
+  expect(screen.getByText("harbor-digest").tagName).toBe("STRONG");
+  // An added job's facts say "result off", never a bare Off that reads as the job being off.
+  expect(screen.getByText(/0 9 \* \* 1 · UTC · result off · Written here, 212 bytes/u)).toBeVisible();
+  expect(screen.getByText("Schedule: 0 7 * * 1-5 · Europe/Rome")).toBeVisible();
+  expect(screen.getByText("30 6 * * 1-5 · Europe/Rome", { selector: "strong" })).toBeVisible();
+  expect(screen.getByText("Send the result to: Inherited")).toBeVisible();
+  expect(screen.getByText("Telegram · −1001234500011", { selector: "strong" })).toBeVisible();
+  expect(screen.getByText("Model: Atlas’s model")).toBeVisible();
+  expect(screen.getByText("Harbor Deep", { selector: "strong" })).toBeVisible();
+  expect(screen.getByText("Effort: Provider default")).toBeVisible();
+  expect(screen.getByText("Extra high", { selector: "strong" })).toBeVisible();
+  expect(screen.getByText("Longest run: 20 minutes")).toBeVisible();
+  expect(screen.getByText("10 minutes", { selector: "strong" })).toBeVisible();
+  expect(screen.getByText("A scheduled job runs at a different time.")).toBeVisible();
+  expect(screen.getByText(/morning-brief: 30 6 \* \* 1-5 instead of 0 7 \* \* 1-5, Europe\/Rome\./u)).toBeVisible();
+  expect(screen.getByText("seed-order’s pause from Automations stays recorded.")).toBeVisible();
+  expect(screen.getByText("morning-brief results go to a chosen destination.")).toBeVisible();
+  expect(screen.getByText(/Telegram −1001234500011, instead of the inherited destination\./u)).toBeVisible();
+  expect(screen.getByText(/Harbor Deep, high effort instead of Atlas’s model\. Usage and cost/u)).toBeVisible();
+  expect(screen.getByText("More scheduled jobs run.")).toBeVisible();
+  expect(screen.getAllByText("Scheduled jobs", { selector: "small" })).toHaveLength(5);
+  expect(document.body.textContent).not.toMatch(/123456789abc|harbor:deep|ms\b/u);
+});
+
+it("shows a same-length prompt replacement by its digest, never its text", () => {
+  const job = (digest: string): SettingsV2Row => ({ handle: "brief", cells: { id: "morning-brief", expression: "0 7 * * 1-5", prompt: { bytes: 212, digest } } });
+  const { container, rerender } = render(<ExpandedDiff catalog={catalog} change={{ field: "cron.jobs", before: value([job("123456789abc")]), after: value([job("abcdef012345")]) }} />);
+  expect(screen.getByText("Prompt replaced · 212 bytes")).toBeVisible();
+  expect(container.textContent).not.toMatch(/123456789abc|abcdef012345/u);
+  rerender(<ExpandedDiff catalog={catalog} change={{ field: "cron.jobs", before: value([job("123456789abc")]), after: value([job("123456789abc")]) }} />);
+  expect(screen.queryByText(/Prompt/u)).toBeNull();
+});
+
+it("words destination changes for Off, a new job, Inherited and several jobs", () => {
+  const target = (name: string, after: { kind: "off" } | { kind: "inherited" } | { kind: "chosen"; label: string }, before?: { kind: "off" } | { kind: "inherited" } | { kind: "chosen"; label: string }) => ({ name, after, ...(before === undefined ? {} : { before }) });
+  const chat = { kind: "chosen" as const, label: "Telegram · -1001234500011" };
+  render(<>
+    {[[target("morning-brief", { kind: "off" }, chat)], [target("harbor-digest", chat)], [target("seed-order", { kind: "inherited" }, chat)]].map((targets, i) =>
+      <SettingsEffects key={i} label="Atlas" effects={[{ code: "notification-destination-changed", channel: "cron", count: 1, targets }]} />)}
+    <SettingsEffects label="Atlas" effects={[{ code: "notification-destination-changed", channel: "cron", count: 5, targets: [target("morning-brief", { kind: "off" }, chat), target("harbor-digest", chat, { kind: "inherited" }), target("seed-order", chat)] }]} />
+  </>);
+  expect(screen.getByText("morning-brief results are no longer sent.")).toBeVisible();
+  expect(screen.getByText(/They went to Telegram −1001234500011\./u)).toBeVisible();
+  expect(screen.getByText("harbor-digest results go to a chosen destination.").parentElement).not.toHaveTextContent("instead of");
+  expect(screen.getByText("seed-order results go back to the inherited destination.").parentElement).toHaveTextContent("It is not pinned.");
+  expect(screen.getByText("Scheduled job results go to different destinations.").parentElement).toHaveTextContent(
+    "morning-brief: no longer sent. It went to Telegram −1001234500011. harbor-digest: Telegram −1001234500011, instead of the inherited destination. seed-order: Telegram −1001234500011. And 2 more.");
+});
+
+it("qualifies counts and checks when Automations' state is unknown", () => {
+  render(<SettingsEffects label="Atlas" effects={[
+    { code: "preflight-armed", channel: "cron", count: 1, names: ["seed-order"], pauseUnknown: true },
+    { code: "interaction-starts-run", channel: "cron", count: 1, names: ["seed-order"], pauseUnknown: true },
+    { code: "trigger-volume-changed", channel: "cron", volume: { before: 1, after: 2 }, pauseUnknown: true },
+  ]} />);
+  expect(screen.getByText("A job with a check may run.").parentElement).toHaveTextContent("Pause state unknown.");
+  expect(screen.getByText("A scheduled job may start work.").parentElement).toHaveTextContent("Pause state unknown.");
+  expect(screen.getByText("2 jobs set to run").parentElement).toHaveTextContent("2 jobs set to run instead of 1. Pause state unknown, so Automations may still hold some.");
+  expect(document.body.textContent).not.toMatch(/can run|More scheduled jobs run|enabled instead/u);
+});
+
+it("describes schedules, destinations and models as configured changes when Automations' state is unknown", () => {
+  const schedule = { expression: "0 7 * * 1-5", timezone: "Europe/Rome" };
+  const chat = { kind: "chosen" as const, label: "Telegram · -1001234500011" };
+  render(<>
+    <SettingsEffects label="Atlas" effects={[
+      { code: "trigger-schedule-changed", channel: "cron", count: 1, schedules: [{ name: "morning-brief", before: schedule, after: { ...schedule, expression: "30 6 * * 1-5" } }], pauseUnknown: true },
+      { code: "notification-destination-changed", channel: "cron", count: 1, targets: [{ name: "morning-brief", before: { kind: "off" }, after: chat }], pauseUnknown: true },
+      { code: "trigger-route-changed", channel: "cron", count: 1, routes: [{ name: "morning-brief", after: { model: "harbor:deep" } }], pauseUnknown: true },
+    ]} />
+    <SettingsEffects label="Atlas" effects={[
+      { code: "trigger-schedule-changed", channel: "cron", count: 2, pauseUnknown: true },
+      { code: "notification-destination-changed", channel: "cron", count: 2, pauseUnknown: true },
+      { code: "trigger-route-changed", channel: "cron", count: 2, pauseUnknown: true },
+    ]} />
+  </>);
+  expect(screen.getByText("morning-brief is set to run at a different time.").parentElement).toHaveTextContent("morning-brief: 30 6 * * 1-5 instead of 0 7 * * 1-5, Europe/Rome. Pause state unknown.");
+  expect(screen.getByText("morning-brief results are set to go to a chosen destination.").parentElement).toHaveTextContent("Telegram −1001234500011. Pause state unknown.");
+  expect(screen.getByText("morning-brief is set to use a different model.").parentElement).toHaveTextContent("Pause state unknown.");
+  expect(screen.getByText("Scheduled jobs are set to run at different times.").parentElement).toHaveTextContent("Pause state unknown.");
+  expect(screen.getByText("Scheduled job results are set to go to different destinations.").parentElement).toHaveTextContent("Pause state unknown.");
+  expect(screen.getByText("Scheduled jobs are set to use different models.").parentElement).toHaveTextContent("Pause state unknown.");
+  expect(document.body.textContent).not.toMatch(/runs at a different|results go to|uses a different|jobs use different/u);
+});
+
+it("names the start that would reject the job list, and why", async () => {
+  const { expandedIssueContent } = await import("./ExpandedSettings");
+  expect(expandedIssueContent({ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "too-many-jobs" }))
+    .toBe("A start from this shell would reject the job list: it would load more jobs than the agent runs, with that folder’s jobs added.");
+  expect(expandedIssueContent({ code: "cron-start-rejected", field: "cron.jobs", start: "managed", reason: "duplicate-job" }))
+    .toBe("The next managed start would reject the job list: two of its jobs would share an ID.");
+  expect(expandedIssueContent({ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "invalid" }))
+    .toBe("A start from this shell would reject the job list: a job there doesn’t load.");
+  // A folder trust failure in one start names that start; otherwise the plain refusal.
+  expect(expandedIssueContent({ code: "unsafe-path", field: "cron.jobs", start: "managed" }))
+    .toBe("The next managed start would refuse its scheduled jobs folder: it is missing or unsafe. Folders must be trusted and fit within 64 Markdown files, 64 KiB per file, and 1 MiB total.");
+  expect(expandedIssueContent({ code: "unsafe-path", field: "cron.jobs", start: "shell" })).toMatch(/^A start from this shell would refuse its scheduled jobs folder/u);
+  expect(expandedIssueContent({ code: "unsafe-path" })).toMatch(/^A path is missing or unsafe\./u);
+});

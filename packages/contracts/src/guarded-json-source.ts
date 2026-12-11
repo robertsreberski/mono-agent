@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, readFile, realpath, rename, unlink } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { snapshot, unchanged, privateTemp, protectBackup } from "./settings-json-files.js";
+import { snapshot, unchanged, privateTemp, protectBackup, sameStagedFile, stagedTemp } from "./settings-json-files.js";
 import { syncDirectory } from "./sync-directory.js";
 import { withSettingsJsonLock } from "./settings-json-lock.js";
 export { withSettingsJsonLock } from "./settings-json-lock.js";
@@ -14,6 +14,13 @@ export interface GuardedSettingsJsonWrite {
   readonly validate: (candidate: SettingsJson, candidatePath: string) => Promise<void>;
   /** Synchronous dependency check immediately before publication, including Undo. */
   readonly assertBeforePublish?: () => void;
+  /**
+   * Asynchronous evidence check under the writer lock, for state another
+   * writer owns. The config, the backup slot and the folder are checked again
+   * after it, before the rename. That writer is not coordinated: a change it
+   * makes between this check and the rename is a race with no timing bound.
+   */
+  readonly verifyBeforePublish?: () => Promise<void>;
   /** Opt-in commit fence. Cancellation before the last rename rolls back the staged backup. */
   readonly commit?: {
     readonly signal: AbortSignal;
@@ -77,9 +84,18 @@ export async function writeGuardedSettingsJson(
         await guard.commit?.beforeBackup?.({ version: resultHash, backupDigest });
         guard.commit?.signal.throwIfAborted();
       }
-      const backupTemp = await privateTemp(path, backup);
+      const staged = await stagedTemp(path, backup);
+      const backupTemp = staged.path;
       try { await unchanged(backupPath, backupBefore); await rename(backupTemp, backupPath); }
       finally { await unlink(backupTemp).catch(() => undefined); }
+      // The slot is this transaction's only while it is still the inode it
+      // staged, with the bytes it wrote: identical bytes from another writer
+      // are not ownership.
+      const ownsSlot = async () => {
+        const slot = await snapshot(backupPath).catch(() => undefined);
+        // Identity last: a replacement before or during the read shows here.
+        return slot !== undefined && slot.bytes.equals(Buffer.from(backup)) && await sameStagedFile(backupPath, staged.identity);
+      };
       let published = false;
       try {
         await assertDirectory();
@@ -87,6 +103,13 @@ export async function writeGuardedSettingsJson(
         // Check immediately before rename. Uncooperative editors can still race this
         // final await; the .bak envelope retains the prior bytes for recovery.
         const fileIdentity = guard.commit === undefined ? undefined : await lstat(temp, { bigint: true });
+        if (guard.verifyBeforePublish !== undefined) {
+          await guard.verifyBeforePublish();
+          // Terminal editors do not take the lock: check every file again after the await.
+          await assertDirectory();
+          await unchanged(path, before);
+          if (!await ownsSlot()) conflict();
+        }
         guard.commit?.signal.throwIfAborted();
         guard.assertBeforePublish?.();
         guard.commit?.beforePublish?.();
@@ -103,16 +126,25 @@ export async function writeGuardedSettingsJson(
         // bytes no file ever had. Once the rename commits, the new envelope
         // stays: the published config keeps its matching Undo slot.
         if (!published) {
+          let restoreTemp: string | undefined;
           try {
-            if (backupBefore === undefined) {
+            // Stage the prior slot's copy first, so the ownership check is the
+            // last step before the slot is replaced or deleted. Roll back only
+            // a slot this transaction still owns; one another writer changed
+            // or replaced is left as found and reported here. Terminal editors
+            // do not take the lock: a write between this final check and the
+            // rename or unlink is a remaining race with no timing guarantee.
+            if (backupBefore !== undefined) restoreTemp = await privateTemp(path, backupBefore.bytes);
+            if (!await ownsSlot()) {
+              try { guard.log?.("Configuration save refused; the backup slot changed outside this save and was left as found."); } catch { /* diagnostic only */ }
+            } else if (restoreTemp === undefined) {
               await unlink(backupPath).catch(() => undefined);
             } else {
-              const restoreTemp = await privateTemp(path, backupBefore.bytes);
-              try { await rename(restoreTemp, backupPath); }
-              finally { await unlink(restoreTemp).catch(() => undefined); }
+              await rename(restoreTemp, backupPath);
             }
             await syncDirectory(directoryPath);
           } catch { /* Best effort: the throw below reports the save failure. */ }
+          finally { if (restoreTemp !== undefined) await unlink(restoreTemp).catch(() => undefined); }
         }
         throw error;
       }
@@ -241,6 +273,13 @@ export async function restoreGuardedSettingsJson(
       await assertDirectory();
       await unchanged(path, before);
       await unchanged(backupPath, backupBefore);
+      if (guard.verifyBeforePublish !== undefined) {
+        await guard.verifyBeforePublish();
+        // Terminal editors do not take the lock: check every file again after the await.
+        await assertDirectory();
+        await unchanged(path, before);
+        await unchanged(backupPath, backupBefore);
+      }
       // Publish first: a failed rename leaves the config and the slot
       // untouched, so Undo stays usable and the failure is a definite
       // refusal, never an uncertain outcome.

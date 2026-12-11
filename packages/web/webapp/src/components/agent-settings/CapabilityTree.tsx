@@ -101,6 +101,9 @@ function Field({ field, control }: { readonly field: CapabilityField; readonly c
   if ((field.disposition === "setting" || field.disposition === "expanded") && control != null) return control;
   if (field.disposition === "action" || field.disposition === "credential") {
     // The existing controls own their labels, preview/status and form lifecycle.
+    // Run now and pause names its row, so "Active" never reads as the jobs' state.
+    if (control != null && field.value === "cron-controls") return <div className="cap-field" data-slot={field.id}>
+      <div className="cap-field-key">{field.label}</div><div className="cap-field-value">{control}</div></div>;
     return control == null ? null : <div className="cap-field cap-field-control" data-slot={field.id}>{control}</div>;
   }
   return <div className="cap-field" data-slot={field.id}>
@@ -181,7 +184,7 @@ export function CapabilityTree({ agent, groups, expansion = emptyExpansion, onOp
                       open={expansion[`capability-${node.disclosure.id}`] ?? node.disclosure.rollup !== undefined} onOpen={onOpen}>
                       {node.disclosure.fields.map(field => <Field key={field.id} field={field} control={control(node, field)} />)}
                     </Disclosure>}
-                    {node.links && <div className="cap-links">{node.links.map(leaf => <span key={leaf}>{link?.(leaf, links[leaf]) ?? links[leaf]}</span>)}</div>}
+                    {node.links && <div className="cap-links">{node.linksNote && <p className="settings-row-note">{node.linksNote}</p>}{node.links.map(leaf => <span key={leaf}>{link?.(leaf, links[leaf]) ?? links[leaf]}</span>)}</div>}
                     {node.guide && <ManualSetup key={agent.generation ?? "unknown"} node={node} open={expansion[`${id}-manual`] ?? false} onOpen={onOpen} />}
                   </div>
                 </Disclosure>

@@ -18,7 +18,7 @@ type Base = { readonly generation: string | undefined; readonly snapshot: AgentS
 interface Draft { readonly source: string; readonly base: Base; readonly values: DraftEdits; readonly expanded?: ExpandedEdits }
 type ExpandedEdits = Partial<Record<SettingsV2Edit["field"], SettingsV2Edit>>;
 interface Flight { readonly expanded?: true; readonly generation: string | undefined; readonly intent: AgentSettingsIntent["kind"]; readonly changes: readonly AgentSettingsChange[]; readonly draft?: Draft; readonly refreshed?: true }
-type Notice = "stale" | "expired" | "refused" | "offline";
+type Notice = "stale" | "expired" | "refused" | "offline" | "automations";
 type ReconciliationIntent = Extract<SettingsV2Intent, { kind: "credential-reconcile" }>;
 export type ReviewState = { readonly reconciliation?: ReconciliationIntent | undefined } & (
   | { readonly mode: "checking" | Notice; readonly intent: AgentSettingsIntent["kind"] }
@@ -27,6 +27,9 @@ const countDraft = (draft: Draft | undefined) => Object.keys(draft?.values ?? {}
 const draftKeys = (draft: Draft | undefined) => Object.values(draft?.expanded ?? {}).filter((edit): edit is SettingsV2Edit => edit !== undefined);
 const draftMatches = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const groupSet = (groups: readonly SettingsV2Group[] | undefined) => (groups ?? []).join(",");
+/** Scheduled jobs are advertised apart from the groups older consoles read. */
+const settingsGroups = (agent: Pick<AgentSummary, "agentSettingsV2Groups" | "agentSettingsV2Cron"> | null | undefined): SettingsV2Group[] | undefined =>
+  agent?.agentSettingsV2Groups === undefined ? undefined : [...agent.agentSettingsV2Groups, ...(agent.agentSettingsV2Cron ? ["cron" as const] : [])];
 type GroupFailure = "unavailable" | "too-large" | "changed";
 type Snapshot = Base & { readonly source: string; readonly groupFailures: Partial<Record<SettingsV2Group, GroupFailure>> };
 
@@ -90,7 +93,7 @@ function withDraft(drafts: ReadonlyMap<string, Draft>, source: string, next: Dra
 /** One workspace draft per source; uncertainty is separately retained by source, not a replay queue. */
 export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, active: boolean, source = agent?.sourceId) {
   const generation = agent?.generation;
-  const groupKey = groupSet(agent?.agentSettingsV2Groups);
+  const groupKey = groupSet(settingsGroups(agent));
   const hasBasic = agent?.agentSettingsVersion === 1;
   const canSubmit = agent?.status === "online" && (agent.agentSettingsVersion === 1 || groupKey.length > 0);
   const owner = useRef({ source, generation, canSubmit, active, groupKey, hasBasic });
@@ -274,7 +277,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       const useV2 = !hasBasic || (rawIntent !== "edit" ? Boolean(current.groups?.length)
         : draftKeys(draft).length > 0 || (Boolean(current.groups?.length) && Object.keys(current.groupFailures).length === 0));
       // Advertised groups negotiate the wire format even if a snapshot read failed.
-      const groups = agent?.agentSettingsV2Groups;
+      const groups = settingsGroups(agent);
       const extended = useV2 ? await api.previewAgentSettingsV2(source, { version: 2, revision, process,
         ...(groups === undefined ? {} : { groups }),
         intent: rawIntent === "edit" ? { kind: "edit", edits: draftKeys(draft), basic } : typeof rawIntent === "string" ? { kind: rawIntent } : rawIntent }) : undefined;
@@ -332,7 +335,9 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       setSettled((previous) => previous + 1);
       if (compound === undefined || sameOwner(source, generation)) await load();
     } catch (error) {
-      const mode = error instanceof ApiError ? { agent_settings_conflict: "stale", agent_settings_expired: "expired", agent_settings_blocked: "refused", agent_settings_unsupported: "refused", agent_settings_invalid: "refused" }[error.code ?? ""] as Notice | undefined : undefined;
+      const mode = error instanceof ApiError ? { agent_settings_conflict: "stale", agent_settings_expired: "expired", agent_settings_automations_changed: "automations", agent_settings_blocked: "refused", agent_settings_unsupported: "refused", agent_settings_invalid: "refused" }[error.code ?? ""] as Notice | undefined : undefined;
+      // Automations' state changed, not the file: refresh the projection in place, keeping the edits.
+      if (mode === "automations" && sameOwner(source, generation)) void load();
       if (mode === undefined || !sameOwner(source, generation)) settleUnknown();
       else if (owner.current.source === source) setReview({ mode, intent: result.intent, reconciliation });
       else clearSaving();
@@ -342,10 +347,11 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   const ownReview = review?.mode === "saving" && savingSource !== source ? undefined : review;
   const groups = (draft?.base.groups ?? view?.groups ?? []).filter(({ group }) => current?.groupFailures[group] === undefined).map((baseline) => {
     // A bearer write does not touch the draft's config revision. Refresh live
-    // listener evidence and dotenv ownership in place, but never rebase edits
-    // onto a different config revision or a different process generation.
+    // listener evidence and dotenv ownership in place, and Automations' pause
+    // state for Scheduled jobs, but never rebase edits onto a different config
+    // revision or a different process generation.
     const group = current?.groups?.find(({ group, revision }) => group === baseline.group && revision === baseline.revision);
-    return isSettingsV2Listener(baseline.group) && !drift && group !== undefined ? group : baseline;
+    return (isSettingsV2Listener(baseline.group) || baseline.group === "cron") && !drift && group !== undefined ? group : baseline;
   });
   return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, groups,
     groupFailures: current?.groupFailures ?? {}, expandedUnavailable, undo: current?.groups?.[0]?.undo ?? current?.snapshot.undo, expanded, expandedIssues, changeExpanded, changes, count, discardableCount, reloadLossRisk, drift, issues, review: ownReview,

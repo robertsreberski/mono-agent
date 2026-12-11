@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile, stat, chmod, symlink, link, readdir } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rename, rm, writeFile, stat, chmod, symlink, link, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -37,6 +37,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         }
       }
       const handle = await fs.open(...args);
+      // A terminal write to the backup slot once rollback has staged and synced its copy.
+      if (failures.stage === "rollback-staged" && String(args[0]).includes(".mono-agent-") && String(args[0]).endsWith(".tmp")) {
+        failures.stage = "";
+        const config = String(args[0]).slice(0, String(args[0]).indexOf(".mono-agent-"));
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => { await sync(); await fs.writeFile(`${config}.bak`, '{"manual":true}'); };
+      }
       if (failures.stage === "released-owner" && String(args[0]).includes(".write-lock/owner-")) {
         failures.stage = "";
         await fs.unlink(String(args[0]));
@@ -379,4 +386,102 @@ it("reports exact guarded publication evidence if directory fsync fails after co
   const digest = async (path: string) => createHash("sha256").update(await readFile(path)).digest("hex");
   const { dev, ino } = await stat(f.path, { bigint: true });
   expect(onPublished).toHaveBeenCalledExactlyOnceWith({ version: await digest(f.path), backupDigest: await digest(`${f.path}.bak`), fileIdentity: { dev, ino } });
+});
+
+it("checks the config and backup again after the asynchronous publication hook, for Save and restore", async () => {
+  const { readSettingsJsonBackup, restoreGuardedSettingsJson } = await import("../guarded-json-source.js");
+  const terminal = '{"manual":true}';
+  // A terminal editor does not take the lock; its write during the hook is never
+  // overwritten, and a refused Save never rolls back a backup slot it no longer owns.
+  for (const prior of [false, true] as const) {
+    for (const target of ["config", "backup"] as const) {
+      const f = await fixture();
+      const version = prior ? (await writeSettingsJson({ path: f.path, patch: { first: true }, guarded: { expectedVersion: f.version, validate: async () => {} } })).version : f.version;
+      const before = await readFile(f.path, "utf8");
+      const slot = prior ? await readFile(`${f.path}.bak`, "utf8") : undefined;
+      const log = vi.fn();
+      const edit = async () => { await writeFile(target === "config" ? f.path : `${f.path}.bak`, terminal); };
+      await expect(writeSettingsJson({ path: f.path, patch: { added: true }, guarded: { expectedVersion: version, validate: async () => {}, verifyBeforePublish: edit, log } }))
+        .rejects.toMatchObject({ code: "config_conflict" });
+      expect(await readFile(f.path, "utf8")).toBe(target === "config" ? terminal : before);
+      if (target === "backup") {
+        expect(await readFile(`${f.path}.bak`, "utf8")).toBe(terminal);
+        expect(log).toHaveBeenCalledWith("Configuration save refused; the backup slot changed outside this save and was left as found.");
+      } else if (slot === undefined) await expect(stat(`${f.path}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
+      else expect(await readFile(`${f.path}.bak`, "utf8")).toBe(slot);
+    }
+    // Identical bytes are not ownership: a terminal writer atomically replaces
+    // the slot with a copy of this save's own envelope, or rewrites it in place.
+    // Whether the save then refuses at the recheck or its hook fails, that
+    // writer's file survives.
+    for (const [inPlace, fails] of [[false, false], [false, true], [true, true]] as const) {
+      const f = await fixture();
+      const version = prior ? (await writeSettingsJson({ path: f.path, patch: { first: true }, guarded: { expectedVersion: f.version, validate: async () => {} } })).version : f.version;
+      const before = await readFile(f.path, "utf8");
+      const log = vi.fn();
+      let replaced: { ino: number; bytes: string } | undefined;
+      const replace = async () => {
+        const bytes = await readFile(`${f.path}.bak`, "utf8");
+        if (inPlace) { await new Promise((done) => setTimeout(done, 5)); await writeFile(`${f.path}.bak`, bytes); }
+        else { await writeFile(`${f.path}.bak.terminal`, bytes, { mode: 0o600 }); await rename(`${f.path}.bak.terminal`, `${f.path}.bak`); }
+        replaced = { ino: (await stat(`${f.path}.bak`)).ino, bytes };
+        if (fails) throw new Error("fictional hook failure");
+      };
+      await expect(writeSettingsJson({ path: f.path, patch: { added: true }, guarded: { expectedVersion: version, validate: async () => {}, verifyBeforePublish: replace, log } }))
+        .rejects.toThrow(fails ? "fictional hook failure" : "Configuration changed");
+      expect(await readFile(f.path, "utf8")).toBe(before);
+      expect((await stat(`${f.path}.bak`)).ino).toBe(replaced!.ino);
+      expect(await readFile(`${f.path}.bak`, "utf8")).toBe(replaced!.bytes);
+      expect(log).toHaveBeenCalledWith("Configuration save refused; the backup slot changed outside this save and was left as found.");
+    }
+  }
+  for (const target of ["config", "backup"] as const) {
+    const f = await fixture();
+    const saved = await writeSettingsJson({ path: f.path, patch: { added: true }, guarded: { expectedVersion: f.version, validate: async () => {} } });
+    const backup = await readSettingsJsonBackup(f.path);
+    if (backup.status !== "ok") throw new Error("Expected an undoable backup slot.");
+    const slot = await readFile(`${f.path}.bak`, "utf8");
+    const changed = slot.replace("\n", " \n");
+    const edit = async () => { await writeFile(target === "config" ? f.path : `${f.path}.bak`, target === "config" ? terminal : changed); };
+    await expect(restoreGuardedSettingsJson(f.path, Buffer.from(backup.backup.previousBase64, "base64"), { expectedVersion: saved.version, validate: async () => {}, verifyBeforePublish: edit }))
+      .rejects.toMatchObject({ code: "config_conflict" });
+    expect(await readFile(f.path, "utf8")).toBe(target === "config" ? terminal : JSON.stringify({ unrelated: { keep: true }, credential: "fictional-inline-value", added: true }, null, 2) + "\n");
+    expect(await readFile(`${f.path}.bak`, "utf8")).toBe(target === "config" ? slot : changed);
+  }
+});
+
+it("never rolls back over a backup slot written while rollback stages its copy", async () => {
+  const f = await fixture();
+  const first = await writeSettingsJson({ path: f.path, patch: { first: true }, guarded: { expectedVersion: f.version, validate: async () => {} } });
+  const before = await readFile(f.path, "utf8");
+  const log = vi.fn();
+  const fail = async () => { failures.stage = "rollback-staged"; throw new Error("fictional hook failure"); };
+  await expect(writeSettingsJson({ path: f.path, patch: { added: true }, guarded: { expectedVersion: first.version, validate: async () => {}, verifyBeforePublish: fail, log } }))
+    .rejects.toThrow("fictional hook failure");
+  expect(failures.stage).toBe("");
+  expect(await readFile(f.path, "utf8")).toBe(before);
+  expect(await readFile(`${f.path}.bak`, "utf8")).toBe('{"manual":true}');
+  expect(log).toHaveBeenCalledWith("Configuration save refused; the backup slot changed outside this save and was left as found.");
+  // The staged restore copy is removed.
+  expect((await readdir(f.root)).filter((name) => name.includes(".mono-agent-"))).toEqual([]);
+});
+
+it("checks the folder's trust again after the asynchronous publication hook, for Save and restore", async () => {
+  const { readSettingsJsonBackup, restoreGuardedSettingsJson } = await import("../guarded-json-source.js");
+  const loosen = (root: string) => async () => { await chmod(root, 0o777); };
+  const f = await fixture();
+  try {
+    await expect(writeSettingsJson({ path: f.path, patch: { added: true }, guarded: { expectedVersion: f.version, validate: async () => {}, verifyBeforePublish: loosen(f.root) } }))
+      .rejects.toMatchObject({ code: "unsafe_config_write" });
+  } finally { await chmod(f.root, 0o700); }
+  expect(await readFile(f.path, "utf8")).toBe(f.bytes);
+  const saved = await writeSettingsJson({ path: f.path, patch: { added: true }, guarded: { expectedVersion: f.version, validate: async () => {} } });
+  const published = await readFile(f.path, "utf8");
+  const backup = await readSettingsJsonBackup(f.path);
+  if (backup.status !== "ok") throw new Error("Expected an undoable backup slot.");
+  try {
+    await expect(restoreGuardedSettingsJson(f.path, Buffer.from(backup.backup.previousBase64, "base64"), { expectedVersion: saved.version, validate: async () => {}, verifyBeforePublish: loosen(f.root) }))
+      .rejects.toMatchObject({ code: "unsafe_config_write" });
+  } finally { await chmod(f.root, 0o700); }
+  expect(await readFile(f.path, "utf8")).toBe(published);
 });

@@ -11,13 +11,16 @@ vi.mock("node:child_process", async (original) => {
   const { promisify } = await import("node:util");
   const { basename } = await import("node:path");
   type ProcessFn = (...args: unknown[]) => unknown;
-  const forbidden = /(?:^|[\s/])(?:launchctl|systemctl|ps|sysctl|codesign|cua-driver|srt|bwrap|sandbox-exec|chromium|agent-browser)(?:$|\s)/u;
-  const invoke = (target: ProcessFn, owner: unknown, args: unknown[]) => {
-    const command = String(args[0]);
-    if (forbidden.test(command)) {
-      probes.push(basename(command)); throw new Error("An actual host probe is forbidden in a settings or token transaction.");
+  // Every child process is denied: a preflight command, a host probe or any
+  // other executable. Only the settings lock's stubbed evidence below answers.
+  const invoke = (_target: ProcessFn, _owner: unknown, args: unknown[]): unknown => {
+    const callback = args.at(-1);
+    // Git is answered as missing, without a process, for the callback form too.
+    if (args[0] === "git" && typeof callback === "function") {
+      queueMicrotask(() => callback(Object.assign(new Error("Git is not available in settings tests."), { code: "ENOENT" }), "", ""));
+      return undefined;
     }
-    return Reflect.apply(target, owner, args);
+    probes.push(basename(String(args[0]).split(/\s/u)[0] ?? "")); throw new Error("An actual host probe or child process is forbidden in a settings or token transaction.");
   };
   const guard = <T>(method: T) => {
     const target = method as ProcessFn & { [promisify.custom]?: ProcessFn };
@@ -36,6 +39,13 @@ vi.mock("node:child_process", async (original) => {
           return Promise.resolve({ stdout: "Sat Jan 1 01:00:00 2000\n", stderr: "" });
         }
       }
+      // Answered without a process: Git is reported missing, so artifact
+      // protection takes its documented no-repository path, and a scratch
+      // folder has no ACL for chmod -N to remove.
+      const [file, argv] = args;
+      if (file === "git") return Promise.reject(Object.assign(new Error("Git is not available in settings tests."), { code: "ENOENT" }));
+      if (file === "/bin/chmod" && Array.isArray(argv) && argv.length === 2 && argv[0] === "-N") return Promise.resolve({ stdout: "", stderr: "" });
+      if (file === "/bin/ls" && Array.isArray(argv) && argv.length === 2 && argv[0] === "-lde") return Promise.resolve({ stdout: `drwx------  2 morgan  staff  64 Jan  1 00:00 ${String(argv[1])}\n`, stderr: "" });
       return invoke(custom, undefined, args);
     } });
     return wrapped as T;

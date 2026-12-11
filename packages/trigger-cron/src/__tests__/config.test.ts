@@ -7,7 +7,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CRON_CONFIG_FIELDS,
   MAX_CRON_JOBS,
+  MAX_CRON_JOB_ID_BYTES,
+  checkCronJobDefinition,
+  cronJobListSource,
   loadCronAdapterConfig,
+  loadCronJobSources,
+  normalizeCronJobConfig,
   type CronFolderReader,
   redactCronAdapterConfig,
   toCronJobs,
@@ -494,4 +499,40 @@ it("accepts a package-root verified folder reader without opening its missing re
   const loaded = await loadCronAdapterConfig({ cwd: dir, dir: "host-override", json: { cron: { dir: "json-binding" } }, env: { MONO_AGENT_CRON_DIR: "env-binding" }, readFolder });
   expect(calls).toEqual([{ path, explicit: true }]);
   expect(loaded.jobs).toMatchObject([{ id: "verified", prompt: "From verified bytes." }]);
+});
+
+describe("job sources for hosts that attribute rows", () => {
+  const job = { id: "morning-brief", expression: "30 6 * * 1-5", timezone: "Europe/Rome", prompt: "Summarize Harbor." };
+
+  it("resolves inline precedence without merging folders", () => {
+    expect(cronJobListSource({}, {})).toBe("none");
+    expect(cronJobListSource({ cron: { jobs: [] } }, {})).toBe("config");
+    expect(cronJobListSource({ cron: { expression: "0 7 * * *", prompt: "Legacy" } }, {})).toBe("legacy");
+    expect(cronJobListSource({}, { MONO_AGENT_CRON_PROMPT: "Legacy" })).toBe("legacy");
+    expect(cronJobListSource({ cron: { enabled: false } }, {})).toBe("none");
+    expect(cronJobListSource({}, { MONO_AGENT_CRON_ENABLED: "maybe" })).toBe("legacy");
+    expect(cronJobListSource({ cron: { jobs: [job], expression: "0 7 * * *", prompt: "Legacy" } }, {})).toBe("config");
+    expect(cronJobListSource({ cron: { jobs: [job] } }, { MONO_AGENT_CRON_JOBS_JSON: "[]" })).toBe("environment");
+  });
+
+  it("keeps folder jobs paired with their verified file names", async () => {
+    const readFolder: CronFolderReader = async () => [
+      { name: "weekly-digest.md", bytes: new TextEncoder().encode("---\nexpression: 0 9 * * 1\n---\nDigest") },
+    ];
+    const sources = await loadCronJobSources({ env: {}, cwd: dir, json: { cron: { jobs: [job] } }, readFolder });
+    expect(sources).toMatchObject({ list: "config", inline: [{ id: "morning-brief", enabled: true }],
+      folder: [{ file: "weekly-digest.md", job: { id: "weekly-digest", expression: "0 9 * * 1" } }] });
+    expect((await loadCronJobSources({ env: {}, json: {} })).folder).toEqual([]);
+  });
+
+  it("checks one definition as loading and scheduling would, even when disabled", () => {
+    const normalized = normalizeCronJobConfig({ ...job, enabled: false });
+    expect(checkCronJobDefinition(normalized)).toBeUndefined();
+    expect(checkCronJobDefinition({ ...normalized, expression: "30 6 * *" })).toBe("schedule");
+    expect(checkCronJobDefinition({ ...normalized, timezone: "Not/AZone" })).toBe("schedule");
+    expect(checkCronJobDefinition({ ...normalized, id: " padded" })).toBe("id");
+    expect(checkCronJobDefinition({ ...normalized, id: "x".repeat(MAX_CRON_JOB_ID_BYTES + 1) })).toBe("bounds");
+    expect(checkCronJobDefinition({ ...normalized, preflight: [] })).toBe("preflight");
+    expect(() => normalizeCronJobConfig({ id: "missing-prompt", expression: "* * * * *" })).toThrow(/require id, expression, and prompt/u);
+  });
 });

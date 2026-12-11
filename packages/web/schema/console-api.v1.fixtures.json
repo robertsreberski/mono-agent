@@ -1588,6 +1588,244 @@
       }
     },
     {
+      "name": "settings-v2-cron",
+      "type": "ApiSettingsV2Snapshot",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "group": "cron",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "fields": [
+          {
+            "id": "cron.jobs",
+            "saved": {
+              "state": "value",
+              "value": [
+                {
+                  "handle": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "preflight": true,
+                  "cells": {
+                    "id": "morning-brief",
+                    "enabled": true,
+                    "expression": "30 6 * * 1-5",
+                    "timezone": "Europe/Rome",
+                    "prompt": {
+                      "bytes": 212,
+                      "digest": "0123456789ab"
+                    },
+                    "notify": true,
+                    "notifyConversationId": "telegram:-1001234500011"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "cron": {
+          "list": "config",
+          "rows": [
+            {
+              "source": "folder",
+              "id": "weekly-digest",
+              "file": "weekly-digest.md",
+              "expression": "0 9 * * 1",
+              "timezone": "UTC",
+              "enabled": true
+            }
+          ],
+          "control": {
+            "state": "known",
+            "paused": [
+              "seed-order"
+            ],
+            "resumed": []
+          },
+          "destinations": [
+            {
+              "value": "telegram:-1001234500011",
+              "label": "Telegram · -1001234500011"
+            },
+            {
+              "value": "web:new",
+              "label": "New web conversation"
+            }
+          ],
+          "inherited": {
+            "value": "telegram:-1001234500011",
+            "label": "Telegram · -1001234500011"
+          },
+          "runOnly": [
+            "folder"
+          ]
+        },
+        "undo": "requires-v2-review",
+        "knownTools": [
+          "Read"
+        ],
+        "callableTools": [
+          "Read"
+        ],
+        "toolEvidence": "policy",
+        "mcpServers": [],
+        "peers": []
+      }
+    },
+    {
+      "name": "settings-v2-cron-effects",
+      "type": "ApiSettingsV2Preview",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "intent": "edit",
+        "kind": "ready",
+        "changes": [],
+        "basicChanges": [
+          {
+            "field": "agent.name",
+            "before": {
+              "state": "unset"
+            },
+            "after": {
+              "state": "value",
+              "value": "Atlas"
+            }
+          }
+        ],
+        "basicIssues": [],
+        "warnings": [],
+        "effects": [
+          {
+            "code": "trigger-schedule-changed",
+            "channel": "cron",
+            "count": 4,
+            "schedules": [
+              {
+                "name": "morning-brief",
+                "before": {
+                  "expression": "0 7 * * 1-5",
+                  "timezone": "Europe/Rome"
+                },
+                "after": {
+                  "expression": "30 6 * * 1-5",
+                  "timezone": "Europe/Rome"
+                }
+              },
+              {
+                "name": "harbor-digest",
+                "before": {
+                  "expression": "0 9 * * 1",
+                  "timezone": "UTC"
+                },
+                "after": {
+                  "expression": "0 10 * * 1",
+                  "timezone": "UTC"
+                }
+              },
+              {
+                "name": "grove-check",
+                "before": {
+                  "expression": "0 8 * * *",
+                  "timezone": "UTC"
+                },
+                "after": {
+                  "expression": "0 8 * * *",
+                  "timezone": "Europe/Rome"
+                }
+              }
+            ]
+          },
+          {
+            "code": "cron-override-retained",
+            "channel": "cron",
+            "count": 1,
+            "names": [
+              "seed-order"
+            ],
+            "override": "paused",
+            "removed": true
+          },
+          {
+            "code": "interaction-starts-run",
+            "channel": "cron",
+            "count": 1,
+            "names": [
+              "seed-order"
+            ]
+          },
+          {
+            "code": "preflight-armed",
+            "channel": "cron",
+            "count": 1,
+            "names": [
+              "seed-order"
+            ],
+            "pauseUnknown": true
+          },
+          {
+            "code": "notification-destination-changed",
+            "channel": "cron",
+            "count": 2,
+            "targets": [
+              {
+                "name": "morning-brief",
+                "before": {
+                  "kind": "inherited"
+                },
+                "after": {
+                  "kind": "chosen",
+                  "label": "Telegram · -1001234500011"
+                }
+              },
+              {
+                "name": "harbor-digest",
+                "before": {
+                  "kind": "chosen",
+                  "label": "Telegram · -1001234500011"
+                },
+                "after": {
+                  "kind": "off"
+                }
+              }
+            ]
+          },
+          {
+            "code": "trigger-route-changed",
+            "channel": "cron",
+            "count": 1,
+            "routes": [
+              {
+                "name": "morning-brief",
+                "before": {},
+                "after": {
+                  "model": "openai-codex:gpt-6.1-terra",
+                  "effort": "high"
+                }
+              }
+            ]
+          },
+          {
+            "code": "trigger-volume-changed",
+            "channel": "cron",
+            "volume": {
+              "before": 1,
+              "after": 2
+            },
+            "pauseUnknown": true
+          }
+        ],
+        "issues": [],
+        "receipt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expiresAt": "2030-01-02T12:05:00.000Z"
+      }
+    },
+    {
       "name": "settings-v2-telegram-watchdog-effect",
       "type": "ApiSettingsV2Preview",
       "value": {

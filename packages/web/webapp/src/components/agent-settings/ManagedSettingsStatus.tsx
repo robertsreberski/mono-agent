@@ -24,7 +24,7 @@ const recoveryCopy: Record<Extract<SettingsRecovery, { status: "unavailable" }>[
   backup_missing: "The one-level backup is missing.", backup_invalid: "The backup can't be verified.", backup_changed: "The backup changed after the save.",
   credential_setup_unfinished: "Token setup is unfinished. Finish it in Capabilities or use mono-agent reconcile-credentials in the owner terminal before restoring settings.",
   prior_invalid: "The earlier settings can’t be verified. Set legacy listener hostnames in the agent folder, not through Undo.", hold_expired: "The console recovery window expired.",
-  review_expired: "This recovery review expired. Check again.", already_used: "This recovery slot is no longer available.",
+  review_expired: "This recovery review expired. Check again.", automations_changed: "Automations changed this job’s pause after Review. Review again to see the current state.", already_used: "This recovery slot is no longer available.",
   controller_unavailable: "The console couldn't confirm recovery.", busy: "Another lifecycle operation is running.",
 };
 const startText = { not_requested: "Not requested", refused: "Refused", unknown: "Not confirmed", accepted: "Accepted" } as const;

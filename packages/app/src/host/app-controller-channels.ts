@@ -416,6 +416,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         readCredentialPending: () => credentialPendingByChannel(controller.configPath),
         readTelegramPollWatchdog: () => loadedTelegramPollWatchdog(controller),
         readListener: (group) => loadedListener(controller, group),
+        readNotifyDestinations: () => controller.listNotifyDestinations(),
         provenance: runtimeProvenanceDetail, current: isCurrentGeneration, routeInputsKnown: controller.runtime === undefined,
         policy: {
           loadedSandbox: () => controller.sandboxStatusValue,

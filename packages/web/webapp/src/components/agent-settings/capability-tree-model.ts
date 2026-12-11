@@ -36,6 +36,8 @@ export interface CapabilityNode {
   readonly fields: readonly CapabilityField[];
   readonly guide?: Guide;
   readonly links?: readonly CapabilityLink[];
+  /** One sentence shown before the node's links. */
+  readonly linksNote?: string;
   readonly card?: CapabilityCard;
   readonly checks?: CapabilityCard["evidence"];
   readonly state: CapabilityState;
@@ -192,7 +194,7 @@ export function expandedCapabilityGroups(groups: ReturnType<typeof capabilityGro
     return { ...group, nodes: nodes.map((node): CapabilityNode => {
       const capability = (Object.keys(expandedNodes) as SettingsV2Capability[]).find((key) => expandedNodes[key] === node.id);
       if (!capability) return node;
-      const failedGroup = capability === "telegram" || capability === "slack" || isSettingsV2Listener(capability) ? capability : capability === "provider-definitions" ? "providers" : capability === "web-search" || capability === "web-fetch" ? "web"
+      const failedGroup = capability === "telegram" || capability === "slack" || capability === "cron" || isSettingsV2Listener(capability) ? capability : capability === "provider-definitions" ? "providers" : capability === "web-search" || capability === "web-fetch" ? "web"
         : capability === "sandbox" ? "sandbox" : group.id === "delegation-background" ? "delegation" : "tools";
       const failure = editor.groupFailures[failedGroup];
       if (failure !== undefined) {
@@ -208,15 +210,19 @@ export function expandedCapabilityGroups(groups: ReturnType<typeof capabilityGro
       const projection = editor.groups.find(({ group }) => group === capability);
       const setupUnfinished = projection?.channelSetup?.activation?.target === "credential-setup" || projection?.listener?.pending !== undefined;
       const listener = isSettingsV2Listener(capability);
+      const cron = capability === "cron";
       const binding = projection?.listener?.inEffect.state;
       const state = binding === "refused" ? "attention" : binding === "listening" ? "active" : binding === "unknown" ? "unreported" : binding === "not-bound"
         ? projection?.listener?.saved?.enabled ? "waiting" : "disabled" : node.state;
       const { next: _, ...withoutNext } = node;
-      return { ...(capability === "telegram" || capability === "slack" || listener ? withoutNext : node), state: setupUnfinished ? "attention" : fields.every(({ unavailable }) => unavailable !== undefined) ? "unavailable" : node.state === "unreported" && (failedGroup === "web" || failedGroup === "providers") ? "configured" : state,
+      return { ...(capability === "telegram" || capability === "slack" || listener || cron ? withoutNext : node), ...(cron ? { linksNote: "Run now, pause and history are in Automations." } : {}),
+        state: setupUnfinished ? "attention" : !cron && fields.every(({ unavailable }) => unavailable !== undefined) ? "unavailable" : node.state === "unreported" && (failedGroup === "web" || failedGroup === "providers") ? "configured" : state,
         ...((dirty || issues) ? { rollup: issues ? `${issues} to fix` : `${dirty} unsaved` } : {}),
         fields: [{ id: `${node.id}-expanded`, label: expandedTitles[capability], disposition: "expanded", value: capability },
           ...node.fields.filter((field) => field.disposition === "credential" && capability !== "telegram" && capability !== "slack" && !listener),
           ...(capability === "subagent-instances" ? node.fields.filter((field) => field.id === "root") : []),
+          // Run now and pause keeps its existing guided action; it is never a second toggle.
+          ...(cron ? node.fields.filter((field) => field.disposition === "action").map((field) => ({ ...field, label: "Run now and pause" })) : []),
           ...(capability === "computer-use" ? [{ disposition: "terminal" as const, id: "permissions", label: "System permissions" }] : [])] };
     }) };
   });

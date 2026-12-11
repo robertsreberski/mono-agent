@@ -31,6 +31,24 @@ interface ResolveNotifyDestinationsInput {
  * WhatsApp is excluded (no notify hook yet) so the agent never picks an undeliverable id;
  * Messenger (plugin) conversations the agent has already handled are included.
  */
+/** Audience fields a destination check reads; any other channel owns its own checks. */
+export interface NotifyAudience {
+  readonly telegram?: { readonly allowAllChats: boolean; readonly allowedChatIds: readonly string[] } | undefined;
+  readonly slack?: { readonly allowAllChannels: boolean; readonly allowedChannelIds: readonly string[] } | undefined;
+}
+/** Whether a Telegram chat or Slack channel conversation is inside the allowlist. */
+export function notifyAudienceAllows(id: string, channel: ChannelId, { telegram, slack }: NotifyAudience): boolean {
+  if (channel === "telegram" && telegram !== undefined) {
+    const target = telegramTargetFromConversation(id);
+    return target !== undefined && (telegram.allowAllChats || telegram.allowedChatIds.includes(String(target.chatId)));
+  }
+  if (channel === "slack" && slack !== undefined) {
+    const target = id.split(":")[1]?.split("#")[0]?.toLowerCase();
+    return target !== undefined && (slack.allowAllChannels || slack.allowedChannelIds.some((channelId) => channelId.toLowerCase() === target));
+  }
+  return true; // Other drivers own their own conversation namespaces and delivery checks.
+}
+
 export async function resolveNotifyDestinations(
   opts: ResolveNotifyDestinationsInput,
 ): Promise<readonly NotifyDestination[]> {
@@ -38,17 +56,7 @@ export async function resolveNotifyDestinations(
   const present = new Set<string>();
 
   const { telegram, slack } = opts.loaded;
-  const allowed = (id: string, channel: ChannelId) => {
-    if (channel === "telegram" && telegram !== undefined) {
-      const target = telegramTargetFromConversation(id);
-      return target !== undefined && (telegram.allowAllChats || telegram.allowedChatIds.includes(String(target.chatId)));
-    }
-    if (channel === "slack" && slack !== undefined) {
-      const target = id.split(":")[1]?.split("#")[0]?.toLowerCase();
-      return target !== undefined && (slack.allowAllChannels || slack.allowedChannelIds.some((channelId) => channelId.toLowerCase() === target));
-    }
-    return true; // Other drivers own their own conversation namespaces and delivery checks.
-  };
+  const allowed = (id: string, channel: ChannelId) => notifyAudienceAllows(id, channel, { telegram, slack });
   const seen = opts.seenDestinations ?? await listSeenNotifyDestinations(opts.artifactDir);
   for (const sighting of seen) {
     if (!isNotifyCapableChannel(sighting.channelId) || !opts.isRunning(sighting.channelId) || !allowed(sighting.conversationId, sighting.channelId)) {

@@ -22,6 +22,7 @@ import { channelSettingsPolicy } from "./settings-channel-policy.js";
 import type { SettingsDurableEnvironment } from "./settings-durable-environment.js";
 import type { SettingsV2CredentialChannel } from "@mono-agent/channel-operator";
 import { listenerSettingsPolicy } from "./settings-listener-policy.js";
+import { cronSettingsPolicy, type CronControlInspector } from "./settings-cron-policy.js";
 import { webProviderPolicy } from "./settings-web-provider-policy.js";
 
 export interface SettingsPolicyInput {
@@ -36,6 +37,8 @@ export interface SettingsPolicyInput {
   readonly desktopHome?: string;
   readonly loadedMcp?: (configPath: string) => readonly SettingsMcpIdentity[] | undefined;
   readonly sandboxBoundary?: typeof inspectEffectiveSandboxBoundary;
+  /** Read-only Automations state. Defaults to the agent folder's Cron control store. */
+  readonly inspectCronControl?: CronControlInspector;
 }
 export function parseSettingsDocument(bytes: Buffer): SettingsJson {
   const text = bytes.toString("utf8");
@@ -200,7 +203,9 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   const durable = input.durableEnvironment;
   const channelReview = channelSettingsPolicy(old, next, durable === null ? null : durable?.env ?? input.env, input.env, input.channelPending);
   const listenerReview = listenerSettingsPolicy(old, next, durable?.env ?? null, input.env, input.channelPending);
-  const issues: SettingsV2Issue[] = [...webProviders.issues, ...channelReview.issues, ...listenerReview.issues];
+  const cronReview = await cronSettingsPolicy(old, next, { cwd: input.cwd, env: durable === null ? null : durable?.env ?? input.env, live: input.env,
+    ...(input.inspectCronControl === undefined ? {} : { inspect: input.inspectCronControl }), ...(options.undo ? { undo: true } : {}) });
+  const issues: SettingsV2Issue[] = [...webProviders.issues, ...channelReview.issues, ...listenerReview.issues, ...cronReview.issues];
   // Ordinary edits must prove newly selected servers, activation of profile
   // servers, or a new desktop reservation. An exact inverse of unchanged MCP
   // bindings never reopens them or requires a running inventory (offline
@@ -277,8 +282,9 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
     if (!equal(retainedProviderMetadata(oldProviders), retainedProviderMetadata(nextProviders)) || !explains(pi(oldProviders), pi(nextProviders), expanded)
         || !explains(oldRest, nextRest, expanded)) emit("other-config-restored");
   }
-  const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox, issues, durable === null ? "env-unknown" : durable?.fingerprint])).digest("hex");
-  return { before, after, issues, effects: [...effects.values(), ...webProviders.effects, ...channelReview.effects, ...listenerReview.effects], listenerStartupProofRequired: listenerReview.startupProofRequired, retainedListenerEnvironment: listenerReview.retainedListenerEnvironment, dependencies, ...(sandbox === undefined ? {} : { sandbox }), ...trust };
+  const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox, issues, durable === null ? "env-unknown" : durable?.fingerprint, cronReview.evidence])).digest("hex");
+  return { before, after, issues, effects: [...effects.values(), ...webProviders.effects, ...channelReview.effects, ...listenerReview.effects, ...cronReview.effects], listenerStartupProofRequired: listenerReview.startupProofRequired, retainedListenerEnvironment: listenerReview.retainedListenerEnvironment, dependencies,
+    ...("control" in cronReview ? { cronControl: cronReview.control } : {}), ...(sandbox === undefined ? {} : { sandbox }), ...trust };
 }
 
 /** One evaluator for every restore owner. Legacy callers can decide compatibility

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { record as jsonRecord } from "../../setup/agent-settings-registry.js";
 import { listenerGroups, listenerSectionChanged } from "../../setup/settings-listener-policy.js";
 import { readLoadedTriggerProof } from "../background/loaded-trigger-proof.js";
 import { captureSettingsTriggerInputs, captureTriggerInputFingerprint } from "../../setup/settings-trigger-inputs.js";
@@ -89,6 +91,15 @@ export function createManagedSettingsController(options: ControllerOptions): Web
   const getSource = async (id: string) => (await sourceList()).find((source) => source.sourceId === id);
   const recoverySecret = randomBytes(32);
   const unavailable = () => NO_RECOVERY("controller_unavailable");
+  // The Automations state each issued review bound, by receipt. It only names
+  // why a confirmation is refused; the signed receipt alone decides.
+  const reviewedControls = new Map<string, string>();
+  const rememberControl = (receipt: string, expires: number, control: string | undefined) => {
+    for (const [key] of reviewedControls) if (Number(key.split(".")[0]) <= now()) reviewedControls.delete(key);
+    if (control === undefined) return;
+    if (reviewedControls.size >= 64) reviewedControls.delete(reviewedControls.keys().next().value!);
+    if (expires > now()) reviewedControls.set(receipt, control);
+  };
 
   const lookup = async (sourceId: string, id?: string): Promise<ManagedSettingsOperation | undefined> => {
     // With live discovery we know the exact canonical label and must fail
@@ -397,10 +408,13 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         assertBackgroundInputVersionsUnchanged(durable.inputVersions);
         const full = assessment.inverse.kind === "reviewed" ? assessment.inverse.effects : [];
         const effects = full.filter(({ channel }) => channel === undefined || groups.includes(channel));
-        if ((effects.length !== full.length || version === 2 && listenerGroups.some((group) => !groups.includes(group)
-          && listenerSectionChanged(group, inputs.active, inputs.priorJson))) && !effects.some(({ code }) => code === "other-config-restored")) effects.push({ code: "other-config-restored" });
+        if ((effects.length !== full.length || version === 2 && (listenerGroups.some((group) => !groups.includes(group)
+          && listenerSectionChanged(group, inputs.active, inputs.priorJson)) || !groups.includes("cron") && !isDeepStrictEqual(jsonRecord(inputs.active.cron)?.jobs, jsonRecord(inputs.priorJson.cron)?.jobs)))
+          && !effects.some(({ code }) => code === "other-config-restored")) effects.push({ code: "other-config-restored" });
         const expires = now() + REVIEW_MS;
-        return { status: "ready", receipt: `${expires}.${token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups])}`,
+        const receipt = `${expires}.${token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups])}`;
+        rememberControl(receipt, expires, assessment.inverse.kind === "reviewed" ? assessment.inverse.cronControl?.evidence : undefined);
+        return { status: "ready", receipt,
           expiresAt: new Date(expires).toISOString(), savedAt: current.save.savedAt,
           ...(version === 2 ? { version, effects } : {}) } as const;
       });
@@ -423,17 +437,36 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         const assessment = await assessRestore(current, inputs, durable, version).catch(() => undefined);
         if (assessment === undefined) return NO_RECOVERY("prior_invalid");
         const expected = token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups]);
-        if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return NO_RECOVERY("review_expired");
+        if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
+          // Still refused. A receipt this controller issued, whose bound Automations
+          // state differs from the current one, names that change to a console that
+          // reviewed Scheduled jobs; anything else is an expired review.
+          const bound = reviewedControls.get(receipt);
+          const fresh = assessment.inverse.kind === "reviewed" ? assessment.inverse.cronControl?.evidence : undefined;
+          return NO_RECOVERY(bound !== undefined && bound !== fresh && groups.includes("cron") ? "automations_changed" : "review_expired");
+        }
         if (!matchActiveInputs(durable.snapshot, inputs)) return NO_RECOVERY("target_changed");
         const runtime = observed === undefined ? undefined : await (options.verifyRuntime ?? verifyManagedRuntimeLaunch)({ currentCliPath: observed.definition.cliPath, launchProof: observed.anchor.launchProof, homeDir: home });
         let checkpointed = false;
         let refusal: ReturnType<typeof NO_RECOVERY> | undefined;
+        // Automations owns pause state. A console that reviewed Scheduled jobs
+        // is told it changed; another caller is asked to review again.
+        const automationsChanged = NO_RECOVERY(groups.includes("cron") ? "automations_changed" : "review_expired");
+        const reviewedControl = assessment.inverse.kind === "reviewed" ? assessment.inverse.cronControl?.evidence : undefined;
+        let lastChecked = assessment;
         try {
           const assertBoth = () => {
             assessment.triggers.assertCurrent();
             assertBackgroundInputVersionsUnchanged(durable.inputVersions);
           };
           await restoreGuardedSettingsJson(current.binding.configPath, prior, { expectedVersion: current.save.configDigest, expectedBackupDigest: current.save.backupDigest,
+          // After the last recheck, re-read Automations' state under the settings
+          // lock, immediately before the rename.
+          verifyBeforePublish: async () => {
+            const control = lastChecked.inverse.kind === "reviewed" ? lastChecked.inverse.cronControl : undefined;
+            if (control === undefined) return;
+            if (await control.recheck().catch(() => undefined) !== reviewedControl) { refusal = automationsChanged; throw new Error("Automations state changed after review."); }
+          },
           assertBeforePublish: () => {
             if (hasCredentialFence(current.binding.configPath)) {
               refusal = NO_RECOVERY("credential_setup_unfinished"); throw new Error("Token setup is unfinished.");
@@ -449,9 +482,13 @@ export function createManagedSettingsController(options: ControllerOptions): Web
               const fresh = await restoreInputs(current);
               const liveDurable = await captureForRestore(current, observed);
               const checked = "status" in fresh || !matchActiveInputs(liveDurable.snapshot, fresh) ? undefined : await assessRestore(current, fresh, liveDurable, version).catch(() => undefined);
+              if (checked !== undefined && checked.inverse.kind === "reviewed" && checked.inverse.cronControl?.evidence !== reviewedControl) {
+                refusal = automationsChanged; throw new Error("Automations state changed after review.");
+              }
               if (checked === undefined || token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(checked), groups]) !== expected) {
                 refusal = NO_RECOVERY("prior_invalid"); throw new Error("Restore review inputs changed.");
               }
+              lastChecked = checked;
               return checked;
             };
             const checked = await recheck();
