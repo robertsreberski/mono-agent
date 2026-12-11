@@ -448,7 +448,7 @@ function LockedCronRow({ row, control, reasonId, runOnly }: { readonly row: Sett
   const pause = pauseState(control, row.id);
   return <li className="cap-item" data-locked data-source={row.source}><div className="cap-item-row is-locked">
     <span className="cap-item-id cap-locked-name">{row.id}</span>
-    <span className="cap-item-summary"><SourceChip source={row.source} />{runOnly && <span className="cap-source-chip">THIS RUN ONLY</span>}<span>{row.source === "folder" && <><span className="cap-cron-file">{row.file}</span> · </>}<code>{row.expression}</code> · {row.timezone}</span></span>
+    <span className="cap-item-summary"><SourceChip source={row.source} />{runOnly && <span className="cap-source-chip">THIS RUN ONLY</span>}<span className="cap-cron-facts">{row.source === "folder" && <><span className="cap-cron-file" title={row.file}>{row.file}</span><span className="cap-cron-sep"> · </span></>}<span className="cap-cron-when"><code>{row.expression}</code> · {row.timezone}</span></span></span>
     <span className="cap-item-state" data-tone={pause === "paused" ? "warning" : "quiet"}>{cronStateWord(row.enabled, pause)}</span>
     <span className="cap-item-actions"><Terminal /></span>
   </div>{row.source === "legacy" && <p id={reasonId} className="settings-row-note cap-item-reason cap-v2-reason"><Reason text={reasons["cron-legacy"]} /></p>}

@@ -543,6 +543,13 @@
 .cap-cron-list .cap-item-summary { color: var(--text-muted); font-weight: 400; }
 .cap-cron-list .cap-item-summary code { font-family: var(--font-mono, monospace); color: var(--text); }
 .cap-cron-list .cap-cron-file { color: var(--text-muted); }
+/* A locked row stays one line tall: a long file path ends in an ellipsis, its full path in the title. */
+.cap-cron-list .cap-item-row.is-locked > .cap-item-summary { flex-wrap: nowrap; }
+.cap-cron-list .cap-item-row.is-locked .cap-source-chip { flex: none; }
+.cap-cron-facts { min-width: 0; display: flex; align-items: baseline; white-space: nowrap; }
+.cap-cron-facts > .cap-cron-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cap-cron-facts > .cap-cron-sep { flex: none; white-space: pre; }
+.cap-cron-facts > .cap-cron-when { flex: none; }
 .cap-cron-list .cap-locked-name { color: var(--text-soft, var(--text-muted)); font-size: var(--settings-value-type); font-weight: 600; overflow-wrap: anywhere; }
 .cap-cron-list .cap-item-row.is-locked > .cap-item-actions { display: flex; }
 .cap-cron-list .cap-item-row.is-unused, .cap-cron-list .cap-item-row.is-unused .cap-item-summary code { color: var(--text-muted); }

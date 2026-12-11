@@ -1030,6 +1030,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
   ];
   const folder = [{ source: "folder" as const, id: "weekly-digest", file: "cron/weekly-digest.md", expression: "0 9 * * 1", timezone: "UTC", enabled: true },
     { source: "folder" as const, id: "tool-check", file: "cron/tool-check.md", expression: "*/30 * * * *", timezone: "UTC", enabled: false }];
+  // A long path in this shell's folder: the row stays one line, the path ends in an ellipsis.
+  const longShellFile = "shell-jobs/nightly-greenhouse-irrigation-and-seed-inventory-check-for-every-bed.md";
   let mode: "mixed" | "unknown" | "environment" | "legacy" | "run-only" = "mixed";
   vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => {
     if (group !== "cron") throw new Error("Unnegotiated group");
@@ -1045,7 +1047,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
         ...(mode === "legacy" ? [{ source: "legacy" as const, id: "default", expression: "0 7 * * *", timezone: "UTC", enabled: true, preflight: true as const }] : []),
         ...folder.slice(0, mode === "mixed" || mode === "unknown" || mode === "run-only" ? 2 : 1),
         // This shell binds another folder: each start's jobs are shown, the shell's This run only.
-        ...(mode === "run-only" ? folder.map((row) => ({ ...row, file: row.file.replace("cron/", "shell-jobs/"), runOnly: true as const })) : [])],
+        ...(mode === "run-only" ? folder.map((row, i) => ({ ...row, file: i === 0 ? row.file.replace("cron/", "shell-jobs/") : longShellFile, runOnly: true as const })) : [])],
       control: mode === "unknown" ? { state: "unknown" } : { state: "known", paused: ["seed-order"], resumed: [] },
       destinations: [{ value: chat, label: "Telegram · -1001234500011" }, { value: "slack:C0HARBOR01", label: "Slack · C0HARBOR01" }, { value: "web:new", label: "New web conversation" }],
       inherited: { value: chat, label: "Telegram · -1001234500011" },
@@ -1204,6 +1206,28 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
       expect(scope.getAllByText("THIS RUN ONLY")).toHaveLength(2);
       expect(scope.getByText("shell-jobs/weekly-digest.md").closest(".cap-item-summary")).toHaveTextContent("THIS RUN ONLY");
       expect(scope.getByText("cron/weekly-digest.md").closest(".cap-item-summary")).not.toHaveTextContent("THIS RUN ONLY");
+      // Every locked row keeps one line beside its two chips and stays inside its own row.
+      const long = scope.getByText(longShellFile);
+      expect(long).toHaveAttribute("title", longShellFile);
+      expect(long.closest(".cap-item-summary")).toHaveTextContent(`${longShellFile} · */30 * * * * · UTC`);
+      expect(long.scrollWidth).toBeGreaterThan(long.clientWidth);
+      expect(getComputedStyle(long).textOverflow).toBe("ellipsis");
+      const items = [...long.closest(".cap-cron-list")!.querySelectorAll<HTMLElement>(":scope li")];
+      expect(items.filter((item) => item.dataset.source === "folder")).toHaveLength(4);
+      for (const [index, item] of items.entries()) {
+        const next = items[index + 1];
+        if (next !== undefined) expect(item.getBoundingClientRect().bottom).toBeLessThanOrEqual(next.getBoundingClientRect().top + 0.5);
+        if (item.dataset.source === undefined) continue;
+        const summary = item.querySelector<HTMLElement>(".cap-item-summary")!;
+        const line = parseFloat(getComputedStyle(summary.querySelector(".cap-cron-when")!).lineHeight) || 18;
+        expect(summary.getBoundingClientRect().height, item.textContent ?? "").toBeLessThan(line * 1.8);
+        const box = item.getBoundingClientRect();
+        for (const part of summary.querySelectorAll<HTMLElement>(".cap-source-chip, .cap-cron-file, .cap-cron-when")) {
+          const rect = part.getBoundingClientRect();
+          expect(rect.top, part.textContent ?? "").toBeGreaterThanOrEqual(box.top - 0.5);
+          expect(rect.bottom, part.textContent ?? "").toBeLessThanOrEqual(box.bottom + 0.5);
+        }
+      }
       expect(scope.getByRole("button", { name: "Add job" })).toBeDisabled();
     }
     if (next === "legacy") {
