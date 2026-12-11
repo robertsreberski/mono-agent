@@ -1435,6 +1435,61 @@ before the upgrade commits and on current-version opens. Step failures report
 only the version/name, not stored content. A version stamp is not an execution
 ledger; postconditions check the required effects.
 
+### Tool payload storage (schema 47)
+
+Large tool payloads live outside `state.sqlite`. When a tool call, a
+delegation, or a delegation's nested call is no longer running (or its message
+has settled), any `args` or `result` whose serialized form is over 8,192
+characters is replaced inside `messages.parts_json` by a reference:
+`{"$monoToolPayload":1,"digest","chars","kind","preview"}`. The preview is
+exactly what a browser read serves anyway: the first 4,096 characters of a
+result, or the shaped arguments. The full body is stored once, gzip-compressed
+and keyed by the SHA-256 of its serialized text (the wire `resultDigest` /
+`argsDigest`), in `<state>/web/tool-payloads.sqlite`. AskUser arguments and
+answers, `structuredResult`, tool `history`, running calls, and strings with a
+lone surrogate always stay inline.
+
+- **Reads.** Transcript pages, single messages, and SSE deltas serve the
+  preview from the reference without reading the body. `?full=1` and
+  `GET /threads/:id/messages/:messageId/tool-calls/:toolCallId` read the body
+  back and verify its digest and length. A missing or damaged body is a `500`
+  `tool_payload_unavailable` error and is never replaced by the preview. The wire
+  contract is unchanged.
+- **Consistency.** A body commits to the payload file (`synchronous=FULL`)
+  before the message row that names it commits. `tool_payload_refs` records
+  every (message, body) pair in the same transaction as the row, and cascades
+  from `messages`, so thread deletion and cron retention release references. A
+  crash between the two commits leaves an unreferenced body. The hourly purge
+  removes unreferenced bodies after a 24-hour grace period and returns their
+  pages with `incremental_vacuum`. A body that any reference names is never
+  removed. Expiry of referenced bodies is not implemented.
+- **Upgrade.** Step 47 only adds `tool_payload_refs` and the single-row
+  `tool_payload_backfill` cursor. Opening an older database rewrites no
+  message. After startup, a background pass moves existing payloads out of
+  settled rows: one bounded batch about every 250 ms, pausing while the state
+  volume has less than 2 GiB free. Each row keeps its `seq` and `updated_at`,
+  no event is emitted, and the search index is left alone. Progress is logged
+  as counts only. If references exist but `tool-payloads.sqlite` is missing, the
+  console refuses to start (`storage_corrupt`) rather than create an empty file.
+- **Compaction.** Moving payloads out does not shrink `state.sqlite` by itself.
+  With the service stopped, `mono-agent web compact` does the following:
+  finishes the backfill, removes unreferenced bodies, checks that the volume can
+  hold a `VACUUM INTO` copy, writes and verifies that copy (`quick_check`,
+  schema version, row counts), and renames it over `state.sqlite`. It refuses
+  while the service holds its lease or when free space is short, and it never
+  runs at startup. `--dry-run` only reports sizes and the space check.
+  `compactWebState` is the library entry point.
+- **Startup validation.** Opening the store no longer parses every message in
+  JavaScript. A bounded SQL check (`json_valid` plus an array `json_type`) still
+  refuses a row that is not a JSON array. Per-part shape (unknown part types,
+  duplicate wake or steer keys, malformed quotes) is enforced when the message
+  is read, and that read fails with `storage_corrupt`.
+- **Backup and rollback.** Back up `state.sqlite` and `tool-payloads.sqlite`
+  together, with the service stopped. Schema-46 binaries refuse a schema-47
+  database. To roll back, restore a `state.sqlite` backup taken before the
+  upgrade and delete `tool-payloads.sqlite`; writes made after the upgrade are
+  lost. `mono-agent web reset --all --yes` removes both files.
+
 ### Data flow
 
 1. `server.ts` accepts the versioned browser API, staged uploads, and SSE
@@ -1588,6 +1643,7 @@ add exhaustive payload typing; existing `WebEvent` stays source-compatible.
 | `startWebServer` | Start the persistent browser service and receive the actual bound URL plus idempotent stop methods. |
 | `prepareWebState` / `prepareWebStatePaths` | Create and validate the owner-private state layout before starting a custom service. |
 | `resetWebState` | Perform the explicit whole-store reset used by host lifecycle commands. |
+| `compactWebState` | Finish the tool-payload backfill and shrink a stopped console's `state.sqlite` (used by `mono-agent web compact`). |
 | `deliverWebNotification` | Deliver one idempotent cron/webhook result or source/thread-bound process-job card update through the private loopback ingress. |
 | `discoverAcpBridgeAgents` | Discover Worklab-importable ACP sources through a credential-free, versioned ownership contract. |
 | `discoverOperatorAgents` | Read trusted operator endpoints from trace-source manifests. |
@@ -1612,6 +1668,8 @@ AcpBridgeDiscovery
 AcpBridgeSourceDescriptor
 AcpBridgeSourceHealth
 BeginWebExternalTurnInput
+CompactWebStateOptions
+CompactWebStateResult
 ConsoleToolName
 ConsoleToolOperation
 ConsoleToolScope
@@ -1765,6 +1823,7 @@ WebSkillAvailability
 WebSkillInfo
 WebSkillRegistry
 WebSkillUnavailableReason
+WebStateFileSizes
 WebStatePathOptions
 WebStatePaths
 WebSubmissionReceipt
@@ -1788,6 +1847,7 @@ WebVoiceConfig
 WebWakeSchedule
 WebWakeScheduleDefinition
 beginWebExternalTurn
+compactWebState
 createWebAgentLogoClient
 createWebConsoleToolClient
 defaultTraceRegistryDir
