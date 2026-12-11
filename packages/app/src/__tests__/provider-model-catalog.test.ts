@@ -12,6 +12,9 @@ describe("provider-model-catalog", () => {
     ["openai", "gpt-6.2-astra", ["low", "medium", "high", "xhigh", "max"], 272_000],
     ["openai-codex", "gpt-6.2-sol", ["minimal", "low", "medium", "high", "xhigh", "max"], 500_000],
     ["openai-codex", "gpt-6.2-astra", ["minimal", "low", "medium", "high", "xhigh", "max"], 272_000],
+    // Temporary backfill until the pinned Pi ships GPT-6.3 Astra.
+    ["openai", "gpt-6.3-astra", ["low", "medium", "high", "xhigh", "max"], 272_000],
+    ["openai-codex", "gpt-6.3-astra", ["minimal", "low", "medium", "high", "xhigh", "max"], 272_000],
     ["google", "gemini-4-neon", ["low", "medium", "high", "xhigh"], 1_048_576],
     ["github-copilot", "gemini-4-neon", ["low", "medium", "high", "xhigh"], 1_048_576],
     ["anthropic", "claude-fable-5-2", ["minimal", "low", "medium", "high", "xhigh", "max"], 1_000_000],
@@ -27,7 +30,7 @@ describe("provider-model-catalog", () => {
     const route = parseMonoRuntimeModelReference(reference);
     expect(catalog.describe([route])[reference]).toMatchObject({ effortLevels, contextWindow });
     if (id === "gemini-4-neon") expect(row?.name).toBe("Gemini 4 Neon");
-    if (id.startsWith("gpt-6.2-")) expect(row?.supportsContext1M).toBe(true);
+    if (id.startsWith("gpt-6.2-") || id === "gpt-6.3-astra") expect(row?.supportsContext1M).toBe(true);
     if (provider === "anthropic") expect(row?.supportsContext1M).not.toBe(true); // Already native 1M, not GPT opt-in.
   });
   it("selects the cheapest bounded check model deterministically", () => {

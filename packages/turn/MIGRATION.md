@@ -28,6 +28,19 @@ their original context.
 
 Contributors: run `pnpm run clean` once after updating a checkout built before this change.
 
+## Unreleased GPT-6.3 Astra catalog backfill
+
+- `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra` now behave as
+  built-ins on the pinned Pi 1.9.0 without changing the Pi version or default
+  route. Existing config needs no migration. Each row matches that provider's
+  `gpt-6.2-astra` row apart from its id and name: effort ladder, 272K window and
+  `context1M` eligibility, $8/$40 pricing with the >272K whole-request tier.
+- This is a temporary gap backfill, not a catalog override: a native Pi row
+  with the same provider + id takes precedence. When upgrading Pi to a release
+  with both rows, remove `src/providers/pi/supplement.ts`, its hooks in
+  `builtin-models.ts` and `execution/pi/run.ts`, and the supplement tests.
+  GitHub Copilot and Azure rows are not added.
+
 ## Unreleased Pi 1.9.0 compatibility
 
 - Pi AI and Pi Agent Core are exact-pinned to `1.9.0`, including fixture pins

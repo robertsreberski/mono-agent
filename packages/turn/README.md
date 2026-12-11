@@ -1265,6 +1265,12 @@ reasoning vocabulary, including `none` rather than Pi's `off`.
 Pi supplies native `gpt-6.2-sol` and `gpt-6.2-astra` rows on `openai`,
 `openai-codex` and `github-copilot`. The existing OpenAI and Codex references
 retain their pricing, effort ladders and `context1M` eligibility.
+Until the pinned Pi ships it, `src/providers/pi/supplement.ts` temporarily
+backfills `gpt-6.3-astra` on `openai` and `openai-codex` for listings,
+resolution, dispatch, `context1M` and pricing. Each row clones that provider's
+pinned `gpt-6.2-astra` row with a new id and name, matching upstream Pi. Native
+Pi rows always win by provider + id; remove the module, its catalog and
+dispatch hooks, and its gap tests on the next Pi upgrade.
 `google:gemini-4-neon` uses Google AI Studio's Gemini API (`GEMINI_API_KEY` or a
 stored key); `github-copilot:gemini-4-neon` uses Copilot's account or token access.
 Both routes accept `low`, `medium`, `high`, and `xhigh` and use Pi's

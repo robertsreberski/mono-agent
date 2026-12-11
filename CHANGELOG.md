@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add GPT-6.3 Astra as `openai:gpt-6.3-astra` and
+  `openai-codex:gpt-6.3-astra` before Pi publishes it, in model resolution,
+  pickers, guided setup and validation. It uses GPT-6.2 Astra's effort levels,
+  272K window with `context1M`, and pricing including the long-input tier.
+  This temporary backfill is removed on the next Pi upgrade; Pi's own rows
+  take precedence.
+
 - Edit Webhook endpoints (`webhook.endpoints`) in Capabilities, inside the
   Webhook node. Each endpoint shows whether it comes from the config file, the
   endpoints folder, `MONO_AGENT_WEBHOOK_ENDPOINTS_JSON`, the older
@@ -20,6 +27,7 @@
   changes (including a listener default answer that endpoints inherit),
   endpoints that start or stop accepting requests, and when the built-in
   endpoint is replaced or returns.
+
 - Edit scheduled jobs (`cron.jobs`) in Capabilities. Each job shows whether it
   comes from the config file, the jobs folder, `MONO_AGENT_CRON_JOBS_JSON` or
   the older single-job fields; only config jobs are edited, and the console

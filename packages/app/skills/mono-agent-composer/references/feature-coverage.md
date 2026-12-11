@@ -10,7 +10,10 @@ accepts at most 32 KiB of decoded UTF-8 text with a source-qualified 512-byte
 idempotency key and a 4096-byte conversation id.
 
 Pi lists GPT-6.2 Sol and Astra natively on OpenAI, OpenAI Codex and
-GitHub Copilot. Gemini 4 Neon is available as `google:gemini-4-neon` (Google
+GitHub Copilot. `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra` come
+from a temporary backfill of the pinned Pi 1.9.0 catalog with GPT-6.2 Astra's
+efforts, window, pricing and `context1M` eligibility; it is removed when Pi
+ships them. Gemini 4 Neon is available as `google:gemini-4-neon` (Google
 AI Studio key via `GEMINI_API_KEY` or the Pi auth store) and
 `github-copilot:gemini-4-neon` (Copilot account access). Both routes offer
 `low`, `medium`, `high`, and `xhigh` effort.
