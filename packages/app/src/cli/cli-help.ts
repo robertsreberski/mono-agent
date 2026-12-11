@@ -243,7 +243,8 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
     signature: "mono-agent web [start|restart|run] [--host <addr>|--loopback] [--port <n>]\n" +
       "               [--theme <name>] [--name <label>] [--share-tailnet]\n" +
       "               web [stop|status [--json]|logs]\n" +
-      "               web reset --all --yes",
+      "               web reset --all --yes\n" +
+      "               web compact [--dry-run]",
     lines: [
       "Operate the always-on assistant-ui console for persistent conversations",
       "with every discovered local agent. Bare `web` prints status and help only.",

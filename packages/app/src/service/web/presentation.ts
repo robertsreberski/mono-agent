@@ -15,6 +15,7 @@ export function renderWebHelp(): string {
     "  mono-agent web logs [--follow|-f] [--lines <n>]",
     "  mono-agent web run [--host <addr> | --loopback] [--port <n>] [--theme <name>] [--name <label>]",
     "  mono-agent web reset --all --yes",
+    "  mono-agent web compact [--dry-run]",
     "",
     `Default bind: ${DEFAULT_WEB_HOST}:${String(DEFAULT_WEB_PORT)} (loopback listener; no app login).`,
     "--host <addr> binds wider (for example 0.0.0.0 for the LAN).",
@@ -24,6 +25,8 @@ export function renderWebHelp(): string {
     "Settings → Console changes the name, theme, and icon without a restart.",
     "Explicit --theme and --name replace saved choices; omitted flags leave them alone.",
     "--name sets the installed PWA label, browser tab title, and rail brand; --name - restores the hostname default.",
+    "compact (service stopped) moves remaining large tool payloads out of state.sqlite and shrinks it;",
+    "--dry-run reports sizes and the free-space check without changing anything.",
     "",
   ].join("\n");
 }

@@ -64,7 +64,7 @@ export async function compactWebState(options: CompactWebStateOptions = {}): Pro
   const freeSpace = options.freeSpaceImpl ?? volumeFreeBytes;
   const lease = await acquireWebStateLease(paths);
   try {
-    const removedLeftovers = await removeLeftoverCopies(paths);
+    const removedLeftovers = options.dryRun === true ? 0 : await removeLeftoverCopies(paths);
     const before = await fileSizes(paths);
     if (options.dryRun === true) {
       const database = new DatabaseSync(paths.database, { readOnly: true });

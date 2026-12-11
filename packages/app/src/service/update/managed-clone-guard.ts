@@ -46,7 +46,7 @@ import { ensurePrivateUpdatesDirectory, isErrno, readUpdatePolicy, updatePaths, 
  * Read-only commands and foreground runs never come here.
  */
 
-export type ManagedCloneLifecycleCommand = "start" | "restart" | "stop" | "reset";
+export type ManagedCloneLifecycleCommand = "start" | "restart" | "stop" | "reset" | "compact";
 
 export type ManagedCloneLifecycleDecision =
   /** No managed-clone policy: nothing to guard (ordinary checkout and npm hosts). */
