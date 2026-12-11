@@ -231,7 +231,7 @@ it("reviews Webhook endpoints with named paths, answers and destinations and no 
   expect(screen.getByText("Model: Atlas’s model")).toBeVisible();
   expect(screen.getByText("The built-in endpoint stops accepting requests.")).toBeVisible();
   expect(screen.getByText("A new Webhook endpoint can start work.")).toBeVisible();
-  expect(screen.getByText("Webhook endpoints accept requests at different paths.").parentElement).toHaveTextContent("harbor-intake: /hooks/harbor-v2 instead of /hooks/harbor. grove-alerts: /hooks/grove-v2 instead of /hooks/grove. And 2 more. Requests to the old paths get Not Found.");
+  expect(screen.getByText("Webhook endpoints accept requests at different paths.").parentElement).toHaveTextContent("harbor-intake: /hooks/harbor-v2 instead of /hooks/harbor. grove-alerts: /hooks/grove-v2 instead of /hooks/grove. And 2 more. These endpoints no longer answer at their old paths.");
   expect(screen.getByText("harbor-intake answers later.").parentElement).toHaveTextContent("The caller gets a request ID and looks the answer up, instead of waiting for it.");
   expect(screen.getByText("harbor-intake results are no longer sent.").parentElement).toHaveTextContent("They went to Telegram −1001234500011.");
   expect(screen.getByText("harbor-intake uses a different model.").parentElement).toHaveTextContent("Harbor Deep instead of Atlas’s model.");
@@ -254,6 +254,6 @@ it("names the inherited answer of an added endpoint, a missing prompt, and an an
   expect(screen.getByText("atlas-relay").parentElement).toHaveTextContent("atlas-relay · Added /hooks/atlas · While the caller waits · result off · no prompt");
   expect(screen.getByText("grove-alerts").parentElement).toHaveTextContent("grove-alerts · Added /hooks/grove · Later · result inherited · no prompt");
   expect(screen.getByText("seed-relay answers while the caller waits.").parentElement).toHaveTextContent("The caller gets the answer in the same request, instead of a request ID.");
-  expect(screen.getByText("seed-relay accepts requests at a different path.").parentElement).toHaveTextContent("/hooks/seed-v2 instead of /hooks/seed. Requests to the old path get Not Found.");
+  expect(screen.getByText("seed-relay accepts requests at a different path.").parentElement).toHaveTextContent("/hooks/seed-v2 instead of /hooks/seed. This endpoint no longer answers at the old path.");
   expect(document.body.textContent).not.toMatch(/Instead of later|Not set/u);
 });

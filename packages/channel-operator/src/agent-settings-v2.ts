@@ -832,7 +832,8 @@ function endpointProjection(raw: unknown): SettingsV2EndpointProjection {
   if (Array.isArray(destinations)) distinct(destinations.map(({ value }) => value));
   const runOnly = r.runOnly === undefined ? undefined : entries(r.runOnly, 2).map((value) => choice(value, ["list", "folder"] as const));
   if (runOnly !== undefined) { distinct(runOnly); if (!runOnly.length) return invalid(); }
-  if (rows.some((row) => row.runOnly && !runOnly?.includes(row.source === "folder" ? "folder" : "list"))) return invalid();
+  // A run-only built-in endpoint follows whichever of this shell's sources differs: its list or its folder.
+  if (rows.some((row) => row.runOnly && !(row.source === "builtin" ? runOnly?.length : runOnly?.includes(row.source === "folder" ? "folder" : "list")))) return invalid();
   // The built-in endpoint stands only while no source defines one.
   if (rows.filter(({ source }) => source === "builtin").length > 1) return invalid();
   return { list: choice(r.list, ["config", "environment", "legacy", "none"] as const), rows, defaultMode: mode(r.defaultMode),

@@ -1531,9 +1531,9 @@ const endpointEffect = (label: string, { code, count, names, targets, routes, vo
     case "interaction-starts-run": return [count === 1 ? "A new Webhook endpoint can start work." : "New Webhook endpoints can start work.", `${listed}.`];
     case "endpoint-path-changed": {
       const single = paths?.length === 1 && count === 1 ? paths[0]! : undefined;
-      // The listener has no route for a path no endpoint uses: its requests get Not Found.
-      if (single !== undefined) return [`${single.name} accepts requests at a different path.`, `${single.after} instead of ${single.before}. Requests to the old path get Not Found.`];
-      return ["Webhook endpoints accept requests at different paths.", `${paths === undefined ? `${listed}.` : `${paths.map(({ name, before, after }) => `${name}: ${after} instead of ${before}.`).join(" ")}${moreJobs(count, paths.length)}`} Requests to the old paths get Not Found.`];
+      // Another endpoint or a saved pattern may still take the old path, so only this endpoint's own route is described.
+      if (single !== undefined) return [`${single.name} accepts requests at a different path.`, `${single.after} instead of ${single.before}. This endpoint no longer answers at the old path.`];
+      return ["Webhook endpoints accept requests at different paths.", `${paths === undefined ? `${listed}.` : `${paths.map(({ name, before, after }) => `${name}: ${after} instead of ${before}.`).join(" ")}${moreJobs(count, paths.length)}`} These endpoints no longer answer at their old paths.`];
     }
     case "endpoint-mode-changed": {
       const word = (mode: "sync" | "async") => mode === "sync" ? "while the caller waits" : "later";

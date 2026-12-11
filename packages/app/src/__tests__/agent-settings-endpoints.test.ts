@@ -383,6 +383,13 @@ describe("Webhook endpoints in Capabilities", () => {
     const projected = (await emptied.read()).endpoints;
     expect(projected).toMatchObject({ list: "environment", runOnly: ["list"], rows: [{ source: "environment", name: "atlas-relay" }, { source: "builtin", runOnly: true }] });
     expect(projected).not.toHaveProperty("runOnlyPartial");
+    // Only the folders differ: the managed start's folder has an endpoint and this shell's is empty. The built-in row is This run only
+    // under the folder marker alone; the inline list is the same for both starts.
+    const folderOnly = await fixture({ durable: {}, env: { MONO_AGENT_WEBHOOK_DIR: "shell-hooks" }, folderName: "webhook", folder: { "seed-relay.md": folderEndpoint("/hooks/seed") } });
+    await mkdir(join(folderOnly.cwd, "shell-hooks"), { mode: 0o700 });
+    expect((await folderOnly.read()).endpoints).toMatchObject({ list: "none", runOnly: ["folder"],
+      rows: [{ source: "folder", name: "seed-relay", file: "webhook/seed-relay.md" }, { source: "builtin", runOnly: true }] });
+    expect((await folderOnly.read()).endpoints?.runOnly).toEqual(["folder"]);
     // The saved environment sets the older single-endpoint values and this shell clears them: this run loads the built-in endpoint instead.
     const legacy = { MONO_AGENT_WEBHOOK_PATH: "/hooks/legacy", MONO_AGENT_WEBHOOK_PROMPT: "Legacy relay." };
     const builtin = await fixture({ durable: legacy, env: { MONO_AGENT_WEBHOOK_PATH: "", MONO_AGENT_WEBHOOK_PROMPT: "" } });

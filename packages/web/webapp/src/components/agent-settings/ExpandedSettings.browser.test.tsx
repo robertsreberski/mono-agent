@@ -1523,7 +1523,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Webhook end
   await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
   const sheet = await screen.findByRole("dialog");
   expect(await within(sheet).findByText("harbor-intake accepts requests at a different path.")).toBeVisible();
-  expect(sheet).toHaveTextContent("/hooks/harbor-v2 instead of /hooks/harbor. Requests to the old path get Not Found.");
+  expect(sheet).toHaveTextContent("/hooks/harbor-v2 instead of /hooks/harbor. This endpoint no longer answers at the old path.");
   expect(within(sheet).getByText("harbor-intake answers later.").parentElement).toHaveTextContent("The caller gets a request ID and looks the answer up, instead of waiting for it.");
   expect(sheet).toHaveTextContent("New Webhook endpoints can start work. atlas-relay, grove-alerts.");
   expect(sheet).toHaveTextContent("harbor-intake results go to a chosen destination. Telegram −1001234500011, instead of the inherited destination.");

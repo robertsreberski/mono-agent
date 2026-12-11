@@ -373,7 +373,10 @@ it("parses Webhook endpoint rows, projection, effects and refusals strictly", as
     { source: "legacy", name: "default", path: "/hooks/legacy", enabled: true, mode: "sync" }, { ...builtin.endpoints.rows[0], runOnly: true }] } };
   expect(parseSettingsV2Snapshot(shellBuiltin)).toEqual(shellBuiltin);
   expect(bad({ rows: [{ ...builtin.endpoints.rows[0], runOnly: true }] })).toThrow();
-  expect(bad({ rows: [{ ...builtin.endpoints.rows[0], runOnly: true }], runOnly: ["folder"] })).toThrow();
+  // Or instead of the managed start's folder endpoints, when only this shell's folder is empty.
+  const folderOnly = { ...snapshot, endpoints: { ...snapshot.endpoints, list: "none", runOnly: ["folder"], rows: [
+    { source: "folder", name: "seed-relay", path: "/hooks/seed", enabled: true, mode: "sync", file: "webhook/seed-relay.md" }, { ...builtin.endpoints.rows[0], runOnly: true }] } };
+  expect(parseSettingsV2Snapshot(folderOnly)).toEqual(folderOnly);
   expect(bad({ rows: [{ ...builtin.endpoints.rows[0], pattern: true }] })).toThrow();
   expect(bad({ rows: [builtin.endpoints.rows[0], builtin.endpoints.rows[0]] })).toThrow();
   expect(bad({ rows: [{ ...snapshot.endpoints.rows[0], runOnly: true }] })).toThrow();

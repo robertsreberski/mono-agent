@@ -142,7 +142,10 @@ export async function endpointProjection(json: SettingsJson, env: EndpointEnviro
   // This shell's own list is counted only when it is shown as This run only rows (its own list, or the built-in endpoint).
   const runOnlyPartial = h !== undefined && h.list !== "none" && !shellList && !shellBuiltin
     && !(h.list === s.list && equal(h.inline, s.inline) && equal(h.environment, s.environment) && equal(h.legacy, s.legacy));
-  const marked = [...(shellList || shellBuiltin ? ["list" as const] : []), ...(shellFolder ? ["folder" as const] : [])];
+  // The built-in endpoint carries the list marker only when this shell's inline list source differs; a folder-only
+  // difference (the shell's folder is empty) is the folder marker alone.
+  const listDiffers = h !== undefined && (h.list !== s.list || !equal(h.inline, s.inline) || !equal(h.environment, s.environment) || !equal(h.legacy, s.legacy));
+  const marked = [...(shellList || shellBuiltin && listDiffers ? ["list" as const] : []), ...(shellFolder ? ["folder" as const] : [])];
   return { list: s.list, rows, defaultMode: s.defaultMode, ...(partial ? { partial: true as const } : {}), ...(runOnlyPartial ? { runOnlyPartial: true as const } : {}),
     ...(s.folder === undefined || shellFolder && h!.folder === undefined ? { folder: "unavailable" as const } : {}),
     ...cronDestinations(options.destinations), ...(marked.length ? { runOnly: marked } : {}) };
