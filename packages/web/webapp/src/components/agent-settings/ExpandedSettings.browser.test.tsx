@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, parseSettingsV2PreviewInput, parseSettingsV2SaveInput, type SettingsV2Group, type SettingsV2Snapshot, type SettingsV2Field, type SettingsV2Projection, type SettingsV2Row } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { api } from "../../api";
 import { CapabilityBrowserPreview } from "../../test/CapabilityBrowserPreview";
@@ -119,6 +119,47 @@ const show = (name: string, parent: string) => {
   return within(row);
 };
 afterEach(async () => { cleanup(); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
+
+/**
+ * The scripted scenarios below drive dozens of real interactions each
+ * (Playwright clicks and keys, geometry probes, screenshots, review and save)
+ * through the full settings shell. Hosted runners measured up to ~11 s for a
+ * warm case (and the first case up to ~15 s before the warm-up below), so
+ * Vitest's 15 s browser default left almost no margin. This budget only covers
+ * the sum of many short steps: each `find*`/`waitFor` stays bounded by the
+ * shared 3 s `asyncUtilTimeout`, so a real hang still fails at that wait.
+ */
+const SCRIPTED_SCENARIO_TIMEOUT_MS = 30_000;
+
+// The first case used to pay the file's one-time browser cost (first style and
+// layout pass of the whole settings shell, first model-selector portal) inside
+// its own budget. Pay it once here, under the hook's budget, and leave no state.
+beforeAll(async () => {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(1440, 900);
+  await commands.emulateReducedMotion("reduce");
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => fixture(group));
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  try {
+    render(<CapabilityBrowserPreview width={1440} editable settingsGroups={["delegation", "tools", "sandbox"]} />);
+    await screen.findByText("What Atlas can do and how it is configured.");
+    const helpers = show("subagents", "delegation-background");
+    fireEvent.click(await helpers.findByRole("button", { name: "researcher" }));
+    const picker = helpers.getAllByRole("button", { name: "Model" })[0]!;
+    await userEvent.click(picker);
+    (await screen.findByRole("combobox", { name: "Search models" })).focus();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(picker).toHaveAttribute("aria-expanded", "false"));
+  } finally {
+    cleanup();
+    vi.restoreAllMocks();
+    localStorage.clear();
+    await commands.emulateReducedMotion(null);
+  }
+}, 30_000);
 
 it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "light", 844]] as const)("edits real negotiated controls and reviews a composed change at %ipx %s (height %i)", async (width, color, height) => {
   const tall = height === 844;
@@ -373,7 +414,7 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
     expect(summary).toHaveTextContent("Unavailable");
   });
   expect(document.getElementById("capability-files-history")).toHaveTextContent("Editing is unavailable for this group. Refresh settings or use manual setup.");
-});
+}, SCRIPTED_SCENARIO_TIMEOUT_MS);
 
 it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits web chains and provider metadata in the real shell at %ipx %s", async (width, color) => {
   await commands.prepareCapabilityScreenshots(true);
@@ -823,7 +864,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
   sheet = await screen.findByRole("dialog");
   expect(await within(sheet).findByText(/Choose who can talk to the agent/u)).toBeVisible();
   await shot("06g-blocked-review", width, color);
-});
+}, SCRIPTED_SCENARIO_TIMEOUT_MS);
 
 it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("listener B3b1 settings and Review in the real shell at %ipx %s", async (width, color) => {
   await commands.prepareCapabilityScreenshots(true);
