@@ -396,9 +396,10 @@ export interface SettingsV2CronProjection {
   readonly list: "config" | "environment" | "legacy" | "none";
   readonly rows: readonly SettingsV2CronRow[];
   /**
-   * Some job a start loads is not in `rows` (its list could not be read, or a
-   * row is beyond the bound or has a value the console does not show): a job
-   * count from `rows` is not verifiable.
+   * A job count from `rows` and the saved config list is not verifiable: a
+   * start's inputs could not be read (the saved environment included), its own
+   * loader would not accept exactly the jobs its sources list, or a row is
+   * beyond the bound or has a value the console does not show.
    */
   readonly partial?: true;
   readonly folder?: "unavailable";

@@ -12,6 +12,7 @@ import { parseSlackAdapterStructure } from "@mono-agent/channel-slack";
 import { parseTelegramAdapterStructure } from "@mono-agent/channel-telegram";
 import { record } from "./agent-settings-registry.js";
 import { readCronTriggerFolder } from "./settings-trigger-inputs.js";
+import { captureCandidateTriggerInputs } from "./config-candidate-validation.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
 export type CronControlInspector = (cwd: string) => Promise<CronControlInspection>;
@@ -168,11 +169,16 @@ export async function cronProjection(json: SettingsJson, env: CronEnvironmentInp
     ...folderRows(s, managed, false), ...(shellFolder ? folderRows(h!, shell!, true) : []),
   ];
   const rows = candidates.filter((row): row is SettingsV2CronRow => row !== undefined).slice(0, 128);
-  // The console counts jobs from these rows. When a start's list could not be
-  // read, or a row it loads is not projected (a value the console does not
-  // show, or past the row bound), that count is not verifiable here.
-  const unread = (from: Sources) => from.list === "environment" && from.environment === undefined || from.list === "legacy" && from.legacy === undefined;
-  const partial = rows.length < candidates.length || unread(s) || shellList && unread(h!);
+  // The console counts jobs from these rows and the saved config list. That
+  // count stands only when the saved environment was read and each start's
+  // own loaders and schedule check (candidate validation's trigger gate, which
+  // reads its list and folder) accept its jobs. Otherwise, or when a row is not
+  // projected (a value the console does not show, or past the row bound), the
+  // count is not verifiable here.
+  const accepted = async (start: Env) => {
+    try { await captureCandidateTriggerInputs(cwd, start, json); return true; } catch { return false; }
+  };
+  const partial = env.durable === null || rows.length < candidates.length || !await accepted(managed) || shell !== undefined && !await accepted(shell);
   const ids = [...rows.map(({ id }) => id), ...(s.inline ?? []).map(({ id }) => id),
     ...(Array.isArray(section(json).jobs) ? (section(json).jobs as unknown[]).flatMap((row) => typeof record(row)?.id === "string" ? [record(row)!.id as string] : []) : [])];
   const marked = [...(shellList ? ["list" as const] : []), ...(shellFolder ? ["folder" as const] : [])];

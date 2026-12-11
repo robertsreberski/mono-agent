@@ -500,8 +500,9 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
   // A run-only list with no rows is an empty environment list (older settings always show one).
   const shellList = external.find((row) => row.runOnly)?.source ?? "environment";
   // The jobs the next managed start loads; a start from this shell's own differ, and struck-through config rows load in neither.
-  // The config list counts past the editor's row limit; a total that can't be verified is not shown.
-  const configured = environment ? 0 : field.saved.state === "oversized" ? field.saved.count : field.saved.state === "invalid" ? undefined : rows.length;
+  // The saved config list, past the editor's row limit too: the server verified that count with the managed
+  // start's own loader (not `partial`); a draft is not a loaded job until it is saved. Unverified: no number.
+  const configured = environment ? 0 : field.saved.state === "oversized" ? field.saved.count : field.saved.state === "invalid" ? undefined : stored.length;
   const count = cron === undefined || cron.partial || cron.folder === "unavailable" || configured === undefined ? undefined
     : [...external, ...folder].filter((row) => !row.runOnly).length + configured;
   const shellOnly = [...external, ...folder].filter((row) => row.runOnly).length;

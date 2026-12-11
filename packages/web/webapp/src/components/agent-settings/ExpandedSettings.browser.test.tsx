@@ -1325,5 +1325,14 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
   fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
   await waitFor(() => expect(scope.queryByText("Folder jobs could not be read.")).toBeNull());
   expect(scope.getByRole("region", { name: "Jobs" }).querySelector(":scope > header strong")).toHaveTextContent(/^Jobs$/u);
+  // A drafted job is not a loaded one: the count stays the saved, verified total until Save.
+  mode = "mixed";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  await waitFor(() => expect(scope.getByRole("region", { name: "Jobs" }).querySelector(":scope > header strong")).toHaveTextContent(/^Jobs 5$/u));
+  fireEvent.click(scope.getByRole("button", { name: "Add job" }));
+  await waitFor(() => expect(scope.getAllByText("New job").length).toBeGreaterThan(0));
+  expect(scope.getByRole("region", { name: "Jobs" }).querySelector(":scope > header strong")).toHaveTextContent(/^Jobs 5$/u);
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
   expect(preview).toHaveBeenCalledTimes(3);
 }, 60_000);

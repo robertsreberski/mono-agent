@@ -126,6 +126,30 @@ describe("Scheduled jobs in Capabilities", () => {
     const padded = JSON.stringify([{ id: "harbor-".repeat(40), expression: "15 2 * * *", prompt: "Back up Atlas." }, { id: "harbor-sweep", expression: "45 3 * * *", prompt: "Sweep." }]);
     const hidden = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: padded } });
     expect((await hidden.read()).cron).toMatchObject({ list: "environment", rows: [{ id: "harbor-sweep" }], partial: true });
+    // A job every loader accepts but the console does not project (an ID with an invisible format character): rows are not the whole list.
+    const invisible = JSON.stringify([{ id: "backup\u200bcheck", expression: "15 2 * * *", prompt: "Back up Atlas." }, { id: "harbor-sweep", expression: "45 3 * * *", prompt: "Sweep." }]);
+    const unshown = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: invisible } });
+    expect((await unshown.read()).cron).toMatchObject({ list: "environment", rows: [{ id: "harbor-sweep" }], partial: true });
+    // A list only this shell uses, which its loader cannot read: the run-only figure is not verifiable either.
+    const shell = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: "[{" }, durable: {} });
+    expect((await shell.read()).cron).toMatchObject({ list: "config", partial: true });
+  });
+
+  it("counts jobs only when each start's own loader accepts exactly the jobs it lists", async () => {
+    // An unreadable saved environment never falls back to this process's values for the count.
+    const unreadable = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: "[]" }, durable: "unreadable" });
+    expect((await unreadable.read()).cron).toMatchObject({ partial: true });
+    // An inline row the adapter rejects (no prompt) is shown but not counted.
+    const promptless = await fixture({ cron: { jobs: [brief, { id: "seed-check", expression: "0 8 * * *" }] } });
+    expect((await promptless.read()).cron).toMatchObject({ partial: true });
+    // An ID shared by an inline and a folder job: the combined loader rejects the list.
+    const duplicate = await fixture({ cron: { jobs: [brief] }, folder: { "morning-brief.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    expect((await duplicate.read()).cron).toMatchObject({ partial: true });
+    // Both starts accepted, as listed: countable.
+    const fine = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: {},
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    await mkdir(join(fine.cwd, "cron"), { mode: 0o700 });
+    expect((await fine.read()).cron?.partial).toBeUndefined();
   });
 
   it("says when the pause state or the destination list is unknown, and caps the list", async () => {

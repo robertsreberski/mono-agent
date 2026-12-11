@@ -608,8 +608,10 @@ Cron values differ, a start from this shell, where this process's own values
 win. Each start's winning list and folder are shown; those only this shell
 uses are marked **This run only**; the Jobs count is what the next managed
 start loads, including a config list too long to edit here, with "· N more in
-this run only" beside it; when that total can't be verified (a list that can't
-be read, or a job the console doesn't list), no number is shown. Every edit, and a
+this run only" beside it. Both figures are the saved jobs each start's own
+loader accepts; a drafted job counts once saved. When a total can't be verified
+(an unreadable saved environment, list or folder, a list that start's loader
+would refuse, or a job the console doesn't list), no number is shown. Every edit, and a
 change of the primary model, is fully validated for each distinct start, and
 one either would reject is refused, naming that start and why: too many jobs
 with its folder's jobs added, two jobs sharing an ID, a job its loader rejects,

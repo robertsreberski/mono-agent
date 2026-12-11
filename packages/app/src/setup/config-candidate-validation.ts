@@ -14,12 +14,21 @@ import { captureSettingsTriggerInputs } from "./settings-trigger-inputs.js";
 
 export class InvalidConfigCandidate extends Error {}
 
+/**
+ * One start's trigger inputs for a config, as its own credential-free loaders
+ * accept them, with every Cron schedule checked: the trigger gate of candidate
+ * validation. Throws when that start would refuse them.
+ */
+export async function captureCandidateTriggerInputs(cwd: string, env: Readonly<Record<string, string | undefined>>, json: SettingsJson) {
+  const triggers = await captureSettingsTriggerInputs({ cwd, env, json });
+  if (triggers.configs.cron.jobs.some((job) => !validateCronExpression(job.expression, { timezone: job.timezone, hashSeed: job.id }).ok)) throw new InvalidConfigCandidate();
+  return triggers;
+}
+
 /** No live drivers, runtime starts or liveness probes. Legacy validation semantics remain opt-in by caller. */
 export function configCandidateValidator(input: ValidateMonoAgentFolderOptions, provenance: RuntimeProvenanceSource, builtInChannelsOnly?: true) {
   return async (candidate: SettingsJson, candidatePath: string, hasDiscoveredRuntimeRoute?: ValidateMonoAgentFolderOptions["hasDiscoveredRuntimeRoute"], attested?: ReadonlyMap<string, { readonly evidence: string; readonly bytes?: Buffer }>, retained?: ValidateMonoAgentFolderOptions["retainedSettingsBindings"], triggerEnvironment = input.env) => {
-    const triggers = await captureSettingsTriggerInputs({ cwd: input.cwd, env: triggerEnvironment, json: candidate });
-    const { cron } = triggers.configs;
-    if (cron.jobs.some((job) => !validateCronExpression(job.expression, { timezone: job.timezone, hashSeed: job.id }).ok)) throw new InvalidConfigCandidate();
+    const triggers = await captureCandidateTriggerInputs(input.cwd, triggerEnvironment, candidate);
     const { drivers: _live, ...options } = input;
     const candidateInput = { ...options, configPath: candidatePath };
     const report = await validateMonoAgentFolder({
