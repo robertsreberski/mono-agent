@@ -1,4 +1,4 @@
-import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, relative, sep } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import type { NotifyDestination, SettingsJson } from "@mono-agent/contracts";
 import { SETTINGS_V2_CRON_DESTINATIONS, SETTINGS_V2_CRON_EFFECT_JOBS, type SettingsV2CronChange, type SettingsV2CronControl, type SettingsV2CronProjection,
@@ -101,6 +101,8 @@ interface Sources {
   readonly environment?: readonly CronJobConfig[];
   readonly legacy?: CronJobConfig;
   readonly folder?: readonly { readonly file?: string; readonly job: CronJobConfig }[];
+  /** The folder this start's loader resolved, as it passes it to the reader. */
+  readonly binding?: string;
 }
 const section = (json: SettingsJson) => record(json.cron) ?? {};
 async function sources(json: SettingsJson, env: Env, cwd: string): Promise<Sources> {
@@ -108,16 +110,18 @@ async function sources(json: SettingsJson, env: Env, cwd: string): Promise<Sourc
   const attempt = async <T>(run: () => Promise<T>) => { try { return await run(); } catch { return undefined; } };
   const { jobs: _jobs, ...legacyFields } = section(json);
   const { [CRON_JOBS_ENV]: _list, ...legacyEnv } = env;
+  let binding: string | undefined;
   const [inline, environment, legacy, folder] = await Promise.all([
     list === "config" ? attempt(async () => (await loadCronJobSources({ env: {}, json: { cron: { jobs: section(json).jobs } } as SettingsJson })).inline) : undefined,
     list === "environment" ? attempt(async () => (await loadCronJobSources({ env: { [CRON_JOBS_ENV]: env[CRON_JOBS_ENV] }, json: {} })).inline) : undefined,
     list === "legacy" ? attempt(async () => (await loadCronJobSources({ env: legacyEnv, json: { cron: legacyFields } as SettingsJson })).inline[0]) : undefined,
-    // The folder is read only through the verified, bounded manifest reader.
+    // The folder is read only through the verified, bounded manifest reader,
+    // at the path the loader itself resolves from the shell and saved values.
     attempt(async () => (await loadCronJobSources({ cwd, env: { MONO_AGENT_CRON_DIR: env.MONO_AGENT_CRON_DIR }, json: { cron: { ...(legacyFields.dir === undefined ? {} : { dir: legacyFields.dir }) } } as SettingsJson,
-      readFolder: readCronTriggerFolder })).folder),
+      readFolder: (folder) => { binding = folder.path; return readCronTriggerFolder(folder); } })).folder),
   ]);
   return { list, ...(inline === undefined ? {} : { inline }), ...(environment === undefined ? {} : { environment }),
-    ...(legacy === undefined ? {} : { legacy }), ...(folder === undefined ? {} : { folder }) };
+    ...(legacy === undefined ? {} : { legacy }), ...(folder === undefined ? {} : { folder }), ...(binding === undefined ? {} : { binding }) };
 }
 /** Jobs the next start would schedule, by ID. Undefined when a source cannot be read. */
 function effective(s: Sources): ReadonlyMap<string, CronJobConfig> | undefined {
@@ -137,10 +141,6 @@ export interface CronEnvironmentInput { readonly durable: Env | null | undefined
 // The two starts' issue names.
 const START_NAMES = ["managed", "shell"] as const;
 
-/** Where a start reads folder jobs, resolved against the agent folder. */
-const folderBinding = (json: SettingsJson, env: Env, cwd: string) =>
-  resolve(cwd, present(env.MONO_AGENT_CRON_DIR) ? env.MONO_AGENT_CRON_DIR!.trim() : typeof section(json).dir === "string" && present(section(json).dir as string) ? section(json).dir as string : "cron");
-
 /** The read-only Scheduled jobs projection: sources, Automations state and destinations. */
 export async function cronProjection(json: SettingsJson, env: CronEnvironmentInput, cwd: string, options: {
   readonly inspect?: CronControlInspector; readonly destinations?: readonly NotifyDestination[] | undefined;
@@ -151,10 +151,12 @@ export async function cronProjection(json: SettingsJson, env: CronEnvironmentInp
   const h = shell === undefined ? undefined : await sources(json, shell, cwd);
   const ownsList = (list: CronJobListSource) => list === "environment" || list === "legacy";
   const shellList = h !== undefined && ownsList(h.list) && (h.list !== s.list || !equal(h.environment, s.environment) || !equal(h.legacy, s.legacy));
-  const shellFolder = shell !== undefined && folderBinding(json, shell, cwd) !== folderBinding(json, managed, cwd);
+  // Folders are told apart by the path each start's loader read, so values
+  // that name one folder differently (" cron " and "cron") are one folder.
+  const shellFolder = h !== undefined && h.binding !== s.binding;
   // A file is shown with its folder, as the agent folder names it: cron/weekly-digest.md.
-  const filed = (start: Env) => {
-    const binding = folderBinding(json, start, cwd);
+  const filed = ({ binding }: Sources) => {
+    if (binding === undefined) return (file: string) => file;
     const within = relative(cwd, binding);
     const prefix = within === "" ? "" : within.startsWith("..") || isAbsolute(within) ? basename(binding) : within.split(sep).join("/");
     return (file: string) => { const path = prefix ? `${prefix}/${file}` : file; return safeValue(path) && Buffer.byteLength(path) <= 255 ? path : file; };
@@ -162,11 +164,11 @@ export async function cronProjection(json: SettingsJson, env: CronEnvironmentInp
   const mark = (row: SettingsV2CronRow | undefined, only: boolean) => row === undefined || !only ? row : { ...row, runOnly: true as const };
   const listRows = (from: Sources, only: boolean) => [...(from.environment ?? []).map((job) => mark(lockedRow("environment", job), only)),
     ...(from.legacy === undefined ? [] : [mark(lockedRow("legacy", from.legacy), only)])];
-  const folderRows = (from: Sources, start: Env, only: boolean) => { const name = filed(start);
+  const folderRows = (from: Sources, only: boolean) => { const name = filed(from);
     return (from.folder ?? []).map(({ file, job }) => mark(lockedRow("folder", job, name(file ?? `${job.id}.md`)), only)); };
   const candidates = [
     ...listRows(s, false), ...(shellList ? listRows(h!, true) : []),
-    ...folderRows(s, managed, false), ...(shellFolder ? folderRows(h!, shell!, true) : []),
+    ...folderRows(s, false), ...(shellFolder ? folderRows(h!, true) : []),
   ];
   const rows = candidates.filter((row): row is SettingsV2CronRow => row !== undefined).slice(0, 128);
   // The console counts jobs from these rows and the saved config list. That

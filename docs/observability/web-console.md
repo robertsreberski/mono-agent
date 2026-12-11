@@ -606,7 +606,8 @@ starts: the next managed start, which reads only the saved dotenv and the
 operational allowlist (never values this process inherited), and, when its
 Cron values differ, a start from this shell, where this process's own values
 win. Each start's winning list and folder are shown; those only this shell
-uses are marked **This run only**; the Jobs count is what the next managed
+uses are marked **This run only** (a folder both starts load is one folder,
+however each names it); the Jobs count is what the next managed
 start loads, including a config list too long to edit here, with "· N more in
 this run only" beside it. Both figures are the saved jobs each start's own
 loader accepts; a drafted job counts once saved. When a total can't be verified

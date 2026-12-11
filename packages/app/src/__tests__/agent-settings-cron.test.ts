@@ -172,6 +172,34 @@ describe("Scheduled jobs in Capabilities", () => {
     expect(raced?.rows).toHaveLength(1);
     expect((await moving.read()).cron).toMatchObject({ rows: [{ id: "harbor-sweep" }, { id: "weekly-digest" }] });
     expect((await moving.read()).cron).not.toHaveProperty("partial");
+    // Only one job's prompt changed between the two reads, at the same count: not counted.
+    const edited = await fixture({ cron: { jobs: [brief] }, folder: { "weekly-digest.md": digest } });
+    capture.before = () => writeFile(join(edited.cwd, "cron", "weekly-digest.md"), "---\nexpression: 0 9 * * 1\n---\nDigest, revised", { mode: 0o600 });
+    expect((await edited.read()).cron).toMatchObject({ rows: [{ id: "weekly-digest" }], partial: true });
+    expect(capture.before).toBeUndefined();
+    expect((await edited.read()).cron).not.toHaveProperty("partial");
+    // The same two jobs, in the other order: not counted.
+    const first = "---\nid: harbor-sweep\nexpression: 45 3 * * *\n---\nSweep", second = "---\nid: weekly-digest\nexpression: 0 9 * * 1\n---\nDigest";
+    const swapped = await fixture({ cron: { jobs: [brief] }, folder: { "a-job.md": first, "b-job.md": second } });
+    capture.before = async () => {
+      await writeFile(join(swapped.cwd, "cron", "a-job.md"), second, { mode: 0o600 });
+      await writeFile(join(swapped.cwd, "cron", "b-job.md"), first, { mode: 0o600 });
+    };
+    expect((await swapped.read()).cron).toMatchObject({ rows: [{ id: "harbor-sweep" }, { id: "weekly-digest" }], partial: true });
+    expect(capture.before).toBeUndefined();
+    expect((await swapped.read()).cron).toMatchObject({ rows: [{ id: "weekly-digest" }, { id: "harbor-sweep" }] });
+    expect((await swapped.read()).cron).not.toHaveProperty("partial");
+  });
+
+  it("treats one folder as one folder however each start spells it", async () => {
+    // The saved path has spaces around it; this shell names the same folder plainly. The loader reads one folder for both starts.
+    const spaced = await fixture({ cron: { jobs: [brief], dir: " cron " }, env: { MONO_AGENT_CRON_DIR: "cron" }, durable: {},
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    const cron = (await spaced.read()).cron;
+    expect(cron?.rows).toEqual([{ source: "folder", id: "weekly-digest", file: "cron/weekly-digest.md", expression: "0 9 * * 1", timezone: "UTC", enabled: true }]);
+    expect(cron).not.toHaveProperty("runOnly");
+    expect(cron).not.toHaveProperty("partial");
+    expect(cron).not.toHaveProperty("runOnlyPartial");
   });
 
   it("gives no run-only figure when this shell loads a list it does not show as run-only", async () => {
