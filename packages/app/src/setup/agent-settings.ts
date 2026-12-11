@@ -43,7 +43,7 @@ import { channelEnvNames, channelSetup, channelEnvironmentValue } from "./settin
 import { listenerEnabledField, listenerEnvNames, listenerGroups, listenerProjection, listenerSectionChanged } from "./settings-listener-policy.js";
 import type { SettingsDurableEnvironment } from "./settings-durable-environment.js";
 import { UnsafeSettingsFolder, UnsafeSettingsPath } from "./settings-path-trust.js";
-import { CRON_JOBS_ENV, cronDestinationIssues, cronInputs, cronLiveOnlyEnvironment, cronProjection, cronShellEnvironment, cronStartEnvironment } from "./settings-cron-policy.js";
+import { CRON_JOBS_ENV, cronDestinationIssues, cronInputs, cronProjection, cronShellEnvironment, cronStartEnvironment } from "./settings-cron-policy.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { isAgentToolAllowed, isAgentToolDenied } from "../tools/known-tools.js";
 import { persistentSubagentsEnabled } from "../subagents/subagent-instances.js";
@@ -113,8 +113,10 @@ interface ReviewedV2 extends Omit<Reviewed, "intent"> {
   readonly cronControl?: string;
 }
 
-/** The candidate validates for the next start from the saved settings, but not from this shell. */
-class CronStartRejected extends Error {}
+/** The candidate validates for one start but not the other: the next managed start, or a start from this shell. */
+class CronStartRejected extends Error {
+  constructor(readonly start: "managed" | "shell") { super("A start would reject the job list."); }
+}
 
 export function createAgentSettingsService(input: OwnerInput): AgentSettingsService & { readonly v2: SettingsV2Service } {
   const processIdentity = { pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
@@ -131,28 +133,39 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     channelInputs?: { readonly durableEnvironment: SettingsDurableEnvironment | null | undefined; readonly touchesChannels: boolean; readonly touchesCron?: boolean; readonly retainedListenerEnvironment?: Record<string, string | undefined> }) => {
     const pending = channelInputs === undefined ? await input.readCredentialPending?.() : undefined;
     const durable = channelInputs === undefined ? pending === undefined ? undefined : await readDurable() : channelInputs.durableEnvironment;
-    // A Cron source set only in this process stays a source: the adapter loader
-    // validates the candidate against it as well as the saved environment.
-    const cronLive = channelInputs?.touchesCron ? cronLiveOnlyEnvironment(durable?.env, input.env) : {};
-    const env = channelInputs?.touchesChannels ? { ...cronLive, ...(durable?.env ?? input.env), ...channelInputs.retainedListenerEnvironment } : input.env;
+    const env = channelInputs?.touchesChannels ? { ...(durable?.env ?? input.env), ...channelInputs.retainedListenerEnvironment } : input.env;
     // Managed workers reconstruct trigger paths from durable dotenv, not the
     // previous worker's loaded env. Foreground keeps its live shell overrides.
     const startup = input.managedTriggerInputs ? durable ?? await readDurable() : undefined;
     if (input.managedTriggerInputs && startup == null) return blocked();
     const validator = configCandidateValidator({ cwd: input.cwd, env, configPath: input.configPath }, input.provenance, true);
-    const triggerEnvironment = startup == null ? env : { ...cronLive, ...startup.env, ...channelInputs?.retainedListenerEnvironment };
-    const dependency = await validator(json, candidatePath, routes, files, retained, triggerEnvironment);
-    // A foreground start from this shell keeps the shell's own Cron values over
-    // the dotenv's. When they differ, that start validates the candidate too.
+    // The next managed start reads the durable environment only: the saved
+    // dotenv and the operational allowlist, never what this worker inherited.
+    // It is the restart proof.
+    const triggerEnvironment = startup == null ? env : { ...startup.env, ...channelInputs?.retainedListenerEnvironment };
+    // A start from this shell keeps this process's own Cron values over the
+    // dotenv's. When they differ, that start validates the candidate too, and
+    // a refusal names the start that would reject the job list.
     const shell = channelInputs?.touchesCron && durable?.env !== undefined ? cronShellEnvironment(triggerEnvironment, input.env) : undefined;
-    const shellDependency = shell === undefined || cronInputs(shell) === cronInputs(triggerEnvironment) ? undefined
-      : await validator(json, candidatePath, routes, files, retained, shell).catch((error: unknown) => {
-        if (error instanceof UnsafeSettingsPath || error instanceof UnsafeSettingsFolder) throw error;
-        throw new CronStartRejected();
-      });
+    const separate = shell !== undefined && cronInputs(shell) !== cronInputs(triggerEnvironment);
+    const attempt = <T>(run: () => Promise<T>) => run().then((value) => ({ value }), (error: unknown) => {
+      if (error instanceof UnsafeSettingsPath || error instanceof UnsafeSettingsFolder) throw error;
+      return { error };
+    });
+    const managed = await attempt(() => validator(json, candidatePath, routes, files, retained, triggerEnvironment));
+    const own = separate ? await attempt(() => validator(json, candidatePath, routes, files, retained, shell)) : undefined;
+    if ("error" in managed) {
+      // Only the Cron inputs differ between the two: a failure in one start alone is that start's.
+      if (own !== undefined && "value" in own) throw new CronStartRejected("managed");
+      throw managed.error;
+    }
+    if (own !== undefined && "error" in own) throw new CronStartRejected("shell");
+    const dependency = managed.value, shellDependency = own?.value;
     if (pending !== undefined && durable?.fingerprint !== (await readDurable())?.fingerprint) return conflict();
     return {
-      evidence: hash(JSON.stringify([dependency.evidence, durable === null ? "env-unknown" : durable?.fingerprint, startup?.fingerprint, shellDependency?.evidence])),
+      // Both starts' Cron inputs and job sources are bound into the review.
+      evidence: hash(JSON.stringify([dependency.evidence, durable === null ? "env-unknown" : durable?.fingerprint, startup?.fingerprint,
+        ...(channelInputs?.touchesCron ? [cronInputs(triggerEnvironment), shell === undefined ? null : cronInputs(shell)] : []), shellDependency?.evidence])),
       assertCurrent: () => { durable?.assertCurrent?.(); startup?.assertCurrent?.(); dependency.triggers.assertCurrent(); shellDependency?.triggers.assertCurrent(); },
       triggers: dependency.triggers,
     };
@@ -489,22 +502,25 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         issues.push({ code: "model-unavailable", field });
       }
     }
-    if (ids.has("cron.jobs") && jobs !== undefined) {
+    // A drafted primary model changes the route every inheriting job runs on.
+    const primaryChanged = jobs !== undefined && !equal(primaryRef(jobs.before), primaryRef(jobs.after));
+    if ((ids.has("cron.jobs") || primaryChanged) && jobs !== undefined) {
       // Model and effort overrides use the loaded catalog and effort admission,
-      // like helper profiles. Whenever either changes, the resulting route is
-      // checked: an effort on an inherited model is checked against the model
-      // the agent loaded, or the primary model the same draft saves.
+      // like helper profiles. Whenever either changes, or the inherited route
+      // does, the resulting route is checked: an effort on an inherited model
+      // against the model the agent loaded, or the primary the draft saves.
       const prior = new Map((Array.isArray(lookup(jobs.before, "cron.jobs")) ? lookup(jobs.before, "cron.jobs") as unknown[] : [])
         .flatMap((row) => typeof record(row)?.id === "string" ? [[record(row)!.id as string, record(row)!] as const] : []));
       const rows = Array.isArray(lookup(jobs.after, "cron.jobs")) ? lookup(jobs.after, "cron.jobs") as unknown[] : [];
-      const inherited = equal(primaryRef(jobs.before), primaryRef(jobs.after)) ? input.loaded.runtime.model : after.runtime.model;
+      const inherited = primaryChanged ? after.runtime.model : input.loaded.runtime.model;
       let model = false, effort = false;
       for (const raw of rows) {
         const row = record(raw);
         if (row === undefined) continue;
         const saved = typeof row.id === "string" ? prior.get(row.id) : undefined;
         const modelChanged = row.model !== saved?.model, effortChanged = row.effort !== saved?.effort;
-        if (!modelChanged && !effortChanged) continue;
+        const routeChanged = primaryChanged && row.model === undefined && row.effort !== undefined;
+        if (!modelChanged && !effortChanged && !routeChanged) continue;
         const ref = typeof row.model === "string" ? reference(row.model) : row.model === undefined ? inherited : undefined;
         if (modelChanged && row.model !== undefined && (ref === undefined || eligible.stale || !eligible.eligible.includes(ref.provider)
           || input.catalog.lookup(ref) === undefined || input.catalog.isEmbeddingOnly(ref))) { model = true; continue; }
@@ -660,7 +676,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
             return { ...header, kind: "blocked", issues: [{ code: "route-stranded", field: "providers" }] };
           }
           if (error instanceof CronStartRejected) {
-            return { ...header, kind: "blocked", issues: [canShow("cron") ? { code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "invalid" } : { code: "candidate-invalid" }] };
+            return { ...header, kind: "blocked", issues: [canShow("cron") ? { code: "cron-start-rejected", field: "cron.jobs", start: error.start, reason: "invalid" } : { code: "candidate-invalid" }] };
           }
           return refuse(error instanceof UnsafeSettingsPath || error instanceof UnsafeSettingsFolder ? "unsafe-path" : "candidate-invalid");
         }

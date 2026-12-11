@@ -254,7 +254,12 @@ it("parses Scheduled jobs rows, projection and effects strictly", async () => {
   expect(parseSettingsV2Snapshot(shellFolder)).toEqual(shellFolder);
   expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, rows: [shellRow] } })).toThrow();
   expect(() => parseSettingsV2Snapshot({ ...shellFolder, cron: { ...shellFolder.cron, rows: [{ ...shellRow, runOnly: false }] } })).toThrow();
-  expect(() => parseSettingsV2Snapshot({ ...shellFolder, cron: { ...shellFolder.cron, rows: [{ source: "environment", id: "backup-check", expression: "15 2 * * *", timezone: "UTC", enabled: true, runOnly: true }] } })).toThrow();
+  // A list row is This run only only under a list marked so.
+  const shellListRow = { source: "environment", id: "harbor-sweep", expression: "15 2 * * *", timezone: "UTC", enabled: true, runOnly: true };
+  const shellList = { ...snapshot, cron: { ...snapshot.cron, rows: [shellListRow], runOnly: ["list"] } };
+  expect(parseSettingsV2Snapshot(shellList)).toEqual(shellList);
+  expect(() => parseSettingsV2Snapshot({ ...shellFolder, cron: { ...shellFolder.cron, rows: [shellListRow] } })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...shellList, cron: { ...shellList.cron, rows: [shellRow] } })).toThrow();
 });
 
 it("names the unknown Cron key only on its own refusal, and names Automations changes", async () => {
@@ -267,11 +272,14 @@ it("names the unknown Cron key only on its own refusal, and names Automations ch
   expect(() => parseSettingsV2Preview({ ...blocked, issues: [{ code: "duplicate-job", field: "cron.jobs", key: "promptPath" }] })).toThrow();
   expect(() => parseSettingsV2Preview({ ...blocked, issues: [{ code: "cron-unknown-setting", field: "cron.jobs", key: "prompt path" }] })).toThrow();
   // A start that would reject the job list is named, with a bounded reason, only on its own refusal.
-  const rejected = { ...blocked, issues: [{ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "too-many-jobs" }] };
-  expect(parseSettingsV2Preview(rejected)).toEqual(rejected);
+  for (const start of ["managed", "shell"]) {
+    const rejected = { ...blocked, issues: [{ code: "cron-start-rejected", field: "cron.jobs", start, reason: "too-many-jobs" }] };
+    expect(parseSettingsV2Preview(rejected)).toEqual(rejected);
+  }
   for (const issue of [{ code: "cron-start-rejected", field: "cron.jobs", start: "shell" }, { code: "cron-start-rejected", field: "cron.jobs", reason: "invalid" },
     { code: "cron-start-rejected", start: "shell", reason: "invalid" }, { code: "cron-start-rejected", field: "cron.jobs", start: "launchd", reason: "invalid" },
-    { code: "cron-start-rejected", field: "cron.jobs", start: "saved", reason: "Duplicate cron job id" }, { code: "duplicate-job", field: "cron.jobs", start: "shell", reason: "duplicate-job" }]) {
+    { code: "cron-start-rejected", field: "cron.jobs", start: "saved", reason: "invalid" },
+    { code: "cron-start-rejected", field: "cron.jobs", start: "managed", reason: "Duplicate cron job id" }, { code: "duplicate-job", field: "cron.jobs", start: "shell", reason: "duplicate-job" }]) {
     expect(() => parseSettingsV2Preview({ ...blocked, issues: [issue] })).toThrow();
   }
   expect(AGENT_SETTINGS_ERRORS.agent_settings_automations_changed).toEqual([409, "Automations changed this job's pause after Review. Review again to see the current state."]);

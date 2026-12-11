@@ -119,7 +119,12 @@ export async function writeGuardedSettingsJson(
         // stays: the published config keeps its matching Undo slot.
         if (!published) {
           try {
-            if (backupBefore === undefined) {
+            // Roll back only a slot this transaction still owns. One another
+            // writer changed is left as found and reported here.
+            const slot = await snapshot(backupPath).catch(() => undefined);
+            if (slot === undefined || !slot.bytes.equals(Buffer.from(backup))) {
+              try { guard.log?.("Configuration save refused; the backup slot changed outside this save and was left as found."); } catch { /* diagnostic only */ }
+            } else if (backupBefore === undefined) {
               await unlink(backupPath).catch(() => undefined);
             } else {
               const restoreTemp = await privateTemp(path, backupBefore.bytes);

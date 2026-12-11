@@ -187,9 +187,9 @@ it("describes schedules, destinations and models as configured changes when Auto
 it("names the start that would reject the job list, and why", async () => {
   const { expandedIssueContent } = await import("./ExpandedSettings");
   expect(expandedIssueContent({ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "too-many-jobs" }))
-    .toBe("The next start from this shell would reject the job list: it would load more jobs than the agent runs, with that folder’s jobs added.");
-  expect(expandedIssueContent({ code: "cron-start-rejected", field: "cron.jobs", start: "saved", reason: "duplicate-job" }))
-    .toBe("The next start from the saved settings would reject the job list: two of its jobs would share an ID.");
+    .toBe("A start from this shell would reject the job list: it would load more jobs than the agent runs, with that folder’s jobs added.");
+  expect(expandedIssueContent({ code: "cron-start-rejected", field: "cron.jobs", start: "managed", reason: "duplicate-job" }))
+    .toBe("The next managed start would reject the job list: two of its jobs would share an ID.");
   expect(expandedIssueContent({ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "invalid" }))
-    .toBe("The next start from this shell would reject the job list: a job there doesn’t load.");
+    .toBe("A start from this shell would reject the job list: a job there doesn’t load.");
 });

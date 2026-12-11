@@ -101,9 +101,10 @@
   never writes an empty list. Results go to **Off** or a destination the
   running agent can message; **Inherited** stays only while saved. Jobs paused
   in Automations show that state, and settings never clear it; a pause set
-  after Review refuses Save. Edits are checked for the next start from the
-  saved settings and, when its Cron values differ, from this shell; sources
-  set only in the running process are marked **This run only**. Settings the
+  after Review refuses Save. Edits are validated for the next managed start
+  (the saved dotenv, never values the running worker inherited) and, when its
+  Cron values differ, for a start from this shell; a refusal names the start.
+  Sources only this shell uses are marked **This run only**. Settings the
   console does not know on a job are never dropped. Review and
   `mono-agent restore-settings` name each job's schedule, model and
   destination changes, enabled-job and retained-pause changes, and qualify

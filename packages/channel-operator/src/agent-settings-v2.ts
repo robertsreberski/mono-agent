@@ -307,10 +307,11 @@ export interface SettingsV2Issue {
   /** The unrecognized row key a `cron-unknown-setting` refusal names. */
   readonly key?: string;
   /**
-   * Which next start a `cron-start-rejected` refusal names: from the saved
-   * settings, or from this shell, whose own Cron values win.
+   * Which start a `cron-start-rejected` refusal names: the next managed start
+   * (the durable environment), or a start from this shell, whose own Cron
+   * values win.
    */
-  readonly start?: "saved" | "shell";
+  readonly start?: "managed" | "shell";
   /** Why that start would reject the job list. */
   readonly reason?: "too-many-jobs" | "duplicate-job" | "invalid";
 }
@@ -384,7 +385,7 @@ export interface SettingsV2CronRow {
   readonly enabled: boolean;
   readonly file?: string;
   readonly preflight?: true;
-  /** A folder row read through a binding set only in this shell: shown, checked, never where the saved settings read. */
+  /** A row only a start from this shell would use: shown and checked, never what the next managed start reads. */
   readonly runOnly?: true;
 }
 export interface SettingsV2CronDestination { readonly value: string; readonly label: string }
@@ -401,10 +402,10 @@ export interface SettingsV2CronProjection {
   /** What an inherited destination resolves to now; absent when it is not resolvable. */
   readonly inherited?: SettingsV2CronDestination;
   /**
-   * Sources set only in the running process, not where the next start from
-   * the saved settings reads them: `list` for the environment or older
-   * single-job list, `folder` for the folder binding (its rows say which).
-   * A foreground start from this shell keeps them. Always locked.
+   * Where a start from this shell uses other sources than the next managed
+   * start: `list` for its environment or older single-job list, `folder` for
+   * its folder binding. Its rows carry `runOnly`; unmarked rows are the
+   * managed start's. Always locked.
    */
   readonly runOnly?: readonly ("list" | "folder")[];
 }
@@ -711,7 +712,7 @@ function cronProjection(raw: unknown): SettingsV2CronProjection {
   const rows = entries(r.rows, SETTINGS_V2_CRON_ROWS).map((value) => {
     const row = object(value, ["source", "id", "expression", "timezone", "enabled", "file", "preflight", "runOnly"]);
     const source = choice(row.source, ["environment", "folder", "legacy"] as const);
-    if ((row.file !== undefined) !== (source === "folder") || row.runOnly !== undefined && source !== "folder") return invalid();
+    if ((row.file !== undefined) !== (source === "folder")) return invalid();
     return { source, id: text(row.id, 256), expression: text(row.expression, 256), timezone: text(row.timezone, 128), enabled: bool(row.enabled),
       ...(row.file === undefined ? {} : { file: text(row.file, 255) }), ...(row.preflight === undefined ? {} : { preflight: yes(row.preflight) }),
       ...(row.runOnly === undefined ? {} : { runOnly: yes(row.runOnly) }) };
@@ -730,8 +731,8 @@ function cronProjection(raw: unknown): SettingsV2CronProjection {
     distinct(runOnly);
     if (!runOnly.length || runOnly.includes("list") && list !== "environment" && list !== "legacy") return invalid();
   }
-  // A folder row is This run only under a folder binding that is.
-  if (rows.some((row) => row.runOnly) && !runOnly?.includes("folder")) return invalid();
+  // A row is This run only under a list or folder binding that is.
+  if (rows.some((row) => row.runOnly && !runOnly?.includes(row.source === "folder" ? "folder" : "list"))) return invalid();
   return { list, rows,
     ...(r.folder === undefined ? {} : { folder: choice(r.folder, ["unavailable"] as const) }), control, destinations,
     ...(r.inherited === undefined ? {} : { inherited: cronDestination(r.inherited) }), ...(runOnly === undefined ? {} : { runOnly }) };
@@ -863,7 +864,7 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
     const rejected = code === "cron-start-rejected";
     if ((i.start !== undefined) !== rejected || (i.reason !== undefined) !== rejected || rejected && i.field !== "cron.jobs") return invalid();
     return { code, ...(i.field === undefined ? {} : { field: field(i.field) }), ...(typeof i.key === "string" ? { key: i.key } : {}),
-      ...(rejected ? { start: choice(i.start, ["saved", "shell"] as const), reason: choice(i.reason, ["too-many-jobs", "duplicate-job", "invalid"] as const) } : {}) };
+      ...(rejected ? { start: choice(i.start, ["managed", "shell"] as const), reason: choice(i.reason, ["too-many-jobs", "duplicate-job", "invalid"] as const) } : {}) };
   });
   const effects = parseSettingsV2Effects(r.effects);
   const intent = choice(r.intent, ["edit", "undo", "subagents-enable", "credential-reconcile"]);

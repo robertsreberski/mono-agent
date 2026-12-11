@@ -9796,7 +9796,7 @@
               "folder"
             ]
           },
-          "description": "Sources set only in the running process, not where the next start from the saved settings reads them: `list` for the environment or older single-job list, `folder` for the folder binding (its rows say which). A foreground start from this shell keeps them. Always locked."
+          "description": "Where a start from this shell uses other sources than the next managed start: `list` for its environment or older single-job list, `folder` for its folder binding. Its rows carry `runOnly`; unmarked rows are the managed start's. Always locked."
         }
       },
       "required": [
@@ -9847,7 +9847,7 @@
         "runOnly": {
           "type": "boolean",
           "const": true,
-          "description": "A folder row read through a binding set only in this shell: shown, checked, never where the saved settings read."
+          "description": "A row only a start from this shell would use: shown and checked, never what the next managed start reads."
         }
       },
       "required": [
@@ -10530,10 +10530,10 @@
         "start": {
           "type": "string",
           "enum": [
-            "saved",
+            "managed",
             "shell"
           ],
-          "description": "Which next start a `cron-start-rejected` refusal names: from the saved settings, or from this shell, whose own Cron values win."
+          "description": "Which start a `cron-start-rejected` refusal names: the next managed start (the durable environment), or a start from this shell, whose own Cron values win."
         },
         "reason": {
           "type": "string",

@@ -600,13 +600,14 @@ model route.
 **LEGACY** rows are locked and show only the job ID, file and schedule, never a
 prompt or a command. When `MONO_AGENT_CRON_JOBS_JSON` sets the list, config rows
 are kept but marked not used and are read-only. Sources are read for two
-starts: one from the saved settings (the saved dotenv over this process's own
-environment) and, when its Cron values differ, a foreground start from this
-shell, where the shell's own values win. Each start's sources are shown; a list
-or folder binding set only in the running process is marked **This run only**.
-An edit either start would reject is refused, naming that start and why: too
-many jobs with its folder's jobs added, two jobs sharing an ID, or a job its
-loader rejects. While the older single-job
+starts: the next managed start, which reads only the saved dotenv and the
+operational allowlist (never values this process inherited), and, when its
+Cron values differ, a start from this shell, where this process's own values
+win. Each start's winning list and folder are shown; those only this shell
+uses are marked **This run only**. Every edit is fully validated for each
+distinct start, and one either would reject is refused, naming that start
+and why: too many jobs with its folder's jobs added, two jobs sharing an ID, or
+a job its loader rejects. While the older single-job
 `cron.*` fields are in effect, they appear as one **LEGACY** row and new list
 rows are refused until the job is moved into the list in the agent folder. The
 console never writes an empty list: removing the last row unsets `cron.jobs`,

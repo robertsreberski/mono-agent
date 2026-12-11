@@ -1032,26 +1032,33 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
     { source: "folder" as const, id: "tool-check", file: "cron/tool-check.md", expression: "*/30 * * * *", timezone: "UTC", enabled: false }];
   // A long path in this shell's folder: the row stays one line, the path ends in an ellipsis.
   const longShellFile = "shell-jobs/nightly-greenhouse-irrigation-and-seed-inventory-check-for-every-bed.md";
-  let mode: "mixed" | "unknown" | "environment" | "legacy" | "run-only" = "mixed";
+  let mode: "mixed" | "unknown" | "environment" | "legacy" | "run-only" | "shell-environment" | "shell-legacy" = "mixed";
   vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => {
     if (group !== "cron") throw new Error("Unnegotiated group");
     const base = fixture(group);
     const environment = mode === "environment" || mode === "run-only";
-    const field = mode === "legacy" ? { id: "cron.jobs" as const, saved: { state: "unset" as const }, unavailable: { code: "cron-legacy" as const } }
+    const legacyList = mode === "legacy" || mode === "shell-environment" || mode === "shell-legacy";
+    const field = legacyList ? { id: "cron.jobs" as const, saved: { state: "unset" as const }, unavailable: { code: "cron-legacy" as const } }
       : { id: "cron.jobs" as const, saved: { state: "value" as const, value: environment ? jobs.slice(0, 1) : jobs },
         ...(environment ? { environment: "MONO_AGENT_CRON_JOBS_JSON", unavailable: { code: "environment" as const } } : {}) };
     return { ...base, fields: [field], cron: {
-      list: environment ? "environment" : mode === "legacy" ? "legacy" : "config",
+      list: environment ? "environment" : legacyList ? "legacy" : "config",
       rows: [...(mode === "environment" ? [{ source: "environment" as const, id: "backup-check", expression: "15 2 * * *", timezone: "UTC", enabled: true },
         { source: "environment" as const, id: "seed-order", expression: "0 10 1 * *", timezone: "UTC", enabled: true }] : []),
-        ...(mode === "legacy" ? [{ source: "legacy" as const, id: "default", expression: "0 7 * * *", timezone: "UTC", enabled: true, preflight: true as const }] : []),
+        // The two starts' environment lists differ: each winning list is shown, this shell's marked.
+        ...(mode === "run-only" ? [{ source: "environment" as const, id: "backup-check", expression: "15 2 * * *", timezone: "UTC", enabled: true },
+          { source: "environment" as const, id: "harbor-sweep", expression: "45 3 * * *", timezone: "UTC", enabled: true, runOnly: true as const }] : []),
+        ...(legacyList ? [{ source: "legacy" as const, id: "default", expression: "0 7 * * *", timezone: "UTC", enabled: true, preflight: true as const }] : []),
+        // The next managed start keeps the older single-job settings; this shell's own list differs.
+        ...(mode === "shell-environment" ? [{ source: "environment" as const, id: "harbor-sweep", expression: "45 3 * * *", timezone: "UTC", enabled: true, runOnly: true as const }] : []),
+        ...(mode === "shell-legacy" ? [{ source: "legacy" as const, id: "default", expression: "0 8 * * *", timezone: "UTC", enabled: true, runOnly: true as const }] : []),
         ...folder.slice(0, mode === "mixed" || mode === "unknown" || mode === "run-only" ? 2 : 1),
         // This shell binds another folder: each start's jobs are shown, the shell's This run only.
         ...(mode === "run-only" ? folder.map((row, i) => ({ ...row, file: i === 0 ? row.file.replace("cron/", "shell-jobs/") : longShellFile, runOnly: true as const })) : [])],
       control: mode === "unknown" ? { state: "unknown" } : { state: "known", paused: ["seed-order"], resumed: [] },
       destinations: [{ value: chat, label: "Telegram · -1001234500011" }, { value: "slack:C0HARBOR01", label: "Slack · C0HARBOR01" }, { value: "web:new", label: "New web conversation" }],
       inherited: { value: chat, label: "Telegram · -1001234500011" },
-      ...(mode === "run-only" ? { runOnly: ["list", "folder"] as const } : {}),
+      ...(mode === "run-only" ? { runOnly: ["list", "folder"] as const } : mode === "shell-environment" || mode === "shell-legacy" ? { runOnly: ["list"] as const } : {}),
     } };
   });
   const preview = vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
@@ -1202,8 +1209,11 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
     if (next === "run-only") {
       await waitFor(() => expect(scope.getByText("Job list: this run only.")).toBeVisible());
       expect(scope.getByText("Folder binding: this run only.")).toBeVisible();
-      expect(scope.getByText("Job list: this run only.").parentElement).toHaveTextContent("Set only in the running process. The next start needs it in the agent folder or the environment it starts with.");
-      expect(scope.getAllByText("THIS RUN ONLY")).toHaveLength(2);
+      expect(scope.getByText("Job list: this run only.").parentElement).toHaveTextContent("This process’s own value. The next managed start reads the saved environment instead");
+      expect(scope.getByText("Two starts read different jobs.").parentElement).toHaveTextContent("Rows marked This run only are what a start from this shell uses; the other rows are what the next managed start uses.");
+      expect(scope.getAllByText("THIS RUN ONLY")).toHaveLength(3);
+      expect(scope.getByText("harbor-sweep").closest(".cap-item-row")).toHaveTextContent("THIS RUN ONLY");
+      expect(scope.getByText("backup-check").closest(".cap-item-row")).not.toHaveTextContent("THIS RUN ONLY");
       expect(scope.getByText("shell-jobs/weekly-digest.md").closest(".cap-item-summary")).toHaveTextContent("THIS RUN ONLY");
       expect(scope.getByText("cron/weekly-digest.md").closest(".cap-item-summary")).not.toHaveTextContent("THIS RUN ONLY");
       // Every locked row keeps one line beside its two chips and stays inside its own row.
@@ -1213,7 +1223,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
       expect(long.scrollWidth).toBeGreaterThan(long.clientWidth);
       expect(getComputedStyle(long).textOverflow).toBe("ellipsis");
       const items = [...long.closest(".cap-cron-list")!.querySelectorAll<HTMLElement>(":scope li")];
-      expect(items.filter((item) => item.dataset.source === "folder")).toHaveLength(4);
+      expect(items.filter((item) => item.dataset.source !== undefined)).toHaveLength(6);
       for (const [index, item] of items.entries()) {
         const next = items[index + 1];
         if (next !== undefined) expect(item.getBoundingClientRect().bottom).toBeLessThanOrEqual(next.getBoundingClientRect().top + 0.5);
@@ -1259,6 +1269,19 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
       fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     }
+  }
+  // This shell's own list is named by its kind, whichever start's list labels the group; each older-settings row keeps its own reason.
+  for (const next of ["shell-environment", "shell-legacy"] as const) {
+    mode = next;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+    await waitFor(() => expect(scope.getByText(next === "shell-environment" ? "Job list: this run only." : "Older single-job settings: this run only.")).toBeVisible());
+    expect(scope.queryByText(next === "shell-environment" ? "Older single-job settings: this run only." : "Job list: this run only.")).toBeNull();
+    expect(scope.getAllByText("THIS RUN ONLY")).toHaveLength(1);
+    expect(scope.getByRole("button", { name: "Add job" })).toBeDisabled();
+    expect(scope.getByRole("button", { name: "Add job" })).toHaveAccessibleDescription(/older single-job settings/u);
+    const reasons = scope.getAllByText("This job comes from the older single-job settings.").map((node) => node.closest("p")!.id);
+    expect(reasons).toHaveLength(next === "shell-legacy" ? 2 : 1);
+    expect(new Set(reasons).size).toBe(reasons.length);
   }
   expect(preview).toHaveBeenCalledTimes(3);
 }, 60_000);

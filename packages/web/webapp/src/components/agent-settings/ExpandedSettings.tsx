@@ -441,7 +441,7 @@ function pauseState(control: SettingsV2CronProjection["control"] | undefined, id
 const pauseWords = { paused: "Paused in Automations", resumed: "Resumed in Automations", unknown: "Pause state unknown" } as const;
 /** The configured value and Automations' state stay visible together. */
 const cronStateWord = (enabled: boolean, pause: ReturnType<typeof pauseState>) => pause === undefined ? enabled ? undefined : "Off" : enabled ? pauseWords[pause] : `Off · ${pauseWords[pause]}`;
-const RUN_ONLY = "Set only in the running process. The next start needs it in the agent folder or the environment it starts with.";
+const RUN_ONLY = "This process’s own value. The next managed start reads the saved environment instead; to keep it, set it in the agent folder or the saved environment.";
 const checkNote = <><strong>A check runs before this job.</strong> It runs a command from the agent folder. Set there; nothing here runs it.</>;
 
 function LockedCronRow({ row, control, reasonId, runOnly }: { readonly row: SettingsV2CronRow; readonly control: SettingsV2CronProjection["control"] | undefined; readonly reasonId?: string; readonly runOnly: boolean }) {
@@ -494,11 +494,16 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
   const folder = cron?.rows.filter(({ source }) => source === "folder") ?? [];
   const external = cron?.rows.filter(({ source }) => source !== "folder") ?? [];
   const runOnly = new Set(cron?.runOnly ?? []);
+  // The Add refusal points at the first older single-job row; a second one (another start's) keeps its own ID.
+  const firstLegacy = external.findIndex(({ source }) => source === "legacy");
+  // This shell's own list names its kind, whichever start's list labels the group.
+  const shellList = external.find((row) => row.runOnly)?.source ?? (environment ? "environment" : "legacy");
   const count = external.length + rows.length + folder.length;
   return <section className="cap-list cap-cron-list" aria-label="Jobs" aria-describedby={describe}>
     <header><strong>Jobs <small>{count}</small></strong><span className="settings-row-note">Config jobs are edited here. Folder jobs are files in the agent folder.</span></header>
     <ul className="cap-list-items">
-      {external.map((row) => <LockedCronRow key={`${row.source}:${row.id}`} row={row} control={control} reasonId={`${id}-legacy`} runOnly={runOnly.has("list")} />)}
+      {external.map((row, index) => <LockedCronRow key={`${row.source}:${row.runOnly ? "run" : "managed"}:${row.id}`} row={row} control={control}
+        reasonId={index === firstLegacy ? `${id}-legacy` : `${id}-legacy-${index}`} runOnly={row.runOnly === true} />)}
       {environment ? stored.map((row) => <li className="cap-item" key={row.handle} data-locked><div className="cap-item-row is-locked is-unused">
         <s className="cap-item-id cap-locked-name">{String(row.cells.id ?? "Job")}</s>
         <span className="cap-item-summary"><SourceChip source="config" /><span><s><code>{String(row.cells.expression ?? "")}</code></s> · not used</span></span>
@@ -615,11 +620,12 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
           }}>Restore</button></div>
           {pause === "paused" && <p className="settings-row-note cap-item-reason">Its pause stays recorded in Automations for this ID. A job added later with the same ID starts paused.</p>}</li>;
       })}
-      {folder.map((row) => <LockedCronRow key={`folder:${row.runOnly ? "run" : "saved"}:${row.file ?? row.id}`} row={row} control={control} runOnly={row.runOnly === true} />)}
+      {folder.map((row) => <LockedCronRow key={`folder:${row.runOnly ? "run" : "managed"}:${row.file ?? row.id}`} row={row} control={control} runOnly={row.runOnly === true} />)}
     </ul>
     {environment && <p className="settings-row-note cap-v2-reason"><strong>The job list is set by the environment.</strong> <code>MONO_AGENT_CRON_JOBS_JSON</code> replaces the jobs in the config file.{stored.length === 1 ? " The job written there is kept but not used." : stored.length > 1 ? ` The ${stored.length} jobs written there are kept but not used.` : ""} Folder jobs still run.</p>}
-    {runOnly.has("list") && <p className="settings-row-note cap-v2-reason"><strong>{environment ? "Job list" : "Older single-job settings"}: this run only.</strong> {RUN_ONLY}</p>}
+    {runOnly.has("list") && <p className="settings-row-note cap-v2-reason"><strong>{shellList === "legacy" ? "Older single-job settings" : "Job list"}: this run only.</strong> {RUN_ONLY}</p>}
     {runOnly.has("folder") && <p className="settings-row-note cap-v2-reason"><strong>Folder binding: this run only.</strong> {RUN_ONLY}</p>}
+    {runOnly.size > 0 && <p className="settings-row-note cap-v2-reason"><strong>Two starts read different jobs.</strong> Rows marked This run only are what a start from this shell uses; the other rows are what the next managed start uses. Both are checked.</p>}
     {cron?.folder === "unavailable" && <p className="settings-row-note cap-v2-reason"><strong>Folder jobs could not be read.</strong> Run <code>mono-agent validate</code> in the agent folder.</p>}
     {field.unavailable && !environment && !legacy && <p className="settings-row-note cap-v2-reason"><Reason text={reasons[field.unavailable.code]} />{field.saved.state === "oversized" && ` ${field.saved.count} entries retained.`}</p>}
     <button id={`${id}-add-add`} type="button" className="settings-button is-ghost cap-drawn cap-add-trigger" disabled={disabled || rows.length >= SETTINGS_V2_MAX_ROWS}
@@ -1384,7 +1390,7 @@ const startRejections = {
 export function expandedIssueContent(issue: SettingsV2Issue): ReactNode {
   if (issue.code === "cron-unknown-setting" && issue.key !== undefined) return <>This job has settings the console doesn’t know (<code>{issue.key}</code>). Edit it in the agent folder.</>;
   if (issue.code === "cron-start-rejected" && issue.start !== undefined && issue.reason !== undefined) {
-    return `The next start ${issue.start === "shell" ? "from this shell" : "from the saved settings"} would reject the job list: ${startRejections[issue.reason]}.`;
+    return `${issue.start === "shell" ? "A start from this shell" : "The next managed start"} would reject the job list: ${startRejections[issue.reason]}.`;
   }
   if (issue.code === "destination-removed" && issue.field !== undefined && issue.field !== "cron.jobs") return "A scheduled job sends its result here, and this review removes it. Keep it listed or change that job’s destination.";
   return expandedIssueText[issue.code];

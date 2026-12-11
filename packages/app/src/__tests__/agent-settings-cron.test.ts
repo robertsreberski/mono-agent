@@ -41,6 +41,8 @@ interface Options {
   /** The saved environment the next start reads; the fixture's `env` is this process's own. */
   readonly durable?: "unreadable" | Record<string, string>;
   readonly config?: SettingsJson;
+  /** A managed worker: trigger paths come from the durable environment. */
+  readonly managed?: true;
 }
 async function fixture(options: Options = {}) {
   const cwd = trustedTestScratch(".worklab-b3b2a-"); roots.push(cwd);
@@ -59,6 +61,7 @@ async function fixture(options: Options = {}) {
   const destinations = options.destinations;
   const readNotifyDestinations = vi.fn(typeof destinations === "function" ? destinations : async () => destinations ?? [{ conversationId: chat, channelId: "telegram", fromAllowlist: true }]);
   const service = createAgentSettingsService({ cwd, configPath, env, loaded, catalog, provenance: async () => "Fixture", routeInputsKnown: true, readNotifyDestinations,
+    ...(options.managed ? { managedTriggerInputs: true } : {}),
     ...(options.durable === "unreadable" ? { readDurableEnvironment: async () => { throw new Error("fictional unreadable dotenv"); } }
       : options.durable === undefined ? {} : { readDurableEnvironment: async () => ({ env: { HOME: cwd, PATH: cwd, ...options.durable as Record<string, string> }, fingerprint: "fixture-durable" }) }),
     log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: false, getuid: () => process.getuid!(),
@@ -398,17 +401,21 @@ describe("Scheduled jobs in Capabilities", () => {
   it("reads shell-only sources as real sources: a folder binding set only in this process refuses a colliding ID", async () => {
     const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: {},
       folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    await mkdir(join(f.cwd, "cron"), { mode: 0o700 });
     const snapshot = await f.read();
-    expect(snapshot.cron).toMatchObject({ list: "config", runOnly: ["folder"], rows: [{ source: "folder", id: "weekly-digest", file: "shell-jobs/weekly-digest.md" }] });
-    expect(await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "weekly-digest" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "duplicate-job", field: "cron.jobs" }] });
+    expect(snapshot.cron).toMatchObject({ list: "config", runOnly: ["folder"], rows: [{ source: "folder", id: "weekly-digest", file: "shell-jobs/weekly-digest.md", runOnly: true }] });
+    expect(await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "weekly-digest" } }]))
+      .toMatchObject({ kind: "blocked", issues: [{ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "duplicate-job" }] });
     expect(await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "harbor-digest" } }])).toMatchObject(ready);
   });
 
   it("validates the candidate with the adapter loader over shell-only sources too", async () => {
     const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: {},
       folder: { "weekly-digest.md": "---\nexpression: 0 9 * *\n---\nDigest" } });
+    await mkdir(join(f.cwd, "cron"), { mode: 0o700 });
     // The policy cannot read this folder's jobs; the agent's own loader, given the shell's binding, refuses the candidate.
-    expect(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "candidate-invalid" }] });
+    expect(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]))
+      .toMatchObject({ kind: "blocked", issues: [{ code: "cron-start-rejected", start: "shell", reason: "invalid" }] });
   });
 
   it("refuses removing the last row when it would reveal older single-job fields set only in this process", async () => {
@@ -458,6 +465,81 @@ describe("Scheduled jobs in Capabilities", () => {
     expect(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject(ready);
   });
 
+  it("validates the next managed start against the durable environment, never what the worker inherited", async () => {
+    // The worker kept a folder binding the owner has since removed from the dotenv.
+    const f = await fixture({ managed: true, cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "former-folder" }, durable: {},
+      folder: { "harbor-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    await mkdir(join(f.cwd, "cron"), { mode: 0o700 });
+    await writeFile(join(f.cwd, "cron", "weekly-digest.md"), "---\nexpression: 0 9 * * 1\n---\nDigest", { mode: 0o600 });
+    // Read: the managed start's folder unmarked, the inherited one This run only.
+    expect((await f.read()).cron).toMatchObject({ list: "config", runOnly: ["folder"], rows: [
+      { source: "folder", id: "weekly-digest", file: "cron/weekly-digest.md" },
+      { source: "folder", id: "harbor-digest", file: "former-folder/harbor-digest.md", runOnly: true }] });
+    expect((await f.read()).cron?.rows[0]?.runOnly).toBeUndefined();
+    // An inline ID that collides with the default folder the next managed start reads.
+    expect(await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "weekly-digest" } }]))
+      .toMatchObject({ kind: "blocked", issues: [{ code: "cron-start-rejected", field: "cron.jobs", start: "managed", reason: "duplicate-job" }] });
+    expect(await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "seed-check" } }])).toMatchObject(ready);
+    // A job file only the next managed start loads, which its loader rejects: full validation runs under that start's own binding.
+    await writeFile(join(f.cwd, "cron", "tool-check.md"), "---\nexpression: 0 9 * *\n---\nCheck", { mode: 0o600 });
+    expect(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]))
+      .toMatchObject({ kind: "blocked", issues: [{ code: "cron-start-rejected", field: "cron.jobs", start: "managed", reason: "invalid" }] });
+  });
+
+  it("names the start whose full validation fails, in both directions", async () => {
+    // Only the managed start's folder holds a job its loader rejects.
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: { MONO_AGENT_CRON_DIR: "cron" },
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    await mkdir(join(f.cwd, "cron"), { mode: 0o700 });
+    await writeFile(join(f.cwd, "cron", "tool-check.md"), "---\nexpression: 0 9 * *\n---\nCheck", { mode: 0o600 });
+    expect(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]))
+      .toMatchObject({ kind: "blocked", issues: [{ code: "cron-start-rejected", field: "cron.jobs", start: "managed", reason: "invalid" }] });
+  });
+
+  it("shows both starts' environment lists when their contents differ", async () => {
+    const list = (id: string) => JSON.stringify([{ id, expression: "15 2 * * *", prompt: "Back up Atlas." }]);
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: list("harbor-sweep") }, durable: { MONO_AGENT_CRON_JOBS_JSON: list("backup-check") } });
+    expect((await f.read()).cron).toMatchObject({ list: "environment", runOnly: ["list"], rows: [
+      { source: "environment", id: "backup-check" }, { source: "environment", id: "harbor-sweep", runOnly: true }] });
+    expect((await f.read()).cron?.rows[0]?.runOnly).toBeUndefined();
+  });
+
+  it("binds this shell's folder into the review, and checks it again before publication", async () => {
+    let edit = false;
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: { MONO_AGENT_CRON_DIR: "cron" },
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" }, inspect: async () => {
+        if (edit && (new Error().stack ?? "").includes("verifyBeforePublish")) {
+          edit = false;
+          await writeFile(join(f.cwd, "shell-jobs", "late-check.md"), "---\nexpression: 0 8 * * *\n---\nCheck", { mode: 0o600 });
+        }
+        return known({});
+      } });
+    await mkdir(join(f.cwd, "cron"), { mode: 0o700 });
+    const change = async () => f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]);
+    // A job added to this shell's folder after Preview.
+    const plan = await change();
+    expect(plan).toMatchObject(ready);
+    await writeFile(join(f.cwd, "shell-jobs", "tool-check.md"), "---\nexpression: 0 8 * * *\n---\nCheck", { mode: 0o600 });
+    await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+    // A job added there during publication.
+    const again = await change();
+    expect(again).toMatchObject(ready);
+    edit = true;
+    await expect(f.save(again)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+    expect((await f.file()).cron).toEqual({ jobs: [brief] });
+  });
+
+  it("names a shell start's rejection only to a console that reviewed Scheduled jobs", async () => {
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: { MONO_AGENT_CRON_DIR: "cron" },
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    await mkdir(join(f.cwd, "cron"), { mode: 0o700 });
+    await f.save(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]));
+    await writeFile(join(f.cwd, "shell-jobs", "tool-check.md"), "---\nexpression: 0 9 * *\n---\nCheck", { mode: 0o600 });
+    expect(await f.review({ kind: "undo" }, ["telegram", "slack"])).toMatchObject({ kind: "blocked", issues: [{ code: "candidate-invalid" }] });
+    expect((await f.review({ kind: "undo" }, ["telegram", "slack"])).issues).toEqual([{ code: "candidate-invalid" }]);
+    expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "blocked", issues: [{ code: "cron-start-rejected", start: "shell", reason: "invalid" }] });
+  });
+
   it("validates the candidate with the adapter loader for the next start from this shell", async () => {
     // A job file only this shell's folder has, which the agent's loader rejects.
     const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: { MONO_AGENT_CRON_DIR: "cron" },
@@ -486,6 +568,17 @@ describe("Scheduled jobs in Capabilities", () => {
     expect(await f.jobs([{ handle: row!.handle, cells: { effort: "none" } }])).toMatchObject(ready);
     expect(await f.review(edits("none"))).toMatchObject({ kind: "blocked", issues: [{ code: "effort-unsupported", field: "cron.jobs" }] });
     expect(await f.review(edits("high"))).toMatchObject(ready);
+  });
+
+  it("revalidates a retained inherited effort when the draft changes the primary model", async () => {
+    const f = await fixture({ cron: { jobs: [{ ...brief, effort: "none" }] } });
+    const [row] = await f.saved();
+    const primary = { kind: "set" as const, field: "runtime.model" as const, value: "openai-codex:gpt-6.1-sol" };
+    // Terra advertises none; Sol does not. The job's own cells are unchanged.
+    expect(await f.review({ kind: "edit", basic: [primary], edits: [] })).toMatchObject({ kind: "blocked", issues: [{ code: "effort-unsupported", field: "cron.jobs" }] });
+    expect(await f.review({ kind: "edit", basic: [primary], edits: [{ kind: "rows", field: "cron.jobs", rows: [{ handle: row!.handle, cells: { expression: "30 6 * * 1-5" } }] }] }))
+      .toMatchObject({ kind: "blocked", issues: [{ code: "effort-unsupported", field: "cron.jobs" }] });
+    expect(await f.review({ kind: "edit", basic: [primary], edits: [{ kind: "rows", field: "cron.jobs", rows: [{ handle: row!.handle, cells: { effort: "high" } }] }] })).toMatchObject(ready);
   });
 
   it("refuses an effort at Save that the capability no longer admits", async () => {
@@ -550,6 +643,9 @@ describe("Scheduled jobs in Capabilities", () => {
     const env = await fixture({ cron: { jobs: [seed] }, config: { telegram: { enabled: false, allowedChatIds: ["-1001234500012"] } },
       durable: { MONO_AGENT_TELEGRAM_ALLOWED_CHAT_IDS: "-1001234500011" } });
     expect(await env.jobs([{ handle: (await env.saved())[0]!.handle, cells: { notify: true, notifyConversationId: chat } }])).toMatchObject(ready);
+    // The channel's own parser normalizes the file's list: a padded chat ID is the same chat.
+    const padded = await fixture({ cron: { jobs: [seed] }, config: { telegram: { enabled: false, allowedChatIds: [" -1001234500011 "] } } });
+    expect(await padded.jobs([{ handle: (await padded.saved())[0]!.handle, cells: { notify: true, notifyConversationId: chat } }])).toMatchObject(ready);
   });
 
   it("matches pauses by the trimmed runtime ID without rewriting the saved one", async () => {
