@@ -1,0 +1,160 @@
+/**
+ * Wire contract between the console's browser relay and "mono-agent for Chrome".
+ *
+ * One WebSocket from the extension carries every conversation ("session") as
+ * JSON text frames. Inside a session the extension speaks plain Chrome DevTools
+ * Protocol with flat sessions, exactly like Playwright's extension protocol v3:
+ * it behaves like a browser that contains only that conversation's tab group.
+ * See `PROTOCOL.md` next to this file for the narrative version PR D implements.
+ *
+ * Compatibility rule: both sides ignore frame types they do not know, and
+ * `BROWSER_RELAY_PROTOCOL` changes only for a breaking change.
+ */
+
+export const BROWSER_RELAY_PROTOCOL = 1;
+/** Public console server path the extension's service worker connects to. */
+export const BROWSER_EXTENSION_SOCKET_PATH = "/api/v1/browser/extension";
+/** Loopback ingress path an agent's CDP client connects to: `/internal/v1/browser/<capability>/cdp`. */
+export const BROWSER_AGENT_SOCKET_PATTERN = /^\/internal\/v1\/browser\/([A-Za-z0-9_-]{43})\/cdp$/u;
+export const BROWSER_HEARTBEAT_MS = 20_000;
+/** The first frame must be `hello`, within this window. */
+export const BROWSER_HELLO_TIMEOUT_MS = 10_000;
+/** Bound on one frame from the extension: a full-page PNG screenshot is the largest legitimate one. */
+export const MAX_EXTENSION_FRAME_BYTES = 64 * 1024 * 1024;
+/** Bound on one CDP frame from an agent. */
+export const MAX_AGENT_FRAME_BYTES = 16 * 1024 * 1024;
+
+const SESSION_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u;
+
+/** Chrome tab-group colours (`chrome.tabGroups.Color`). */
+export type BrowserGroupColor = "grey" | "blue" | "red" | "yellow" | "green" | "pink" | "purple" | "cyan" | "orange";
+
+export interface CdpError {
+  readonly code: number;
+  readonly message: string;
+}
+
+/** A CDP command, response or event; `sessionId` selects a tab (or a child target) session. */
+export interface CdpMessage {
+  readonly id?: number;
+  readonly method?: string;
+  readonly params?: Record<string, unknown>;
+  readonly result?: Record<string, unknown>;
+  readonly error?: CdpError;
+  readonly sessionId?: string;
+}
+
+/** Frames the extension sends. */
+export type ExtensionFrame =
+  | { readonly type: "hello"; readonly protocol: number; readonly extension: { readonly version: string } }
+  | { readonly type: "ping" }
+  /** Answer to `session.open`: the session exists and accepts CDP. */
+  | { readonly type: "session.opened"; readonly session: string }
+  /** Answer to `session.open` when the extension cannot host the session. */
+  | { readonly type: "session.error"; readonly session: string; readonly error: { readonly message: string } }
+  /** The user ended the session (closed or ungrouped the conversation's tab group). */
+  | { readonly type: "session.closed"; readonly session: string; readonly reason?: string }
+  | { readonly type: "cdp"; readonly session: string; readonly message: CdpMessage }
+  /**
+   * The user is driving `targetId` (`active: true`, re-sent while input
+   * continues) or handed it back (`active: false`).
+   */
+  | { readonly type: "takeover"; readonly session: string; readonly targetId: string; readonly active: boolean };
+
+/** Frames the relay sends. */
+export type RelayFrame =
+  | { readonly type: "welcome"; readonly protocol: typeof BROWSER_RELAY_PROTOCOL; readonly heartbeatMs: number }
+  | { readonly type: "pong" }
+  | { readonly type: "session.open"; readonly session: string; readonly group: { readonly title: string; readonly color?: BrowserGroupColor } }
+  | { readonly type: "cdp"; readonly session: string; readonly message: CdpMessage }
+  /** An agent command is about to act on `targetId`; drives the overlay and the take-over detector. */
+  | {
+    readonly type: "activity"; readonly session: string; readonly targetId: string;
+    readonly kind: "input" | "navigation"; readonly method: string; readonly x?: number; readonly y?: number;
+  }
+  /** Sent before the relay closes the socket for a protocol violation. */
+  | { readonly type: "error"; readonly error: { readonly code: string; readonly message: string } };
+
+export class BrowserProtocolError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = "BrowserProtocolError";
+  }
+}
+
+/** Strictly parse one extension frame. Unknown frame types return `undefined` (ignored, never fatal). */
+export function parseExtensionFrame(text: string): ExtensionFrame | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text) as unknown;
+  } catch {
+    throw new BrowserProtocolError("invalid_frame", "Frame is not JSON.");
+  }
+  const frame = asRecord(value);
+  if (frame === undefined || typeof frame.type !== "string") throw new BrowserProtocolError("invalid_frame", "Frame has no type.");
+  switch (frame.type) {
+    case "hello": {
+      const extension = asRecord(frame.extension);
+      if (!Number.isSafeInteger(frame.protocol) || extension === undefined || !boundedString(extension.version, 64)) {
+        throw new BrowserProtocolError("invalid_frame", "Invalid hello.");
+      }
+      return { type: "hello", protocol: frame.protocol as number, extension: { version: extension.version as string } };
+    }
+    case "ping":
+      return { type: "ping" };
+    case "session.opened":
+      return { type: "session.opened", session: sessionField(frame.session) };
+    case "session.error": {
+      const error = asRecord(frame.error);
+      if (error === undefined || !boundedString(error.message, 1_000)) throw new BrowserProtocolError("invalid_frame", "Invalid session.error.");
+      return { type: "session.error", session: sessionField(frame.session), error: { message: error.message as string } };
+    }
+    case "session.closed":
+      if (frame.reason !== undefined && !boundedString(frame.reason, 200)) throw new BrowserProtocolError("invalid_frame", "Invalid session.closed.");
+      return { type: "session.closed", session: sessionField(frame.session), ...(frame.reason === undefined ? {} : { reason: frame.reason as string }) };
+    case "cdp":
+      return { type: "cdp", session: sessionField(frame.session), message: parseCdpMessage(frame.message) };
+    case "takeover":
+      if (!boundedString(frame.targetId, 128) || typeof frame.active !== "boolean") throw new BrowserProtocolError("invalid_frame", "Invalid takeover.");
+      return { type: "takeover", session: sessionField(frame.session), targetId: frame.targetId as string, active: frame.active };
+    default:
+      return undefined;
+  }
+}
+
+/** A CDP envelope: shape only. Method-specific params are validated where they are used. */
+export function parseCdpMessage(value: unknown): CdpMessage {
+  const message = asRecord(value);
+  if (message === undefined) throw new BrowserProtocolError("invalid_cdp", "CDP message must be an object.");
+  if (message.id !== undefined && (!Number.isSafeInteger(message.id) || (message.id as number) < 0)) {
+    throw new BrowserProtocolError("invalid_cdp", "CDP id must be a non-negative integer.");
+  }
+  if (message.method !== undefined && !boundedString(message.method, 128)) throw new BrowserProtocolError("invalid_cdp", "Invalid CDP method.");
+  if (message.sessionId !== undefined && !boundedString(message.sessionId, 128)) throw new BrowserProtocolError("invalid_cdp", "Invalid CDP sessionId.");
+  for (const key of ["params", "result"] as const) {
+    if (message[key] !== undefined && asRecord(message[key]) === undefined) throw new BrowserProtocolError("invalid_cdp", `CDP ${key} must be an object.`);
+  }
+  if (message.error !== undefined) {
+    const error = asRecord(message.error);
+    if (error === undefined || typeof error.message !== "string") throw new BrowserProtocolError("invalid_cdp", "Invalid CDP error.");
+  }
+  if (message.id === undefined && message.method === undefined) throw new BrowserProtocolError("invalid_cdp", "CDP message has neither id nor method.");
+  return message as CdpMessage;
+}
+
+function isBrowserSession(value: unknown): value is string {
+  return typeof value === "string" && SESSION_PATTERN.test(value);
+}
+
+function sessionField(value: unknown): string {
+  if (!isBrowserSession(value)) throw new BrowserProtocolError("invalid_frame", "Invalid session.");
+  return value;
+}
+
+function boundedString(value: unknown, max: number): boolean {
+  return typeof value === "string" && value.length > 0 && value.length <= max;
+}
+
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}

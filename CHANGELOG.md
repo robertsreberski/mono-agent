@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Add a shared Chrome relay to the web console. The "mono-agent for Chrome"
+  extension connects to `ws://localhost:5050/api/v1/browser/extension`, only
+  from the same machine and from an allowed extension origin; each console
+  conversation gets its own tab group. An owner-discovered agent turn gets a
+  turn-bound CDP endpoint on the loopback ingress
+  (`POST /internal/v1/browser/turns`), closed when the turn ends, so an
+  unchanged `agent-browser` drives those tabs with `AGENT_BROWSER_CDP` alone.
+  Browser-wide and cookie-clearing methods are refused. Without Chrome every
+  command fails with a message naming the explicit isolated-browser fallback,
+  never a silent headless switch. Agent input and navigation pause on a tab
+  the user is driving until they hand it back or stop for 30 s; a tab the user
+  shares is listed for the agent but never made its active tab.
+  `GET /api/v1/browser/status` and the `browser.changed` event report the
+  connection and each group. The extension and the agent-side wiring ship
+  separately.
+
 - Add GPT-6.3 Astra as `openai:gpt-6.3-astra` and
   `openai-codex:gpt-6.3-astra` before Pi publishes it, in model resolution,
   pickers, guided setup and validation. It uses GPT-6.2 Astra's effort levels,

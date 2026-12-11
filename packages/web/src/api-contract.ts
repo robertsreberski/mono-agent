@@ -145,6 +145,7 @@ export interface WebApiDtos {
   readonly ApiUpload: { readonly attachment: W.WebAttachment };
   readonly ApiEventsQuery: { readonly thread?: string };
   readonly ApiEvent: W.WebTypedEvent;
+  readonly ApiBrowserStatus: W.WebBrowserStatus;
   readonly ApiEventPayloadMap: W.WebEventPayloadMap;
   readonly ApiDeltaVectors: readonly { readonly name: string; readonly prev: readonly W.WebMessagePart[]; readonly next: readonly W.WebMessagePart[]; readonly ops: readonly W.WebMessageDeltaOp[] }[];
   readonly ApiHostUpdate: W.WebHostUpdateView;

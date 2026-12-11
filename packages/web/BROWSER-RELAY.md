@@ -1,0 +1,170 @@
+# Shared Chrome browser relay
+
+The console relays agents' Chrome DevTools Protocol (CDP) clients to tabs in
+the user's own Chrome through the "mono-agent for Chrome" extension. Each
+console conversation gets one tab group. This page is the contract between the
+relay (`src/browser-relay/`), the extension, and agent-side wiring.
+
+```text
+agent CDP client (agent-browser)          console process                        Chrome
+  ws://127.0.0.1:<ingress>/internal/   ->  BrowserRelay                       <-  mono-agent for Chrome
+  v1/browser/<capability>/cdp              ConversationSession per thread         service worker WebSocket to
+  (loopback ingress, turn-bound)           Target.* adapter, D4 pause, R6          ws://localhost:5050/api/v1/
+                                                                                  browser/extension
+```
+
+## Extension socket
+
+- Path: `GET /api/v1/browser/extension` on the public console port, as a
+  WebSocket upgrade.
+- Admission: a loopback peer, a loopback `Host` (`localhost`, `127.0.0.1` or
+  `[::1]`), and an `Origin` that is exactly one of the allowed
+  `chrome-extension://<id>` origins (the pinned id plus
+  `MONO_AGENT_WEB_EXTENSION_IDS`). Anything else gets HTTP 403. Chrome runs on
+  the console's own machine.
+- One connection at a time. A newer connection replaces the older one, which is
+  closed with code 4409.
+- Frames are JSON text. Binary frames close the socket with code 4400.
+- The relay pings every 20 s and closes a connection that missed one pong. The
+  extension sends `ping` frames to keep its service worker alive; the relay
+  answers each with `pong`.
+- Frames from the extension may be up to 64 MiB (a full-page screenshot).
+
+## Frames, protocol 1
+
+Both sides ignore frame types they do not know. The protocol number changes
+only for a breaking change.
+
+Extension to relay:
+
+| Frame | Meaning |
+| --- | --- |
+| `{ type: "hello", protocol: 1, extension: { version } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. |
+| `{ type: "ping" }` | Keep-alive; answered with `pong`. |
+| `{ type: "session.opened", session }` | Answer to `session.open`: the session accepts CDP. |
+| `{ type: "session.error", session, error: { message } }` | The session cannot be hosted. Waiting agent commands fail with the message. |
+| `{ type: "session.closed", session, reason? }` | The user closed or ungrouped the conversation's group. A later command opens a new session. |
+| `{ type: "cdp", session, message }` | A CDP response or event for that session. |
+| `{ type: "takeover", session, targetId, active }` | The user is driving the tab (`active: true`, repeated while input continues) or handed it back (`active: false`). |
+
+Relay to extension:
+
+| Frame | Meaning |
+| --- | --- |
+| `{ type: "welcome", protocol: 1, heartbeatMs: 20000 }` | Answer to `hello`. |
+| `{ type: "pong" }` | Answer to `ping`. |
+| `{ type: "session.open", session, group: { title, color? } }` | Create or resume the conversation's group. `title` is `mono · <conversation title>`; `color` is a `chrome.tabGroups.Color` from the conversation's project, absent when the extension should pick the first free colour. |
+| `{ type: "cdp", session, message }` | A CDP command for that session. |
+| `{ type: "activity", session, targetId, kind, method, x?, y? }` | An agent command is about to act on the tab: `kind` is `input` or `navigation`, with the pointer position for mouse and touch input. Drives the overlay and the take-over detector. |
+| `{ type: "error", error: { code, message } }` | Sent before the relay closes the socket for a protocol violation. |
+
+`session` is the console thread id (1 to 128 characters of `A-Z a-z 0-9 . _ : -`).
+
+## CDP inside a session
+
+A session behaves like Playwright's extension protocol 3: a browser that
+contains only the conversation's tab group, with flat sessions.
+
+- Browser-level `Target.setAutoAttach { autoAttach: true, flatten: true }` (the
+  relay sends it once per session): answer `{}` and send
+  `Target.attachedToTarget { sessionId, targetInfo, waitingForDebugger: false }`
+  for every tab in the group, now and whenever one joins. Add the non-CDP
+  field `tabOrigin: "agent"` for tabs the extension opened for an agent and
+  `"user"` for tabs the user shared. A tab with an `openerId` inherits its
+  opener's origin.
+- `Target.detachedFromTarget { sessionId, targetId }` when a tab leaves the
+  group, closes, or loses its debugger.
+- `Target.createTarget { url, background? }`: open a tab in the group, announce
+  it with `Target.attachedToTarget`, then answer `{ targetId }`.
+- `Target.closeTarget { targetId }` and `Target.activateTarget { targetId }` for
+  tabs in the group.
+- A command with a `sessionId` goes to that tab's `chrome.debugger` session.
+  Child sessions (iframes, workers) keep their own ids; their
+  `Target.attachedToTarget` events arrive on the tab's session.
+- Answer `Target.getTargetInfo` on a tab session with the tab's current info.
+  `chrome.debugger` sends no `Target.targetInfoChanged`, so the relay asks
+  before every listing.
+- Refuse every other browser-level command.
+
+## Agent endpoint
+
+- Owner discovery mints a capability with `POST /internal/v1/browser/turns`
+  on the loopback ingress, authorized by the ingress token, with body
+  `{ sourceId, threadId, turnId }` for a live, non-trigger web turn (the same
+  eligibility as console tools).
+  - With Chrome connected, the answer is
+    `{ status: "connected", endpoint, capability, group: { title } }`.
+  - Otherwise it is `{ status: "unavailable", reason: "extension_not_connected" }`.
+    There is no endpoint; the agent is told shared Chrome is off.
+- `endpoint` is `ws://127.0.0.1:<ingress port>/internal/v1/browser/<capability>/cdp`.
+  Admission: loopback peer, exact `127.0.0.1:<port>` Host, no `Origin` header,
+  a live capability. Otherwise HTTP 403 or 401. The endpoint is never on the
+  public console port.
+- `POST /internal/v1/browser/revoke` with the capability as bearer revokes it.
+  Revocation, the turn ending, or the conversation being archived closes every
+  socket opened with it, with code 4403. Reconnects are then refused with HTTP 401.
+- Setting `AGENT_BROWSER_CDP=<endpoint>` and `AGENT_BROWSER_SESSION=<name>` is
+  enough for an unchanged agent-browser CLI to drive the group.
+
+## What the relay does
+
+- Answers the browser-level surface agents expect and `chrome.debugger`
+  refuses:
+  - `Browser.getVersion`;
+  - `Target.setDiscoverTargets`, which emits `Target.targetCreated` for listed tabs;
+  - `Target.getTargets`;
+  - `Target.attachToTarget` with `flatten: true`, which returns the tab's
+    existing session and emits `Target.attachedToTarget`;
+  - browser-level `Target.setAutoAttach` and `Target.detachFromTarget`
+    (both no-ops);
+  - `Target.getTargetInfo`.
+- Remaps command ids, so several agent connections share one session.
+- Buffers commands that arrive before the session is open.
+- Refuses explicitly instead of forwarding:
+  - other browser-level methods, such as `Browser.close`,
+    `Browser.setDownloadBehavior` and `Target.createBrowserContext`;
+  - browser-state methods on a tab: the cookie-writing and clear-data family,
+    `Browser.*`, `SystemInfo.*`, and the permission methods.
+- Chrome absent or disconnected mid-turn: every command, including in-flight
+  ones, fails with an error that names the explicit fallback
+  (`env -u AGENT_BROWSER_CDP agent-browser --session "$AGENT_BROWSER_SESSION-headless" …`).
+  The relay never switches to a headless browser silently.
+- User take-over (decision D4): while a tab is taken over, the relay fails
+  agent `Input.*`, navigation (`Page.navigate`, `Page.reload`, history,
+  `Page.close`, dialogs, file inputs) and `Target.closeTarget` on it until the
+  user hands it back or 30 s pass without a new `takeover` frame. Reads such as
+  snapshots, screenshots and `Runtime.evaluate` continue.
+- Shared tabs never become the agent's active tab (risk R6).
+  - agent-browser adopts every page announced by `Target.targetCreated`,
+    `Target.attachedToTarget` or an unknown `Target.targetInfoChanged` as its
+    active tab. The relay therefore announces nothing about a user-shared tab
+    mid-connection.
+  - It refuses the agent's next `Browser.getVersion` liveness probe, at the
+    start of the next command, with "Shared Chrome tabs changed". agent-browser
+    reconnects and lists targets again before running that command.
+  - In the new listing, the tab the agent last worked on comes first (it is
+    made active), then its other tabs, then shared tabs. The agent switches to
+    a shared tab explicitly (`agent-browser tab <id>`), after which the tab
+    counts as one of its own.
+  - With no tab of its own, nothing is listed: the agent opens one, and the
+    next command lists the shared tabs behind it.
+  - Tab ids (`t1`, `t2`, …) are renumbered on every connection, including each
+    new turn.
+- Popups opened by an agent's page are announced at once, so the agent
+  follows them, as Chrome does.
+
+## Status
+
+`GET /api/v1/browser/status` and the `browser.changed` event on
+`/api/v1/events` carry the same payload:
+
+```json
+{
+  "connected": true,
+  "extension": { "version": "0.1.0", "protocol": 1, "connectedAt": "2030-01-02T12:00:00.000Z" },
+  "groups": [{ "threadId": "thread-example", "tabCount": 2, "sharedTabCount": 1, "agentConnected": true, "driver": "agent" }]
+}
+```
+
+`driver` is `user` during a take-over, `agent` within 10 s of agent input or
+navigation, and `idle` otherwise.

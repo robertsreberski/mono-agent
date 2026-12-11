@@ -1368,6 +1368,41 @@ messages to those origins only.
   the normal upload path; picks wait (at most five) until a composer that can
   upload is open. Push-notification controls are hidden in the panel.
 
+### Shared Chrome browser relay
+
+The console also relays agents' browser automation to tabs in the user's own
+Chrome, one tab group per conversation, through the same extension. The
+extension's service worker connects to `ws://localhost:5050/api/v1/browser/extension`.
+It is admitted only from a loopback peer, with a loopback Host and an allowed
+`chrome-extension://` Origin. It carries every conversation over one socket as
+versioned JSON frames. Inside each conversation it speaks plain CDP with flat
+sessions.
+
+Agents never reach that socket. For a live, non-trigger web turn, owner
+discovery mints a capability on the loopback ingress
+(`POST /internal/v1/browser/turns`). The agent's CDP client then connects to
+`ws://127.0.0.1:<ingress port>/internal/v1/browser/<capability>/cdp`. Setting
+`AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION` is enough for an unchanged
+`agent-browser` CLI. When the turn ends, is cancelled or its conversation is
+archived, the capability is revoked and its sockets close.
+
+The relay answers the browser-level `Target.*` discovery that
+`chrome.debugger` cannot. It refuses browser-wide and browser-state methods
+explicitly, and fails every command with a message naming the explicit
+isolated-browser fallback when Chrome is absent or disconnects mid-turn. It
+never switches to a headless browser silently.
+
+While the user drives a tab, it pauses agent input and navigation there (reads
+continue) until the user hands the tab back or stops for 30 s. A tab the user
+shares into a conversation never becomes the agent's active tab: the agent
+reconnects to list it behind its own tabs and selects it explicitly.
+
+`GET /api/v1/browser/status` and the `browser.changed` event report the
+connection and each group's tab counts and driver. See
+[BROWSER-RELAY.md](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/BROWSER-RELAY.md)
+for the extension protocol, the CDP rules and the agent endpoint. The extension
+itself and the agent-side wiring that injects these variables ship separately.
+
 ### Reply files and MCP Apps
 
 Agents that advertise reply attachments expose message-bound downloads in the
@@ -1675,6 +1710,7 @@ id discovery no longer reports, are left alone.
 | [`operator-client.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/operator-client.ts) | Structured turn streaming, info/capabilities, live-input settlement, pending/submitted `AskUser`, cancellation, durable history append, keyless provider-auth, and owner-authenticated process-job requests over the operator protocol. |
 | [`notification-client.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/notification-client.ts) and [`notification-ingress.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/notification-ingress.ts) | Bounded, authenticated cron/webhook delivery and source/thread-bound process-job cards. |
 | [`browser-extension.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension.ts) and [`webapp/src/extension-bridge.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/webapp/src/extension-bridge.ts) | Pinned "mono-agent for Chrome" id and the extension origins allowed to frame the console; the embedded console's validated `postMessage` contract and pick-to-attachment conversion. |
+| [`browser-relay/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/src/browser-relay) | Shared Chrome relay: the versioned extension protocol (`protocol.ts`), one `Target.*`-adapting session per conversation with the take-over pause and shared-tab rule (`conversation-session.ts`), turn-bound capabilities and status (`relay.ts`), and the admission-checked WebSocket upgrades (`upgrade.ts`). |
 | [`webapp/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/webapp) | Isolated assistant-ui PWA, including the loaded conversation-level process-job stack and live tails, atomic `AskUser` forms, tests, and its own dependency lockfile. |
 
 ## Public API
@@ -1854,6 +1890,8 @@ WebAgentsChangedPayload
 WebAttachment
 WebBootstrap
 WebBootstrapScope
+WebBrowserGroupStatus
+WebBrowserStatus
 WebCapabilityActionInput
 WebCapabilityActionPreview
 WebCapabilityActionSaveInput
@@ -2175,6 +2213,30 @@ and that after a restart which adds a development id the panel receives the
 fresh shell rather than the precached one. The normal console is captured at
 390×844 and 1440×900 for comparison. Add
 `VITE_EXTENSION_EMBED_SHOTS=<ignored absolute directory>` to save screenshots.
+
+The shared Chrome relay has an opt-in smoke. It drives an unchanged
+`agent-browser` CLI (on `PATH`, or `AGENT_BROWSER_BIN`) through the real
+console relay against headless Chromium (`BROWSER_RELAY_SMOKE_CHROME`, or
+Playwright's installed Chromium). The other side is a scripted extension that
+behaves like `chrome.debugger`; it is not the extension build.
+
+```bash
+BROWSER_RELAY_SMOKE=1 pnpm --dir packages/web exec vitest run src/__tests__/browser-relay-smoke.test.ts
+```
+
+It covers two conversations by environment routing alone:
+
+- `open`, `snapshot -i`, `fill`, `click`, `get title`, `screenshot` and `tab new`;
+- isolation of the two tab lists;
+- a tab shared mid-turn listed but not made active, then selected explicitly;
+- a take-over that refuses `click` but allows `snapshot` and `screenshot`,
+  then the hand-back;
+- refusal after the turn ends;
+- the explicit error after the extension disconnects.
+
+Add `BROWSER_RELAY_SMOKE_EVIDENCE=<directory>` to keep the step log and the
+screenshot, and `BROWSER_RELAY_SMOKE_TRACE=1` for an extension-side frame
+trace.
 
 `pnpm --filter @mono-agent/web run generate:api-contract` refreshes the four
 committed JSON artifacts. `check:api-contract` validates fixtures and rejects
