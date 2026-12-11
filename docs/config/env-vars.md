@@ -64,7 +64,7 @@ These variables control process supervision or machine-local discovery rather
 than the resolved agent configuration:
 
 - `MONO_AGENT_MANAGED_*` and `MONO_AGENT_SYSTEMD_*` worker markers
-- `MONO_AGENT_WEB_ALLOWED_HOSTS` and `MONO_AGENT_WEB_PUSH_SUBJECT`
+- `MONO_AGENT_WEB_ALLOWED_HOSTS`, `MONO_AGENT_WEB_EXTENSION_IDS` and `MONO_AGENT_WEB_PUSH_SUBJECT`
 - `MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR` and `MONO_AGENT_TRACE_*` discovery roots
 
 Managed launchers own these values. Do not copy them into
@@ -221,6 +221,7 @@ Messenger is loaded through `channels.plugins[]` with `package: "@mono-agent/cha
 | Env var | JSON key it overrides | Notes |
 | --- | --- | --- |
 | `MONO_AGENT_WEB_ALLOWED_HOSTS` | — (CLI-only) | Comma-separated additional exact DNS names accepted by `mono-agent web`; suffix wildcards are rejected. Managed `start`/`restart` preserves these names and adds this node's exact Tailscale DNS name when available. This changes Host admission only; it does not add authentication or make an untrusted network safe. |
+| `MONO_AGENT_WEB_EXTENSION_IDS` | — (CLI-only) | Comma-separated additional Chrome extension ids (development builds of "mono-agent for Chrome") that may frame the console in their side panel, beside the pinned release id. Each must be 32 letters `a`–`p`; any other value fails startup. Read by the console process; managed `web start`/`restart` do not forward it. |
 | `MONO_AGENT_WEB_PUSH_SUBJECT` | — (CLI-only) | VAPID contact subject for Web Push; defaults to `https://github.com/robertsreberski/mono-agent`. Accepts a `mailto:` address or a non-localhost HTTPS URL. Managed `web start`/`restart` passes it into the LaunchAgent; invalid values fail startup before notification delivery begins. |
 
 ### Operator stream endpoint

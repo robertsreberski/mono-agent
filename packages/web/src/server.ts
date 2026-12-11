@@ -78,10 +78,11 @@ import {
   WEB_THREAD_SEARCH_MAX,
 } from "./store.js";
 import {
-  MCP_APP_PROXY_CONTENT_SECURITY_POLICY,
   MCP_APP_PROXY_DOCUMENT,
   MCP_APP_PROXY_PATH,
+  mcpAppProxyContentSecurityPolicy,
 } from "./mcp-app-proxy.js";
+import { browserExtensionOrigins, resolveBrowserExtensionIds } from "./browser-extension.js";
 import {
   startWebNotificationIngress,
   type WebNotificationIngressHandle,
@@ -147,6 +148,12 @@ export interface StartWebServerOptions extends CreateWebServiceOptions {
   readonly staticDir?: string;
   /** Exact additional DNS hostnames accepted at the browser boundary (for example this node's Tailscale DNSName). */
   readonly allowedHosts?: readonly string[];
+  /**
+   * Additional Chrome extension ids (development builds) whose side panel may
+   * frame the console, beside the pinned "mono-agent for Chrome" id. Merged
+   * with `MONO_AGENT_WEB_EXTENSION_IDS`.
+   */
+  readonly extensionIds?: readonly string[];
 }
 
 export interface WebServerHandle {
@@ -244,6 +251,9 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   // Validate all synchronous startup inputs before acquiring the persistent
   // service lease so an embedding typo cannot strand SQLite ownership.
   const allowedHosts = resolveAllowedHosts(options.allowedHosts, options.env ?? process.env);
+  const extensionIds = resolveBrowserExtensionIds(options.extensionIds, options.env ?? process.env);
+  const extensionOrigins = browserExtensionOrigins(extensionIds);
+  const mcpAppProxyPolicy = mcpAppProxyContentSecurityPolicy(extensionOrigins);
   const service = await WebService.create({ ...options, ...(options.logger === undefined ? {} : { logger }) });
   let stored: ReturnType<typeof selectStartupAppearance>;
   let iconVersion: string;
@@ -280,7 +290,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     level: 6,
     brotli: { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } },
   }));
-  app.use(securityHeaders);
+  app.use(securityHeaders(extensionOrigins));
   // Before Host/Origin checks and parsing, so no update response is cached.
   app.use("/api/v1/host/update", (_req, res, next) => {
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
@@ -407,7 +417,11 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         limit: boundedQueryLimit(req.query.limit, WEB_THREAD_PAGE_MAX, WEB_THREAD_PAGE_DEFAULT),
         scope: optionalThreadListScope(req.query.scope),
       })
-        .then((bootstrap) => res.status(200).json({ ...bootstrap, console: consoleIdentity() }))
+        .then((bootstrap) => res.status(200).json({
+          ...bootstrap,
+          console: consoleIdentity(),
+          browserExtension: { ids: extensionIds },
+        }))
         .catch(next);
     } catch (error) {
       next(error);
@@ -415,7 +429,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   });
 
   app.get(MCP_APP_PROXY_PATH, (_req, res) => {
-    setMcpAppProxyHeaders(res);
+    setMcpAppProxyHeaders(res, mcpAppProxyPolicy);
     res.status(200).type("html").send(MCP_APP_PROXY_DOCUMENT);
   });
 
@@ -1894,10 +1908,15 @@ function setPrivateAppHeaders(res: Response): void {
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 }
 
-function setMcpAppProxyHeaders(res: Response): void {
+/**
+ * The proxy is framed by the console, which may itself be framed by the Chrome
+ * extension's side panel. `frame-ancestors` is checked against every ancestor,
+ * so it names the extension origins too; `X-Frame-Options: SAMEORIGIN` cannot
+ * express that and is therefore not sent (`frame-ancestors` supersedes it).
+ */
+function setMcpAppProxyHeaders(res: Response, contentSecurityPolicy: string): void {
   res.setHeader("Cache-Control", "private, no-store, max-age=0");
-  res.setHeader("X-Frame-Options", "SAMEORIGIN");
-  res.setHeader("Content-Security-Policy", MCP_APP_PROXY_CONTENT_SECURITY_POLICY);
+  res.setHeader("Content-Security-Policy", contentSecurityPolicy);
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 }
 
@@ -2015,13 +2034,26 @@ function isPrivateIpv4(value: string): boolean {
     || (first === 100 && second >= 64 && second <= 127);
 }
 
-function securityHeaders(_req: Request, res: Response, next: NextFunction): void {
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("X-Frame-Options", "DENY");
-  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-  res.setHeader("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
-  next();
+/**
+ * Only the "mono-agent for Chrome" side panel may frame the console: its
+ * `chrome-extension://` origins are the whole `frame-ancestors` list (no
+ * `'self'`, no web origin). `X-Frame-Options` cannot allow a single origin, so
+ * it is not sent; `frame-ancestors` is the framing policy.
+ */
+function consoleContentSecurityPolicy(frameAncestors: readonly string[]): string {
+  const ancestors = frameAncestors.length === 0 ? "'none'" : frameAncestors.join(" ");
+  return `default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors ${ancestors}`;
+}
+
+function securityHeaders(frameAncestors: readonly string[]): (req: Request, res: Response, next: NextFunction) => void {
+  const contentSecurityPolicy = consoleContentSecurityPolicy(frameAncestors);
+  return (_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+    res.setHeader("Content-Security-Policy", contentSecurityPolicy);
+    next();
+  };
 }
 
 function parseCreateThread(value: unknown): CreateWebThreadInput {

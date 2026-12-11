@@ -8,6 +8,7 @@ import {
 } from "../mcp-app-document.js";
 import {
   MCP_APP_PROXY_CONTENT_SECURITY_POLICY,
+  mcpAppProxyContentSecurityPolicy,
   MCP_APP_PROXY_DOCUMENT,
 } from "../mcp-app-proxy.js";
 
@@ -171,6 +172,12 @@ const configuration = {
 } as const;
 
 describe("MCP App proxy bootstrap", () => {
+  it("names extension ancestors beside the console when the side panel may frame it", () => {
+    expect(MCP_APP_PROXY_CONTENT_SECURITY_POLICY).toMatch(/; frame-ancestors 'self'$/u);
+    expect(mcpAppProxyContentSecurityPolicy(["chrome-extension://abcdefghijklmnopabcdefghijklmnop"]))
+      .toBe(MCP_APP_PROXY_CONTENT_SECURITY_POLICY.replace(/'self'$/u, "'self' chrome-extension://abcdefghijklmnopabcdefghijklmnop"));
+  });
+
   it("leaves inner capability directives to the canonical meta policy", () => {
     const directives = new Set(MCP_APP_PROXY_CONTENT_SECURITY_POLICY
       .split("; ")

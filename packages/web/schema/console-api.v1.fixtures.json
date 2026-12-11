@@ -2632,6 +2632,11 @@
             "sourceState": "clean"
           }
         },
+        "browserExtension": {
+          "ids": [
+            "kehghgpcncogfhnhfjcflnclopebgfcj"
+          ]
+        },
         "push": {
           "applicationServerKey": "fictional-public-key",
           "keyFingerprint": "example",

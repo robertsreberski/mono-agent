@@ -689,7 +689,9 @@ await server.stop();
 The interface is deliberately single-user and has no application login. Anyone
 who can reach port 5050 can inspect conversations and operate discovered agents;
 use host firewall/LAN policy and Tailscale ACLs as the access boundary. The
-server emits no CORS permission and rejects cross-origin mutations.
+server emits no CORS permission and rejects cross-origin mutations. Only the
+"mono-agent for Chrome" side panel may frame the console (see
+[Chrome side panel](#chrome-side-panel-mono-agent-for-chrome)).
 
 The service uses the operating-system hostname as its machine identity and as
 the default display name. An operator-selected `name` replaces that default in
@@ -1325,6 +1327,47 @@ reload and other devices; drafts stay local to the browser.
 The app-owned `SuggestReplies` tool validates 2–8 distinct trimmed single-line
 labels (1–75 characters), obeys tool policy, and never blocks the current run.
 
+### Chrome side panel (mono-agent for Chrome)
+
+The console can run inside the side panel of the "mono-agent for Chrome"
+extension, whose side-panel page frames `http://localhost:5050/?embed=sidepanel`.
+Only that extension may frame it: the app shell's `Content-Security-Policy`
+ends in `frame-ancestors chrome-extension://kehghgpcncogfhnhfjcflnclopebgfcj`
+and no `X-Frame-Options` is sent (it cannot allow a single origin). The id is
+pinned by the public manifest key in `src/browser-extension.ts`; the extension
+build must use that exact key. Development builds with another id are added
+through `startWebServer({ extensionIds })` or the comma-separated
+`MONO_AGENT_WEB_EXTENSION_IDS` (32 letters `a`-`p` each; anything else fails
+startup). The MCP App proxy names the same origins after `'self'`, because
+`frame-ancestors` is checked against every ancestor. Private documents keep
+`frame-ancestors 'none'`. `GET /api/v1/bootstrap` reports the allowed ids as
+`browserExtension.ids`.
+
+Load the console at `localhost` or over HTTPS: service workers and the
+microphone need a secure context, which a LAN or Tailscale `http://` address
+is not. With host access to the console origin (the extension has it) the
+framed console shares the normal tab's storage, drafts and service worker.
+The service worker never answers an `embed=` navigation from its precache, so
+opening the panel always fetches the shell with the server's current
+`frame-ancestors`; a copy precached under an older list cannot block it.
+
+Embedded, the console exchanges version 1 `postMessage`s with the framing page
+only: it ignores any message whose `source` is not its parent window or whose
+origin is not an allowed `chrome-extension://` origin, and addresses its own
+messages to those origins only.
+
+- `{ type: "mono-agent/ready", version: 1 }` once booted. A panel that never
+  hears it should offer to open the console in a tab.
+- `{ type: "mono-agent/context", version: 1, threadId, sourceId, title }` when
+  the open conversation changes.
+- `{ type: "mono-agent/pick", version: 1, id, page: { url, title }, element:
+  { selector, html, text, rect? }, screenshot? }` from the panel, with an
+  `http(s)` page URL, bounded strings and an optional PNG `Blob`. The composer
+  receives it as ordinary attachments, `picked-element.png` and
+  `picked-element.md` (page, selector, box, text and HTML excerpt), through
+  the normal upload path; picks wait (at most five) until a composer that can
+  upload is open. Push-notification controls are hidden in the panel.
+
 ### Reply files and MCP Apps
 
 Agents that advertise reply attachments expose message-bound downloads in the
@@ -1631,6 +1674,7 @@ id discovery no longer reports, are left alone.
 | [`message-cost.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/message-cost.ts) and [`thread-usage.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/thread-usage.ts) | Browser-safe per-message token/cost rollup and conversation-wide sum, with synchronous delegation as a subset and detached spend added once. |
 | [`operator-client.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/operator-client.ts) | Structured turn streaming, info/capabilities, live-input settlement, pending/submitted `AskUser`, cancellation, durable history append, keyless provider-auth, and owner-authenticated process-job requests over the operator protocol. |
 | [`notification-client.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/notification-client.ts) and [`notification-ingress.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/notification-ingress.ts) | Bounded, authenticated cron/webhook delivery and source/thread-bound process-job cards. |
+| [`browser-extension.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension.ts) and [`webapp/src/extension-bridge.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/webapp/src/extension-bridge.ts) | Pinned "mono-agent for Chrome" id and the extension origins allowed to frame the console; the embedded console's validated `postMessage` contract and pick-to-attachment conversion. |
 | [`webapp/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/webapp) | Isolated assistant-ui PWA, including the loaded conversation-level process-job stack and live tails, atomic `AskUser` forms, tests, and its own dependency lockfile. |
 
 ## Public API
@@ -2113,6 +2157,24 @@ It drives the built console with two fictional agents: Settings upload, preview,
 replace and remove across two tabs, dashboard fallback to initials, and a
 synthetic push handled by the registered service worker. Add
 `VITE_AGENT_LOGO_SHOTS=<ignored absolute directory>` to save its screenshots.
+
+The side-panel regression needs the same build plus Playwright's full Chromium
+(`playwright install chromium`), because headless shells cannot load
+extensions:
+
+```bash
+pnpm --filter @mono-agent/web... run build
+VITE_EXTENSION_EMBED_SERVER=1 pnpm --dir packages/web/webapp run test:browser src/ExtensionEmbed.browser.test.tsx
+```
+
+It loads two unpacked fixture extensions (the pinned key and a development
+key) and checks the shell and proxy headers, that an unlisted extension is
+refused, that a pick becomes two uploaded attachments that send, the
+ready/context messages, that embed mode survives a reload inside the frame,
+and that after a restart which adds a development id the panel receives the
+fresh shell rather than the precached one. The normal console is captured at
+390×844 and 1440×900 for comparison. Add
+`VITE_EXTENSION_EMBED_SHOTS=<ignored absolute directory>` to save screenshots.
 
 `pnpm --filter @mono-agent/web run generate:api-contract` refreshes the four
 committed JSON artifacts. `check:api-contract` validates fixtures and rejects

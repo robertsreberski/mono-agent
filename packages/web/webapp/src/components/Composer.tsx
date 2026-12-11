@@ -20,6 +20,7 @@ import {
   rankSkills,
 } from "../skill-discovery";
 import { AttachmentErrorListener, ComposerAttachments } from "./Attachments";
+import { ExtensionPickIntake } from "./ExtensionPickIntake";
 import {
   ComposerTriggerPopover,
   type ComposerTriggerCommand,
@@ -274,6 +275,7 @@ export function Composer({ runSettings, notice }: {
           disabled={!canUpload || voiceBusy}
         >
           <AttachmentErrorListener />
+          <ExtensionPickIntake canUpload={canUpload && !voiceBusy} inputRef={inputRef} />
           <ComposerAttachments><RecordingCapture /></ComposerAttachments>
           <RecordingDraft />
           <div className="composer-input-row">

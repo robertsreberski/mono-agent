@@ -1,0 +1,283 @@
+/// <reference types="@vitest/browser/providers/playwright" />
+
+import { strict as assert } from "node:assert";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import type { BrowserCommand } from "vitest/node";
+import {
+  CHROME_EXTENSION_ID,
+  CHROME_EXTENSION_MANIFEST_KEY,
+  chromeExtensionIdFromManifestKey,
+} from "../../src/browser-extension.js";
+
+/**
+ * The console inside a real Chrome extension page, end to end: the built
+ * server and shell with their real headers and service worker, Chromium with
+ * two unpacked fixture extensions (the pinned production key and a
+ * development key), a fictional agent behind a fake operator endpoint.
+ *
+ * `chrome.sidePanel.open()` needs a user gesture, so the side-panel document
+ * is opened as an extension tab: same origin, same document, same iframe.
+ */
+
+const SIDE_PANEL_HTML = `<!doctype html>
+<html><head><meta charset="utf-8"><title>mono-agent</title>
+<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%;display:block}</style>
+</head><body><script type="module" src="sidepanel.js"></script></body></html>
+`;
+
+// Fixture only: the real side panel lives in the extension package (PR D).
+const SIDE_PANEL_JS = `const params = new URLSearchParams(location.search);
+const consoleUrl = new URL(params.get("console"));
+consoleUrl.searchParams.set("embed", "sidepanel");
+const frame = document.createElement("iframe");
+frame.id = "console";
+frame.allow = "microphone; clipboard-read; clipboard-write";
+frame.src = consoleUrl.href;
+document.body.append(frame);
+window.__fromConsole = [];
+window.addEventListener("message", (event) => {
+  if (event.origin === consoleUrl.origin && event.source === frame.contentWindow) window.__fromConsole.push(event.data);
+});
+window.__postToConsole = (message) => frame.contentWindow.postMessage(message, consoleUrl.origin);
+`;
+
+async function writeExtension(directory: string, name: string, key: string): Promise<void> {
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "manifest.json"), JSON.stringify({
+    manifest_version: 3, name, version: "0.0.1", key,
+    permissions: ["sidePanel"], side_panel: { default_path: "sidepanel.html" },
+    // Like the real extension: with host access the framed console shares the
+    // operator's first-party storage and service worker instead of a
+    // partitioned copy.
+    host_permissions: ["http://127.0.0.1/*", "http://localhost/*"],
+  }));
+  await writeFile(join(directory, "sidepanel.html"), SIDE_PANEL_HTML);
+  await writeFile(join(directory, "sidepanel.js"), SIDE_PANEL_JS);
+}
+
+async function freePort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      probe.close(() => typeof address === "object" && address !== null ? resolve(address.port) : reject(new Error("no port")));
+    });
+  });
+}
+
+/** A small PNG of a fictional "Save" button, drawn in the extension page. */
+const PICK_SCRIPT = `async ({ consoleOrigin }) => {
+  const canvas = new OffscreenCanvas(180, 56);
+  const g = canvas.getContext("2d");
+  g.fillStyle = "#f4f1ea"; g.fillRect(0, 0, 180, 56);
+  g.fillStyle = "#2f6f4f"; g.beginPath(); g.roundRect(12, 10, 156, 36, 8); g.fill();
+  g.fillStyle = "#ffffff"; g.font = "600 16px sans-serif"; g.fillText("Save changes", 40, 33);
+  const screenshot = await canvas.convertToBlob({ type: "image/png" });
+  window.__postToConsole({
+    type: "mono-agent/pick", version: 1, id: "pick-1",
+    page: { url: "http://localhost:5173/settings/profile", title: "Profile settings — Example app" },
+    element: { selector: "form#profile > button[type=submit]", text: "Save changes",
+      html: '<button type="submit" class="primary">Save changes</button>', rect: { x: 640, y: 412, width: 156, height: 36 } },
+    screenshot,
+  });
+  return consoleOrigin;
+}`;
+
+export interface ExtensionEmbedResult {
+  readonly pinnedId: string;
+  readonly frameBlockedForUnknownExtension: boolean;
+  readonly embeddedAttachments: readonly string[];
+  readonly sentAttachmentTypes: readonly string[];
+  readonly messageTypes: readonly string[];
+  readonly embedModeSurvivesReload: boolean;
+  readonly proxyFramed: boolean;
+  readonly freshShellAfterPolicyChange: boolean;
+  readonly normalUnchanged: boolean;
+}
+
+export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const { chromium } = await import("playwright");
+  const { startWebServer } = await import(/* @vite-ignore */ new URL("../../dist/server.js", import.meta.url).href);
+  const cache = new URL("../node_modules/.cache/", import.meta.url);
+  await mkdir(cache, { recursive: true });
+  const root = await mkdtemp(new URL("extension-embed-", cache).pathname);
+  const shots = process.env.VITE_EXTENSION_EMBED_SHOTS;
+  if (shots) await mkdir(shots, { recursive: true });
+  assert.equal(chromeExtensionIdFromManifestKey(CHROME_EXTENSION_MANIFEST_KEY), CHROME_EXTENSION_ID);
+  const devKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({ type: "spki", format: "der" }).toString("base64");
+  const devId = chromeExtensionIdFromManifestKey(devKey);
+  const pinnedDir = join(root, "extension-pinned");
+  const devDir = join(root, "extension-dev");
+  await writeExtension(pinnedDir, "mono-agent for Chrome (fixture)", CHROME_EXTENSION_MANIFEST_KEY);
+  await writeExtension(devDir, "mono-agent for Chrome (development fixture)", devKey);
+
+  const turns: Record<string, unknown>[] = [];
+  const fetchImpl = async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === "/v1/info") return Response.json({ schema: 1, label: "Alpha Agent", model: "fixture/olive", capabilities: { attachments: true } });
+    if (url.pathname === "/v1/turns") {
+      turns.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response([
+        JSON.stringify({ kind: "append", delta: "Noted the picked button." }),
+        JSON.stringify({ kind: "finish", finalText: "Noted the picked button." }),
+        "",
+      ].join("\n"), { headers: { "content-type": "application/x-ndjson" } });
+    }
+    return new Response(null, { status: 404 });
+  };
+  const agent = {
+    baseUrl: "http://127.0.0.1:44011",
+    source: { schema: "agent-runtime.trace-source.v1", sourceId: "alpha", label: "Alpha Agent",
+      artifactDir: join(root, "alpha"), pid: process.pid, status: "running", health: "running",
+      startedAt: "2030-01-02T12:00:00Z", updatedAt: "2030-01-02T12:00:00Z", warnings: [] },
+  };
+  type Handle = { port: number; stop(): Promise<void> };
+  const port = await freePort();
+  const start = async (env: Record<string, string>): Promise<Handle> => await startWebServer({
+    port, host: "127.0.0.1", name: "Example Console", stateDir: join(root, "state"), voice: false, env,
+    staticDir: new URL("../dist/", import.meta.url).pathname, discoveryIntervalMs: 0, purgeIntervalMs: 0,
+    discoverImpl: async () => [agent], fetchImpl,
+  });
+  const base = `http://127.0.0.1:${String(port)}`;
+  let server: Handle | undefined = await start({});
+  const browser = await chromium.launchPersistentContext(join(root, "profile"), {
+    channel: "chromium", headless: true, viewport: { width: 400, height: 800 }, deviceScaleFactor: 1,
+    colorScheme: "light", reducedMotion: "reduce",
+    args: [`--disable-extensions-except=${pinnedDir},${devDir}`, `--load-extension=${pinnedDir},${devDir}`],
+  });
+  const plain = await chromium.launch();
+  try {
+    const created = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sourceId: "alpha" }) });
+    assert.equal(created.status, 201);
+
+    // 1. Normal console, phone and desktop: no embed marker, URL untouched,
+    //    shell headers carry the extension-only frame-ancestors.
+    let normalUnchanged = true;
+    for (const [width, height] of [[390, 844], [1440, 900]] as const) {
+      const normal = await plain.newContext({ viewport: { width, height }, deviceScaleFactor: 1, isMobile: width < 600, hasTouch: width < 600, colorScheme: "light", reducedMotion: "reduce" });
+      const tab = await normal.newPage();
+      tab.setDefaultTimeout(10_000);
+      const response = await tab.goto(base);
+      assert.equal(response?.headers()["x-frame-options"], undefined);
+      assert.match(response?.headers()["content-security-policy"] ?? "", new RegExp(`frame-ancestors chrome-extension://${CHROME_EXTENSION_ID}$`, "u"));
+      await tab.getByRole("button", { name: /^Alpha Agent, online/u }).first().waitFor();
+      if (width >= 600) {
+        await tab.getByRole("button", { name: "Open New conversation" }).click()
+          .catch(async (error: unknown) => { throw new Error(`No conversation row: ${await tab.locator("body").ariaSnapshot()}`, { cause: error }); });
+      }
+      normalUnchanged &&= await tab.evaluate('document.documentElement.dataset.embed === undefined && !location.search.includes("embed")') === true;
+      if (shots) await tab.screenshot({ path: join(shots, `normal-console-${String(width)}x${String(height)}.png`), animations: "disabled" });
+      await normal.close();
+    }
+
+    // 2. An extension the server does not name cannot frame the console.
+    const stranger = await browser.newPage();
+    const strangerFrame = stranger.waitForEvent("console", (message) => message.text().includes("frame-ancestors"));
+    await stranger.goto(`chrome-extension://${devId}/sidepanel.html?console=${encodeURIComponent(base)}`);
+    const violation = (await strangerFrame).text();
+    const strangerChild = stranger.frames().find((frame) => frame !== stranger.mainFrame());
+    const strangerHref = await strangerChild?.evaluate("location.href").catch(() => "unreachable") as string | undefined;
+    const frameBlockedForUnknownExtension = violation.includes("frame-ancestors chrome-extension://")
+      && strangerHref?.startsWith("chrome-error://") === true;
+    await stranger.close();
+
+    // 3. The pinned extension frames it; a pick becomes two attachments that upload and send.
+    const panel = await browser.newPage();
+    panel.setDefaultTimeout(10_000);
+    await panel.goto(`chrome-extension://${CHROME_EXTENSION_ID}/sidepanel.html?console=${encodeURIComponent(base)}`);
+    const frame = panel.frameLocator("#console");
+    const consoleFrame = await (await panel.locator("#console").elementHandle())?.contentFrame();
+    if (!consoleFrame) throw new Error("The side panel has no console frame");
+    await frame.getByRole("button", { name: "Open New conversation" }).click();
+    await frame.getByRole("combobox", { name: "Message" }).waitFor();
+    // A function predicate, not a string: extension pages forbid eval.
+    await panel.waitForFunction(() => (globalThis as unknown as { __fromConsole: { type: string; threadId?: unknown }[] }).__fromConsole
+      .some((message) => message.type === "mono-agent/context" && typeof message.threadId === "string"));
+    await panel.evaluate(`(${PICK_SCRIPT})({ consoleOrigin: ${JSON.stringify(base)} })`);
+    const chips = frame.locator(".composer-attachments .attachment-chip");
+    await chips.nth(1).waitFor();
+    // Upload progress is part of each chip's accessible name until it completes.
+    // (Locators, not string predicates: the console's CSP forbids eval.)
+    await frame.locator('.composer-attachments .attachment-chip[aria-label="image attachment"]').waitFor();
+    await frame.locator('.composer-attachments .attachment-chip[aria-label="document attachment"]').waitFor();
+    const embeddedAttachments = await chips.locator(".attachment-name").allInnerTexts();
+    await frame.getByRole("combobox", { name: "Message" }).fill("The save button overlaps the footer on narrow screens.");
+    if (shots) await panel.screenshot({ path: join(shots, "sidepanel-400x800-picked-element.png"), animations: "disabled" });
+    const embeddedAfterRoute = await consoleFrame.evaluate('document.documentElement.dataset.embed === "sidepanel"') === true;
+    // The MCP App proxy is framed by the console, which is framed by the extension.
+    const proxyFramed = await consoleFrame.evaluate(`(async () => {
+      const doc = document;
+      const proxy = doc.createElement("iframe");
+      proxy.src = "/api/v1/mcp-app-proxy";
+      const loaded = new Promise((resolve) => proxy.addEventListener("load", resolve, { once: true }));
+      doc.body.append(proxy);
+      await loaded;
+      try { return proxy.contentWindow.location.pathname === "/api/v1/mcp-app-proxy"; } catch { return false; } finally { proxy.remove(); }
+    })()`) === true;
+    await frame.getByRole("button", { name: "Send message" }).click();
+    await frame.getByRole("main").getByText("Noted the picked button.").waitFor();
+    const sentImage = frame.locator("main img").first();
+    await sentImage.waitFor();
+    await sentImage.evaluate((node) => (node as unknown as { decode(): Promise<void> }).decode());
+    const sent = turns.at(-1)?.attachments as readonly { readonly mimeType?: string; readonly contentType?: string }[] | undefined;
+    const sentAttachmentTypes = (sent ?? []).map((attachment) => attachment.mimeType ?? attachment.contentType ?? "unknown");
+    const messageTypes = [...new Set(await panel.evaluate('window.__fromConsole.map((message) => message.type)') as string[])];
+    if (shots) await panel.screenshot({ path: join(shots, "sidepanel-400x800-sent.png"), animations: "disabled" });
+    const reloaded = panel.waitForEvent("framenavigated", (navigated) => navigated === consoleFrame);
+    // As after one of the console's own route writes (they drop the query):
+    // the reload asks for a plain URL and embed mode must come from the frame's session.
+    await consoleFrame.evaluate('history.replaceState(history.state, "", "/"); location.reload()').catch(() => undefined);
+    await reloaded;
+    await consoleFrame.waitForLoadState("load");
+    await frame.locator("#root > *").first().waitFor();
+    if (!embeddedAfterRoute) throw new Error("The framed console did not enter embed mode");
+    const embedModeSurvivesReload = embeddedAfterRoute
+      && await consoleFrame.evaluate('document.documentElement.dataset.embed === "sidepanel" && !location.search.includes("embed")') === true;
+    await panel.close();
+
+    // 4. The worker precached the shell while the server named only the pinned
+    //    extension. After a restart that also allows the development id, the
+    //    embedded navigation still reaches the fresh shell instead of replaying
+    //    the precached policy.
+    const tab = await browser.newPage();
+    await tab.goto(base);
+    await tab.evaluate("navigator.serviceWorker.ready.then(() => true)");
+    const replayed = await tab.reload();
+    assert.equal(replayed?.fromServiceWorker(), true, "A normal reload is answered by the service worker");
+    await tab.close();
+    await server.stop();
+    server = await start({ MONO_AGENT_WEB_EXTENSION_IDS: devId });
+    const dev = await browser.newPage();
+    dev.setDefaultTimeout(10_000);
+    const shell = dev.waitForResponse((response) => response.url().startsWith(`${base}/?embed=sidepanel`));
+    await dev.goto(`chrome-extension://${devId}/sidepanel.html?console=${encodeURIComponent(base)}`);
+    const shellResponse = await shell;
+    await dev.frameLocator("#console").getByRole("button", { name: /^Alpha Agent, online/u }).first().waitFor();
+    const freshShellAfterPolicyChange = !shellResponse.fromServiceWorker()
+      && (shellResponse.headers()["content-security-policy"] ?? "").includes(`chrome-extension://${devId}`);
+    await dev.close();
+
+    return {
+      pinnedId: CHROME_EXTENSION_ID,
+      frameBlockedForUnknownExtension,
+      embeddedAttachments,
+      sentAttachmentTypes,
+      messageTypes,
+      embedModeSurvivesReload,
+      proxyFramed,
+      freshShellAfterPolicyChange,
+      normalUnchanged,
+    } satisfies ExtensionEmbedResult;
+  } finally {
+    await browser.close();
+    await plain.close();
+    await server?.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+};

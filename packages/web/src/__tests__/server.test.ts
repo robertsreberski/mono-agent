@@ -19,6 +19,7 @@ import {
   startWebServer,
   type WebServerHandle,
 } from "../server.js";
+import { CHROME_EXTENSION_ID, CHROME_EXTENSION_MANIFEST_KEY, chromeExtensionIdFromManifestKey } from "../browser-extension.js";
 import { deliverWebNotification } from "../notification-client.js";
 import { prepareWebStatePaths } from "../state-paths.js";
 import { fakeDiscoveredAgent, fakeProcessJob, operatorFetch, temporaryRoot } from "./helpers.js";
@@ -555,14 +556,40 @@ describe("web HTTP server", () => {
   });
 
   it("allows only same-origin and blob media without changing other shell directives", async () => {
-    const { baseUrl } = await start();
-    const expected = "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+    const { baseUrl } = await start({ env: {} });
+    const expected = `default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors chrome-extension://${CHROME_EXTENSION_ID}`;
     // Direct shell, SPA fallback and workers all pass through securityHeaders.
     for (const path of ["/", "/index.html", "/conversations/example", "/sw.js", "/notification-sw.js"]) {
       const response = await fetch(`${baseUrl}${path}`);
       expect(response.status).toBe(200);
       expect(response.headers.get("content-security-policy")).toBe(expected);
+      // X-Frame-Options cannot allow one origin; frame-ancestors is the policy.
+      expect(response.headers.get("x-frame-options")).toBeNull();
     }
+  });
+
+  it("lets only the pinned and configured Chrome extension origins frame the console", async () => {
+    const devId = "abcdefghijklmnopabcdefghijklmnop";
+    const otherDevId = "ponmlkjihgfedcbaponmlkjihgfedcba";
+    const { baseUrl } = await start({ env: { MONO_AGENT_WEB_EXTENSION_IDS: ` ${devId},${CHROME_EXTENSION_ID},` }, extensionIds: [otherDevId] });
+    const origins = [CHROME_EXTENSION_ID, otherDevId, devId].map((id) => `chrome-extension://${id}`).join(" ");
+    const shell = await fetch(`${baseUrl}/`);
+    expect(shell.headers.get("content-security-policy")).toMatch(new RegExp(`; frame-ancestors ${origins}$`, "u"));
+    expect(shell.headers.get("content-security-policy")).not.toContain("'self' chrome-extension");
+    const proxy = await fetch(`${baseUrl}/api/v1/mcp-app-proxy`);
+    expect(proxy.headers.get("content-security-policy")).toContain(`frame-ancestors 'self' ${origins}`);
+    expect(proxy.headers.get("x-frame-options")).toBeNull();
+    const bootstrap = await json(await fetch(`${baseUrl}/api/v1/bootstrap`));
+    expect(bootstrap.browserExtension).toEqual({ ids: [CHROME_EXTENSION_ID, otherDevId, devId] });
+    expect(chromeExtensionIdFromManifestKey(CHROME_EXTENSION_MANIFEST_KEY)).toBe(CHROME_EXTENSION_ID);
+  });
+
+  it("refuses to start with an extension id Chrome could not have issued", async () => {
+    for (const env of [{ MONO_AGENT_WEB_EXTENSION_IDS: "chrome-extension://x" }, { MONO_AGENT_WEB_EXTENSION_IDS: "A".repeat(32) }, { MONO_AGENT_WEB_EXTENSION_IDS: "q".repeat(32) }]) {
+      await expect(start({ env })).rejects.toMatchObject({ code: "invalid_extension_id" });
+    }
+    await expect(start({ env: {}, extensionIds: Array.from({ length: 8 }, (_, index) => String.fromCharCode(98 + index).repeat(32)) }))
+      .rejects.toMatchObject({ code: "invalid_extension_id" });
   });
 
   it("caches hashed assets immutably while the shell and service workers revalidate", async () => {
@@ -698,7 +725,7 @@ describe("web HTTP server", () => {
     expect(proxy.status).toBe(200);
     expect(proxy.headers.get("content-type")).toContain("text/html");
     expect(proxy.headers.get("cache-control")).toBe("private, no-store, max-age=0");
-    expect(proxy.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+    expect(proxy.headers.get("x-frame-options")).toBeNull();
     expect(proxy.headers.get("cross-origin-resource-policy")).toBe("same-origin");
     const proxyCsp = proxy.headers.get("content-security-policy") ?? "";
     const proxyDirectives = new Map(proxyCsp.split("; ").map((directive) => {
@@ -708,7 +735,7 @@ describe("web HTTP server", () => {
         : [directive.slice(0, separator), directive.slice(separator + 1)] as const;
     }));
     expect(proxyDirectives.get("script-src")).toBe("'unsafe-inline'");
-    expect(proxyDirectives.get("frame-ancestors")).toBe("'self'");
+    expect(proxyDirectives.get("frame-ancestors")?.startsWith(`'self' chrome-extension://${CHROME_EXTENSION_ID}`)).toBe(true);
     for (const omitted of [
       "default-src",
       "connect-src",
@@ -734,7 +761,8 @@ describe("web HTTP server", () => {
     const shellCsp = shell.headers.get("content-security-policy") ?? "";
     expect(shellCsp).toContain("script-src 'self'");
     expect(shellCsp).not.toMatch(/script-src[^;]*'unsafe-inline'/u);
-    expect(shell.headers.get("x-frame-options")).toBe("DENY");
+    expect(shell.headers.get("x-frame-options")).toBeNull();
+    expect(shellCsp).toContain(`frame-ancestors chrome-extension://${CHROME_EXTENSION_ID}`);
   });
 
   it("registers only exact-origin public push endpoints and never returns endpoint secrets", async () => {

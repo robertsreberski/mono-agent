@@ -1196,11 +1196,21 @@ export interface WebBootstrapScope {
   readonly scope?: WebThreadListScope;
 }
 
+export interface WebBrowserExtensionBootstrap {
+  /** Extension ids (`chrome-extension://<id>`), the pinned production id first. */
+  readonly ids: readonly string[];
+}
+
 export interface WebBootstrap {
   /** Absent on older servers: voice is unavailable. No provider details cross this boundary. */
   readonly voice?: { readonly enabled: boolean; readonly maxBytes: number; /** @deprecated Older servers only; recording is byte-bounded, not time-bounded. */ readonly maxSeconds?: number; readonly maxTextCharacters: number };
   readonly version: typeof WEB_API_VERSION;
   readonly console: WebConsoleIdentity;
+  /**
+   * Chrome extensions whose side panel may frame this console and post picked
+   * page elements into it. Absent on older servers: the console accepts none.
+   */
+  readonly browserExtension?: WebBrowserExtensionBootstrap;
   readonly push: WebPushBootstrap;
   /** Every discovered agent, in full: the rail shows all of them at once. */
   readonly agents: readonly WebAgentSummary[];

@@ -2917,3 +2917,8 @@ html.keyboard-viewport .skill-browser-popup {
 .credential-form { display: grid; gap: 12px; }
 .credential-form input { width: 100%; min-width: 0; min-height: 44px; padding: 8px; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 16px; }
 .capability-choice select { width: 100%; min-width: 0; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+
+/* Inside the Chrome extension side panel (`?embed=sidepanel`, a cross-origin
+   frame) the browser refuses push-permission prompts; the operator's normal
+   console tab or installed app owns push, so its bell would be a dead control. */
+html[data-embed="sidepanel"] .header-notifications { display: none; }
