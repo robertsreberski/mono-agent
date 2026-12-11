@@ -3,14 +3,15 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { APPLY_MAIN_REF, resolvePlanTools, runApplyPreflight } from "../service/update/apply-preflight.js";
+import { APPLY_MAIN_REF, PNPM_PIN_MISSING, resolvePlanTools, runApplyPreflight } from "../service/update/apply-preflight.js";
 import type { ApplyPreflightInput, ApplyRefusalCode } from "../service/update/apply-preflight.js";
 import type { ApplyPlanTools } from "../service/update/apply-plan.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "../service/update/inventory.js";
 import { writeApplyJournal } from "../service/update/apply-journal.js";
 import { writeUpdateHold } from "../service/update/apply-hold.js";
 import { updatePaths, withUpdateLock } from "../service/update/policy.js";
-import { adjacentNpmCli } from "../service/update/pnpm-toolchain.js";
+import { adjacentNpmCli, privatePnpmDirectory } from "../service/update/pnpm-toolchain.js";
+import { restartOnlyTools } from "../service/update/apply-plan.js";
 import { createUpdateFixture, fakeMetadata, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -193,8 +194,8 @@ describe("apply preflight — nightly", () => {
     f.git(f.checkout, "pull", "-q", "--ff-only");
     f.writeMarker(headOf(f));
     const pins: unknown[] = [];
-    const result = await preflight(f, { resolveTools: async (_checkout, pin) => { pins.push(pin); return { node: TOOLS.node, git: TOOLS.git }; } });
-    expect(result).toMatchObject({ kind: "already-built", plan: { tools: { node: TOOLS.node, git: TOOLS.git } } });
+    const result = await preflight(f, { resolveTools: async (_checkout, pin) => { pins.push(pin); return restartOnlyTools(TOOLS.node, TOOLS.git); } });
+    expect(result).toMatchObject({ kind: "already-built", plan: { tools: { node: TOOLS.node, git: TOOLS.git, pnpm: [TOOLS.node], pnpmVersion: "0.0.0" } } });
     expect(result.kind !== "refused" && result.pnpm).toBeUndefined();
     expect(pins).toEqual([undefined]);
   });
@@ -216,7 +217,7 @@ describe("apply preflight — nightly", () => {
     const result = await preflight(f, {
       resolveTools: async (_checkout, pin, homeDir) => await resolvePlanTools(pin!, { node, git: TOOLS.git, paths: updatePaths(homeDir), probe, fixtureHome: null }),
     });
-    expect(result).toMatchObject({ kind: "plan", pnpm: { source: "install", version: "11.20.0" }, plan: { tools: { node, pnpmVersion: "11.20.0", privatePnpm: { sha512: hash } } } });
+    expect(result).toMatchObject({ kind: "plan", pnpm: { source: "install", version: "11.20.0" }, plan: { tools: { node, pnpmVersion: "11.20.0", pnpm: [node, privatePnpmDirectory(updatePaths(f.home), { version: "11.20.0", sha512: hash })] } } });
     expect(result.kind === "plan" && "pnpmForecast" in result.plan.tools).toBe(false);
     expect(asked).toEqual([join(f.root, "runtime", "bin", "pnpm"), "/opt/homebrew/bin/pnpm", "/usr/local/bin/pnpm"]);
     // Read-only: no tools directory, no staging, nothing downloaded.
@@ -227,6 +228,19 @@ describe("apply preflight — nightly", () => {
       resolveTools: async (_checkout, pin, homeDir) => await resolvePlanTools(pin!, { node, git: TOOLS.git, paths: updatePaths(homeDir), probe, fixtureHome: null }),
     });
     expect(refused).toMatchObject({ kind: "refused", refusals: [{ code: "pnpm-version-mismatch", message: expect.stringContaining("no sha512 hash") }] });
+  });
+
+  it("refuses a prerelease or range pnpm pin with fixed guidance, before resolving any tool", async () => {
+    for (const packageManager of ["pnpm@11.0.0-rc.1", "pnpm@^11.18.0", undefined]) {
+      const f = setup();
+      f.publish("chore: pin", { "package.json": `${JSON.stringify({ name: "mono-agent", private: true, ...(packageManager === undefined ? {} : { packageManager }) })}\n` });
+      let resolved = false;
+      const result = await preflight(f, { resolveTools: async () => { resolved = true; return TOOLS; } });
+      expect(result).toMatchObject({ kind: "refused", refusals: [{ code: "tool-unavailable", message: PNPM_PIN_MISSING }] });
+      expect(resolved).toBe(false);
+      fixture?.cleanup();
+      fixture = undefined;
+    }
   });
 
   it("refuses missing tools", async () => {

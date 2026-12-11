@@ -218,7 +218,7 @@ describe("first move — failures before any stop end it with nothing changed", 
     let transferred = false;
     const final = await runHandoff(deps(h, {
       calls,
-      resolveTools: async (_checkout, pin) => ({ node, git: h.plan.tools.git, pnpmVersion: pin.version, privatePnpm: { sha512: "d".repeat(128) } }),
+      resolveTools: async (_checkout, pin) => ({ node, git: h.plan.tools.git, pnpmVersion: pin.version, pnpm: [node, privatePnpmDirectory(paths, { version: pin.version, sha512: "d".repeat(128) })] }),
       cutover: async () => { transferred = true; return { ok: true, restarted: 0, notRunning: 0, onTarget: 0 }; },
     }));
     expect(transferred).toBe(false);
@@ -245,7 +245,7 @@ describe("first move — failures before any stop end it with nothing changed", 
     const build = fakeBuild(h.plan, h.f, calls);
     const launchers: string[] = [];
     const final = await runHandoff(deps(h, {
-      resolveTools: async () => ({ node, git: h.plan.tools.git, pnpmVersion: pin.version, privatePnpm: { sha512: pin.sha512 } }),
+      resolveTools: async () => ({ node, git: h.plan.tools.git, pnpmVersion: pin.version, pnpm: [node, privatePnpmDirectory(paths, pin)] }),
       run: async (argv, options) => {
         if (argv[2] === "pack") {
           calls.push(["npm", "pack", argv[3]!]);

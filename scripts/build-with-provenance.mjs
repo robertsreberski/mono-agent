@@ -102,6 +102,28 @@ function finalizeRequiredExecutables(repo) {
   }
 }
 
+/**
+ * Set by the host updater to the FIRST PATH directory, which holds only a
+ * `pnpm` launcher for the pnpm it selected. The build keeps that directory
+ * first so the recursive build and every package script's bare `pnpm` run
+ * the same tool instead of a pnpm that happens to sit beside Node.
+ */
+export const PNPM_LAUNCHER_ENV = "MONO_AGENT_PNPM_LAUNCHER";
+
+/**
+ * PATH for build children: the exact Node first, except that the updater's
+ * pnpm launcher directory stays ahead of it when the environment names it
+ * and it already is the first PATH entry (nothing is ever added to PATH).
+ */
+export function buildChildPath(nodeBin, currentPath, launcher, platform = process.platform) {
+  if (platform !== "win32" && typeof launcher === "string" && typeof currentPath === "string"
+    && normalizeSafePosixAbsolutePath(launcher) === launcher) {
+    const entries = currentPath.split(":");
+    if (entries[0] === launcher) return [launcher, nodeBin, ...entries.slice(1)].join(":");
+  }
+  return prependNodeToPath(nodeBin, currentPath, platform);
+}
+
 export function prependNodeToPath(nodeBin, currentPath, platform = process.platform) {
   const separator = platform === "win32" ? ";" : delimiter;
   return typeof currentPath === "string" && currentPath.length > 0
@@ -303,8 +325,13 @@ export function resolveTrustedGitExecutable(options = {}) {
   return null;
 }
 
-function run(command, args, options = {}) {
-  const nodeBin = dirname(process.execPath);
+/**
+ * Run one build child. `nodeBin` and `environment` default to this process's
+ * Node directory and environment (tests pass their own).
+ */
+export function runBuildCommand(command, args, options = {}) {
+  const nodeBin = options.nodeBin ?? dirname(process.execPath);
+  const environment = options.environment ?? process.env;
   let invocation;
   let result;
   try {
@@ -314,10 +341,11 @@ function run(command, args, options = {}) {
       encoding: "utf8",
       stdio: options.stdio ?? "pipe",
       env: options.env ?? {
-        ...process.env,
+        ...environment,
         // Keep every package build on the exact Node that will be recorded in
-        // the marker, even if the invoking shell resolves another Node first.
-        PATH: prependNodeToPath(nodeBin, process.env.PATH),
+        // the marker, even if the invoking shell resolves another Node first,
+        // and on the updater's selected pnpm when it runs the build.
+        PATH: buildChildPath(nodeBin, environment.PATH, environment[PNPM_LAUNCHER_ENV]),
       },
     });
   } catch {
@@ -393,7 +421,7 @@ function runPortableBuild(repo, runCommand, commands) {
 
 export function runBuildWithProvenance(options = {}) {
   let repo = options.repo ?? REPO;
-  const runCommand = options.runCommand ?? run;
+  const runCommand = options.runCommand ?? runBuildCommand;
   const commands = options.commands ?? BUILD_COMMANDS;
   const now = options.now ?? (() => new Date());
   const platform = options.platform ?? process.platform;

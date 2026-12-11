@@ -21,7 +21,7 @@ import { readBuildAttestation } from "./install.js";
 import { managedCloneLayoutRefusal, managedClonePaths, managedCloneWorktreeRefusal } from "./managed-clone.js";
 import { readUpdatePolicy, withUpdateLock } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
-import { ensurePrivatePnpm, PnpmToolchainError, removePnpmLauncher, writePnpmLauncher } from "./pnpm-toolchain.js";
+import { ensurePrivatePnpm, namesPrivateTools, PnpmToolchainError, privatePnpmPinFromArgv, removePnpmLauncher, writePnpmLauncher } from "./pnpm-toolchain.js";
 import type { ToolchainCommandRunner } from "./pnpm-toolchain.js";
 
 /**
@@ -97,18 +97,25 @@ export interface ApplyBuildDeps {
  * cache and the owner's ~/.npmrc (registry and auth stay in pnpm's own
  * hands; nothing is copied). PATH: first the private launcher directory
  * holding only the selected `pnpm` (so every nested `pnpm` a build script
- * starts runs the same tool), then the recorded Node's directory so
+ * starts runs the same tool; MONO_AGENT_PNPM_LAUNCHER names it so the root
+ * build keeps it ahead of Node's directory), then the recorded Node's directory so
  * lifecycle and build scripts run on the same Node, then fixed system
  * directories (pnpm prepends node_modules/.bin itself). LANG=C keeps output
  * stable. No TMPDIR (system default), no inherited NODE_OPTIONS, npm_config_*
  * or tokens, and never the owner's own PATH.
  */
+/** Must equal scripts/build-with-provenance.mjs `PNPM_LAUNCHER_ENV` (pinned by test). */
+export const PNPM_LAUNCHER_ENV = "MONO_AGENT_PNPM_LAUNCHER";
+
 export function buildChildEnvironment(
   plan: Pick<ApplyPlan, "tools"> | { readonly tools: { readonly node: string } },
   homeDir: string,
   pnpmLauncher: string,
 ): Readonly<Record<string, string>> {
-  return { HOME: homeDir, PATH: `${pnpmLauncher}:${dirname(plan.tools.node)}:/usr/bin:/bin:/usr/sbin:/sbin`, LANG: "C" };
+  return {
+    HOME: homeDir, PATH: `${pnpmLauncher}:${dirname(plan.tools.node)}:/usr/bin:/bin:/usr/sbin:/sbin`, LANG: "C",
+    [PNPM_LAUNCHER_ENV]: pnpmLauncher,
+  };
 }
 
 /**
@@ -120,11 +127,15 @@ export async function obtainPlannedPnpm(
   tools: ApplyPlan["tools"],
   context: { readonly paths: UpdatePaths; readonly homeDir: string; readonly run: ToolchainCommandRunner; readonly signal?: AbortSignal; readonly note?: (message: string) => void },
 ): Promise<readonly string[]> {
-  if (tools.pnpm !== undefined) return tools.pnpm;
-  if (tools.pnpmVersion === undefined || tools.privatePnpm === undefined) {
-    throw new PnpmToolchainError("tool-unavailable", "The plan names no pnpm to build with.");
+  const pin = privatePnpmPinFromArgv(context.paths, tools.pnpm, tools.pnpmVersion);
+  if (pin === undefined) {
+    if (namesPrivateTools(context.paths, tools.pnpm)) {
+      throw new PnpmToolchainError("tool-unavailable", "The plan names a private pnpm that is not this account's copy of the pinned version.");
+    }
+    return tools.pnpm;
   }
-  return await ensurePrivatePnpm({ version: tools.pnpmVersion, sha512: tools.privatePnpm.sha512 }, {
+  if (tools.pnpm[0] !== tools.node) throw new PnpmToolchainError("tool-unavailable", "The plan's private pnpm does not run on the plan's Node.");
+  return await ensurePrivatePnpm(pin, {
     node: tools.node, paths: context.paths, homeDir: context.homeDir, run: context.run,
     ...(context.signal === undefined ? {} : { signal: context.signal }),
     ...(context.note === undefined ? {} : { note: context.note }),
@@ -394,14 +405,12 @@ export async function reproveApplyPlan(git: GitRunner, paths: UpdatePaths, plan:
       await packageVersionAt(git, plan.checkoutPath, plan.currentCommit), await packageVersionAt(git, plan.checkoutPath, plan.targetCommit));
     if (versions !== undefined) return versions.message;
   }
-  if (plan.tools.pnpmVersion !== undefined) {
+  // A restart-only plan runs no build (its pnpm is a placeholder that is never executed).
+  if (!plan.alreadyBuilt) {
     const pin = await pnpmPinAt(git, plan.checkoutPath, plan.targetCommit);
     if (pin?.version !== plan.tools.pnpmVersion) return "the target commit pins a different pnpm version than the plan";
-    if (plan.tools.privatePnpm !== undefined && pin.sha512 !== plan.tools.privatePnpm.sha512) {
-      return "the target commit pins a different pnpm hash than the plan";
-    }
-  } else if (!plan.alreadyBuilt) {
-    return "the plan names no pnpm to build with";
+    const privateCopy = privatePnpmPinFromArgv(paths, plan.tools.pnpm, plan.tools.pnpmVersion);
+    if (privateCopy !== undefined && pin.sha512 !== privateCopy.sha512) return "the target commit pins a different pnpm hash than the plan";
   }
   // An unattested marker is fine here (apply rebuilds); a present build lock is refused by the lock step.
   return undefined;

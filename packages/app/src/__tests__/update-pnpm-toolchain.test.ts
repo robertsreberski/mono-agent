@@ -1,21 +1,30 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { buildChildEnvironment } from "../service/update/apply-build.js";
+import { buildChildEnvironment, PNPM_LAUNCHER_ENV } from "../service/update/apply-build.js";
 import { runBoundedProcess } from "../service/update/bounded-process.js";
 import { updatePaths } from "../service/update/policy.js";
 import type { UpdatePaths } from "../service/update/policy.js";
 import {
-  adjacentNpmCli, ensurePrivatePnpm, fixturePnpmTarball, hostPnpmCandidates, isCompatiblePnpm, parsePnpmPackageManager, PnpmToolchainError,
-  privatePnpmDirectory, readPnpmTarball, removePnpmLauncher, selectHostPnpm, selectPnpm, writePnpmLauncher,
+  adjacentNpmCli, ensurePrivatePnpm, fixturePnpmTarball, hostPnpmCandidates, isCompatiblePnpm, packageManagerShim, parsePnpmPackageManager, PnpmToolchainError,
+  privatePnpmDirectory, readPnpmTarball, removePnpmLauncher, selectHostPnpm, selectPnpm, verifyPrivatePnpm, writePnpmLauncher,
 } from "../service/update/pnpm-toolchain.js";
 import type { HostPnpmProbe, PnpmProvisionContext, ToolchainCommandRunner } from "../service/update/pnpm-toolchain.js";
 import { fakePnpmMembers, packTarball, sha512Hex } from "./fixtures/pnpm-tarball.js";
 import type { TarMember } from "./fixtures/pnpm-tarball.js";
+
+interface ProvenanceScript {
+  readonly PNPM_LAUNCHER_ENV: string;
+  runBuildCommand(command: string, args: readonly string[], options: {
+    readonly cwd: string; readonly nodeBin: string; readonly environment: Readonly<Record<string, string>>;
+  }): { readonly status: number; readonly stdout: string };
+}
+const provenanceScript = async (): Promise<ProvenanceScript> =>
+  await import(new URL("../../../../scripts/build-with-provenance.mjs", import.meta.url).href) as ProvenanceScript;
 
 const roots: string[] = [];
 afterEach(() => {
@@ -91,6 +100,11 @@ describe("pnpm pin and compatibility", () => {
     // Another algorithm or a malformed hash is no hash (provisioning then refuses).
     expect(parsePnpmPackageManager(`pnpm@11.18.0+sha224.${"ab".repeat(28)}`)).toEqual({ version: "11.18.0" });
     expect(parsePnpmPackageManager("npm@10.0.0")).toBeUndefined();
+    // Only exact release pins: a prerelease, range or tag is refused by the preflight with fixed guidance.
+    expect(parsePnpmPackageManager("pnpm@11.0.0-rc.1")).toBeUndefined();
+    expect(parsePnpmPackageManager(`pnpm@11.0.0-rc.1+sha512.${hash}`)).toBeUndefined();
+    expect(parsePnpmPackageManager("pnpm@^11.18.0")).toBeUndefined();
+    expect(parsePnpmPackageManager("pnpm@latest")).toBeUndefined();
     expect(parsePnpmPackageManager("pnpm@11")).toBeUndefined();
   });
 
@@ -132,6 +146,38 @@ describe("host pnpm selection", () => {
     // A Node script runs through the recorded Node.
     const script = { ...probe({ "/opt/homebrew/bin/pnpm": "11.18.0" }), isScript: async () => true };
     expect(await selectHostPnpm(hostPnpmCandidates(node), "11.18.0", node, script)).toEqual({ argv: [node, "/opt/homebrew/bin/pnpm"], version: "11.18.0" });
+  });
+
+  it("recognizes package-manager shims at the fixed locations and never runs them", async () => {
+    const h = host();
+    const ran = join(h.root, "ran");
+    // Corepack's pnpm entry (what `corepack enable` links), a shell wrapper that execs Corepack, and asdf/mise-style shims.
+    const corepack = join(h.root, "lib", "node_modules", "corepack", "dist", "pnpm.js");
+    mkdirSync(join(corepack, ".."), { recursive: true });
+    writeFileSync(corepack, `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(ran)}, "corepack\\n"); console.log("11.20.0");\n`, { mode: 0o755 });
+    mkdirSync(join(h.root, "bin"));
+    symlinkSync(corepack, join(h.root, "bin", "pnpm"));
+    const wrapper = join(h.root, "wrapper-pnpm");
+    writeFileSync(wrapper, `#!/bin/sh\necho wrapper >> ${JSON.stringify(ran)}\nexec corepack pnpm "$@"\n`, { mode: 0o755 });
+    const asdf = join(h.root, "asdf-pnpm");
+    writeFileSync(asdf, `#!/usr/bin/env bash\necho asdf >> ${JSON.stringify(ran)}\nexec asdf exec "pnpm" "$@"\n`, { mode: 0o755 });
+    const shims = join(h.root, "share", "mise", "shims");
+    mkdirSync(shims, { recursive: true });
+    writeFileSync(join(shims, "pnpm"), `#!/bin/sh\necho mise >> ${JSON.stringify(ran)}\necho 11.20.0\n`, { mode: 0o755 });
+    // A real pnpm-like script at the end proves the default probe does run non-shims.
+    const genuine = join(h.root, "genuine-pnpm");
+    writeFileSync(genuine, "#!/bin/sh\necho 11.20.0\n", { mode: 0o755 });
+    const candidates = [join(h.root, "bin", "pnpm"), wrapper, asdf, join(shims, "pnpm")];
+    expect(await selectHostPnpm(candidates, "11.18.0", realpathSync(process.execPath))).toEqual({ found: [], shims: true });
+    expect(await selectHostPnpm([...candidates, genuine], "11.18.0", realpathSync(process.execPath))).toEqual({ argv: [genuine], version: "11.20.0" });
+    expect(existsSync(ran)).toBe(false);
+    // pnpm's own CommonJS entry mentions Corepack in a comment; it is judged by its path, not its text.
+    const own = join(h.root, "lib", "node_modules", "pnpm", "bin", "pnpm.cjs");
+    mkdirSync(join(own, ".."), { recursive: true });
+    writeFileSync(own, "#!/usr/bin/env node\n// CommonJS shim for compatibility with older Corepack versions\nimport('./pnpm.mjs')\n");
+    expect(await packageManagerShim(own)).toBe(false);
+    const selected = await selectPnpm({ version: "11.18.0" }, { node: h.node, paths: h.paths, probe: { ...probe({}), shim: async () => true, resolve: async (path) => path, trusted: async () => true }, fixtureHome: null });
+    expect(selected).toMatchObject({ code: "tool-unavailable", message: expect.stringContaining("package-manager shims there (such as Corepack) are not used") });
   });
 
   it("uses a compatible host pnpm without looking at the private copy", async () => {
@@ -221,6 +267,25 @@ describe("private pnpm provisioning (runner only)", () => {
     rmSync(join(directory, "package", "extra.js"));
     chmodSync(join(directory, "package", "bin", "pnpm.mjs"), 0o775);
     expect(await selectPnpm(PIN, { node: h.node, paths: h.paths, probe: NONE, fixtureHome: null })).toMatchObject({ kind: "install" });
+  });
+
+  it("rejects a cached file of the wrong size, a hard-linked file and a link, reading no more than the tarball implies", async () => {
+    const h = host();
+    await ensurePrivatePnpm(PIN, provision(h, fakeNpm(GOOD, [])));
+    const directory = privatePnpmDirectory(h.paths, PIN);
+    const file = join(directory, "package", "dist", "pnpm.mjs");
+    const original = readFileSync(file);
+    // A much larger owner file in place of a small expected one: refused on its size, before any read.
+    writeFileSync(file, Buffer.alloc(8 * 1024 * 1024, 0x61));
+    expect(await verifyPrivatePnpm(directory, PIN, h.node)).toEqual({ reason: "a file has the wrong size" });
+    writeFileSync(file, original);
+    expect(await verifyPrivatePnpm(directory, PIN, h.node)).toMatchObject({ argv: [h.node, join(directory, "package", "bin", "pnpm.mjs")] });
+    linkSync(file, join(h.root, "second-link"));
+    expect(await verifyPrivatePnpm(directory, PIN, h.node)).toEqual({ reason: "a file is not an owner-private regular file" });
+    rmSync(join(h.root, "second-link"));
+    rmSync(file);
+    symlinkSync(join(h.root, "elsewhere.mjs"), file);
+    expect(await verifyPrivatePnpm(directory, PIN, h.node)).toEqual({ reason: "an unexpected entry is present" });
   });
 
   it("verifies the tarball against the TARGET's pinned sha512 before extracting anything", async () => {
@@ -323,6 +388,24 @@ describe("the build PATH's pnpm launcher", () => {
     expect(await run("pnpm run build")).toBe("top:11.20.0\nnested:11.20.0");
     await removePnpmLauncher(h.paths, "op-0123456789");
     expect(existsSync(launcher)).toBe(false);
+  });
+
+  it("keeps the selected pnpm through the real root build script, even with another pnpm beside Node", async () => {
+    const h = host();
+    // The Node directory the provenance script prepends holds a different pnpm.
+    const decoy = join(h.root, "runtime", "bin", "pnpm");
+    writeFileSync(decoy, "#!/bin/sh\necho 9.0.0\n", { mode: 0o755 });
+    const argv = await ensurePrivatePnpm(PIN, provision(h, fakeNpm(GOOD, [])));
+    const launcher = await writePnpmLauncher(h.paths, "op-0123456789", argv);
+    const env = buildChildEnvironment({ tools: { node: h.node } }, h.home, launcher);
+    const script = await provenanceScript();
+    expect(PNPM_LAUNCHER_ENV).toBe(script.PNPM_LAUNCHER_ENV);
+    // Exactly the recursive build command the root build runs, through its own child runner.
+    const recursive = script.runBuildCommand("pnpm", ["-r", "--sort", "run", "build"], { cwd: h.root, nodeBin: join(h.root, "runtime", "bin"), environment: env });
+    expect(recursive).toMatchObject({ status: 0, stdout: "top:11.20.0\nnested:11.20.0\n" });
+    // Without the updater's launcher variable the same PATH puts Node's pnpm first (what the harness caught).
+    const { [PNPM_LAUNCHER_ENV]: _launcher, ...withoutVariable } = env;
+    expect(script.runBuildCommand("pnpm", ["--version"], { cwd: h.root, nodeBin: join(h.root, "runtime", "bin"), environment: withoutVariable }).stdout.trim()).toBe("9.0.0");
   });
 
   it("refuses a relative or control-character argv", async () => {

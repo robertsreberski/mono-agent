@@ -8,7 +8,7 @@ import type { CutoverResult } from "./apply-cutover.js";
 import { clearUpdateHold } from "./apply-hold.js";
 import { applyPaths, boundedDetail, readApplyJournal, withApplyPhase, writeApplyJournal } from "./apply-journal.js";
 import type { ApplyJournal, ApplyPhaseName } from "./apply-journal.js";
-import { defaultResolveTools, pnpmPinAt } from "./apply-preflight.js";
+import { defaultResolveTools, PNPM_PIN_MISSING, pnpmPinAt } from "./apply-preflight.js";
 import type { ApplyRefusal, ResolvedApplyTools } from "./apply-preflight.js";
 import type { GitRunner } from "./git.js";
 import { cloneInto, HandoffStepError } from "./handoff-clone.js";
@@ -128,7 +128,7 @@ export async function runHandoff(deps: HandoffRunDeps): Promise<ApplyJournal> {
       await diskCheck();
       stopped();
       const pinned = await pnpmPinAt(deps.git, plan.clone.repo, plan.pins.mainCommit);
-      if (pinned === undefined) throw step("tool-unavailable", "the target commit does not pin a pnpm version (root package.json packageManager)");
+      if (pinned === undefined) throw step("tool-unavailable", PNPM_PIN_MISSING);
       const tools = await (deps.resolveTools ?? defaultResolveTools)(plan.clone.repo, pinned, deps.paths.home);
       if ("code" in tools) throw step(tools.code === "pnpm-version-mismatch" ? "pnpm-version-mismatch" : "tool-unavailable", tools.message);
       const version = await packageVersionAt(deps.git, plan.clone.repo, plan.pins.mainCommit);

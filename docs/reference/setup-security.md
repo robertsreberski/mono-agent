@@ -372,21 +372,32 @@ trust model:
 - **Build tool.** The same pnpm rules apply to the move and to in-place
   updates. A host pnpm counts only at three fixed paths (next to the
   updater's real Node, `/opt/homebrew/bin`, `/usr/local/bin`) and only with
-  the pinned major version, at or above the pinned version; the build's
-  environment never inherits the owner's `PATH`. Otherwise the updater
+  the pinned major version, at or above the pinned version; Corepack and
+  version-manager shims there (volta, asdf, mise, proto) are recognized
+  without being run and ignored, because running one can download a pnpm by
+  itself. Only an exact release pin (`pnpm@X.Y.Z`) is accepted; a prerelease,
+  range or tag is refused before anything stops. The build's environment
+  never inherits the owner's `PATH`. Otherwise the updater
   provisions exactly the pin: `npm pack` through the npm beside its Node,
   with the owner's `HOME` and npm configuration (so a configured registry or
   proxy is used), lifecycle scripts disabled, a time limit, and staging under
   `~/.mono-agent/updates/tools/`, never in the checkout. The tarball must
   match the `sha512` in the target commit's `packageManager` field, not
-  registry metadata, before anything is unpacked. Absolute or `..` paths,
+  registry metadata, before anything is unpacked. That hash is the trust
+  anchor: a configured mirror may redirect or serve the tarball from another
+  origin, and a tarball from anywhere is accepted only if its bytes match the
+  pin; the updater itself never retries another registry. Absolute or `..` paths,
   links, devices, duplicate names and anything other than `pnpm` at the
   pinned version with a known entrypoint refuse the whole package. The
   verified tree is published atomically as
   `tools/pnpm-<version>-<sha512>/` and compared with its kept tarball before
-  every reuse. npm's output and debug logs are not kept. The build's `PATH`
+  every reuse: each file is opened without following links and must be an
+  owner-only regular file with one link and exactly the tarball's size
+  before its bytes are compared. npm's output and debug logs are not kept. The build's `PATH`
   starts with a private directory holding only a `pnpm` launcher for the
-  selected tool, so nested `pnpm` calls cannot switch tools. Status and
+  selected tool, named in `MONO_AGENT_PNPM_LAUNCHER` so the root build keeps
+  it ahead of Node's directory; the recursive build and every package
+  script's `pnpm` therefore run the selected tool. Status and
   admission only report what will happen; the CLI and console never
   download. Under the internal fixture account home, nothing is downloaded:
   only a fixture-local tarball, through the same verifier.

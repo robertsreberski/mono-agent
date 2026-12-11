@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { runBuildProvenanceProbe } from "../build-provenance-probe.mjs";
 import {
+  buildChildPath,
   prependNodeToPath,
   resolveTrustedGitExecutable,
   runBuildWithProvenance,
@@ -425,6 +426,16 @@ describe("provenance build lifecycle", () => {
     expect(prependNodeToPath("C:\\node", "C:\\tools", "win32")).toBe("C:\\node;C:\\tools");
     expect(prependNodeToPath("/node", "/tools", "darwin")).toBe("/node:/tools");
     expect(prependNodeToPath("/node", "", "linux")).toBe("/node");
+  });
+
+  it("keeps the updater's pnpm launcher directory ahead of Node only when it already leads PATH", () => {
+    const launcher = "/home/example/.mono-agent/updates/tools/.launcher-op-1";
+    expect(buildChildPath("/node/bin", `${launcher}:/node/bin:/usr/bin`, launcher, "darwin")).toBe(`${launcher}:/node/bin:/node/bin:/usr/bin`);
+    // Named but not first, relative, or absent: Node first as before, nothing added.
+    expect(buildChildPath("/node/bin", `/usr/bin:${launcher}`, launcher, "darwin")).toBe(`/node/bin:/usr/bin:${launcher}`);
+    expect(buildChildPath("/node/bin", "launcher:/usr/bin", "launcher", "linux")).toBe("/node/bin:launcher:/usr/bin");
+    expect(buildChildPath("/node/bin", "/usr/bin", undefined, "linux")).toBe("/node/bin:/usr/bin");
+    expect(buildChildPath("C:\\node", "C:\\launcher;C:\\tools", "C:\\launcher", "win32")).toBe("C:\\node;C:\\launcher;C:\\tools");
   });
 
   it("executes a validated Windows npm_execpath with the exact Node runtime", () => {

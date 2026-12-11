@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { access, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { access, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import process from "node:process";
 import { gunzipSync } from "node:zlib";
 
@@ -64,6 +64,11 @@ export type ToolchainCommandRunner = (
 export interface HostPnpmProbe {
   readonly resolve: (path: string) => Promise<string | undefined>;
   readonly trusted: (path: string) => Promise<boolean>;
+  /**
+   * A package-manager shim (Corepack, volta, asdf, mise, proto): never run,
+   * because running it can resolve or download a pnpm by itself.
+   */
+  readonly shim?: (path: string) => Promise<boolean>;
   readonly isScript: (path: string) => Promise<boolean>;
   readonly version: (argv: readonly string[], node: string) => Promise<string | undefined>;
 }
@@ -135,6 +140,23 @@ export function privatePnpmDirectory(paths: UpdatePaths, pin: Required<PnpmPin>)
   return join(pnpmToolsDirectory(paths), `pnpm-${pin.version}-${pin.sha512}`);
 }
 
+/**
+ * The pin a plan's pnpm argv names when it is the private copy:
+ * [node, <tools>/pnpm-<version>-<sha512>] for exactly the planned version.
+ * Undefined for any other argv (a host pnpm).
+ */
+export function privatePnpmPinFromArgv(paths: UpdatePaths, argv: readonly string[], version: string): Required<PnpmPin> | undefined {
+  if (argv.length !== 2 || dirname(argv[1]!) !== pnpmToolsDirectory(paths)) return undefined;
+  const sha512 = /^pnpm-(\d+\.\d+\.\d+)-([0-9a-f]{128})$/u.exec(basename(argv[1]!));
+  return sha512 === null || sha512[1] !== version ? undefined : { version, sha512: sha512[2]! };
+}
+
+/** True when the argv points into the private tools directory at all (a malformed private plan, never a host pnpm). */
+export function namesPrivateTools(paths: UpdatePaths, argv: readonly string[]): boolean {
+  const tools = `${pnpmToolsDirectory(paths)}/`;
+  return argv.some((part) => part.startsWith(tools));
+}
+
 /** Under the fixture account home only: the explicitly supplied tarball for a version. */
 export function fixturePnpmTarball(paths: UpdatePaths, version: string): string {
   return join(pnpmToolsDirectory(paths), "fixture", `pnpm-${version}.tgz`);
@@ -153,6 +175,7 @@ export function pnpmLauncherDirectory(paths: UpdatePaths, operationId: string): 
 export const DEFAULT_HOST_PNPM_PROBE: HostPnpmProbe = {
   resolve: async (path) => await realpath(path).catch(() => undefined),
   trusted: trustedExecutable,
+  shim: packageManagerShim,
   isScript: isNodeScript,
   version: pnpmVersion,
 };
@@ -167,18 +190,21 @@ export async function selectHostPnpm(
   pinned: string,
   node: string,
   probe: HostPnpmProbe = DEFAULT_HOST_PNPM_PROBE,
-): Promise<{ readonly argv: readonly string[]; readonly version: string } | { readonly found: readonly string[] }> {
+): Promise<{ readonly argv: readonly string[]; readonly version: string } | { readonly found: readonly string[]; readonly shims?: true }> {
   const found: string[] = [];
+  let shims = false;
   for (const candidate of candidates) {
     const resolved = await probe.resolve(candidate);
     if (resolved === undefined || !await probe.trusted(resolved)) continue;
+    // Recognized before anything runs: a shim's `--version` may itself download a pnpm.
+    if (await probe.shim?.(resolved) === true) { shims = true; continue; }
     const argv = await probe.isScript(resolved) ? [node, resolved] : [resolved];
     const version = await probe.version(argv, node);
     if (version === undefined) continue;
     if (isCompatiblePnpm(version, pinned)) return { argv, version };
     if (!found.includes(version)) found.push(version);
   }
-  return { found };
+  return shims ? { found, shims: true } : { found };
 }
 
 /**
@@ -192,7 +218,8 @@ export async function selectPnpm(pin: PnpmPin, context: PnpmSelectionContext): P
   const missing = (reason: string): PnpmRefusal => ({
     code: host.found.length > 0 ? "pnpm-version-mismatch" : "tool-unavailable",
     message: `No compatible pnpm was found ${HOST_LOCATIONS} (the target pins pnpm ${pin.version}; any pnpm ${major(pin.version)}.x at or above it works)`
-      + `${host.found.length > 0 ? `; found pnpm ${host.found.join(", ")}` : ""}, and ${reason} Install a compatible pnpm in one of those places, then retry.`,
+      + `${host.found.length > 0 ? `; found pnpm ${host.found.join(", ")}` : ""}`
+      + `${host.shims === true ? "; package-manager shims there (such as Corepack) are not used" : ""}, and ${reason} Install a compatible pnpm in one of those places, then retry.`,
   });
   if (pin.sha512 === undefined) {
     return missing(`the target's packageManager pin carries no sha512 hash, so the updater cannot install pnpm ${pin.version} privately.`);
@@ -311,9 +338,8 @@ export async function verifyPrivatePnpm(
     if (!await privateEntry(directory, "directory")) return { reason: "absent or not an owner-private directory" };
     const top = (await readdir(directory)).sort();
     if (JSON.stringify(top) !== JSON.stringify([PACKAGE_DIRECTORY, TARBALL_FILE])) return { reason: "unexpected entries" };
-    const tarballPath = join(directory, TARBALL_FILE);
-    if (!await privateEntry(tarballPath, "file")) return { reason: "the tarball is not an owner-private file" };
-    const tarball = await readBoundedFile(tarballPath, "the kept pnpm tarball");
+    const tarball = await readOwnedFile(join(directory, TARBALL_FILE), { maxBytes: MAX_TARBALL_BYTES });
+    if (typeof tarball === "string") return { reason: `the kept tarball ${tarball}` };
     if (createHash("sha512").update(tarball).digest("hex") !== pin.sha512) return { reason: "the tarball does not match the pin" };
     const entries = readPnpmTarball(tarball);
     if (typeof entries === "string") return { reason: entries };
@@ -350,8 +376,9 @@ async function compareTree(root: string, relative: string, expected: Map<string,
     }
     const data = expected.get(path);
     if (data === undefined || !details.isFile()) return "an unexpected entry is present";
-    if (!await privateEntry(join(root, path), "file")) return "a file is not owner-private";
-    if (!(await readFile(join(root, path))).equals(data)) return "a file differs from the tarball";
+    const actual = await readOwnedFile(join(root, path), { size: data.length });
+    if (typeof actual === "string") return `a file ${actual}`;
+    if (!actual.equals(data)) return "a file differs from the tarball";
     expected.delete(path);
   }
   return undefined;
@@ -625,7 +652,66 @@ function printable(text: string): string {
   return JSON.stringify(text.slice(0, 120));
 }
 
+/**
+ * Read a cached file without following links, after checking on the open
+ * handle that it is an owner-private regular file with one link and the
+ * expected size (or at most `maxBytes`). Reads exactly that many bytes, so a
+ * damaged cache can never make a reader load more than the tarball implies.
+ */
+async function readOwnedFile(path: string, limit: { readonly size?: number; readonly maxBytes?: number }): Promise<Buffer | string> {
+  const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW).catch(() => undefined);
+  if (handle === undefined) return "cannot be opened without following links";
+  try {
+    const details = await handle.stat();
+    if (!details.isFile() || details.nlink !== 1 || (details.mode & 0o022) !== 0
+      || (typeof process.getuid === "function" && details.uid !== process.getuid())) return "is not an owner-private regular file";
+    if ((limit.size !== undefined && details.size !== limit.size) || (limit.maxBytes !== undefined && details.size > limit.maxBytes)) {
+      return "has the wrong size";
+    }
+    const buffer = Buffer.alloc(details.size);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+      if (bytesRead === 0) return "changed while it was read";
+      offset += bytesRead;
+    }
+    const { bytesRead } = await handle.read(Buffer.alloc(1), 0, 1, offset);
+    return bytesRead === 0 ? buffer : "changed while it was read";
+  } finally {
+    await handle.close();
+  }
+}
+
 // ---------------------------------------------------------------- probes
+
+const MANAGER_SEGMENTS = new Set(["corepack", ".volta", ".asdf", ".proto", "shims"]);
+const MANAGER_BINARIES = new Set(["corepack", "volta", "volta-shim", "asdf", "mise", "rtx", "proto"]);
+const MANAGER_WORDS = /\b(?:corepack|volta|asdf|mise|rtx|proto)\b/u;
+
+/**
+ * A package-manager shim, recognized without running it: a path inside a
+ * Corepack package or a version manager's shim tree, a version manager's
+ * own binary, or a `#!` script that names one in its interpreter line or,
+ * for a non-Node script, in its first 4 KiB (a shell wrapper that execs it).
+ * Node entrypoints are judged by their real path only (pnpm's own bin/pnpm.cjs
+ * mentions Corepack in a comment).
+ */
+export async function packageManagerShim(path: string): Promise<boolean> {
+  if (path.split("/").some((segment) => MANAGER_SEGMENTS.has(segment)) || MANAGER_BINARIES.has(basename(path))) return true;
+  const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW).catch(() => undefined);
+  if (handle === undefined) return false;
+  try {
+    const buffer = Buffer.alloc(4_096);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const head = buffer.subarray(0, bytesRead).toString("utf8");
+    if (!head.startsWith("#!")) return false;
+    const interpreter = head.split("\n")[0] ?? "";
+    if (MANAGER_WORDS.test(interpreter)) return true;
+    return !/\bnode\b/u.test(interpreter) && MANAGER_WORDS.test(head);
+  } finally {
+    await handle.close();
+  }
+}
 
 async function privateEntry(path: string, kind: "file" | "directory"): Promise<boolean> {
   const details = await lstat(path).catch(() => undefined);

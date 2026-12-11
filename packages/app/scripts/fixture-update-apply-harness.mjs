@@ -1952,7 +1952,7 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     // (a) The compatible host pnpm, for the top-level build and every nested pnpm call.
     const pnpm1 = readPnpmRecords(home);
     const builtWith1 = npm ? journal1?.handoff?.progress?.build?.pnpm : journal1?.plan?.tools?.pnpm;
-    transcript.runs.first.pnpm = { records: pnpm1, builtWith: builtWith1 ?? null, privatePnpm: journal1?.plan?.tools?.privatePnpm ?? null };
+    transcript.runs.first.pnpm = { records: pnpm1, builtWith: builtWith1 ?? null, planned: journal1?.plan?.tools?.pnpm ?? null };
     problems1.push(...evaluatePnpmExecution({ records: pnpm1, expectedVersion: inputs.pnpmHost.version }).map((problem) => `pnpm: ${problem}`));
     if (JSON.stringify(builtWith1) !== JSON.stringify(inputs.pnpmHost.argv)) problems1.push("pnpm: the build did not record the compatible host pnpm as its tool");
     transcript.failures.push(...problems1.map((problem) => `update #1: ${problem}`));
@@ -2032,7 +2032,10 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     const privateRoot = join(paths.directory, "tools", `pnpm-${fixturePnpm.version}-${fixturePnpm.sha512}`);
     const pnpm3 = readPnpmRecords(home);
     problems3.push(...evaluatePnpmExecution({ records: pnpm3, expectedVersion: fixturePnpm.version, privateRoot: join(privateRoot, "package") }).map((problem) => `pnpm: ${problem}`));
-    if (journal3?.plan?.tools?.privatePnpm?.sha512 !== fixturePnpm.sha512 || journal3?.plan?.tools?.pnpm !== undefined) problems3.push("pnpm: the plan does not name the updater's private copy of the fixture pin");
+    // The v1 plan names the private copy by its directory (version and sha512), readable by older consoles.
+    if (JSON.stringify(journal3?.plan?.tools?.pnpm) !== JSON.stringify([journal3?.plan?.tools?.node, privateRoot]) || journal3?.plan?.tools?.pnpmVersion !== fixturePnpm.version) {
+      problems3.push("pnpm: the plan does not name the updater's private copy of the fixture pin");
+    }
     if (!update3.stdout.includes(`will install pnpm ${fixturePnpm.version} privately`)) problems3.push("pnpm: the CLI did not say it will install the fixture pnpm");
     if (!existsSync(privateRoot)) problems3.push("pnpm: the private copy was not published");
     if (existsSync(join(paths.directory, "tools")) && readdirSync(join(paths.directory, "tools")).some((name) => name.startsWith(".launcher-") || name.startsWith(".staging-"))) {
@@ -2040,7 +2043,7 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     }
     transcript.runs.third = {
       exitCode: update3.code, output: tail(update3), journal: journal3,
-      pnpm: { records: pnpm3, privatePnpm: journal3?.plan?.tools?.privatePnpm ?? null, published: existsSync(privateRoot) },
+      pnpm: { records: pnpm3, planned: journal3?.plan?.tools?.pnpm ?? null, published: existsSync(privateRoot) },
     };
     transcript.failures.push(...problems3.map((problem) => `update #3: ${problem}`));
   } catch (error) {

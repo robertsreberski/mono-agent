@@ -13,13 +13,14 @@ import { inspectMaintenanceSource } from "../service/update/maintenance-source.j
 import { acquireFilesystemLifecycleLock } from "../service/launchd/launchd-lifecycle-lock.js";
 import { launchdPathsFor } from "../service/launchd/launchd.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
-import { parseApplyPlan } from "../service/update/apply-plan.js";
+import { parseApplyPlan, restartOnlyTools } from "../service/update/apply-plan.js";
 import type { ApplyPlan } from "../service/update/apply-plan.js";
-import { runApplyPreflight } from "../service/update/apply-preflight.js";
+import { resolvePlanTools, runApplyPreflight } from "../service/update/apply-preflight.js";
 import { runBoundedProcess } from "../service/update/bounded-process.js";
 import { readBuildAttestation, runnerSourceRefusal } from "../service/update/install.js";
 import { updatePaths } from "../service/update/policy.js";
 import { adjacentNpmCli, pnpmLauncherDirectory, privatePnpmDirectory } from "../service/update/pnpm-toolchain.js";
+import { parseApplyPlanV1 } from "./fixtures/apply-plan-v1-reader.js";
 import { fakePnpmMembers, packTarball, sha512Hex } from "./fixtures/pnpm-tarball.js";
 import { createUpdateFixture, fakeMetadata } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
@@ -261,7 +262,7 @@ describe("in-place build — the updater's private pnpm", () => {
     const target = f.publish("feat: newer pnpm", { "package.json": pinnedManifest });
     const node = runtimeNode(f);
     const base = await planFor(f);
-    const plan: ApplyPlan = { ...base, tools: { node, git: base.tools.git, pnpmVersion: pin.version, privatePnpm: { sha512: pin.sha512 } } };
+    const plan: ApplyPlan = { ...base, tools: { node, git: base.tools.git, pnpmVersion: pin.version, pnpm: [node, privatePnpmDirectory(updatePaths(f.home), pin)] } };
     const observed: Observed = { calls: [] };
     const entry = join(privatePnpmDirectory(updatePaths(f.home), pin), "package", "bin", "pnpm.mjs");
     const build = fakePnpm(f, observed, { node, pnpm: [node, entry] });
@@ -290,7 +291,7 @@ describe("in-place build — the updater's private pnpm", () => {
     f.publish("feat: newer pnpm", { "package.json": pinnedManifest });
     const node = runtimeNode(f, false);
     const base = await planFor(f);
-    const plan: ApplyPlan = { ...base, tools: { node, git: base.tools.git, pnpmVersion: pin.version, privatePnpm: { sha512: pin.sha512 } } };
+    const plan: ApplyPlan = { ...base, tools: { node, git: base.tools.git, pnpmVersion: pin.version, pnpm: [node, privatePnpmDirectory(updatePaths(f.home), pin)] } };
     const observed: Observed = { calls: [] };
     let drained = false;
     let restarted = false;
@@ -313,16 +314,68 @@ describe("in-place build — the updater's private pnpm", () => {
     f.writePolicy();
     f.publish("feat: newer pnpm", { "package.json": pinnedManifest });
     const base = await planFor(f);
-    const tools = { node: base.tools.node, git: base.tools.git, pnpmVersion: pin.version };
-    expect(await reproveApplyPlan(f.env().git!, updatePaths(f.home), { ...base, tools: { ...tools, privatePnpm: { sha512: pin.sha512 } } })).toBeUndefined();
-    expect(await reproveApplyPlan(f.env().git!, updatePaths(f.home), { ...base, tools: { ...tools, privatePnpm: { sha512: "0".repeat(128) } } }))
+    const paths = updatePaths(f.home);
+    const node = base.tools.node;
+    const tools = { node, git: base.tools.git, pnpmVersion: pin.version };
+    expect(await reproveApplyPlan(f.env().git!, paths, { ...base, tools: { ...tools, pnpm: [node, privatePnpmDirectory(paths, pin)] } })).toBeUndefined();
+    expect(await reproveApplyPlan(f.env().git!, paths, { ...base, tools: { ...tools, pnpm: [node, privatePnpmDirectory(paths, { ...pin, sha512: "0".repeat(128) })] } }))
       .toBe("the target commit pins a different pnpm hash than the plan");
-    expect(await reproveApplyPlan(f.env().git!, updatePaths(f.home), { ...base, tools: { node: base.tools.node, git: base.tools.git } }))
-      .toBe("the plan names no pnpm to build with");
-    expect(parseApplyPlan({ ...base, tools: { node: base.tools.node, git: base.tools.git } })).toBe("the plan tools are invalid");
-    expect(parseApplyPlan({ ...base, alreadyBuilt: true, tools: { node: base.tools.node, git: base.tools.git } })).toMatchObject({ alreadyBuilt: true });
-    expect(parseApplyPlan({ ...base, tools: { ...TOOLS, privatePnpm: { sha512: pin.sha512 } } })).toBe("the plan tools are invalid");
-    expect(parseApplyPlan({ ...base, tools: { ...tools, privatePnpm: { sha512: pin.sha512 } } })).toMatchObject({ tools: { privatePnpm: { sha512: pin.sha512 } } });
+    // A restart-only plan carries the never-executed placeholder; a build plan may not.
+    expect(await reproveApplyPlan(f.env().git!, paths, { ...base, alreadyBuilt: true, tools: restartOnlyTools(node, base.tools.git) })).toBeUndefined();
+    expect(parseApplyPlan({ ...base, tools: restartOnlyTools(node, base.tools.git) })).toBe("the plan tools are invalid");
+    expect(parseApplyPlan({ ...base, alreadyBuilt: true, tools: restartOnlyTools(node, base.tools.git) })).toMatchObject({ alreadyBuilt: true });
+    expect(parseApplyPlan({ ...base, tools: { ...tools, pnpm: [node, privatePnpmDirectory(paths, pin)], privatePnpm: { sha512: pin.sha512 } } })).toBe("the plan tools are invalid");
+  });
+
+  it("refuses a plan whose pnpm points into the tools directory but is not this pin's private copy", async () => {
+    const f = fixture = track(createUpdateFixture());
+    f.writePolicy();
+    f.publish("feat: newer pnpm", { "package.json": pinnedManifest });
+    const node = runtimeNode(f);
+    const base = await planFor(f);
+    const paths = updatePaths(f.home);
+    for (const pnpm of [
+      [node, privatePnpmDirectory(paths, { version: "11.19.0", sha512: pin.sha512 })],
+      [node, join(paths.directory, "tools", "fixture", "pnpm-11.20.0.tgz")],
+    ]) {
+      const observed: Observed = { calls: [] };
+      const result = await runApplyBuild(deps(f, { ...base, tools: { node, git: base.tools.git, pnpmVersion: pin.version, pnpm } }, observed));
+      expect(result).toMatchObject({ ok: false, step: "tools", detail: expect.stringContaining("not this account's copy of the pinned version") });
+      expect(observed.calls).toEqual([]);
+    }
+  });
+
+  it("writes plans an older console's journal reader still accepts (host, private copy, restart-only)", async () => {
+    const f = fixture = track(createUpdateFixture());
+    f.writePolicy();
+    f.publish("feat: newer pnpm", { "package.json": pinnedManifest });
+    const node = runtimeNode(f);
+    const paths = updatePaths(f.home);
+    const hostPlan = await planFor(f);
+    // No compatible host pnpm: the private copy the runner will install.
+    const incompatible = { resolve: async () => undefined, trusted: async () => false, isScript: async () => false, version: async () => undefined };
+    const privateResult = await runApplyPreflight({
+      env: f.env({ platform: "darwin" }), operationId: "op-0123456789",
+      resolveTools: async (_checkout, wanted, homeDir) => await resolvePlanTools(wanted!, { node, git: TOOLS.git, paths: updatePaths(homeDir), probe: incompatible, fixtureHome: null }),
+      freeBytes: async () => ({ device: "1", free: 100 * 1024 ** 3 }), guiDomain: async () => true,
+    });
+    if (privateResult.kind === "refused") throw new Error(JSON.stringify(privateResult.refusals));
+    expect(privateResult.pnpm).toEqual({ source: "install", version: "11.20.0" });
+    expect(privateResult.plan.tools).toEqual({ node, git: TOOLS.git, pnpmVersion: "11.20.0", pnpm: [node, privatePnpmDirectory(paths, pin)] });
+    // Restart-only: the checkout already is the attested target.
+    f.git(f.checkout, "pull", "-q", "--ff-only");
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    const restart = await runApplyPreflight({
+      env: f.env({ platform: "darwin" }), operationId: "op-0123456789",
+      resolveTools: async (_checkout, wanted) => (wanted === undefined ? restartOnlyTools(node, TOOLS.git) : TOOLS),
+      freeBytes: async () => ({ device: "1", free: 100 * 1024 ** 3 }), guiDomain: async () => true,
+    });
+    if (restart.kind !== "already-built") throw new Error(`expected already-built, got ${restart.kind}`);
+    for (const plan of [hostPlan, privateResult.plan, restart.plan]) {
+      const written = JSON.parse(JSON.stringify(plan)) as unknown;
+      expect(parseApplyPlanV1(written)).toEqual(written);
+      expect(typeof parseApplyPlan(written)).toBe("object");
+    }
   });
 });
 

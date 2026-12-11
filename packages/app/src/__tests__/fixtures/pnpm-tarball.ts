@@ -73,8 +73,9 @@ export function sha512Hex(data: Buffer): string {
 
 /**
  * A fictional "pnpm" package whose entrypoint prints its version, and for
- * `run build` also runs `pnpm --version` through PATH and prints it as
- * `nested:<version>` — what a nested pnpm call of a real build would run.
+ * `run build` (also `-r --sort run build`) also runs `pnpm --version`
+ * through a shell PATH lookup and prints it as `nested:<version>` — what a
+ * nested pnpm call of a real build would run.
  */
 export function fakePnpmMembers(version: string, options: { readonly entry?: string; readonly name?: string; readonly extra?: readonly TarMember[] } = {}): TarMember[] {
   const entry = options.entry ?? "bin/pnpm.mjs";
@@ -84,8 +85,9 @@ export function fakePnpmMembers(version: string, options: { readonly entry?: str
     "const args = process.argv.slice(2);",
     "if (args[0] === \"--version\") { process.stdout.write(`${version}\\n`); process.exit(0); }",
     "process.stdout.write(`top:${version}\\n`);",
-    "if (args[0] === \"run\" && args[1] === \"build\") {",
-    "  const nested = spawnSync(\"pnpm\", [\"--version\"], { encoding: \"utf8\" });",
+    "if (args.at(-2) === \"run\" && args.at(-1) === \"build\") {",
+    "  // Like a package script's bare `pnpm`: a shell PATH lookup.",
+    "  const nested = spawnSync(\"/bin/sh\", [\"-c\", \"pnpm --version\"], { encoding: \"utf8\" });",
     "  process.stdout.write(`nested:${(nested.stdout ?? \"\").trim()}\\n`);",
     "  process.exit(nested.status ?? 1);",
     "}",

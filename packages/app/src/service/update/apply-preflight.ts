@@ -7,6 +7,7 @@ import { fixtureCheckoutRefusal } from "./fixture-checkout.js";
 import { applyRetryLabels, readApplyJournal } from "./apply-journal.js";
 import { readUpdateHoldRecord } from "./apply-hold.js";
 import { APPLY_SELECT_EVERYTHING, selectedApplyRetryLabels, selectedCutoverServices } from "./apply-plan.js";
+import { restartOnlyTools } from "./apply-plan.js";
 import type { ApplyCheckoutIdentity, ApplyPlan, ApplyPlanService, ApplyPlanTools, ApplySelection } from "./apply-plan.js";
 import { describeBuildLock, inspectBuildLock } from "./build-lock.js";
 import {
@@ -26,7 +27,7 @@ import { detectInstall, effectiveInstall, isSourceCheckoutKind, readBuildAttesta
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
 import { managedCloneWorktreeRefusal } from "./managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
-import { parsePnpmPackageManager, selectPnpm } from "./pnpm-toolchain.js";
+import { parsePnpmPackageManager, privatePnpmDirectory, privatePnpmPinFromArgv, selectPnpm } from "./pnpm-toolchain.js";
 import type { HostPnpmProbe, PnpmPin } from "./pnpm-toolchain.js";
 import { enrolledInstallMismatch } from "./policy-binding.js";
 import type { UpdateInventory } from "./types.js";
@@ -328,15 +329,17 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     // A restart-only update (already built) runs no build, so it needs no pnpm.
     const pinned = alreadyBuilt ? undefined : await pnpmPinAt(git, checkout, target.commit);
     if (!alreadyBuilt && pinned === undefined) {
-      refusals.push(refusal("tool-unavailable", "The target commit does not pin a pnpm version (root package.json packageManager)."));
+      refusals.push(refusal("tool-unavailable", PNPM_PIN_MISSING));
     } else {
       const resolved = await (input.resolveTools ?? defaultResolveTools)(checkout, pinned, env.homeDir);
       if ("code" in resolved) refusals.push(resolved);
       else {
         const { pnpmForecast: forecast, ...planTools } = resolved;
         tools = planTools;
-        pnpmForecast = forecast ?? (planTools.pnpmVersion === undefined ? undefined
-          : { source: planTools.privatePnpm === undefined ? "host" : "install", version: planTools.pnpmVersion });
+        pnpmForecast = forecast ?? (alreadyBuilt ? undefined : {
+          source: privatePnpmPinFromArgv(paths, planTools.pnpm, planTools.pnpmVersion) === undefined ? "host" : "install",
+          version: planTools.pnpmVersion,
+        });
       }
     }
   }
@@ -642,6 +645,9 @@ async function hasSubmodules(git: GitRunner, checkout: string, revision: string)
   return probe.code === 0;
 }
 
+/** Fixed guidance when the target pins no exact release pnpm (a prerelease or range is not accepted). */
+export const PNPM_PIN_MISSING = "The target commit does not pin an exact release pnpm version (root package.json packageManager `pnpm@X.Y.Z`, optionally `+sha512.<hash>`); the updater builds only with such a pin.";
+
 /** `packageManager: pnpm@X.Y.Z[+sha512.<hex>]` of the root package.json at an exact commit. */
 export async function pnpmPinAt(git: GitRunner, checkout: string, commit: string): Promise<PnpmPin | undefined> {
   const shown = await git(["show", "--no-color", "--end-of-options", `${commit}:package.json`], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 256 * 1024 });
@@ -860,7 +866,7 @@ export async function defaultResolveTools(_checkout: string, pin: PnpmPin | unde
   const gitCandidate = await resolveGitExecutable();
   const git = gitCandidate === undefined ? undefined : await realpath(gitCandidate).catch(() => undefined);
   if (node === undefined || git === undefined) return refusal("tool-unavailable", "Node or git could not be resolved to a trusted absolute path.");
-  return pin === undefined ? { node, git } : await resolvePlanTools(pin, { node, git, paths: updatePaths(homeDir) });
+  return pin === undefined ? restartOnlyTools(node, git) : await resolvePlanTools(pin, { node, git, paths: updatePaths(homeDir) });
 }
 
 /** Plan tools for a pin from a read-only pnpm selection (tests inject the probe and fixture scope). */
@@ -874,8 +880,10 @@ export async function resolvePlanTools(
   if (selected.kind === "host") {
     return { node, git, pnpmVersion: pin.version, pnpm: selected.argv, pnpmForecast: { source: "host", version: selected.version } };
   }
+  // The private copy is named by its directory (the pin's version and sha512):
+  // the runner revalidates or installs it and runs its entrypoint.
   return {
-    node, git, pnpmVersion: pin.version, privatePnpm: { sha512: selected.sha512 },
+    node, git, pnpmVersion: pin.version, pnpm: [node, privatePnpmDirectory(context.paths, { version: pin.version, sha512: selected.sha512 })],
     pnpmForecast: { source: selected.kind === "private" ? "private" : "install", version: pin.version },
   };
 }

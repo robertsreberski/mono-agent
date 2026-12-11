@@ -94,7 +94,10 @@ mono-agent update --agent personal --console  # build the target, restart only t
   `packageManager` pin: the same major version, at or above the pinned
   version. Only three places are checked: next to the Node that runs the
   update, `/opt/homebrew/bin/pnpm` and `/usr/local/bin/pnpm` (never your
-  `PATH`, shell profile, `PNPM_HOME`, Corepack, volta or asdf). Otherwise the
+  `PATH`, shell profile or `PNPM_HOME`; a Corepack, volta, asdf or mise shim
+  in one of those places is ignored without being run). The target must pin
+  an exact release (`pnpm@X.Y.Z`); a prerelease or range pin is refused.
+  Otherwise the
   updater uses its own copy of exactly the pinned version under
   `~/.mono-agent/updates/tools/`, installing it first when needed with the
   npm next to that Node (`npm pack`, your `~/.npmrc` registry and proxy, no
