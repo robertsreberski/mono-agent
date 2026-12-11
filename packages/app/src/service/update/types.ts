@@ -134,6 +134,7 @@ export interface UpdateCheckResult {
 export type UpdateCheckErrorCode =
   | "unsupported_install"
   | "policy_install_mismatch"
+  | "policy_legacy_binding"
   | "policy_invalid"
   | "git_unavailable"
   | "upstream_untrusted"
@@ -272,7 +273,7 @@ export interface HostUpdateStatus {
   readonly generatedAt: string;
   readonly channel: UpdateChannel;
   readonly channelSource: "policy" | "default";
-  /** `mismatch`: the policy enrolls a different install than this CLI. */
+  /** `mismatch`: the policy does not exactly bind this CLI (including an unrefreshed legacy binding). */
   readonly enrollment: "enrolled" | "default" | "mismatch" | "invalid";
   readonly install: InstallSummary;
   readonly target: UpdateTarget | null;

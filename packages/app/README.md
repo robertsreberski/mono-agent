@@ -892,6 +892,10 @@ nightly (`origin/main` by commit) or stable (npm `latest` plus its verified tag)
 target, fetches only into private `refs/mono-agent-update/*` refs of the
 approved upstream, and lists managed launchd services as owned, managed
 elsewhere, or unknown with their running builds (bound to the loaded PID).
+The policy is bound to one install: use that CLI if another install reports
+a mismatch. A verified new generation of the same installer can refresh the
+binding without losing update settings or taking over the previous generation's
+services.
 The managed web console injects the same snapshot as a host-update adapter and
 checks in the background about every 6 hours unless `autoCheck` is disabled.
 CLI `update status` also reports whether a checkout update hold is present or

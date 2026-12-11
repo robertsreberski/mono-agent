@@ -40,7 +40,8 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   commit; the request never chooses a source or ref. The no-store
   `GET /api/v1/host/update/operation` reads the latest journal, including after
   a console restart. The browser never retries Apply automatically. Unmanaged
-  and opted-out hosts refuse Apply. The browser's exact Origin is not
+  and opted-out hosts refuse Apply. On a policy mismatch, use the enrolled
+  install on the host; the browser does not receive its path. The browser's exact Origin is not
   authentication: a network-reachable operator on an opted-in host can trigger
   updates. Keep access restricted by the host firewall or tailnet. The web
   package never imports the app or reads the host journal itself.

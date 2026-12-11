@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -13,6 +13,7 @@ import { UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
 import { applyFromConsole, readConsoleApplyOperation } from "../service/update/console-apply.js";
 import { HANDOFF_PLAN_SCHEMA, handoffRevision } from "../service/update/handoff-plan.js";
 import type { HandoffPlan } from "../service/update/handoff-plan.js";
+import { runUpdatePreflight } from "../service/update/handoff-preflight.js";
 import { changeUpdatePolicy, MOVE_LOCATION_OCCUPIED_MESSAGE, readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
 import { claimRepo, claimSourceContainer, reservationPaths } from "../service/update/handoff-reservation.js";
 import { managedClonePaths } from "../service/update/managed-clone.js";
@@ -30,7 +31,7 @@ const OP = "op-0123456789abcdef";
 async function npmHost(channel: "nightly" | "stable" = "nightly") {
   const f = createUpdateFixture();
   cleanups.push(f.cleanup);
-  const npmRoot = join(f.root, "global", "lib", "node_modules", "@mono-agent", "app");
+  const npmRoot = join(f.home, "global", "lib", "node_modules", "@mono-agent", "app");
   mkdirSync(join(npmRoot, "dist"), { recursive: true });
   writeFileSync(join(npmRoot, "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version: STARTING_VERSION })}\n`);
   writeFileSync(join(npmRoot, "dist", "cli.js"), "");
@@ -83,6 +84,22 @@ function resumable(plan: HandoffPlan): ApplyJournal {
 }
 
 describe("console — the first move of an npm host to the managed clone", () => {
+  it("points a mismatched npm console to the enrolled install without exposing its path", async () => {
+    const { env, f, seams } = await npmHost("stable");
+    f.writePolicy({ schema: "mono-agent.update-policy.v2", allowConsoleApply: false });
+    const read = await readHostUpdateStatus(env);
+    expect(read.status.enrollment).toBe("mismatch");
+    expect(read.detail.enrollmentDetail).toContain(f.packageRoot);
+    const response = await applyFromConsole(async () => env, firstMove, { ...seams, read: readHostUpdateStatus });
+    expect(response).toMatchObject({ result: "refused", code: "update_preflight_refused", message: expect.stringContaining("Use the enrolled install") });
+    expect(JSON.stringify(response)).not.toContain(f.packageRoot);
+    expect(seams.preflightMove).not.toHaveBeenCalled();
+    const preflight = await runUpdatePreflight({ env, operationId: OP, guiDomain: async () => true });
+    expect(preflight).toMatchObject({ kind: "refused", refusals: expect.arrayContaining([
+      { code: "policy-mismatch", message: expect.stringContaining(f.packageRoot) },
+    ]) });
+  });
+
   it("admits Update all against the confirmed nightly target from the npm runner", async () => {
     const { env, plan, seams } = await npmHost();
     expect(await applyFromConsole(async () => env, firstMove, seams)).toEqual({ result: "accepted", operationId: OP });
@@ -136,6 +153,16 @@ describe("console — resuming an interrupted move", () => {
     // A resume materializes nothing: the move's recorded runner is relaunched.
     expect(seams.admitMove).toHaveBeenCalledWith(env, { plan, kind: "resume" }, undefined, handoffRevision(journal));
     expect(seams.materializeMove).not.toHaveBeenCalled();
+  });
+
+  it("does not replace a missing incumbent while its move is pending", async () => {
+    const { env, plan, f, npmRoot } = await npmHost();
+    const paths = updatePaths(env.homeDir);
+    await writeApplyJournal(paths, resumable(plan));
+    const before = readFileSync(paths.policyPath);
+    rmSync(npmRoot, { recursive: true });
+    await expect(changeUpdatePolicy(f.env(), { channel: "stable" })).rejects.toThrow(/has not finished/u);
+    expect(readFileSync(paths.policyPath)).toEqual(before);
   });
 
   it("reads the move journal under the policy lock: an unreadable one on an npm host refuses a policy change", async () => {

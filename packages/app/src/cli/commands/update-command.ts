@@ -245,7 +245,7 @@ async function executeApply(
   if (invocation.channel !== undefined) {
     if (!await selectChannel(env, invocation.channel, write, invocation.json)) return 1;
   } else if (env.platform === "darwin" && (await readUpdatePolicy(updatePaths(env.homeDir))).kind === "absent") {
-    try { await changeUpdatePolicy(env, {}); } catch { /* the preflight reports the install */ }
+    try { await changeUpdatePolicy(env, {}, { onlyIfAbsent: true }); } catch { /* the preflight reports the install */ }
   }
   // An updater that ended without finishing (launchd proves it) is reconciled
   // first, so its hold and unfinished journal do not refuse this update.

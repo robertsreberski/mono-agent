@@ -340,8 +340,13 @@ asks the trusted upstream for exactly `main` and the installed release's tag
 (one `git ls-remote`, nothing is cloned). On stable, upgrade an npm install
 with npm (`npm update -g create-mono-agent`, or `npm update -g @mono-agent/app`
 for a direct host install); the view says stable is check-only there. Choose
-the channel on the host with `mono-agent update status --channel <stable|nightly>`;
-the console never chooses a channel, path or upstream.
+the channel using the enrolled install on the host with
+`mono-agent update status --channel <stable|nightly>`. If Updates reports a
+policy mismatch, use the enrolled install; changing the channel from this
+install cannot take over a live policy. If the console says the binding needs
+a refresh, the policy already names this checkout in an older format: choose
+the channel from this checkout on the host. Repair or remove an invalid policy
+on the host before retrying. The console never chooses a channel, path or upstream.
 
 On an eligible managed macOS source checkout, use **Update all** or **Update**
 next to an owned agent or the web console in the service list. Confirm the

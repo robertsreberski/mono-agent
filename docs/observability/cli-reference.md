@@ -149,10 +149,10 @@ mono-agent update --agent personal --console  # build the target, restart only t
   upstream into that path, then
   `pnpm install --frozen-lockfile && pnpm run build` in it) and run its CLI:
   `node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js" update status --channel nightly`.
-  That enrolls it only when no update policy exists yet, its layout passes
-  the checks above and its `origin` is a trusted upstream. It never replaces
-  another install's enrollment (remove `~/.mono-agent/updates/policy.json`
-  first to move updates to it), and no other CLI re-enrolls over it. A
+  That enrolls it when no update policy exists or the previous package root
+  is provably missing, its layout passes the checks above, and its `origin`
+  is a trusted upstream. It cannot replace a live enrollment, and no other CLI
+  can replace the clone's enrollment while its package is present. A
   checkout at that path that is already enrolled as an ordinary checkout
   (including an older enrollment that does not name its package yet) stays
   one. Services you start with the clone's CLI are then updated in
@@ -248,9 +248,23 @@ mono-agent update --agent personal --console  # build the target, restart only t
   does not publish to the machine-wide one, and starts nothing.
 - **Policy.** `--channel` writes one owner-private policy file under
   `~/.mono-agent/updates/` (the first `mono-agent update` enrolls the install
-  with its default channel). The policy is bound to one install; another
-  install reports a mismatch until it is re-enrolled with `--channel`
-  (a managed-clone policy is never replaced this way; see above).
+  with its default channel if there is no policy). Another install is refused
+  without a prompt or a policy write. Use the enrolled install; local status
+  shows its command or package path when verified. To enroll a replacement
+  with `--channel`, the previous package root must be provably missing under
+  the account home on the same filesystem as the update state directory. An unreadable path,
+  dangling symlink or unknown binding is not absence. A different install
+  starts with default update settings rather than the previous install's
+  opt-outs, but keeps host upstream and registry overrides. A newer verified
+  generation of the same installer can rebind and keep its settings without
+  taking over the old generation's services. Rebinding also keeps settings
+  if the enrolled generation is provably missing and its path belongs to
+  the surviving private installer root. An older generation cannot take
+  over a live enrollment. Repair or remove an invalid policy before retrying.
+  For a legacy policy without a package binding, use the checkout it names,
+  then refresh the binding with `--channel`. If local status cannot verify
+  the enrolled path, first confirm that no other install controls services,
+  then remove `~/.mono-agent/updates/policy.json` by hand and retry.
   Background checks are on by default; opt out with `"autoCheck": false` in
   the policy file. Eligible managed consoles can also apply from
   **Settings → Console → Updates**; set `"allowConsoleApply": false` to

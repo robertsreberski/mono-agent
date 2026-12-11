@@ -208,16 +208,22 @@ describe("managed clone — enrollment and status", () => {
     // An ordinary checkout enrolled in the same home.
     const ordinaryEnv = other.env({ homeDir: f.home });
     await changeUpdatePolicy(ordinaryEnv, { channel: "nightly" });
-    await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).rejects.toThrow(/enrolled only when no update policy exists/u);
+    await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).rejects.toThrow(/Use the enrolled install/u);
     const status = await readHostUpdateStatus(f.env());
     expect(status.status.enrollment).toBe("mismatch");
-    expect(status.detail.enrollmentDetail).toMatch(/managed clone is enrolled only when no update policy exists/u);
-    // An npm enrollment is not replaced either.
-    f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: join(f.root, "npm", "node_modules", "@mono-agent", "app"), checkoutPath: undefined, channel: "stable" });
-    await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).rejects.toThrow(/enrolls a different install \(npm-install/u);
+    expect(status.detail.enrollmentDetail).toContain(other.packageRoot);
+    // A live npm enrollment is not replaced either, even at the fixed clone path.
+    const npm = join(f.home, "npm", "node_modules", "@mono-agent", "app");
+    mkdirSync(npm, { recursive: true });
+    f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot: npm, checkoutPath: undefined, channel: "stable", trustedUpstreams: DEFAULT_TRUSTED_UPSTREAMS });
+    await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).rejects.toThrow(npm);
+    rmSync(npm, { recursive: true });
+    await expect(changeUpdatePolicy(f.env(), { channel: "nightly" })).resolves.toMatchObject({
+      enrolled: true, policy: { sourceKind: "updater-managed-clone", packageRoot: f.packageRoot },
+    });
 
     writeClonePolicy(f);
-    await expect(changeUpdatePolicy(ordinaryEnv, { channel: "stable" })).rejects.toThrow(/enrolls the managed clone.*remove .*policy\.json first/u);
+    await expect(changeUpdatePolicy(ordinaryEnv, { channel: "stable" })).rejects.toThrow(/enrolls the managed clone.*Use the enrolled install/u);
     const elsewhere = await readHostUpdateStatus(ordinaryEnv);
     expect(elsewhere.status.enrollment).toBe("mismatch");
     expect(elsewhere.detail.enrollmentDetail).toContain(MANAGED_CLONE_COMMAND);
@@ -272,7 +278,12 @@ describe("managed clone — enrollment and status", () => {
     // Another checkout's legacy binding is not this install's enrollment.
     const other = ordinary();
     f.writePolicy({ schema: "mono-agent.update-policy.v2", sourceKind: "existing-checkout", packageRoot: undefined, checkoutPath: other.checkout });
-    await expect(changeUpdatePolicy(f.env(), { channel: "stable" })).rejects.toThrow(/enrolls a different install/u);
+    const legacyElsewhere = await readHostUpdateStatus(f.env());
+    expect(legacyElsewhere.detail.enrollmentDetail).toContain(other.checkout);
+    expect(legacyElsewhere.detail.enrollmentDetail).toContain("Use that checkout");
+    expect(legacyElsewhere.detail.enrollmentDetail).not.toContain("remove");
+    expect(JSON.stringify(legacyElsewhere.status)).not.toContain(other.checkout);
+    await expect(changeUpdatePolicy(f.env(), { channel: "stable" })).rejects.toThrow(other.checkout);
     expect(JSON.parse(readFileSync(updatePaths(f.home).policyPath, "utf8"))).toMatchObject({ checkoutPath: other.checkout });
   });
 

@@ -52,6 +52,35 @@ describe("console Updates screen", () => {
     expect(screen.getByText(/On the host, use/u)).toBeVisible();
   });
 
+  it.each(["mismatch", "invalid"] as const)("does not offer channel selection when an npm policy is %s", async (enrollment) => {
+    await renderWith(view({
+      ...npmStable, enrollment,
+      apply: { available: false, reasons: [{ code: "policy_unusable", message: "Old advice: re-enroll with --channel" }] },
+    }));
+    expect(await screen.findByRole("heading", { name: enrollment === "mismatch" ? "Policy enrolls another install" : "Update policy is invalid" })).toBeVisible();
+    expect(screen.getByText(enrollment === "mismatch" ? "Use the enrolled install on the host." : "Repair or remove the update policy on the host before retrying.")).toBeVisible();
+    expect(screen.queryByText(/--channel|Stable updates of an npm installation/u)).not.toBeInTheDocument();
+    expect(apiMock.applyHostUpdate).not.toHaveBeenCalled();
+  });
+
+  it("shows the legacy binding refresh rather than pointing to another install", async () => {
+    const message = "The update policy names this checkout in the legacy form. Run `mono-agent update status --channel <stable|nightly>` from this install to refresh the binding.";
+    await renderWith(view({
+      ...availableNightly, enrollment: "mismatch",
+      apply: { available: false, reasons: [{ code: "policy_legacy_binding", message }] },
+    }));
+    expect(await screen.findByRole("heading", { name: "Update policy needs a binding refresh" })).toBeVisible();
+    expect(screen.getByText(message)).toBeVisible();
+    expect(screen.queryByText("Use the enrolled install on the host.")).not.toBeInTheDocument();
+  });
+
+  it("prioritizes resuming the pending move over the replacement console's temporary mismatch", async () => {
+    await renderWith(view({ ...resumeMove, enrollment: "mismatch" }));
+    expect(await screen.findByRole("heading", { name: "Move not finished" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Policy enrolls another install" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Resume move" })).toBeEnabled());
+  });
+
   it("renders stable release notes as plain text", async () => {
     await renderWith(view(stableNotes));
     const notes = await screen.findByText(/Highlights/u);

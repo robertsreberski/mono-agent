@@ -127,7 +127,7 @@ export function HostUpdatesScreen({ layout, onClose, embedded = false }: { reado
             ? confirmation.resume.revision !== resume?.revision
             : confirmation?.target.checkedAt !== target?.checkedAt || confirmation?.target.commit !== target?.commit)}
           close={() => setConfirmation(undefined)} apply={(input) => { void apply.apply(input); }} />
-        <p className="host-update-note">On the host, use <code>mono-agent update status</code> for details, or <code>mono-agent update</code> to apply. Choose the channel with <code>mono-agent update status --channel stable</code> (or nightly).</p>
+        <p className="host-update-note">On the host, use the enrolled install to run <code>mono-agent update status</code> for details or <code>mono-agent update</code> to apply.</p>
   </>;
   if (embedded) return <div className="host-update-pane">{content}</div>;
   return <div className="settings-screen host-updates" data-modal-surface="settings" data-section="updates">
@@ -183,7 +183,8 @@ function ReadyView({ status, checking, feedback, canConfirm, applyEnabled, retri
   const headline = headlineFor(status, checking);
   const mode = status.apply.mode ?? "update";
   const everythingCurrent = mode === "update" && status.rollout.targetBuilt === true && status.rollout.restart.state === "on_target" && !retriesStoppedServices;
-  const npmStable = status.install.sourceKind === "npm-install" && status.channel === "stable";
+  const policyUsable = status.enrollment !== "mismatch" && status.enrollment !== "invalid";
+  const npmStable = policyUsable && status.install.sourceKind === "npm-install" && status.channel === "stable";
   return <>
     <section className={`host-update-summary is-${headline.tone}`} aria-labelledby="host-update-headline">
       <div className="host-update-summary-copy">
@@ -205,9 +206,9 @@ function ReadyView({ status, checking, feedback, canConfirm, applyEnabled, retri
       </div>
     </section>
     {progress}
-    {!canConfirm && status.apply.reasons[0] !== undefined && <p className="host-update-note">{status.apply.reasons[0].message}</p>}
+    {!canConfirm && (policyUsable || mode === "resume") && status.apply.reasons[0] !== undefined && <p className="host-update-note">{status.apply.reasons[0].message}</p>}
     {npmStable && <p className="host-update-note">Stable updates of an npm installation come from npm: run <code>npm install -g @mono-agent/app@latest</code> on the host.
-      To move this host to the managed clone on nightly, run <code>mono-agent update status --channel nightly</code> there first.</p>}
+      To move this host to the managed clone on nightly, run <code>mono-agent update status --channel nightly</code> with the enrolled install on the host.</p>}
     {mode === "first-move" && canConfirm && <p className="host-update-note">Nightly runs from a managed clone of the trusted source. Moving creates and builds it before anything stops
       (about 4 GB, 10–30 minutes), then restarts every running agent on it, busy ones included, and the console last.</p>}
     {feedback !== null && !checking && <p className={`host-update-note${feedback.tone === "warning" ? " is-warning" : ""}`}>{feedback.message}</p>}
@@ -299,12 +300,17 @@ function Services({ services, inventory, retries, canConfirm, applyEnabled, onCo
 
 function headlineFor(status: DisplayUpdateStatus, checking: boolean): { readonly title: string; readonly detail?: string; readonly tone: "available" | "ok" | "neutral" | "warning" } {
   if (checking) return { title: "Checking for updates…", tone: "neutral" };
-  if (status.enrollment === "mismatch") return { title: "Policy enrolls another install", detail: "Run mono-agent update status --channel stable (or nightly) on the host from this install to re-enroll it.", tone: "warning" };
-  if (status.enrollment === "invalid") return { title: "Update policy is invalid", detail: "Repair or remove the update policy on the host.", tone: "warning" };
+  if (status.enrollment === "invalid") return { title: "Update policy is invalid", detail: "Repair or remove the update policy on the host before retrying.", tone: "warning" };
   if (status.apply.mode === "resume") {
     return moveNeedsRepair(status)
       ? { title: "Move needs repair", detail: "The move to the managed clone stopped, and a service it had stopped needs repair on the host. Repair it there, then resume the move.", tone: "warning" }
       : { title: "Move not finished", detail: "The move to the managed clone stopped after it began moving services. Resume it to finish.", tone: "warning" };
+  }
+  if (status.enrollment === "mismatch") {
+    const legacy = status.apply.reasons.find((reason) => reason.code === "policy_legacy_binding");
+    return legacy === undefined
+      ? { title: "Policy enrolls another install", detail: "Use the enrolled install on the host.", tone: "warning" }
+      : { title: "Update policy needs a binding refresh", detail: legacy.message, tone: "warning" };
   }
   // A leftover at the managed clone's location blocks the move; the occupied note below says what to do.
   if (status.apply.reasons.some((reason) => reason.code === "move_location_occupied")) {

@@ -545,7 +545,6 @@ function stepsFor(allow, uid, inputs) {
         detail: "drop the deploy's own lockfile and workspace file (not part of an npm package)",
       },
       npmShim: { kind: "write", path: allow.npm.shim, detail: `the \`mono-agent\` npm puts on PATH: symlink → ../lib/node_modules/@mono-agent/app/dist/cli.js` },
-      removeBuildCheckout: { kind: "remove", path: allow.checkout, detail: "remove the build checkout: nothing the services or the move use comes from it" },
       npmVersion: {
         kind: "spawn", env, cwd: home, writes: [],
         argv: [node, allow.npm.cliPath, "--version"], detail: `read-only: the npm install's CLI runs on its own and reports ${String(inputs.version)}; its package root is recorded (names, package.json, dist/cli.js digests) with the shim's target`,
@@ -577,6 +576,14 @@ function stepsFor(allow, uid, inputs) {
       kind: "write", path: join(updates, "policy.json"),
       detail: `add trustedUpstreams: ["${allow.upstream}"] to the fixture policy (atomic replace, 0600); production trust rules decide it (a local path upstream is an ordinary owner-approved endpoint)`,
     },
+    ...(npm ? {
+      competingEnroll: {
+        kind: "spawn", env, cwd: home, writes: [updates],
+        argv: [node, join(allow.checkout, "packages", "app", "dist", "cli.js"), "update", "status", "--channel", "stable", "--json"],
+        detail: "the build checkout's different CLI must refuse to replace the npm enrollment and leave policy.json byte-for-byte unchanged",
+      },
+      removeBuildCheckout: { kind: "remove", path: allow.checkout, detail: "remove the build checkout: nothing the services or the move use comes from it" },
+    } : {}),
     provider: {
       kind: "listen", port: allow.ports.provider,
       detail: `harness-owned OpenAI-compatible provider on 127.0.0.1:${String(allow.ports.provider ?? "<ephemeral>")} (dummy bearer; unarmed it answers "ok", armed it holds the stream open with one chunk every 2 s)`,
@@ -1423,8 +1430,6 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
         assertAllowed(allow, steps.npmShim);
         mkdirSync(dirname(allow.npm.shim), { mode: 0o700 });
         symlinkSync("../lib/node_modules/@mono-agent/app/dist/cli.js", allow.npm.shim);
-        assertAllowed(allow, steps.removeBuildCheckout);
-        rmSync(allow.checkout, { recursive: true, force: true });
         const printed = must(await spawnStep(steps.npmVersion, { timeoutMs: 60_000 }), "the npm CLI's --version").stdout.trim();
         if (printed !== `mono-agent ${String(inputs.version)}`) throw new Error(`the npm install's CLI reports ${printed}, not mono-agent ${String(inputs.version)}`);
         if (realpathSync(allow.npm.cliPath) !== allow.npm.cliPath || realpathSync(allow.npm.shim) !== allow.npm.cliPath) {
@@ -1462,6 +1467,25 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
         if (problems.length > 0) throw new Error("the managed clone was not enrolled as such");
       }
     });
+
+    if (npm) {
+      await timed("competing CLI enrollment refusal", async () => {
+        const before = readFileSync(paths.policyPath);
+        const result = await spawnStep(steps.competingEnroll, { timeoutMs: 120_000 });
+        const after = readFileSync(paths.policyPath);
+        const response = JSON.parse(result.stdout);
+        transcript.competingEnroll = {
+          exitCode: result.code, response, unchanged: before.equals(after),
+          beforeSha256: createHash("sha256").update(before).digest("hex"),
+          afterSha256: createHash("sha256").update(after).digest("hex"),
+        };
+        if (result.code !== 1 || response.ok !== false || response.code !== "update_policy_failed"
+          || !response.message.includes("Use the enrolled install") || !response.message.includes(allow.npm.packageRoot)
+          || !transcript.competingEnroll.unchanged) throw new Error("a competing CLI was not refused with the incumbent policy intact");
+        assertAllowed(allow, steps.removeBuildCheckout);
+        rmSync(allow.checkout, { recursive: true, force: true });
+      });
+    }
 
     // 5. Loopback provider and the fixture agent's files.
     const apiKey = randomBytes(16).toString("hex");

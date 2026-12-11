@@ -19,6 +19,11 @@
   and recovery still refuse unsafe or changed folder inputs. A terminal
   restart warns separately if the trigger inputs cannot be confirmed.
 
+- Keep a second install from taking over the host update policy. Use the
+  enrolled CLI to update. A new generation of the same installer can keep its
+  update settings, even after the old generation is verified missing, without
+  taking over its services.
+
 ## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
 
 - Ship the changes listed under 0.29.1 as well. That version was tagged but
