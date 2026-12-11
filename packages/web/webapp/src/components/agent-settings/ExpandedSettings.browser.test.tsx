@@ -1203,6 +1203,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
       expect(scope.getAllByText("ENVIRONMENT")).toHaveLength(2);
       expect(scope.getAllByText(/not used/u)).toHaveLength(2);
       expect(scope.getByText("The job list is set by the environment.").parentElement).toHaveTextContent("The job written there is kept but not used.");
+      // The struck-through config row loads in no start: it is not counted.
+      expect(scope.getByRole("region", { name: "Jobs" }).querySelector(":scope > header strong")).toHaveTextContent(/^Jobs 3$/u);
       expect(scope.getByRole("button", { name: "Add job" })).toBeDisabled();
       expect(scope.queryByRole("button", { name: /Remove/u })).toBeNull();
     }
@@ -1212,6 +1214,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
       expect(scope.getByText("Job list: this run only.").parentElement).toHaveTextContent("This process’s own value. The next managed start reads the saved environment instead");
       expect(scope.getByText("Two starts read different jobs.").parentElement).toHaveTextContent("Rows marked This run only are what a start from this shell uses; the other rows are what the next managed start uses.");
       expect(scope.getAllByText("THIS RUN ONLY")).toHaveLength(3);
+      // The count is the jobs the next managed start loads (not the struck-through config row); this shell's differ.
+      expect(scope.getByRole("region", { name: "Jobs" }).querySelector(":scope > header strong")).toHaveTextContent(/^Jobs 3 · 3 more in this run only$/u);
       expect(scope.getByText("harbor-sweep").closest(".cap-item-row")).toHaveTextContent("THIS RUN ONLY");
       expect(scope.getByText("backup-check").closest(".cap-item-row")).not.toHaveTextContent("THIS RUN ONLY");
       expect(scope.getByText("shell-jobs/weekly-digest.md").closest(".cap-item-summary")).toHaveTextContent("THIS RUN ONLY");

@@ -604,10 +604,13 @@ starts: the next managed start, which reads only the saved dotenv and the
 operational allowlist (never values this process inherited), and, when its
 Cron values differ, a start from this shell, where this process's own values
 win. Each start's winning list and folder are shown; those only this shell
-uses are marked **This run only**. Every edit is fully validated for each
-distinct start, and one either would reject is refused, naming that start
-and why: too many jobs with its folder's jobs added, two jobs sharing an ID, or
-a job its loader rejects. While the older single-job
+uses are marked **This run only**; the Jobs count is what the next managed
+start loads, with "· N more in this run only" beside it. Every edit, and a
+change of the primary model, is fully validated for each distinct start, and
+one either would reject is refused, naming that start and why: too many jobs
+with its folder's jobs added, two jobs sharing an ID, a job its loader rejects,
+or a folder that fails its trust check. A new primary model is checked against
+the effort each inheriting job keeps, for every job either start loads. While the older single-job
 `cron.*` fields are in effect, they appear as one **LEGACY** row and new list
 rows are refused until the job is moved into the list in the agent folder. The
 console never writes an empty list: removing the last row unsets `cron.jobs`,

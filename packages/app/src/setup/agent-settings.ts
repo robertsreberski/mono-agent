@@ -113,9 +113,13 @@ interface ReviewedV2 extends Omit<Reviewed, "intent"> {
   readonly cronControl?: string;
 }
 
-/** The candidate validates for one start but not the other: the next managed start, or a start from this shell. */
+/**
+ * The candidate validates for one start but not the other: the next managed
+ * start, or a start from this shell. `unsafe` when that start's folder failed
+ * its trust check.
+ */
 class CronStartRejected extends Error {
-  constructor(readonly start: "managed" | "shell") { super("A start would reject the job list."); }
+  constructor(readonly start: "managed" | "shell", readonly unsafe: boolean) { super("A start would reject the job list."); }
 }
 
 export function createAgentSettingsService(input: OwnerInput): AgentSettingsService & { readonly v2: SettingsV2Service } {
@@ -130,7 +134,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     await input.readDurableEnvironment?.().catch(() => null);
   const validate = async (json: SettingsJson, candidatePath: string, routes: ReturnType<typeof catalogScope>["hasDiscoveredRoute"],
     files?: Awaited<ReturnType<typeof v2Policy>>["files"], retained?: Awaited<ReturnType<typeof v2Policy>>["retained"],
-    channelInputs?: { readonly durableEnvironment: SettingsDurableEnvironment | null | undefined; readonly touchesChannels: boolean; readonly touchesCron?: boolean; readonly retainedListenerEnvironment?: Record<string, string | undefined> }) => {
+    channelInputs?: { readonly durableEnvironment: SettingsDurableEnvironment | null | undefined; readonly touchesChannels: boolean; readonly cronStarts?: boolean; readonly retainedListenerEnvironment?: Record<string, string | undefined> }) => {
     const pending = channelInputs === undefined ? await input.readCredentialPending?.() : undefined;
     const durable = channelInputs === undefined ? pending === undefined ? undefined : await readDurable() : channelInputs.durableEnvironment;
     const env = channelInputs?.touchesChannels ? { ...(durable?.env ?? input.env), ...channelInputs.retainedListenerEnvironment } : input.env;
@@ -142,32 +146,34 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     // The next managed start reads the durable environment only: the saved
     // dotenv and the operational allowlist, never what this worker inherited.
     // It is the restart proof.
-    const triggerEnvironment = startup == null ? env : { ...startup.env, ...channelInputs?.retainedListenerEnvironment };
+    const triggerEnvironment = startup != null ? { ...startup.env, ...channelInputs?.retainedListenerEnvironment }
+      : channelInputs?.cronStarts && durable?.env !== undefined ? { ...durable.env, ...channelInputs.retainedListenerEnvironment } : env;
     // A start from this shell keeps this process's own Cron values over the
     // dotenv's. When they differ, that start validates the candidate too, and
     // a refusal names the start that would reject the job list.
-    const shell = channelInputs?.touchesCron && durable?.env !== undefined ? cronShellEnvironment(triggerEnvironment, input.env) : undefined;
+    const shell = channelInputs?.cronStarts && durable?.env !== undefined ? cronShellEnvironment(triggerEnvironment, input.env) : undefined;
     const separate = shell !== undefined && cronInputs(shell) !== cronInputs(triggerEnvironment);
-    const attempt = <T>(run: () => Promise<T>) => run().then((value) => ({ value }), (error: unknown) => {
-      if (error instanceof UnsafeSettingsPath || error instanceof UnsafeSettingsFolder) throw error;
-      return { error };
-    });
+    // Both starts are validated before either failure surfaces, a folder trust failure included.
+    const attempt = <T>(run: () => Promise<T>) => run().then((value) => ({ value }), (error: unknown) => ({ error }));
+    const unsafe = (error: unknown) => error instanceof UnsafeSettingsPath || error instanceof UnsafeSettingsFolder;
     const managed = await attempt(() => validator(json, candidatePath, routes, files, retained, triggerEnvironment));
     const own = separate ? await attempt(() => validator(json, candidatePath, routes, files, retained, shell)) : undefined;
     if ("error" in managed) {
       // Only the Cron inputs differ between the two: a failure in one start alone is that start's.
-      if (own !== undefined && "value" in own) throw new CronStartRejected("managed");
+      if (own !== undefined && "value" in own) throw new CronStartRejected("managed", unsafe(managed.error));
       throw managed.error;
     }
-    if (own !== undefined && "error" in own) throw new CronStartRejected("shell");
+    if (own !== undefined && "error" in own) throw new CronStartRejected("shell", unsafe(own.error));
     const dependency = managed.value, shellDependency = own?.value;
     if (pending !== undefined && durable?.fingerprint !== (await readDurable())?.fingerprint) return conflict();
     return {
       // Both starts' Cron inputs and job sources are bound into the review.
       evidence: hash(JSON.stringify([dependency.evidence, durable === null ? "env-unknown" : durable?.fingerprint, startup?.fingerprint,
-        ...(channelInputs?.touchesCron ? [cronInputs(triggerEnvironment), shell === undefined ? null : cronInputs(shell)] : []), shellDependency?.evidence])),
+        ...(channelInputs?.cronStarts ? [cronInputs(triggerEnvironment), shell === undefined ? null : cronInputs(shell)] : []), shellDependency?.evidence])),
       assertCurrent: () => { durable?.assertCurrent?.(); startup?.assertCurrent?.(); dependency.triggers.assertCurrent(); shellDependency?.triggers.assertCurrent(); },
       triggers: dependency.triggers,
+      // The jobs each start loads, as its own validation built them.
+      cronJobs: [dependency.triggers.configs.cron.jobs, ...(shellDependency === undefined ? [] : [shellDependency.triggers.configs.cron.jobs])],
     };
   };
   const receipts = new Map<string, Reviewed>();
@@ -468,10 +474,14 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     const touchesCron = !equal(base.json.cron, candidate.cron);
     const touchesChannels = !equal(base.json.telegram, candidate.telegram) || !equal(base.json.slack, candidate.slack)
       || listenerGroups.some((group) => listenerSectionChanged(group, base.json, candidate)) || touchesCron;
+    // A drafted primary model changes the route of every job that inherits it:
+    // each Cron start validates the candidate and names the jobs it loads.
+    const cronStarts = touchesCron || !undo && !equal(primaryRef(base.json), primaryRef(candidate));
     const channelPending = await input.readCredentialPending?.();
-    const durableEnvironment = touchesChannels || channelPending !== undefined ? await readDurable() : undefined;
-    const channelInputs = { durableEnvironment, touchesChannels, touchesCron };
-    const context: SettingsPolicyInput = { ...policyInput, ...(durableEnvironment === undefined ? {} : { durableEnvironment }),
+    const durableEnvironment = touchesChannels || channelPending !== undefined || cronStarts ? await readDurable() : undefined;
+    const channelInputs = { durableEnvironment, touchesChannels, cronStarts };
+    const policyDurable = touchesChannels || channelPending !== undefined ? durableEnvironment : undefined;
+    const context: SettingsPolicyInput = { ...policyInput, ...(policyDurable === undefined ? {} : { durableEnvironment: policyDurable }),
       ...(channelPending === undefined ? {} : { channelPending }) };
     if (undo) {
       const inverse = await evaluateSettingsInverse(base.json, candidate, context, options);
@@ -482,6 +492,26 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     return { ...policy, channelInputs: { ...channelInputs, retainedListenerEnvironment: policy.retainedListenerEnvironment } };
   }
   const loadedDestinations = async () => await input.readNotifyDestinations?.().catch(() => undefined);
+  function effortAdmitted(eligible: ReturnType<typeof catalogScope>, ref: NonNullable<ReturnType<typeof reference>>, value: unknown) {
+    const capability = eligible.durable === undefined ? undefined : resolveAdvertisedModelEffort(ref, {
+      ...(eligible.durable.providers?.local === undefined ? {} : { localProviders: eligible.durable.providers.local }) });
+    return value !== "none" ? capability?.reasoning === true && capability.effortLevels?.includes(String(value)) === true
+      : capability?.reasoning === false || capability?.effortLevels?.includes("none") === true;
+  }
+  /**
+   * A drafted primary model changes the route of every job that inherits it.
+   * A retained effort is checked on each job a start loads (config, folder,
+   * environment or older single-job settings), as that start's validation
+   * built the list; rows a start does not load are not its jobs.
+   */
+  function retainedEffortIssue(before: SettingsJson, after: SettingsJson, policy: Awaited<ReturnType<typeof v2Policy>>,
+    starts: readonly (readonly { readonly model?: string | undefined; readonly effort?: unknown }[])[]): SettingsV2Issue | undefined {
+    if (equal(primaryRef(before), primaryRef(after))) return undefined;
+    const eligible = catalogScope(before);
+    const primary = policy.after.runtime.model;
+    return starts.some((jobs) => jobs.some((job) => job.model === undefined && job.effort !== undefined && !effortAdmitted(eligible, primary, job.effort)))
+      ? { code: "effort-unsupported", field: "cron.jobs" } : undefined;
+  }
   function candidateIssues(baseForCatalog: SettingsJson, policy: Awaited<ReturnType<typeof v2Policy>>, changed: readonly { readonly field: string }[],
     jobs?: { readonly before: SettingsJson; readonly after: SettingsJson; readonly destinations: readonly NotifyDestination[] | undefined }) {
     const ids = new Set(changed.map(({ field }) => field));
@@ -502,13 +532,13 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         issues.push({ code: "model-unavailable", field });
       }
     }
-    // A drafted primary model changes the route every inheriting job runs on.
-    const primaryChanged = jobs !== undefined && !equal(primaryRef(jobs.before), primaryRef(jobs.after));
-    if ((ids.has("cron.jobs") || primaryChanged) && jobs !== undefined) {
+    if (ids.has("cron.jobs") && jobs !== undefined) {
       // Model and effort overrides use the loaded catalog and effort admission,
-      // like helper profiles. Whenever either changes, or the inherited route
-      // does, the resulting route is checked: an effort on an inherited model
-      // against the model the agent loaded, or the primary the draft saves.
+      // like helper profiles. Whenever either changes, the resulting route is
+      // checked: an effort on an inherited model against the model the agent
+      // loaded, or the primary the draft saves. Retained efforts on a changed
+      // primary are checked per start, after validation (retainedEffortIssue).
+      const primaryChanged = !equal(primaryRef(jobs.before), primaryRef(jobs.after));
       const prior = new Map((Array.isArray(lookup(jobs.before, "cron.jobs")) ? lookup(jobs.before, "cron.jobs") as unknown[] : [])
         .flatMap((row) => typeof record(row)?.id === "string" ? [[record(row)!.id as string, record(row)!] as const] : []));
       const rows = Array.isArray(lookup(jobs.after, "cron.jobs")) ? lookup(jobs.after, "cron.jobs") as unknown[] : [];
@@ -519,16 +549,12 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         if (row === undefined) continue;
         const saved = typeof row.id === "string" ? prior.get(row.id) : undefined;
         const modelChanged = row.model !== saved?.model, effortChanged = row.effort !== saved?.effort;
-        const routeChanged = primaryChanged && row.model === undefined && row.effort !== undefined;
-        if (!modelChanged && !effortChanged && !routeChanged) continue;
+        if (!modelChanged && !effortChanged) continue;
         const ref = typeof row.model === "string" ? reference(row.model) : row.model === undefined ? inherited : undefined;
         if (modelChanged && row.model !== undefined && (ref === undefined || eligible.stale || !eligible.eligible.includes(ref.provider)
           || input.catalog.lookup(ref) === undefined || input.catalog.isEmbeddingOnly(ref))) { model = true; continue; }
         if (row.effort === undefined || ref === undefined) continue;
-        const capability = eligible.durable === undefined ? undefined : resolveAdvertisedModelEffort(ref, {
-          ...(eligible.durable.providers?.local === undefined ? {} : { localProviders: eligible.durable.providers.local }) });
-        if (row.effort !== "none" ? capability?.reasoning !== true || !capability.effortLevels?.includes(String(row.effort))
-          : capability?.reasoning !== false && !capability?.effortLevels?.includes("none")) effort = true;
+        if (!effortAdmitted(eligible, ref, row.effort)) effort = true;
       }
       if (model) issues.push({ code: "model-unavailable", field: "cron.jobs" });
       if (effort) issues.push({ code: "effort-unsupported", field: "cron.jobs" });
@@ -666,7 +692,10 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           const issues = [...policy.issues, ...(undo === undefined ? candidateIssues(base.json, policy, draft?.changes ?? [], { before: base.json, after: candidate, destinations: await loadedDestinations() }) : [])];
           if (issues.length) return { ...header, kind: "blocked", issues: issues.map((issue) => issue.field !== undefined && !canShow(SETTINGS_V2_FIELDS[issue.field][0]) ? { code: "candidate-invalid" as const } : issue) };
           bytes = undo?.bytes ?? serialized(candidate);
-          dependencies = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath, catalogScope(undo === undefined ? base.json : candidate).hasDiscoveredRoute, policy.files, policy.retained, policy.channelInputs)).then(({ evidence }) => evidence);
+          const validated = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath, catalogScope(undo === undefined ? base.json : candidate).hasDiscoveredRoute, policy.files, policy.retained, policy.channelInputs));
+          dependencies = validated.evidence;
+          const retainedEffort = undo === undefined ? retainedEffortIssue(base.json, candidate, policy, validated.cronJobs) : undefined;
+          if (retainedEffort !== undefined) return { ...header, kind: "blocked", issues: [canShow("cron") ? retainedEffort : { code: "candidate-invalid" }] };
           const checked = await v2Policy(base, candidate, undo !== undefined);
           if (checked.dependencies !== policy.dependencies || !equal(checked.effects, policy.effects)) return conflict();
         } catch (error) {
@@ -676,7 +705,9 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
             return { ...header, kind: "blocked", issues: [{ code: "route-stranded", field: "providers" }] };
           }
           if (error instanceof CronStartRejected) {
-            return { ...header, kind: "blocked", issues: [canShow("cron") ? { code: "cron-start-rejected", field: "cron.jobs", start: error.start, reason: "invalid" } : { code: "candidate-invalid" }] };
+            // A folder trust failure stays one; a console that reviewed Scheduled jobs learns which start's.
+            return { ...header, kind: "blocked", issues: [!canShow("cron") ? { code: error.unsafe ? "unsafe-path" : "candidate-invalid" }
+              : error.unsafe ? { code: "unsafe-path", field: "cron.jobs", start: error.start } : { code: "cron-start-rejected", field: "cron.jobs", start: error.start, reason: "invalid" }] };
           }
           return refuse(error instanceof UnsafeSettingsPath || error instanceof UnsafeSettingsFolder ? "unsafe-path" : "candidate-invalid");
         }
@@ -781,6 +812,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent)).changes,
         { before: current.json, after: candidate, destinations: await loadedDestinations() }).length) return conflict();
       const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files, policy.retained, policy.channelInputs).catch(blocked);
+      if (reviewed.intent.kind !== "undo" && retainedEffortIssue(current.json, candidate, policy, evidence.cronJobs) !== undefined) return conflict();
       checkControl = (await attest()).cronControl?.recheck;
       if (evidence.evidence !== reviewed.dependencies || input.current?.() === false || now() >= reviewed.expires) return conflict();
       checkInputs = () => {

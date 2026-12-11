@@ -30,11 +30,28 @@ export async function unchanged(path: string, before: Awaited<ReturnType<typeof 
   if (after?.identity !== before?.identity || (after !== undefined && !after.bytes.equals(before!.bytes))) conflict();
 }
 export async function privateTemp(path: string, bytes: Uint8Array | string): Promise<string> {
+  return (await stagedTemp(path, bytes)).path;
+}
+/** The identity of a staged file, from the handle that wrote it. A rename keeps it. */
+type StagedFileIdentity = { readonly dev: bigint; readonly ino: bigint; readonly size: bigint; readonly mtimeNs: bigint };
+/** A private temp file and the identity of the inode this call wrote. */
+export async function stagedTemp(path: string, bytes: Uint8Array | string): Promise<{ readonly path: string; readonly identity: StagedFileIdentity }> {
   const temp = `${path}.mono-agent-${randomUUID()}.tmp`;
   const handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-  try { await handle.chmod(0o600); await handle.writeFile(bytes); await handle.sync(); } catch (error) { await unlink(temp).catch(() => undefined); throw error; }
+  let identity: StagedFileIdentity;
+  try {
+    await handle.chmod(0o600); await handle.writeFile(bytes); await handle.sync();
+    const { dev, ino, size, mtimeNs } = await handle.stat({ bigint: true });
+    identity = { dev, ino, size, mtimeNs };
+  } catch (error) { await unlink(temp).catch(() => undefined); throw error; }
   finally { await handle.close(); }
-  return temp;
+  return { path: temp, identity };
+}
+/** Whether a path is still the staged inode, unchanged in size and modification time. */
+export async function sameStagedFile(path: string, identity: StagedFileIdentity): Promise<boolean> {
+  const current = await lstat(path, { bigint: true }).catch(() => undefined);
+  return current !== undefined && current.isFile() && current.dev === identity.dev && current.ino === identity.ino
+    && current.size === identity.size && current.mtimeNs === identity.mtimeNs;
 }
 async function hasRepository(path: string): Promise<boolean> {
   let directory = dirname(path);

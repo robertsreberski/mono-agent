@@ -17,11 +17,14 @@ import { expandedSettingsRegistry } from "../setup/agent-settings-v2-registry.js
 import { trustedTestScratch } from "./trusted-test-scratch.js";
 
 // Effort admission, observable: a test may change the advertised capability after Preview.
-const capability = vi.hoisted(() => ({ withdrawn: false }));
+const capability = vi.hoisted(() => ({ withdrawn: false, sol: undefined as readonly string[] | undefined }));
 vi.mock("../providers/model-effort-capabilities.js", async (original) => {
   const actual = await original<typeof import("../providers/model-effort-capabilities.js")>();
   return { ...actual, resolveAdvertisedModelEffort: (...args: Parameters<typeof actual.resolveAdvertisedModelEffort>) =>
-    capability.withdrawn ? { reasoning: true, reasoningMode: "effort", effortLevels: ["low"] } as ReturnType<typeof actual.resolveAdvertisedModelEffort> : actual.resolveAdvertisedModelEffort(...args) };
+    capability.withdrawn ? { reasoning: true, reasoningMode: "effort", effortLevels: ["low"] } as ReturnType<typeof actual.resolveAdvertisedModelEffort>
+      // A fictional pair where only Sol advertises some levels; every other model advertises low.
+      : capability.sol !== undefined ? { reasoning: true, reasoningMode: "effort", effortLevels: JSON.stringify(args[0]).includes("sol") ? [...capability.sol] : ["low"] } as ReturnType<typeof actual.resolveAdvertisedModelEffort>
+      : actual.resolveAdvertisedModelEffort(...args) };
 });
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((cwd) => rm(cwd, { force: true, recursive: true }))); });
@@ -57,7 +60,7 @@ async function fixture(options: Options = {}) {
   }
   const loaded = resolveJsonMonoAgentConfig({ cwd, json: config as SettingsJson });
   const catalog = buildProviderModelCatalog({ configuredRoutes: configuredRuntimeModels(loaded.runtime), providers: resolveConfiguredProviders(loaded).entries });
-  const env = { HOME: cwd, PATH: cwd, ...options.env };
+  const env: Record<string, string> = { HOME: cwd, PATH: cwd, ...options.env };
   const destinations = options.destinations;
   const readNotifyDestinations = vi.fn(typeof destinations === "function" ? destinations : async () => destinations ?? [{ conversationId: chat, channelId: "telegram", fromAllowlist: true }]);
   const service = createAgentSettingsService({ cwd, configPath, env, loaded, catalog, provenance: async () => "Fixture", routeInputsKnown: true, readNotifyDestinations,
@@ -83,7 +86,7 @@ async function fixture(options: Options = {}) {
     return service.v2.save({ version: 2, process: plan.process, receipt: plan.receipt, confirmed: true });
   };
   const file = async () => JSON.parse(await readFile(configPath, "utf8")) as SettingsJson;
-  return { cwd, configPath, service, read, review, jobs, saved, save, file, readNotifyDestinations };
+  return { cwd, configPath, env, service, read, review, jobs, saved, save, file, readNotifyDestinations };
 }
 const keep = (rows: readonly SettingsV2Row[]) => rows.map(({ handle }) => ({ handle, cells: {} }));
 const ready = { kind: "ready" } as const;
@@ -529,6 +532,34 @@ describe("Scheduled jobs in Capabilities", () => {
     expect((await f.file()).cron).toEqual({ jobs: [brief] });
   });
 
+  it("names the start whose folder fails its trust check, only to a console that reviewed Scheduled jobs", async () => {
+    // This shell's folder is trusted; the next managed start's is group-writable.
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: {},
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    await mkdir(join(f.cwd, "cron"), { mode: 0o700 });
+    await chmod(join(f.cwd, "cron"), 0o770);
+    const edit = async () => f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]);
+    expect((await edit()).issues).toEqual([{ code: "unsafe-path", field: "cron.jobs", start: "managed" }]);
+    // A drafted primary model validates both starts too; an older console sees the plain refusal.
+    const primary = { kind: "edit" as const, basic: [{ kind: "set" as const, field: "runtime.model" as const, value: "openai-codex:gpt-6.1-sol" }], edits: [] };
+    expect((await f.review(primary)).issues).toEqual([{ code: "unsafe-path", field: "cron.jobs", start: "managed" }]);
+    expect((await f.review(primary, ["telegram", "slack"])).issues).toEqual([{ code: "unsafe-path" }]);
+  });
+
+  it("binds this shell's raw Cron inputs into the review, not only the folder they resolve to", async () => {
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: { MONO_AGENT_CRON_DIR: "cron" },
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    await mkdir(join(f.cwd, "cron"), { mode: 0o700 });
+    const change = async () => f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]);
+    const plan = await change();
+    expect(plan).toMatchObject(ready);
+    // The same folder, spelled differently in this process after Review.
+    f.env.MONO_AGENT_CRON_DIR = "./shell-jobs";
+    await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+    expect((await f.file()).cron).toEqual({ jobs: [brief] });
+    await expect(f.save(await change())).resolves.toMatchObject({ kind: "saved" });
+  });
+
   it("names a shell start's rejection only to a console that reviewed Scheduled jobs", async () => {
     const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: { MONO_AGENT_CRON_DIR: "cron" },
       folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
@@ -579,6 +610,35 @@ describe("Scheduled jobs in Capabilities", () => {
     expect(await f.review({ kind: "edit", basic: [primary], edits: [{ kind: "rows", field: "cron.jobs", rows: [{ handle: row!.handle, cells: { expression: "30 6 * * 1-5" } }] }] }))
       .toMatchObject({ kind: "blocked", issues: [{ code: "effort-unsupported", field: "cron.jobs" }] });
     expect(await f.review({ kind: "edit", basic: [primary], edits: [{ kind: "rows", field: "cron.jobs", rows: [{ handle: row!.handle, cells: { effort: "high" } }] }] })).toMatchObject(ready);
+    // An edited effort only the drafted primary advertises is admitted against it, not the loaded one.
+    capability.sol = ["low", "max"];
+    try {
+      expect(await f.review({ kind: "edit", basic: [primary], edits: [{ kind: "rows", field: "cron.jobs", rows: [{ handle: row!.handle, cells: { effort: "max" } }] }] })).toMatchObject(ready);
+    } finally { capability.sol = undefined; }
+  });
+
+  it("revalidates retained inherited efforts on the jobs each start loads, never on rows it does not", async () => {
+    const primary = { kind: "edit" as const, basic: [{ kind: "set" as const, field: "runtime.model" as const, value: "openai-codex:gpt-6.1-sol" }], edits: [] };
+    // A folder job the next managed start loads.
+    const folder = await fixture({ cron: { jobs: [brief] }, durable: {}, folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\neffort: none\n---\nDigest" } });
+    expect(await folder.review(primary)).toMatchObject({ kind: "blocked", issues: [{ code: "effort-unsupported", field: "cron.jobs" }] });
+    // A folder job only a start from this shell loads, on a managed worker.
+    const shell = await fixture({ managed: true, cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: {},
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\neffort: none\n---\nDigest" } });
+    await mkdir(join(shell.cwd, "cron"), { mode: 0o700 });
+    expect(await shell.review(primary)).toMatchObject({ kind: "blocked", issues: [{ code: "effort-unsupported", field: "cron.jobs" }] });
+    // An environment job, with the config row it hides.
+    const listed = (effort?: string) => JSON.stringify([{ id: "backup-check", expression: "15 2 * * *", prompt: "Back up Atlas.", ...(effort === undefined ? {} : { effort }) }]);
+    const environment = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: listed("none") } });
+    expect(await environment.review(primary)).toMatchObject({ kind: "blocked", issues: [{ code: "effort-unsupported", field: "cron.jobs" }] });
+    // A config row the environment list hides is not a job either start loads, and a job on its own model keeps its own route.
+    const pinned = JSON.stringify([{ id: "backup-check", expression: "15 2 * * *", prompt: "Back up Atlas.", model, effort: "none" }]);
+    const hidden = await fixture({ cron: { jobs: [{ ...brief, effort: "none" }] }, env: { MONO_AGENT_CRON_JOBS_JSON: pinned } });
+    expect(await hidden.review(primary)).toMatchObject(ready);
+    // Without a primary change, a retained effort the saved route already carries is not a new refusal.
+    const kept = await fixture({ config: { runtime: { model: "openai-codex:gpt-6.1-sol" } }, cron: { jobs: [brief] },
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\neffort: none\n---\nDigest" } });
+    expect(await kept.jobs([{ handle: (await kept.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject(ready);
   });
 
   it("refuses an effort at Save that the capability no longer admits", async () => {
@@ -589,6 +649,14 @@ describe("Scheduled jobs in Capabilities", () => {
     try { await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" }); }
     finally { capability.withdrawn = false; }
     expect((await f.file()).cron).toEqual({ jobs: [brief] });
+    // A retained effort on a job a start loads is checked again at Save, against the primary model the draft saves.
+    const folder = await fixture({ cron: { jobs: [brief] }, folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\neffort: high\n---\nDigest" } });
+    const primary = await folder.review({ kind: "edit", basic: [{ kind: "set", field: "runtime.model", value: "openai-codex:gpt-6.1-sol" }], edits: [] });
+    expect(primary).toMatchObject(ready);
+    capability.withdrawn = true;
+    try { await expect(folder.save(primary)).rejects.toMatchObject({ code: "agent_settings_conflict" }); }
+    finally { capability.withdrawn = false; }
+    expect((await folder.file()).runtime).toEqual({ model });
   });
 
   it("keeps settings the console does not know on a job, and refuses any edit that would drop one, including Remove and unset", async () => {

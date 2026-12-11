@@ -275,6 +275,14 @@ it("names the unknown Cron key only on its own refusal, and names Automations ch
   for (const start of ["managed", "shell"]) {
     const rejected = { ...blocked, issues: [{ code: "cron-start-rejected", field: "cron.jobs", start, reason: "too-many-jobs" }] };
     expect(parseSettingsV2Preview(rejected)).toEqual(rejected);
+    // A folder trust failure in one start alone names that start, with no reason.
+    const unsafe = { ...blocked, issues: [{ code: "unsafe-path", field: "cron.jobs", start }] };
+    expect(parseSettingsV2Preview(unsafe)).toEqual(unsafe);
+  }
+  expect(parseSettingsV2Preview({ ...blocked, issues: [{ code: "unsafe-path" }] })).toMatchObject({ issues: [{ code: "unsafe-path" }] });
+  for (const issue of [{ code: "unsafe-path", start: "managed" }, { code: "unsafe-path", field: "cron.jobs", start: "managed", reason: "invalid" },
+    { code: "unsafe-path", field: "cron.jobs", start: "launchd" }, { code: "invalid-value", field: "cron.jobs", start: "shell" }]) {
+    expect(() => parseSettingsV2Preview({ ...blocked, issues: [issue] })).toThrow();
   }
   for (const issue of [{ code: "cron-start-rejected", field: "cron.jobs", start: "shell" }, { code: "cron-start-rejected", field: "cron.jobs", reason: "invalid" },
     { code: "cron-start-rejected", start: "shell", reason: "invalid" }, { code: "cron-start-rejected", field: "cron.jobs", start: "launchd", reason: "invalid" },

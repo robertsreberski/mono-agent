@@ -498,9 +498,11 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
   const firstLegacy = external.findIndex(({ source }) => source === "legacy");
   // This shell's own list names its kind, whichever start's list labels the group.
   const shellList = external.find((row) => row.runOnly)?.source ?? (environment ? "environment" : "legacy");
-  const count = external.length + rows.length + folder.length;
+  // The jobs the next managed start loads; a start from this shell's own differ, and struck-through config rows load in neither.
+  const count = [...external, ...folder].filter((row) => !row.runOnly).length + (environment ? 0 : rows.length);
+  const shellOnly = [...external, ...folder].filter((row) => row.runOnly).length;
   return <section className="cap-list cap-cron-list" aria-label="Jobs" aria-describedby={describe}>
-    <header><strong>Jobs <small>{count}</small></strong><span className="settings-row-note">Config jobs are edited here. Folder jobs are files in the agent folder.</span></header>
+    <header><strong>Jobs <small>{count}</small>{shellOnly > 0 && <> <small>· {shellOnly} more in this run only</small></>}</strong><span className="settings-row-note">Config jobs are edited here. Folder jobs are files in the agent folder.</span></header>
     <ul className="cap-list-items">
       {external.map((row, index) => <LockedCronRow key={`${row.source}:${row.runOnly ? "run" : "managed"}:${row.id}`} row={row} control={control}
         reasonId={index === firstLegacy ? `${id}-legacy` : `${id}-legacy-${index}`} runOnly={row.runOnly === true} />)}
@@ -1391,6 +1393,9 @@ export function expandedIssueContent(issue: SettingsV2Issue): ReactNode {
   if (issue.code === "cron-unknown-setting" && issue.key !== undefined) return <>This job has settings the console doesn’t know (<code>{issue.key}</code>). Edit it in the agent folder.</>;
   if (issue.code === "cron-start-rejected" && issue.start !== undefined && issue.reason !== undefined) {
     return `${issue.start === "shell" ? "A start from this shell" : "The next managed start"} would reject the job list: ${startRejections[issue.reason]}.`;
+  }
+  if (issue.code === "unsafe-path" && issue.start !== undefined) {
+    return `${issue.start === "shell" ? "A start from this shell" : "The next managed start"} would refuse its scheduled jobs folder: it is missing or unsafe. Folders must be trusted and fit within 64 Markdown files, 64 KiB per file, and 1 MiB total.`;
   }
   if (issue.code === "destination-removed" && issue.field !== undefined && issue.field !== "cron.jobs") return "A scheduled job sends its result here, and this review removes it. Keep it listed or change that job’s destination.";
   return expandedIssueText[issue.code];

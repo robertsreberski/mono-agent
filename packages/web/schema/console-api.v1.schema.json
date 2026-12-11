@@ -10533,7 +10533,7 @@
             "managed",
             "shell"
           ],
-          "description": "Which start a `cron-start-rejected` refusal names: the next managed start (the durable environment), or a start from this shell, whose own Cron values win."
+          "description": "Which start a `cron-start-rejected` refusal, or an `unsafe-path` refusal for one start's Scheduled jobs folder, names: the next managed start (the durable environment), or a start from this shell, whose own Cron values win."
         },
         "reason": {
           "type": "string",

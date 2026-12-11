@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, readFile, realpath, rename, unlink } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { snapshot, unchanged, privateTemp, protectBackup } from "./settings-json-files.js";
+import { snapshot, unchanged, privateTemp, protectBackup, sameStagedFile, stagedTemp } from "./settings-json-files.js";
 import { syncDirectory } from "./sync-directory.js";
 import { withSettingsJsonLock } from "./settings-json-lock.js";
 export { withSettingsJsonLock } from "./settings-json-lock.js";
@@ -84,9 +84,18 @@ export async function writeGuardedSettingsJson(
         await guard.commit?.beforeBackup?.({ version: resultHash, backupDigest });
         guard.commit?.signal.throwIfAborted();
       }
-      const backupTemp = await privateTemp(path, backup);
+      const staged = await stagedTemp(path, backup);
+      const backupTemp = staged.path;
       try { await unchanged(backupPath, backupBefore); await rename(backupTemp, backupPath); }
       finally { await unlink(backupTemp).catch(() => undefined); }
+      // The slot is this transaction's only while it is still the inode it
+      // staged, with the bytes it wrote: identical bytes from another writer
+      // are not ownership.
+      const ownsSlot = async () => {
+        const slot = await snapshot(backupPath).catch(() => undefined);
+        // Identity last: a replacement before or during the read shows here.
+        return slot !== undefined && slot.bytes.equals(Buffer.from(backup)) && await sameStagedFile(backupPath, staged.identity);
+      };
       let published = false;
       try {
         await assertDirectory();
@@ -99,8 +108,7 @@ export async function writeGuardedSettingsJson(
           // Terminal editors do not take the lock: check every file again after the await.
           await assertDirectory();
           await unchanged(path, before);
-          const slot = await snapshot(backupPath);
-          if (slot === undefined || !slot.bytes.equals(Buffer.from(backup))) conflict();
+          if (!await ownsSlot()) conflict();
         }
         guard.commit?.signal.throwIfAborted();
         guard.assertBeforePublish?.();
@@ -119,10 +127,10 @@ export async function writeGuardedSettingsJson(
         // stays: the published config keeps its matching Undo slot.
         if (!published) {
           try {
-            // Roll back only a slot this transaction still owns. One another
-            // writer changed is left as found and reported here.
-            const slot = await snapshot(backupPath).catch(() => undefined);
-            if (slot === undefined || !slot.bytes.equals(Buffer.from(backup))) {
+            // Roll back only a slot this transaction still owns, checked
+            // immediately before. One another writer changed or replaced is
+            // left as found and reported here.
+            if (!await ownsSlot()) {
               try { guard.log?.("Configuration save refused; the backup slot changed outside this save and was left as found."); } catch { /* diagnostic only */ }
             } else if (backupBefore === undefined) {
               await unlink(backupPath).catch(() => undefined);

@@ -307,9 +307,9 @@ export interface SettingsV2Issue {
   /** The unrecognized row key a `cron-unknown-setting` refusal names. */
   readonly key?: string;
   /**
-   * Which start a `cron-start-rejected` refusal names: the next managed start
-   * (the durable environment), or a start from this shell, whose own Cron
-   * values win.
+   * Which start a `cron-start-rejected` refusal, or an `unsafe-path` refusal
+   * for one start's Scheduled jobs folder, names: the next managed start (the
+   * durable environment), or a start from this shell, whose own Cron values win.
    */
   readonly start?: "managed" | "shell";
   /** Why that start would reject the job list. */
@@ -862,9 +862,12 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
     const code = choice(i.code, issueCodes);
     if ((i.key !== undefined) !== (code === "cron-unknown-setting") || i.key !== undefined && (typeof i.key !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(i.key))) return invalid();
     const rejected = code === "cron-start-rejected";
-    if ((i.start !== undefined) !== rejected || (i.reason !== undefined) !== rejected || rejected && i.field !== "cron.jobs") return invalid();
+    // A Scheduled jobs folder trust failure in one start alone names that start.
+    const unsafeStart = code === "unsafe-path" && i.start !== undefined;
+    if ((i.start !== undefined) !== (rejected || unsafeStart) || (i.reason !== undefined) !== rejected || (rejected || unsafeStart) && i.field !== "cron.jobs") return invalid();
     return { code, ...(i.field === undefined ? {} : { field: field(i.field) }), ...(typeof i.key === "string" ? { key: i.key } : {}),
-      ...(rejected ? { start: choice(i.start, ["managed", "shell"] as const), reason: choice(i.reason, ["too-many-jobs", "duplicate-job", "invalid"] as const) } : {}) };
+      ...(rejected || unsafeStart ? { start: choice(i.start, ["managed", "shell"] as const) } : {}),
+      ...(rejected ? { reason: choice(i.reason, ["too-many-jobs", "duplicate-job", "invalid"] as const) } : {}) };
   });
   const effects = parseSettingsV2Effects(r.effects);
   const intent = choice(r.intent, ["edit", "undo", "subagents-enable", "credential-reconcile"]);

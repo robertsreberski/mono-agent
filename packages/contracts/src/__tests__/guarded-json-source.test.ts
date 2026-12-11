@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile, stat, chmod, symlink, link, readdir } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rename, rm, writeFile, stat, chmod, symlink, link, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -402,6 +402,30 @@ it("checks the config and backup again after the asynchronous publication hook, 
         expect(log).toHaveBeenCalledWith("Configuration save refused; the backup slot changed outside this save and was left as found.");
       } else if (slot === undefined) await expect(stat(`${f.path}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
       else expect(await readFile(`${f.path}.bak`, "utf8")).toBe(slot);
+    }
+    // Identical bytes are not ownership: a terminal writer atomically replaces
+    // the slot with a copy of this save's own envelope, or rewrites it in place.
+    // Whether the save then refuses at the recheck or its hook fails, that
+    // writer's file survives.
+    for (const [inPlace, fails] of [[false, false], [false, true], [true, true]] as const) {
+      const f = await fixture();
+      const version = prior ? (await writeSettingsJson({ path: f.path, patch: { first: true }, guarded: { expectedVersion: f.version, validate: async () => {} } })).version : f.version;
+      const before = await readFile(f.path, "utf8");
+      const log = vi.fn();
+      let replaced: { ino: number; bytes: string } | undefined;
+      const replace = async () => {
+        const bytes = await readFile(`${f.path}.bak`, "utf8");
+        if (inPlace) { await new Promise((done) => setTimeout(done, 5)); await writeFile(`${f.path}.bak`, bytes); }
+        else { await writeFile(`${f.path}.bak.terminal`, bytes, { mode: 0o600 }); await rename(`${f.path}.bak.terminal`, `${f.path}.bak`); }
+        replaced = { ino: (await stat(`${f.path}.bak`)).ino, bytes };
+        if (fails) throw new Error("fictional hook failure");
+      };
+      await expect(writeSettingsJson({ path: f.path, patch: { added: true }, guarded: { expectedVersion: version, validate: async () => {}, verifyBeforePublish: replace, log } }))
+        .rejects.toThrow(fails ? "fictional hook failure" : "Configuration changed");
+      expect(await readFile(f.path, "utf8")).toBe(before);
+      expect((await stat(`${f.path}.bak`)).ino).toBe(replaced!.ino);
+      expect(await readFile(`${f.path}.bak`, "utf8")).toBe(replaced!.bytes);
+      expect(log).toHaveBeenCalledWith("Configuration save refused; the backup slot changed outside this save and was left as found.");
     }
   }
   for (const target of ["config", "backup"] as const) {

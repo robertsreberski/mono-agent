@@ -192,4 +192,9 @@ it("names the start that would reject the job list, and why", async () => {
     .toBe("The next managed start would reject the job list: two of its jobs would share an ID.");
   expect(expandedIssueContent({ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "invalid" }))
     .toBe("A start from this shell would reject the job list: a job there doesn’t load.");
+  // A folder trust failure in one start names that start; otherwise the plain refusal.
+  expect(expandedIssueContent({ code: "unsafe-path", field: "cron.jobs", start: "managed" }))
+    .toBe("The next managed start would refuse its scheduled jobs folder: it is missing or unsafe. Folders must be trusted and fit within 64 Markdown files, 64 KiB per file, and 1 MiB total.");
+  expect(expandedIssueContent({ code: "unsafe-path", field: "cron.jobs", start: "shell" })).toMatch(/^A start from this shell would refuse its scheduled jobs folder/u);
+  expect(expandedIssueContent({ code: "unsafe-path" })).toMatch(/^A path is missing or unsafe\./u);
 });
