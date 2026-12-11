@@ -4,6 +4,7 @@ import { noteComposerAttachments, resetComposerDraft, writeComposerDraft } from 
 import { readDataModeSetting, resetDataModeSession, writeDataModeSetting } from "./data-mode";
 import { recordDataUsage, resetDataUsage } from "./data-usage";
 import {
+  noteOwnConsoleUpdate,
   registerServiceWorkerUpdates,
   resetServiceWorkerUpdates,
 } from "./service-worker-update";
@@ -48,6 +49,7 @@ const storeMock = vi.hoisted(() => ({
   retry: vi.fn(),
   retrySelection: vi.fn(),
   hasServerSnapshot: true,
+  connection: "live" as "connecting" | "live" | "reconnecting" | "offline",
   setConversationVisible: vi.fn(),
 }));
 
@@ -1021,6 +1023,176 @@ describe("App service worker update", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
 
     expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  /** A worker the fake registration below moves through its states. */
+  class FakeWorker extends EventTarget {
+    state: ServiceWorkerState = "installing";
+    move(state: ServiceWorkerState): void {
+      this.state = state;
+      this.dispatchEvent(new Event("statechange"));
+    }
+  }
+
+  /** The registration `registerSW` hands over, with `update()` observable. */
+  const registerWorker = (): {
+    readonly apply: ReturnType<typeof vi.fn>;
+    readonly update: ReturnType<typeof vi.fn>;
+    readonly stage: () => void;
+  } => {
+    const apply = vi.fn(async () => undefined);
+    const update = vi.fn(async () => undefined);
+    const registration = Object.assign(new EventTarget(), {
+      active: Object.assign(new FakeWorker(), { state: "activated" as ServiceWorkerState }),
+      installing: null as FakeWorker | null,
+      waiting: null as FakeWorker | null,
+      update,
+    });
+    registerServiceWorkerUpdates((options) => {
+      options.onRegisteredSW?.("/sw.js", registration as unknown as ServiceWorkerRegistration);
+      return apply;
+    }, { reload: vi.fn() });
+    const stage = (): void => {
+      const worker = new FakeWorker();
+      registration.installing = worker;
+      registration.dispatchEvent(new Event("updatefound"));
+      registration.installing = null;
+      registration.waiting = worker;
+      act(() => worker.move("installed"));
+    };
+    return { apply, update, stage };
+  };
+
+  const withBuild = (commit: string) => ({
+    ...originalBootstrap,
+    console: { ...originalBootstrap.console, build: { version: "1.0.0", commit } },
+  });
+  const originalBootstrap = storeMock.bootstrap;
+  afterEach(() => {
+    storeMock.bootstrap = originalBootstrap;
+    storeMock.hasServerSnapshot = true;
+    storeMock.connection = "live";
+  });
+
+  it("takes the build the operator just asked for at once when nothing would be lost", () => {
+    const { apply, stage } = registerWorker();
+    render(<App />);
+
+    noteOwnConsoleUpdate();
+    stage();
+
+    // No trip to the background and back: the Updates screen replaced the
+    // console from this page, and this page is the one still on the old build.
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledWith(true);
+  });
+
+  it("defers the operator's own build behind a running turn, and does not take it when the turn ends", () => {
+    storeMock.hasRunningThread = true;
+    const { apply, stage } = registerWorker();
+    const view = render(<App />);
+
+    noteOwnConsoleUpdate();
+    stage();
+    expect(apply).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("A new version of the console is ready.");
+
+    // The end of a turn is the moment the operator starts READING it.
+    storeMock.hasRunningThread = false;
+    view.rerender(<App />);
+    expect(apply).not.toHaveBeenCalled();
+
+    // The ordinary quiet moment still takes it.
+    visibility("hidden");
+    visibility("visible");
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not take an ordinary staged build while the page stays in front", () => {
+    const { apply, stage } = registerWorker();
+    render(<App />);
+
+    stage();
+
+    expect(apply).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Reload now" })).toBeVisible();
+  });
+
+  it("looks for a new worker when a server answer names a different console build", () => {
+    const { update } = registerWorker();
+    storeMock.bootstrap = withBuild("a".repeat(40)) as typeof storeMock.bootstrap;
+    const view = render(<App />);
+    expect(update).not.toHaveBeenCalled();
+
+    // The same build again is no reason to look.
+    storeMock.bootstrap = withBuild("a".repeat(40)) as typeof storeMock.bootstrap;
+    view.rerender(<App />);
+    expect(update).not.toHaveBeenCalled();
+
+    storeMock.bootstrap = withBuild("b".repeat(40)) as typeof storeMock.bootstrap;
+    view.rerender(<App />);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not count the build of this device's copy from the last visit", () => {
+    // A cold start draws the stored copy first; its build is old by definition.
+    const { update } = registerWorker();
+    storeMock.hasServerSnapshot = false;
+    storeMock.bootstrap = withBuild("a".repeat(40)) as typeof storeMock.bootstrap;
+    const view = render(<App />);
+
+    storeMock.hasServerSnapshot = true;
+    storeMock.bootstrap = withBuild("b".repeat(40)) as typeof storeMock.bootstrap;
+    view.rerender(<App />);
+
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("looks for a new worker when the stream comes back after a drop", () => {
+    // A console restart is, to an open page, only this.
+    const { update } = registerWorker();
+    storeMock.connection = "connecting";
+    const view = render(<App />);
+    storeMock.connection = "live";
+    view.rerender(<App />);
+    // The first connection is covered by the registration's own check.
+    expect(update).not.toHaveBeenCalled();
+
+    storeMock.connection = "reconnecting";
+    view.rerender(<App />);
+    storeMock.connection = "live";
+    view.rerender(<App />);
+
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("looks for a new worker when the page comes back to the foreground", () => {
+    const { update } = registerWorker();
+    render(<App />);
+
+    visibility("hidden");
+    expect(update).not.toHaveBeenCalled();
+    visibility("visible");
+
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a plain reload when the console changed under a browser without a worker", () => {
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    const reload = vi.fn();
+    registerServiceWorkerUpdates(() => {
+      throw new Error("Service workers are unavailable.");
+    }, { reload });
+    storeMock.bootstrap = withBuild("a".repeat(40)) as typeof storeMock.bootstrap;
+    const view = render(<App />);
+    expect(screen.queryByRole("button", { name: "Reload now" })).toBeNull();
+
+    storeMock.bootstrap = withBuild("b".repeat(40)) as typeof storeMock.bootstrap;
+    view.rerender(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Reload now" }));
+
+    expect(reload).toHaveBeenCalledTimes(1);
+    debug.mockRestore();
   });
 
   it("keeps the deferral armed after the notice is dismissed", () => {

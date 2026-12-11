@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../../api";
 import { loadHostUpdate } from "../../host-update";
 import { parseApplyReply, parseHostUpdateOperation } from "../../host-update-validate";
+import { noteOwnConsoleUpdate } from "../../service-worker-update";
 import type { DisplayUpdateOperation, DisplayUpdateStatus } from "../../host-update-validate";
 import type { HostUpdateApplyRequest } from "../../types";
 
@@ -40,10 +41,22 @@ export const moveNeedsRepair = (status: Pick<DisplayUpdateStatus, "apply"> | und
   status?.apply.reasons.some((reason) => reason.code === "move_repair_required") === true
   || (operation?.kind === "move" && operation.services.some((row) => row.state === "needs-repair"));
 
+/**
+ * Whether an operation that succeeded may have put a new console in place. A
+ * console row that stayed on its build says no; an older host that lists no
+ * console row cannot say, and checking costs one look at the worker script.
+ */
+const replacedConsole = (operation: DisplayUpdateOperation): boolean => {
+  const consoles = operation.services.filter((row) => row.kind === "web-console");
+  return consoles.length === 0 || consoles.some((row) => row.state === "new");
+};
+
 export function useHostUpdateApply(enabled: boolean) {
   const [operation, setOperation] = useState<DisplayUpdateOperation | null>(null);
   const observed = useRef<DisplayUpdateOperation | null>(null);
   const currentId = useRef<string | undefined>(undefined);
+  /** The operation this browser submitted, until it is seen to finish. */
+  const ownId = useRef<string | undefined>(undefined);
   const [watch, setWatch] = useState<Watch>();
   const [read, setRead] = useState<ProgressRead>("loading");
   const [submitting, setSubmitting] = useState(false);
@@ -70,8 +83,16 @@ export function useHostUpdateApply(enabled: boolean) {
         const previous = observed.current;
         if (watch === undefined || watched(watch, latest)) {
           if (latest?.result === "active" || (watch !== undefined && latest !== null)) currentId.current = latest?.operationId;
+          if (watch !== undefined && latest !== null) ownId.current = latest.operationId;
           observed.current = latest;
           setOperation(latest);
+          if (latest !== null && latest.operationId === ownId.current && latest.result !== "active" && latest.result !== "unknown") {
+            ownId.current = undefined;
+            // The operator updated the console from THIS page: the new build is
+            // theirs, taken as soon as the new worker is staged and nothing
+            // would be lost, instead of waiting for a hard reload.
+            if (latest.result === "succeeded" && replacedConsole(latest)) noteOwnConsoleUpdate();
+          }
           if (watch !== undefined) {
             setWatch(undefined);
             setFeedback(undefined);

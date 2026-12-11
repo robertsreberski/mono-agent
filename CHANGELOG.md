@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fix an open web console tab or installed PWA staying on the old build after
+  the console is updated or restarted (**Update** in Settings → Console →
+  Updates, `mono-agent update` or `mono-agent web restart`) until a hard
+  reload cleared the cache. The page now checks for a new build when it
+  reconnects, returns to the foreground or sees a different console build,
+  and offers it with the usual **Reload now** notice, applied at the next
+  quiet moment. After an update started from this console succeeds, the new
+  build is applied right away when nothing is running and nothing unsent
+  would be lost.
 - Fix running turns, subagents and background jobs showing their cost as
   unknown while they work. Fully priced spend shows again as a cost so far in
   the message, the running card, and conversation, project and usage totals.
