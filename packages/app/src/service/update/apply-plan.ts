@@ -8,13 +8,33 @@ import type { UpdateChannel } from "./types.js";
  * The exact plan a read-only preflight pins and the updater re-proves before
  * touching the checkout. Path-bearing, owner-private (stored in the journal).
  */
+/**
+ * The v1 tool record every reader of the shared journal (including a console
+ * still running an older closure) accepts: exactly these four fields.
+ */
 export interface ApplyPlanTools {
   /** Absolute Node executable the build children run on. */
   readonly node: string;
-  /** Exact argv prefix for pnpm (e.g. [node, <pnpm.mjs>] or [<pnpm binary>]). */
+  /**
+   * Exact argv prefix for pnpm. A compatible host pnpm: [node, <pnpm.mjs>] or
+   * [<pnpm binary>]. The updater's private copy of exactly the pin:
+   * [node, <~/.mono-agent/updates/tools/pnpm-<version>-<sha512>>] — the
+   * runner revalidates it, or installs it (verified against that SHA-512,
+   * the target's pin), and runs its entrypoint. A restart-only plan runs no
+   * build: [node] with {@link RESTART_ONLY_PNPM_VERSION}, never executed.
+   */
   readonly pnpm: readonly string[];
+  /** The pnpm version the TARGET pins (`packageManager`), re-proved by the runner. */
   readonly pnpmVersion: string;
   readonly git: string;
+}
+
+/** A restart-only (already built) plan names no pnpm: this version and `pnpm: [node]`. */
+export const RESTART_ONLY_PNPM_VERSION = "0.0.0";
+
+/** Tools of a restart-only plan: Node and git only. */
+export function restartOnlyTools(node: string, git: string): ApplyPlanTools {
+  return { node, git, pnpm: [node], pnpmVersion: RESTART_ONLY_PNPM_VERSION };
 }
 
 export interface ApplyPlanService {
@@ -117,6 +137,18 @@ export function selectedApplyRetryLabels(plan: Pick<ApplyPlan, "cohort" | "selec
     ? plan.selection.console : plan.selection.agents === "all" || plan.selection.agents.includes(label));
 }
 
+/**
+ * The v1 shape exactly (older readers accept nothing else). A build plan may
+ * not carry the restart-only placeholder.
+ */
+function isPlanTools(tools: unknown, alreadyBuilt: unknown): boolean {
+  if (!isObject(tools) || !exactKeys(tools, ["node", "pnpm", "pnpmVersion", "git"])
+    || !isCanonicalPath(tools.node) || !isCanonicalPath(tools.git)
+    || !Array.isArray(tools.pnpm) || tools.pnpm.length < 1 || tools.pnpm.length > 2 || !tools.pnpm.every(isCanonicalPath)
+    || typeof tools.pnpmVersion !== "string" || !/^\d+\.\d+\.\d+$/u.test(tools.pnpmVersion)) return false;
+  return alreadyBuilt === true || tools.pnpmVersion !== RESTART_ONLY_PNPM_VERSION;
+}
+
 // SHA-1 or SHA-256 object names (the journal uses the same rule).
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -166,11 +198,7 @@ export function parseApplyPlan(value: unknown): ApplyPlan | string {
       || !isObject(reattach) || !exactKeys(reattach, ["from"])
       || !(reattach.from === null || (typeof reattach.from === "string" && COMMIT.test(reattach.from)))) return "the plan reattach is invalid";
   }
-  const tools = value.tools;
-  if (!isObject(tools) || !exactKeys(tools, ["node", "pnpm", "pnpmVersion", "git"])
-    || !isCanonicalPath(tools.node) || !isCanonicalPath(tools.git)
-    || !Array.isArray(tools.pnpm) || tools.pnpm.length < 1 || tools.pnpm.length > 2 || !tools.pnpm.every(isCanonicalPath)
-    || typeof tools.pnpmVersion !== "string" || !/^\d+\.\d+\.\d+$/u.test(tools.pnpmVersion)) return "the plan tools are invalid";
+  if (!isPlanTools(value.tools, value.alreadyBuilt)) return "the plan tools are invalid";
   if (!Array.isArray(value.cohort) || value.cohort.length > APPLY_MAX_ROSTER || !value.cohort.every((service: unknown) => isObject(service)
     && exactKeys(service, ["id", "kind", "label", "helperSourceGuard"])
     && typeof service.id === "string" && service.id.length > 0 && service.id.length <= 128

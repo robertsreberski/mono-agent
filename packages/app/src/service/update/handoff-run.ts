@@ -2,15 +2,14 @@ import { lstat, statfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { appBuildStampRefusal } from "./app-build-stamp.js";
-import { abandonedBuildLockNote, APPLY_TIMEOUTS_MS, attestTarget, buildChildEnvironment, noteTail } from "./apply-build.js";
+import { abandonedBuildLockNote, APPLY_TIMEOUTS_MS, attestTarget, buildChildEnvironment, noteTail, obtainPlannedPnpm } from "./apply-build.js";
 import type { BuildCommandRunner } from "./apply-build.js";
 import type { CutoverResult } from "./apply-cutover.js";
 import { clearUpdateHold } from "./apply-hold.js";
 import { applyPaths, boundedDetail, readApplyJournal, withApplyPhase, writeApplyJournal } from "./apply-journal.js";
 import type { ApplyJournal, ApplyPhaseName } from "./apply-journal.js";
-import type { ApplyPlanTools } from "./apply-plan.js";
-import { defaultResolveTools, pnpmPinAt } from "./apply-preflight.js";
-import type { ApplyRefusal } from "./apply-preflight.js";
+import { defaultResolveTools, PNPM_PIN_MISSING, pnpmPinAt } from "./apply-preflight.js";
+import type { ApplyRefusal, ResolvedApplyTools } from "./apply-preflight.js";
 import type { GitRunner } from "./git.js";
 import { cloneInto, HandoffStepError } from "./handoff-clone.js";
 import type { HandoffStepCode } from "./handoff-clone.js";
@@ -23,6 +22,8 @@ import { packageVersionAt } from "./check.js";
 import { managedCloneLayoutRefusal } from "./managed-clone.js";
 import { withUpdateLock } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
+import { PnpmToolchainError, removePnpmLauncher, writePnpmLauncher } from "./pnpm-toolchain.js";
+import type { PnpmPin } from "./pnpm-toolchain.js";
 
 /**
  * The move of an npm host's owned running services to the managed clone,
@@ -31,8 +32,10 @@ import type { UpdatePaths } from "./policy.js";
  *
  * 1. reserve `source/` and then `source/repo`, each with an exclusive mkdir
  *    recorded by identity, and clone into `repo` in place (handoff-reservation);
- * 2. build at the final path with the target's pinned pnpm on the runner's
- *    Node, attest it, and prove the candidate CLI is that build and can
+ * 2. build at the final path on the runner's Node with a pnpm compatible
+ *    with the target's pin (a host pnpm at a fixed location, else the
+ *    updater's private copy of exactly the pin, installed and verified here
+ *    first), attest it, and prove the candidate CLI is that build and can
  *    control services as the managed clone;
  * 3. transfer the frozen cohort, agents first and the console last, through
  *    the same cutover as an in-place update but with the clone as the
@@ -68,7 +71,8 @@ export interface HandoffRunDeps {
   /** The current policy's trusted set (the pinned endpoint must still be in it). */
   readonly trustedUpstreams?: readonly string[];
   readonly freeBytes?: (path: string) => Promise<{ readonly free: number }>;
-  readonly resolveTools?: (checkout: string, pinned: string) => Promise<ApplyPlanTools | ApplyRefusal>;
+  /** Read-only tool selection for the target's pin (default: defaultResolveTools). */
+  readonly resolveTools?: (checkout: string, pin: PnpmPin, homeDir: string) => Promise<ResolvedApplyTools | ApplyRefusal>;
 }
 
 const step = (code: HandoffStepCode, message: string): HandoffStepError => new HandoffStepError(code, message);
@@ -124,16 +128,26 @@ export async function runHandoff(deps: HandoffRunDeps): Promise<ApplyJournal> {
       await diskCheck();
       stopped();
       const pinned = await pnpmPinAt(deps.git, plan.clone.repo, plan.pins.mainCommit);
-      if (pinned === undefined) throw step("tool-unavailable", "the target commit does not pin a pnpm version (root package.json packageManager)");
-      const tools = await (deps.resolveTools ?? defaultResolveTools)(plan.clone.repo, pinned);
+      if (pinned === undefined) throw step("tool-unavailable", PNPM_PIN_MISSING);
+      const tools = await (deps.resolveTools ?? defaultResolveTools)(plan.clone.repo, pinned, deps.paths.home);
       if ("code" in tools) throw step(tools.code === "pnpm-version-mismatch" ? "pnpm-version-mismatch" : "tool-unavailable", tools.message);
       const version = await packageVersionAt(deps.git, plan.clone.repo, plan.pins.mainCommit);
       if (version === undefined) throw step("target-unresolved", "the target declares no readable @mono-agent/app version");
-      await build(deps, tools.pnpm, note);
+      stopped();
+      // Before anything stops: a private pnpm is revalidated, or installed and verified, now.
+      let pnpm: readonly string[];
+      try {
+        pnpm = await obtainPlannedPnpm(tools, {
+          paths: deps.paths, homeDir: deps.paths.home, run: deps.run, note, ...(deps.signal === undefined ? {} : { signal: deps.signal }),
+        });
+      } catch (error) {
+        throw step("tool-unavailable", error instanceof PnpmToolchainError ? error.message : errorText(error));
+      }
+      await build(deps, tools.node, pnpm, note);
       const attested = await attestTarget(deps.git, plan.clone.repo, plan.pins.mainCommit)
         ?? candidateRefusal(plan, version);
       if (attested !== undefined) throw step("build-failed", attested);
-      await save({ ...progress, stage: "built", build: { pnpm: tools.pnpm, pnpmVersion: tools.pnpmVersion, targetVersion: version } }, "handoff:built");
+      await save({ ...progress, stage: "built", build: { pnpm, pnpmVersion: pinned.version, targetVersion: version } }, "handoff:built");
     }
     // 3. Transfer the frozen cohort (also every resume).
     if (progress.stage === "built" || progress.stage === "transferring") {
@@ -235,9 +249,21 @@ function candidateRefusal(plan: HandoffPlan, version: string): string | undefine
   return stamp === undefined ? undefined : `the built app ${stamp}`;
 }
 
-async function build(deps: HandoffRunDeps, pnpm: readonly string[], note: (message: string) => void): Promise<void> {
+async function build(deps: HandoffRunDeps, node: string, pnpm: readonly string[], note: (message: string) => void): Promise<void> {
   const checkout = deps.record.plan.clone.repo;
-  const env = buildChildEnvironment({ tools: { node: deps.record.plan.tools.node } }, deps.paths.home);
+  const operationId = deps.record.plan.operationId;
+  // Every nested `pnpm` the build starts through PATH runs the selected pnpm too.
+  const launcher = await writePnpmLauncher(deps.paths, operationId, pnpm)
+    .catch((error: unknown) => { throw step("tool-unavailable", error instanceof PnpmToolchainError ? error.message : `the pnpm launcher could not be written (${errorText(error)})`); });
+  try {
+    await buildSteps(deps, buildChildEnvironment({ tools: { node } }, deps.paths.home, launcher), pnpm, note);
+  } finally {
+    await removePnpmLauncher(deps.paths, operationId);
+  }
+}
+
+async function buildSteps(deps: HandoffRunDeps, env: Readonly<Record<string, string>>, pnpm: readonly string[], note: (message: string) => void): Promise<void> {
+  const checkout = deps.record.plan.clone.repo;
   for (const [name, argv, timeoutMs] of [
     ["install", [...pnpm, "install", "--frozen-lockfile", "--config.confirmModulesPurge=false"], APPLY_TIMEOUTS_MS.install],
     ["build", [...pnpm, "run", "build"], APPLY_TIMEOUTS_MS.build],

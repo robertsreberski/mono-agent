@@ -1,15 +1,17 @@
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { APPLY_MAIN_REF, runApplyPreflight } from "../service/update/apply-preflight.js";
+import { APPLY_MAIN_REF, PNPM_PIN_MISSING, resolvePlanTools, runApplyPreflight } from "../service/update/apply-preflight.js";
 import type { ApplyPreflightInput, ApplyRefusalCode } from "../service/update/apply-preflight.js";
 import type { ApplyPlanTools } from "../service/update/apply-plan.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "../service/update/inventory.js";
 import { writeApplyJournal } from "../service/update/apply-journal.js";
 import { writeUpdateHold } from "../service/update/apply-hold.js";
 import { updatePaths, withUpdateLock } from "../service/update/policy.js";
+import { adjacentNpmCli, privatePnpmDirectory } from "../service/update/pnpm-toolchain.js";
+import { restartOnlyTools } from "../service/update/apply-plan.js";
 import { createUpdateFixture, fakeMetadata, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -173,9 +175,9 @@ describe("apply preflight — nightly", () => {
   it("resolves tools for the pnpm version the TARGET pins", async () => {
     const f = setup();
     f.publish("chore: newer pnpm", { "package.json": `${JSON.stringify({ name: "mono-agent", private: true, packageManager: "pnpm@11.19.0" })}\n` });
-    const pins: string[] = [];
+    const pins: unknown[] = [];
     await preflight(f, { resolveTools: async (_checkout, pinned) => { pins.push(pinned); return TOOLS; } });
-    expect(pins).toEqual(["11.19.0"]);
+    expect(pins).toEqual([{ version: "11.19.0" }]);
   });
 
   it("serializes the target fetch with the update-check lock", async () => {
@@ -184,6 +186,61 @@ describe("apply preflight — nightly", () => {
     const paths = updatePaths(f.home);
     const result = await withUpdateLock(paths.checkLockPath, "The update check", async () => await preflight(f, { lockWaitMs: 100 }));
     expect(result).toMatchObject({ kind: "refused", refusals: [expect.objectContaining({ code: "target-unresolved", message: expect.stringContaining("retry shortly") })] });
+  });
+
+  it("a restart-only (already built) update resolves no pnpm, even when the target pins none", async () => {
+    const f = setup();
+    f.publish("chore: no pin", { "package.json": `${JSON.stringify({ name: "mono-agent", private: true })}\n` });
+    f.git(f.checkout, "pull", "-q", "--ff-only");
+    f.writeMarker(headOf(f));
+    const pins: unknown[] = [];
+    const result = await preflight(f, { resolveTools: async (_checkout, pin) => { pins.push(pin); return restartOnlyTools(TOOLS.node, TOOLS.git); } });
+    expect(result).toMatchObject({ kind: "already-built", plan: { tools: { node: TOOLS.node, git: TOOLS.git, pnpm: [TOOLS.node], pnpmVersion: "0.0.0" } } });
+    expect(result.kind !== "refused" && result.pnpm).toBeUndefined();
+    expect(pins).toEqual([undefined]);
+  });
+
+  it("reports \"will install\" for a private pnpm without installing or downloading anything", async () => {
+    const f = setup();
+    const hash = "c".repeat(128);
+    f.publish("chore: newer pnpm", { "package.json": `${JSON.stringify({ name: "mono-agent", private: true, packageManager: `pnpm@11.20.0+sha512.${hash}` })}\n` });
+    const node = join(f.root, "runtime", "bin", "node");
+    mkdirSync(join(f.root, "runtime", "lib", "node_modules", "npm", "bin"), { recursive: true });
+    mkdirSync(join(f.root, "runtime", "bin"), { recursive: true });
+    writeFileSync(adjacentNpmCli(node), "// fictional npm\n");
+    const asked: string[] = [];
+    // Homebrew's pnpm is a newer major: not compatible, so the updater's own copy is planned.
+    const probe = {
+      resolve: async (path: string) => { asked.push(path); return path === "/opt/homebrew/bin/pnpm" ? path : undefined; },
+      trusted: async () => true, isScript: async () => false, version: async () => "12.28.0",
+    };
+    const result = await preflight(f, {
+      resolveTools: async (_checkout, pin, homeDir) => await resolvePlanTools(pin!, { node, git: TOOLS.git, paths: updatePaths(homeDir), probe, fixtureHome: null }),
+    });
+    expect(result).toMatchObject({ kind: "plan", pnpm: { source: "install", version: "11.20.0" }, plan: { tools: { node, pnpmVersion: "11.20.0", pnpm: [node, privatePnpmDirectory(updatePaths(f.home), { version: "11.20.0", sha512: hash })] } } });
+    expect(result.kind === "plan" && "pnpmForecast" in result.plan.tools).toBe(false);
+    expect(asked).toEqual([join(f.root, "runtime", "bin", "pnpm"), "/opt/homebrew/bin/pnpm", "/usr/local/bin/pnpm"]);
+    // Read-only: no tools directory, no staging, nothing downloaded.
+    expect(existsSync(join(f.home, ".mono-agent", "updates", "tools"))).toBe(false);
+    // Without a hash in the pin there is nothing to verify a download against: refused before admission.
+    f.publish("chore: unhashed pin", { "package.json": `${JSON.stringify({ name: "mono-agent", private: true, packageManager: "pnpm@11.20.0" })}\n` });
+    const refused = await preflight(f, {
+      resolveTools: async (_checkout, pin, homeDir) => await resolvePlanTools(pin!, { node, git: TOOLS.git, paths: updatePaths(homeDir), probe, fixtureHome: null }),
+    });
+    expect(refused).toMatchObject({ kind: "refused", refusals: [{ code: "pnpm-version-mismatch", message: expect.stringContaining("no sha512 hash") }] });
+  });
+
+  it("refuses a prerelease or range pnpm pin with fixed guidance, before resolving any tool", async () => {
+    for (const packageManager of ["pnpm@11.0.0-rc.1", "pnpm@^11.18.0", undefined]) {
+      const f = setup();
+      f.publish("chore: pin", { "package.json": `${JSON.stringify({ name: "mono-agent", private: true, ...(packageManager === undefined ? {} : { packageManager }) })}\n` });
+      let resolved = false;
+      const result = await preflight(f, { resolveTools: async () => { resolved = true; return TOOLS; } });
+      expect(result).toMatchObject({ kind: "refused", refusals: [{ code: "tool-unavailable", message: PNPM_PIN_MISSING }] });
+      expect(resolved).toBe(false);
+      fixture?.cleanup();
+      fixture = undefined;
+    }
   });
 
   it("refuses missing tools", async () => {

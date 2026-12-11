@@ -33,6 +33,16 @@
   update settings, even after the old generation is verified missing, without
   taking over its services.
 
+- Let `mono-agent update` build with any pnpm of the target's major version
+  that is at least the pinned version, found next to your Node or in
+  `/opt/homebrew/bin` or `/usr/local/bin` (Corepack and version-manager shims
+  there are never run). Otherwise the updater installs the exact pinned pnpm
+  privately under `~/.mono-agent/updates/tools/` from the npm registry you
+  configured, checks it against the target's pinned hash and reuses it later
+  without a download. The update says when it will install
+  pnpm, refuses before anything stops when it cannot, and needs no pnpm for a
+  restart-only update.
+
 ## 0.30.0 — Managed clone updates, Capabilities editing and Pi 1.9.0 (2026-12-10)
 
 - Ship the changes listed under 0.29.1 as well. That version was tagged but

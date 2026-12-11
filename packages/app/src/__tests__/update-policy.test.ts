@@ -605,6 +605,24 @@ describe("update CLI — apply", () => {
     expect(output.join("")).toContain("Restart, in order (busy agents are interrupted): alpha, web console");
   });
 
+  it("says which pnpm the build runs, including a private copy the updater will install", async () => {
+    for (const [pnpm, text] of [
+      [{ source: "install", version: "11.20.0" }, "the updater will install pnpm 11.20.0 privately before the build"],
+      [{ source: "private", version: "11.20.0" }, "pnpm 11.20.0, the updater's verified private copy"],
+      [{ source: "host", version: "11.21.0" }, "pnpm 11.21.0, installed on this host"],
+    ] as const) {
+      const f = fixture();
+      const output: string[] = [];
+      await runUpdateCommand([], f.env({ platform: "darwin" }), (line) => { output.push(line); }, {
+        reconcile: async () => undefined,
+        probes: () => ({}),
+        preflight: async () => ({ kind: "plan", plan: { ...plan(f), alreadyBuilt: false }, pnpm, restart: [], onTarget: [] }),
+        submit: async () => ({ kind: "refused", reason: "busy", detail: "busy" }),
+      });
+      expect(output.join("")).toContain(text);
+    }
+  });
+
   it("prints every refusal and changes nothing", async () => {
     const f = fixture();
     const submit = vi.fn();

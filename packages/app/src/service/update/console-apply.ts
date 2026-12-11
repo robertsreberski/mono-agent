@@ -50,7 +50,7 @@ const REFUSALS: Partial<Record<ApplyRefusalCode, string>> = {
   "inventory-incomplete": "The host could not verify the full service roster.",
   "helper-not-guard-capable": "A running agent's recovery helper needs a manual upgrade first.",
   "helper-capability-unknown": "The host could not verify a running agent's recovery helper.",
-  "pnpm-version-mismatch": "The required version of pnpm is not installed on the host.",
+  "pnpm-version-mismatch": "No compatible pnpm is installed on the host, and the updater cannot install one.",
   "tool-unavailable": "A required build tool is not available on the host.",
   "selection-invalid": "The selected services are no longer owned by this install. Refresh the service list.",
   ...HANDOFF_REFUSAL_TEXT,

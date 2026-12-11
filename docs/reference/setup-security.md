@@ -369,6 +369,56 @@ trust model:
   is then started on the updater's Node. Every resume relaunches the same
   verified runner closure the first attempt used, so removing or upgrading
   the npm installation mid-move changes neither.
+- **Build tool.** The same pnpm rules apply to the move and to in-place
+  updates. A host pnpm counts only at three fixed paths (next to the
+  updater's real Node, `/opt/homebrew/bin`, `/usr/local/bin`) and only with
+  the pinned major version, at or above the pinned version. Corepack and
+  version-manager shims there are recognized without being run and ignored,
+  because running one can download a pnpm by itself. Recognition is a fixed
+  list: a real path through a `corepack`, `.volta`, `.asdf`, `.proto` or
+  `shims` directory; a file named `corepack`, `volta`, `volta-shim`, `asdf`,
+  `mise`, `rtx` or `proto`; or a `#!` script whose interpreter line, or (for
+  a non-Node script) first 4 KiB, names one of those managers. A custom
+  wrapper outside that list is probed like any pnpm (run once with
+  `--version`). The check errs toward rejection, which only means the
+  updater uses its own copy instead. Only an exact release pin (`pnpm@X.Y.Z`) is accepted; a prerelease,
+  range or tag is refused before anything stops. The build's environment
+  never inherits the owner's `PATH`. Otherwise the updater
+  provisions exactly the pin: `npm pack` through the npm beside its Node,
+  with the owner's `HOME` and npm configuration (so a configured registry or
+  proxy is used), lifecycle scripts disabled, a time limit, and staging under
+  `~/.mono-agent/updates/tools/`, never in the checkout. The tarball must
+  match the `sha512` in the target commit's `packageManager` field, not
+  registry metadata, before anything is unpacked. That hash is the trust
+  anchor: a configured mirror may redirect or serve the tarball from another
+  origin, and a tarball from anywhere is accepted only if its bytes match the
+  pin; the updater itself never retries another registry. Absolute or `..` paths,
+  links, devices, duplicate names and anything other than `pnpm` at the
+  pinned version with a known entrypoint refuse the whole package. The
+  verified tree is published atomically as
+  `tools/pnpm-<version>-<sha512>/` and compared with its kept tarball before
+  every reuse: each file is opened without following links and without
+  blocking (a FIFO or device there is refused, not waited on) and must be an
+  owner-only regular file with one link and exactly the tarball's size
+  before its bytes are compared. npm's output and debug logs are not kept. The build's `PATH`
+  starts with a private directory holding only a `pnpm` launcher for the
+  selected tool, named in `MONO_AGENT_PNPM_LAUNCHER`. pnpm prepends its own
+  directories before the root build script runs, so that script moves the
+  launcher directory back to the front of every build child's `PATH`, ahead
+  of Node's directory and anything else holding a `pnpm`: the recursive
+  build and every package script's `pnpm` (including the web console's
+  `pnpm --dir webapp ...`) run the selected tool. Two kinds of target are
+  not a supported path, and the updater neither detects nor refuses them
+  at admission: a target whose own `scripts/build-with-provenance.mjs`
+  predates this or reverts the launcher handling, and a target whose
+  dependencies expose their own `pnpm` binary in a package-local
+  `node_modules/.bin` (pnpm puts that directory ahead of the launcher for
+  that package's scripts). Update targets are always newer releases of
+  this repository, which carry the launcher handling and no such
+  dependency. Status and
+  admission only report what will happen; the CLI and console never
+  download. Under the internal fixture account home, nothing is downloaded:
+  only a fixture-local tarball, through the same verifier.
 - **Scoped ownership.** Only services the npm installation owns and that
   are running at admission move; ownership is re-proved under each
   service's lifecycle lock, and either recorded controller (npm, or the

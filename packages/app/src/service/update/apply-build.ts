@@ -21,6 +21,8 @@ import { readBuildAttestation } from "./install.js";
 import { managedCloneLayoutRefusal, managedClonePaths, managedCloneWorktreeRefusal } from "./managed-clone.js";
 import { readUpdatePolicy, withUpdateLock } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
+import { ensurePrivatePnpm, namesPrivateTools, PnpmToolchainError, privatePnpmPinFromArgv, removePnpmLauncher, writePnpmLauncher } from "./pnpm-toolchain.js";
+import type { ToolchainCommandRunner } from "./pnpm-toolchain.js";
 
 /**
  * Phase 2: the in-place build, run by the authenticated updater BEFORE any
@@ -50,7 +52,7 @@ const BUILD_MARKER_FILENAME = ".mono-agent-build.json";
 /** Mutations never run owner-configured autostash or submodule recursion. */
 const MUTATION_CONFIG = ["-c", "merge.autostash=false", "-c", "submodule.recurse=false"] as const;
 
-export type ApplyBuildStep = "verify-plan" | "hold" | "drain" | "lock" | "checkout" | "install" | "build" | "attest";
+export type ApplyBuildStep = "verify-plan" | "tools" | "hold" | "drain" | "lock" | "checkout" | "install" | "build" | "attest";
 
 export type ApplyBuildResult =
   | { readonly ok: true; readonly built: boolean }
@@ -93,14 +95,51 @@ export interface ApplyBuildDeps {
  * The only environment the build children get. HOME: pnpm resolves its
  * content-addressable store (~/Library/pnpm/store on macOS), its metadata
  * cache and the owner's ~/.npmrc (registry and auth stay in pnpm's own
- * hands; nothing is copied). PATH: the recorded Node's directory first so
+ * hands; nothing is copied). PATH: first the private launcher directory
+ * holding only the selected `pnpm` (so every nested `pnpm` a build script
+ * starts runs the same tool; MONO_AGENT_PNPM_LAUNCHER names it so the root
+ * build keeps it ahead of Node's directory), then the recorded Node's directory so
  * lifecycle and build scripts run on the same Node, then fixed system
  * directories (pnpm prepends node_modules/.bin itself). LANG=C keeps output
  * stable. No TMPDIR (system default), no inherited NODE_OPTIONS, npm_config_*
- * or tokens.
+ * or tokens, and never the owner's own PATH.
  */
-export function buildChildEnvironment(plan: Pick<ApplyPlan, "tools"> | { readonly tools: { readonly node: string } }, homeDir: string): Readonly<Record<string, string>> {
-  return { HOME: homeDir, PATH: `${dirname(plan.tools.node)}:/usr/bin:/bin:/usr/sbin:/sbin`, LANG: "C" };
+/** Must equal scripts/build-with-provenance.mjs `PNPM_LAUNCHER_ENV` (pinned by test). */
+export const PNPM_LAUNCHER_ENV = "MONO_AGENT_PNPM_LAUNCHER";
+
+export function buildChildEnvironment(
+  plan: Pick<ApplyPlan, "tools"> | { readonly tools: { readonly node: string } },
+  homeDir: string,
+  pnpmLauncher: string,
+): Readonly<Record<string, string>> {
+  return {
+    HOME: homeDir, PATH: `${pnpmLauncher}:${dirname(plan.tools.node)}:/usr/bin:/bin:/usr/sbin:/sbin`, LANG: "C",
+    [PNPM_LAUNCHER_ENV]: pnpmLauncher,
+  };
+}
+
+/**
+ * The argv of the pnpm a build plan runs: the admitted host pnpm, or the
+ * updater's private copy of exactly the pin (revalidated, or installed and
+ * verified against the pinned SHA-512 now). Runner only.
+ */
+export async function obtainPlannedPnpm(
+  tools: ApplyPlan["tools"],
+  context: { readonly paths: UpdatePaths; readonly homeDir: string; readonly run: ToolchainCommandRunner; readonly signal?: AbortSignal; readonly note?: (message: string) => void },
+): Promise<readonly string[]> {
+  const pin = privatePnpmPinFromArgv(context.paths, tools.pnpm, tools.pnpmVersion);
+  if (pin === undefined) {
+    if (namesPrivateTools(context.paths, tools.pnpm)) {
+      throw new PnpmToolchainError("tool-unavailable", "The plan names a private pnpm that is not this account's copy of the pinned version.");
+    }
+    return tools.pnpm;
+  }
+  if (tools.pnpm[0] !== tools.node) throw new PnpmToolchainError("tool-unavailable", "The plan's private pnpm does not run on the plan's Node.");
+  return await ensurePrivatePnpm(pin, {
+    node: tools.node, paths: context.paths, homeDir: context.homeDir, run: context.run,
+    ...(context.signal === undefined ? {} : { signal: context.signal }),
+    ...(context.note === undefined ? {} : { note: context.note }),
+  });
 }
 
 class StepFailure extends Error {
@@ -122,10 +161,12 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
     active = next;
   };
   const gitOptions = { cwd: checkout, timeoutMs: APPLY_TIMEOUTS_MS.git, maxOutputBytes: 64 * 1024 };
-  const child = async (name: "install" | "build", argv: readonly string[], timeoutMs: number): Promise<void> => {
+  let pnpm: readonly string[] | undefined;
+  let launcher: string | undefined;
+  const child = async (name: "install" | "build", args: readonly string[], timeoutMs: number): Promise<void> => {
     const startedMs = Date.now();
-    const result = await deps.run(argv, {
-      cwd: checkout, env: buildChildEnvironment(plan, deps.homeDir), timeoutMs, maxOutputBytes: OUTPUT_TAIL_BYTES, tail: true,
+    const result = await deps.run([...pnpm!, ...args], {
+      cwd: checkout, env: buildChildEnvironment(plan, deps.homeDir, launcher!), timeoutMs, maxOutputBytes: OUTPUT_TAIL_BYTES, tail: true,
       ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     });
     noteTail(note, name, result);
@@ -144,6 +185,18 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
     const reproof = await reproveApplyPlan(deps.git, deps.paths, plan);
     if (reproof !== undefined) throw new StepFailure("verify-plan", reproof);
     await phase("build:verified-plan");
+
+    // 1a. The pnpm this build runs, before anything is held or touched: a
+    //     private copy is revalidated, or installed and verified, now.
+    if (!plan.alreadyBuilt) {
+      step("tools");
+      try {
+        pnpm = await obtainPlannedPnpm(plan.tools, { paths: deps.paths, homeDir: deps.homeDir, run: deps.run, ...(deps.signal === undefined ? {} : { signal: deps.signal }), note });
+        launcher = await writePnpmLauncher(deps.paths, plan.operationId, pnpm);
+      } catch (error) {
+        throw new StepFailure("tools", error instanceof PnpmToolchainError ? error.message : `the pnpm launcher could not be written (${errorText(error)})`);
+      }
+    }
 
     // 2. Hold; re-check the roster at the hold; then drain: every cohort
     //    agent's lifecycle lock is taken and released once, so any helper
@@ -213,7 +266,7 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
 
     // 5. Install exactly the lockfile.
     step("install");
-    await child("install", [...plan.tools.pnpm, "install", "--frozen-lockfile", "--config.confirmModulesPurge=false"], APPLY_TIMEOUTS_MS.install);
+    await child("install", ["install", "--frozen-lockfile", "--config.confirmModulesPurge=false"], APPLY_TIMEOUTS_MS.install);
     await phase("build:install");
 
     // 6. Root build. It takes the build lock itself, so ours is released first.
@@ -224,7 +277,7 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
     const before = await checkoutAt(deps.git, checkout, plan.targetCommit, undefined, true);
     if (before !== undefined) throw new StepFailure("build", before);
     releaseBuildLock(checkout, lock);
-    await child("build", [...plan.tools.pnpm, "run", "build"], APPLY_TIMEOUTS_MS.build);
+    await child("build", ["run", "build"], APPLY_TIMEOUTS_MS.build);
     await phase("build:build");
 
     // 7. Attest: HEAD is the target and clean, the marker names exactly it, and no other build runs.
@@ -242,6 +295,7 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
     if (lock !== undefined && !lock.released) {
       try { releaseBuildLock(checkout, lock); } catch (error) { note(`could not release the build lock: ${errorText(error)}`); }
     }
+    if (launcher !== undefined) await removePnpmLauncher(deps.paths, plan.operationId);
   }
 }
 
@@ -351,8 +405,12 @@ export async function reproveApplyPlan(git: GitRunner, paths: UpdatePaths, plan:
       await packageVersionAt(git, plan.checkoutPath, plan.currentCommit), await packageVersionAt(git, plan.checkoutPath, plan.targetCommit));
     if (versions !== undefined) return versions.message;
   }
-  if (await pnpmPinAt(git, plan.checkoutPath, plan.targetCommit) !== plan.tools.pnpmVersion) {
-    return "the target commit pins a different pnpm version than the plan";
+  // A restart-only plan runs no build (its pnpm is a placeholder that is never executed).
+  if (!plan.alreadyBuilt) {
+    const pin = await pnpmPinAt(git, plan.checkoutPath, plan.targetCommit);
+    if (pin?.version !== plan.tools.pnpmVersion) return "the target commit pins a different pnpm version than the plan";
+    const privateCopy = privatePnpmPinFromArgv(paths, plan.tools.pnpm, plan.tools.pnpmVersion);
+    if (privateCopy !== undefined && pin.sha512 !== privateCopy.sha512) return "the target commit pins a different pnpm hash than the plan";
   }
   // An unattested marker is fine here (apply rebuilds); a present build lock is refused by the lock step.
   return undefined;

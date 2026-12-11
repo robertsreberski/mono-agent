@@ -386,12 +386,15 @@ install is upgraded with the installer or npm as above.
 
 On macOS, an npm install can instead follow nightly by moving to the
 *managed clone*: `mono-agent update status --channel nightly`, then
-`mono-agent update`. You need git, the pnpm version the nightly target pins
-(installed next to your Node or in `/opt/homebrew/bin` or
-`/usr/local/bin`), about 4 GB free under your home and nothing at
-`~/.mono-agent/updates/source`. The update builds the clone first (typically
-10–30 minutes), then restarts every running agent on it (busy ones are
-interrupted) and the console last. Moved services keep their folders and
+`mono-agent update`. You need git, npm next to your Node (the installer's
+runtime and Node.js downloads include it), about 4 GB free under your home
+and nothing at `~/.mono-agent/updates/source`. A pnpm you already have is used
+when it has the target's major version and is at least the version the
+target pins, and sits next to your Node or in `/opt/homebrew/bin` or
+`/usr/local/bin`; otherwise the update installs exactly the pinned pnpm for
+itself (see [build tool](/observability/cli-reference/#update)). The update
+builds the clone first (typically 10–30 minutes), then restarts every running
+agent on it (busy ones are interrupted) and the console last. Moved services keep their folders and
 configuration and from then on run on the Node that ran `mono-agent update`.
 Agents that were stopped are not moved: they keep their npm definitions; start
 them with the clone's CLI to move them too. Your npm install and `PATH` are not

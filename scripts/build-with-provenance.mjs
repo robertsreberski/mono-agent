@@ -36,7 +36,8 @@ const MAX_EXECUTABLE_PATH_LENGTH = 4096;
 const MAX_PATH_ENV_LENGTH = 128 * 1024;
 const MAX_PATH_ENTRIES = 1024;
 const WINDOWS_RESERVED_BASENAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)$/iu;
-const BUILD_COMMANDS = Object.freeze([
+/** The workspace build the root `pnpm run build` runs (exported for the lifecycle test). */
+export const BUILD_COMMANDS = Object.freeze([
   ["pnpm", ["-r", "--sort", "run", "build"]],
 ]);
 const WINDOWS_PNPM_ARGUMENTS = new Set([
@@ -100,6 +101,43 @@ function finalizeRequiredExecutables(repo) {
       if (fd !== undefined) closeSync(fd);
     }
   }
+}
+
+/**
+ * Set by the host updater to a private directory holding only a `pnpm`
+ * launcher for the pnpm it selected. pnpm's own lifecycle prepends
+ * directories (`node_modules/.bin`, its node-gyp-bin) before this script
+ * runs, so the build moves that directory back to the very front, ahead of
+ * Node's directory and anything else that could hold a `pnpm`: the recursive
+ * build and every package script's bare `pnpm` (including nested `pnpm
+ * --dir webapp ...` calls) then run the same tool instead of a pnpm that
+ * happens to sit beside Node.
+ */
+export const PNPM_LAUNCHER_ENV = "MONO_AGENT_PNPM_LAUNCHER";
+
+function isExistingDirectory(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * PATH for build children: the exact Node first, except that the updater's
+ * pnpm launcher directory, when the environment names an existing absolute
+ * directory, goes first and Node second, wherever the launcher sat before
+ * (or if pnpm dropped it). Without the variable, nothing but Node is added.
+ */
+export function buildChildPath(nodeBin, currentPath, launcher, platform = process.platform, isDirectory = isExistingDirectory) {
+  if (platform !== "win32" && typeof launcher === "string"
+    && normalizeSafePosixAbsolutePath(launcher) === launcher && isDirectory(launcher)) {
+    const rest = typeof currentPath === "string" && currentPath.length > 0
+      ? currentPath.split(":").filter((entry) => entry !== launcher)
+      : [];
+    return [launcher, nodeBin, ...rest].join(":");
+  }
+  return prependNodeToPath(nodeBin, currentPath, platform);
 }
 
 export function prependNodeToPath(nodeBin, currentPath, platform = process.platform) {
@@ -303,8 +341,13 @@ export function resolveTrustedGitExecutable(options = {}) {
   return null;
 }
 
-function run(command, args, options = {}) {
-  const nodeBin = dirname(process.execPath);
+/**
+ * Run one build child. `nodeBin` and `environment` default to this process's
+ * Node directory and environment (tests pass their own).
+ */
+export function runBuildCommand(command, args, options = {}) {
+  const nodeBin = options.nodeBin ?? dirname(process.execPath);
+  const environment = options.environment ?? process.env;
   let invocation;
   let result;
   try {
@@ -314,10 +357,11 @@ function run(command, args, options = {}) {
       encoding: "utf8",
       stdio: options.stdio ?? "pipe",
       env: options.env ?? {
-        ...process.env,
+        ...environment,
         // Keep every package build on the exact Node that will be recorded in
-        // the marker, even if the invoking shell resolves another Node first.
-        PATH: prependNodeToPath(nodeBin, process.env.PATH),
+        // the marker, even if the invoking shell resolves another Node first,
+        // and on the updater's selected pnpm when it runs the build.
+        PATH: buildChildPath(nodeBin, environment.PATH, environment[PNPM_LAUNCHER_ENV]),
       },
     });
   } catch {
@@ -393,7 +437,7 @@ function runPortableBuild(repo, runCommand, commands) {
 
 export function runBuildWithProvenance(options = {}) {
   let repo = options.repo ?? REPO;
-  const runCommand = options.runCommand ?? run;
+  const runCommand = options.runCommand ?? runBuildCommand;
   const commands = options.commands ?? BUILD_COMMANDS;
   const now = options.now ?? (() => new Date());
   const platform = options.platform ?? process.platform;

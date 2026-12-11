@@ -12,7 +12,7 @@ vi.mock("../service/update/inventory.js", async (importOriginal) => {
   return { ...actual, collectUpdateInventory: vi.fn(async () => inventory.next!) };
 });
 
-const { applyHasNothingToDo, forecastServices, runApplyPreflight, selectPinnedPnpm } = await import("../service/update/apply-preflight.js");
+const { applyHasNothingToDo, forecastServices, runApplyPreflight } = await import("../service/update/apply-preflight.js");
 
 let fixture: UpdateFixture | undefined;
 afterEach(() => { fixture?.cleanup(); fixture = undefined; });
@@ -162,18 +162,6 @@ describe("apply preflight cohort", () => {
       ["foxtrot-0123abcd", "will-restart"],
       ["web", "will-restart"],
     ]);
-  });
-
-  it("keeps searching the approved pnpm locations past a version mismatch", async () => {
-    const versions: Record<string, string> = { "/opt/example/node-bin/pnpm": "10.0.0", "/opt/homebrew/bin/pnpm": "11.18.0", "/usr/local/bin/pnpm": "9.0.0" };
-    const probe = {
-      resolve: async (path: string) => path, trusted: async () => true, isScript: async () => false,
-      version: async (argv: readonly string[]) => versions[argv[0]!],
-    };
-    const candidates = Object.keys(versions);
-    expect(await selectPinnedPnpm(candidates, "11.18.0", "/opt/example/node", probe)).toEqual({ argv: ["/opt/homebrew/bin/pnpm"], version: "11.18.0" });
-    expect(await selectPinnedPnpm(candidates, "12.0.0", "/opt/example/node", probe)).toMatchObject({ code: "pnpm-version-mismatch", message: expect.stringContaining("10.0.0, 11.18.0, 9.0.0") });
-    expect(await selectPinnedPnpm([], "12.0.0", "/opt/example/node", probe)).toMatchObject({ code: "tool-unavailable" });
   });
 
   it("stable: a service on the target commit but another version is not on target (same rule as the cutover)", async () => {
