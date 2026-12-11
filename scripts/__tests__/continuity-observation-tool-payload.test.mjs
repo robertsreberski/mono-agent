@@ -50,7 +50,7 @@ it("admits a real schema-47 snapshot and reads only its genuine stored reference
     const stored = JSON.parse(db.prepare("SELECT parts_json FROM messages WHERE id = ?").get(f.messageId).parts_json);
     expect(hasWebToolPayloadRefShape(stored[1].result)).toBe(true);
     const sql = statements(db);
-    const { parts, invalid } = parseParts(sql.parts.get(f.messageId), sql.trustFor(f.messageId));
+    const { parts, invalid } = parseParts(sql.parts.get(f.messageId), sql.trustFor(f.messageId), sql.refDigests(f.messageId));
     expect(invalid).toBe(0);
     expect(parts[1]).toMatchObject({ result: f.big.slice(0, 4_096), resultTruncated: true, resultBytes: f.big.length });
     // The lookalike is ordinary data: unchanged.
@@ -72,4 +72,35 @@ it("never treats a shape-only lookalike as a reference without the snapshot key"
   expect(previewWebToolPayloadPart(part)).toBe(part);
   const { parts } = parseParts({ parts_json: JSON.stringify([part]), oversized: 0 });
   expect(parts[0]).toEqual(part);
+});
+
+function withKey(snapshot, value) {
+  const db = new DatabaseSync(snapshot);
+  if (value === undefined) db.prepare("DELETE FROM settings WHERE key = 'tool_payload_seal_key_v1'").run();
+  else db.prepare("UPDATE settings SET value = ? WHERE key = 'tool_payload_seal_key_v1'").run(value);
+  db.close();
+}
+
+async function importManifest(f) {
+  const manifest = join(f.dir, "manifest.json");
+  writeFileSync(manifest, JSON.stringify({ schema: "continuity-recorded-manifest-v1", web: f.snapshot, agent: "fictional-agent" }), { mode: 0o600 });
+  return readRecordedSource(manifest, f.conversationId);
+}
+
+it.each([
+  ["missing", undefined, "WEB_TOOL_PAYLOAD_KEY_MISSING"],
+  ["malformed", "short", "WEB_TOOL_PAYLOAD_KEY_MISSING"],
+  ["replaced", Buffer.alloc(32, 3).toString("base64url"), "WEB_TOOL_PAYLOAD_KEY_MISMATCH"],
+])("refuses a snapshot whose reference key is %s, in both readers", async (_label, value, code) => {
+  const f = await v47Snapshot();
+  withKey(f.snapshot, value);
+  const db = openSnapshot(f.snapshot, "web");
+  try {
+    if (code === "WEB_TOOL_PAYLOAD_KEY_MISSING") expect(() => statements(db)).toThrow(code);
+    else {
+      const sql = statements(db);
+      expect(() => parseParts(sql.parts.get(f.messageId), sql.trustFor(f.messageId), sql.refDigests(f.messageId))).toThrow(code);
+    }
+  } finally { db.close(); }
+  await expect(importManifest(f)).rejects.toMatchObject({ code });
 });

@@ -26,7 +26,7 @@ const REFUSAL_CODES = new Set([
   "INVALID_RECORDED_STEP", "INVALID_RECORDED_GAP", "INVALID_RECORDED_INVENTORY", "INVALID_INPUT_PATH",
   "INPUT_NOT_FILE", "INVALID_SQLITE_HEADER", "NON_STANDALONE_SNAPSHOT", "UNSUPPORTED_WEB_SCHEMA",
   "UNSUPPORTED_SIDECAR_SCHEMA", "UNSUPPORTED_TABLE_SCHEMA", "INPUT_LINE_TOO_LARGE", "INVALID_JSON_LINE",
-  "INCOMPLETE_JSON_LINE", "SNAPSHOT_CHANGED",
+  "INCOMPLETE_JSON_LINE", "SNAPSHOT_CHANGED", "WEB_TOOL_PAYLOAD_KEY_MISSING", "WEB_TOOL_PAYLOAD_KEY_MISMATCH",
 ]);
 export async function main(argv, { stdout = text => process.stdout.write(text), stderr = text => process.stderr.write(text) } = {}) {
   if (argv.length === 1 && argv[0] === "--help") { stdout(`${USAGE}\n`); return 0; }

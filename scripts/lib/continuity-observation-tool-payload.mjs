@@ -8,6 +8,7 @@
 // is a reference only when its seal verifies, under the key the console keeps
 // in the same snapshot, for the message it is read from -- the console's rule.
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { fail } from "./continuity-observation-input.mjs";
 
 const REF_KEYS = ["$monoToolPayload", "digest", "chars", "kind", "preview", "seal"];
 const HEX64 = /^[0-9a-f]{64}$/u;
@@ -22,11 +23,19 @@ export function hasWebToolPayloadRefShape(value) {
     && value.preview !== undefined && typeof value.seal === "string" && HEX64.test(value.seal);
 }
 
-/** `(messageId) => isRef(value)` for a snapshot; nothing is a reference without the snapshot's key. */
+/**
+ * `(messageId) => isRef(value)` for a snapshot. A snapshot whose references
+ * have no well-formed key is a partial restore and is refused, the console's
+ * rule: its stored references would otherwise read as ordinary values.
+ */
 export function webToolPayloadTrust(db) {
-  const hasSettings = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get();
-  const stored = hasSettings ? db.prepare("SELECT value FROM settings WHERE key='tool_payload_seal_key_v1'").get()?.value : undefined;
-  if (typeof stored !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(stored)) return () => UNTRUSTED;
+  const table = (name) => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+  const referenced = table("tool_payload_refs") ? db.prepare("SELECT 1 FROM tool_payload_refs LIMIT 1").get() !== undefined : false;
+  const stored = table("settings") ? db.prepare("SELECT value FROM settings WHERE key='tool_payload_seal_key_v1'").get()?.value : undefined;
+  if (typeof stored !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(stored)) {
+    if (referenced) fail("WEB_TOOL_PAYLOAD_KEY_MISSING");
+    return () => UNTRUSTED;
+  }
   const key = Buffer.from(stored, "base64url");
   return (messageId) => (value) => {
     if (!hasWebToolPayloadRefShape(value)) return false;
@@ -35,6 +44,33 @@ export function webToolPayloadTrust(db) {
     const actual = Buffer.from(value.seal, "hex");
     return expected.length === actual.length && timingSafeEqual(expected, actual);
   };
+}
+
+/**
+ * The digests the snapshot's reference rows say a message names. When its
+ * parts carry none of them as a verified reference, the key does not belong to
+ * these rows (a replaced key) and the snapshot is refused.
+ */
+export function webToolPayloadRefDigests(db) {
+  const hasRefs = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_payload_refs'").get();
+  if (!hasRefs) return () => [];
+  const query = db.prepare("SELECT digest FROM tool_payload_refs WHERE message_id = ?");
+  return (messageId) => query.all(messageId).map((row) => row.digest);
+}
+
+/** Read one message's parts as previews, refusing a key that cannot vouch for its own references. */
+export function previewWebToolPayloadParts(parts, isRef, expectedDigests) {
+  const verified = new Set();
+  const visit = (value) => { if (isRef(value)) verified.add(value.digest); };
+  for (const part of parts) {
+    if (part === null || typeof part !== "object") continue;
+    if (part.type === "tool-call" || part.type === "subagent") {
+      visit(part.args); visit(part.result);
+      if (part.type === "subagent" && Array.isArray(part.calls)) for (const call of part.calls) { visit(call?.args); visit(call?.result); }
+    }
+  }
+  if (expectedDigests.some((digest) => !verified.has(digest))) fail("WEB_TOOL_PAYLOAD_KEY_MISMATCH");
+  return parts.map((part) => previewWebToolPayloadPart(part, isRef));
 }
 
 function previewCall(call, isRef) {
