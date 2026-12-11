@@ -22,6 +22,18 @@ const AGENT_LOGOS_SHAPE = `(
       bytes BLOB NOT NULL CHECK (typeof(bytes) = 'blob' AND length(bytes) BETWEEN 1 AND ${AGENT_LOGO_MAX_BYTES})
     ) STRICT`;
 
+const TOOL_PAYLOAD_REFS_SHAPE = `(
+      message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      digest TEXT NOT NULL CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
+      PRIMARY KEY (message_id, digest)
+    ) WITHOUT ROWID`;
+
+const TOOL_PAYLOAD_BACKFILL_SHAPE = `(
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      after_rowid INTEGER NOT NULL DEFAULT 0 CHECK (after_rowid >= 0),
+      completed_at TEXT
+    )`;
+
 export interface WebStorageMigration {
   readonly version: number;
   readonly name: string;
@@ -399,6 +411,14 @@ export const WEB_STORAGE_MIGRATIONS: readonly WebStorageMigration[] = Object.fre
   { version: 46, name: "agent-logos", up: ({ database }) => {
     database.exec(`CREATE TABLE IF NOT EXISTS agent_logos ${AGENT_LOGOS_SHAPE}`);
   } },
+  { version: 47, name: "tool-payload-refs", up: ({ database }) => {
+    // DDL only. Moving existing payloads out of `parts_json` is a bounded
+    // background backfill, never a step inside this one open transaction.
+    database.exec(`CREATE TABLE IF NOT EXISTS tool_payload_refs ${TOOL_PAYLOAD_REFS_SHAPE};
+      CREATE INDEX IF NOT EXISTS tool_payload_refs_by_digest ON tool_payload_refs(digest);
+      CREATE TABLE IF NOT EXISTS tool_payload_backfill ${TOOL_PAYLOAD_BACKFILL_SHAPE};
+      INSERT OR IGNORE INTO tool_payload_backfill (id, after_rowid, completed_at) VALUES (1, 0, NULL);`);
+  } },
 ] satisfies WebStorageMigration[]).map((step) => Object.freeze(step)));
 
 export const WEB_STORAGE_SCHEMA_VERSION = WEB_STORAGE_MIGRATIONS.at(-1)!.version;
@@ -489,6 +509,11 @@ export function validateWebStorageShape(database: DatabaseSync): void {
     assertWakeScheduleShape(database);
     const logoDdl = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'agent_logos' AND type = 'table'").get();
     if (logoDdl?.sql !== `CREATE TABLE agent_logos ${AGENT_LOGOS_SHAPE}`) throw new Error("Invalid agent logo storage shape.");
+    const refsDdl = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'tool_payload_refs' AND type = 'table'").get();
+    if (refsDdl?.sql !== `CREATE TABLE tool_payload_refs ${TOOL_PAYLOAD_REFS_SHAPE}`) throw new Error("Invalid tool payload reference shape.");
+    const backfillDdl = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'tool_payload_backfill' AND type = 'table'").get();
+    if (backfillDdl?.sql !== `CREATE TABLE tool_payload_backfill ${TOOL_PAYLOAD_BACKFILL_SHAPE}`
+      || database.prepare("SELECT 1 FROM tool_payload_backfill WHERE id = 1").get() === undefined) throw new Error("Invalid tool payload backfill cursor.");
     if (database.prepare("SELECT 1 FROM sqlite_master WHERE name IN ('model_transitions', 'project_transitions')").get() !== undefined) throw new Error("Legacy transition tables remain.");
     const readRevision = (database.prepare("PRAGMA table_info(threads)").all() as Array<{
       name: string; type: string; notnull: number; dflt_value: string | null;
@@ -556,6 +581,7 @@ export function validateWebStorageShape(database: DatabaseSync): void {
       ["threads_by_project", ["project_id", "archived_at", "updated_at", "id"]],
       ["external_conversations_one_per_project", ["project_id"]],
       ["external_conversations_by_source", ["source_id", "last_seen_at"]],
+      ["tool_payload_refs_by_digest", ["digest"]],
     ] as const) assertIndex(database, index, expected);
     const bindingIndex = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'external_conversations_one_per_project'")
       .get() as { sql: string } | undefined;
@@ -588,6 +614,7 @@ export function validateWebStorageShape(database: DatabaseSync): void {
       ["external_conversations", "source_id", "agents", "CASCADE"],
       ["external_conversations", "project_id", "projects", "SET NULL"],
       ["external_tool_operations", "source_id", "agents", "CASCADE"],
+      ["tool_payload_refs", "message_id", "messages", "CASCADE"],
     ] as const) {
       const keys = database.prepare(`PRAGMA foreign_key_list(${table})`).all() as Array<{
         from: string; table: string; to: string; on_delete: string;
