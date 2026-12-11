@@ -372,10 +372,16 @@ trust model:
 - **Build tool.** The same pnpm rules apply to the move and to in-place
   updates. A host pnpm counts only at three fixed paths (next to the
   updater's real Node, `/opt/homebrew/bin`, `/usr/local/bin`) and only with
-  the pinned major version, at or above the pinned version; Corepack and
-  version-manager shims there (volta, asdf, mise, proto) are recognized
-  without being run and ignored, because running one can download a pnpm by
-  itself. Only an exact release pin (`pnpm@X.Y.Z`) is accepted; a prerelease,
+  the pinned major version, at or above the pinned version. Corepack and
+  version-manager shims there are recognized without being run and ignored,
+  because running one can download a pnpm by itself. Recognition is a fixed
+  list: a real path through a `corepack`, `.volta`, `.asdf`, `.proto` or
+  `shims` directory; a file named `corepack`, `volta`, `volta-shim`, `asdf`,
+  `mise`, `rtx` or `proto`; or a `#!` script whose interpreter line, or (for
+  a non-Node script) first 4 KiB, names one of those managers. A custom
+  wrapper outside that list is probed like any pnpm (run once with
+  `--version`). The check errs toward rejection, which only means the
+  updater uses its own copy instead. Only an exact release pin (`pnpm@X.Y.Z`) is accepted; a prerelease,
   range or tag is refused before anything stops. The build's environment
   never inherits the owner's `PATH`. Otherwise the updater
   provisions exactly the pin: `npm pack` through the npm beside its Node,
@@ -391,13 +397,20 @@ trust model:
   pinned version with a known entrypoint refuse the whole package. The
   verified tree is published atomically as
   `tools/pnpm-<version>-<sha512>/` and compared with its kept tarball before
-  every reuse: each file is opened without following links and must be an
+  every reuse: each file is opened without following links and without
+  blocking (a FIFO or device there is refused, not waited on) and must be an
   owner-only regular file with one link and exactly the tarball's size
   before its bytes are compared. npm's output and debug logs are not kept. The build's `PATH`
   starts with a private directory holding only a `pnpm` launcher for the
-  selected tool, named in `MONO_AGENT_PNPM_LAUNCHER` so the root build keeps
-  it ahead of Node's directory; the recursive build and every package
-  script's `pnpm` therefore run the selected tool. Status and
+  selected tool, named in `MONO_AGENT_PNPM_LAUNCHER`. pnpm prepends its own
+  directories before the root build script runs, so that script moves the
+  launcher directory back to the front of every build child's `PATH`, ahead
+  of Node's directory and anything else holding a `pnpm`: the recursive
+  build and every package script's `pnpm` (including the web console's
+  `pnpm --dir webapp ...`) run the selected tool. A target whose own
+  `scripts/build-with-provenance.mjs` predates this is not a supported
+  path: update targets are always newer than the installed release, which
+  already carries it. Status and
   admission only report what will happen; the CLI and console never
   download. Under the internal fixture account home, nothing is downloaded:
   only a fixture-local tarball, through the same verifier.

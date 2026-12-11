@@ -898,7 +898,7 @@ async function main() {
   if (consolePort === 0 || agentApiPort === 0 || stoppedAgentApiPort === 0) fail("could not choose loopback ports");
 
   const { resolveGitExecutable } = await import(dist("service/update/git.js"));
-  const { DEFAULT_HOST_PNPM_PROBE, fixturePnpmTarball, hostPnpmCandidates, selectHostPnpm } = await import(dist("service/update/pnpm-toolchain.js"));
+  const { fixturePnpmTarball, hostPnpmCandidates, probeHostPnpm, selectHostPnpm } = await import(dist("service/update/pnpm-toolchain.js"));
   const { compareSemver } = await import(dist("service/update/semver.js"));
   const git = await resolveGitExecutable();
   if (git === undefined) fail("no trusted git executable");
@@ -913,11 +913,10 @@ async function main() {
   }
   const tools = { pnpm: hostPnpm.argv, pnpmVersion: hostPnpm.version };
   const hostVersions = [];
+  // The updater's own shim-aware probe: a Corepack or version-manager shim is never run.
   for (const candidate of hostPnpmCandidates(node)) {
-    const resolved = await DEFAULT_HOST_PNPM_PROBE.resolve(candidate);
-    if (resolved === undefined || !await DEFAULT_HOST_PNPM_PROBE.trusted(resolved)) continue;
-    const version = await DEFAULT_HOST_PNPM_PROBE.version(await DEFAULT_HOST_PNPM_PROBE.isScript(resolved) ? [node, resolved] : [resolved], node);
-    if (version !== undefined && !hostVersions.includes(version)) hostVersions.push(version);
+    const probed = await probeHostPnpm(candidate, node);
+    if (typeof probed === "object" && !hostVersions.includes(probed.version)) hostVersions.push(probed.version);
   }
   const pnpmSource = hostPnpmPackage(hostPnpm.argv);
   if ("reason" in pnpmSource) fail(`the fixture pnpm tarball cannot be made: ${pnpmSource.reason}`);

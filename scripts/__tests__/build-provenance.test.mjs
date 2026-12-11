@@ -428,14 +428,24 @@ describe("provenance build lifecycle", () => {
     expect(prependNodeToPath("/node", "", "linux")).toBe("/node");
   });
 
-  it("keeps the updater's pnpm launcher directory ahead of Node only when it already leads PATH", () => {
+  it("moves the updater's pnpm launcher directory to the front of the child PATH, ahead of Node", () => {
     const launcher = "/home/example/.mono-agent/updates/tools/.launcher-op-1";
-    expect(buildChildPath("/node/bin", `${launcher}:/node/bin:/usr/bin`, launcher, "darwin")).toBe(`${launcher}:/node/bin:/node/bin:/usr/bin`);
-    // Named but not first, relative, or absent: Node first as before, nothing added.
-    expect(buildChildPath("/node/bin", `/usr/bin:${launcher}`, launcher, "darwin")).toBe(`/node/bin:/usr/bin:${launcher}`);
-    expect(buildChildPath("/node/bin", "launcher:/usr/bin", "launcher", "linux")).toBe("/node/bin:launcher:/usr/bin");
+    const exists = (path) => path === launcher;
+    const lifecycle = `/work/node_modules/.bin:/opt/pnpm/dist/node-gyp-bin:${launcher}:/node/bin:/usr/bin`;
+    // What pnpm's lifecycle hands the root build script: its own directories first.
+    expect(buildChildPath("/node/bin", lifecycle, launcher, "darwin", exists))
+      .toBe(`${launcher}:/node/bin:/work/node_modules/.bin:/opt/pnpm/dist/node-gyp-bin:/node/bin:/usr/bin`);
+    expect(buildChildPath("/node/bin", `${launcher}:/node/bin:/usr/bin`, launcher, "linux", exists)).toBe(`${launcher}:/node/bin:/node/bin:/usr/bin`);
+    // Dropped from PATH: inserted again.
+    expect(buildChildPath("/node/bin", "/usr/bin", launcher, "darwin", exists)).toBe(`${launcher}:/node/bin:/usr/bin`);
+    expect(buildChildPath("/node/bin", undefined, launcher, "darwin", exists)).toBe(`${launcher}:/node/bin`);
+    // Missing directory, relative, unnormalized or absent: Node first as before, nothing else added.
+    expect(buildChildPath("/node/bin", `/usr/bin:${launcher}`, launcher, "darwin", () => false)).toBe(`/node/bin:/usr/bin:${launcher}`);
+    expect(buildChildPath("/node/bin", "launcher:/usr/bin", "launcher", "linux", () => true)).toBe("/node/bin:launcher:/usr/bin");
+    expect(buildChildPath("/node/bin", "/usr/bin", "/home/example/../x", "linux", () => true)).toBe("/node/bin:/usr/bin");
     expect(buildChildPath("/node/bin", "/usr/bin", undefined, "linux")).toBe("/node/bin:/usr/bin");
-    expect(buildChildPath("C:\\node", "C:\\launcher;C:\\tools", "C:\\launcher", "win32")).toBe("C:\\node;C:\\launcher;C:\\tools");
+    expect(buildChildPath("/node/bin", "/usr/bin", "/definitely/not/a/launcher-directory", "linux")).toBe("/node/bin:/usr/bin");
+    expect(buildChildPath("C:\\node", "C:\\launcher;C:\\tools", "C:\\launcher", "win32", () => true)).toBe("C:\\node;C:\\launcher;C:\\tools");
   });
 
   it("executes a validated Windows npm_execpath with the exact Node runtime", () => {

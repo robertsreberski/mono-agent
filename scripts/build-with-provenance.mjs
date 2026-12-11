@@ -36,7 +36,8 @@ const MAX_EXECUTABLE_PATH_LENGTH = 4096;
 const MAX_PATH_ENV_LENGTH = 128 * 1024;
 const MAX_PATH_ENTRIES = 1024;
 const WINDOWS_RESERVED_BASENAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)$/iu;
-const BUILD_COMMANDS = Object.freeze([
+/** The workspace build the root `pnpm run build` runs (exported for the lifecycle test). */
+export const BUILD_COMMANDS = Object.freeze([
   ["pnpm", ["-r", "--sort", "run", "build"]],
 ]);
 const WINDOWS_PNPM_ARGUMENTS = new Set([
@@ -103,23 +104,38 @@ function finalizeRequiredExecutables(repo) {
 }
 
 /**
- * Set by the host updater to the FIRST PATH directory, which holds only a
- * `pnpm` launcher for the pnpm it selected. The build keeps that directory
- * first so the recursive build and every package script's bare `pnpm` run
- * the same tool instead of a pnpm that happens to sit beside Node.
+ * Set by the host updater to a private directory holding only a `pnpm`
+ * launcher for the pnpm it selected. pnpm's own lifecycle prepends
+ * directories (`node_modules/.bin`, its node-gyp-bin) before this script
+ * runs, so the build moves that directory back to the very front, ahead of
+ * Node's directory and anything else that could hold a `pnpm`: the recursive
+ * build and every package script's bare `pnpm` (including nested `pnpm
+ * --dir webapp ...` calls) then run the same tool instead of a pnpm that
+ * happens to sit beside Node.
  */
 export const PNPM_LAUNCHER_ENV = "MONO_AGENT_PNPM_LAUNCHER";
 
+function isExistingDirectory(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * PATH for build children: the exact Node first, except that the updater's
- * pnpm launcher directory stays ahead of it when the environment names it
- * and it already is the first PATH entry (nothing is ever added to PATH).
+ * pnpm launcher directory, when the environment names an existing absolute
+ * directory, goes first and Node second, wherever the launcher sat before
+ * (or if pnpm dropped it). Without the variable, nothing but Node is added.
  */
-export function buildChildPath(nodeBin, currentPath, launcher, platform = process.platform) {
-  if (platform !== "win32" && typeof launcher === "string" && typeof currentPath === "string"
-    && normalizeSafePosixAbsolutePath(launcher) === launcher) {
-    const entries = currentPath.split(":");
-    if (entries[0] === launcher) return [launcher, nodeBin, ...entries.slice(1)].join(":");
+export function buildChildPath(nodeBin, currentPath, launcher, platform = process.platform, isDirectory = isExistingDirectory) {
+  if (platform !== "win32" && typeof launcher === "string"
+    && normalizeSafePosixAbsolutePath(launcher) === launcher && isDirectory(launcher)) {
+    const rest = typeof currentPath === "string" && currentPath.length > 0
+      ? currentPath.split(":").filter((entry) => entry !== launcher)
+      : [];
+    return [launcher, nodeBin, ...rest].join(":");
   }
   return prependNodeToPath(nodeBin, currentPath, platform);
 }

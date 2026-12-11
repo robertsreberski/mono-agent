@@ -194,17 +194,32 @@ export async function selectHostPnpm(
   const found: string[] = [];
   let shims = false;
   for (const candidate of candidates) {
-    const resolved = await probe.resolve(candidate);
-    if (resolved === undefined || !await probe.trusted(resolved)) continue;
-    // Recognized before anything runs: a shim's `--version` may itself download a pnpm.
-    if (await probe.shim?.(resolved) === true) { shims = true; continue; }
-    const argv = await probe.isScript(resolved) ? [node, resolved] : [resolved];
-    const version = await probe.version(argv, node);
-    if (version === undefined) continue;
-    if (isCompatiblePnpm(version, pinned)) return { argv, version };
-    if (!found.includes(version)) found.push(version);
+    const probed = await probeHostPnpm(candidate, node, probe);
+    if (probed === "shim") { shims = true; continue; }
+    if (probed === undefined) continue;
+    if (isCompatiblePnpm(probed.version, pinned)) return probed;
+    if (!found.includes(probed.version)) found.push(probed.version);
   }
   return shims ? { found, shims: true } : { found };
+}
+
+/**
+ * One fixed candidate: absent or untrusted → undefined; a package-manager
+ * shim → "shim", recognized before anything runs (a shim's `--version` may
+ * itself download a pnpm); otherwise its argv and the version it reports.
+ * Every caller that asks a host pnpm for its version goes through this.
+ */
+export async function probeHostPnpm(
+  candidate: string,
+  node: string,
+  probe: HostPnpmProbe = DEFAULT_HOST_PNPM_PROBE,
+): Promise<{ readonly argv: readonly string[]; readonly version: string } | "shim" | undefined> {
+  const resolved = await probe.resolve(candidate);
+  if (resolved === undefined || !await probe.trusted(resolved)) return undefined;
+  if (await probe.shim?.(resolved) === true) return "shim";
+  const argv = await probe.isScript(resolved) ? [node, resolved] : [resolved];
+  const version = await probe.version(argv, node);
+  return version === undefined ? undefined : { argv, version };
 }
 
 /**
@@ -460,8 +475,16 @@ async function readFixtureTarball(paths: UpdatePaths, version: string): Promise<
   return await readBoundedFile(path, "the fixture pnpm tarball");
 }
 
+/**
+ * Every cached or probed file is opened read-only, without following a final
+ * link and without blocking: a FIFO or device planted in a cache opens at
+ * once and is then refused by the type check on the handle, instead of
+ * hanging the updater in open(2).
+ */
+const READ_NO_FOLLOW = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
+
 async function readBoundedFile(path: string, what: string): Promise<Buffer> {
-  const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  const handle = await open(path, READ_NO_FOLLOW);
   try {
     const details = await handle.stat();
     if (!details.isFile() || details.size > MAX_TARBALL_BYTES) throw new PnpmToolchainError("tool-unavailable", `${capitalize(what)} is not a regular file of a plausible size.`);
@@ -659,7 +682,7 @@ function printable(text: string): string {
  * damaged cache can never make a reader load more than the tarball implies.
  */
 async function readOwnedFile(path: string, limit: { readonly size?: number; readonly maxBytes?: number }): Promise<Buffer | string> {
-  const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW).catch(() => undefined);
+  const handle = await open(path, READ_NO_FOLLOW).catch(() => undefined);
   if (handle === undefined) return "cannot be opened without following links";
   try {
     const details = await handle.stat();
@@ -698,7 +721,7 @@ const MANAGER_WORDS = /\b(?:corepack|volta|asdf|mise|rtx|proto)\b/u;
  */
 export async function packageManagerShim(path: string): Promise<boolean> {
   if (path.split("/").some((segment) => MANAGER_SEGMENTS.has(segment)) || MANAGER_BINARIES.has(basename(path))) return true;
-  const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW).catch(() => undefined);
+  const handle = await open(path, READ_NO_FOLLOW).catch(() => undefined);
   if (handle === undefined) return false;
   try {
     const buffer = Buffer.alloc(4_096);
@@ -744,7 +767,7 @@ async function trustedExecutable(path: string): Promise<boolean> {
 
 async function isNodeScript(path: string): Promise<boolean> {
   if (/\.(?:c|m)?js$/u.test(path)) return true;
-  const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW).catch(() => undefined);
+  const handle = await open(path, READ_NO_FOLLOW).catch(() => undefined);
   if (handle === undefined) return false;
   try {
     const buffer = Buffer.alloc(64);

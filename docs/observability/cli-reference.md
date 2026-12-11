@@ -95,7 +95,10 @@ mono-agent update --agent personal --console  # build the target, restart only t
   version. Only three places are checked: next to the Node that runs the
   update, `/opt/homebrew/bin/pnpm` and `/usr/local/bin/pnpm` (never your
   `PATH`, shell profile or `PNPM_HOME`; a Corepack, volta, asdf or mise shim
-  in one of those places is ignored without being run). The target must pin
+  in one of those places is ignored without being run, using the fixed list in
+  [setup security](../reference/setup-security.md), and a custom wrapper
+  outside that list is run once with `--version`). Every `pnpm` call of the
+  build, including nested ones, runs the chosen pnpm. The target must pin
   an exact release (`pnpm@X.Y.Z`); a prerelease or range pin is refused.
   Otherwise the
   updater uses its own copy of exactly the pinned version under

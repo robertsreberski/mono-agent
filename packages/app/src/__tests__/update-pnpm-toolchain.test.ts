@@ -1,7 +1,9 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import process from "node:process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -10,21 +12,73 @@ import { runBoundedProcess } from "../service/update/bounded-process.js";
 import { updatePaths } from "../service/update/policy.js";
 import type { UpdatePaths } from "../service/update/policy.js";
 import {
-  adjacentNpmCli, ensurePrivatePnpm, fixturePnpmTarball, hostPnpmCandidates, isCompatiblePnpm, packageManagerShim, parsePnpmPackageManager, PnpmToolchainError,
+  adjacentNpmCli, ensurePrivatePnpm, fixturePnpmTarball, hostPnpmCandidates, isCompatiblePnpm, packageManagerShim, parsePnpmPackageManager, PnpmToolchainError, probeHostPnpm,
   privatePnpmDirectory, readPnpmTarball, removePnpmLauncher, selectHostPnpm, selectPnpm, verifyPrivatePnpm, writePnpmLauncher,
 } from "../service/update/pnpm-toolchain.js";
 import type { HostPnpmProbe, PnpmProvisionContext, ToolchainCommandRunner } from "../service/update/pnpm-toolchain.js";
 import { fakePnpmMembers, packTarball, sha512Hex } from "./fixtures/pnpm-tarball.js";
 import type { TarMember } from "./fixtures/pnpm-tarball.js";
 
-interface ProvenanceScript {
-  readonly PNPM_LAUNCHER_ENV: string;
-  runBuildCommand(command: string, args: readonly string[], options: {
-    readonly cwd: string; readonly nodeBin: string; readonly environment: Readonly<Record<string, string>>;
-  }): { readonly status: number; readonly stdout: string };
+const PROVENANCE_SCRIPT = fileURLToPath(new URL("../../../../scripts/build-with-provenance.mjs", import.meta.url));
+
+/**
+ * The real pnpm this test suite runs under (CI installs the pinned pnpm
+ * beside Node): its JavaScript entry, run with this Node, and its version.
+ */
+async function realPnpm(): Promise<{ readonly argv: readonly string[]; readonly entry: string; readonly version: string }> {
+  const candidates = [process.env.npm_execpath, join(dirname(process.execPath), "pnpm")];
+  for (const candidate of candidates) {
+    if (candidate === undefined || !/pnpm/u.test(candidate)) continue;
+    const entry = realpathSync(candidate);
+    const argv = /\.(?:c|m)?js$/u.test(entry) ? [realpathSync(process.execPath), entry] : [entry];
+    const version = spawnSync(argv[0]!, [...argv.slice(1), "--version"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: tmpdir() } }).stdout?.trim();
+    if (version !== undefined && /^\d+\.\d+\.\d+$/u.test(version)) return { argv, entry, version };
+  }
+  throw new Error("this test needs the real pnpm it runs under (npm_execpath or beside Node)");
 }
-const provenanceScript = async (): Promise<ProvenanceScript> =>
-  await import(new URL("../../../../scripts/build-with-provenance.mjs", import.meta.url).href) as ProvenanceScript;
+
+interface LifecycleRecord { readonly label: string; readonly lookup: string; readonly runner: string | null }
+
+/**
+ * A miniature of the repository's build: the root `build` script runs the
+ * real provenance script's child runner over its BUILD_COMMANDS (with this
+ * Node directory standing in for the one beside the executing Node), and the
+ * web package's build calls `pnpm --dir webapp run build` like the real one.
+ * Every script records its bare `pnpm --version` lookup and the pnpm running it.
+ */
+function lifecycleWorkspace(parent: string, nodeBin: string): { readonly root: string; records(): LifecycleRecord[]; reset(): void } {
+  const root = join(parent, "workspace");
+  const results = join(root, "records.jsonl");
+  const write = (path: string, value: unknown) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), typeof value === "string" ? value : `${JSON.stringify(value)}\n`);
+  };
+  write("package.json", { name: "lifecycle-fixture", private: true, scripts: { build: "node record.mjs top && node driver.mjs" } });
+  write("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+  write("record.mjs", [
+    `import { appendFileSync } from "node:fs";`,
+    `import { spawnSync } from "node:child_process";`,
+    `const lookup = spawnSync("/bin/sh", ["-c", "pnpm --version"], { encoding: "utf8" }).stdout.trim();`,
+    `appendFileSync(${JSON.stringify(results)}, JSON.stringify({ label: process.argv[2], lookup, runner: process.env.npm_execpath ?? null }) + "\\n");`,
+    "",
+  ].join("\n"));
+  write("driver.mjs", [
+    `import { BUILD_COMMANDS, runBuildCommand } from ${JSON.stringify(pathToFileURL(PROVENANCE_SCRIPT).href)};`,
+    `for (const [command, args] of BUILD_COMMANDS) {`,
+    `  const result = runBuildCommand(command, args, { cwd: process.cwd(), stdio: "inherit", nodeBin: ${JSON.stringify(nodeBin)} });`,
+    `  if (result.status !== 0) process.exit(result.status);`,
+    `}`,
+    "",
+  ].join("\n"));
+  write("packages/app/package.json", { name: "app", private: true, scripts: { build: "node ../../record.mjs app" } });
+  write("packages/web/package.json", { name: "web", private: true, dependencies: { app: "workspace:*" }, scripts: { build: "node ../../record.mjs web && pnpm --dir webapp run build" } });
+  write("packages/web/webapp/package.json", { name: "webapp", private: true, scripts: { build: "node ../../../record.mjs webapp" } });
+  return {
+    root,
+    records: () => (existsSync(results) ? readFileSync(results, "utf8").trim().split("\n").map((line) => JSON.parse(line) as LifecycleRecord) : []),
+    reset: () => rmSync(results, { force: true }),
+  };
+}
 
 const roots: string[] = [];
 afterEach(() => {
@@ -170,6 +224,9 @@ describe("host pnpm selection", () => {
     const candidates = [join(h.root, "bin", "pnpm"), wrapper, asdf, join(shims, "pnpm")];
     expect(await selectHostPnpm(candidates, "11.18.0", realpathSync(process.execPath))).toEqual({ found: [], shims: true });
     expect(await selectHostPnpm([...candidates, genuine], "11.18.0", realpathSync(process.execPath))).toEqual({ argv: [genuine], version: "11.20.0" });
+    // The same per-candidate probe the fixture harness uses to list host versions.
+    for (const candidate of candidates) expect(await probeHostPnpm(candidate, realpathSync(process.execPath))).toBe("shim");
+    expect(await probeHostPnpm(genuine, realpathSync(process.execPath))).toEqual({ argv: [genuine], version: "11.20.0" });
     expect(existsSync(ran)).toBe(false);
     // pnpm's own CommonJS entry mentions Corepack in a comment; it is judged by its path, not its text.
     const own = join(h.root, "lib", "node_modules", "pnpm", "bin", "pnpm.cjs");
@@ -288,6 +345,25 @@ describe("private pnpm provisioning (runner only)", () => {
     expect(await verifyPrivatePnpm(directory, PIN, h.node)).toEqual({ reason: "an unexpected entry is present" });
   });
 
+  it("refuses a FIFO planted in the cache promptly instead of blocking on open", async () => {
+    const h = host();
+    await ensurePrivatePnpm(PIN, provision(h, fakeNpm(GOOD, [])));
+    const directory = privatePnpmDirectory(h.paths, PIN);
+    const tarball = join(directory, "pnpm.tgz");
+    rmSync(tarball);
+    // A FIFO with no writer: a blocking open(2) would never return.
+    expect(spawnSync("mkfifo", ["-m", "600", tarball]).status).toBe(0);
+    const started = Date.now();
+    expect(await verifyPrivatePnpm(directory, PIN, h.node)).toEqual({ reason: "the kept tarball is not an owner-private regular file" });
+    const file = join(directory, "package", "dist", "pnpm.mjs");
+    rmSync(tarball);
+    writeFileSync(tarball, GOOD, { mode: 0o600 });
+    rmSync(file);
+    expect(spawnSync("mkfifo", ["-m", "600", file]).status).toBe(0);
+    expect(await verifyPrivatePnpm(directory, PIN, h.node)).toEqual({ reason: "an unexpected entry is present" });
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 15_000);
+
   it("verifies the tarball against the TARGET's pinned sha512 before extracting anything", async () => {
     const h = host();
     const other = packTarball(fakePnpmMembers("11.20.0", { extra: [{ path: "package/README.md", data: "substituted\n" }] }));
@@ -390,23 +466,33 @@ describe("the build PATH's pnpm launcher", () => {
     expect(existsSync(launcher)).toBe(false);
   });
 
-  it("keeps the selected pnpm through the real root build script, even with another pnpm beside Node", async () => {
+  it("keeps the selected pnpm through a real `pnpm run build` lifecycle, even with another pnpm beside Node", async () => {
     const h = host();
-    // The Node directory the provenance script prepends holds a different pnpm.
-    const decoy = join(h.root, "runtime", "bin", "pnpm");
-    writeFileSync(decoy, "#!/bin/sh\necho 9.0.0\n", { mode: 0o755 });
-    const argv = await ensurePrivatePnpm(PIN, provision(h, fakeNpm(GOOD, [])));
-    const launcher = await writePnpmLauncher(h.paths, "op-0123456789", argv);
-    const env = buildChildEnvironment({ tools: { node: h.node } }, h.home, launcher);
-    const script = await provenanceScript();
-    expect(PNPM_LAUNCHER_ENV).toBe(script.PNPM_LAUNCHER_ENV);
-    // Exactly the recursive build command the root build runs, through its own child runner.
-    const recursive = script.runBuildCommand("pnpm", ["-r", "--sort", "run", "build"], { cwd: h.root, nodeBin: join(h.root, "runtime", "bin"), environment: env });
-    expect(recursive).toMatchObject({ status: 0, stdout: "top:11.20.0\nnested:11.20.0\n" });
-    // Without the updater's launcher variable the same PATH puts Node's pnpm first (what the harness caught).
+    const real = await realPnpm();
+    // The Node directory holds a different pnpm (what the fixture harness caught running nested builds).
+    writeFileSync(join(h.root, "runtime", "bin", "pnpm"), "#!/bin/sh\necho 9.0.0\n", { mode: 0o755 });
+    const workspace = lifecycleWorkspace(h.root, join(h.root, "runtime", "bin"));
+    const launcher = await writePnpmLauncher(h.paths, "op-0123456789", real.argv);
+    const env: Record<string, string> = { ...buildChildEnvironment({ tools: { node: h.node } }, h.home, launcher), npm_config_update_notifier: "false" };
+    // Exactly what the runner starts: the selected pnpm's `run build` with the build environment.
+    const run = (environment: Record<string, string>) => spawnSync(real.argv[0]!, [...real.argv.slice(1), "run", "build"], {
+      cwd: workspace.root, env: environment, encoding: "utf8", timeout: 60_000,
+    });
+    const built = run(env);
+    expect(built.status, built.stderr + built.stdout).toBe(0);
+    const records = workspace.records();
+    expect(records.map((record) => record.label)).toEqual(["top", "app", "web", "webapp"]);
+    // The root script's, the recursive build's, the web build's and its webapp's bare `pnpm`.
+    for (const record of records) expect(record, record.label).toMatchObject({ lookup: real.version });
+    for (const record of records.slice(1)) expect(record.runner, record.label).toBe(real.entry);
+    // Control: without the launcher variable the provenance script runs Node's pnpm for the recursive build.
+    workspace.reset();
     const { [PNPM_LAUNCHER_ENV]: _launcher, ...withoutVariable } = env;
-    expect(script.runBuildCommand("pnpm", ["--version"], { cwd: h.root, nodeBin: join(h.root, "runtime", "bin"), environment: withoutVariable }).stdout.trim()).toBe("9.0.0");
-  });
+    const bypassed = run(withoutVariable);
+    expect(bypassed.status).toBe(0);
+    expect(bypassed.stdout).toContain("9.0.0");
+    expect(workspace.records().map((record) => record.label)).toEqual(["top"]);
+  }, 120_000);
 
   it("refuses a relative or control-character argv", async () => {
     const h = host();
