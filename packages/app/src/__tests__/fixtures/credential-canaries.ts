@@ -8,7 +8,10 @@ import { scrubRunnerLogMessage } from "../../service/update/apply-runner-log.js"
  * hex token). None may
  * reach any updater-owned sink: the runner log, the journal, CLI text or JSON.
  */
-export const CANARIES = ["AUTHCANARY1", "PASSCANARY2", "TOKENCANARY3", "s3cretCANARY4", "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432"] as const;
+/** An unlabeled 40-character lowercase hex credential (looks like a commit SHA); low-entropy so secret scanners do not flag the fixture. */
+const HEX_CANARY = "cafe".repeat(10);
+
+export const CANARIES = ["AUTHCANARY1", "PASSCANARY2", "s3cretCANARY4", HEX_CANARY, "TOKENCANARY3"] as const;
 
 export const CANARY_OUTPUT = {
   stdout: [
@@ -23,7 +26,7 @@ export const CANARY_OUTPUT = {
     "ser:s3cretCANARY4@registry.example.invalid/pnpm",
     // An unlabeled 40-character lowercase hex credential (looks like a commit SHA).
     "npm error code E401",
-    "npm error Unable to authenticate, your authentication token seems to be invalid: 9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+    `npm error Unable to authenticate, your authentication token seems to be invalid: ${HEX_CANARY}`,
   ].join("\n"),
 };
 
