@@ -155,6 +155,11 @@ describe("AskUser web form", () => {
     const announcement = within(card).getByRole("status");
     expect(await within(announcement).findByRole("heading", { name: "Input required" })).toBeVisible();
     expect(card).toHaveClass("is-pending");
+    // The heading commits first while the context still shows the plain message from the tool
+    // args: assistant-ui's TextMessagePartProvider publishes its new text from a passive effect,
+    // so the snapshot's Markdown lands one render later. Wait for that render, not the heading,
+    // before reading the structure, so the negative checks below run against the formatted text.
+    expect(await within(card).findByText("fictional cache", { selector: ".ask-user-context p strong" })).toBeVisible();
     expect(card.querySelector(".ask-user-context p strong")).toHaveTextContent("fictional cache");
     expect(card.querySelectorAll(".ask-user-context ul li")).toHaveLength(2);
     expect(card.querySelectorAll(".ask-user-context ol li")).toHaveLength(2);
