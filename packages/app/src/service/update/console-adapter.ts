@@ -627,6 +627,14 @@ export function toWebHostUpdateStatus(status: HostUpdateStatus): WebHostUpdateSt
       : availability.state === "up-to-date" || availability.state === "available" ? { state: availability.state }
         : { state: availability.state, reason: availability.reason, message: availability.message },
     changes: status.changes === null ? null : toWebChanges(status.changes),
+    ...(status.behind === undefined ? {} : { behind: {
+      ...(status.behind.commits === undefined ? {} : { commits: status.behind.commits }),
+      ...(status.behind.releases === undefined ? {} : { releases: status.behind.releases }),
+    } }),
+    ...(status.highlights === undefined ? {} : { highlights: {
+      releases: status.highlights.releases.map((release) => ({ version: release.version, entries: [...release.entries] })),
+      truncated: status.highlights.truncated,
+    } }),
     rollout: {
       targetBuilt: status.rollout.targetBuilt,
       restart: {

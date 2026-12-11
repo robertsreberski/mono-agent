@@ -1417,12 +1417,20 @@ it.each([390, 1440])("separates Updates service titles and supporting text from 
     const row = title.closest(".host-update-service")!;
     expect(getComputedStyle(title).fontSize).toBe(width <= 900 ? "13px" : "12px");
     expect(getComputedStyle(title).fontWeight).toBe("650");
-    for (const selector of [".host-update-service-state", ".host-update-service-build"]) {
-      const supporting = getComputedStyle(row.querySelector(selector)!);
-      expect(supporting.fontSize).toBe("11px");
-      expect(supporting.fontWeight).toBe("400");
-    }
-    const fact = getComputedStyle(document.querySelector(".host-update-fact dd")!);
+    // The running build is supporting text; the state is a compact pill beside the title.
+    const build = getComputedStyle(row.querySelector(".host-update-service-build")!);
+    expect(build.fontSize).toBe("11px");
+    expect(build.fontWeight).toBe("400");
+    const pill = row.querySelector<HTMLElement>(".host-update-pill")!;
+    expect(pill).toHaveTextContent("Older build");
+    expect(getComputedStyle(pill).fontSize).toBe("10.5px");
+    expect(getComputedStyle(pill).fontWeight).toBe("700");
+    // The install's facts are collapsed until asked for, then read as facts.
+    const details = screen.getByText("Install details").closest("details")!;
+    expect(details.open).toBe(false);
+    fireEvent.click(screen.getByText("Install details"));
+    await vi.waitFor(() => { expect(details.open).toBe(true); });
+    const fact = getComputedStyle(details.querySelector(".host-update-fact dd")!);
     expect(fact.fontSize).toBe("12px");
     expect(fact.fontWeight).toBe("600");
   } finally { read.mockRestore(); resetHostUpdateState(); }

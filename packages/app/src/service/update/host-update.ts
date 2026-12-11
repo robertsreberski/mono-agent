@@ -12,6 +12,7 @@ import { readUpdateHold } from "./apply-hold.js";
 import { readApplyJournal } from "./apply-journal.js";
 import { computeUpdateCheck, resolveApprovedUpstream, UpdateCheckFailure } from "./check.js";
 import type { UpstreamResolution } from "./check.js";
+import { projectBehind, projectHighlights } from "./changelog-highlights.js";
 import { scrubCredentials } from "./diagnostic-scrub.js";
 import { fixtureCheckoutRefusal, fixtureEndpointRefusal } from "./fixture-checkout.js";
 import { isProvenEnded, probeLaunchdLabelStrict, UPDATER_LAUNCHD_LABEL } from "./apply-updater.js";
@@ -77,6 +78,7 @@ import type {
   UpdateChannel,
   UpdateCheckError,
   UpdateCheckErrorCode,
+  UpdateCheckResult,
   UpdateStaleReason,
 } from "./types.js";
 import { sanitizeUntrustedText } from "./untrusted-text.js";
@@ -457,6 +459,8 @@ export async function readHostUpdateStatus(
     relation: comparable ? projectRelation(result.relation) : null,
     availability,
     changes: comparable && availability !== null ? projectChanges(result.changes, availability, target?.ref ?? null) : null,
+    // What an available target brings and how far behind the install is: only for the current comparison.
+    ...(comparable && availability?.state === "available" ? projectOffer(result) : {}),
     rollout: rolloutFor(targetBuilt, services),
     inventory: inventory.platform,
     services,
@@ -631,6 +635,15 @@ function sameSourceBuild(
   if (running.commit !== commit) return false;
   if (running.sourceState === undefined || sourceState === "dirty") return null;
   return running.sourceState === "clean";
+}
+
+function projectOffer(result: UpdateCheckResult): Pick<HostUpdateStatus, "behind" | "highlights"> {
+  const behind = projectBehind(result.behind);
+  const highlights = result.highlights === undefined ? undefined : projectHighlights(result.highlights);
+  return {
+    ...(behind === undefined ? {} : { behind }),
+    ...(highlights === undefined ? {} : { highlights }),
+  };
 }
 
 export function rolloutFor(targetBuilt: boolean | null, services: readonly UpdateServiceEntry[]): UpdateRollout {

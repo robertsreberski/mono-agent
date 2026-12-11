@@ -1558,6 +1558,18 @@ export type WebHostUpdateChanges =
     readonly text: string; readonly truncated: boolean;
   }
   | { readonly kind: "unavailable"; readonly code: string; readonly reason: string };
+/**
+ * Newsworthy changes between the installed build and the target: the
+ * user-facing CHANGELOG entries present at the target but not at the
+ * installed build, grouped by release (`unreleased` for entries not yet in a
+ * release). Untrusted plain text, bounded; render as text. Absent on older
+ * hosts and where the host cannot read both CHANGELOGs (npm installs).
+ */
+export interface WebHostUpdateHighlights {
+  readonly releases: readonly { readonly version: string; readonly entries: readonly string[] }[];
+  /** Entries were left out to keep the list bounded. */
+  readonly truncated: boolean;
+}
 export type WebHostUpdateRunningBuild =
   | { readonly state: "unknown"; readonly reason: "build_identity_unavailable" | "not_running" | "no_live_source" | "ambiguous_source" }
   | {
@@ -1588,6 +1600,15 @@ export interface WebHostUpdateStatus {
   readonly relation: WebHostUpdateRelation | null;
   readonly availability: WebHostUpdateAvailability | null;
   readonly changes: WebHostUpdateChanges | null;
+  /**
+   * How far the install is behind an available target (source checkouts
+   * only): commits to a stable release tag, and releases the target's
+   * CHANGELOG lists newer than the installed build's version. Each part is
+   * absent when the host cannot say it; the whole field on older hosts.
+   */
+  readonly behind?: { readonly commits?: number; readonly releases?: number };
+  /** What the target brings; see {@link WebHostUpdateHighlights}. */
+  readonly highlights?: WebHostUpdateHighlights;
   readonly rollout: {
     readonly targetBuilt: boolean | null;
     readonly restart: {
@@ -1719,7 +1740,54 @@ export type WebHostUpdateServiceProgress = {
    * It is left untouched, and the owner must repair it on the host.
    */
   readonly state: "pending" | "restarting" | "new" | "failed" | "not-running" | "on-target" | "skipped-managed-elsewhere" | "skipped-changed" | "needs-repair";
+  /** When the row entered its current state or sub-step (host clock). Absent on older hosts. */
+  readonly since?: string;
+  /** While `restarting`: what the restart is doing now (advisory). Absent on older hosts. */
+  readonly step?: WebHostUpdateServiceStep;
 };
+
+/**
+ * A service restart's current sub-step. Agents: `verifying-runtime` →
+ * `replacing` → `waiting-ready` → `verifying`; the console: `staging` →
+ * `stopping` → `publishing` → `launching` → `waiting-ready` → `verifying`.
+ * A browser shows a code it does not know as generic text.
+ */
+export type WebHostUpdateServiceStep =
+  | "verifying-runtime" | "replacing" | "staging" | "stopping" | "publishing" | "launching" | "waiting-ready" | "verifying";
+
+/**
+ * One part of an update, in order: `prepare` (admission until the updater
+ * runs), `clone` (a move only), `build`, `preflight` (every service checked
+ * and the target staged before anything stops), `agents` and `console`.
+ * `completed`/`total` count the segment's own steps (`preflight` in
+ * thousandths when detailed); `total` is null when the host cannot say.
+ */
+export interface WebHostUpdateSegment {
+  readonly id: "prepare" | "clone" | "build" | "preflight" | "agents" | "console";
+  readonly state: "pending" | "active" | "done" | "skipped" | "failed";
+  readonly completed: number;
+  readonly total: number | null;
+  readonly startedAt?: string;
+  readonly endedAt?: string;
+}
+
+/** What the update is doing now. A browser shows a code it does not know as generic text. */
+export type WebHostUpdateStepCode =
+  | "preparing" | "creating-clone" | "verifying-plan" | "holding" | "checking-out" | "installing" | "building" | "attesting"
+  | "checking-services" | "inspecting" | "validating" | "staging" | "restarting-agents" | "replacing-console" | "finishing";
+
+/**
+ * Determinate progress: segments by step count (no time estimate). The
+ * journal is the source; `detailed` says the host also had its runner's
+ * advisory sub-steps (preflight counts, restart sub-steps). Absent on older
+ * hosts: show the coarse `stage` instead.
+ */
+export interface WebHostUpdateProgress {
+  readonly phase: WebHostUpdateSegment["id"] | "finishing" | "done";
+  readonly segments: readonly WebHostUpdateSegment[];
+  readonly step?: { readonly code: WebHostUpdateStepCode; readonly since: string; readonly completed?: number; readonly total?: number };
+  readonly detailed: boolean;
+}
 
 export interface WebHostUpdateOperation {
   readonly operationId: string;
@@ -1727,6 +1795,10 @@ export interface WebHostUpdateOperation {
   readonly kind?: "update" | "move";
   readonly target: { readonly channel: WebHostUpdateChannel; readonly commit: string; readonly version?: string };
   readonly updatedAt: string;
+  /** When the operation was admitted (host clock). Absent on older hosts. */
+  readonly startedAt?: string;
+  /** Segmented progress; absent on older hosts. `stage` keeps its meaning. */
+  readonly progress?: WebHostUpdateProgress;
   /**
    * A move only: its confirmation revision (as `apply.resumeTarget.revision`).
    * It changes on every host transition, including one between two polls

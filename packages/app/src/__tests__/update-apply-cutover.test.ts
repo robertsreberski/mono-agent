@@ -16,6 +16,9 @@ import type { OwnershipReproof } from "../service/update/apply-cutover-lifecycle
 import { APPLY_JOURNAL_SCHEMA, applyRetryLabels, parseApplyJournal, withApplyService } from "../service/update/apply-journal.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyPlan, ApplySelection } from "../service/update/apply-plan.js";
+import { createApplyProgressReporter } from "../service/update/apply-progress.js";
+import type { ApplyProgressSink } from "../service/update/apply-progress.js";
+import { updatePaths } from "../service/update/policy.js";
 
 // Fictional fleet: three agents and the console; every path is under the example home.
 const TARGET = "c".repeat(40);
@@ -125,6 +128,108 @@ function fakeFleet(p: ApplyPlan, options: {
 }
 
 const stateOf = (journal: ApplyJournal, id: string) => journal.services.find((service) => service.id === id)?.state;
+
+describe("apply cutover — advisory progress", () => {
+  const recorder = () => {
+    const events: string[] = [];
+    const sink: ApplyProgressSink = {
+      step: (code, completed, total) => { events.push(`step ${code}${completed === undefined ? "" : ` ${String(completed)}/${String(total)}`}`); },
+      count: (completed, total) => { events.push(`count ${String(completed)}/${String(total)}`); },
+      runtime: (phase) => { events.push(`runtime ${phase}`); },
+      service: (label, step) => { events.push(`${label === WEB ? "console" : label.slice(15, 20)} ${step ?? "done"}`); },
+    };
+    return { events, sink };
+  };
+
+  it("reports the preflight, each agent's sub-steps and the console in order, and logs preflight timings", async () => {
+    const fleet = fakeFleet(plan({ agents: [ALPHA, BRAVO], console: true }));
+    const { events, sink } = recorder();
+    const notes: string[] = [];
+    const restart = fleet.deps.restartAgent;
+    const result = await runApplyCutover({
+      ...fleet.deps, progress: sink, note: (message) => { notes.push(message); },
+      stageCandidate: async (agents, progress) => {
+        progress?.closure(0, 1);
+        progress?.runtime("copy", 10, 100);
+        progress?.closure(1, 1);
+        return await fleet.deps.stageCandidate(agents);
+      },
+      restartAgent: async (agent, hooks) => {
+        hooks?.onStep?.("verifying-runtime");
+        hooks?.onStep?.("replacing");
+        hooks?.onStep?.("waiting-ready");
+        return await restart(agent, hooks);
+      },
+    });
+    expect(result).toMatchObject({ ok: true, restarted: 3 });
+    expect(events).toEqual([
+      "step inspecting 0/3", "count 1/3", "count 2/3",
+      "step validating 0/2", "count 1/2",
+      "step staging", "count 0/1", "runtime copy", "count 1/1",
+      "step restarting-agents 0/2",
+      "alpha verifying-runtime", "alpha replacing", "alpha waiting-ready", "alpha verifying", "alpha done", "count 1/2",
+      "bravo verifying-runtime", "bravo replacing", "bravo waiting-ready", "bravo verifying", "bravo done", "count 2/2",
+      "step replacing-console", "console done",
+    ]);
+    // Which part of the preflight is slow: one timing note per inspect, prepare and the staging.
+    expect(notes.filter((note) => note.startsWith("timing "))).toEqual([
+      expect.stringMatching(/^timing inspect com\.mono-agent\.alpha-0123abcd \d+ms$/u),
+      expect.stringMatching(/^timing inspect com\.mono-agent\.bravo-0123abcd \d+ms$/u),
+      expect.stringMatching(/^timing inspect console \d+ms$/u),
+      expect.stringMatching(/^timing prepare com\.mono-agent\.alpha-0123abcd \d+ms$/u),
+      expect.stringMatching(/^timing prepare com\.mono-agent\.bravo-0123abcd \d+ms$/u),
+      expect.stringMatching(/^timing stage \d+ms$/u),
+    ]);
+  });
+
+  it("a progress sink that throws changes neither the outcome nor the journal", async () => {
+    const throwing: ApplyProgressSink = {
+      step: () => { throw new Error("progress step"); }, count: () => { throw new Error("progress count"); },
+      runtime: () => { throw new Error("progress runtime"); }, service: () => { throw new Error("progress service"); },
+    };
+    const quiet = fakeFleet(plan());
+    const loud = fakeFleet(plan());
+    const expected = await runApplyCutover(quiet.deps);
+    expect(await runApplyCutover({ ...loud.deps, progress: throwing })).toEqual(expected);
+    expect(loud.journal()).toEqual(quiet.journal());
+    expect(loud.events).toEqual(quiet.events);
+  });
+
+  it("timing notes and their clock are observation only: throwing ones leave the journal and outcome of a quiet run", async () => {
+    for (const select of [plan(), plan({ agents: [ALPHA], console: false })]) {
+      const quiet = fakeFleet(select);
+      const expected = await runApplyCutover({ ...quiet.deps, note: () => undefined });
+      const throwingNote = fakeFleet(select);
+      const noted = await runApplyCutover({ ...throwingNote.deps, note: (message) => { if (message.startsWith("timing ")) throw new Error("log full"); } });
+      expect(noted).toEqual(expected);
+      expect(throwingNote.journal()).toEqual(quiet.journal());
+      expect(throwingNote.events).toEqual(quiet.events);
+      // A clock that throws on its second read (the end of the first timed step), or returns nonsense.
+      let reads = 0;
+      const throwingClock = fakeFleet(select);
+      expect(await runApplyCutover({ ...throwingClock.deps, clock: () => { reads += 1; if (reads % 2 === 0) throw new Error("clock"); return reads; } })).toEqual(expected);
+      expect(throwingClock.journal()).toEqual(quiet.journal());
+      const nanClock = fakeFleet(select);
+      const notes: string[] = [];
+      expect(await runApplyCutover({ ...nanClock.deps, clock: () => Number.NaN, note: (message) => { notes.push(message); } })).toEqual(expected);
+      expect(nanClock.journal()).toEqual(quiet.journal());
+      expect(notes.filter((note) => note.startsWith("timing "))).toEqual([]);
+    }
+    // A failing step keeps its own error: the timing note cannot replace it.
+    const failing = fakeFleet(plan(), { prepare: { [BRAVO]: "its folder is unreadable" } });
+    const quietFailing = fakeFleet(plan(), { prepare: { [BRAVO]: "its folder is unreadable" } });
+    const expected = await runApplyCutover(quietFailing.deps);
+    expect(await runApplyCutover({ ...failing.deps, note: (message) => { if (message.startsWith("timing ")) throw new Error("log full"); } })).toEqual(expected);
+    expect(failing.journal()).toEqual(quietFailing.journal());
+  });
+
+  it("a failing reporter never fails the cutover", async () => {
+    const fleet = fakeFleet(plan());
+    const reporter = createApplyProgressReporter(updatePaths("/home/example/missing"), "op-0123456789", { phase: 1, at: AT });
+    expect(await runApplyCutover({ ...fleet.deps, progress: reporter })).toEqual({ ok: true, restarted: 4, notRunning: 1, onTarget: 0 });
+    await expect(reporter.flush()).resolves.toBeUndefined();
+  });
+});
 
 describe("apply cutover — sequence", () => {
   it("restarts every selected agent sorted by label, then the console last, after a whole-cohort preflight", async () => {
@@ -701,6 +806,30 @@ describe("apply cutover — real lifecycle with a fake launchctl", () => {
     expect(capable.read).toEqual(["target-proof"]);
     const older = idle(["source-guard-1"], true);
     expect(await runApplyCutover(older.deps)).toMatchObject({ ok: false, detail: expect.stringMatching(/does not declare managed-clone-guard-1/u) });
+  });
+
+  it("reports the real lifecycle's restart sub-steps and the staged runtime's phases as advisory progress", async () => {
+    const host = fakeAgentHost(ALPHA);
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }));
+    const services: string[] = [];
+    const steps: string[] = [];
+    const progress: ApplyProgressSink = {
+      step: (code) => { steps.push(code); }, count: () => undefined, runtime: () => undefined,
+      service: (label, step) => { services.push(`${label === ALPHA ? "alpha" : label} ${step ?? "done"}`); },
+    };
+    expect(await runApplyCutover({ ...cutover.deps, progress })).toMatchObject({ ok: true, restarted: 1 });
+    expect(steps).toEqual(["inspecting", "validating", "staging", "restarting-agents"]);
+    expect(services).toEqual(["alpha verifying-runtime", "alpha replacing", "alpha waiting-ready", "alpha verifying", "alpha done"]);
+  });
+
+  it("a throwing per-closure staging timing note never fails the real staging", async () => {
+    const host = fakeAgentHost(ALPHA);
+    const notes: string[] = [];
+    const cutover = realLifecycleCutover(host, plan({ agents: [ALPHA], console: false }), {
+      note: (message) => { notes.push(message); if (message.startsWith("timing stage closure")) throw new Error("log full"); },
+    });
+    expect(await runApplyCutover(cutover.deps)).toMatchObject({ ok: true, restarted: 1 });
+    expect(notes).toContainEqual(expect.stringMatching(/^timing stage closure 1\/1 \d+ms$/u));
   });
 
   it("parks the startup approval during a successful restart and discards it at commit", async () => {

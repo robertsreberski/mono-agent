@@ -477,6 +477,166 @@ describe("console progress projection", () => {
     } finally { adapter.stop(); }
   });
 
+  it("flips rows and progress segments step by step as successive journal snapshots arrive", async () => {
+    const f = await fixture();
+    const alive = async () => false;
+    const later = (seconds: number) => new Date(Date.parse(at) + seconds * 1_000).toISOString();
+    let journal = f.journal;
+    const snapshot = async (change: (current: ApplyJournal) => ApplyJournal) => {
+      journal = change(journal);
+      await writeApplyJournal(f.paths, journal);
+      return await readConsoleApplyOperation(f.env, alive);
+    };
+    const segments = (operation: Awaited<ReturnType<typeof readConsoleApplyOperation>>) =>
+      operation !== null && operation !== "unreadable" ? Object.fromEntries(operation.progress!.segments.map((entry) => [entry.id, `${entry.state} ${String(entry.completed)}/${String(entry.total)}`])) : {};
+
+    const started = await snapshot((current) => current);
+    expect(started).toMatchObject({ startedAt: at, progress: { phase: "build", detailed: false, step: { code: "verifying-plan", completed: 0, total: 6 } } });
+    expect(segments(started)).toEqual({ prepare: "done 1/1", build: "active 0/6", preflight: "pending 0/null", agents: "pending 0/1", console: "pending 0/6" });
+
+    const built = await snapshot((current) => ["build:verified-plan", "build:hold", "build:checkout", "build:install"].reduce(
+      (next, name, index) => withApplyPhase(next, name as ApplyJournal["phases"][number]["name"], later(index + 1)), current));
+    expect(built).toMatchObject({ stage: "building", progress: { phase: "build", step: { code: "building", completed: 4, total: 6, since: later(4) } } });
+
+    const preflight = await snapshot((current) => withApplyPhase(withApplyPhase(withApplyPhase(current, "build:build", later(5)), "build:attested", later(6)),
+      "cutover:preflight", later(7), { services: [
+        { id: label, kind: "agent", label, state: "pending", updatedAt: later(7) },
+        { id: "web", kind: "web", label: web, state: "pending", updatedAt: later(7) },
+      ] }));
+    expect(preflight).toMatchObject({ progress: { phase: "preflight", detailed: false, step: { code: "checking-services", since: later(7) } } });
+    expect(segments(preflight)).toMatchObject({ build: "done 6/6", preflight: "active 0/null", agents: "pending 0/1" });
+
+    const restarting = await snapshot((current) => withApplyPhase(current, "cutover:ready", later(30), {
+      services: [{ id: label, kind: "agent", label, state: "restarting", updatedAt: later(31), wasRunning: true }, current.services[1]!],
+    }));
+    expect(restarting).toMatchObject({ stage: "restarting-services", progress: { phase: "agents", step: { code: "restarting-agents", completed: 0, total: 1 } },
+      services: expect.arrayContaining([{ id: serviceId(label), kind: "agent", displayName: "atlas", state: "restarting", since: later(31) }]) });
+    expect(segments(restarting)).toMatchObject({ preflight: "done 1000/1000", agents: "active 0/1" });
+
+    const consoleRestart = await snapshot((current) => withApplyPhase(current, "web:restarting", later(40), { services: [
+      { id: label, kind: "agent", label, state: "new", updatedAt: later(38), newPid: 900, wasRunning: true },
+      { id: "web", kind: "web", label: web, state: "restarting", updatedAt: later(40), wasRunning: true },
+    ] }));
+    expect(consoleRestart).toMatchObject({ stage: "restarting-console", progress: { phase: "console", step: { code: "replacing-console" } } });
+    expect(segments(consoleRestart)).toMatchObject({ agents: "done 1/1", console: "active 0/2" });
+    expect(consoleRestart !== null && consoleRestart !== "unreadable" && consoleRestart.progress!.segments.find((entry) => entry.id === "agents")).toMatchObject({ startedAt: later(30), endedAt: later(38) });
+
+    const done = await snapshot((current) => withApplyPhase(withApplyPhase(current, "web:new", later(60), { services: [current.services[0]!,
+      { id: "web", kind: "web", label: web, state: "new", updatedAt: later(60), newPid: 901, wasRunning: true }] }), "terminal", later(61), {
+      state: "terminal", outcome: { result: "succeeded", at: later(61) } }));
+    expect(done).toMatchObject({ result: "succeeded", progress: { phase: "done", detailed: false } });
+    expect(done).not.toHaveProperty("progress.step");
+    expect(segments(done)).toMatchObject({ prepare: "done 1/1", build: "done 6/6", preflight: "done 1000/1000", agents: "done 1/1", console: "done 6/6" });
+  });
+
+  it("refines the view with this operation's advisory sub-steps, and ignores a missing, foreign or malformed progress file", async () => {
+    const f = await fixture();
+    const alive = async () => false;
+    const later = (seconds: number) => new Date(Date.parse(at) + seconds * 1_000).toISOString();
+    const preflight = withApplyPhase(withApplyPhase(f.journal, "build:attested", later(1)), "cutover:preflight", later(2), { services: [
+      { id: label, kind: "agent", label, state: "pending", updatedAt: later(2) },
+      { id: "web", kind: "web", label: web, state: "pending", updatedAt: later(2) },
+    ] });
+    await writeApplyJournal(f.paths, preflight);
+    const progressFile = applyPaths(f.paths).progressPath;
+    const file = (operationId: string, step: object, services: object = {}, attempt: object = { phase: 1, at }) => JSON.stringify({
+      schema: "mono-agent.update-apply-progress.v1", operationId, attempt, updatedAt: later(3), step, services,
+    });
+    // Journal only: no file, a foreign operation, or a malformed file.
+    expect(await readConsoleApplyOperation(f.env, alive)).toMatchObject({ progress: { detailed: false, step: { code: "checking-services" } } });
+    for (const body of [file("op-ffffffffffffffff", { code: "validating", since: later(3), completed: 1, total: 2 }), "{ not json", JSON.stringify({ schema: "other" }),
+      // The same operation, another runner attempt (not this journal's `running` phase).
+      file(f.plan.operationId, { code: "validating", since: later(3), completed: 1, total: 2 }, {}, { phase: 1, at: later(-60) }),
+      file(f.plan.operationId, { code: "validating", since: later(3), completed: 1, total: 2 }, {}, { phase: 0, at })]) {
+      await writeFile(progressFile, body, { mode: 0o600 });
+      const view = await readConsoleApplyOperation(f.env, alive);
+      expect(view).toMatchObject({ progress: { detailed: false, step: { code: "checking-services" } } });
+      expect(view !== null && view !== "unreadable" && view.progress!.segments.find((entry) => entry.id === "preflight")).toMatchObject({ state: "active", total: null });
+    }
+    await writeFile(progressFile, file(f.plan.operationId, { code: "validating", since: later(3), completed: 1, total: 2 }), { mode: 0o600 });
+    const validating = await readConsoleApplyOperation(f.env, alive);
+    expect(validating).toMatchObject({ progress: { phase: "preflight", detailed: true, step: { code: "validating", since: later(3), completed: 1, total: 2 } } });
+    // A third for inspecting, half of validating: half way through the preflight.
+    expect(validating !== null && validating !== "unreadable" && validating.progress!.segments.find((entry) => entry.id === "preflight")).toMatchObject({ completed: 500, total: 1000 });
+
+    const restarting = withApplyPhase(preflight, "cutover:ready", later(10), { services: [
+      { id: label, kind: "agent", label, state: "restarting", updatedAt: later(11), wasRunning: true }, preflight.services[1]!,
+    ] });
+    await writeApplyJournal(f.paths, restarting);
+    await writeFile(progressFile, file(f.plan.operationId, { code: "restarting-agents", since: later(10), completed: 0, total: 1 },
+      { [label]: { step: "waiting-ready", since: later(14) }, "com.mono-agent.unheard-00000009": { step: "dancing", since: later(14) } }), { mode: 0o600 });
+    const sub = await readConsoleApplyOperation(f.env, alive);
+    expect(sub).toMatchObject({ services: expect.arrayContaining([expect.objectContaining({ id: serviceId(label), state: "restarting", step: "waiting-ready", since: later(14) })]) });
+    expect(JSON.stringify(sub)).not.toMatch(/com\.mono-agent|dancing|\/home\/example/u);
+
+    // An ended operation is projected from the journal alone.
+    await writeApplyJournal(f.paths, withApplyPhase(restarting, "terminal", later(20), { state: "terminal", outcome: { result: "failed", at: later(20) } }));
+    const ended = await readConsoleApplyOperation(f.env, alive);
+    expect(ended).toMatchObject({ result: "failed", progress: { phase: "done", detailed: false } });
+    expect(ended !== null && ended !== "unreadable" && ended.services.find((row) => row.id === serviceId(label))).not.toHaveProperty("step");
+  });
+
+  it("an update that ended without recording a failure leaves no part active and no row current", async () => {
+    const f = await fixture();
+    const later = (seconds: number) => new Date(Date.parse(at) + seconds * 1_000).toISOString();
+    const segments = (operation: Awaited<ReturnType<typeof readConsoleApplyOperation>>) =>
+      operation !== null && operation !== "unreadable" ? Object.fromEntries(operation.progress!.segments.map((entry) => [entry.id, entry.state])) : {};
+    // Killed while building: no `build:failed`, no terminal entry; launchd proves the updater ended.
+    const building = withApplyPhase(withApplyPhase(f.journal, "build:verified-plan", later(1)), "build:hold", later(2));
+    await writeApplyJournal(f.paths, building);
+    const killed = await readConsoleApplyOperation(f.env, async () => true);
+    expect(killed).toMatchObject({ result: "interrupted", progress: { phase: "done", detailed: false } });
+    expect(killed).not.toHaveProperty("progress.step");
+    expect(segments(killed)).toEqual({ prepare: "done", build: "failed", preflight: "pending", agents: "pending", console: "pending" });
+    // Killed mid-restart: the agents part failed, the console was never reached.
+    const restarting = withApplyPhase(withApplyPhase(withApplyPhase(building, "build:attested", later(3)), "cutover:preflight", later(4)), "cutover:ready", later(5), {
+      services: [{ id: label, kind: "agent", label, state: "restarting", updatedAt: later(6), wasRunning: true },
+        { id: "web", kind: "web", label: web, state: "pending", updatedAt: later(4) }],
+    }, "2 to restart");
+    await writeApplyJournal(f.paths, restarting);
+    const midway = await readConsoleApplyOperation(f.env, async () => true);
+    expect(midway).toMatchObject({ result: "interrupted", progress: { phase: "done" } });
+    expect(segments(midway)).toEqual({ prepare: "done", build: "done", preflight: "done", agents: "failed", console: "pending" });
+    // Killed in the preflight.
+    await writeApplyJournal(f.paths, withApplyPhase(withApplyPhase(building, "build:attested", later(3)), "cutover:preflight", later(4)));
+    expect(segments(await readConsoleApplyOperation(f.env, async () => true))).toMatchObject({ build: "done", preflight: "failed", agents: "pending" });
+    // Killed between the build and the preflight.
+    await writeApplyJournal(f.paths, withApplyPhase(building, "build:attested", later(3)));
+    expect(segments(await readConsoleApplyOperation(f.env, async () => true))).toMatchObject({ build: "done", preflight: "pending", agents: "pending" });
+    // The same journal while the updater runs: the host is proving its build before the preflight.
+    expect(await readConsoleApplyOperation(f.env, async () => false)).toMatchObject({ result: "active",
+      progress: { phase: "preflight", step: { code: "checking-services", since: later(3) } } });
+  });
+
+  it("never counts a skip stamped in the ready millisecond as a restart unless the ready count proves it", async () => {
+    const f = await fixture();
+    const later = (seconds: number) => new Date(Date.parse(at) + seconds * 1_000).toISOString();
+    const juniper = "com.mono-agent.juniper-00000004";
+    const preflight = withApplyPhase(withApplyPhase(f.journal, "build:attested", later(1)), "cutover:preflight", later(2));
+    const agentsSegment = async (journal: ApplyJournal) => {
+      await writeApplyJournal(f.paths, journal);
+      const view = await readConsoleApplyOperation(f.env, async () => false);
+      return view !== null && view !== "unreadable" ? view.progress!.segments.find((entry) => entry.id === "agents") : undefined;
+    };
+    const ready = (detail: string | undefined, juniperState: "skipped-changed") => withApplyPhase(preflight, "cutover:ready", later(5), { services: [
+      { id: label, kind: "agent", label, state: "restarting", updatedAt: later(6), wasRunning: true },
+      { id: juniper, kind: "agent", label: juniper, state: juniperState, updatedAt: later(5) },
+      { id: "web", kind: "web", label: web, state: "pending", updatedAt: later(2) },
+    ] }, detail);
+    // Skipped in the preflight, journaled in the same millisecond as the ready point: atlas and the console restart.
+    expect(await agentsSegment(ready("2 to restart", "skipped-changed"))).toMatchObject({ state: "active", completed: 0, total: 1 });
+    // Skipped during the restarts, in that same millisecond: the ready count says it was in the sequence (done).
+    expect(await agentsSegment(ready("3 to restart", "skipped-changed"))).toMatchObject({ state: "active", completed: 1, total: 2 });
+    // No count to decide by: a conservative total, never a restart claimed done.
+    expect(await agentsSegment(ready(undefined, "skipped-changed"))).toMatchObject({ completed: 0, total: 1 });
+    // A skip strictly after the ready point was a restart-time skip; strictly before, a preflight skip.
+    const after = ready(undefined, "skipped-changed");
+    expect(await agentsSegment({ ...after, services: after.services.map((row) => (row.id === juniper ? { ...row, updatedAt: later(7) } : row)) }))
+      .toMatchObject({ completed: 1, total: 2 });
+    expect(await agentsSegment({ ...after, services: after.services.map((row) => (row.id === juniper ? { ...row, updatedAt: later(3) } : row)) }))
+      .toMatchObject({ completed: 0, total: 1 });
+  });
+
   it("distinguishes an unreadable journal from no operation", async () => {
     const f = await fixture();
     expect(await readConsoleApplyOperation(f.env)).toBeNull();

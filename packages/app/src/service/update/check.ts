@@ -2,6 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 
+import { changelogHighlights, releasesNewerThan } from "./changelog-highlights.js";
 import { extractChangelogSection } from "./changelog-section.js";
 import { scrubCredentials } from "./diagnostic-scrub.js";
 import type { GitRunner, GitRunResult } from "./git.js";
@@ -19,6 +20,7 @@ import type {
   UpdateCheckErrorCode,
   UpdateCheckResult,
   UpdateCommit,
+  UpdateHighlights,
   UpdateRelation,
   UpdateTarget,
   UpdateUnavailableReason,
@@ -133,7 +135,14 @@ async function checkCheckout(context: UpdateCheckContext, root: string): Promise
     const changes = comparison.relation === "behind" && built.state === "attested"
       ? await commitListing(git, root, built.commit, mainCommit)
       : comparison.relation === "equal" ? { kind: "none" } as const : unavailableChanges(availability);
-    return result(context, { channel: "nightly", ref: "main", commit: mainCommit }, comparison.relation, availability, changes);
+    let offer: OfferDetail = {};
+    if (availability.state === "available" && built.state === "attested") {
+      // The attested build's own version (never the working tree's: a pulled but unbuilt checkout declares the newer one).
+      const baseline = async () => await packageVersionAt(git, root, built.commit);
+      offer = await offerDetail(git, root, built.commit, await readChangelogAt(git, root, mainCommit), baseline);
+    }
+    return { ...result(context, { channel: "nightly", ref: "main", commit: mainCommit }, comparison.relation, availability, changes),
+      ...(offer.behind === undefined ? {} : { behind: offer.behind }), ...(offer.highlights === undefined ? {} : { highlights: offer.highlights }) };
   }
 
   const version = await latestStableVersion(context);
@@ -159,17 +168,67 @@ async function checkCheckout(context: UpdateCheckContext, root: string): Promise
     throw new UpdateCheckFailure("stable_tag_mismatch", `The upstream tag ${tag} does not declare @mono-agent/app ${version}.`);
   }
   let comparison = await commitRelation(git, root, built, tagCommit);
+  let builtVersion: string | undefined;
   if (comparison.relation === "behind" && built.state === "attested") {
     // Never offer a lower release version, even if the tag commit descends.
-    const builtVersion = await packageVersionAt(git, root, built.commit);
+    builtVersion = await packageVersionAt(git, root, built.commit);
     if (builtVersion === undefined) comparison = { relation: "unknown", unknown: "history_incomplete" };
     else if (compareSemver(version, builtVersion) < 0) comparison = { relation: "behind", downgrade: true };
   }
   const availability = availabilityFor(comparison, tag);
-  const changes = availability.state === "available"
-    ? await changelogNotes(git, root, version, tag)
+  const available = availability.state === "available";
+  const targetChangelog = available ? await readChangelogAt(git, root, STABLE_REF) : undefined;
+  const changes = available
+    ? changelogNotes(targetChangelog, version, tag)
     : comparison.relation === "equal" ? { kind: "none" } as const : unavailableChanges(availability);
-  return result(context, { channel: "stable", ref: tag, commit: tagCommit, version }, comparison.relation, availability, changes);
+  const commits = available && built.state === "attested" ? await commitsBehind(git, root, built.commit, tagCommit) : undefined;
+  const offer = available && built.state === "attested"
+    ? await offerDetail(git, root, built.commit, targetChangelog, async () => builtVersion)
+    : {};
+  const behind = { ...(commits === undefined ? {} : { commits }), ...offer.behind };
+  return {
+    ...result(context, { channel: "stable", ref: tag, commit: tagCommit, version }, comparison.relation, availability, changes),
+    ...(Object.keys(behind).length === 0 ? {} : { behind }),
+    ...(offer.highlights === undefined ? {} : { highlights: offer.highlights }),
+  };
+}
+
+/** The repository's CHANGELOG.md at a revision; undefined when it is absent, too large or unreadable. */
+async function readChangelogAt(git: GitRunner, root: string, revision: string): Promise<string | undefined> {
+  const shown = await git(["show", "--no-color", "--end-of-options", `${revision}:CHANGELOG.md`], {
+    cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: MAX_CHANGELOG_BYTES,
+  });
+  return shown.code !== 0 || shown.truncated ? undefined : shown.stdout;
+}
+
+interface OfferDetail {
+  readonly behind?: { readonly releases: number };
+  readonly highlights?: UpdateHighlights;
+}
+
+/**
+ * What an available target brings over the attested build: the entries the
+ * target's CHANGELOG has and the build's does not, and how many releases the
+ * target's CHANGELOG lists newer than the build's own version. `baseline` is
+ * that version, read at the built commit (never the working tree); without
+ * it the release count is not said, and highlights need the build's CHANGELOG.
+ */
+async function offerDetail(
+  git: GitRunner, root: string, builtCommit: string, target: string | undefined, baseline: () => Promise<string | undefined>,
+): Promise<OfferDetail> {
+  if (target === undefined) return {};
+  const installed = await readChangelogAt(git, root, builtCommit);
+  const version = await baseline();
+  const releases = version === undefined ? undefined : releasesNewerThan(target, version);
+  const highlights = installed !== undefined ? changelogHighlights({ target, installed })
+    : version === undefined ? undefined : changelogHighlights({ target, installedVersion: version });
+  return { ...(releases === undefined ? {} : { behind: { releases } }), ...(highlights === undefined ? {} : { highlights }) };
+}
+
+async function commitsBehind(git: GitRunner, root: string, from: string, to: string): Promise<number | undefined> {
+  const counted = await git(["rev-list", "--count", `${from}..${to}`], { cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 64 });
+  const total = Number(counted.stdout.trim());
+  return counted.code === 0 && Number.isSafeInteger(total) && total >= 0 ? total : undefined;
 }
 
 /**
@@ -485,14 +544,11 @@ async function commitListing(git: GitRunner, root: string, from: string, to: str
   return { kind: "commits", from, to, total, commits, truncated };
 }
 
-async function changelogNotes(git: GitRunner, root: string, version: string, tag: string): Promise<UpdateChanges> {
-  const shown = await git(["show", "--no-color", `${STABLE_REF}:CHANGELOG.md`], {
-    cwd: root, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: MAX_CHANGELOG_BYTES,
-  });
-  if (shown.code !== 0 || shown.truncated) {
+function changelogNotes(changelog: string | undefined, version: string, tag: string): UpdateChanges {
+  if (changelog === undefined) {
     return { kind: "unavailable", code: "notes_unreadable", reason: changesUnavailableMessage("notes_unreadable", tag) };
   }
-  const section = extractChangelogSection(shown.stdout, version);
+  const section = extractChangelogSection(changelog, version);
   if (section === undefined || section.trim().length === 0) {
     return { kind: "unavailable", code: "notes_section_missing", reason: changesUnavailableMessage("notes_section_missing", tag) };
   }

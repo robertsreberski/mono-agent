@@ -17,6 +17,21 @@
   rollback. The update onto this release still uses the previous updater, so
   it may report the console as failed once; run Update again to record it
   as up to date.
+- Show at a glance in **Settings → Console → Updates** what an update brings
+  and where each agent stands: the installed and target builds side by side,
+  how many commits and releases behind the install is, agents on the target
+  and still to restart, the last check and the last update with its duration,
+  the CHANGELOG entries the target adds grouped by release, and each agent's
+  running build. The web console has its own card and is no longer counted as
+  an agent. During an update, a progress bar follows the build, the checks
+  before anything restarts, every agent and the console, naming the current
+  step and the agent restarting now. Each completed part shows how long it
+  took, and the current step shows its elapsed time; an update that ends
+  early shows where it stopped, with nothing left spinning. Screen readers
+  hear short milestones, Apply refusals and lost progress, not ticking time.
+  The check counts and restart sub-steps appear from the first update started
+  from an install already running this version; the confirmation no longer
+  promises a 10-second disconnect.
 
 ## 0.30.1 — Update blockers, listener settings and safer updates (2026-12-11)
 

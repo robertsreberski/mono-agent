@@ -339,7 +339,7 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
         await release().catch(() => undefined);
       }
     },
-    stageCandidate: async (agents) => {
+    stageCandidate: async (agents, progress) => {
       // Exactly the inputs the lifecycle will ask for, so its own staging call is a memo hit:
       // each agent's (Node, config-selected packages), and the console's base closure.
       const inputs: { readonly nodePath: string; readonly additionalPackages: readonly { readonly packageName: string; readonly packageSource: string }[] }[] = [
@@ -349,11 +349,24 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
         inputs.push({ nodePath: agent.target.nodePath, additionalPackages: await backgroundDeps.resolveManagedRuntimePackages!(agent.target) });
       }
       const seen = new Set<string>();
-      for (const { nodePath, additionalPackages } of inputs) {
+      const distinct = inputs.filter(({ nodePath, additionalPackages }) => {
         const key = JSON.stringify([nodePath, additionalPackages.map((pkg) => [pkg.packageName, pkg.packageSource]).sort()]);
-        if (seen.has(key)) continue;
+        if (seen.has(key)) return false;
         seen.add(key);
-        const runtime = await backgroundDeps.ensureManagedRuntime({ currentCliPath: input.candidateCli, nodePath, additionalPackages });
+        return true;
+      });
+      // Advisory only: a progress observer must never abort staging (the runtime aborts on a throwing observer).
+      const observe = (body: () => void): void => { try { body(); } catch { /* advisory */ } };
+      for (const [index, { nodePath, additionalPackages }] of distinct.entries()) {
+        observe(() => progress?.closure(index, distinct.length));
+        let started: number | undefined;
+        observe(() => { started = performance.now(); });
+        const runtime = await backgroundDeps.ensureManagedRuntime({
+          currentCliPath: input.candidateCli, nodePath, additionalPackages,
+          ...(progress === undefined ? {} : { onProgress: (event) => { observe(() => progress.runtime(event.phase, event.completed, event.total)); } }),
+        });
+        // Timing is observation only: a failing clock or note never fails the staging.
+        observe(() => { if (started !== undefined) input.note?.(`timing stage closure ${String(index + 1)}/${String(distinct.length)} ${String(Math.round(performance.now() - started))}ms`); });
         if (input.requireCapability !== undefined) {
           const declared = await (input.readCapabilities ?? (async (staged) => await readManagedRuntimeUpdateCapabilities({
             currentEntrypointPath: join(dirname(staged.cliPath), MANAGED_LAUNCHD_MAINTENANCE_ENTRY_FILE), launchProof: staged.launchProof, homeDir: input.homeDir,
@@ -362,6 +375,7 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
           if (!declared.includes(input.requireCapability)) return `the staged target does not declare ${input.requireCapability}: it cannot control services as the managed clone`;
         }
       }
+      observe(() => progress?.closure(distinct.length, distinct.length));
       input.note?.(`step candidate-staged (${String(seen.size)} closure${seen.size === 1 ? "" : "s"})`);
       return undefined;
     },
@@ -404,6 +418,8 @@ export function agentCutoverLifecycle(input: AgentCutoverLifecycleInput):
         ...(hooks?.replaced === undefined ? {} : { beforeDefinitionsWritten: async (main: string, helper: string) => {
           await hooks.replaced!(digestOf(main, helper));
         } }),
+        // Advisory sub-steps for the console's progress view; never part of the decision.
+        ...(hooks?.onStep === undefined ? {} : { onApplyStep: hooks.onStep }),
       });
       if (!result.ok) {
         if (unprovable !== undefined) return { ok: false, detail: `${unprovable}; it was not stopped` };

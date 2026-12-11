@@ -28,6 +28,11 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); });
 
+/** The install's facts sit in a collapsed disclosure. */
+function openInstallDetails(): void {
+  for (const details of document.querySelectorAll<HTMLDetailsElement>("details.host-update-install")) details.open = true;
+}
+
 async function renderWith(next: HostUpdateView) {
   apiMock.hostUpdate.mockResolvedValue(next);
   render(<HostUpdatesScreen layout="split" onClose={() => undefined} />);
@@ -43,12 +48,17 @@ describe("console Updates screen", () => {
     expect(screen.getByText("feat(web): show the <b>console</b> update view")).toBeVisible();
     expect(document.querySelector(".host-update-commits b")).toBeNull();
     expect(screen.getByText("1 more not shown.")).toBeVisible();
-    const services = screen.getByRole("region", { name: "Services" });
-    expect(within(services).getByText("This install")).toBeVisible();
+    // Agents and the console are separate; the console is never listed as an agent.
+    const services = screen.getByRole("region", { name: "Agents" });
+    expect(within(services).queryByText("Web console")).toBeNull();
     expect(within(services).getByText("Managed elsewhere")).toBeVisible();
     expect(within(services).getByText("Unknown")).toBeVisible();
     expect(within(services).getAllByText("Needs restart")).toHaveLength(1);
-    expect(within(services).getByText(/Running 0\.27\.0 · cccccccc \(differs from install\)/u)).toBeVisible();
+    expect(within(services).getByText("0.27.0")).toBeVisible();
+    expect(within(screen.getByRole("region", { name: "Web console" })).getByText("Older build")).toBeVisible();
+    // Installed → target at a glance; the install's facts are one disclosure away.
+    expect(within(screen.getByRole("region", { name: "Update available" })).getByText("0.27.1")).toBeVisible();
+    openInstallDetails();
     expect(screen.getByText("Source checkout")).toBeVisible();
     expect(screen.getByText("0.27.1 · aaaaaaaa")).toBeVisible();
     expect(screen.getByText(/On the host, use/u)).toBeVisible();
@@ -89,6 +99,7 @@ describe("console Updates screen", () => {
     expect(notes.textContent).toContain("[link](javascript:alert(1)) stays text");
     expect(notes.querySelector("a, img")).toBeNull();
     expect(screen.getByText("Version 0.28.0 is available.")).toBeVisible();
+    openInstallDetails();
     expect(screen.getByText("npm package")).toBeVisible();
   });
 
@@ -318,7 +329,7 @@ describe("console Updates screen", () => {
     await renderWith(body);
     expect(await screen.findByRole("heading", { name: "Cannot compare" })).toBeVisible();
     expect(screen.getByText("The update status is not recognised by this console version.")).toBeVisible();
-    expect(screen.getByRole("region", { name: "Services" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "Agents" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Check now" })).toBeEnabled();
   });
 
@@ -329,7 +340,9 @@ describe("console Updates screen", () => {
       install: { ...availableNightly.install, build: { ...availableNightly.install.build, sourceState: "patched" } as never },
       changes: { ...stableNotes.changes, source: "registry" } as never,
     }));
-    expect(await screen.findByText("Unknown channel")).toBeVisible();
+    await screen.findByText("Unknown channel");
+    openInstallDetails();
+    expect(screen.getByText("Unknown channel")).toBeVisible();
     expect(screen.getByText(/source state unknown/u)).toBeVisible();
     expect(screen.getByText(/Release notes for.*source unknown/u)).toBeVisible();
     expect(screen.queryByText(/modified|GitHub release|^stable(?: \(default\))?$/u)).toBeNull();
@@ -369,8 +382,8 @@ describe("console Updates screen", () => {
       extra: { unread: true },
     } as never));
     expect(await screen.findByRole("heading", { name: "Update available" })).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "What changed" })).toBeNull();
-    const services = screen.getByRole("region", { name: "Services" });
+    expect(screen.queryByRole("heading", { name: "What’s new" })).toBeNull();
+    const services = screen.getByRole("region", { name: "Agents" });
     expect(within(services).getByText("Unknown")).toBeVisible();
     expect(within(services).getByText("atlas")).toBeVisible();
     expect(within(services).getByText("Running build unknown")).toBeVisible();
@@ -392,6 +405,23 @@ describe("console Updates screen", () => {
       const value = fixture.value as { operation: Record<string, unknown> | null };
       expect(parseHostUpdateOperation(value)).toEqual(value.operation);
     }
+  });
+
+  it("renders malformed host times as unknown and never throws", async () => {
+    const malformed = {
+      ...availableNightly, lastCheckedAt: "not a date", staleReason: "check_failed",
+      install: { ...availableNightly.install, build: { state: "attested", commit: "a".repeat(40), sourceState: "clean", completedAt: "soon" } },
+      error: { code: "fetch_failed", message: "The upstream could not be reached.", at: "yesterday-ish" },
+    } as const;
+    await renderWith(view(malformed as never));
+    expect(await screen.findByRole("heading", { name: "Update available" })).toBeVisible();
+    const stat = screen.getByText("Last checked", { selector: ".host-update-stat-label" }).closest(".host-update-stat")!;
+    expect(stat).toHaveTextContent("Unknown time");
+    expect(screen.getByText(/Last check failed at an unknown time/u)).toBeVisible();
+    openInstallDetails();
+    const fact = screen.getByText("Last checked", { selector: "dt" }).closest(".host-update-fact")!;
+    expect(fact).toHaveTextContent("Unknown time");
+    expect(document.body.textContent).not.toMatch(/not a date|yesterday-ish|NaN|Invalid Date/u);
   });
 
   it("explains an older console server (404) and an unverified controller", async () => {
@@ -417,6 +447,7 @@ describe("console Updates screen", () => {
   it("asks for a check when the inputs changed instead of showing the old target", async () => {
     await renderWith(view({ ...availableNightly, target: null, relation: null, availability: null, changes: null, stale: true, staleReason: "inputs_changed" }));
     expect(await screen.findByRole("heading", { name: "Check needed" })).toBeVisible();
+    openInstallDetails();
     expect(screen.getByText("Check needed for the current settings")).toBeVisible();
   });
 });
@@ -494,6 +525,8 @@ describe("apply from Console Updates", () => {
       confirmed: true, selection, expectedTarget: { channel: "nightly", commit: "b".repeat(40), checkedAt: applyAvailable.lastCheckedAt },
     }, expect.any(AbortSignal));
     expect(await screen.findByText(/Nothing to do/u)).toBeVisible();
+    // Said once in the polite region (no operation exists to announce).
+    await waitFor(() => expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent(/^Nothing to do — the target is built/u));
   });
 
   it("shows policy opt-out and never offers a foreground console an Apply control", async () => {
@@ -560,7 +593,9 @@ describe("apply from Console Updates", () => {
     apiMock.applyHostUpdate.mockRejectedValueOnce(new ApiError(message, status, code));
     await renderWith(view(applyAvailable));
     await begin("Update all", "Confirm update all");
-    expect(await screen.findByText(message)).toBeVisible();
+    expect(await screen.findByText(message, { selector: ".host-update-detail" })).toBeVisible();
+    // A refusal before any operation exists still reaches the polite region.
+    expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent(message);
     await waitFor(() => expect(screen.getByRole("button", { name: "Update all" })).toBeEnabled());
     expect(screen.queryByRole("heading", { name: "Looking for update progress…" })).not.toBeInTheDocument();
     expect(apiMock.checkHostUpdate).not.toHaveBeenCalled();
@@ -584,7 +619,9 @@ describe("apply from Console Updates", () => {
     expect(update).toBeDisabled();
     apiMock.hostUpdateOperation.mockResolvedValue({ operation: applyFailed });
     await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
-    expect(screen.getByText(/The update did not start/u)).toBeVisible();
+    expect(screen.getByText(/The update did not start/u, { selector: ".host-update-detail" })).toBeVisible();
+    // The polite region says it too.
+    expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent("The update did not start. You can try again.");
     expect(update).toBeEnabled();
     expect(apiMock.applyHostUpdate).toHaveBeenCalledTimes(1);
   });
@@ -616,9 +653,13 @@ describe("apply from Console Updates", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
     expect(screen.getByRole("heading", { name: "Update progress unreadable" })).toBeVisible();
     expect(screen.queryByText(/Connection lost/u)).not.toBeInTheDocument();
+    // The polite region says so too (and later that progress is readable again).
+    const live = document.querySelector('[aria-live="polite"]')!;
+    expect(live).toHaveTextContent("Update progress unreadable.");
     apiMock.hostUpdateOperation.mockResolvedValue({ operation: { ...newer, result: "finished-with-skips" } });
     await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
     expect(screen.getByRole("heading", { name: "Update result unknown" })).toBeVisible();
+    expect(live).toHaveTextContent("Update progress available again. Update result unknown.");
     expect(screen.getByText(/does not recognize the result/u)).toBeVisible();
     expect(screen.getByRole("button", { name: "Update all" })).toBeDisabled();
     apiMock.hostUpdateOperation.mockResolvedValue({ operation: { ...newer, result: "succeeded" } });
@@ -794,6 +835,7 @@ describe("console Updates screen — readiness before Update or Move", () => {
     const services = within(blockers).getByRole("list", { name: "Affected services" });
     expect(within(services).getByText("comet")).toBeVisible();
     expect(within(services).getByText(/orphaned controller: the controller CLI it records no longer exists/u)).toBeVisible();
+    openInstallDetails();
     expect(screen.getByText("pnpm 11.18.0 (installed on the host)")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Update all" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Update comet$/u })).toBeNull();

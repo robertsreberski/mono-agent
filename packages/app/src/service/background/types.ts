@@ -249,7 +249,16 @@ export interface BackgroundReadyInternalOptions {
    * recovery helper's pass holds it briefly) instead of refusing at once.
    */
   readonly lifecycleLockWaitMs?: number;
+  /**
+   * Update apply only: path-free milestones of this restart for the
+   * updater's advisory progress. A throwing observer is ignored; it never
+   * changes the lifecycle.
+   */
+  readonly onApplyStep?: (step: BackgroundApplyStep) => void;
 }
+
+/** What a restart is doing now: staging or verifying the runtime, replacing the worker, or waiting for it to report ready. */
+export type BackgroundApplyStep = "verifying-runtime" | "replacing" | "waiting-ready";
 
 export type LaunchOutcome =
   | { readonly ok: true; readonly restarted: boolean }

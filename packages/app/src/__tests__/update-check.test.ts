@@ -2,6 +2,7 @@ import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync,
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { toWebHostUpdateStatus } from "../service/update/console-adapter.js";
 import { changeUpdatePolicy, readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
 import { ensurePrivateUpdatesDirectory, updatePaths, withUpdateLock } from "../service/update/policy.js";
 import {
@@ -82,6 +83,58 @@ describe("update check — nightly on a source checkout", () => {
     expect(subjects).toEqual(["feat: colourful subject", "fix: tighten retry budget"]);
     expect(status.stale).toBe(false);
     expect(status.lastCheckedAt).not.toBeNull();
+  });
+
+  it("lists what the target brings from both CHANGELOGs, leaving out entries that only moved into a release", async () => {
+    const f = fixture();
+    const changelog = (unreleased: readonly string[], released: readonly string[] = []) => [
+      "# Changelog", "", "## Unreleased", "", ...unreleased.map((entry) => `- ${entry}`), "",
+      ...(released.length === 0 ? [] : ["## 0.28.0 — Garden release (2026-11-27)", "", ...released.map((entry) => `- ${entry}`), ""]),
+      `## ${STARTING_VERSION} — Fixture baseline (2026-11-16)`, "", "- Baseline release used by the update-check fixture.", "",
+    ].join("\n");
+    f.commitIn(f.work, "docs: unreleased garden view", { "CHANGELOG.md": changelog(["Add the garden view for\n  Morgan's example plots."]) });
+    f.git(f.work, "push", "-q", "origin", "main");
+    f.git(f.checkout, "pull", "-q", "--ff-only");
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    // The release moves the installed entry into its section and adds two new ones.
+    f.publish("release: 0.28.0", { "CHANGELOG.md": changelog(["Fix the compass \u001b[31mneedle\u001b[0m."],
+      ["Add the garden view for Morgan's example plots.", "Keep **watering** reminders quiet at night."]) });
+    const status = (await runHostUpdateCheck(f.env())).report.status;
+    expect(status.availability).toEqual({ state: "available" });
+    expect(status.highlights).toEqual({ truncated: false, releases: [
+      { version: "unreleased", entries: ["Fix the compass needle."] },
+      { version: "0.28.0", entries: ["Keep **watering** reminders quiet at night."] },
+    ] });
+    // Nightly counts commits from the range; the release distance comes from the target's CHANGELOG headings.
+    expect(status.behind).toEqual({ releases: 1 });
+    expect(toWebHostUpdateStatus(status)).toMatchObject({ behind: { releases: 1 }, highlights: status.highlights });
+  });
+
+  it("falls back to the attested build's own version, never the working tree's, when the build has no CHANGELOG", async () => {
+    const f = fixture();
+    // The attested build has no CHANGELOG.md.
+    f.git(f.work, "rm", "-q", "CHANGELOG.md");
+    f.git(f.work, "commit", "-q", "-m", "docs: drop the changelog");
+    f.git(f.work, "push", "-q", "origin", "main");
+    f.git(f.checkout, "pull", "-q", "--ff-only");
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy();
+    // The 0.28.0 release is pulled into the checkout, but not built.
+    f.publish("release: 0.28.0", {
+      "packages/app/package.json": `${JSON.stringify({ name: "@mono-agent/app", version: "0.28.0" })}\n`,
+      "CHANGELOG.md": `# Changelog\n\n## Unreleased\n\n- Add the juniper sync.\n\n## 0.28.0 — Orbit (2026-11-27)\n\n- Add orbit views.\n\n## ${STARTING_VERSION} — Fixture baseline (2026-11-16)\n\n- Baseline release used by the update-check fixture.\n`,
+    });
+    f.git(f.checkout, "pull", "-q", "--ff-only");
+    const status = (await runHostUpdateCheck(f.env())).report.status;
+    expect(status.install.packageVersion).toBe("0.28.0");
+    expect(status.availability).toEqual({ state: "available" });
+    // The build is 0.27.1: the 0.28.0 entries are new to it.
+    expect(status.highlights).toEqual({ truncated: false, releases: [
+      { version: "unreleased", entries: ["Add the juniper sync."] },
+      { version: "0.28.0", entries: ["Add orbit views."] },
+    ] });
+    expect(status.behind).toEqual({ releases: 1 });
   });
 
   it("caps the listed commits and reports truncation", async () => {
@@ -669,6 +722,31 @@ describe("update check — stable on a source checkout", () => {
       kind: "release-notes", version: "0.28.0", source: "changelog-at-tag", text: "- Added the thing.", truncated: false,
     });
     expect(f.git(f.checkout, "tag", "--list")).toBe("");
+  });
+
+  it("lists every release the install is behind on stable, with the commit count", async () => {
+    const f = fixture();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.writePolicy({ channel: "stable" });
+    f.publish("feat: orbit", {
+      "packages/app/package.json": `${JSON.stringify({ name: "@mono-agent/app", version: "0.28.0" })}\n`,
+      "CHANGELOG.md": `# Changelog\n\n## Unreleased\n\n## 0.28.0 — Orbit (2026-11-27)\n\n- Add orbit views.\n\n## ${STARTING_VERSION} — Fixture baseline (2026-11-16)\n\n- Baseline release used by the update-check fixture.\n`,
+    });
+    f.publish("feat: juniper");
+    const tagged = f.publish("release: 0.29.0", {
+      "packages/app/package.json": `${JSON.stringify({ name: "@mono-agent/app", version: "0.29.0" })}\n`,
+      "CHANGELOG.md": `# Changelog\n\n## Unreleased\n\n## 0.29.0 — Juniper (2026-12-01)\n\n- Add juniper search.\n- Fix a slow\n  example sync.\n\n### Console\n\n- Show a calmer header.\n\n## 0.28.0 — Orbit (2026-11-27)\n\n- Add orbit views.\n\n## ${STARTING_VERSION} — Fixture baseline (2026-11-16)\n\n- Baseline release used by the update-check fixture.\n`,
+    });
+    f.git(f.work, "tag", "-a", "-m", "v0.29.0", "v0.29.0");
+    f.git(f.work, "push", "-q", "origin", "v0.29.0");
+    const status = (await runHostUpdateCheck(f.env({ metadata: fakeMetadata({ latest: "0.29.0" }) }))).report.status;
+    expect(status.target).toEqual({ channel: "stable", ref: "v0.29.0", commit: tagged, version: "0.29.0" });
+    expect(status.behind).toEqual({ commits: 3, releases: 2 });
+    expect(status.highlights).toEqual({ truncated: false, releases: [
+      { version: "0.29.0", entries: ["Add juniper search.", "Fix a slow example sync.", "Show a calmer header."] },
+      { version: "0.28.0", entries: ["Add orbit views."] },
+    ] });
+    expect(toWebHostUpdateStatus(status)).toMatchObject({ behind: { commits: 3, releases: 2 }, highlights: status.highlights });
   });
 
   it("never offers a downgrade when stable is behind the installed build", async () => {

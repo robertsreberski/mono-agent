@@ -184,6 +184,8 @@ export interface ApplyPaths {
   readonly runnerRoot: string;
   /** Owner-only runner log (truncated per operation, capped). */
   readonly runnerLogPath: string;
+  /** Owner-only advisory progress of the running operation (its own schema; never the journal's authority). */
+  readonly progressPath: string;
 }
 
 export function applyPaths(paths: UpdatePaths): ApplyPaths {
@@ -193,6 +195,7 @@ export function applyPaths(paths: UpdatePaths): ApplyPaths {
     updaterPlistPath: join(paths.directory, "apply-updater.plist"),
     runnerRoot: join(paths.directory, "apply-runner"),
     runnerLogPath: join(paths.directory, "apply-runner.log"),
+    progressPath: join(paths.directory, "apply-progress.json"),
   };
 }
 

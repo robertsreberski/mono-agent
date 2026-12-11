@@ -18,6 +18,12 @@ const prepareCapabilityScreenshots: BrowserCommand<[unscaled?: boolean]> = async
   if (unscaled || process.env.VITE_CAPABILITY_SHOTS || process.env.VITE_AGENT_SETTINGS_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
 };
 
+// Host update screenshots: a runner tall enough for whole-page captures at 1 CSS px per pixel.
+const prepareHostUpdateScreenshots: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  if (process.env.VITE_HOST_UPDATE_SHOTS || process.env.VITE_HOST_APPLY_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
+};
+
 const tapSettingsInputBand: BrowserCommand<[]> = async (context) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
   const input = context.iframe.getByRole("textbox", { name: "Name", exact: true });
@@ -230,7 +236,7 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { checkAgentLogos, prepareCapabilityScreenshots, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { checkAgentLogos, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

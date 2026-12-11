@@ -34,6 +34,7 @@ import { managedWebPaths } from "../service/web/web-maintenance-paths.js";
 import { buildWebLaunchdProgramArguments, WEB_LAUNCHD_LABEL } from "../service/launchd/launchd.js";
 import { installedLauncherFixture } from "./fixtures/installed-launcher.js";
 import type { WebReplacementDeps } from "../service/update/apply-runner.js";
+import type { WebReplacementStep } from "../service/web/service.js";
 import { ensurePrivateUpdatesDirectory, updatePaths, writeUpdatePolicyLocked } from "../service/update/policy.js";
 import type { UpdatePaths } from "../service/update/policy.js";
 import { HANDOFF_PLAN_SCHEMA } from "../service/update/handoff-plan.js";
@@ -491,6 +492,45 @@ describe("web console replacement", () => {
     expect(result.journal.phases.map((phase) => phase.name)).toEqual(["submitting", "running", "web:restarting", "web:launch-boundary", "web:new"]);
     expect(result.journal.services).toMatchObject([{ id: "web", state: "new", previousPid: 777, newPid: 888 }]);
     expect(result.outcome.ok).toBe(true);
+  });
+
+  it("reports the console's sub-steps for the progress view, including a readiness milestone an older lifecycle never emits", async () => {
+    for (const milestones of [
+      ["runtime-ready", "previous-stopped", "published", "helper-bootstrapped", "main-bootstrapped", "waiting-ready", "ready"],
+      ["runtime-ready", "previous-stopped", "published", "helper-bootstrapped", "main-bootstrapped", "ready"],
+    ]) {
+      const paths = await runningOperation();
+      let pid = 777;
+      const steps: string[] = [];
+      const result = await replaced(deps(paths, {
+        webPid: () => pid,
+        progress: (step) => { steps.push(step); },
+        restartWeb: async (_options, policy) => {
+          for (const milestone of milestones) {
+            if (milestone === "main-bootstrapped") await policy.onMainLaunchBoundary?.();
+            policy.onStep?.(milestone as WebReplacementStep);
+          }
+          pid = 888;
+          return 0;
+        },
+      }));
+      expect(result.outcome.ok).toBe(true);
+      expect(steps).toEqual(["staging", "stopping", "publishing", "launching", "launching", "waiting-ready",
+        ...(milestones.includes("waiting-ready") ? ["waiting-ready"] : []), "verifying", "verifying"]);
+      await rm(home!, { recursive: true, force: true });
+    }
+  });
+
+  it("a throwing progress observer never changes the console replacement", async () => {
+    const paths = await runningOperation();
+    let pid = 777;
+    const result = await replaced(deps(paths, {
+      webPid: () => pid,
+      progress: () => { throw new Error("progress observer"); },
+      restartWeb: async (_options, policy) => { policy.onStep?.("runtime-ready"); await policy.onMainLaunchBoundary?.(); pid = 888; return 0; },
+    }));
+    expect(result.outcome.ok).toBe(true);
+    expect(result.journal.phases.map((phase) => phase.name)).toEqual(["submitting", "running", "web:restarting", "web:launch-boundary", "web:new"]);
   });
 
   it("fails when the old PID survives, launchd keeps the old PID, or the build is unexpected", async () => {

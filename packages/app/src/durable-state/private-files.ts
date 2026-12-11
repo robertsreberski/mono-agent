@@ -106,7 +106,16 @@ export async function writeTextAtomic(path: string, body: string, maxBytes: numb
   await writeAtomicBody(path, body, maxBytes, true);
 }
 
-async function writeAtomicBody(path: string, body: string, maxBytes: number, syncParent: boolean): Promise<void> {
+/**
+ * Atomic (temporary file + rename) and owner-only, but not durable: no fsync
+ * of the file or its directory. For advisory files a reader may find stale or
+ * missing after a crash, and whose writer must never wait on the disk.
+ */
+export async function writeJsonAtomicAdvisory(path: string, value: unknown, maxBytes: number): Promise<void> {
+  await writeAtomicBody(path, `${JSON.stringify(value)}\n`, maxBytes, false, false);
+}
+
+async function writeAtomicBody(path: string, body: string, maxBytes: number, syncParent: boolean, durable = true): Promise<void> {
   if (Buffer.byteLength(body, "utf8") > maxBytes) {
     throw new Error(`Durable continuation file exceeds its ${String(maxBytes)} byte safety limit: ${path}`);
   }
@@ -118,7 +127,7 @@ async function writeAtomicBody(path: string, body: string, maxBytes: number, syn
   try {
     handle = await open(temporary, "wx", 0o600);
     await handle.writeFile(body, "utf8");
-    await handle.sync();
+    if (durable) await handle.sync();
     await handle.close();
     handle = undefined;
     await rename(temporary, path);
