@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Refine the web console's question card. Choices are calmer selectable tiles
+  with one consistent type scale, the custom reply and submit button are sized
+  like other console controls, and an incomplete form shows a quiet outline
+  instead of a dimmed button. Answered and closed questions collapse to a
+  compact receipt such as **Answered** with the chosen answer, and opening its
+  context no longer leaves a focus ring after a click.
+
 - Show a partly priced cost in the web console as one compact floor, such as
   `$1.20+ so far` on a running card or `$1.20+ total` on a job group, instead
   of **cost unknown** beside a separate **Known cost** figure. Project months,

@@ -86,7 +86,7 @@ function askUserTool() {
 async function renderAnsweredSnapshot(answered: AskSnapshot) {
   vi.spyOn(api, "pendingAsk").mockResolvedValue(answered);
   const rendered = render(askUserTool());
-  await screen.findByText("Answers submitted.");
+  await screen.findByText("Answered");
   return rendered;
 }
 
@@ -188,7 +188,7 @@ describe("AskUser web form", () => {
     fireEvent.click(choice);
     expect(reply).toHaveValue("");
     fireEvent.click(screen.getByRole("button", { name: "Submit answers" }));
-    await screen.findByRole("heading", { name: "Answers submitted." });
+    await screen.findByRole("heading", { name: "Answered" });
     expect(submit).toHaveBeenCalledWith("thread-1", snapshot.interactionId, [{ questionId: "q1", selectedOptionIds: ["q1o1"] }]);
     expect(screen.getByRole("region", { name: "Question from the agent" })).not.toHaveClass("is-pending");
   });
@@ -239,7 +239,7 @@ describe("AskUser web form", () => {
     // completion notice re-renders right after it first appears, so under load the captured node
     // was already detached by the time the assertion ran — "element is not in the document" for an
     // element that is on screen.
-    await waitFor(() => expect(screen.getByText("Answers submitted.")).toBeVisible());
+    await waitFor(() => expect(screen.getByText("Answered")).toBeVisible());
     expect(screen.getByText("Delivery: Send")).toBeVisible();
     expect(screen.getByText("Follow-up: Deadline")).toBeVisible();
     expect(screen.queryByText("Also mention risk")).not.toBeInTheDocument();
@@ -273,7 +273,7 @@ describe("AskUser web form", () => {
     fireEvent.click(screen.getByRole("radio", { name: /Send/u }));
     fireEvent.click(screen.getByRole("checkbox", { name: /Deadline/u }));
     fireEvent.click(screen.getByRole("button", { name: "Submit answers" }));
-    await screen.findByText("Answers submitted.");
+    await screen.findByText("Answered");
 
     await act(async () => {
       releaseStalePoll(snapshot);
@@ -281,7 +281,7 @@ describe("AskUser web form", () => {
     });
 
     expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
-    expect(screen.getByRole("status")).toHaveTextContent("Answers submitted.");
+    expect(screen.getByRole("status")).toHaveTextContent("Answered");
     expect(screen.getByText("Delivery: Send")).toBeVisible();
     expect(screen.getByText("Follow-up: Deadline")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Submit answers" })).not.toBeInTheDocument();
@@ -299,7 +299,7 @@ describe("AskUser web form", () => {
 
     const { container } = await renderAnsweredSnapshot(answered);
 
-    expect(screen.getByRole("status")).toHaveTextContent("Answers submitted.");
+    expect(screen.getByRole("status")).toHaveTextContent("Answered");
     expect(container.querySelector(".ask-user-summary-line")?.textContent).toBe("Send, Revise");
     expect(container.querySelector("form")).toBeNull();
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
@@ -395,7 +395,7 @@ describe("AskUser web form", () => {
       status: "answered",
     });
 
-    expect(screen.getByRole("status")).toHaveTextContent(/^Answers submitted\.$/u);
+    expect(screen.getByRole("status")).toHaveTextContent(/^Answered$/u);
     expect(container.querySelector(".ask-user-summary-line")).toBeNull();
   });
 
@@ -407,7 +407,7 @@ describe("AskUser web form", () => {
     };
     vi.spyOn(api, "pendingAsk").mockResolvedValue(answered);
     const { container, rerender } = render(askUserTool());
-    await screen.findByText("Answers submitted.");
+    await screen.findByText("Answered");
 
     rerender(askUserTool());
 
@@ -441,7 +441,7 @@ describe("AskUser web form", () => {
       </AskReconciliationProvider>,
     );
 
-    expect(await screen.findByText("Answers submitted.", {}, { timeout: 3_000 })).toBeVisible();
+    expect(await screen.findByText("Answered", {}, { timeout: 3_000 })).toBeVisible();
     expect(api.ask).toHaveBeenCalledTimes(2);
     expect(api.pendingAsk).not.toHaveBeenCalled();
   });
@@ -484,7 +484,7 @@ describe("AskUser web form", () => {
       </AskReconciliationProvider>,
     );
 
-    expect(await screen.findByText(/Answers submitted/u)).toBeVisible();
+    expect(await screen.findByText(/^Answered$/u)).toBeVisible();
     expect(screen.queryByText(/Question unavailable/u)).not.toBeInTheDocument();
     // The durable status is authoritative, so the card never has to ask the agent.
     expect(api.pendingAsk).not.toHaveBeenCalled();
@@ -574,7 +574,7 @@ describe("AskUser web form", () => {
       </AskReconciliationProvider>,
     );
 
-    expect(await screen.findByText("Question expired.")).toBeVisible();
+    expect(await screen.findByText("Question expired")).toBeVisible();
     expect(screen.queryByRole("button", { name: /Submit/u })).not.toBeInTheDocument();
   });
 
@@ -605,7 +605,7 @@ describe("AskUser web form", () => {
       </AskReconciliationProvider>,
     );
 
-    expect(await screen.findByRole("status")).toHaveTextContent("Answers submitted.");
+    expect(await screen.findByRole("status")).toHaveTextContent("Answered");
     await waitFor(() => expect(api.ask).toHaveBeenCalledWith("thread-1", "ask-test", expect.any(AbortSignal)));
     expect(screen.queryByRole("button", { name: /Submit/u })).not.toBeInTheDocument();
   });
@@ -782,6 +782,6 @@ describe("AskUser polling hygiene", () => {
     // happened without buying the interaction again. What it loses is the
     // per-question summary, which is why this is lean-only.
     expect(ask).not.toHaveBeenCalled();
-    expect(screen.getByText("Answers submitted.")).toBeVisible();
+    expect(screen.getByText("Answered")).toBeVisible();
   });
 });
