@@ -407,10 +407,15 @@ trust model:
   launcher directory back to the front of every build child's `PATH`, ahead
   of Node's directory and anything else holding a `pnpm`: the recursive
   build and every package script's `pnpm` (including the web console's
-  `pnpm --dir webapp ...`) run the selected tool. A target whose own
-  `scripts/build-with-provenance.mjs` predates this is not a supported
-  path: update targets are always newer than the installed release, which
-  already carries it. Status and
+  `pnpm --dir webapp ...`) run the selected tool. Two kinds of target are
+  not a supported path, and the updater neither detects nor refuses them
+  at admission: a target whose own `scripts/build-with-provenance.mjs`
+  predates this or reverts the launcher handling, and a target whose
+  dependencies expose their own `pnpm` binary in a package-local
+  `node_modules/.bin` (pnpm puts that directory ahead of the launcher for
+  that package's scripts). Update targets are always newer releases of
+  this repository, which carry the launcher handling and no such
+  dependency. Status and
   admission only report what will happen; the CLI and console never
   download. Under the internal fixture account home, nothing is downloaded:
   only a fixture-local tarball, through the same verifier.

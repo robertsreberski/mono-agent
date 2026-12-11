@@ -12,7 +12,7 @@ import { runBoundedProcess } from "../service/update/bounded-process.js";
 import { updatePaths } from "../service/update/policy.js";
 import type { UpdatePaths } from "../service/update/policy.js";
 import {
-  adjacentNpmCli, ensurePrivatePnpm, fixturePnpmTarball, hostPnpmCandidates, isCompatiblePnpm, packageManagerShim, parsePnpmPackageManager, PnpmToolchainError, probeHostPnpm,
+  adjacentNpmCli, DEFAULT_HOST_PNPM_PROBE, ensurePrivatePnpm, fixturePnpmTarball, hostPnpmCandidates, isCompatiblePnpm, packageManagerShim, parsePnpmPackageManager, PnpmToolchainError, probeHostPnpm,
   privatePnpmDirectory, readPnpmTarball, removePnpmLauncher, selectHostPnpm, selectPnpm, verifyPrivatePnpm, writePnpmLauncher,
 } from "../service/update/pnpm-toolchain.js";
 import type { HostPnpmProbe, PnpmProvisionContext, ToolchainCommandRunner } from "../service/update/pnpm-toolchain.js";
@@ -22,19 +22,37 @@ import type { TarMember } from "./fixtures/pnpm-tarball.js";
 const PROVENANCE_SCRIPT = fileURLToPath(new URL("../../../../scripts/build-with-provenance.mjs", import.meta.url));
 
 /**
- * The real pnpm this test suite runs under (CI installs the pinned pnpm
- * beside Node): its JavaScript entry, run with this Node, and its version.
+ * A real pnpm for the lifecycle test, found the way the updater finds one:
+ * `npm_execpath` (the pnpm running this suite) and the fixed host locations,
+ * each through the shim-aware probe, so a Corepack or version-manager shim
+ * is recognized and never run. The version is asked from a neutral scratch
+ * cwd with a private scratch HOME and offline settings. Undefined (the test
+ * then skips with a reason) when no real pnpm is available.
  */
-async function realPnpm(): Promise<{ readonly argv: readonly string[]; readonly entry: string; readonly version: string }> {
-  const candidates = [process.env.npm_execpath, join(dirname(process.execPath), "pnpm")];
+async function realPnpm(scratch: string): Promise<{ readonly argv: readonly string[]; readonly entry: string; readonly version: string } | undefined> {
+  const node = realpathSync(process.execPath);
+  const home = join(scratch, "probe-home");
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const probe: HostPnpmProbe = {
+    ...DEFAULT_HOST_PNPM_PROBE,
+    version: async (argv) => {
+      const result = await runBoundedProcess(argv[0]!, [...argv.slice(1), "--version"], {
+        cwd: home,
+        env: { PATH: `${dirname(node)}:/usr/bin:/bin`, HOME: home, LANG: "C", npm_config_offline: "true", COREPACK_ENABLE_NETWORK: "0", COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" },
+        timeoutMs: 15_000,
+        maxOutputBytes: 1_024,
+      });
+      const version = result.stdout.trim();
+      return result.code === 0 && /^\d+\.\d+\.\d+$/u.test(version) ? version : undefined;
+    },
+  };
+  const execPath = process.env.npm_execpath;
+  const candidates = [...(execPath !== undefined && /pnpm/u.test(execPath) ? [execPath] : []), ...hostPnpmCandidates(node)];
   for (const candidate of candidates) {
-    if (candidate === undefined || !/pnpm/u.test(candidate)) continue;
-    const entry = realpathSync(candidate);
-    const argv = /\.(?:c|m)?js$/u.test(entry) ? [realpathSync(process.execPath), entry] : [entry];
-    const version = spawnSync(argv[0]!, [...argv.slice(1), "--version"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: tmpdir() } }).stdout?.trim();
-    if (version !== undefined && /^\d+\.\d+\.\d+$/u.test(version)) return { argv, entry, version };
+    const probed = await probeHostPnpm(candidate, node, probe);
+    if (typeof probed === "object") return { argv: probed.argv, entry: probed.argv.at(-1)!, version: probed.version };
   }
-  throw new Error("this test needs the real pnpm it runs under (npm_execpath or beside Node)");
+  return undefined;
 }
 
 interface LifecycleRecord { readonly label: string; readonly lookup: string; readonly runner: string | null }
@@ -466,9 +484,13 @@ describe("the build PATH's pnpm launcher", () => {
     expect(existsSync(launcher)).toBe(false);
   });
 
-  it("keeps the selected pnpm through a real `pnpm run build` lifecycle, even with another pnpm beside Node", async () => {
+  it("keeps the selected pnpm through a real `pnpm run build` lifecycle, even with another pnpm beside Node", async (context) => {
     const h = host();
-    const real = await realPnpm();
+    const real = await realPnpm(h.root);
+    if (real === undefined) {
+      context.skip("no real pnpm (not a shim) as npm_execpath, beside Node, or in /opt/homebrew/bin or /usr/local/bin");
+      return;
+    }
     // The Node directory holds a different pnpm (what the fixture harness caught running nested builds).
     writeFileSync(join(h.root, "runtime", "bin", "pnpm"), "#!/bin/sh\necho 9.0.0\n", { mode: 0o755 });
     const workspace = lifecycleWorkspace(h.root, join(h.root, "runtime", "bin"));
