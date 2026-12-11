@@ -9,6 +9,11 @@
   compact receipt such as **Answered** with the chosen answer, and opening its
   context no longer leaves a focus ring after a click.
 
+- Accept `subagents.commandTimeoutMs` in `mono-agent.config.json`. The key
+  was documented and editable in Capabilities, but config validation rejected
+  it as unknown, so children kept the 30-minute command ceiling. A new test
+  checks that every field Settings can write passes the unknown-key check.
+
 - Show a partly priced cost in the web console as one compact floor, such as
   `$1.20+ so far` on a running card or `$1.20+ total` on a job group, instead
   of **cost unknown** beside a separate **Known cost** figure. Project months,

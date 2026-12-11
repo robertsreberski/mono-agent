@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CORE_CONFIG_FIELD_IDS } from "@mono-agent/config";
+import { AGENT_SETTINGS_FIELD_IDS, SETTINGS_V2_FIELD_IDS } from "@mono-agent/channel-operator";
 import { resolveJsonMonoAgentConfig } from "../../../config/dist/config.js";
 import { loadSlackAdapterConfig } from "@mono-agent/channel-slack";
 import { describe, expect, it } from "vitest";
@@ -195,6 +196,21 @@ function repoRoot(): string {
 }
 
 describe("config reference", () => {
+  it("accepts subagents.commandTimeoutMs in mono-agent.config.json", () => {
+    const json = { subagents: { enabled: true, commandTimeoutMs: 600_000 } };
+    expect(findUnknownAppConfigPaths(json)).toEqual([]);
+    expect(() => assertKnownAppConfigKeys(json)).not.toThrow();
+    const schema = buildMonoAgentConfigSchema() as SchemaNode;
+    expect(schema.properties!.subagents!.properties!.commandTimeoutMs).toMatchObject({ type: "integer", minimum: 1, default: 1_800_000 });
+  });
+
+  it("accepts every config path that Settings can write", () => {
+    const nested = (path: string): object => path.split(".").reduceRight<unknown>((value, key) => ({ [key]: value }), 1) as object;
+    const unknown = [...new Set([...AGENT_SETTINGS_FIELD_IDS, ...SETTINGS_V2_FIELD_IDS])]
+      .flatMap((id) => findUnknownAppConfigPaths(nested(id)));
+    expect(unknown).toEqual([]);
+  });
+
   it("keeps computer-use schema strict and opt-in", () => {
     const schema = buildMonoAgentConfigSchema() as SchemaNode;
     const block = schema.properties!.tools!.properties!.computerUse!;

@@ -1214,6 +1214,7 @@ export function schemaForField(field: ConfigReferenceField): JsonSchema {
           maxConcurrent: { type: "integer", minimum: 1, maximum: 10 },
           maxPerTurn: { type: "integer", minimum: 1, maximum: 200 },
           timeoutMs: { type: "integer", minimum: 1_000, maximum: 14_400_000, description: "Child turn budget in milliseconds; defaults to four hours unless the profile overrides it." },
+          commandTimeoutMs: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER, default: 1_800_000, description: "Foreground Bash/Exec ceiling for every child in milliseconds; clamped to the child's remaining turn or process-job runtime." },
           maxTurns: { type: "integer", minimum: 1, maximum: 400 },
           models: {
             type: "array",
