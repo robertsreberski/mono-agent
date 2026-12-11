@@ -196,6 +196,8 @@ export interface SettingsV2Snapshot extends SettingsV2Envelope, SettingsV2Invent
   readonly undo: AgentSettingsUndoReason | "requires-v2-review";
   readonly sandbox?: SettingsV2Sandbox;
   readonly channelSetup?: SettingsV2ChannelSetup;
+  /** Effective timeout for the running Telegram generation; 0 means disabled. */
+  readonly loadedTelegramPollWatchdogMs?: number;
   readonly listener?: SettingsV2ListenerProjection;
 }
 export type SettingsV2Intent = { readonly kind: "undo" } | { readonly kind: "subagents-enable" }
@@ -226,7 +228,7 @@ export const SETTINGS_V2_EFFECTS = {
   "interaction-starts-run": ["execution", "channels"], "attachment-budget-changed": ["protection", "channels"],
   "channel-allow-all": ["audience", "channels"], "channel-audience-changed": ["audience", "channels"],
   "channel-context-changed": ["audience", "channels"], "channel-retention-changed": ["audience", "channels"],
-  "webhook-run-limit-changed": ["execution", "channels"],
+  "webhook-run-limit-changed": ["execution", "channels"], "telegram-poll-watchdog-changed": ["protection", "channels"],
   "listener-exposure-changed": ["protection", "channels"], "listener-auth-changed": ["protection", "channels"], "send-scope": ["audience", "channels"],
   "other-config-restored": ["execution", "settings"],
 } as const;
@@ -245,8 +247,16 @@ export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonl
   readonly channel?: SettingsV2CredentialChannel; readonly names?: readonly string[];
   readonly before?: string; readonly after?: string; readonly label?: "default channel";
   readonly address?: string; readonly port?: number; readonly mb?: number;
+  readonly pollWatchdog?: { readonly beforeMs: number; readonly afterMs: number };
   readonly runLimit?: { readonly beforeMs: number; readonly afterMs: number };
   readonly retention?: { readonly beforeMs: number; readonly afterMs: number; readonly beforeCount: number; readonly afterCount: number };
+}
+/** Opt in to the new Telegram fields; v0.30.0 readers reject unknown settings fields/effects. */
+export const SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER = "X-Mono-Agent-Settings-Telegram-Watchdog";
+export function settingsV2WatchdogView<T extends SettingsV2Snapshot | { readonly effects: readonly SettingsV2Effect[] }>(view: T, supported: boolean): T {
+  if (supported) return view;
+  return "effects" in view ? { ...view, effects: view.effects.filter(({ code }) => code !== "telegram-poll-watchdog-changed") }
+    : { ...view, loadedTelegramPollWatchdogMs: undefined };
 }
 export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
 const issueCodes = ["path-platform-unsupported","invalid-value", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row", "environment", "topic-chat", "thread-reply-needs-ack", "needs-bearer", ...activationCodes] as const;
@@ -289,6 +299,8 @@ function entries(raw: unknown, max = SETTINGS_V2_MAX_ROWS): unknown[] {
   return raw.length <= max ? raw : size("agent_settings_collection_too_large");
 }
 function integer(raw: unknown, min = 0): number { return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= min ? raw : invalid(); }
+function milliseconds(raw: unknown, max: number): number { const ms = integer(raw); return ms > max ? invalid() : ms; }
+const telegramPollWatchdogMaxMs = 3_600_000;
 function text(raw: unknown, max = 512): string {
   return typeof raw === "string" && raw.trim() && encoder.encode(raw).length <= max && !/[\p{Cc}\p{Cf}]/u.test(raw) ? raw : invalid();
 }
@@ -513,7 +525,7 @@ function sandbox(raw: unknown): SettingsV2Sandbox {
     network: choice(r.network, ["none", "localhost", "allowlist", "all"]), fallback: choice(r.fallback, ["fail-closed", "unsafe-host-process"]), retainedJobs: integer(r.retainedJobs) };
 }
 export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
-  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener"]);
+  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs"]);
   const group = parseSettingsV2Group(r.group);
   const expected = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group);
   const fields = entries(r.fields, expected.length).map((rawField) => {
@@ -535,6 +547,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
   if (fields.length !== expected.length || (group === "sandbox") !== (r.sandbox !== undefined)) return invalid();
   if (r.channelSetup !== undefined && !isChannel(group)) return invalid();
   const channelSetup = r.channelSetup === undefined ? undefined : parseChannelSetup(r.channelSetup, group as SettingsV2Channel);
+  if (r.loadedTelegramPollWatchdogMs !== undefined && group !== "telegram") return invalid();
   if (r.listener !== undefined && !isSettingsV2Listener(group)) return invalid();
   const listener = r.listener === undefined ? undefined : listenerProjection(r.listener, group as SettingsV2Listener);
   const inventory = (value: unknown) => entries(value, 128).map((value) => text(value, 128));
@@ -546,6 +559,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
     undo: choice(r.undo, ["eligible", "missing", "invalid", "stale", "plugin-declarations-changed", "requires-v2-review"]),
     ...(r.sandbox === undefined ? {} : { sandbox: sandbox(r.sandbox) }),
     ...(channelSetup === undefined ? {} : { channelSetup }),
+    ...(r.loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs: milliseconds(r.loadedTelegramPollWatchdogMs, telegramPollWatchdogMaxMs) }),
     ...(listener === undefined ? {} : { listener }),
     knownTools: inventory(r.knownTools), callableTools: inventory(r.callableTools), toolEvidence: choice(r.toolEvidence, ["policy", "last-turn"]), mcpServers, peers: inventory(r.peers) };
 }
@@ -604,7 +618,7 @@ function parseChannelSetup(raw: unknown, group: SettingsV2Channel): SettingsV2Ch
 }
 export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
   const effects = entries(raw, Object.keys(SETTINGS_V2_EFFECTS).length + 8).map((value) => {
-    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention", "runLimit"]);
+    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention", "runLimit", "pollWatchdog"]);
     const code = choice(r.code, Object.keys(SETTINGS_V2_EFFECTS) as SettingsV2EffectCode[]);
     const choices = code === "search-audience" ? searchBackends : code === "fetch-audience" ? fetchProviders : undefined;
     if (r.order !== undefined && choices === undefined) return invalid();
@@ -620,7 +634,8 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
     if (r.retention !== undefined && code !== "channel-retention-changed") return invalid();
     if ((r.runLimit !== undefined) !== (code === "webhook-run-limit-changed") || r.runLimit !== undefined && channel !== "webhook") return invalid();
     const runLimit = r.runLimit === undefined ? undefined : object(r.runLimit, ["beforeMs", "afterMs"]);
-    const runLimitMs = (raw: unknown) => { const ms = integer(raw); return ms > 86_400_000 ? invalid() : ms; };
+    if ((r.pollWatchdog !== undefined) !== (code === "telegram-poll-watchdog-changed") || r.pollWatchdog !== undefined && channel !== "telegram") return invalid();
+    const pollWatchdog = r.pollWatchdog === undefined ? undefined : object(r.pollWatchdog, ["beforeMs", "afterMs"]);
     const retention = r.retention === undefined ? undefined : object(r.retention, ["beforeMs", "afterMs", "beforeCount", "afterCount"]);
     const mb = listener && code === "attachment-budget-changed" ? r.mb : undefined;
     if (mb !== r.mb || listener && code === "attachment-budget-changed" && (typeof mb !== "number" || !Number.isSafeInteger(Math.round(mb * 1_000_000)) || mb !== Math.round(mb * 1_000_000) / 1_000_000 || mb < 0.000001 || mb > 2147.483648)) return invalid();
@@ -647,7 +662,10 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
       ...(r.strict === undefined ? {} : { strict: r.strict }),
       ...(r.address === undefined ? {} : { address: listenerAddress(r.address) }), ...(r.port === undefined ? {} : { port: listenerPort(r.port) }),
       ...(typeof mb === "number" ? { mb } : {}),
-      ...(runLimit === undefined ? {} : { runLimit: { beforeMs: runLimitMs(runLimit.beforeMs), afterMs: runLimitMs(runLimit.afterMs) } }),
+      ...(runLimit === undefined ? {} : { runLimit: { beforeMs: milliseconds(runLimit.beforeMs, 86_400_000), afterMs: milliseconds(runLimit.afterMs, 86_400_000) } }),
+      ...(pollWatchdog === undefined ? {} : { pollWatchdog: {
+        beforeMs: milliseconds(pollWatchdog.beforeMs, telegramPollWatchdogMaxMs), afterMs: milliseconds(pollWatchdog.afterMs, telegramPollWatchdogMaxMs),
+      } }),
       ...(retention === undefined ? {} : { retention: {
         beforeMs: integer(retention.beforeMs, 1), afterMs: integer(retention.afterMs, 1), beforeCount: integer(retention.beforeCount, 1), afterCount: integer(retention.afterCount, 1),
       } }) };
@@ -733,6 +751,7 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "listener-auth-changed": "Client bearer requirements change on next start.",
   "channel-retention-changed": "Webhook request status retention changes on next start.",
   "webhook-run-limit-changed": "The default Webhook run limit changes on next start.",
+  "telegram-poll-watchdog-changed": "The Telegram polling watchdog changes on next start.",
   "channel-allow-all": "Any chat or channel that finds the bot can talk to the agent. The listed IDs are kept.",
   "channel-audience-changed": "The listed audience or the default destination changes.",
   "channel-context-changed": "Slack thread context sent to the model changes.",

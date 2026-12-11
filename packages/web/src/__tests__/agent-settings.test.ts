@@ -259,3 +259,49 @@ it("strips group negotiation for B2 agents and refuses token-only save before fo
     expect(JSON.parse(String(init?.body))).not.toHaveProperty("groups");
   } finally { await web.stop(); }
 });
+
+it("negotiates the watchdog extension at both Web hops, while legacy browser reads and recovery still work", async () => {
+  const { registerAgentSettingsRoutes } = await import("../agent-settings-routes.js");
+  const { SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER: header, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_FIELDS } = await import("@mono-agent/channel-operator/client");
+  const common = { process: processIdentity, version: 2, revision: "a".repeat(64) };
+  const snapshot = { ...common, group: "telegram", loadedTelegramPollWatchdogMs: 0, undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy",
+    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "telegram").map((id) => ({ id, saved: { state: "unset" } })) };
+  const watchdog = { code: "telegram-poll-watchdog-changed", channel: "telegram", pollWatchdog: { beforeMs: 120000, afterMs: 0 } };
+  const receipt = "b".repeat(64);
+  const preview = { ...common, kind: "ready", intent: "edit", receipt, expiresAt: "2030-01-02T12:05:00.000Z",
+    changes: [{ field: "telegram.pollWatchdogMs", before: { state: "unset" }, after: { state: "value", value: 0 } }], basicChanges: [], basicIssues: [], warnings: [], issues: [], effects: [watchdog] };
+  const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+    expect(new Headers(init?.headers).get(header)).toBe("1");
+    return Response.json(init?.method === "GET" ? snapshot : preview);
+  });
+  const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", fetchImpl });
+  const handlers = new Map<string, Function[]>();
+  const app = { get: (path: string, ...steps: Function[]) => handlers.set(path, steps),
+    post: (path: string, ...steps: Function[]) => handlers.set(path, steps), use: vi.fn() };
+  registerAgentSettingsRoutes(app as unknown as import("express").Express, {
+    settingsV2: (_source: string, ...call: import("../operator-client.js").SettingsV2Call) => client.settingsV2(...call),
+    managedSettingsRestoreReviewV2: async () => ({ status: "ready", version: 2, receipt, effects: [watchdog] }),
+  } as unknown as WebService, new Set(), () => undefined);
+  async function request(route: string, claim: boolean, post = false) {
+    const req = { params: { id: "atlas", group: "telegram", operationId: "12345678-1234-4234-8234-123456789012" }, method: post ? "POST" : "GET",
+      body: route === "preview" ? { ...common, intent: { kind: "edit", edits: [{ kind: "set", field: "telegram.pollWatchdogMs", value: 0 }], basic: [] } } : {},
+      get: (name: string) => claim && name === header ? "1" : undefined };
+    const handlersForRoute = handlers.get(`/api/v1/agents/:id/agent-settings/v2/${route}`)!;
+    const [vary, handle] = (post ? handlersForRoute.slice(-3, -1) : handlersForRoute.slice(-2));
+    const res = { type: vi.fn().mockReturnThis(), vary: vi.fn(), status: vi.fn().mockReturnThis(), send: vi.fn(), json: vi.fn() };
+    const output = new Promise<string>((resolve, reject) => {
+      res.send.mockImplementation(resolve);
+      res.json.mockImplementation((body) => reject(new Error(`Unexpected settings error: ${JSON.stringify(body)}`)));
+      vary!(req, res, () => handle!(req, res));
+    });
+    expect(res.vary).toHaveBeenCalledWith(header);
+    return JSON.parse(await output);
+  }
+  expect(await request(":group", false)).not.toHaveProperty("loadedTelegramPollWatchdogMs");
+  expect(await request(":group", true)).toHaveProperty("loadedTelegramPollWatchdogMs", 0);
+  for (const route of ["preview", "operations/:operationId/restore-preview"]) {
+    expect(await request(route, false, true)).toMatchObject({ receipt, effects: [] });
+    expect(await request(route, true, true)).toMatchObject({ receipt, effects: [watchdog] });
+  }
+  expect(fetchImpl).toHaveBeenCalledTimes(4);
+});

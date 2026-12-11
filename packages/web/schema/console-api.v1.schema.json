@@ -9711,6 +9711,22 @@
         "mb": {
           "type": "number"
         },
+        "pollWatchdog": {
+          "type": "object",
+          "properties": {
+            "beforeMs": {
+              "type": "number"
+            },
+            "afterMs": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "beforeMs",
+            "afterMs"
+          ],
+          "additionalProperties": false
+        },
         "runLimit": {
           "type": "object",
           "properties": {
@@ -9800,6 +9816,7 @@
         "channel-context-changed",
         "channel-retention-changed",
         "webhook-run-limit-changed",
+        "telegram-poll-watchdog-changed",
         "listener-exposure-changed",
         "listener-auth-changed",
         "send-scope",
@@ -10981,6 +10998,10 @@
         },
         "channelSetup": {
           "$ref": "#/definitions/SettingsV2ChannelSetup"
+        },
+        "loadedTelegramPollWatchdogMs": {
+          "type": "number",
+          "description": "Effective timeout for the running Telegram generation; 0 means disabled."
         },
         "listener": {
           "$ref": "#/definitions/SettingsV2ListenerProjection"

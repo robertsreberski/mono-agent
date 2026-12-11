@@ -507,7 +507,11 @@ it.each(managedFenceCases)("$platform managed start with a listener fence and $s
     expect(log).not.toHaveBeenCalled();
   } else {
     expect(await runBackgroundCommand(args, "start", {}, platform)).toBe(1);
-    expect(log).toHaveBeenCalledExactlyOnceWith(restartMessage);
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Bearer setup is unfinished"));
+    const message = String(log.mock.calls[0]?.[0]);
+    expect(message).toMatch(/loaded even without a running worker, or its state cannot be confirmed/u);
+    expect(message).toMatch(/mono-agent reconcile-credentials .* --card webhook/u);
+    expect(message).toContain("run mono-agent stop first");
     expect(launch).not.toHaveBeenCalled();
     expect(states).toEqual(state === "became-loaded" ? [false, true] : [false]);
     expect(preflight).toHaveBeenCalledTimes(state === "became-loaded" ? 1 : 0);

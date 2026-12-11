@@ -179,8 +179,10 @@ The bearer can come from the process environment at startup or the selected
 owner-only dotenv file. A process value can override the file. The Console
 requires a verifiable durable bearer before it enables an exposed listener or
 widens access. An unconfirmed bearer write holds `mono-agent restart` and
-`mono-agent start` when a managed worker is already loaded or running. On a cold
-start, only this listener’s non-loopback bind is refused; other channels can start.
+managed `mono-agent start` if the service is running, is loaded even without a
+running worker, or its state cannot be confirmed. Reconcile the bearer or run
+`mono-agent stop` first to unload the service. On a cold start, only this
+listener’s non-loopback bind is refused; other channels can start.
 
 For an end-to-end walkthrough, see the playbook [OpenAI endpoint with Open WebUI](/playbooks/openai-endpoint-open-webui/).
 

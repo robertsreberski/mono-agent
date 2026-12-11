@@ -113,3 +113,18 @@ it("limits retention parameters to retention effects and allows a zero Webhook r
   expect(() => parseSettingsV2Effects([{ ...limitEffect, channel: "openai-api" }])).toThrow();
   expect(() => parseSettingsV2Effects([{ ...limitEffect, runLimit: { ...limitEffect.runLimit, afterMs: 86400001 } }])).toThrow();
 });
+
+it("decodes bounded Telegram-only polling watchdog effects and loaded evidence", () => {
+  const { parseSettingsV2Snapshot, parseSettingsV2Effects, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = operatorAdapter;
+  const watchdog = { code: "telegram-poll-watchdog-changed", channel: "telegram", pollWatchdog: { beforeMs: 120000, afterMs: 0 } };
+  expect(parseSettingsV2Effects([watchdog])).toEqual([watchdog]);
+  expect(() => parseSettingsV2Effects([{ ...watchdog, channel: "slack" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...watchdog, code: "channel-activation" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...watchdog, pollWatchdog: { beforeMs: 3600001, afterMs: 0 } }])).toThrow();
+  const snapshot = (group: "telegram" | "slack") => ({ version: 2, group, revision: "a".repeat(64),
+    process: { pid: 42, startedAt: "2030-01-02T00:00:00.000Z" }, undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy",
+    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: { state: "unset" } })) });
+  expect(parseSettingsV2Snapshot({ ...snapshot("telegram"), loadedTelegramPollWatchdogMs: 0 }).loadedTelegramPollWatchdogMs).toBe(0);
+  expect(() => parseSettingsV2Snapshot({ ...snapshot("slack"), loadedTelegramPollWatchdogMs: 0 })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...snapshot("telegram"), loadedTelegramPollWatchdogMs: -1 })).toThrow();
+});

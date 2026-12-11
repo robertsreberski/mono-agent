@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { OpenAIApiAdapterError } from "@mono-agent/channel-openai-api";
 import { WaitingTriggerInputs } from "../setup/settings-trigger-inputs.js";
-import { loadedListener, startChannel, type ChannelsControllerPort } from "../host/app-controller-channels.js";
+import { loadedListener, loadedTelegramPollWatchdog, startChannel, type ChannelsControllerPort } from "../host/app-controller-channels.js";
 import { createOpenAIApiChannelDriver, createWebhookChannelDriver } from "../channels/channels.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { probes } from "./settings-probe-recorder.js";
@@ -47,7 +47,7 @@ it("cannot bypass the probe guard through a promisified child process", async ()
 });
 const model = "openai-codex:gpt-6.1-terra";
 async function fixture(extra = {}, options: { retained?: boolean; desktop?: boolean; durable?: boolean; live?: Record<string, string>; startupShadow?: boolean; managed?: boolean;
-  durableAssert?: () => void; policy?: Parameters<typeof createAgentSettingsService>[0]["policy"] } = {}) {
+  readTelegramPollWatchdog?: () => number | undefined; durableAssert?: () => void; policy?: Parameters<typeof createAgentSettingsService>[0]["policy"] } = {}) {
   const cwd = trustedTestScratch(".worklab-b2a-"); roots.push(cwd);
   const configPath = join(cwd, "mono-agent.config.json");
   const config = { runtime: { model }, context: { identityPath: "IDENTITY.md" }, tools: { allowedTools: ["Read", "LegacyShell"], disallowedTools: ["Bash"] }, ...extra };
@@ -77,6 +77,7 @@ async function fixture(extra = {}, options: { retained?: boolean; desktop?: bool
   } } : undefined;
   const service = createAgentSettingsService({ cwd, configPath, env, loaded, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
     ...(options.durable ? { readCredentialPending, readDurableEnvironment } : {}),
+    ...(options.readTelegramPollWatchdog === undefined ? {} : { readTelegramPollWatchdog: options.readTelegramPollWatchdog }),
     ...(shadow === undefined ? {} : { readCredentialShadow: shadow.readStartupShadow }),
     ...(managedRestart === undefined ? {} : { managedRestart }),
     log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: options.desktop ?? false, getuid: () => process.getuid!(), peerIdentities: loadPeers,
@@ -897,6 +898,29 @@ it("records forbidden I/O even when a caller swallows the refusal", () => {
 });
 
 const channelEdit = (edits: readonly SettingsV2Edit[]): SettingsV2Intent => ({ kind: "edit", basic: [], edits });
+it("keeps Telegram saved and loaded watchdog values separate through Save, Undo and a channel stop", async () => {
+  const f = await fixture({ telegram: { enabled: false } }, { durable: true, readTelegramPollWatchdog: () => loadedTelegramPollWatchdog(controller) });
+  const controller = listenerController(f, false);
+  controller.loadedChannelConfigs!.set("telegram", {});
+  controller.statuses.set("telegram", { kind: "running", summary: {} });
+  const snapshot = async () => parseSettingsV2Snapshot(await f.service.v2.read("telegram"));
+  expect((await snapshot()).loadedTelegramPollWatchdogMs).toBe(120000);
+  const plan = await f.review(channelEdit([{ kind: "set", field: "telegram.pollWatchdogMs", value: 0 }]), ["telegram"]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "telegram-poll-watchdog-changed", channel: "telegram",
+    pollWatchdog: { beforeMs: 120000, afterMs: 0 } }] });
+  await f.save(plan);
+  const saved = await snapshot();
+  expect(saved.fields).toContainEqual({ id: "telegram.pollWatchdogMs", saved: { state: "value", value: 0 } });
+  expect(saved.loadedTelegramPollWatchdogMs).toBe(120000);
+  expect(await f.review({ kind: "undo" }, ["telegram"])).toMatchObject({ kind: "ready", effects: [{ code: "telegram-poll-watchdog-changed", channel: "telegram",
+    pollWatchdog: { beforeMs: 0, afterMs: 120000 } }] });
+  controller.loadedChannelConfigs!.set("telegram", { pollWatchdogMs: 0 });
+  expect((await snapshot()).loadedTelegramPollWatchdogMs).toBe(0);
+  controller.statuses.set("telegram", { kind: "disabled", reason: "Synthetic stop" });
+  expect((await snapshot()).loadedTelegramPollWatchdogMs).toBeUndefined();
+  expect((await f.service.v2.read("slack")).loadedTelegramPollWatchdogMs).toBeUndefined();
+});
+
 it("reviews explicit Telegram All, keeps the limited list, and masks inverse effects from legacy v2", async () => {
   const f = await fixture({ telegram: { enabled: false, allowedChatIds: ["101"] } });
   const intent = channelEdit([{ kind: "set", field: "telegram.allowAllChats", value: true }]);

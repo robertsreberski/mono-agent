@@ -157,6 +157,7 @@ export const FIXTURES = [
   ...(["telegram", "slack"] as const).map((group) => fixture(`settings-v2-${group}`, "ApiSettingsV2Snapshot", {
     version: 2, process: settingsProcess, group, revision: settingsRevision,
     fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: { state: "unset" } })),
+    ...(group === "telegram" ? { loadedTelegramPollWatchdogMs: 0 } : {}),
     channelSetup: { bot: "stored", ...(group === "slack" ? { app: "this-run-only", activation: { code: "needs-both-tokens", target: "app" } } : {}) },
     undo: "requires-v2-review", knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [],
   })),
@@ -167,6 +168,10 @@ export const FIXTURES = [
       start: "12345678-1234-1234-1234-123456789012" } },
     undo: "requires-v2-review", knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [],
   })),
+  fixture("settings-v2-telegram-watchdog-effect", "ApiSettingsV2Preview", { version: 2, process: settingsProcess, revision: settingsRevision,
+    intent: "edit", kind: "ready", changes: [{ field: "telegram.pollWatchdogMs", before: { state: "unset" }, after: { state: "value", value: 0 } }],
+    basicChanges: [], basicIssues: [], warnings: [], effects: [{ code: "telegram-poll-watchdog-changed", channel: "telegram",
+      pollWatchdog: { beforeMs: 120000, afterMs: 0 } }], issues: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
   fixture("settings-v2-listener-effect", "ApiSettingsV2Preview", { version: 2, process: settingsProcess, revision: settingsRevision,
     intent: "edit", kind: "ready", changes: [{ field: "webhook.host", before: { state: "unset" }, after: { state: "value", value: "192.0.2.10" } }],
     basicChanges: [], basicIssues: [], warnings: [], effects: [{ code: "listener-exposure-changed", channel: "webhook", address: "192.0.2.10", port: 0,

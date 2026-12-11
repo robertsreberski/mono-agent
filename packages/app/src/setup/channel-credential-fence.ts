@@ -122,8 +122,13 @@ export function credentialFenceRepairInstructions(configPath: string): string {
   return `Token setup fence: ${credentialFencePath(configPath)}\nStop the agent and any credential writes. In the owner terminal, verify the selected dotenv has the intended tokens, then disable the channel in the source that owns activation if you cannot verify them. Back up the unreadable fence and remove only that file. Do not remove any token or configuration file. Validate the folder before starting again.`;
 }
 
-export async function credentialStartupRefusal(configPath: string): Promise<string> {
+export async function credentialStartupRefusal(configPath: string, command?: "start" | "restart"): Promise<string> {
   const fence = await readCredentialFence(configPath).catch(() => undefined);
-  return fence === undefined ? `Token setup could not be verified. ${credentialFenceRepairInstructions(configPath)}`
-    : `${isSettingsV2Listener(fence.card) ? "Bearer" : "Token"} setup is unfinished. In the owner terminal (from the agent's start directory), run: ${credentialReconcileCommand(configPath, fence.card)}`;
+  if (fence === undefined) return `Token setup could not be verified. ${credentialFenceRepairInstructions(configPath)}`;
+  const listener = isSettingsV2Listener(fence.card);
+  const reconcile = `In the owner terminal (from the agent's start directory), run: ${credentialReconcileCommand(configPath, fence.card)}`;
+  if (listener && command === "start") {
+    return `Bearer setup is unfinished. Managed start is held if the service is running, loaded even without a running worker, or its state cannot be confirmed. ${reconcile}\nReconcile the bearer, or run mono-agent stop first to unload the service before trying a cold start.`;
+  }
+  return `${listener ? "Bearer" : "Token"} setup is unfinished. ${reconcile}`;
 }

@@ -3,6 +3,7 @@ import { findDuplicateJsonKeyPaths } from "@mono-agent/contracts";
 import {
   AgentSettingsError, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES, parseSettingsV2Group, parseSettingsV2Groups, parseSettingsV2PreviewInput, parseSettingsV2SaveInput,
   AGENT_SETTINGS_ERRORS, AGENT_SETTINGS_REQUEST_BYTES, AGENT_SETTINGS_RESPONSE_BYTES,
+  SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2WatchdogView,
   isAgentSettingsOperationId, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsErrorCode,
 } from "@mono-agent/channel-operator/client";
 import type { WebService } from "./service.js";
@@ -121,12 +122,19 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
     req.body = undefined;
     fail(res, (error as { status?: number })?.status === 413 ? "agent_settings_request_too_large" : "agent_settings_invalid");
   };
-  app.get("/api/v1/agents/:id/agent-settings/v2/:group", exact((req) => exactRequestOrigin(req)), compound(async (source, req) =>
-    await service.settingsV2(source, "read", parseSettingsV2Group(req.params.group)), true));
-  app.post("/api/v1/agents/:id/agent-settings/v2/preview", exact((req) => exactRequestOrigin(req)), encoding, parserV2, compound(async (source, req) => {
+  const watchdogClaim = (req: Request, res: Response, next: NextFunction) => {
+    res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); next();
+  };
+  const wantsWatchdog = (req: Request) => req.get(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER) === "1";
+  app.get("/api/v1/agents/:id/agent-settings/v2/:group", exact((req) => exactRequestOrigin(req)), watchdogClaim, compound(async (source, req) => {
+    const view = await service.settingsV2(source, "read", parseSettingsV2Group(req.params.group));
+    return "group" in view ? settingsV2WatchdogView(view, wantsWatchdog(req)) : view;
+  }, true));
+  app.post("/api/v1/agents/:id/agent-settings/v2/preview", exact((req) => exactRequestOrigin(req)), encoding, parserV2, watchdogClaim, compound(async (source, req) => {
     const input = parseSettingsV2PreviewInput(req.body);
     req.body = undefined;
-    return await service.settingsV2(source, "preview", input);
+    const view = await service.settingsV2(source, "preview", input);
+    return "effects" in view ? settingsV2WatchdogView(view, wantsWatchdog(req)) : view;
   }, true), parseErrorV2);
   app.post("/api/v1/agents/:id/agent-settings/v2/save", exact((req) => exactRequestOrigin(req)), encoding, parserV2, compound(async (source, req) => {
     const input = parseSettingsV2SaveInput(req.body);
@@ -140,9 +148,10 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
     req.body = undefined;
     return await service.managedSettingsSave(source, { ...parseSettingsV2SaveInput(save), revision, expiresAt });
   }, true), parseErrorV2);
-  app.post("/api/v1/agents/:id/agent-settings/v2/operations/:operationId/restore-preview", exact((req) => exactRequestOrigin(req)), encoding, parserV2, compound(async (source, req) => {
+  app.post("/api/v1/agents/:id/agent-settings/v2/operations/:operationId/restore-preview", exact((req) => exactRequestOrigin(req)), encoding, parserV2, watchdogClaim, compound(async (source, req) => {
     const { groups } = strictBody(req.body, ["groups"]);
-    return await service.managedSettingsRestoreReviewV2(source, requireId(req.params.operationId), groups === undefined ? undefined : parseSettingsV2Groups(groups));
+    const view = await service.managedSettingsRestoreReviewV2(source, requireId(req.params.operationId), groups === undefined ? undefined : parseSettingsV2Groups(groups));
+    return view.status === "ready" ? settingsV2WatchdogView(view, wantsWatchdog(req)) : view;
   }, true), parseErrorV2);
   app.post("/api/v1/agents/:id/agent-settings/v2/operations/:operationId/restore", exact((req) => exactRequestOrigin(req)), encoding, parserV2, compound(async (source, req) => {
     const { receipt, confirmed, groups } = strictBody(req.body, ["receipt", "confirmed", "groups"]);

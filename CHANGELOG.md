@@ -6,8 +6,10 @@
   access and limits, and see the actual running bind separately from saved
   settings. Widen access from the console only with a verified durable client
   bearer. Existing startup environments keep working. An unconfirmed bearer
-  write holds restart and won’t let `mono-agent start` replace a managed worker.
-  Review shows an unlimited Webhook run duration as **No limit**.
+  write holds restart and managed `mono-agent start` if the service is running,
+  loaded without a worker, or its state can’t be confirmed. Reconcile the bearer
+  or run `mono-agent stop` first. Review shows an unlimited Webhook run duration
+  as **No limit** and a disabled Telegram polling watchdog as **Off**.
 
 - Fix source installs and updates that use standalone pnpm so the release-age
   policy check runs with the native executable.

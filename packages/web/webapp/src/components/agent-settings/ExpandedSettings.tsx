@@ -205,7 +205,9 @@ const defaultLabels: Partial<Record<SettingsV2Field, string>> = { "webhook.defau
   "tools.web.fetch.browserCommand": "agent-browser", "tools.web.search.maxRequestsPerRun": "4", "tools.web.search.codex.model": "gpt-5.6-luna",
   "tools.web.search.ollama.baseUrl": "http://127.0.0.1:11434", "providers.piNative.cacheRetention": "Long" };
 const runLimitDisplay = (ms: number) => ms === 0 ? "No limit" : durationDisplay(ms);
-const durationDefaults: Partial<Record<SettingsV2Field, number>> = { "webhook.retentionMs": 300_000, "webhook.maxRunMs": 1_200_000, "subagents.timeoutMs": 14_400_000, "subagents.instances.idleTtlMs": 86_400_000, "subagents.commandTimeoutMs": 1_800_000,
+const pollWatchdogDisplay = (ms: number) => ms === 0 ? "Off" : durationDisplay(ms);
+const defaultPollWatchdogMs = 120_000;
+const durationDefaults: Partial<Record<SettingsV2Field, number>> = { "telegram.pollWatchdogMs": defaultPollWatchdogMs, "webhook.retentionMs": 300_000, "webhook.maxRunMs": 1_200_000, "subagents.timeoutMs": 14_400_000, "subagents.instances.idleTtlMs": 86_400_000, "subagents.commandTimeoutMs": 1_800_000,
   "tools.mcpCallTimeoutMs": 120_000, "tools.mcpCallMaxTotalTimeoutMs": 2_700_000 };
 function Tokens({ value, set, options, noun, disabled, describe, ineffective, accepts }: { readonly value: readonly string[]; readonly set: (value: readonly string[]) => void;
   readonly options?: readonly string[]; readonly accepts?: (name: string) => boolean; readonly ineffective?: (name: string) => boolean; readonly noun: string; readonly disabled: boolean; readonly describe?: string }) {
@@ -606,7 +608,7 @@ export function SandboxSummary({ value, label, preview = false }: { readonly val
 function formatSocket(address: string, port: number): string {
   return `${address.includes(":") && !address.startsWith("[") ? `[${address}]` : address}:${port}`;
 }
-function ListenerInEffect({ projection, label, bindDraft }: { readonly projection: SettingsV2ListenerProjection | undefined; readonly label: string; readonly bindDraft: boolean }) {
+export function ListenerInEffect({ projection, label, bindDraft }: { readonly projection: SettingsV2ListenerProjection | undefined; readonly label: string; readonly bindDraft: boolean }) {
   const running = projection?.inEffect, saved = projection?.saved, loaded = projection?.loaded;
   const state = running?.state ?? "unknown";
   const changed = saved && loaded ? (Object.keys(saved) as (keyof typeof saved)[]).filter((key) => saved[key] !== loaded[key]) : [];
@@ -639,6 +641,13 @@ function ListenerInEffect({ projection, label, bindDraft }: { readonly projectio
     {running?.state === "listening" && bindDraft && <p className="settings-row-note">This is the running listener. The address below applies when {label} next starts.</p>}
     {running?.state === "listening" && changed.length > 0 && <><p className="settings-row-note"><strong>Saved settings differ from the running listener.</strong> They apply when {label} next starts.</p>
       <p className="settings-row-note"><strong>Saved:</strong> {changed.map(description).join(" · ")}.</p></>}
+  </div></div>;
+}
+export function TelegramWatchdogInEffect({ loadedMs, saved }: { readonly loadedMs: number; readonly saved: SettingsV2Value | undefined }) {
+  const savedMs = saved?.state === "unset" ? defaultPollWatchdogMs : saved?.state === "value" ? saved.value : undefined;
+  return <div className="cap-v2-cell"><strong>In effect</strong><div>
+    <strong>Polling watchdog: {pollWatchdogDisplay(loadedMs)}</strong>
+    {typeof savedMs === "number" && savedMs !== loadedMs && <p className="settings-row-note">Saved: {pollWatchdogDisplay(savedMs)}. Applies after restart.</p>}
   </div></div>;
 }
 export function ExpandedCapability({ capability, snapshot, editor, catalog, label, memoryMode, jump, providerLink, channelKeys }: { readonly capability: SettingsV2Capability; readonly snapshot: SettingsV2Snapshot;
@@ -885,7 +894,9 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
               set={(on) => editor.changeExpanded(id, on ? { kind: "set", field: id, value: SETTINGS_V2_FIELDS[id][2][0] } : { kind: "unset", field: id })} />;
           })}</div><div className="cap-v2-aside">{(editor.expanded["telegram.sendTools.scope"] || editor.expanded["telegram.sendTools.pathScope"]) && <button className="cap-revert" type="button" disabled={locked}
             onClick={() => { editor.changeExpanded("telegram.sendTools.scope"); editor.changeExpanded("telegram.sendTools.pathScope"); }}>Revert</button>}</div></div>{byId("telegram.projects.enabled")}</More>
-        <More title="Advanced" count="5 settings">{tAdvance.map(byId)}</More>
+        <More title="Advanced" count="5 settings">{tAdvance.map(byId)}
+          {snapshot.loadedTelegramPollWatchdogMs !== undefined && <TelegramWatchdogInEffect loadedMs={snapshot.loadedTelegramPollWatchdogMs}
+            saved={fields.find(({ id }) => id === "telegram.pollWatchdogMs")?.saved} />}</More>
         <ChannelTerminalRow label="API server"><Reason text="Set in the agent folder. It decides where the bot token is sent, so it is not a field here." /></ChannelTerminalRow>
         <ChannelTerminalRow label="Voice transcription"><Reason text="Set in the agent folder. It decides where voice messages are sent, so it is not a field here." /></ChannelTerminalRow></>
       : <><div className="cap-v2-cell" data-dirty={onlyDefaultChanged || undefined}><label htmlFor="slack-default-channel">Default channel</label><div><Select id="slack-default-channel" className="cap-channel-id" value={audience[0] ?? ""}
@@ -958,9 +969,10 @@ const effectCopy = (label: string) => ({
   "listener-auth-changed": ["Client bearer requirements change."],
   "channel-retention-changed": ["Webhook request status retention changes."],
   "webhook-run-limit-changed": ["The default Webhook run limit changes."],
+  "telegram-poll-watchdog-changed": ["The Telegram polling watchdog changes."],
   "other-config-restored": ["Undo also restores settings this page does not show.", "Check the file in the owner terminal if you need to see them."],
 } satisfies Record<SettingsV2Effect["code"], readonly [string, string?]>);
-const channelEffect = (label: string, { channel, code, count, names, before, after, address, port, mb, retention, runLimit, label: parameter }: SettingsV2Effect, changes: readonly SettingsV2Change[]) => {
+const channelEffect = (label: string, { channel, code, count, names, before, after, address, port, mb, retention, runLimit, pollWatchdog, label: parameter }: SettingsV2Effect, changes: readonly SettingsV2Change[]) => {
   const name = channel === undefined ? "Channel" : expandedTitles[channel];
   const socket = port === undefined ? undefined : port === 0 ? `${address ? `${address}, ` : ""}automatic port` : address ? `${address}, port ${port}` : `port ${port}`;
   const audience = channel === "telegram" ? "chats" : "channels";
@@ -976,6 +988,8 @@ const channelEffect = (label: string, { channel, code, count, names, before, aft
       address !== undefined && listenerLoopback(address) ? "It stays on this machine." : undefined];
     case "webhook-run-limit-changed": return ["The default Webhook run limit changes.",
       runLimit === undefined ? undefined : `${runLimitDisplay(runLimit.afterMs)} instead of ${runLimitDisplay(runLimit.beforeMs)}.`];
+    case "telegram-poll-watchdog-changed": return ["The Telegram polling watchdog changes.",
+      pollWatchdog === undefined ? undefined : `${pollWatchdogDisplay(pollWatchdog.afterMs)} instead of ${pollWatchdogDisplay(pollWatchdog.beforeMs)}.`];
     case "channel-retention-changed": {
       if (retention === undefined) return ["Webhook request status retention changes.", after && before ? `${after} instead of ${before}.` : undefined];
       const { beforeMs, afterMs, beforeCount, afterCount } = retention;
@@ -1114,6 +1128,11 @@ export function ExpandedDiff({ change, catalog }: { readonly change: SettingsV2C
     </ul>;
   }
   if (change.field === "providers" && change.before.state !== "oversized" && change.after.state !== "oversized") return <DefinitionDiff catalog={catalog} before={collection(change.before)} after={collection(change.after)} />;
+  if (change.field === "telegram.pollWatchdogMs") {
+    const named = (value: SettingsV2Value) => value.state === "unset" ? pollWatchdogDisplay(defaultPollWatchdogMs)
+      : value.state === "value" && typeof value.value === "number" ? pollWatchdogDisplay(value.value) : "Invalid";
+    return <div className="cap-diff-line"><span className="cap-before">{named(change.before)}</span><span aria-hidden="true">→</span><strong>{named(change.after)}</strong></div>;
+  }
   const listener = isSettingsV2Listener(SETTINGS_V2_FIELDS[change.field][0]);
   if (listener && (kind === "port" || kind === "listener-host" || kind === "duration" || change.field.endsWith(".allowNonLoopback"))) {
     const named = (value: SettingsV2Value) => {

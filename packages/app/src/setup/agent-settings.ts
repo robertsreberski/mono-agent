@@ -82,6 +82,7 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
   readonly managedTriggerInputs?: true;
   readonly readDurableEnvironment?: () => Promise<SettingsDurableEnvironment>;
   readonly readCredentialShadow?: () => Promise<(name: string) => boolean>;
+  readonly readTelegramPollWatchdog?: () => number | undefined;
   readonly readListener?: (group: SettingsV2Listener) => Pick<SettingsV2ListenerProjection, "loaded" | "inEffect">;
   readonly readCredentialPending?: () => Promise<SettingsPolicyInput["channelPending"]>;
   readonly routeInputsKnown: boolean;
@@ -477,6 +478,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const setup = channel === undefined ? undefined : channelSetup(channel, base.json, durable === null ? null : effectiveEnv, input.env, (await input.readCredentialPending?.())?.(channel), await input.readCredentialShadow?.());
       const listener = listenerGroup === undefined ? undefined : listenerProjection(listenerGroup, base.json, durable?.env ?? null, input.env,
         input.readListener?.(listenerGroup), (await input.readCredentialPending?.())?.(listenerGroup), await input.readCredentialShadow?.());
+      const loadedTelegramPollWatchdogMs = channel === "telegram" ? input.readTelegramPollWatchdog?.() : undefined;
       const backup = await undoBase(base, 2);
       const mcpPath = lookup(base.json, "tools.mcpConfigPath");
       const mcp = typeof mcpPath === "string" && group !== "sandbox" ? input.policy?.loadedMcp?.(resolve(input.cwd, mcpPath.trim())) : undefined;
@@ -523,7 +525,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       })();
       const result = { ...v2Envelope, group, revision: revision(base.digest), fields, ...inventory, mcpServers, peers,
         undo: backup.reason === "eligible" && backup.requiresReview ? "requires-v2-review" as const : backup.reason,
-        ...(sandbox === undefined ? {} : { sandbox }), ...(setup === undefined ? {} : { channelSetup: setup }), ...(listener === undefined ? {} : { listener }) };
+        ...(sandbox === undefined ? {} : { sandbox }), ...(setup === undefined ? {} : { channelSetup: setup }),
+        ...(loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs }), ...(listener === undefined ? {} : { listener }) };
       if (Buffer.byteLength(JSON.stringify(result)) > SETTINGS_V2_RESPONSE_BYTES) return fail("agent_settings_response_too_large");
       if ((await source()).digest !== base.digest) return conflict();
       return result;

@@ -111,7 +111,7 @@ export async function runSystemdAgentCommand(
         const service = await inspectSystemd(identity, deps);
         return service.loadState === "not-found" && service.activeState === "inactive" && service.pid === 0;
       })) return false;
-      stderr.write(ui.errorLine(await credentialStartupRefusal(identity)));
+      stderr.write(ui.errorLine(await credentialStartupRefusal(identity, command)));
       return true;
     };
     if ((action === "start" || action === "restart") && await heldByCredentialSetup(action)) return 1;

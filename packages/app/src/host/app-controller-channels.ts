@@ -3,6 +3,7 @@ import { WebhookAdapterError } from "@mono-agent/trigger-webhook";
 import { isIP } from "node:net";
 import { hostForUrl, isLoopbackHost } from "@mono-agent/contracts";
 import { isSettingsV2Listener, type SettingsV2Listener, type SettingsV2ListenerProjection, type SettingsV2ListenerEffect } from "@mono-agent/channel-operator";
+import { DEFAULT_TELEGRAM_POLL_WATCHDOG_MS } from "../setup/settings-channel-policy.js";
 import { listenerIntent, type ListenerConfig } from "../setup/settings-listener-policy.js";
 import { WaitingTriggerInputs, type SettingsTriggerConfigs } from "../setup/settings-trigger-inputs.js";
 import { credentialPendingByChannel } from "../setup/channel-credential-fence.js";
@@ -141,6 +142,13 @@ export function loadedListener(controller: ChannelsControllerPort, id: SettingsV
     : status.kind === "waiting_for_config" ? { state: "not-bound" }
       : status.kind === "disabled" ? { state: "not-bound", reason: "off" } : { state: "unknown" });
   return { ...(loaded === undefined ? {} : { loaded }), inEffect };
+}
+
+export function loadedTelegramPollWatchdog(controller: ChannelsControllerPort): number | undefined {
+  const kind = controller.statuses.get("telegram")?.kind;
+  if (controller.startsInFlight.has("telegram") || kind !== "running" && kind !== "degraded") return undefined;
+  const config = controller.loadedChannelConfigs?.get("telegram") as Pick<import("@mono-agent/channel-telegram").TelegramAdapterConfig, "pollWatchdogMs"> | undefined;
+  return config === undefined ? undefined : config.pollWatchdogMs ?? DEFAULT_TELEGRAM_POLL_WATCHDOG_MS;
 }
 
 export async function startChannel(controller: ChannelsControllerPort, driver: ChannelDriver, reason: string): Promise<ChannelStatus> {
@@ -406,6 +414,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         ...(controller.triggerConfigs === undefined ? {} : { managedTriggerInputs: true }),
         ...(credentialSetup === undefined ? {} : { readCredentialShadow: credentialSetup.readStartupShadow }),
         readCredentialPending: () => credentialPendingByChannel(controller.configPath),
+        readTelegramPollWatchdog: () => loadedTelegramPollWatchdog(controller),
         readListener: (group) => loadedListener(controller, group),
         provenance: runtimeProvenanceDetail, current: isCurrentGeneration, routeInputsKnown: controller.runtime === undefined,
         policy: {

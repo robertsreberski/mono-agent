@@ -701,7 +701,7 @@ export async function runBackgroundCommand(
   if (command === "start" || command === "restart") {
     const configPath = await canonicalBackgroundConfigPath(process.cwd(), args.configPath);
     if (await heldByCredentialSetup(configPath, command)) {
-      process.stderr.write(ui.errorLine(await credentialStartupRefusal(configPath)));
+      process.stderr.write(ui.errorLine(await credentialStartupRefusal(configPath, command)));
       return 1;
     }
   }
@@ -777,7 +777,7 @@ export async function runBackgroundCommand(
     // Check again under lifecycle ownership: another start or a credential
     // write may have intervened while preflight captured the durable inputs.
     if ((command === "start" || command === "restart") && await heldByCredentialSetup(target.configPath, command)) {
-      process.stderr.write(ui.errorLine(await credentialStartupRefusal(target.configPath)));
+      process.stderr.write(ui.errorLine(await credentialStartupRefusal(target.configPath, command)));
       return 1;
     }
     let record;

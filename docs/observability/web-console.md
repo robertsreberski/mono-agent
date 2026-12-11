@@ -521,9 +521,11 @@ model route.
 
 The Webhook and OpenAI-compatible **Client bearer** rows only store or rotate
 the bearer; they never enable a listener. Restart is held while a bearer write
-is unconfirmed, as is `mono-agent start` when a managed worker is already loaded
-or running. On a cold start, only that listener’s non-loopback bind is refused;
-the rest of the agent can start. Verify the selected dotenv before
+is unconfirmed. Managed `mono-agent start` is also held if the service is running,
+is loaded even without a running worker, or its state cannot be confirmed.
+Reconcile the bearer or run `mono-agent stop` first to unload the service. On a
+cold start, only that listener’s non-loopback bind is refused; the rest of the
+agent can start. Verify the selected dotenv before
 reconciling; do not resend an unconfirmed credential automatically.
 
 The OpenAI-compatible channel’s write-only **client bearer** remains separate

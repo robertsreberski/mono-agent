@@ -927,6 +927,15 @@ automatic migration; never use it merely to make a RED audit green. See the
 
 Starts the agent. Without `--foreground`, it registers a launchd service on macOS or a systemd user service on Linux, prints the instance info, and returns. A healthy Linux service is preserved by another `start`; use `restart` to apply changed inputs. Both foreground and background modes refuse to start unless a valid `mono-agent.config.json` is present in the folder.
 
+An unconfirmed Webhook or OpenAI-compatible API bearer write holds `restart`.
+While that write is unconfirmed, managed `start` only proceeds if launchd or
+systemd confirms a cold service: not loaded and not running. A loaded service with no running worker, or a
+service whose state cannot be confirmed, is held with exit code `1`. Reconcile
+with [`mono-agent reconcile-credentials`](#reconcile-credentials) or run
+`mono-agent stop` first to unload the service. On a cold start, or when starting
+in the foreground, the pending bearer write refuses only that listener’s
+non-loopback bind; the other channels can still start.
+
 Managed start also installs a no-`KeepAlive` recovery helper with `RunAtLoad`
 for login recovery and a recurring hourly `StartCalendarInterval`. Its minute is
 the unsigned big-endian first four SHA-256 bytes of the canonical main label,

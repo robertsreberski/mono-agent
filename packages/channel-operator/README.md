@@ -350,6 +350,12 @@ only the same live fallback, never restart replay. Non-process-job delivery keys
 expand the adapter-neutral responder contract or add a proof-lookup endpoint.
 
 
+Settings v2 callers can send `X-Mono-Agent-Settings-Telegram-Watchdog: 1` to
+opt into a Telegram snapshot’s loaded polling watchdog and polling-watchdog
+review effects. Without the header, responses omit those additions so strict
+older readers can still edit Telegram settings.
+
+
 ### Start here
 
 | API | Use it for |
@@ -473,6 +479,7 @@ SETTINGS_V2_MAX_ROWS
 SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
 SETTINGS_V2_RESPONSE_BYTES
+SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
 SettingsV2ActivationCode
 SettingsV2Capability
 SettingsV2Change
@@ -571,6 +578,7 @@ parseSettingsV2Snapshot
 parseSettingsV2Value
 redactTuiAdapterConfig
 settingsV2Rows
+settingsV2WatchdogView
 settingsV2WebBackendLabel
 startTuiAdapter
 ```
@@ -657,6 +665,7 @@ SETTINGS_V2_MAX_ROWS
 SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
 SETTINGS_V2_RESPONSE_BYTES
+SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
 SettingsV2ActivationCode
 SettingsV2Capability
 SettingsV2Change
@@ -733,6 +742,7 @@ parseSettingsV2Snapshot
 parseSettingsV2Value
 readOperatorStreamFrames
 settingsV2Rows
+settingsV2WatchdogView
 settingsV2WebBackendLabel
 ```
 

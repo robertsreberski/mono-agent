@@ -78,10 +78,10 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
       const retention = effect.retention;
       const units = (ms: number) => ms % 60_000 === 0 ? `${ms / 60_000} min` : ms % 1000 === 0 ? `${ms / 1000} sec` : `${ms} ms`;
       const limits = retention === undefined ? "" : ` ${units(retention.afterMs)} · ${retention.afterCount} requests instead of ${units(retention.beforeMs)} · ${retention.beforeCount} requests.`;
-      const runLimit = effect.runLimit;
-      const runDuration = (ms: number) => ms === 0 ? "No limit" : units(ms);
-      const runTransition = runLimit === undefined ? "" : ` ${runDuration(runLimit.beforeMs)} → ${runDuration(runLimit.afterMs)}.`;
-      const detail = effect.channel === undefined ? "" : ` ${channels[effect.channel]}.${address}${port}${transition}${limits}${runTransition}`;
+      const watchdog = effect.pollWatchdog ?? effect.runLimit;
+      const watchdogDuration = (ms: number) => ms === 0 ? (effect.pollWatchdog === undefined ? "No limit" : "Off") : units(ms);
+      const watchdogTransition = watchdog === undefined ? "" : ` ${watchdogDuration(watchdog.beforeMs)} → ${watchdogDuration(watchdog.afterMs)}.`;
+      const detail = effect.channel === undefined ? "" : ` ${channels[effect.channel]}.${address}${port}${transition}${limits}${watchdogTransition}`;
       terminal.output(`- ${message}${detail}${effect.order ? ` Order: ${effect.order.map(settingsV2WebBackendLabel).join(" → ")}.` : ""}${effect.count === undefined ? "" : ` (${effect.count} ${effect.count === 1 ? "folder" : "folders"})`}\n`);
     }
   }
