@@ -57,7 +57,8 @@ export async function runWebCommand(
     }
   }
 
-  if ((deps.platform ?? process.platform) === "linux" && (action === "reset" || action === "compact")) {
+  // A dry run is read-only, so it takes no lock that could create files.
+  if ((deps.platform ?? process.platform) === "linux" && (action === "reset" || (action === "compact" && options.dryRun !== true))) {
     const { withSystemdLock, SYSTEMD_WEB_IDENTITY } = await import("../../service/systemd/systemd.js");
     try {
       return await withSystemdLock(SYSTEMD_WEB_IDENTITY, {

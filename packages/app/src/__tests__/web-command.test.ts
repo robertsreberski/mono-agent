@@ -893,7 +893,29 @@ describe("runWebCommand", () => {
     }
     expect(compactState).toHaveBeenNthCalledWith(1, expect.objectContaining({ stateDir: managedWebPaths(home).stateDir, dryRun: true }));
     expect(compactState.mock.calls[1]![0]).not.toHaveProperty("dryRun");
-    expect(release).toHaveBeenCalledTimes(2);
+    // Only the real run takes the lifecycle lock; the dry run is read-only.
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("dry-run compact prepares no state, takes no lifecycle lock and creates nothing", async () => {
+    const home = await testHome();
+    const compactState = vi.fn(async () => ({
+      dryRun: true, schemaVersion: 47, before: { stateBytes: 1024, toolPayloadBytes: 0 },
+      requiredFreeBytes: 2048, freeBytes: 4096, backfilledMessages: 0, removedPayloadBodies: 0, removedLeftovers: 0,
+    }));
+    await expect(runWebCommand(
+      { positionals: ["compact"], env: {}, dryRun: true },
+      {
+        platform: "linux",
+        homeDir: home,
+        systemd: { run: async () => ({ code: 1, stdout: "", stderr: "Failed to connect to bus" }) },
+        compactState,
+        stdout: { write: () => undefined },
+        stderr: { write: () => undefined },
+      },
+    )).resolves.toBe(0);
+    expect(compactState).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true }));
+    expect(await readdir(home)).toEqual([]);
   });
 
   it("refuses compact while the console runs and rejects --dry-run elsewhere", async () => {

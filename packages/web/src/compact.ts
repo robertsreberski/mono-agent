@@ -10,6 +10,8 @@ import { WEB_STORAGE_SCHEMA_VERSION } from "./store-migrations.js";
 import { ToolPayloadStore, volumeFreeBytes } from "./tool-payload-store.js";
 
 const COMPACT_PREFIX = "state.sqlite.compact-";
+/** Exactly the names this module writes: the prefix and a v4 UUID. Nothing else is ever removed. */
+const COMPACT_COPY_NAME = /^state\.sqlite\.compact-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 /** Slack on top of the live pages a `VACUUM INTO` copy needs: SQLite's own overhead plus the WAL. */
 const COMPACT_HEADROOM_BYTES = 256 * 1024 * 1024;
 const COMPACT_SIZE_FACTOR = 1.1;
@@ -60,28 +62,13 @@ export async function compactWebState(options: CompactWebStateOptions = {}): Pro
   if (await lstat(resolved.database).catch(() => undefined) === undefined) {
     throw new WebConsoleError("web_state_missing", `No web state database at ${resolved.database}.`, 404);
   }
-  const paths = await prepareWebStatePaths(options);
   const freeSpace = options.freeSpaceImpl ?? volumeFreeBytes;
+  if (options.dryRun === true) return await dryRun(resolved, freeSpace);
+  const paths = await prepareWebStatePaths(options);
   const lease = await acquireWebStateLease(paths);
   try {
-    const removedLeftovers = options.dryRun === true ? 0 : await removeLeftoverCopies(paths);
+    const removedLeftovers = await removeLeftoverCopies(paths);
     const before = await fileSizes(paths);
-    if (options.dryRun === true) {
-      const database = new DatabaseSync(paths.database, { readOnly: true });
-      let schemaVersion: number;
-      let required: number;
-      try {
-        schemaVersion = userVersion(database);
-        required = requiredFreeBytes(database);
-      } finally {
-        database.close();
-      }
-      return {
-        dryRun: true, schemaVersion, before, requiredFreeBytes: required, freeBytes: await freeSpace(paths.root),
-        backfilledMessages: 0, removedPayloadBodies: 0, removedLeftovers,
-      };
-    }
-
     // Refuse before writing anything: the payload file grows during the
     // backfill, and the copy needs room for every live page of the database.
     await assertSpace(paths, freeSpace, (database) => requiredFreeBytes(database));
@@ -102,7 +89,9 @@ export async function compactWebState(options: CompactWebStateOptions = {}): Pro
         if (batch.done) break;
         cursor = batch.cursor;
       }
-      removedPayloadBodies = store.collectToolPayloadGarbage({ graceMs: 0 }).deleted;
+      // Offline: the lease excludes every other writer, so a body found
+      // unreferenced after a completed checkpoint can go in the same pass.
+      removedPayloadBodies = store.collectToolPayloadGarbage({ graceMs: 0, untilDone: true }).deleted;
     } finally {
       store.close();
     }
@@ -226,7 +215,7 @@ async function removeLeftoverCopies(paths: WebStatePaths): Promise<number> {
   let removed = 0;
   const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
   for (const name of await readdir(paths.root)) {
-    if (!name.startsWith(COMPACT_PREFIX)) continue;
+    if (!COMPACT_COPY_NAME.test(name)) continue;
     const path = join(paths.root, name);
     const info = await lstat(path);
     if (!info.isFile() || info.isSymbolicLink() || (currentUid !== undefined && info.uid !== currentUid)) {
@@ -250,6 +239,62 @@ async function syncDirectory(path: string): Promise<void> {
   const handle = await open(path, "r");
   try {
     await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Sizes and the initial space estimate, read without changing anything: no
+ * state preparation, no permission repair, and the main database is never
+ * opened through SQLite (which may create `-wal`/`-shm` files). The figures
+ * come from the SQLite file header. The service lease is still taken -- a
+ * transient lock on the existing `lease.sqlite`, released before returning,
+ * which writes nothing -- so the report describes a stopped console.
+ *
+ * The space figure is an INITIAL ESTIMATE: the real run first moves payloads
+ * into `tool-payloads.sqlite` and re-checks before copying, and may still
+ * refuse then.
+ */
+async function dryRun(
+  paths: WebStatePaths,
+  freeSpace: (path: string) => Promise<number>,
+): Promise<CompactWebStateResult> {
+  const lease = await acquireWebStateLease(paths);
+  try {
+    const header = await readSqliteHeader(paths.database);
+    const wal = (await lstat(`${paths.database}-wal`).catch(() => undefined))?.size ?? 0;
+    const live = Math.max(0, header.pageCount - header.freelistCount) * header.pageSize + wal;
+    return {
+      dryRun: true,
+      schemaVersion: header.userVersion,
+      before: await fileSizes(paths),
+      requiredFreeBytes: Math.ceil(live * COMPACT_SIZE_FACTOR) + COMPACT_HEADROOM_BYTES,
+      freeBytes: await freeSpace(paths.root),
+      backfilledMessages: 0,
+      removedPayloadBodies: 0,
+      removedLeftovers: 0,
+    };
+  } finally {
+    await lease.release();
+  }
+}
+
+async function readSqliteHeader(path: string): Promise<{ pageSize: number; pageCount: number; freelistCount: number; userVersion: number }> {
+  const handle = await open(path, "r");
+  try {
+    const header = Buffer.alloc(100);
+    const { bytesRead } = await handle.read(header, 0, 100, 0);
+    if (bytesRead < 100 || header.toString("latin1", 0, 16) !== "SQLite format 3\0") {
+      throw new WebConsoleError("storage_corrupt", "The web state database header is unreadable.", 500);
+    }
+    const rawPageSize = header.readUInt16BE(16);
+    return {
+      pageSize: rawPageSize === 1 ? 65_536 : rawPageSize,
+      pageCount: header.readUInt32BE(28),
+      freelistCount: header.readUInt32BE(36),
+      userVersion: header.readInt32BE(60),
+    };
   } finally {
     await handle.close();
   }

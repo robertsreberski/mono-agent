@@ -1067,12 +1067,15 @@ export async function compactWeb(options: RunWebCommandOptions, deps: RunWebComm
   const paths = managedWebPaths(deps.homeDir);
   let result: CompactWebStateResult | undefined;
   const repeat = options.dryRun === true ? "mono-agent web compact --dry-run" : "mono-agent web compact";
+  // A dry run changes nothing on disk: it skips state preparation and the
+  // lifecycle lock (both may create or chmod files) and relies on the read-only
+  // service checks plus the web state lease, a transient lock on an existing file.
   const outcome = await withStoppedWebState("compact", repeat, options, deps, async () => {
     result = await (deps.compactState ?? defaultCompactWebState)({
       stateDir: paths.stateDir, env: options.env, ...(options.dryRun === true ? { dryRun: true } : {}),
     });
     return 0;
-  });
+  }, options.dryRun === true);
   if (outcome !== 0 || result === undefined) return outcome === 0 ? 1 : outcome;
   stdout.write(renderCompactResult(result));
   return 0;
@@ -1105,6 +1108,7 @@ async function withStoppedWebState(
   options: RunWebCommandOptions,
   deps: RunWebCommandDeps,
   operation: () => Promise<number>,
+  readOnly = false,
 ): Promise<number> {
   const stderr = deps.stderr ?? process.stderr;
   const paths = managedWebPaths(deps.homeDir);
@@ -1132,11 +1136,15 @@ async function withStoppedWebState(
       return 1;
     }
   }
-  await (deps.prepareState ?? defaultPrepareWebState)({ stateDir: paths.stateDir, env: options.env });
-  const release = await (deps.acquireLifecycleLock ?? acquireWebLifecycleLock)(paths);
-  if (release === undefined) {
-    stderr.write(ui.errorLine("Another mono-agent web lifecycle command is active."));
-    return 1;
+  let release: () => Promise<void> = async () => undefined;
+  if (!readOnly) {
+    await (deps.prepareState ?? defaultPrepareWebState)({ stateDir: paths.stateDir, env: options.env });
+    const acquired = await (deps.acquireLifecycleLock ?? acquireWebLifecycleLock)(paths);
+    if (acquired === undefined) {
+      stderr.write(ui.errorLine("Another mono-agent web lifecycle command is active."));
+      return 1;
+    }
+    release = acquired;
   }
   try {
     if ((deps.platform ?? process.platform) === "darwin") {
