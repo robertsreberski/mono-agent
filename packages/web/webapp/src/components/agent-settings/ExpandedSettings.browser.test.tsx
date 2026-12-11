@@ -1032,13 +1032,14 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
     { source: "folder" as const, id: "tool-check", file: "cron/tool-check.md", expression: "*/30 * * * *", timezone: "UTC", enabled: false }];
   // A long path in this shell's folder: the row stays one line, the path ends in an ellipsis.
   const longShellFile = "shell-jobs/nightly-greenhouse-irrigation-and-seed-inventory-check-for-every-bed.md";
-  let mode: "mixed" | "unknown" | "environment" | "legacy" | "run-only" | "shell-environment" | "shell-legacy" | "shell-list" = "mixed";
+  let mode: "mixed" | "unknown" | "environment" | "legacy" | "run-only" | "shell-environment" | "shell-legacy" | "shell-list" | "oversized" | "partial" | "folder-unavailable" | "invalid" = "mixed";
   vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => {
     if (group !== "cron") throw new Error("Unnegotiated group");
     const base = fixture(group);
     const environment = mode === "environment" || mode === "run-only";
     const legacyList = mode === "legacy" || mode === "shell-environment" || mode === "shell-legacy";
-    const field = legacyList ? { id: "cron.jobs" as const, saved: { state: "unset" as const }, unavailable: { code: "cron-legacy" as const } }
+    const field = mode === "invalid" ? { id: "cron.jobs" as const, saved: { state: "invalid" as const } } : mode === "oversized" ? { id: "cron.jobs" as const, saved: { state: "oversized" as const, count: 33 }, unavailable: { code: "collection-too-large" as const } }
+      : legacyList ? { id: "cron.jobs" as const, saved: { state: "unset" as const }, unavailable: { code: "cron-legacy" as const } }
       : { id: "cron.jobs" as const, saved: { state: "value" as const, value: environment ? jobs.slice(0, 1) : jobs },
         ...(environment ? { environment: "MONO_AGENT_CRON_JOBS_JSON", unavailable: { code: "environment" as const } } : {}) };
     return { ...base, fields: [field], cron: {
@@ -1060,6 +1061,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
       control: mode === "unknown" ? { state: "unknown" } : { state: "known", paused: ["seed-order"], resumed: [] },
       destinations: [{ value: chat, label: "Telegram · -1001234500011" }, { value: "slack:C0HARBOR01", label: "Slack · C0HARBOR01" }, { value: "web:new", label: "New web conversation" }],
       inherited: { value: chat, label: "Telegram · -1001234500011" },
+      ...(mode === "partial" ? { partial: true as const } : mode === "folder-unavailable" ? { folder: "unavailable" as const } : {}),
       ...(mode === "run-only" ? { runOnly: ["list", "folder"] as const } : mode === "shell-environment" || mode === "shell-legacy" || mode === "shell-list" ? { runOnly: ["list"] as const } : {}),
     } };
   });
@@ -1305,5 +1307,23 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
     expect(reasons).toHaveLength(next === "shell-legacy" ? 2 : 1);
     expect(new Set(reasons).size).toBe(reasons.length);
   }
+  // The count follows the managed list past the editor's row limit, and is not shown when it can't be verified.
+  mode = "oversized";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  await waitFor(() => expect(scope.getByText(/33 entries retained\./u)).toBeVisible());
+  expect(scope.getByRole("region", { name: "Jobs" }).querySelector(":scope > header strong")).toHaveTextContent(/^Jobs 34$/u);
+  mode = "partial";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  await waitFor(() => expect(scope.getByRole("region", { name: "Jobs" }).querySelector(":scope > header strong")).toHaveTextContent(/^Jobs$/u));
+  expect(scope.getByRole("region", { name: "Jobs" }).querySelector(":scope > header small")).toBeNull();
+  mode = "folder-unavailable";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  await waitFor(() => expect(scope.getByText("Folder jobs could not be read.")).toBeVisible());
+  expect(scope.getByRole("region", { name: "Jobs" }).querySelector(":scope > header strong")).toHaveTextContent(/^Jobs$/u);
+  // A config list the console can't read is not counted as empty.
+  mode = "invalid";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  await waitFor(() => expect(scope.queryByText("Folder jobs could not be read.")).toBeNull());
+  expect(scope.getByRole("region", { name: "Jobs" }).querySelector(":scope > header strong")).toHaveTextContent(/^Jobs$/u);
   expect(preview).toHaveBeenCalledTimes(3);
 }, 60_000);

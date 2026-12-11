@@ -500,10 +500,13 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
   // A run-only list with no rows is an empty environment list (older settings always show one).
   const shellList = external.find((row) => row.runOnly)?.source ?? "environment";
   // The jobs the next managed start loads; a start from this shell's own differ, and struck-through config rows load in neither.
-  const count = [...external, ...folder].filter((row) => !row.runOnly).length + (environment ? 0 : rows.length);
+  // The config list counts past the editor's row limit; a total that can't be verified is not shown.
+  const configured = environment ? 0 : field.saved.state === "oversized" ? field.saved.count : field.saved.state === "invalid" ? undefined : rows.length;
+  const count = cron === undefined || cron.partial || cron.folder === "unavailable" || configured === undefined ? undefined
+    : [...external, ...folder].filter((row) => !row.runOnly).length + configured;
   const shellOnly = [...external, ...folder].filter((row) => row.runOnly).length;
   return <section className="cap-list cap-cron-list" aria-label="Jobs" aria-describedby={describe}>
-    <header><strong>Jobs <small>{count}</small>{shellOnly > 0 && <> <small>· {shellOnly} more in this run only</small></>}</strong><span className="settings-row-note">Config jobs are edited here. Folder jobs are files in the agent folder.</span></header>
+    <header><strong>Jobs{count !== undefined && <> <small>{count}</small>{shellOnly > 0 && <> <small>· {shellOnly} more in this run only</small></>}</>}</strong><span className="settings-row-note">Config jobs are edited here. Folder jobs are files in the agent folder.</span></header>
     <ul className="cap-list-items">
       {external.map((row, index) => <LockedCronRow key={`${row.source}:${row.runOnly ? "run" : "managed"}:${row.id}`} row={row} control={control}
         reasonId={index === firstLegacy ? `${id}-legacy` : `${id}-legacy-${index}`} runOnly={row.runOnly === true} />)}

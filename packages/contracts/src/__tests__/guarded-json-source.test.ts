@@ -37,6 +37,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         }
       }
       const handle = await fs.open(...args);
+      // A terminal write to the backup slot once rollback has staged and synced its copy.
+      if (failures.stage === "rollback-staged" && String(args[0]).includes(".mono-agent-") && String(args[0]).endsWith(".tmp")) {
+        failures.stage = "";
+        const config = String(args[0]).slice(0, String(args[0]).indexOf(".mono-agent-"));
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => { await sync(); await fs.writeFile(`${config}.bak`, '{"manual":true}'); };
+      }
       if (failures.stage === "released-owner" && String(args[0]).includes(".write-lock/owner-")) {
         failures.stage = "";
         await fs.unlink(String(args[0]));
@@ -441,6 +448,22 @@ it("checks the config and backup again after the asynchronous publication hook, 
     expect(await readFile(f.path, "utf8")).toBe(target === "config" ? terminal : JSON.stringify({ unrelated: { keep: true }, credential: "fictional-inline-value", added: true }, null, 2) + "\n");
     expect(await readFile(`${f.path}.bak`, "utf8")).toBe(target === "config" ? slot : changed);
   }
+});
+
+it("never rolls back over a backup slot written while rollback stages its copy", async () => {
+  const f = await fixture();
+  const first = await writeSettingsJson({ path: f.path, patch: { first: true }, guarded: { expectedVersion: f.version, validate: async () => {} } });
+  const before = await readFile(f.path, "utf8");
+  const log = vi.fn();
+  const fail = async () => { failures.stage = "rollback-staged"; throw new Error("fictional hook failure"); };
+  await expect(writeSettingsJson({ path: f.path, patch: { added: true }, guarded: { expectedVersion: first.version, validate: async () => {}, verifyBeforePublish: fail, log } }))
+    .rejects.toThrow("fictional hook failure");
+  expect(failures.stage).toBe("");
+  expect(await readFile(f.path, "utf8")).toBe(before);
+  expect(await readFile(`${f.path}.bak`, "utf8")).toBe('{"manual":true}');
+  expect(log).toHaveBeenCalledWith("Configuration save refused; the backup slot changed outside this save and was left as found.");
+  // The staged restore copy is removed.
+  expect((await readdir(f.root)).filter((name) => name.includes(".mono-agent-"))).toEqual([]);
 });
 
 it("checks the folder's trust again after the asynchronous publication hook, for Save and restore", async () => {

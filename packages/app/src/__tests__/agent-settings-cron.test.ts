@@ -111,6 +111,23 @@ describe("Scheduled jobs in Capabilities", () => {
     expect(f.service.v2.groups).toContain("cron");
   });
 
+  it("reports a config list past the editor's row limit by count, and says when the rows are not the whole list", async () => {
+    // 33 inline jobs load; the editor projects the list as oversized, with its count.
+    const jobs = Array.from({ length: 33 }, (_, i) => ({ ...brief, id: `harbor-job-${i}` }));
+    const f = await fixture({ cron: { jobs }, folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    const snapshot = await f.read();
+    expect(snapshot.fields.find(({ id }) => id === "cron.jobs")?.saved).toEqual({ state: "oversized", count: 33 });
+    expect(snapshot.cron).toMatchObject({ list: "config", rows: [{ source: "folder", id: "weekly-digest" }] });
+    expect(snapshot.cron?.partial).toBeUndefined();
+    // An environment list the agent's loader cannot read: its jobs are not rows, so a count from the rows is not verifiable.
+    const unread = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: "[{" } });
+    expect((await unread.read()).cron).toMatchObject({ list: "environment", rows: [], partial: true });
+    // A job the loader accepts but the console does not project (an ID past its display bound): not a row, so not countable from rows.
+    const padded = JSON.stringify([{ id: "harbor-".repeat(40), expression: "15 2 * * *", prompt: "Back up Atlas." }, { id: "harbor-sweep", expression: "45 3 * * *", prompt: "Sweep." }]);
+    const hidden = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: padded } });
+    expect((await hidden.read()).cron).toMatchObject({ list: "environment", rows: [{ id: "harbor-sweep" }], partial: true });
+  });
+
   it("says when the pause state or the destination list is unknown, and caps the list", async () => {
     const degraded = await fixture({ cron: { jobs: [brief] }, inspect: async () => ({ status: "degraded", reason: "fictional corruption" }), destinations: async () => { throw new Error("not loaded"); } });
     expect((await degraded.read()).cron).toMatchObject({ control: { state: "unknown" }, destinations: "unknown" });

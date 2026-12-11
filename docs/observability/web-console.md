@@ -607,7 +607,9 @@ operational allowlist (never values this process inherited), and, when its
 Cron values differ, a start from this shell, where this process's own values
 win. Each start's winning list and folder are shown; those only this shell
 uses are marked **This run only**; the Jobs count is what the next managed
-start loads, with "· N more in this run only" beside it. Every edit, and a
+start loads, including a config list too long to edit here, with "· N more in
+this run only" beside it; when that total can't be verified (a list that can't
+be read, or a job the console doesn't list), no number is shown. Every edit, and a
 change of the primary model, is fully validated for each distinct start, and
 one either would reject is refused, naming that start and why: too many jobs
 with its folder's jobs added, two jobs sharing an ID, a job its loader rejects,
@@ -717,7 +719,12 @@ safely. Unverifiable or malformed ownership is never guessed away and may need
 owner-terminal inspection. Identity and bytes are rechecked immediately before
 rename, but editors that ignore the lock can still race that final check. This
 is not an atomic compare-and-swap against manual edits; the `.bak` envelope holds
-the prior bytes for owner-controlled recovery. There is no operation journal,
+the prior bytes for owner-controlled recovery. A refused save rolls its `.bak`
+slot back only while the slot is still the file it wrote (same identity and
+bytes), rechecked after the restore copy is staged and immediately before the
+slot is replaced or deleted; a slot another writer changed is left as found and
+logged. A terminal write between that final recheck and the rename or delete is
+a remaining race with no timing guarantee. There is no operation journal,
 arbitrary patch/path/command input or terminal Enable command.
 
 A **Configuration recovery** panel offers one-level **Undo last console save…**

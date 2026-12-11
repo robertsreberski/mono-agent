@@ -126,21 +126,25 @@ export async function writeGuardedSettingsJson(
         // bytes no file ever had. Once the rename commits, the new envelope
         // stays: the published config keeps its matching Undo slot.
         if (!published) {
+          let restoreTemp: string | undefined;
           try {
-            // Roll back only a slot this transaction still owns, checked
-            // immediately before. One another writer changed or replaced is
-            // left as found and reported here.
+            // Stage the prior slot's copy first, so the ownership check is the
+            // last step before the slot is replaced or deleted. Roll back only
+            // a slot this transaction still owns; one another writer changed
+            // or replaced is left as found and reported here. Terminal editors
+            // do not take the lock: a write between this final check and the
+            // rename or unlink is a remaining race with no timing guarantee.
+            if (backupBefore !== undefined) restoreTemp = await privateTemp(path, backupBefore.bytes);
             if (!await ownsSlot()) {
               try { guard.log?.("Configuration save refused; the backup slot changed outside this save and was left as found."); } catch { /* diagnostic only */ }
-            } else if (backupBefore === undefined) {
+            } else if (restoreTemp === undefined) {
               await unlink(backupPath).catch(() => undefined);
             } else {
-              const restoreTemp = await privateTemp(path, backupBefore.bytes);
-              try { await rename(restoreTemp, backupPath); }
-              finally { await unlink(restoreTemp).catch(() => undefined); }
+              await rename(restoreTemp, backupPath);
             }
             await syncDirectory(directoryPath);
           } catch { /* Best effort: the throw below reports the save failure. */ }
+          finally { if (restoreTemp !== undefined) await unlink(restoreTemp).catch(() => undefined); }
         }
         throw error;
       }

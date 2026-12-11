@@ -365,7 +365,8 @@ of the group and `cron.jobs` edits are refused, and `settingsV2CronScope` drops
 disclosure instead of Scheduled jobs effect codes. The group projects config
 rows with preflight presence only, locked environment, folder and older
 single-job rows (identity, file and schedule), read-only Automations pause
-state, up to 64 loaded result destinations and `runOnly` sources only a start
+state, `partial` when the rows are not every job a start loads, up to 64
+loaded result destinations and `runOnly` sources only a start
 from this shell uses (its list and folder rows carry `runOnly: true`; unmarked
 rows are the next managed start's). A list edit that one start would reject is
 refused with `cron-start-rejected`, naming the `start` (`managed` or `shell`)

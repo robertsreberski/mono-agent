@@ -163,16 +163,22 @@ export async function cronProjection(json: SettingsJson, env: CronEnvironmentInp
     ...(from.legacy === undefined ? [] : [mark(lockedRow("legacy", from.legacy), only)])];
   const folderRows = (from: Sources, start: Env, only: boolean) => { const name = filed(start);
     return (from.folder ?? []).map(({ file, job }) => mark(lockedRow("folder", job, name(file ?? `${job.id}.md`)), only)); };
-  const rows = [
+  const candidates = [
     ...listRows(s, false), ...(shellList ? listRows(h!, true) : []),
     ...folderRows(s, managed, false), ...(shellFolder ? folderRows(h!, shell!, true) : []),
-  ].filter((row): row is SettingsV2CronRow => row !== undefined).slice(0, 128);
+  ];
+  const rows = candidates.filter((row): row is SettingsV2CronRow => row !== undefined).slice(0, 128);
+  // The console counts jobs from these rows. When a start's list could not be
+  // read, or a row it loads is not projected (a value the console does not
+  // show, or past the row bound), that count is not verifiable here.
+  const unread = (from: Sources) => from.list === "environment" && from.environment === undefined || from.list === "legacy" && from.legacy === undefined;
+  const partial = rows.length < candidates.length || unread(s) || shellList && unread(h!);
   const ids = [...rows.map(({ id }) => id), ...(s.inline ?? []).map(({ id }) => id),
     ...(Array.isArray(section(json).jobs) ? (section(json).jobs as unknown[]).flatMap((row) => typeof record(row)?.id === "string" ? [record(row)!.id as string] : []) : [])];
   const marked = [...(shellList ? ["list" as const] : []), ...(shellFolder ? ["folder" as const] : [])];
   // The managed start's list is the group's: only its own environment or older
   // list locks the config list. A list only this shell uses is shown This run only.
-  return { list: s.list, rows, ...(s.folder === undefined || shellFolder && h!.folder === undefined ? { folder: "unavailable" as const } : {}),
+  return { list: s.list, rows, ...(partial ? { partial: true as const } : {}), ...(s.folder === undefined || shellFolder && h!.folder === undefined ? { folder: "unavailable" as const } : {}),
     control: cronControl(await inspect(cwd, options.inspect), ids), ...cronDestinations(options.destinations), ...(marked.length ? { runOnly: marked } : {}) };
 }
 

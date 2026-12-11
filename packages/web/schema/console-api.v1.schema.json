@@ -9757,6 +9757,11 @@
             "$ref": "#/definitions/SettingsV2CronRow"
           }
         },
+        "partial": {
+          "type": "boolean",
+          "const": true,
+          "description": "Some job a start loads is not in `rows` (its list could not be read, or a row is beyond the bound or has a value the console does not show): a job count from `rows` is not verifiable."
+        },
         "folder": {
           "type": "string",
           "const": "unavailable"
