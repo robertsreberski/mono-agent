@@ -13358,6 +13358,43 @@
       ],
       "description": "Only a comparison against host-resolved state, never an update source or ref."
     },
+    "WebHostUpdateHighlights": {
+      "type": "object",
+      "properties": {
+        "releases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string"
+              },
+              "entries": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "version",
+              "entries"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Entries were left out to keep the list bounded."
+        }
+      },
+      "required": [
+        "releases",
+        "truncated"
+      ],
+      "additionalProperties": false,
+      "description": "Newsworthy changes between the installed build and the target: the user-facing CHANGELOG entries present at the target but not at the installed build, grouped by release (`unreleased` for entries not yet in a release). Untrusted plain text, bounded; render as text. Absent on older hosts and where the host cannot read both CHANGELOGs (npm installs)."
+    },
     "WebHostUpdateOperation": {
       "type": "object",
       "properties": {
@@ -13393,6 +13430,14 @@
         },
         "updatedAt": {
           "type": "string"
+        },
+        "startedAt": {
+          "type": "string",
+          "description": "When the operation was admitted (host clock). Absent on older hosts."
+        },
+        "progress": {
+          "$ref": "#/definitions/WebHostUpdateProgress",
+          "description": "Segmented progress; absent on older hosts. `stage` keeps its meaning."
         },
         "revision": {
           "type": "string",
@@ -13486,6 +13531,62 @@
         "operation"
       ],
       "additionalProperties": false
+    },
+    "WebHostUpdateProgress": {
+      "type": "object",
+      "properties": {
+        "phase": {
+          "type": "string",
+          "enum": [
+            "prepare",
+            "clone",
+            "build",
+            "preflight",
+            "agents",
+            "console",
+            "finishing",
+            "done"
+          ]
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WebHostUpdateSegment"
+          }
+        },
+        "step": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "$ref": "#/definitions/WebHostUpdateStepCode"
+            },
+            "since": {
+              "type": "string"
+            },
+            "completed": {
+              "type": "number"
+            },
+            "total": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "code",
+            "since"
+          ],
+          "additionalProperties": false
+        },
+        "detailed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "phase",
+        "segments",
+        "detailed"
+      ],
+      "additionalProperties": false,
+      "description": "Determinate progress: segments by step count (no time estimate). The journal is the source; `detailed` says the host also had its runner's advisory sub-steps (preflight counts, restart sub-steps). Absent on older hosts: show the coarse `stage` instead."
     },
     "WebHostUpdateRelation": {
       "type": "string",
@@ -13589,6 +13690,55 @@
           "additionalProperties": false
         }
       ]
+    },
+    "WebHostUpdateSegment": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": [
+            "prepare",
+            "clone",
+            "build",
+            "preflight",
+            "agents",
+            "console"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "active",
+            "done",
+            "skipped",
+            "failed"
+          ]
+        },
+        "completed": {
+          "type": "number"
+        },
+        "total": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "startedAt": {
+          "type": "string"
+        },
+        "endedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "completed",
+        "total"
+      ],
+      "additionalProperties": false,
+      "description": "One part of an update, in order: `prepare` (admission until the updater runs), `clone` (a move only), `build`, `preflight` (every service checked and the target staged before anything stops), `agents` and `console`. `completed`/`total` count the segment's own steps (`preflight` in thousandths when detailed); `total` is null when the host cannot say."
     },
     "WebHostUpdateSelection": {
       "anyOf": [
@@ -13719,6 +13869,14 @@
             "needs-repair"
           ],
           "description": "`needs-repair`: the update stopped it and its definitions now match neither what was stopped nor the replacement (an interrupted write). It is left untouched, and the owner must repair it on the host."
+        },
+        "since": {
+          "type": "string",
+          "description": "When the row entered its current state or sub-step (host clock). Absent on older hosts."
+        },
+        "step": {
+          "$ref": "#/definitions/WebHostUpdateServiceStep",
+          "description": "While `restarting`: what the restart is doing now (advisory). Absent on older hosts."
         }
       },
       "required": [
@@ -13728,6 +13886,20 @@
         "state"
       ],
       "additionalProperties": false
+    },
+    "WebHostUpdateServiceStep": {
+      "type": "string",
+      "enum": [
+        "verifying-runtime",
+        "replacing",
+        "staging",
+        "stopping",
+        "publishing",
+        "launching",
+        "waiting-ready",
+        "verifying"
+      ],
+      "description": "A service restart's current sub-step. Agents: `verifying-runtime` → `replacing` → `waiting-ready` → `verifying`; the console: `staging` → `stopping` → `publishing` → `launching` → `waiting-ready` → `verifying`. A browser shows a code it does not know as generic text."
     },
     "WebHostUpdateSourceKind": {
       "type": "string",
@@ -13822,6 +13994,23 @@
               "type": "null"
             }
           ]
+        },
+        "behind": {
+          "type": "object",
+          "properties": {
+            "commits": {
+              "type": "number"
+            },
+            "releases": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false,
+          "description": "How far the install is behind an available target (source checkouts only): commits to a stable release tag, and releases the target's CHANGELOG lists newer than the installed build's version. Each part is absent when the host cannot say it; the whole field on older hosts."
+        },
+        "highlights": {
+          "$ref": "#/definitions/WebHostUpdateHighlights",
+          "description": "What the target brings; see  {@link  WebHostUpdateHighlights } ."
         },
         "rollout": {
           "type": "object",
@@ -14023,6 +14212,27 @@
         "apply"
       ],
       "additionalProperties": false
+    },
+    "WebHostUpdateStepCode": {
+      "type": "string",
+      "enum": [
+        "preparing",
+        "creating-clone",
+        "verifying-plan",
+        "holding",
+        "checking-out",
+        "installing",
+        "building",
+        "attesting",
+        "checking-services",
+        "inspecting",
+        "validating",
+        "staging",
+        "restarting-agents",
+        "replacing-console",
+        "finishing"
+      ],
+      "description": "What the update is doing now. A browser shows a code it does not know as generic text."
     },
     "WebHostUpdateTarget": {
       "type": "object",
