@@ -1,7 +1,7 @@
 /// <reference types="vitest/config" />
 /// <reference types="@vitest/browser/providers/playwright" />
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkAgentLogos } from "./scripts/agent-logo-browser-command";
 import react from "@vitejs/plugin-react";
@@ -176,6 +176,122 @@ const checkServerVoicePlayback: BrowserCommand<[object, object, number[]]> = asy
   } finally { await browser.close(); await server?.stop(); await rm(root, { recursive: true, force: true }); }
 };
 
+/**
+ * The update hand-over a hard reload used to be needed for, end to end: the
+ * real built shell, its real generated service worker and the real console
+ * server, replaced on the same port by one serving a different build -- what
+ * `mono-agent update` or `mono-agent web restart` does to an open console.
+ *
+ * The "builds" are the one `dist/` with a marker in `index.html` and the
+ * worker's precache revision for it changed to match, which is how a rebuilt
+ * shell looks to the browser.
+ *
+ * The console is replaced TWICE without navigating. Chromium schedules its own
+ * check of the worker script after a navigation and defers it while requests
+ * are in flight -- the console's event stream always is -- so it fires when
+ * the first restart breaks that stream and may find the first new build
+ * itself. Nothing schedules another, so only the page can find the second.
+ */
+const checkServiceWorkerHandoff: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const serverUrl = new URL("../dist/server.js", import.meta.url).href;
+  const { startWebServer } = await import(/* @vite-ignore */ serverUrl);
+  const cache = new URL("./node_modules/.cache/", import.meta.url);
+  await mkdir(cache, { recursive: true });
+  const root = await mkdtemp(new URL("sw-handoff-", cache).pathname);
+  const dist = new URL("./dist/", import.meta.url).pathname;
+  // Express validates these files against a size-and-mtime ETag, so copies
+  // written in one millisecond with same-length markers would revalidate as
+  // unchanged: each build gets its own time.
+  const buildDir = async (marker: string, builtAt: string): Promise<string> => {
+    const directory = join(root, `dist-${marker}`);
+    await cp(dist, directory, { recursive: true });
+    const shell = await readFile(join(directory, "index.html"), "utf8");
+    if (!shell.includes("</head>")) throw new Error("Built shell has no </head>");
+    await writeFile(join(directory, "index.html"), shell.replace("</head>", `<meta name="mono-agent-test-build" content="${marker}"></head>`));
+    const worker = await readFile(join(directory, "sw.js"), "utf8");
+    const revised = worker.replace(/(\{url:"index\.html",revision:")[0-9a-f]+(")/u, `$1test-${marker}$2`);
+    if (revised === worker) throw new Error("Generated worker has no index.html precache entry");
+    await writeFile(join(directory, "sw.js"), revised);
+    for (const file of ["index.html", "sw.js"]) await utimes(join(directory, file), new Date(builtAt), new Date(builtAt));
+    return directory;
+  };
+  type Handle = { port: number; stop(): Promise<void> };
+  const start = async (staticDir: string, version: string, port: number): Promise<Handle> => await startWebServer({
+    port, host: "127.0.0.1", stateDir: join(root, "state"), staticDir, build: { version },
+    discoveryIntervalMs: 0, purgeIntervalMs: 0, discoverImpl: async () => [],
+  });
+  let server: Handle | undefined;
+  const browser = await context.page.context().browser()!.newContext({ serviceWorkers: "allow", viewport: { width: 1280, height: 800 } });
+  try {
+    const [old, next, latest] = await Promise.all([
+      buildDir("old", "2030-01-01T00:00:00.000Z"), buildDir("next", "2030-01-02T00:00:00.000Z"), buildDir("latest", "2030-01-03T00:00:00.000Z"),
+    ]);
+    server = await start(old, "0.0.0-old", 0);
+    const port = server.port;
+    const replaceConsole = async (staticDir: string, version: string): Promise<void> => {
+      await server?.stop();
+      server = undefined;
+      server = await start(staticDir, version, port);
+    };
+    const tab = await browser.newPage();
+    tab.setDefaultTimeout(30_000);
+    const marker = async (): Promise<string | null> =>
+      await tab.locator('meta[name="mono-agent-test-build"]').getAttribute("content");
+    // Page-side code is passed as source: this config is type-checked without
+    // the DOM. (Not to `waitForFunction`, which the shell's CSP refuses to eval.)
+    const registrationState = async (): Promise<string> => JSON.stringify(await tab.evaluate(`navigator.serviceWorker.getRegistration()
+      .then((current) => ({ active: current?.active?.state, waiting: current?.waiting?.state, installing: current?.installing?.state }))`));
+    const controlled = async (): Promise<boolean> => await tab.evaluate("navigator.serviceWorker.controller !== null") === true;
+
+    await tab.goto(`http://127.0.0.1:${port}/`);
+    await tab.evaluate("navigator.serviceWorker.ready.then(() => undefined)");
+    // The first visit installs the worker; the second is the one it answers,
+    // as every later visit to an installed console is.
+    await tab.reload();
+    const answeredByWorker = await controlled();
+    const loaded = await marker();
+
+    await replaceConsole(next, "0.0.0-next");
+    const notice = tab.getByRole("button", { name: "Reload now" });
+    await notice.waitFor();
+
+    // Count installs from here on, then replace the console again.
+    await tab.evaluate(`navigator.serviceWorker.getRegistration().then((current) => {
+      window.installs = 0;
+      current?.addEventListener("updatefound", () => {
+        const worker = current.installing;
+        worker?.addEventListener("statechange", () => { if (worker.state === "installed") window.installs += 1; });
+      });
+    })`);
+    await replaceConsole(latest, "0.0.0-latest");
+    // No navigation since the first replacement: the page itself has to look.
+    // At worst one routine window and its trailing check.
+    await tab.waitForFunction(() => ((globalThis as { installs?: number }).installs ?? 0) > 0, undefined, { timeout: 45_000 })
+      .catch(async (error: unknown) => {
+        throw new Error(`The page never looked for the replaced console's worker (${await registrationState()}): ${String(error)}`);
+      });
+    const foundWithoutNavigation = true;
+
+    // The root cause: an ordinary reload is still answered by the OLD worker
+    // from its precache, while the new one waits behind the open page --
+    // which is why only a hard reload, bypassing the worker, reached it.
+    await tab.reload();
+    const afterPlainReload = await marker();
+    await notice.waitFor();
+
+    await Promise.all([tab.waitForEvent("load"), notice.click()]);
+    await tab.locator('meta[name="mono-agent-test-build"][content="latest"]').waitFor({ state: "attached" });
+    const afterHandoff = await marker();
+    const stillControlled = await controlled();
+    return { controlled: answeredByWorker, loaded, foundWithoutNavigation, afterPlainReload, afterHandoff, stillControlled };
+  } finally {
+    await browser.close();
+    await server?.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+};
+
 export default defineConfig({
   // Optimizing react-dom/client after tests start reloads the runner and can
   // leave React's hooks and renderer on different dependency generations.
@@ -236,7 +352,7 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { checkAgentLogos, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { checkAgentLogos, checkServiceWorkerHandoff, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

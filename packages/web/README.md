@@ -611,7 +611,10 @@ The server and the webapp ship as one artifact — this package serves the bundl
 built beside it — so `mono-agent web restart` re-stages both and they always
 upgrade together. A console build older than the bootstrap and delta protocol
 below cannot read this server, and an installed PWA picks up a new build only
-when its staged service worker is applied.
+when its staged service worker is applied. An open page checks for that worker
+when its event stream reconnects, when it returns to the foreground and when
+the server reports a different console build, so a restart onto a new build is
+offered without a hard reload.
 
 Bare `mono-agent web` reports status and usable URLs; it does not implicitly
 start or mutate the service. Use `mono-agent web run` for a foreground process
@@ -2084,6 +2087,20 @@ headers. Synthetic API data and native Chromium synthetic-microphone WebM/Opus
 bytes exercise actual blob playback and 44px touch controls, without media mocks.
 The ordinary standalone browser lane skips only this build-dependent regression;
 its layout, composer and recording coverage remains independent of server builds.
+
+The service-worker update hand-over is build-dependent too:
+
+```bash
+pnpm --filter @mono-agent/web... run build
+VITE_SERVER_SW_HANDOFF=1 pnpm --dir packages/web/webapp run test:browser src/ServiceWorkerHandoff.browser.test.tsx
+```
+
+It serves copies of the built shell, differing only in an `index.html` marker
+and the worker's precache revision, from the real server, and replaces that
+server twice on the same port under one open, worker-controlled page. It
+asserts that the page itself finds the second replacement without navigating,
+that an ordinary reload is still answered by the old worker, and that
+**Reload now** hands over to the newest build.
 
 The two-tab agent logo regression is build-dependent in the same way:
 

@@ -372,7 +372,9 @@ planning are not restarted under the stale plan. A console left offline after
 a failed replacement must be recovered from the host.
 If selected, the console restarts last, and the page briefly loses its
 connection. It reconnects and reads the latest operation and each service's
-result without clearing drafts or retrying Apply. If the console stays
+result without clearing drafts or retrying Apply. When the update succeeds, the
+page switches to the new console build on its own, unless a turn is running or
+a reload would lose something unsent (see [Staged updates](#what-the-browser-fetches)). If the console stays
 offline, run `mono-agent update status` on the host for details. See the
 [`update` command](/observability/cli-reference/#update).
 
@@ -1249,6 +1251,20 @@ stays on screen until the build is applied or dismissed. Applying it reloads the
 page, which is why a streaming turn is never interrupted by one. Ordinary composer
 text is retained on the device (see [Unsent composer text](#unsent-composer-text))
 and comes back after the reload, so it no longer holds a new build back.
+
+An open console tab or installed PWA picks up a new build without a hard reload
+or a cache clear. A browser checks the service worker on its own only when it
+navigates, so an open page now also asks: when the event stream reconnects after
+a drop (which is what a console restart looks like to it), when the tab comes
+back to the foreground, and at once when a fresh server response names a
+different console build. Routine checks run at most every 30 seconds, and each
+is one conditional request for the small worker script. The build found is
+staged and offered by the same notice and rules as above. After an update you
+start from **Settings → Console → Updates** succeeds and replaces the console,
+the new build is applied as soon as it is staged when nothing is running and
+nothing unsent would be lost; otherwise the notice stays and the ordinary rules
+apply. A browser without a service worker offers a plain reload when the
+console build changes.
 
 ## Agents, threads, and turns
 

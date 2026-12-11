@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMock = vi.hoisted(() => ({ hostUpdate: vi.fn(), checkHostUpdate: vi.fn(), hostUpdateOperation: vi.fn(), applyHostUpdate: vi.fn() }));
 vi.mock("../../api", async (original) => ({ ...await original<typeof import("../../api")>(), api: apiMock }));
+const workerMock = vi.hoisted(() => ({ noteOwnConsoleUpdate: vi.fn() }));
+vi.mock("../../service-worker-update", async (original) => ({
+  ...await original<typeof import("../../service-worker-update")>(), noteOwnConsoleUpdate: workerMock.noteOwnConsoleUpdate,
+}));
 
 import fixtures from "../../../../schema/console-api.v1.fixtures.json";
 import { ApiError } from "../../api";
@@ -25,6 +29,7 @@ beforeEach(() => {
   apiMock.checkHostUpdate.mockReset();
   apiMock.hostUpdateOperation.mockReset().mockResolvedValue({ operation: null });
   apiMock.applyHostUpdate.mockReset();
+  workerMock.noteOwnConsoleUpdate.mockReset();
 });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -571,6 +576,51 @@ describe("apply from Console Updates", () => {
     expect(await screen.findByRole("heading", { name: "Update interrupted" })).toBeVisible();
     expect(screen.getByText(/on the host for details before retrying/u)).toBeVisible();
     expect(apiMock.applyHostUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands a console this page replaced to the service worker as the operator's own build", async () => {
+    // The page that pressed Apply is the one still running the old console
+    // build: the new one is taken as soon as it is staged, not after a hard reload.
+    apiMock.applyHostUpdate.mockImplementationOnce(async () => {
+      apiMock.hostUpdateOperation.mockResolvedValue({ operation: applyRestarting });
+      return { result: "accepted", operationId: applyRestarting.operationId };
+    });
+    await renderWith(view(applyAvailable));
+    await begin("Update all", "Confirm update all");
+    expect(await screen.findByRole("heading", { name: "Console restarting — reconnecting…" })).toBeVisible();
+    expect(workerMock.noteOwnConsoleUpdate).not.toHaveBeenCalled();
+
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: applySucceeded });
+    expect(await screen.findByRole("heading", { name: "Update succeeded" })).toBeVisible();
+    expect(workerMock.noteOwnConsoleUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["an update this page did not start", applySucceeded, false],
+    ["an update that left the console on its build", {
+      ...applySucceeded,
+      services: applySucceeded.services.map((row) => row.kind === "web-console" ? { ...row, state: "on-target" } : row),
+    }, true],
+    ["an update that failed", applyFailed, true],
+  ] as const)("does not take a new console build for %s", async (_label, finished, own) => {
+    if (own) {
+      apiMock.applyHostUpdate.mockImplementationOnce(async () => {
+        apiMock.hostUpdateOperation.mockResolvedValue({ operation: applyRestarting });
+        return { result: "accepted", operationId: applyRestarting.operationId };
+      });
+      await renderWith(view(applyAvailable));
+      await begin("Update all", "Confirm update all");
+      expect(await screen.findByRole("heading", { name: "Console restarting — reconnecting…" })).toBeVisible();
+    } else {
+      // Started from the host's own CLI: this page only watched it.
+      apiMock.hostUpdateOperation.mockResolvedValue({ operation: applyRestarting });
+      await renderWith(view(applyAvailable));
+      expect(await screen.findByRole("heading", { name: "Console restarting — reconnecting…" })).toBeVisible();
+    }
+
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: finished });
+    expect(await screen.findByRole("heading", { name: finished.result === "failed" ? "Update failed" : "Update succeeded" })).toBeVisible();
+    expect(workerMock.noteOwnConsoleUpdate).not.toHaveBeenCalled();
   });
 
   it("can show journal progress even while the Apply response is still pending", async () => {

@@ -38,6 +38,11 @@ import {
 } from "./mobile-drawer-gesture";
 import {
   applyServiceWorkerUpdate,
+  checkForServiceWorkerUpdate,
+  consoleBuildKey,
+  noteConsoleBuild,
+  settleServiceWorkerUpdateEagerness,
+  useServiceWorkerUpdateEager,
   useServiceWorkerUpdateWaiting,
 } from "./service-worker-update";
 import { applyConsolePresentation } from "./theme";
@@ -413,6 +418,7 @@ export function App() {
     clearActionError,
     clearError,
     closeProject,
+    connection,
     hasServerSnapshot,
     hasRunningThread,
     openProjectId,
@@ -974,6 +980,52 @@ export function App() {
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [updateWaiting]);
+
+  /**
+   * A build the operator just asked for from this page -- the Updates screen
+   * replaced the console and the new worker is staged -- is taken at once, on
+   * the same terms as the foreground rule above. If a turn is running or the
+   * composer holds something a reload would lose, it is NOT taken when that
+   * clears: the notice stays, and the ordinary quiet moments apply.
+   */
+  const updateEager = useServiceWorkerUpdateEager();
+  useEffect(() => {
+    if (!updateWaiting || !updateEager) return;
+    settleServiceWorkerUpdateEagerness();
+    if (busyRef.current || hasUnrecoverableComposerContent()) return;
+    applyServiceWorkerUpdate();
+  }, [updateEager, updateWaiting]);
+
+  /**
+   * The browser never checks the worker script because the console behind an
+   * open page was replaced: to this page that is only a reconnect. So it is
+   * asked to look whenever the page has reason to think the console moved --
+   * back in the foreground, back on a live stream after a drop (the first
+   * connection is covered by the registration itself), or a server answer
+   * naming a different console build. Only SERVER answers count: a cold start
+   * first draws this device's copy from the last visit, whose build is the old
+   * one by definition.
+   */
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") checkForServiceWorkerUpdate();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+  const streamDroppedRef = useRef<"never-live" | "live" | "dropped">("never-live");
+  useEffect(() => {
+    if (connection === "live") {
+      if (streamDroppedRef.current === "dropped") checkForServiceWorkerUpdate();
+      streamDroppedRef.current = "live";
+    } else if (streamDroppedRef.current === "live") {
+      streamDroppedRef.current = "dropped";
+    }
+  }, [connection]);
+  const consoleBuild = hasServerSnapshot ? consoleBuildKey(bootstrap?.console?.build) : undefined;
+  useEffect(() => {
+    noteConsoleBuild(consoleBuild);
+  }, [consoleBuild]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
