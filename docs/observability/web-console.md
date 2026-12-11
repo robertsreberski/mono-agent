@@ -1446,7 +1446,7 @@ and exact authored text in the transcript.
 When an agent calls the channel-agnostic `AskUser` tool, the web console keeps
 the current turn open and renders every remaining question together in one
 form. Each question shows its short header, prompt, two or three described
-choices, and an **Other** field for a custom reply. Single-select questions use
+choices, and a free-text field for a custom reply. Single-select questions use
 radio controls; multi-select questions use checkboxes and may combine proposed
 choices with a custom reply. Submitting the complete form resumes the same
 model run rather than creating a new user turn.
@@ -1466,7 +1466,7 @@ without exact lookup remain usable with a non-actionable degraded card.
 
 When the interaction reaches a terminal state, the completion state replaces
 the form rather than leaving disabled controls behind. Answered interactions
-keep `Answers submitted.` and add either one compact answer line or a question-
+show `Answered` and add either one compact answer line or a question-
 attributed list in recorded order. Resolved option labels take precedence over
 custom replies. Because this is the owner-private operator console, custom-only
 answers show their text; unknown questions and unknown-option-only answers are

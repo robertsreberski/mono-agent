@@ -107,18 +107,24 @@ describe("AskUser cards in Chromium", () => {
     expect(option).toBeChecked();
     expect(option.closest("label")).toHaveClass("is-selected");
     const submitButton = within(card).getByRole("button", { name: "Submit answer" });
-    expect(submitButton.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    // A console-sized button on desktop; a full 44px touch row on phones.
+    expect(submitButton.getBoundingClientRect().height).toBeGreaterThanOrEqual(size === "mobile" ? 44 : 36);
     await capture(`ask-user-pending-${size}-${scheme}-${width}x${height}`);
     fireEvent.click(submitButton);
-    await within(card).findByRole("heading", { name: "Answers submitted." });
+    await within(card).findByRole("heading", { name: "Answered" });
     expect(submit).toHaveBeenCalledWith(threadId, singleCacheAsk.interactionId, [answer]);
     expect(within(card).getByText("Preview first")).toBeVisible();
     expect(card).not.toHaveClass("is-pending");
     expect(within(card).queryByRole("radio")).toBeNull();
     expect(card.querySelector("details")).not.toHaveAttribute("open");
     await capture(`ask-user-answered-${size}-${scheme}-${width}x${height}`);
-    await userEvent.click(within(card).getByText("Question context"));
+    const disclosure = within(card).getByText("Question context");
+    expect(getComputedStyle(disclosure).listStyleType).toBe("none");
+    await userEvent.click(disclosure);
     expect(card.querySelector("details")).toHaveAttribute("open");
+    // A pointer press opens the context without leaving a focus ring behind.
+    expect(disclosure).not.toHaveFocus();
+    expect(getComputedStyle(disclosure).outlineStyle).toBe("none");
     expect(within(card).getByText("maps:v2")).toBeVisible();
   });
 
@@ -131,7 +137,7 @@ describe("AskUser cards in Chromium", () => {
     const context = container.querySelector<HTMLElement>(".ask-user-context")!;
     expect(context.clientHeight).toBeGreaterThan(280);
     expect(context.scrollHeight).toBe(context.clientHeight);
-    expect(screen.getByText("Question 2 of 2")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: /^Verification Question 2 of 2 /u })).toBeInTheDocument();
     expect(screen.getAllByRole("checkbox")).toHaveLength(2);
     expect(context.querySelector("pre code")).toHaveTextContent("maps:v1:river-loop → maps:v2:river-loop");
     const viewport = container.querySelector<HTMLElement>(".thread-viewport")!;

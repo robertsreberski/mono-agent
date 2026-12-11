@@ -1,6 +1,9 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { waitFor } from "@testing-library/dom";
 import { AskUserCard } from "../../components/AskUserCard";
-import { cacheAskLongMessage, cacheAskMessage, multiCacheAsk, singleCacheAsk } from "../../test/ask-user-fixtures";
+import {
+  cacheAskLongMessage, cacheAskMessage, galleryExportAsk, galleryExportMessage, galleryPlanAsk, multiCacheAsk, singleCacheAsk,
+} from "../../test/ask-user-fixtures";
 import type { AskSnapshot } from "../../types";
 
 const meta = {
@@ -9,8 +12,9 @@ const meta = {
   tags: ["autodocs"],
   parameters: { layout: "fullscreen" },
   decorators: [(Story) => (
-    <div style={{ height: "100dvh", overflowY: "auto", background: "var(--panel)", padding: 16 }}>
-      <div style={{ maxWidth: 760, margin: "0 auto" }}><Story /></div>
+    <div style={{ height: "100dvh", overflowY: "auto", background: "var(--panel)", color: "var(--text)", padding: 16 }}>
+      {/* The transcript column: 880px less its 32px side padding. */}
+      <div style={{ maxWidth: 816, margin: "0 auto" }}><Story /></div>
     </div>
   )],
 } satisfies Meta<typeof AskUserCard>;
@@ -22,11 +26,51 @@ const pending = (snapshot: AskSnapshot): Story["args"] => ({
   state: { status: "pending", snapshot, submitting: false, error: undefined, onSubmit: () => undefined },
 });
 
+/** Choose an option through the real input, as a person would. */
+const choose = (label: string): Story["play"] => async ({ canvasElement }) => {
+  await waitFor(() => {
+    const option = [...canvasElement.querySelectorAll<HTMLLabelElement>(".ask-user-option")]
+      .find((candidate) => candidate.textContent?.includes(label));
+    if (!option) throw new Error(`Option not mounted: ${label}`);
+    option.querySelector("input")!.click();
+  });
+};
+
 export const PendingSingle: Story = { args: pending(singleCacheAsk) };
 export const PendingMultiSelect: Story = { args: pending(multiCacheAsk) };
 export const LongMarkdownContext: Story = { args: pending({ ...singleCacheAsk, message: cacheAskLongMessage }) };
+/** Paragraphs, inline code, a list, one short-header question with long choices, empty reply and disabled submit. */
+export const LongContextPending: Story = { args: pending(galleryExportAsk) };
+export const LongContextSelected: Story = { args: pending(galleryExportAsk), play: choose("Use an override code") };
+export const MultiQuestionInProgress: Story = { args: pending(galleryPlanAsk), play: choose("Welsh") };
+export const Submitting: Story = { args: {
+  message: galleryExportMessage,
+  state: { status: "pending", snapshot: galleryExportAsk, submitting: true, error: undefined, onSubmit: () => undefined },
+} };
+export const SubmitError: Story = { args: {
+  message: galleryExportMessage,
+  state: { status: "pending", snapshot: galleryExportAsk, submitting: false, error: "This question is no longer active.", onSubmit: () => undefined },
+}, play: choose("Wait for the window") };
 export const Answered: Story = { args: {
+  message: galleryExportMessage,
+  state: { status: "answered", summary: { kind: "single", text: "Wait for the window (Recommended)" } },
+} };
+export const AnsweredContextOpen: Story = {
+  ...Answered,
+  play: async ({ canvasElement }) => {
+    await waitFor(() => {
+      const details = canvasElement.querySelector("details");
+      if (!details) throw new Error("Context disclosure not mounted");
+      details.open = true;
+    });
+  },
+};
+export const AnsweredMultiple: Story = { args: {
   message: cacheAskMessage,
   state: { status: "answered", summary: { kind: "multiple", lines: ["Rollout: Preview first", "Verification: Compare map renders, Measure cache hits"] } },
 } };
-export const Interrupted: Story = { args: { message: cacheAskMessage, state: { status: "interrupted" } } };
+export const Interrupted: Story = { args: { message: galleryExportMessage, state: { status: "interrupted" } } };
+export const Expired: Story = { args: { message: galleryExportMessage, state: { status: "expired" } } };
+export const Cancelled: Story = { args: { message: galleryExportMessage, state: { status: "cancelled" } } };
+export const Unavailable: Story = { args: { message: galleryExportMessage, state: { status: "unavailable" } } };
+export const Loading: Story = { args: { message: galleryExportMessage, state: { status: "loading" } } };

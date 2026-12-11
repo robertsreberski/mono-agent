@@ -1,7 +1,7 @@
 import { TextMessagePartProvider } from "@assistant-ui/react";
 import { useState } from "react";
 import type { AskAnswer, AskSnapshot } from "../types";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 import { MessageMarkdown } from "./MessageMarkdown";
 
 export type AskUserAnsweredSummary =
@@ -25,12 +25,23 @@ const DISALLOWED_CONTEXT_ELEMENTS = ["img"];
 
 const TITLES: Record<AskUserCardState["status"], string> = {
   pending: "Input required",
-  answered: "Answers submitted.",
-  expired: "Question expired.",
-  cancelled: "Question cancelled.",
+  answered: "Answered",
+  expired: "Question expired",
+  cancelled: "Question cancelled",
   interrupted: "Question interrupted",
   unavailable: "Question unavailable",
   loading: "Preparing the questions…",
+};
+
+// One quiet glyph per state; only the pending card uses the warning colour.
+const GLYPHS: Record<AskUserCardState["status"], IconName> = {
+  pending: "alert",
+  answered: "check",
+  expired: "clock",
+  cancelled: "close",
+  interrupted: "stop",
+  unavailable: "alert",
+  loading: "more",
 };
 
 export function AskUserCard({ state, message }: { readonly state: AskUserCardState; readonly message?: string | undefined }) {
@@ -61,10 +72,10 @@ export function AskUserCard({ state, message }: { readonly state: AskUserCardSta
   const { submitting, error } = pending ?? {};
 
   return (
-    <section className={`ask-user-card${pending ? " is-pending" : ""}`} aria-label="Question from the agent">
+    <section className={`ask-user-card${pending ? " is-pending" : ` is-${state.status}`}`} aria-label="Question from the agent">
       <div className="ask-user-status" role="status">
         <h3 className="ask-user-heading">
-          {pending ? <Icon name="alert" size={17} /> : state.status === "answered" ? <Icon name="check" size={15} /> : null}
+          <span className="ask-user-glyph" aria-hidden="true"><Icon name={GLYPHS[state.status]} size={pending ? 15 : 12} strokeWidth={pending ? 2 : 2.4} /></span>
           {TITLES[state.status]}
         </h3>
         {summary?.kind === "single" ? (
@@ -80,7 +91,11 @@ export function AskUserCard({ state, message }: { readonly state: AskUserCardSta
       {state.status === "unavailable" && <p className="ask-user-note">It may have expired, been evicted, or the agent may be offline.</p>}
       {context && (pending || state.status === "loading" ? context : (
         <details className="ask-user-context-details">
-          <summary>Question context</summary>
+          {/* Pointer presses must not leave a focus ring on the toggle; keyboard focus still shows one. */}
+          <summary onMouseDown={(event) => event.preventDefault()}>
+            <Icon name="chevron" size={12} strokeWidth={2.4} />
+            Question context
+          </summary>
           {context}
         </details>
       ))}
@@ -92,55 +107,63 @@ export function AskUserCard({ state, message }: { readonly state: AskUserCardSta
             const selectedIds = isPrior ? prior.selectedOptionIds : selected[question.id] ?? [];
             const customReply = isPrior ? prior.customReply ?? "" : custom[question.id] ?? "";
             return (
-              <fieldset key={question.id} disabled={isPrior || submitting}>
-                <legend>
-                  <span className="ask-user-question-meta">
-                    <span className="ask-user-question-chip">{question.header}</span>
-                    {snapshot.questions.length > 1 && <span>Question {questionIndex + 1} of {snapshot.questions.length}</span>}
-                    {isPrior && <span>Answered</span>}
-                  </span>
-                  {question.question}
-                </legend>
-                <div className="ask-user-options">
-                  {question.options.map((option) => {
-                    const checked = selectedIds.includes(option.id);
-                    return (
-                      <label key={option.id} className={`ask-user-option${checked ? " is-selected" : ""}`}>
-                        <input
-                          type={question.multiSelect ? "checkbox" : "radio"}
-                          name={question.id}
-                          checked={checked}
-                          onChange={() => {
-                            setSelected((current) => ({
-                              ...current,
-                              [question.id]: question.multiSelect
-                                ? checked
-                                  ? (current[question.id] ?? []).filter((id) => id !== option.id)
-                                  : [...(current[question.id] ?? []), option.id]
-                                : [option.id],
-                            }));
-                            if (!question.multiSelect) setCustom((current) => ({ ...current, [question.id]: "" }));
-                          }}
-                        />
-                        <span><strong>{option.label}</strong><small>{option.description}</small></span>
-                      </label>
-                    );
-                  })}
-                </div>
-                <label className="ask-user-other">
-                  <span>Custom reply</span>
-                  <textarea
-                    rows={2}
-                    value={customReply}
-                    placeholder="Type another answer…"
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setCustom((current) => ({ ...current, [question.id]: value }));
-                      if (!question.multiSelect && value.trim()) setSelected((current) => ({ ...current, [question.id]: [] }));
-                    }}
-                  />
-                </label>
-              </fieldset>
+              // A wrapper carries the separator: a legend straddles its fieldset's top edge.
+              <div key={question.id} className="ask-user-question">
+                <fieldset disabled={isPrior || submitting}>
+                  <legend>
+                    <span className="ask-user-question-meta">
+                      <span className="ask-user-question-chip">{question.header}</span>
+                      {snapshot.questions.length > 1 && (
+                        <span><span className="sr-only">Question </span>{questionIndex + 1} of {snapshot.questions.length}</span>
+                      )}
+                      {isPrior && <span>Answered</span>}
+                    </span>
+                    <span className="ask-user-question-text">{question.question}</span>
+                  </legend>
+                  <div className="ask-user-options">
+                    {question.options.map((option) => {
+                      const checked = selectedIds.includes(option.id);
+                      return (
+                        <label key={option.id} className={`ask-user-option${checked ? " is-selected" : ""}`}>
+                          <span className="ask-user-control">
+                            <input
+                              type={question.multiSelect ? "checkbox" : "radio"}
+                              name={question.id}
+                              checked={checked}
+                              onChange={() => {
+                                setSelected((current) => ({
+                                  ...current,
+                                  [question.id]: question.multiSelect
+                                    ? checked
+                                      ? (current[question.id] ?? []).filter((id) => id !== option.id)
+                                      : [...(current[question.id] ?? []), option.id]
+                                    : [option.id],
+                                }));
+                                if (!question.multiSelect) setCustom((current) => ({ ...current, [question.id]: "" }));
+                              }}
+                            />
+                            {question.multiSelect && <Icon name="check" size={12} strokeWidth={3} />}
+                          </span>
+                          <span className="ask-user-option-text"><strong>{option.label}</strong><small>{option.description}</small></span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <label className="ask-user-other">
+                    <span className="sr-only">Custom reply</span>
+                    <textarea
+                      rows={2}
+                      value={customReply}
+                      placeholder="Or write your own answer…"
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setCustom((current) => ({ ...current, [question.id]: value }));
+                        if (!question.multiSelect && value.trim()) setSelected((current) => ({ ...current, [question.id]: [] }));
+                      }}
+                    />
+                  </label>
+                </fieldset>
+              </div>
             );
           })}
           {error && <p className="ask-user-error" role="alert">{error}</p>}
