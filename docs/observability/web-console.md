@@ -599,10 +599,14 @@ model route.
 **CONFIG** rows open and are edited here; **FOLDER**, **ENVIRONMENT** and
 **LEGACY** rows are locked and show only the job ID, file and schedule, never a
 prompt or a command. When `MONO_AGENT_CRON_JOBS_JSON` sets the list, config rows
-are kept but marked not used and are read-only. Sources are read from the
-environment the next start uses, the saved dotenv over this process's own; a
-list or folder binding set only in the running process is still checked for
-collisions and reveals, and is marked **This run only**. While the older single-job
+are kept but marked not used and are read-only. Sources are read for two
+starts: one from the saved settings (the saved dotenv over this process's own
+environment) and, when its Cron values differ, a foreground start from this
+shell, where the shell's own values win. Each start's sources are shown; a list
+or folder binding set only in the running process is marked **This run only**.
+An edit either start would reject is refused, naming that start and why: too
+many jobs with its folder's jobs added, two jobs sharing an ID, or a job its
+loader rejects. While the older single-job
 `cron.*` fields are in effect, they appear as one **LEGACY** row and new list
 rows are refused until the job is moved into the list in the agent folder. The
 console never writes an empty list: removing the last row unsets `cron.jobs`,
@@ -611,8 +615,9 @@ fixed once saved (remove and add to rename), and duplicates are refused even on
 disabled rows or against folder and environment jobs. Schedules are five fields
 and a time zone as typed. A model or effort change is checked against the
 model the job will use, including the agent's own model. Settings the console
-does not know on a job row are kept; an edit that would change their meaning is
-refused. **Check before running** shows only whether a check
+does not know on a job row are kept, compared as they are; any edit that would
+drop one, including removing the job or the whole list, is refused and names the
+setting. **Check before running** shows only whether a check
 exists; its command stays in the agent folder. **Send the result to** offers
 **Off**, each chat or channel the running agent may message, and **New web
 conversation**; **Inherited** appears only while it is the saved value, with
@@ -620,15 +625,22 @@ what it resolves to when exactly one destination exists. Nothing is sent to
 test a destination. A job paused or resumed from **Automations** shows that
 state next to the configured value; settings never resume, clear or prune
 Automations state, and **Pause state unknown** is never treated as proof: Review
-then counts jobs set to run and says a job with a check may run. Review names up
+then counts jobs set to run, says a job with a check may run, and describes
+schedule, destination and model changes as what a job is set to do. Review names up
 to three jobs' schedule, model and destination changes each, before and after,
 with the rest counted; the enabled-job count; a pause or resume an added job ID
-picks up; and a pause that stays recorded for a removed ID. A destination the
-same review removes from the allowed chats or channels is refused. If
+picks up; and a pause that stays recorded for a removed ID. A destination must
+be allowed by the chats or channels the saved settings and this review allow,
+even when the review leaves that list alone; one the same review removes names
+both rows. If
 Automations pauses or resumes a job between Review and Save, Save is refused
-with that reason and the page refreshes the state, keeping your edits. **Run now and pause** keeps its guided action; run now, pause and history
+with that reason and the page refreshes the state, keeping your edits. The
+config and its backup are checked again after that last read, so a terminal
+edit made meanwhile is never overwritten. The Automations writer is not
+coordinated with Save: a pause it sets between that read and the file
+replacement is a race with no timing bound, and is shown at the next read. **Run now and pause** keeps its guided action; run now, pause and history
 stay in Automations. The group is served only to consoles that send
-`X-Mono-Agent-Settings-Cron: 1`; older consoles keep their earlier groups and
+`X-Mono-Agent-Settings-Cron: 1` (any other value counts as an older console); older consoles keep their earlier groups and
 see Cron changes in Undo as settings this page does not show.
 
 The Webhook and OpenAI-compatible **Client bearer** rows only store or rotate

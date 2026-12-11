@@ -269,7 +269,10 @@ export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonl
   readonly removed?: true;
   /** Enabled scheduled jobs before and after; configured counts when `pauseUnknown`. */
   readonly volume?: { readonly before: number; readonly after: number };
-  /** Automations' pause state could not be read: counts and checks are configured intent, not proof. */
+  /**
+   * Automations' pause state could not be read: counts, checks, schedules,
+   * destinations and models are configured changes, not proof a job runs.
+   */
   readonly pauseUnknown?: true;
 }
 export interface SettingsV2CronSchedule { readonly expression: string; readonly timezone: string }
@@ -280,6 +283,12 @@ export interface SettingsV2CronChange<T> { readonly name: string; readonly befor
 export const SETTINGS_V2_CRON_EFFECT_JOBS = 3;
 /** Opt in to the Scheduled jobs group; older readers reject its rows, projection and effect codes. */
 export const SETTINGS_V2_CRON_HEADER = "X-Mono-Agent-Settings-Cron";
+/** The one Cron wire format. Any future breaking change to the Cron wire needs a new header value. */
+export const SETTINGS_V2_CRON_HEADER_VALUE = "1";
+/** Only the exact value negotiates Scheduled jobs; any other value reads as an older console's request. */
+export function settingsV2CronNegotiated(value: string | undefined): boolean {
+  return value === SETTINGS_V2_CRON_HEADER_VALUE;
+}
 /** Drop the Scheduled jobs group from a scope that did not negotiate it. */
 export function settingsV2CronScope<T extends readonly SettingsV2Group[] | undefined>(groups: T, supported: boolean): T {
   return supported || groups === undefined ? groups : groups.filter((group) => group !== "cron") as unknown as T;
@@ -292,11 +301,18 @@ export function settingsV2WatchdogView<T extends SettingsV2Snapshot | { readonly
     : { ...view, loadedTelegramPollWatchdogMs: undefined };
 }
 export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
-const issueCodes = ["path-platform-unsupported","invalid-value", "invalid-schedule", "duplicate-job", "cron-legacy", "cron-legacy-revealed", "destination-unavailable", "destination-removed", "cron-unknown-setting", "effort-unsupported", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row", "environment", "topic-chat", "thread-reply-needs-ack", "needs-bearer", ...activationCodes] as const;
+const issueCodes = ["path-platform-unsupported","invalid-value", "invalid-schedule", "duplicate-job", "cron-legacy", "cron-legacy-revealed", "destination-unavailable", "destination-removed", "cron-unknown-setting", "cron-start-rejected", "effort-unsupported", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row", "environment", "topic-chat", "thread-reply-needs-ack", "needs-bearer", ...activationCodes] as const;
 export interface SettingsV2Issue {
   readonly code: typeof issueCodes[number]; readonly field?: SettingsV2Field;
   /** The unrecognized row key a `cron-unknown-setting` refusal names. */
   readonly key?: string;
+  /**
+   * Which next start a `cron-start-rejected` refusal names: from the saved
+   * settings, or from this shell, whose own Cron values win.
+   */
+  readonly start?: "saved" | "shell";
+  /** Why that start would reject the job list. */
+  readonly reason?: "too-many-jobs" | "duplicate-job" | "invalid";
 }
 interface SettingsV2ReviewBody extends SettingsV2Envelope {
   readonly revision: string;
@@ -368,6 +384,8 @@ export interface SettingsV2CronRow {
   readonly enabled: boolean;
   readonly file?: string;
   readonly preflight?: true;
+  /** A folder row read through a binding set only in this shell: shown, checked, never where the saved settings read. */
+  readonly runOnly?: true;
 }
 export interface SettingsV2CronDestination { readonly value: string; readonly label: string }
 /** Read-only Automations state for job IDs: paused or resumed there. Unknown is never proof of either. */
@@ -383,9 +401,10 @@ export interface SettingsV2CronProjection {
   /** What an inherited destination resolves to now; absent when it is not resolvable. */
   readonly inherited?: SettingsV2CronDestination;
   /**
-   * Sources set only in the running process, not where the next start reads
-   * them: `list` for the environment or older single-job list, `folder` for
-   * the folder binding. Always locked.
+   * Sources set only in the running process, not where the next start from
+   * the saved settings reads them: `list` for the environment or older
+   * single-job list, `folder` for the folder binding (its rows say which).
+   * A foreground start from this shell keeps them. Always locked.
    */
   readonly runOnly?: readonly ("list" | "folder")[];
 }
@@ -690,11 +709,12 @@ function cronDestination(raw: unknown): SettingsV2CronDestination {
 function cronProjection(raw: unknown): SettingsV2CronProjection {
   const r = object(raw, ["list", "rows", "folder", "control", "destinations", "inherited", "runOnly"]);
   const rows = entries(r.rows, SETTINGS_V2_CRON_ROWS).map((value) => {
-    const row = object(value, ["source", "id", "expression", "timezone", "enabled", "file", "preflight"]);
+    const row = object(value, ["source", "id", "expression", "timezone", "enabled", "file", "preflight", "runOnly"]);
     const source = choice(row.source, ["environment", "folder", "legacy"] as const);
-    if ((row.file !== undefined) !== (source === "folder")) return invalid();
+    if ((row.file !== undefined) !== (source === "folder") || row.runOnly !== undefined && source !== "folder") return invalid();
     return { source, id: text(row.id, 256), expression: text(row.expression, 256), timezone: text(row.timezone, 128), enabled: bool(row.enabled),
-      ...(row.file === undefined ? {} : { file: text(row.file, 255) }), ...(row.preflight === undefined ? {} : { preflight: yes(row.preflight) }) };
+      ...(row.file === undefined ? {} : { file: text(row.file, 255) }), ...(row.preflight === undefined ? {} : { preflight: yes(row.preflight) }),
+      ...(row.runOnly === undefined ? {} : { runOnly: yes(row.runOnly) }) };
   });
   const c = object(r.control, ["state", "paused", "resumed"]);
   const state = choice(c.state, ["known", "unknown"] as const);
@@ -710,6 +730,8 @@ function cronProjection(raw: unknown): SettingsV2CronProjection {
     distinct(runOnly);
     if (!runOnly.length || runOnly.includes("list") && list !== "environment" && list !== "legacy") return invalid();
   }
+  // A folder row is This run only under a folder binding that is.
+  if (rows.some((row) => row.runOnly) && !runOnly?.includes("folder")) return invalid();
   return { list, rows,
     ...(r.folder === undefined ? {} : { folder: choice(r.folder, ["unavailable"] as const) }), control, destinations,
     ...(r.inherited === undefined ? {} : { inherited: cronDestination(r.inherited) }), ...(runOnly === undefined ? {} : { runOnly }) };
@@ -742,7 +764,7 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
     if ((r.schedules !== undefined && code !== "trigger-schedule-changed") || (r.targets !== undefined && code !== "notification-destination-changed")
       || (r.routes !== undefined && code !== "trigger-route-changed") || ((r.override !== undefined) !== (code === "cron-override-retained"))
       || (r.removed !== undefined && (code !== "cron-override-retained" || r.removed !== true)) || ((r.volume !== undefined) !== (code === "trigger-volume-changed"))
-      || (r.pauseUnknown !== undefined && (r.pauseUnknown !== true || !["preflight-armed", "trigger-volume-changed", "interaction-starts-run"].includes(code) || r.channel !== "cron"))) return invalid();
+      || (r.pauseUnknown !== undefined && (r.pauseUnknown !== true || !["preflight-armed", "trigger-volume-changed", "interaction-starts-run", "trigger-schedule-changed", "notification-destination-changed", "trigger-route-changed"].includes(code) || r.channel !== "cron"))) return invalid();
     const jobName = (raw: unknown) => typeof raw === "string" && /^[A-Za-z0-9_.-]{1,64}$/u.test(raw) ? raw : invalid();
     const changed = <T>(raw: unknown, part: (value: unknown) => T, before: "required" | "optional") => {
       const list = entries(raw, SETTINGS_V2_CRON_EFFECT_JOBS).map((value) => {
@@ -835,10 +857,13 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
   });
   distinct(changes.map((change) => change.field));
   const issues = entries(r.issues, AGENT_SETTINGS_MAX_EDITS).map((value) => {
-    const i = object(value, ["code", "field", "key"]);
+    const i = object(value, ["code", "field", "key", "start", "reason"]);
     const code = choice(i.code, issueCodes);
     if ((i.key !== undefined) !== (code === "cron-unknown-setting") || i.key !== undefined && (typeof i.key !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(i.key))) return invalid();
-    return { code, ...(i.field === undefined ? {} : { field: field(i.field) }), ...(typeof i.key === "string" ? { key: i.key } : {}) };
+    const rejected = code === "cron-start-rejected";
+    if ((i.start !== undefined) !== rejected || (i.reason !== undefined) !== rejected || rejected && i.field !== "cron.jobs") return invalid();
+    return { code, ...(i.field === undefined ? {} : { field: field(i.field) }), ...(typeof i.key === "string" ? { key: i.key } : {}),
+      ...(rejected ? { start: choice(i.start, ["saved", "shell"] as const), reason: choice(i.reason, ["too-many-jobs", "duplicate-job", "invalid"] as const) } : {}) };
   });
   const effects = parseSettingsV2Effects(r.effects);
   const intent = choice(r.intent, ["edit", "undo", "subagents-enable", "credential-reconcile"]);

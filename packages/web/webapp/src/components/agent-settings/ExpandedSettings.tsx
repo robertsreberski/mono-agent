@@ -615,7 +615,7 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
           }}>Restore</button></div>
           {pause === "paused" && <p className="settings-row-note cap-item-reason">Its pause stays recorded in Automations for this ID. A job added later with the same ID starts paused.</p>}</li>;
       })}
-      {folder.map((row) => <LockedCronRow key={`folder:${row.id}`} row={row} control={control} runOnly={runOnly.has("folder")} />)}
+      {folder.map((row) => <LockedCronRow key={`folder:${row.runOnly ? "run" : "saved"}:${row.file ?? row.id}`} row={row} control={control} runOnly={row.runOnly === true} />)}
     </ul>
     {environment && <p className="settings-row-note cap-v2-reason"><strong>The job list is set by the environment.</strong> <code>MONO_AGENT_CRON_JOBS_JSON</code> replaces the jobs in the config file.{stored.length === 1 ? " The job written there is kept but not used." : stored.length > 1 ? ` The ${stored.length} jobs written there are kept but not used.` : ""} Folder jobs still run.</p>}
     {runOnly.has("list") && <p className="settings-row-note cap-v2-reason"><strong>{environment ? "Job list" : "Older single-job settings"}: this run only.</strong> {RUN_ONLY}</p>}
@@ -1213,14 +1213,21 @@ export function cronRouteLabel(label: string, { model, effort }: SettingsV2CronR
 /** A chosen destination reads "Telegram −1001234500011" in a sentence; the list keeps its separator. */
 const chosenLabel = (label: string) => minus(label.replace(" · ", " "));
 const targetLabel = (target: SettingsV2CronTarget) => target.kind === "off" ? "Off" : target.kind === "inherited" ? "the inherited destination" : chosenLabel(target.label);
+/** Appended to a configured change when Automations' state could not be read. */
+const UNKNOWN = "Pause state unknown.";
 const moreJobs = (count: number | undefined, shown: number) => (count ?? shown) > shown ? ` And ${(count ?? shown) - shown} more.` : "";
 const cronEffect = (label: string, { code, count, names, schedules, targets, routes, override, removed, volume, pauseUnknown }: SettingsV2Effect, catalog?: SettingsCatalog): readonly [string, string?] => {
   const jobs = jobNames(names, count), one = count === 1 && names?.length === 1 ? names[0]! : undefined;
   const route = (value: SettingsV2CronRoute) => cronRouteLabel(label, value, catalog);
+  const unknownTail = pauseUnknown ? ` ${UNKNOWN}` : "";
   switch (code) {
-    case "trigger-schedule-changed": return [count === 1 ? "A scheduled job runs at a different time." : "Scheduled jobs run at different times.", schedules === undefined ? `${jobs}.`
-      : `${schedules.map(({ name, before, after }) => before!.timezone === after.timezone ? `${name}: ${after.expression} instead of ${before!.expression}, ${after.timezone}.`
-        : `${name}: ${after.expression}, ${after.timezone} instead of ${before!.expression}, ${before!.timezone}.`).join(" ")}${moreJobs(count, schedules.length)}`];
+    case "trigger-schedule-changed": {
+      const times = schedules === undefined ? `${jobs}.` : `${schedules.map(({ name, before, after }) => before!.timezone === after.timezone ? `${name}: ${after.expression} instead of ${before!.expression}, ${after.timezone}.`
+        : `${name}: ${after.expression}, ${after.timezone} instead of ${before!.expression}, ${before!.timezone}.`).join(" ")}${moreJobs(count, schedules.length)}`;
+      // Without Automations' state, the configured schedule changes; whether the job runs is not known.
+      if (pauseUnknown) return [one !== undefined || schedules?.length === 1 && count === 1 ? `${one ?? schedules![0]!.name} is set to run at a different time.` : "Scheduled jobs are set to run at different times.", `${times}${unknownTail}`];
+      return [count === 1 ? "A scheduled job runs at a different time." : "Scheduled jobs run at different times.", times];
+    }
     case "cron-override-retained": {
       const state = override === "paused" ? "pause" : override === "resumed" ? "resume" : "pause or resume";
       return removed ? [`${one ?? jobs}’s ${state} from Automations stays recorded.`, `A job added later with ${one ? "this ID" : "these IDs"} picks it up. Nothing here clears it.`]
@@ -1232,20 +1239,23 @@ const cronEffect = (label: string, { code, count, names, schedules, targets, rou
       : [count === 1 ? "A scheduled job can start work." : "Scheduled jobs can start work.", `${jobs}.`];
     case "notification-destination-changed": {
       const single = targets?.length === 1 && count === 1 ? targets[0]! : undefined;
+      const set = pauseUnknown ? "are set to go" : "go";
       if (single !== undefined) {
         const { name, before, after } = single;
-        if (after.kind === "off") return [`${name} results are no longer sent.`, before === undefined || before.kind === "off" ? undefined : `They went to ${targetLabel(before)}.`];
-        if (after.kind === "inherited") return [`${name} results go back to the inherited destination.`, "It is not pinned."];
-        return [`${name} results go to a chosen destination.`, before === undefined || before.kind === "off" ? `${chosenLabel(after.label)}.` : `${chosenLabel(after.label)}, instead of ${targetLabel(before)}.`];
+        const went = before === undefined || before.kind === "off" ? "" : `They went to ${targetLabel(before)}.`;
+        if (after.kind === "off") return [`${name} results are no longer sent.`, `${went}${pauseUnknown ? `${went ? " " : ""}${UNKNOWN}` : ""}` || undefined];
+        if (after.kind === "inherited") return [`${name} results ${set} back to the inherited destination.`, `It is not pinned.${unknownTail}`];
+        return [`${name} results ${set} to a chosen destination.`, `${before === undefined || before.kind === "off" ? `${chosenLabel(after.label)}.` : `${chosenLabel(after.label)}, instead of ${targetLabel(before)}.`}${unknownTail}`];
       }
-      return ["Scheduled job results go to different destinations.", targets === undefined ? `${jobs}.` : `${targets.map(({ name, before, after }) =>
-        `${name}: ${after.kind === "off" ? "no longer sent" : targetLabel(after)}${before === undefined || before.kind === "off" || after.kind === "off" ? "" : `, instead of ${targetLabel(before)}`}.`).join(" ")}${moreJobs(count, targets.length)}`];
+      return [`Scheduled job results ${set} to different destinations.`, `${targets === undefined ? `${jobs}.` : `${targets.map(({ name, before, after }) => after.kind === "off"
+        ? `${name}: no longer sent.${before === undefined || before.kind === "off" ? "" : ` It went to ${targetLabel(before)}.`}`
+        : `${name}: ${targetLabel(after)}${before === undefined || before.kind === "off" ? "" : `, instead of ${targetLabel(before)}`}.`).join(" ")}${moreJobs(count, targets.length)}`}${unknownTail}`];
     }
     case "trigger-route-changed": {
       const single = routes?.length === 1 && count === 1 ? routes[0]! : undefined;
-      if (single !== undefined) return [`${single.name} uses a different model.`, `${route(single.after)}${single.before === undefined ? "" : ` instead of ${route(single.before)}`}. Usage and cost can change with it.`];
-      return ["Scheduled jobs use different models.", routes === undefined ? `${jobs}. Usage and cost can change with them.`
-        : `${routes.map(({ name, before, after }) => `${name}: ${route(after)}${before === undefined ? "" : ` instead of ${route(before)}`}.`).join(" ")}${moreJobs(count, routes.length)} Usage and cost can change with them.`];
+      if (single !== undefined) return [`${single.name} ${pauseUnknown ? "is set to use" : "uses"} a different model.`, `${route(single.after)}${single.before === undefined ? "" : ` instead of ${route(single.before)}`}. Usage and cost can change with it.${unknownTail}`];
+      return [pauseUnknown ? "Scheduled jobs are set to use different models." : "Scheduled jobs use different models.", `${routes === undefined ? `${jobs}. Usage and cost can change with them.`
+        : `${routes.map(({ name, before, after }) => `${name}: ${route(after)}${before === undefined ? "" : ` instead of ${route(before)}`}.`).join(" ")}${moreJobs(count, routes.length)} Usage and cost can change with them.`}${unknownTail}`];
     }
     case "trigger-volume-changed": return volume === undefined ? ["The number of enabled scheduled jobs changes."]
       : pauseUnknown ? [`${volume.after} ${volume.after === 1 ? "job" : "jobs"} set to run`, `instead of ${volume.before}. Pause state unknown, so Automations may still hold some.`]
@@ -1362,11 +1372,20 @@ export const expandedIssueText: Record<SettingsV2Issue["code"], string> = {
   "destination-unavailable": "Choose Off or a listed destination. Inherited can’t be chosen again once changed.",
   "destination-removed": "A job’s result goes to a chat or channel this review removes from the allowed list. Keep it listed or choose another destination.",
   "cron-unknown-setting": "This job has settings the console doesn’t know. Edit it in the agent folder.",
+  "cron-start-rejected": "The next start would reject the job list. Check the jobs here and in the folder.",
   "effort-unsupported": "Use an effort this job’s model supports, or the model’s default.",
 };
-/** The refusal text for one issue, naming an unknown Cron key in code. */
+const startRejections = {
+  "too-many-jobs": "it would load more jobs than the agent runs, with that folder’s jobs added",
+  "duplicate-job": "two of its jobs would share an ID",
+  "invalid": "a job there doesn’t load",
+} satisfies Record<NonNullable<SettingsV2Issue["reason"]>, string>;
+/** The refusal text for one issue, naming an unknown Cron key in code, or the start that would reject the job list. */
 export function expandedIssueContent(issue: SettingsV2Issue): ReactNode {
   if (issue.code === "cron-unknown-setting" && issue.key !== undefined) return <>This job has settings the console doesn’t know (<code>{issue.key}</code>). Edit it in the agent folder.</>;
+  if (issue.code === "cron-start-rejected" && issue.start !== undefined && issue.reason !== undefined) {
+    return `The next start ${issue.start === "shell" ? "from this shell" : "from the saved settings"} would reject the job list: ${startRejections[issue.reason]}.`;
+  }
   if (issue.code === "destination-removed" && issue.field !== undefined && issue.field !== "cron.jobs") return "A scheduled job sends its result here, and this review removes it. Keep it listed or change that job’s destination.";
   return expandedIssueText[issue.code];
 }

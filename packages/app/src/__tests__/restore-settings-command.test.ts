@@ -127,6 +127,9 @@ it("qualifies Scheduled jobs counts and checks when the pause state is unknown",
     status: "ready", version: 2, effects: [
       { code: "preflight-armed", channel: "cron", count: 1, names: ["seed-order"], pauseUnknown: true },
       { code: "trigger-volume-changed", channel: "cron", volume: { before: 1, after: 2 }, pauseUnknown: true },
+      { code: "trigger-schedule-changed", channel: "cron", count: 1, schedules: [{ name: "morning-brief", before: { expression: "0 7 * * 1-5", timezone: "Europe/Rome" }, after: { expression: "30 6 * * 1-5", timezone: "Europe/Rome" } }], pauseUnknown: true },
+      { code: "notification-destination-changed", channel: "cron", count: 1, targets: [{ name: "morning-brief", before: { kind: "off" }, after: { kind: "chosen", label: "Telegram · -1001234500011" } }], pauseUnknown: true },
+      { code: "trigger-route-changed", channel: "cron", count: 1, routes: [{ name: "morning-brief", after: { model: "openai-codex:gpt-6.1-sol" } }], pauseUnknown: true },
     ],
     receipt: "fictional-preview", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
   } });
@@ -136,4 +139,8 @@ it("qualifies Scheduled jobs counts and checks when the pause state is unknown",
   expect(printed).toContain("- A job with a check may run. Scheduled jobs. seed-order. Pause state unknown.");
   expect(printed).toContain("Jobs set to run: 1 → 2. Pause state unknown, so Automations may still hold some.");
   expect(printed).not.toContain("Enabled jobs");
+  // Schedules, destinations and models are configured changes, never a claim that the job runs.
+  expect(printed).toContain("- A scheduled job is set to run at a different time. Scheduled jobs. morning-brief: 0 7 * * 1-5 (Europe/Rome) → 30 6 * * 1-5 (Europe/Rome). Pause state unknown.");
+  expect(printed).toContain("- Scheduled job results are set to go to a different destination. Scheduled jobs. morning-brief: Off → Telegram · -1001234500011. Pause state unknown.");
+  expect(printed).toContain("- A scheduled job is set to use a different model. Scheduled jobs. morning-brief: openai-codex:gpt-6.1-sol. Pause state unknown.");
 });

@@ -86,7 +86,10 @@ export function CapabilityActionControls({ agent, action, process, restart, refr
       }}>Restart to apply…</button>}
       {newRestart && restart?.outcome === "success" && <p>Back online. Refresh capability status to verify activation at the new start.</p>}
     </> : <>
-      <p>{reasons[action.reason]}</p>
+      {/* Run now and pause states its own reason; the generic review line reads as unrelated beside it. */}
+      {action.id === "cron-controls" && action.reason === "eligible"
+        ? <p><strong>Off.</strong> Turning it on lets Automations run a job now or pause one. Jobs and schedules stay as they are.</p>
+        : <p>{reasons[action.reason]}</p>}
       {action.available && <button className="settings-button" type="button" disabled={busy} onClick={() => void readPreview()}>{busy ? "Checking…" : enableLabel}</button>}
     </>}
     {preview && <div role="group" aria-label="Confirm capability settings">

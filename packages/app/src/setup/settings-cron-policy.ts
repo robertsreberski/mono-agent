@@ -4,7 +4,7 @@ import type { NotifyDestination, SettingsJson } from "@mono-agent/contracts";
 import { SETTINGS_V2_CRON_DESTINATIONS, SETTINGS_V2_CRON_EFFECT_JOBS, type SettingsV2CronChange, type SettingsV2CronControl, type SettingsV2CronProjection,
   type SettingsV2CronRoute, type SettingsV2CronRow, type SettingsV2CronSchedule, type SettingsV2CronTarget, type SettingsV2Effect, type SettingsV2Field,
   type SettingsV2Issue } from "@mono-agent/channel-operator";
-import { checkCronJobDefinition, cronJobListSource, loadCronJobSources, normalizeCronJobConfig, type CronJobConfig, type CronJobListSource } from "@mono-agent/trigger-cron";
+import { checkCronJobDefinition, cronJobListSource, loadCronJobSources, MAX_CRON_JOBS, normalizeCronJobConfig, type CronJobConfig, type CronJobListSource } from "@mono-agent/trigger-cron";
 import { inspectCronControlStore, type CronControlInspection } from "../cron/cron-control-store.js";
 import { channelIdForConversation } from "../delivery/proactive-notify.js";
 import { notifyAudienceAllows, type NotifyAudience } from "../delivery/notify-destinations.js";
@@ -22,23 +22,35 @@ const CRON_ENV = /^MONO_AGENT_CRON_/u;
 const present = (value: string | undefined) => typeof value === "string" && value.trim() !== "";
 
 /**
- * The environment the next start's Cron adapter reads: this process's
- * environment with the saved dotenv layered over it. A value set only in the
- * shell stays a source here; it is marked "This run only" in the projection.
+ * The environment the next start from the saved settings reads: this
+ * process's environment with the saved dotenv layered over it, as a managed
+ * start does. A value set only in the shell stays a source here; it is marked
+ * "This run only" in the projection.
  */
 export function cronStartEnvironment(durable: Env | null | undefined, live: Env): Env {
   return durable == null ? live : { ...live, ...durable };
 }
+const cronOnly = (env: Env): Record<string, string> =>
+  Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => CRON_ENV.test(entry[0]) && entry[1] !== undefined));
 /** Cron inputs set only in the running process, for candidate validation. */
 export function cronLiveOnlyEnvironment(durable: Env | null | undefined, live: Env): Record<string, string> {
   if (durable == null) return {};
-  return Object.fromEntries(Object.entries(live).filter((entry): entry is [string, string] => CRON_ENV.test(entry[0]) && entry[1] !== undefined && durable[entry[0]] === undefined));
+  return Object.fromEntries(Object.entries(cronOnly(live)).filter(([key]) => durable[key] === undefined));
 }
-const cronInputs = (env: Env) => JSON.stringify(Object.entries(env).filter(([key, value]) => CRON_ENV.test(key) && value !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-/** Where the next start reads its sources, and where the running process did when they differ. */
-function environments(durable: Env | null | undefined, live: Env): readonly Env[] {
-  const start = cronStartEnvironment(durable, live);
-  return cronInputs(start) === cronInputs(live) ? [start] : [start, live];
+/** A foreground start from this shell: the shell's own Cron values win over the dotenv. */
+export function cronShellEnvironment<T extends Env>(base: T, live: Env): T {
+  return { ...base, ...cronOnly(live) };
+}
+export const cronInputs = (env: Env) => JSON.stringify(Object.entries(cronOnly(env)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+/**
+ * The two starts an edit must survive: from the saved settings, and from this
+ * shell when its Cron values differ (a foreground restart keeps them).
+ */
+function environments(durable: Env | null | undefined, live: Env): readonly [Env] | readonly [Env, Env] {
+  const saved = cronStartEnvironment(durable, live);
+  if (durable == null) return [saved];
+  const shell = cronShellEnvironment(saved, live);
+  return cronInputs(shell) === cronInputs(saved) ? [saved] : [saved, shell];
 }
 
 function bounded(value: string, max = 72): string {
@@ -135,27 +147,44 @@ const lockedRow = (source: SettingsV2CronRow["source"], job: CronJobConfig, file
 /** The environment a projection or policy reads: the saved one (null when unverifiable) and this process's. */
 export interface CronEnvironmentInput { readonly durable: Env | null | undefined; readonly live: Env }
 
+/** Where a start reads folder jobs, resolved against the agent folder. */
+const folderBinding = (json: SettingsJson, env: Env, cwd: string) =>
+  resolve(cwd, present(env.MONO_AGENT_CRON_DIR) ? env.MONO_AGENT_CRON_DIR!.trim() : typeof section(json).dir === "string" && present(section(json).dir as string) ? section(json).dir as string : "cron");
+
 /** The read-only Scheduled jobs projection: sources, Automations state and destinations. */
 export async function cronProjection(json: SettingsJson, env: CronEnvironmentInput, cwd: string, options: {
   readonly inspect?: CronControlInspector; readonly destinations?: readonly NotifyDestination[] | undefined;
 }): Promise<SettingsV2CronProjection> {
-  const start = cronStartEnvironment(env.durable, env.live);
-  const s = await sources(json, start, cwd);
+  const [saved, shell] = environments(env.durable, env.live);
+  const s = await sources(json, saved, cwd);
+  // Each start's sources are shown. Where this shell's differ, its own are This run only.
+  const h = shell === undefined ? undefined : await sources(json, shell, cwd);
+  const shellList = h !== undefined && (h.list === "environment" || h.list === "legacy") && h.list !== s.list;
+  const shellFolder = shell !== undefined && folderBinding(json, shell, cwd) !== folderBinding(json, saved, cwd);
+  const listed = shellList ? h! : s;
   // A folder file is shown with its folder, as the agent folder names it: cron/weekly-digest.md.
-  const binding = present(start.MONO_AGENT_CRON_DIR) ? start.MONO_AGENT_CRON_DIR!.trim() : typeof section(json).dir === "string" && present(section(json).dir as string) ? section(json).dir as string : "cron";
-  const within = relative(cwd, resolve(cwd, binding));
-  const prefix = within === "" ? "" : within.startsWith("..") || isAbsolute(within) ? basename(resolve(cwd, binding)) : within.split(sep).join("/");
-  const filed = (file: string) => { const path = prefix ? `${prefix}/${file}` : file; return safeValue(path) && Buffer.byteLength(path) <= 255 ? path : file; };
+  const filed = (start: Env) => {
+    const binding = folderBinding(json, start, cwd);
+    const within = relative(cwd, binding);
+    const prefix = within === "" ? "" : within.startsWith("..") || isAbsolute(within) ? basename(binding) : within.split(sep).join("/");
+    return (file: string) => { const path = prefix ? `${prefix}/${file}` : file; return safeValue(path) && Buffer.byteLength(path) <= 255 ? path : file; };
+  };
+  const local = runOnly(json, env.durable, env.live);
+  const folderRow = (start: Env, only: boolean) => { const name = filed(start); return ({ file, job }: { readonly file?: string; readonly job: CronJobConfig }) => {
+    const row = lockedRow("folder", job, name(file ?? `${job.id}.md`));
+    return row === undefined || !only ? row : { ...row, runOnly: true as const };
+  }; };
   const rows = [
-    ...(s.environment ?? []).map((job) => lockedRow("environment", job)),
-    ...(s.legacy === undefined ? [] : [lockedRow("legacy", s.legacy)]),
-    ...(s.folder ?? []).map(({ file, job }) => lockedRow("folder", job, filed(file ?? `${job.id}.md`))),
+    ...(listed.environment ?? []).map((job) => lockedRow("environment", job)),
+    ...(listed.legacy === undefined ? [] : [lockedRow("legacy", listed.legacy)]),
+    ...(s.folder ?? []).map(folderRow(saved, local.includes("folder"))),
+    ...(shellFolder ? (h!.folder ?? []).map(folderRow(shell!, true)) : []),
   ].filter((row): row is SettingsV2CronRow => row !== undefined).slice(0, 128);
   const ids = [...rows.map(({ id }) => id), ...(s.inline ?? []).map(({ id }) => id),
     ...(Array.isArray(section(json).jobs) ? (section(json).jobs as unknown[]).flatMap((row) => typeof record(row)?.id === "string" ? [record(row)!.id as string] : []) : [])];
-  const local = runOnly(json, env.durable, env.live);
-  return { list: s.list, rows, ...(s.folder === undefined ? { folder: "unavailable" as const } : {}),
-    control: cronControl(await inspect(cwd, options.inspect), ids), ...cronDestinations(options.destinations), ...(local.length ? { runOnly: local } : {}) };
+  const marked = [...(shellList || local.includes("list") ? ["list" as const] : []), ...(shellFolder || local.includes("folder") ? ["folder" as const] : [])];
+  return { list: listed.list, rows, ...(s.folder === undefined || shellFolder && h!.folder === undefined ? { folder: "unavailable" as const } : {}),
+    control: cronControl(await inspect(cwd, options.inspect), ids), ...cronDestinations(options.destinations), ...(marked.length ? { runOnly: marked } : {}) };
 }
 
 interface CronPolicyInput {
@@ -196,16 +225,28 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
   if (edit && input.env === null) issue("durable-env-unavailable");
   const starts = environments(input.env, input.live);
   if (edit && starts.some((env) => present(env[CRON_JOBS_ENV]))) issue("environment");
-  // The next start and, when they differ, the running process's own sources: a
-  // collision or a reveal in either refuses the edit with its specific reason.
+  // The next start from the saved settings and, when its Cron values differ,
+  // from this shell: a collision or a reveal in either refuses the edit.
   const reviews = await Promise.all(starts.map(async (env) => ({ before: await sources(old, env, input.cwd), after: await sources(next, env, input.cwd) })));
-  for (const { before, after } of reviews) {
-    if (edit && before.list === "legacy" && after.list === "config") issue("cron-legacy");
-    if (edit && before.list === "config" && after.list === "legacy") issue("cron-legacy-revealed");
+  const rejected = reviews.map(({ after }) => {
     // Duplicates are refused even on disabled rows, and across sources that merge.
     const ids = [...(after.list === "config" ? rawRows(next).map((row) => record(row)?.id) : []), ...(after.folder ?? []).map(({ job }) => job.id)]
       .filter((id): id is string => typeof id === "string").map(runtimeId);
-    if (listChanged && new Set(ids).size !== ids.length) issue("duplicate-job");
+    const listed = after.list === "config" ? rawRows(next).length : after.list === "environment" ? after.environment?.length : after.list === "legacy" ? 1 : 0;
+    return listChanged && new Set(ids).size !== ids.length ? "duplicate-job" as const
+      : listChanged && listed !== undefined && after.folder !== undefined && listed + after.folder.length > MAX_CRON_JOBS ? "too-many-jobs" as const : undefined;
+  });
+  for (const { before, after } of reviews) {
+    if (edit && before.list === "legacy" && after.list === "config") issue("cron-legacy");
+    if (edit && before.list === "config" && after.list === "legacy") issue("cron-legacy-revealed");
+  }
+  // A duplicate in every start is the plain refusal. When the starts differ,
+  // a refusal in one names it; the adapter's own limit is otherwise the full
+  // candidate validation's.
+  if (rejected.every((reason) => reason === "duplicate-job")) issue("duplicate-job");
+  else if (starts.length > 1) {
+    const index = rejected.findIndex((reason) => reason !== undefined);
+    if (index >= 0) issues.push({ code: "cron-start-rejected", field: FIELD, start: index === 0 ? "saved" : "shell", reason: rejected[index]! });
   }
   const { before, after } = reviews[0]!;
   if (edit && after.list === "config") {
@@ -251,7 +292,7 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
       const value = { before: { expression: a.expression, timezone: a.timezone }, after: { expression: b.expression, timezone: b.timezone } };
       return fits(value.before) && fits(value.after) ? value : undefined;
     });
-    emit("trigger-schedule-changed", { count, ...(list === undefined ? {} : { schedules: list }) });
+    emit("trigger-schedule-changed", { count, ...(list === undefined ? {} : { schedules: list }), ...uncertain });
   }
   const retained = (list: readonly string[], removed: boolean) => {
     const states = new Set(list.map((id) => override(id)));
@@ -266,7 +307,7 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
   const delivery = ordered.filter((id) => runs(now.get(id)) && (was.has(id) ? !equal(target(was.get(id)!), target(now.get(id)!)) : now.get(id)!.notify === true));
   if (delivery.length) {
     const { count, list } = transitions<SettingsV2CronTarget>(delivery, (id) => ({ ...(was.has(id) ? { before: target(was.get(id)!) } : {}), after: target(now.get(id)!) }));
-    emit("notification-destination-changed", { count, ...(list === undefined ? {} : { targets: list }) });
+    emit("notification-destination-changed", { count, ...(list === undefined ? {} : { targets: list }), ...uncertain });
   }
   const routes = ordered.filter((id) => runs(now.get(id)) && (was.has(id) ? !equal(route(was.get(id)!), route(now.get(id)!)) : now.get(id)!.model !== undefined || now.get(id)!.effort !== undefined));
   if (routes.length) {
@@ -274,7 +315,7 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
       const value = { ...(was.has(id) ? { before: route(was.get(id)!) } : {}), after: route(now.get(id)!) };
       return fitsRoute(value.after) && (value.before === undefined || fitsRoute(value.before)) ? value : undefined;
     });
-    emit("trigger-route-changed", { count, ...(list === undefined ? {} : { routes: list }) });
+    emit("trigger-route-changed", { count, ...(list === undefined ? {} : { routes: list }), ...uncertain });
   }
   const volume = { before: [...was.values()].filter(runs).length, after: [...now.values()].filter(runs).length };
   if (volume.before !== volume.after) emit("trigger-volume-changed", { volume, ...uncertain });
@@ -283,23 +324,34 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
 
 const pairOf = (value: Record<string, unknown> | undefined) => [value?.notify, value?.notifyConversationId];
 const ids = (value: unknown) => Array.isArray(value) ? value.flatMap((id) => typeof id === "string" || typeof id === "number" ? [String(id)] : []) : [];
-/** The audience a candidate config file lists; only compared where the draft changes it. */
-function audience(json: SettingsJson): NotifyAudience {
-  const telegram = record(json.telegram), slack = record(json.slack);
-  return { telegram: { allowAllChats: telegram?.allowAllChats === true, allowedChatIds: ids(telegram?.allowedChatIds) },
-    slack: { allowAllChannels: slack?.allowAllChannels === true, allowedChannelIds: ids(slack?.allowedChannelIds) } };
+const csv = (value: string) => value.split(",").map((id) => id.trim()).filter(Boolean);
+const flag = (value: string) => /^(?:true|1|yes)$/iu.test(value.trim());
+/**
+ * The audience a candidate config allows at the next start: the saved
+ * environment's values win over the file's, as the channel loaders layer them.
+ * Unknown (no list anywhere) leaves the loaded destinations in charge.
+ */
+function audience(json: SettingsJson, env: Env): NotifyAudience {
+  const side = <K extends string, L extends string>(section: Record<string, unknown> | undefined, all: K, list: L, allEnv: string, listEnv: string) => {
+    if (section?.[all] === undefined && section?.[list] === undefined && env[allEnv] === undefined && env[listEnv] === undefined) return undefined;
+    return { [all]: env[allEnv] !== undefined ? flag(env[allEnv]!) : section?.[all] === true, [list]: env[listEnv] !== undefined ? csv(env[listEnv]!) : ids(section?.[list]) } as Record<K, boolean> & Record<L, string[]>;
+  };
+  return { telegram: side(record(json.telegram), "allowAllChats", "allowedChatIds", "MONO_AGENT_TELEGRAM_ALLOW_ALL_CHATS", "MONO_AGENT_TELEGRAM_ALLOWED_CHAT_IDS"),
+    slack: side(record(json.slack), "allowAllChannels", "allowedChannelIds", "MONO_AGENT_SLACK_ALLOW_ALL_CHANNELS", "MONO_AGENT_SLACK_ALLOWED_CHANNEL_IDS") };
 }
 const audienceFields = { telegram: ["telegram.allowedChatIds", ["allowAllChats", "allowedChatIds"]], slack: ["slack.allowedChannelIds", ["allowAllChannels", "allowedChannelIds"]] } as const;
 
 /**
  * Refuse new result destinations the running agent cannot message, and those
- * the same draft removes from the candidate audience.
+ * outside the audience the candidate allows at the next start: the loaded
+ * choices intersected with the saved and drafted allowlist. One the same
+ * draft removes names both rows.
  */
-export function cronDestinationIssues(old: SettingsJson, next: SettingsJson, loaded: readonly NotifyDestination[] | undefined): SettingsV2Issue[] {
+export function cronDestinationIssues(old: SettingsJson, next: SettingsJson, loaded: readonly NotifyDestination[] | undefined, env: Env = {}): SettingsV2Issue[] {
   if (equal(section(old).jobs, section(next).jobs)) return [];
   const offered = cronDestinations(loaded).destinations;
   const prior = new Map(rawRows(old).flatMap((row) => typeof record(row)?.id === "string" ? [[record(row)!.id as string, record(row)!] as const] : []));
-  const before = audience(old), after = audience(next);
+  const before = audience(old, env), after = audience(next, env);
   for (const raw of rawRows(next)) {
     const row = record(raw);
     if (row === undefined) continue;
@@ -312,14 +364,14 @@ export function cronDestinationIssues(old: SettingsJson, next: SettingsJson, loa
       return [{ code: offered === "collection-too-large" && typeof value === "string" ? "collection-too-large" : "destination-unavailable", field: FIELD }];
     }
     if (row.notify !== true || typeof value !== "string") continue;
-    // A destination listed now must still be allowed by the audience this draft saves.
+    // A listed destination must still be allowed by the audience the candidate saves.
     const channel = channelIdForConversation(value);
-    if (channel !== "telegram" && channel !== "slack") continue;
+    if ((channel !== "telegram" && channel !== "slack") || notifyAudienceAllows(value, channel, after)) continue;
     const [field, keys] = audienceFields[channel];
     const changed = keys.some((key) => !equal(record(old[channel])?.[key], record(next[channel])?.[key]));
-    if (changed && notifyAudienceAllows(value, channel, before) && !notifyAudienceAllows(value, channel, after)) {
-      return [{ code: "destination-removed", field: FIELD }, { code: "destination-removed", field: field as SettingsV2Field }];
-    }
+    return changed && notifyAudienceAllows(value, channel, before)
+      ? [{ code: "destination-removed", field: FIELD }, { code: "destination-removed", field: field as SettingsV2Field }]
+      : [{ code: "destination-unavailable", field: FIELD }];
   }
   return [];
 }

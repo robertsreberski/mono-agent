@@ -63,9 +63,11 @@ function cronEffectDetail(effect: SettingsV2Effect): string {
   const listed = <T>(changes: readonly { readonly name: string; readonly before?: T; readonly after: T }[] | undefined, show: (value: T) => string) =>
     changes === undefined ? effect.count === undefined ? "" : ` ${effect.count} ${effect.count === 1 ? "job" : "jobs"}.`
       : `${changes.map(({ name, before, after }) => ` ${name}: ${before === undefined ? show(after) : `${show(before)} → ${show(after)}`}.`).join("")}${more(changes.length)}`;
-  if (effect.code === "trigger-schedule-changed") return listed(effect.schedules, ({ expression, timezone }) => `${expression} (${timezone})`);
-  if (effect.code === "notification-destination-changed") return listed(effect.targets, (target) => target.kind === "off" ? "Off" : target.kind === "inherited" ? "Inherited" : target.label);
-  if (effect.code === "trigger-route-changed") return listed(effect.routes, ({ model, effort }) => `${model ?? "the agent's model"}${effort === undefined ? "" : `, ${effort} effort`}`);
+  // Without Automations' state these are configured changes, not proof a job runs.
+  const configured = effect.pauseUnknown ? " Pause state unknown." : "";
+  if (effect.code === "trigger-schedule-changed") return `${listed(effect.schedules, ({ expression, timezone }) => `${expression} (${timezone})`)}${configured}`;
+  if (effect.code === "notification-destination-changed") return `${listed(effect.targets, (target) => target.kind === "off" ? "Off" : target.kind === "inherited" ? "Inherited" : target.label)}${configured}`;
+  if (effect.code === "trigger-route-changed") return `${listed(effect.routes, ({ model, effort }) => `${model ?? "the agent's model"}${effort === undefined ? "" : `, ${effort} effort`}`)}${configured}`;
   if (effect.code === "cron-override-retained") {
     const state = effect.override === "paused" ? "Paused in Automations" : effect.override === "resumed" ? "Resumed in Automations" : "Paused or resumed in Automations";
     return `${jobs} ${state}${effect.removed ? "; the state stays recorded for the removed job IDs" : ""}. Nothing here clears it.`;
@@ -96,7 +98,9 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
       const channels = { telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API", cron: "Scheduled jobs" } as const;
       if (effect.channel === "cron") {
         const lead = effect.code === "interaction-starts-run" ? effect.pauseUnknown ? "A scheduled job may start work." : "A scheduled job can start work."
-          : effect.code === "preflight-armed" && effect.pauseUnknown ? "A job with a check may run." : effect.code === "trigger-volume-changed" && effect.pauseUnknown ? "The number of scheduled jobs set to run changes." : message;
+          : !effect.pauseUnknown ? message : effect.code === "preflight-armed" ? "A job with a check may run." : effect.code === "trigger-volume-changed" ? "The number of scheduled jobs set to run changes."
+            : effect.code === "trigger-schedule-changed" ? "A scheduled job is set to run at a different time." : effect.code === "notification-destination-changed" ? "Scheduled job results are set to go to a different destination."
+              : effect.code === "trigger-route-changed" ? "A scheduled job is set to use a different model." : message;
         terminal.output(`- ${lead} ${channels.cron}.${cronEffectDetail(effect)}\n`);
         continue;
       }

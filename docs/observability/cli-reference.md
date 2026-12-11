@@ -1093,9 +1093,10 @@ the agent. Scheduled jobs effects name up to three job IDs each, with the rest
 counted, and use readable values before and after: a schedule as typed with its
 time zone, result destinations as **Off**, **Inherited** or a channel and chat
 ID, model routes, and enabled jobs. When Automations' pause state cannot be
-read, counts are jobs set to run and a job with a check may run. If Automations
-changes a job's pause after the review, the restore is refused and nothing is
-written; review again. A pause or resume set in Automations that stays recorded for a
+read, counts are jobs set to run, a job with a check may run, and schedule,
+destination and model changes are what a job is set to do. If Automations
+changes a job's pause after the review, the restore is refused with that reason
+and nothing is written; review again. A pause or resume set in Automations that stays recorded for a
 restored or removed job ID is listed; restoring never clears it. Prompts and
 check-before-running commands are never printed.
 

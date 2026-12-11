@@ -3,7 +3,7 @@ import { findDuplicateJsonKeyPaths } from "@mono-agent/contracts";
 import {
   AgentSettingsError, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES, parseSettingsV2Group, parseSettingsV2Groups, parseSettingsV2PreviewInput, parseSettingsV2SaveInput,
   AGENT_SETTINGS_ERRORS, AGENT_SETTINGS_REQUEST_BYTES, AGENT_SETTINGS_RESPONSE_BYTES,
-  SETTINGS_V2_CRON_HEADER, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2CronScope, settingsV2WatchdogView, type SettingsV2Group,
+  SETTINGS_V2_CRON_HEADER, settingsV2CronNegotiated, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2CronScope, settingsV2WatchdogView, type SettingsV2Group,
   isAgentSettingsOperationId, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsErrorCode,
 } from "@mono-agent/channel-operator/client";
 import type { WebService } from "./service.js";
@@ -128,7 +128,7 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
   const wantsWatchdog = (req: Request) => req.get(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER) === "1";
   // Scheduled jobs reach only consoles that opted in. Older consoles keep the
   // earlier groups and get the generic disclosure for Cron changes in Undo.
-  const wantsCron = (req: Request) => req.get(SETTINGS_V2_CRON_HEADER) === "1";
+  const wantsCron = (req: Request) => settingsV2CronNegotiated(req.get(SETTINGS_V2_CRON_HEADER));
   const unsupported = () => { throw new WebConsoleError("agent_settings_unsupported", AGENT_SETTINGS_ERRORS.agent_settings_unsupported[1], AGENT_SETTINGS_ERRORS.agent_settings_unsupported[0]); };
   const cronScope = <T extends readonly SettingsV2Group[] | undefined>(req: Request, groups: T): T => settingsV2CronScope(groups, wantsCron(req));
   app.get("/api/v1/agents/:id/agent-settings/v2/:group", exact((req) => exactRequestOrigin(req)), watchdogClaim, compound(async (source, req) => {

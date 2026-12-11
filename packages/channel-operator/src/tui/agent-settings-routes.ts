@@ -9,7 +9,7 @@ import {
 
 import { parseSettingsV2Group, parseSettingsV2PreviewInput, parseSettingsV2Preview, parseSettingsV2SaveInput, parseSettingsV2Saved,
   parseSettingsV2RestartInput, parseSettingsV2RestartResult, parseSettingsV2Snapshot, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES,
-  SETTINGS_V2_CRON_HEADER, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2CronScope, settingsV2WatchdogView, type SettingsV2Service,
+  SETTINGS_V2_CRON_HEADER, settingsV2CronNegotiated, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2CronScope, settingsV2WatchdogView, type SettingsV2Service,
 } from "../agent-settings-v2.js";
 
 export function registerAgentSettingsRoutes(app: Express, basePath: string, service?: AgentSettingsService): void {
@@ -100,7 +100,7 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
     }
     const reportWatchdog = req.get(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER) === "1";
     // Scheduled jobs reach only callers that opted in; others keep the earlier groups and codes.
-    const cron = req.get(SETTINGS_V2_CRON_HEADER) === "1";
+    const cron = settingsV2CronNegotiated(req.get(SETTINGS_V2_CRON_HEADER));
     if (operation === "read" || operation === "preview") { res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); }
     const abort = new AbortController();
     const closed = () => abort.abort();

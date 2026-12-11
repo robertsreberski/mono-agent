@@ -9796,7 +9796,7 @@
               "folder"
             ]
           },
-          "description": "Sources set only in the running process, not where the next start reads them: `list` for the environment or older single-job list, `folder` for the folder binding. Always locked."
+          "description": "Sources set only in the running process, not where the next start from the saved settings reads them: `list` for the environment or older single-job list, `folder` for the folder binding (its rows say which). A foreground start from this shell keeps them. Always locked."
         }
       },
       "required": [
@@ -9843,6 +9843,11 @@
         "preflight": {
           "type": "boolean",
           "const": true
+        },
+        "runOnly": {
+          "type": "boolean",
+          "const": true,
+          "description": "A folder row read through a binding set only in this shell: shown, checked, never where the saved settings read."
         }
       },
       "required": [
@@ -10151,7 +10156,7 @@
         "pauseUnknown": {
           "type": "boolean",
           "const": true,
-          "description": "Automations' pause state could not be read: counts and checks are configured intent, not proof."
+          "description": "Automations' pause state could not be read: counts, checks, schedules, destinations and models are configured changes, not proof a job runs."
         }
       },
       "required": [
@@ -10484,6 +10489,7 @@
             "destination-unavailable",
             "destination-removed",
             "cron-unknown-setting",
+            "cron-start-rejected",
             "effort-unsupported",
             "unknown-row",
             "inapplicable",
@@ -10520,6 +10526,23 @@
         "key": {
           "type": "string",
           "description": "The unrecognized row key a `cron-unknown-setting` refusal names."
+        },
+        "start": {
+          "type": "string",
+          "enum": [
+            "saved",
+            "shell"
+          ],
+          "description": "Which next start a `cron-start-rejected` refusal names: from the saved settings, or from this shell, whose own Cron values win."
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "too-many-jobs",
+            "duplicate-job",
+            "invalid"
+          ],
+          "description": "Why that start would reject the job list."
         }
       },
       "required": [

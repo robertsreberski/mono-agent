@@ -148,8 +148,8 @@ it("serves Scheduled jobs only to callers that send the Cron header", async () =
   const read = vi.fn(async () => ({ ...common, group: "cron", fields: [{ id: "cron.jobs", saved: { state: "unset" } }], undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy",
     cron: { list: "none", rows: [], control: { state: "unknown" }, destinations: "unknown" } }));
   registerAgentSettingsRoutes(transport as unknown as import("express").Express, "", { v2: { groups: ["telegram", "cron"], read, preview } } as unknown as import("../agent-settings.js").AgentSettingsService);
-  async function call(route: string, claim: boolean, body?: unknown) {
-    const req = { params: { group: "cron" }, body, get: (name: string) => claim && name === header ? "1" : undefined };
+  async function call(route: string, claim: boolean | string, body?: unknown) {
+    const req = { params: { group: "cron" }, body, get: (name: string) => claim !== false && name === header ? claim === true ? "1" : claim : undefined };
     const res = { type: vi.fn().mockReturnThis(), send: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn(), vary: vi.fn(), off: vi.fn() };
     await handlers.get(`/v2/agent-settings/${route}`)!(req, res);
     return res;
@@ -165,6 +165,12 @@ it("serves Scheduled jobs only to callers that send the Cron header", async () =
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["telegram"] }));
   await call("preview", true, { ...common, groups: ["telegram", "cron"], intent: { kind: "undo" } });
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["telegram", "cron"] }));
+  // The header value is pinned: any other value is an older console's request.
+  for (const value of ["2", "1 ", "true"]) {
+    expect((await call(":group", value)).json).toHaveBeenCalledWith({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+    await call("preview", value, { ...common, groups: ["telegram", "cron"], intent: { kind: "undo" } });
+    expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["telegram"] }));
+  }
 });
 
 it("parses Scheduled jobs rows, projection and effects strictly", async () => {
@@ -234,9 +240,21 @@ it("parses Scheduled jobs rows, projection and effects strictly", async () => {
   expect(() => parseSettingsV2Effects([{ ...effects[5], targets: [{ name: "morning-brief", after: { kind: "chosen" } }] }])).toThrow();
   expect(() => parseSettingsV2Effects([{ ...effects[0], names: ["morning-brief"] }])).toThrow();
   expect(() => parseSettingsV2Effects([{ code: "notification-destination-changed", channel: "cron", count: 1, before: "Off", after: "Inherited" }])).toThrow();
-  expect(() => parseSettingsV2Effects([{ ...effects[0], pauseUnknown: true }])).toThrow();
+  // Schedules, destinations and models are configured changes when the pause state is unknown.
+  for (const index of [0, 5, 6]) expect(parseSettingsV2Effects([{ ...effects[index], pauseUnknown: true }])).toEqual([{ ...effects[index], pauseUnknown: true }]);
+  expect(() => parseSettingsV2Effects([{ ...effects[1], pauseUnknown: true }])).toThrow();
   expect(() => parseSettingsV2Effects([{ code: "interaction-starts-run", channel: "telegram", names: ["/brief"], pauseUnknown: true }])).toThrow();
   expect(() => parseSettingsV2Effects([{ ...effects[7], pauseUnknown: false }])).toThrow();
+  // The removed marker belongs only to a kept Automations state, never to another effect.
+  for (const index of [0, 3, 4, 5, 6, 7]) expect(() => parseSettingsV2Effects([{ ...effects[index], removed: true }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effects[2], removed: false }])).toThrow();
+  // A folder row is This run only only under a folder binding marked so, and only a folder row.
+  const shellRow = { ...snapshot.cron.rows[0], runOnly: true };
+  const shellFolder = { ...snapshot, cron: { ...snapshot.cron, rows: [shellRow], runOnly: ["folder"] } };
+  expect(parseSettingsV2Snapshot(shellFolder)).toEqual(shellFolder);
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, rows: [shellRow] } })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...shellFolder, cron: { ...shellFolder.cron, rows: [{ ...shellRow, runOnly: false }] } })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...shellFolder, cron: { ...shellFolder.cron, rows: [{ source: "environment", id: "backup-check", expression: "15 2 * * *", timezone: "UTC", enabled: true, runOnly: true }] } })).toThrow();
 });
 
 it("names the unknown Cron key only on its own refusal, and names Automations changes", async () => {
@@ -248,5 +266,13 @@ it("names the unknown Cron key only on its own refusal, and names Automations ch
   expect(() => parseSettingsV2Preview({ ...blocked, issues: [{ code: "cron-unknown-setting", field: "cron.jobs" }] })).toThrow();
   expect(() => parseSettingsV2Preview({ ...blocked, issues: [{ code: "duplicate-job", field: "cron.jobs", key: "promptPath" }] })).toThrow();
   expect(() => parseSettingsV2Preview({ ...blocked, issues: [{ code: "cron-unknown-setting", field: "cron.jobs", key: "prompt path" }] })).toThrow();
+  // A start that would reject the job list is named, with a bounded reason, only on its own refusal.
+  const rejected = { ...blocked, issues: [{ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "too-many-jobs" }] };
+  expect(parseSettingsV2Preview(rejected)).toEqual(rejected);
+  for (const issue of [{ code: "cron-start-rejected", field: "cron.jobs", start: "shell" }, { code: "cron-start-rejected", field: "cron.jobs", reason: "invalid" },
+    { code: "cron-start-rejected", start: "shell", reason: "invalid" }, { code: "cron-start-rejected", field: "cron.jobs", start: "launchd", reason: "invalid" },
+    { code: "cron-start-rejected", field: "cron.jobs", start: "saved", reason: "Duplicate cron job id" }, { code: "duplicate-job", field: "cron.jobs", start: "shell", reason: "duplicate-job" }]) {
+    expect(() => parseSettingsV2Preview({ ...blocked, issues: [issue] })).toThrow();
+  }
   expect(AGENT_SETTINGS_ERRORS.agent_settings_automations_changed).toEqual([409, "Automations changed this job's pause after Review. Review again to see the current state."]);
 });

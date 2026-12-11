@@ -356,16 +356,23 @@ review effects. Without the header, responses omit those additions so strict
 older readers can still edit Telegram settings.
 
 The `cron` group (Scheduled jobs) is served only to callers that send
-`X-Mono-Agent-Settings-Cron: 1` (`SETTINGS_V2_CRON_HEADER`). Without it, reads
+`X-Mono-Agent-Settings-Cron: 1` (`SETTINGS_V2_CRON_HEADER`,
+`SETTINGS_V2_CRON_HEADER_VALUE`; `settingsV2CronNegotiated` treats any other
+value as an older console). A future breaking change to the Cron wire needs a
+new header value. Without it, reads
 of the group and `cron.jobs` edits are refused, and `settingsV2CronScope` drops
 `cron` from a preview scope, so Undo shows the generic `other-config-restored`
 disclosure instead of Scheduled jobs effect codes. The group projects config
 rows with preflight presence only, locked environment, folder and older
 single-job rows (identity, file and schedule), read-only Automations pause
 state, up to 64 loaded result destinations and `runOnly` sources set only in
-the running process. Cron effects carry up to three named per-job transitions
+the running process (folder rows from a binding only this shell sets carry
+`runOnly: true`). A list edit that one start would reject is refused with
+`cron-start-rejected`, naming the `start` (`saved` or `shell`) and a bounded
+`reason`. Cron effects carry up to three named per-job transitions
 (`schedules`, `targets`, `routes`; `SETTINGS_V2_CRON_EFFECT_JOBS`) and
-`pauseUnknown` when Automations' state could not be read. A Save that a pause
+`pauseUnknown` when Automations' state could not be read (counts, checks,
+schedules, destinations and models). A Save that a pause
 changed after Review is refused with `agent_settings_automations_changed`, only
 for callers that reviewed the `cron` group.
 
@@ -487,6 +494,7 @@ SETTINGS_V2_CREDENTIAL_CHANNELS
 SETTINGS_V2_CRON_DESTINATIONS
 SETTINGS_V2_CRON_EFFECT_JOBS
 SETTINGS_V2_CRON_HEADER
+SETTINGS_V2_CRON_HEADER_VALUE
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
 SETTINGS_V2_FIELDS
@@ -604,6 +612,7 @@ parseSettingsV2Saved
 parseSettingsV2Snapshot
 parseSettingsV2Value
 redactTuiAdapterConfig
+settingsV2CronNegotiated
 settingsV2CronScope
 settingsV2Rows
 settingsV2WatchdogView
@@ -687,6 +696,7 @@ SETTINGS_V2_CREDENTIAL_CHANNELS
 SETTINGS_V2_CRON_DESTINATIONS
 SETTINGS_V2_CRON_EFFECT_JOBS
 SETTINGS_V2_CRON_HEADER
+SETTINGS_V2_CRON_HEADER_VALUE
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
 SETTINGS_V2_FIELDS
@@ -782,6 +792,7 @@ parseSettingsV2Saved
 parseSettingsV2Snapshot
 parseSettingsV2Value
 readOperatorStreamFrames
+settingsV2CronNegotiated
 settingsV2CronScope
 settingsV2Rows
 settingsV2WatchdogView

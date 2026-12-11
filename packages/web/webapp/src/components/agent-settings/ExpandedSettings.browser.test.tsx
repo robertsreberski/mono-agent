@@ -1043,7 +1043,9 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
       rows: [...(mode === "environment" ? [{ source: "environment" as const, id: "backup-check", expression: "15 2 * * *", timezone: "UTC", enabled: true },
         { source: "environment" as const, id: "seed-order", expression: "0 10 1 * *", timezone: "UTC", enabled: true }] : []),
         ...(mode === "legacy" ? [{ source: "legacy" as const, id: "default", expression: "0 7 * * *", timezone: "UTC", enabled: true, preflight: true as const }] : []),
-        ...(mode === "run-only" ? folder.map((row) => ({ ...row, file: row.file.replace("cron/", "shell-jobs/") })) : folder.slice(0, mode === "mixed" || mode === "unknown" ? 2 : 1))],
+        ...folder.slice(0, mode === "mixed" || mode === "unknown" || mode === "run-only" ? 2 : 1),
+        // This shell binds another folder: each start's jobs are shown, the shell's This run only.
+        ...(mode === "run-only" ? folder.map((row) => ({ ...row, file: row.file.replace("cron/", "shell-jobs/"), runOnly: true as const })) : [])],
       control: mode === "unknown" ? { state: "unknown" } : { state: "known", paused: ["seed-order"], resumed: [] },
       destinations: [{ value: chat, label: "Telegram · -1001234500011" }, { value: "slack:C0HARBOR01", label: "Slack · C0HARBOR01" }, { value: "web:new", label: "New web conversation" }],
       inherited: { value: chat, label: "Telegram · -1001234500011" },
@@ -1058,9 +1060,10 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
     const header = { version: 2 as const, process: request.process, revision: request.revision, intent: "edit" as const, kind: "ready" as const, expiresAt: new Date(Date.now() + 300000).toISOString(), receipt: "a".repeat(64),
       warnings: [], basicIssues: [], basicChanges: [], issues: [] };
     if (mode === "unknown") {
-      expect(edit).toEqual({ field: "cron.jobs", kind: "rows", rows: [{ handle: jobs[0]!.handle, cells: {} }, { handle: jobs[1]!.handle, cells: {} }, { handle: jobs[2]!.handle, cells: { enabled: true } }] });
-      return { ...header, changes: [{ field: "cron.jobs", before: { state: "value", value: jobs }, after: { state: "value", value: [jobs[0]!, jobs[1]!, { ...jobs[2]!, cells: { ...jobs[2]!.cells, enabled: true } }] } }],
+      expect(edit).toEqual({ field: "cron.jobs", kind: "rows", rows: [{ handle: jobs[0]!.handle, cells: {} }, { handle: jobs[1]!.handle, cells: {} }, { handle: jobs[2]!.handle, cells: { enabled: true, expression: "0 10 * * 1" } }] });
+      return { ...header, changes: [{ field: "cron.jobs", before: { state: "value", value: jobs }, after: { state: "value", value: [jobs[0]!, jobs[1]!, { ...jobs[2]!, cells: { ...jobs[2]!.cells, enabled: true, expression: "0 10 * * 1" } }] } }],
         effects: [
+          { code: "trigger-schedule-changed", channel: "cron", count: 1, schedules: [{ name: "harbor-digest", before: { expression: "0 9 * * 1", timezone: "UTC" }, after: { expression: "0 10 * * 1", timezone: "UTC" } }], pauseUnknown: true },
           { code: "interaction-starts-run", channel: "cron", count: 1, names: ["harbor-digest"], pauseUnknown: true },
           { code: "trigger-volume-changed", channel: "cron", volume: { before: 2, after: 3 }, pauseUnknown: true },
         ] };
@@ -1093,6 +1096,9 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
   expect(scope.getByText("Paused in Automations")).toBeVisible();
   expect(scope.getByText("Run now and pause")).toBeVisible();
   expect(await scope.findByRole("button", { name: "Enable cron controls…" })).toBeEnabled();
+  // The guided action states its own reason, never the generic review line.
+  expect(scope.getByText("Run now and pause").closest(".cap-field")).toHaveTextContent("Off. Turning it on lets Automations run a job now or pause one. Jobs and schedules stay as they are.");
+  expect(scope.queryByText("Review the owned settings before saving.")).toBeNull();
   expect(scope.getByRole("button", { name: "Open Automations" })).toBeVisible();
   expect(scope.getAllByText(/Automations\./u).filter((node) => node.classList.contains("settings-row-note"))).toHaveLength(1);
   expect(scope.queryByText(/Prepare valid cron jobs first/u)).toBeNull();
@@ -1196,7 +1202,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
       expect(scope.getByText("Folder binding: this run only.")).toBeVisible();
       expect(scope.getByText("Job list: this run only.").parentElement).toHaveTextContent("Set only in the running process. The next start needs it in the agent folder or the environment it starts with.");
       expect(scope.getAllByText("THIS RUN ONLY")).toHaveLength(2);
-      expect(scope.getByText("shell-jobs/weekly-digest.md")).toBeVisible();
+      expect(scope.getByText("shell-jobs/weekly-digest.md").closest(".cap-item-summary")).toHaveTextContent("THIS RUN ONLY");
+      expect(scope.getByText("cron/weekly-digest.md").closest(".cap-item-summary")).not.toHaveTextContent("THIS RUN ONLY");
       expect(scope.getByRole("button", { name: "Add job" })).toBeDisabled();
     }
     if (next === "legacy") {
@@ -1212,11 +1219,15 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
       fireEvent.click(scope.getByRole("button", { name: "seed-order" }));
       fireEvent.click(scope.getByRole("button", { name: "harbor-digest" }));
       fireEvent.click(scope.getByRole("checkbox", { name: "Scheduled Off" }));
+      fireEvent.change(scope.getAllByLabelText("Schedule, five fields").at(-1)!, { target: { value: "0 10 * * 1" } });
       await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
       const unknown = await screen.findByRole("dialog");
       expect(await within(unknown).findByText("A scheduled job may start work.")).toBeVisible();
+      // A schedule is a configured change too, never a claim that the job runs.
+      expect(within(unknown).getByText("harbor-digest is set to run at a different time.")).toBeVisible();
+      expect(unknown).toHaveTextContent("harbor-digest: 0 10 * * 1 instead of 0 9 * * 1, UTC. Pause state unknown.");
       expect(unknown).toHaveTextContent("3 jobs set to run instead of 2. Pause state unknown, so Automations may still hold some.");
-      expect(unknown.textContent).not.toMatch(/enabled instead of|can start work/u);
+      expect(unknown.textContent).not.toMatch(/enabled instead of|can start work|runs at a different/u);
       await shot("b3b2a-review-unknown", width, color);
       fireEvent.click(within(unknown).getByRole("button", { name: "Back to edits" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

@@ -145,7 +145,7 @@ it("words destination changes for Off, a new job, Inherited and several jobs", (
   expect(screen.getByText("harbor-digest results go to a chosen destination.").parentElement).not.toHaveTextContent("instead of");
   expect(screen.getByText("seed-order results go back to the inherited destination.").parentElement).toHaveTextContent("It is not pinned.");
   expect(screen.getByText("Scheduled job results go to different destinations.").parentElement).toHaveTextContent(
-    "morning-brief: no longer sent. harbor-digest: Telegram −1001234500011, instead of the inherited destination. seed-order: Telegram −1001234500011. And 2 more.");
+    "morning-brief: no longer sent. It went to Telegram −1001234500011. harbor-digest: Telegram −1001234500011, instead of the inherited destination. seed-order: Telegram −1001234500011. And 2 more.");
 });
 
 it("qualifies counts and checks when Automations' state is unknown", () => {
@@ -158,4 +158,38 @@ it("qualifies counts and checks when Automations' state is unknown", () => {
   expect(screen.getByText("A scheduled job may start work.").parentElement).toHaveTextContent("Pause state unknown.");
   expect(screen.getByText("2 jobs set to run").parentElement).toHaveTextContent("2 jobs set to run instead of 1. Pause state unknown, so Automations may still hold some.");
   expect(document.body.textContent).not.toMatch(/can run|More scheduled jobs run|enabled instead/u);
+});
+
+it("describes schedules, destinations and models as configured changes when Automations' state is unknown", () => {
+  const schedule = { expression: "0 7 * * 1-5", timezone: "Europe/Rome" };
+  const chat = { kind: "chosen" as const, label: "Telegram · -1001234500011" };
+  render(<>
+    <SettingsEffects label="Atlas" effects={[
+      { code: "trigger-schedule-changed", channel: "cron", count: 1, schedules: [{ name: "morning-brief", before: schedule, after: { ...schedule, expression: "30 6 * * 1-5" } }], pauseUnknown: true },
+      { code: "notification-destination-changed", channel: "cron", count: 1, targets: [{ name: "morning-brief", before: { kind: "off" }, after: chat }], pauseUnknown: true },
+      { code: "trigger-route-changed", channel: "cron", count: 1, routes: [{ name: "morning-brief", after: { model: "harbor:deep" } }], pauseUnknown: true },
+    ]} />
+    <SettingsEffects label="Atlas" effects={[
+      { code: "trigger-schedule-changed", channel: "cron", count: 2, pauseUnknown: true },
+      { code: "notification-destination-changed", channel: "cron", count: 2, pauseUnknown: true },
+      { code: "trigger-route-changed", channel: "cron", count: 2, pauseUnknown: true },
+    ]} />
+  </>);
+  expect(screen.getByText("morning-brief is set to run at a different time.").parentElement).toHaveTextContent("morning-brief: 30 6 * * 1-5 instead of 0 7 * * 1-5, Europe/Rome. Pause state unknown.");
+  expect(screen.getByText("morning-brief results are set to go to a chosen destination.").parentElement).toHaveTextContent("Telegram −1001234500011. Pause state unknown.");
+  expect(screen.getByText("morning-brief is set to use a different model.").parentElement).toHaveTextContent("Pause state unknown.");
+  expect(screen.getByText("Scheduled jobs are set to run at different times.").parentElement).toHaveTextContent("Pause state unknown.");
+  expect(screen.getByText("Scheduled job results are set to go to different destinations.").parentElement).toHaveTextContent("Pause state unknown.");
+  expect(screen.getByText("Scheduled jobs are set to use different models.").parentElement).toHaveTextContent("Pause state unknown.");
+  expect(document.body.textContent).not.toMatch(/runs at a different|results go to|uses a different|jobs use different/u);
+});
+
+it("names the start that would reject the job list, and why", async () => {
+  const { expandedIssueContent } = await import("./ExpandedSettings");
+  expect(expandedIssueContent({ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "too-many-jobs" }))
+    .toBe("The next start from this shell would reject the job list: it would load more jobs than the agent runs, with that folder’s jobs added.");
+  expect(expandedIssueContent({ code: "cron-start-rejected", field: "cron.jobs", start: "saved", reason: "duplicate-job" }))
+    .toBe("The next start from the saved settings would reject the job list: two of its jobs would share an ID.");
+  expect(expandedIssueContent({ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "invalid" }))
+    .toBe("The next start from this shell would reject the job list: a job there doesn’t load.");
 });

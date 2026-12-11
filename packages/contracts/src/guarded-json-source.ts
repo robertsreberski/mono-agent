@@ -15,9 +15,10 @@ export interface GuardedSettingsJsonWrite {
   /** Synchronous dependency check immediately before publication, including Undo. */
   readonly assertBeforePublish?: () => void;
   /**
-   * Asynchronous evidence check under the writer lock, after the last file
-   * check and immediately before the synchronous one and the rename. For
-   * state another writer owns; only the remaining synchronous steps follow.
+   * Asynchronous evidence check under the writer lock, for state another
+   * writer owns. The config, the backup slot and the folder are checked again
+   * after it, before the rename. That writer is not coordinated: a change it
+   * makes between this check and the rename is a race with no timing bound.
    */
   readonly verifyBeforePublish?: () => Promise<void>;
   /** Opt-in commit fence. Cancellation before the last rename rolls back the staged backup. */
@@ -93,7 +94,14 @@ export async function writeGuardedSettingsJson(
         // Check immediately before rename. Uncooperative editors can still race this
         // final await; the .bak envelope retains the prior bytes for recovery.
         const fileIdentity = guard.commit === undefined ? undefined : await lstat(temp, { bigint: true });
-        await guard.verifyBeforePublish?.();
+        if (guard.verifyBeforePublish !== undefined) {
+          await guard.verifyBeforePublish();
+          // Terminal editors do not take the lock: check every file again after the await.
+          await assertDirectory();
+          await unchanged(path, before);
+          const slot = await snapshot(backupPath);
+          if (slot === undefined || !slot.bytes.equals(Buffer.from(backup))) conflict();
+        }
         guard.commit?.signal.throwIfAborted();
         guard.assertBeforePublish?.();
         guard.commit?.beforePublish?.();
@@ -248,7 +256,13 @@ export async function restoreGuardedSettingsJson(
       await assertDirectory();
       await unchanged(path, before);
       await unchanged(backupPath, backupBefore);
-      await guard.verifyBeforePublish?.();
+      if (guard.verifyBeforePublish !== undefined) {
+        await guard.verifyBeforePublish();
+        // Terminal editors do not take the lock: check every file again after the await.
+        await assertDirectory();
+        await unchanged(path, before);
+        await unchanged(backupPath, backupBefore);
+      }
       // Publish first: a failed rename leaves the config and the slot
       // untouched, so Undo stays usable and the failure is a definite
       // refusal, never an uncertain outcome.

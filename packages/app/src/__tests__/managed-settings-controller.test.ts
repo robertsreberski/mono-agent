@@ -52,11 +52,12 @@ vi.mock("node:fs/promises", async (original) => {
 });
 vi.mock("../host/account-home.js", () => ({ accountHomeDirectory: () => state.home }));
 // Read-only Automations inspection, observable per call; the real store by default.
-const cronInspection = vi.hoisted(() => ({ atPublish: undefined as ((cwd: string) => Promise<unknown>) | undefined }));
+const cronInspection = vi.hoisted(() => ({ atPublish: undefined as ((cwd: string) => Promise<unknown>) | undefined, always: undefined as ((cwd: string) => Promise<unknown>) | undefined }));
 vi.mock("../cron/cron-control-store.js", async (original) => {
   const actual = await original<typeof import("../cron/cron-control-store.js")>();
-  return { ...actual, inspectCronControlStore: (cwd: string) => cronInspection.atPublish !== undefined && (new Error().stack ?? "").includes("verifyBeforePublish")
-    ? cronInspection.atPublish(cwd) as ReturnType<typeof actual.inspectCronControlStore> : actual.inspectCronControlStore(cwd) };
+  return { ...actual, inspectCronControlStore: (cwd: string) => cronInspection.always !== undefined ? cronInspection.always(cwd) as ReturnType<typeof actual.inspectCronControlStore>
+    : cronInspection.atPublish !== undefined && (new Error().stack ?? "").includes("verifyBeforePublish")
+      ? cronInspection.atPublish(cwd) as ReturnType<typeof actual.inspectCronControlStore> : actual.inspectCronControlStore(cwd) };
 });
 vi.mock("../service/managed-runtime/managed-runtime-maintenance-entry.js", () => ({ readManagedRuntimeUpdateCapabilities: async () => ["managed-settings-operation-1"] }));
 vi.mock("../service/managed-runtime/background-runtime.js", async (original) => ({ ...await original<typeof import("../service/managed-runtime/background-runtime.js")>(), verifyManagedRuntimeLaunch: async () => ({ provenanceDetail: "test fixture" }) }));
@@ -760,6 +761,28 @@ it.each([
   expect(owner ? await f.controller.restoreForOwner(f.sourceId, f.id, "cron-restore-2", again.receipt)
     : await f.controller.restoreV2!(f.sourceId, f.id, "cron-restore-2", again.receipt, undefined, [...groups])).toEqual({ status: "available" });
   expect(await readFile(f.path, "utf8")).toBe(f.original);
+});
+
+it.each([
+  { owner: false, groups: ["cron"] as const, reason: "automations_changed" },
+  { owner: true, groups: ["cron"] as const, reason: "automations_changed" },
+  { owner: false, groups: ["slack"] as const, reason: "review_expired" },
+])("names a pause set between Review and confirmation apart from an expired review (owner=$owner, $groups)", async ({ owner, groups, reason }) => {
+  const f = await setup(true, false, false, undefined, false, undefined, "schedule");
+  f.observe(undefined);
+  const review = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id, [...groups]);
+  if (review?.status !== "ready") throw new Error("Expected fictional Cron recovery review.");
+  const confirm = (receipt: string) => owner ? f.controller.restoreForOwner(f.sourceId, f.id, "cron-restore", receipt)
+    : f.controller.restoreV2!(f.sourceId, f.id, "cron-restore", receipt, undefined, [...groups]);
+  // A pause from Automations after Review: every inspection now sees it.
+  cronInspection.always = async () => ({ status: "ready", overrides: new Map([["morning-brief", false]]) });
+  try {
+    expect(await confirm(review.receipt)).toEqual({ status: "unavailable", reason });
+    // A receipt this controller never issued stays an expired review, never a named change.
+    const [expiry] = review.receipt.split(".");
+    expect(await confirm(`${expiry}.${"0".repeat(64)}`)).toEqual({ status: "unavailable", reason: "review_expired" });
+  } finally { cronInspection.always = undefined; }
+  expect(await readFile(f.path, "utf8")).not.toBe(f.original);
 });
 
 it("discloses a Scheduled jobs change without effects generically to an un-negotiated console", async () => {

@@ -45,6 +45,23 @@ const arrayRows = (raw: unknown): readonly unknown[] | undefined => Array.isArra
 const rowsOf = (id: SettingsV2Field, raw: unknown): readonly unknown[] | undefined => id === "peers"
   ? record(raw) && Object.entries(record(raw)!).map(([alias, row]) => ({ ...record(row), alias })) : arrayRows(raw);
 const rowOf = (id: SettingsV2Field, raw: unknown) => id === "subagents.models" && typeof raw === "string" ? { model: raw } : record(raw);
+/** Keys a Cron row may carry that the console neither shows nor edits, but discloses elsewhere. */
+const CRON_PROJECTED_KEYS = new Set(["preflight", "preflightTimeoutMs"]);
+/**
+ * The first unknown key a saved Cron row loses in an edit, compared opaquely:
+ * the same key with the same value must be on the row the edit keeps.
+ */
+function droppedCronKey(saved: readonly unknown[], kept: (index: number) => SettingsJsonValue | undefined): string | undefined {
+  const keys = SETTINGS_V2_FIELDS["cron.jobs"][2].keys as Readonly<Record<string, unknown>>;
+  for (const [index, raw] of saved.entries()) {
+    const row = record(raw);
+    if (row === undefined) continue;
+    const after = record(kept(index));
+    const lost = Object.keys(row).find((key) => !Object.hasOwn(keys, key) && !CRON_PROJECTED_KEYS.has(key) && (after === undefined || !Object.hasOwn(after, key) || !equal(after[key], row[key])));
+    if (lost !== undefined) return /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(lost) ? lost : "unknown";
+  }
+  return undefined;
+}
 const own = (raw: unknown, key: string) => record(raw) && Object.hasOwn(record(raw)!, key) ? record(raw)![key] : undefined;
 
 // Match the sandbox's absolute-or-workspace-relative lookup and normalize
@@ -170,14 +187,6 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
           if (platform === "win32" && row.cells.promptPath != null && row.cells.promptPath !== before?.promptPath) {
             issue(id, "path-platform-unsupported"); continue;
           }
-          // A Cron row keeps every key the console does not know, on every edit.
-          // An edit that would change the meaning of one (a key named after the
-          // setting being edited, such as promptPath beside prompt) is refused.
-          const unknown = id === "cron.jobs" && before ? Object.keys(before).filter((key) => !Object.hasOwn(kind.keys, key) && key !== "preflight" && key !== "preflightTimeoutMs") : [];
-          const clash = unknown.find((key) => Object.entries(row.cells).some(([edited, cell]) => key !== edited && key.startsWith(edited) && !equal(cell, before?.[edited] ?? null)));
-          if (clash !== undefined) {
-            issues.push({ field: id, code: "cron-unknown-setting", ...(/^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(clash) ? { key: clash } : { key: "unknown" }) }); continue;
-          }
           for (const [key, cell] of Object.entries(row.cells)) {
             if (before && key === identity && (id !== "subagents.models" || before.name !== undefined) && cell !== before[key]) { bad = true; break; }
             // Profile prompt sources are mutually exclusive. The other source is
@@ -216,6 +225,11 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
           continue;
         }
         next = entries.map((entry) => entry.data);
+        if (id === "cron.jobs") {
+          // Every saved row's unknown keys, compared opaquely with what the edit keeps.
+          const lost = droppedCronKey(old, (j) => entries.find((entry) => entry.i === j && byHandle.get(entry.handle)?.i === j)?.data);
+          if (lost !== undefined) { issues.push({ field: id, code: "cron-unknown-setting", key: lost }); continue; }
+        }
         if (equal(previous ?? [], next)) continue;
         // Never author an empty job list: an explicit [] hides the older single-job
         // fields. Removing the last row unsets the list; policy checks the reveal.
@@ -225,6 +239,15 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
           ? Object.fromEntries(["working", "done", "error"].map((flag) => [flag, (edit.value as readonly string[]).includes(flag)])) : edit.value;
         if (next === undefined) { issue(id, "invalid-value"); continue; }
       } else if (edit.kind !== "unset") { issue(id, "invalid-value"); continue; }
+      if (id === "cron.jobs" && edit.kind !== "rows") {
+        // Unset or a whole-list value: a saved row's unknown keys must survive on the row with its ID.
+        const rows = Array.isArray(next) ? next.map(record) : [];
+        const lost = droppedCronKey(rowsOf(id, previous) ?? [], (j) => {
+          const saved = record((rowsOf(id, previous) ?? [])[j]);
+          return rows.find((row) => row !== undefined && saved !== undefined && row.id === saved.id) as SettingsJsonValue | undefined;
+        });
+        if (lost !== undefined) { issues.push({ field: id, code: "cron-unknown-setting", key: lost }); continue; }
+      }
       if (equal(previous, next) && prior.saved.state !== "invalid" && !(id === searxng && lookup(json, legacySearxng) !== undefined)) continue;
       if (id === searxng && lookup(json, legacySearxng) !== undefined) set(patch, legacySearxng, undefined);
       if (id === "tools.computerUse.backend" && next === undefined) {

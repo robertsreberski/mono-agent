@@ -337,9 +337,9 @@ it("negotiates Scheduled jobs at both Web hops; older consoles keep earlier grou
   const app = { get: (path: string, ...steps: Function[]) => handlers.set(path, steps), post: (path: string, ...steps: Function[]) => handlers.set(path, steps), use: vi.fn() };
   const restore = vi.fn(async () => ({ status: "available" }));
   registerAgentSettingsRoutes(app as unknown as import("express").Express, { settingsV2, managedSettingsRestoreReviewV2: restoreReview, managedSettingsRestore: restore } as unknown as WebService, new Set(), () => undefined);
-  async function request(route: string, claim: boolean, body?: unknown) {
+  async function request(route: string, claim: boolean | string, body?: unknown) {
     const req = { params: { id: "atlas", group: "cron", operationId: "12345678-1234-4234-8234-123456789012" }, method: body === undefined ? "GET" : "POST", body,
-      get: (name: string) => claim && name === header ? "1" : undefined };
+      get: (name: string) => claim !== false && name === header ? claim === true ? "1" : claim : undefined };
     const steps = handlers.get(`/api/v1/agents/:id/agent-settings/v2/${route}`)!;
     const [vary, handle] = body === undefined ? steps.slice(-2) : steps.slice(-3, -1);
     const res = { type: vi.fn().mockReturnThis(), vary: vi.fn(), status: vi.fn().mockReturnThis(), send: vi.fn(), json: vi.fn() };
@@ -360,6 +360,10 @@ it("negotiates Scheduled jobs at both Web hops; older consoles keep earlier grou
   expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["telegram"] }));
   await request("preview", true, { ...common, groups: ["telegram", "cron"], intent: { kind: "undo" } });
   expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["telegram", "cron"] }));
+  // The header value is pinned: any other value is an older console's request.
+  expect(await request(":group", "2")).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  await request("preview", "2", { ...common, groups: ["telegram", "cron"], intent: { kind: "undo" } });
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["telegram"] }));
   await request("operations/:operationId/restore-preview", false, { groups: ["slack", "cron"] });
   expect(restoreReview).toHaveBeenLastCalledWith("atlas", expect.any(String), ["slack"]);
   await request("operations/:operationId/restore-preview", true, { groups: ["slack", "cron"] });

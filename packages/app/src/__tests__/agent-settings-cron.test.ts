@@ -16,6 +16,13 @@ import { cronDestinationLabel, cronDestinations } from "../setup/settings-cron-p
 import { expandedSettingsRegistry } from "../setup/agent-settings-v2-registry.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
 
+// Effort admission, observable: a test may change the advertised capability after Preview.
+const capability = vi.hoisted(() => ({ withdrawn: false }));
+vi.mock("../providers/model-effort-capabilities.js", async (original) => {
+  const actual = await original<typeof import("../providers/model-effort-capabilities.js")>();
+  return { ...actual, resolveAdvertisedModelEffort: (...args: Parameters<typeof actual.resolveAdvertisedModelEffort>) =>
+    capability.withdrawn ? { reasoning: true, reasoningMode: "effort", effortLevels: ["low"] } as ReturnType<typeof actual.resolveAdvertisedModelEffort> : actual.resolveAdvertisedModelEffort(...args) };
+});
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((cwd) => rm(cwd, { force: true, recursive: true }))); });
 
@@ -288,6 +295,26 @@ describe("Scheduled jobs in Capabilities", () => {
     }
   });
 
+  it("never overwrites a terminal edit made during the last Automations check, for Save and Undo", async () => {
+    let edit: string | undefined;
+    const f = await fixture({ cron: { jobs: [brief] }, inspect: async () => {
+      if (edit !== undefined && (new Error().stack ?? "").includes("verifyBeforePublish")) await writeFile(f.configPath, edit);
+      return known({});
+    } });
+    const plan = await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]);
+    edit = `${JSON.stringify({ runtime: { model }, context: { identityPath: "IDENTITY.md" }, cron: { jobs: [brief] }, agent: { name: "Atlas" } })}\n`;
+    await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+    expect(await readFile(f.configPath, "utf8")).toBe(edit);
+    // Undo: a saved change, then a terminal edit during Undo's last check.
+    edit = undefined;
+    await f.save(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]));
+    const undo = await f.review({ kind: "undo" });
+    expect(undo).toMatchObject(ready);
+    edit = `${JSON.stringify({ ...(await f.file()), agent: { name: "Atlas" } })}\n`;
+    await expect(f.save(undo)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+    expect(await readFile(f.configPath, "utf8")).toBe(edit);
+  });
+
   it("binds folder readability to the review", async () => {
     const f = await fixture({ cron: { jobs: [brief] }, folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
     const plan = await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { prompt: "Summarize Harbor for Atlas." } }]);
@@ -340,6 +367,13 @@ describe("Scheduled jobs in Capabilities", () => {
         { code: "trigger-volume-changed", channel: "cron", volume: { before: 1, after: 2 }, pauseUnknown: true },
       ] });
       expect(JSON.stringify(plan)).not.toContain("fictional");
+      // Schedules, destinations and models are configured changes too.
+      const changed = await f.jobs([keep([a!])[0]!, { handle: b!.handle, cells: { expression: "30 6 * * 1-5", notify: true, notifyConversationId: chat, model } }]);
+      expect(changed).toMatchObject({ ...ready, effects: [
+        { code: "trigger-schedule-changed", channel: "cron", count: 1, pauseUnknown: true },
+        { code: "notification-destination-changed", channel: "cron", count: 1, pauseUnknown: true },
+        { code: "trigger-route-changed", channel: "cron", count: 1, pauseUnknown: true },
+      ] });
     }
   });
 
@@ -396,12 +430,41 @@ describe("Scheduled jobs in Capabilities", () => {
     expect(await shell.jobs([{ handle: (await shell.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "environment" }] });
   });
 
-  it("checks the running process's own sources too when they differ from the next start's", async () => {
+  it("checks the next start from this shell too when its Cron values differ from the saved ones", async () => {
     // The dotenv binds one folder; the shell that started this process binds another.
     const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: { MONO_AGENT_CRON_DIR: "cron" },
       folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
-    expect((await f.read()).cron?.runOnly).toBeUndefined();
-    expect(await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "weekly-digest" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "duplicate-job" }] });
+    await mkdir(join(f.cwd, "cron"), { mode: 0o700 });
+    // Read shows each start's folder; this shell's own is This run only.
+    expect((await f.read()).cron).toMatchObject({ list: "config", runOnly: ["folder"],
+      rows: [{ source: "folder", id: "weekly-digest", file: "shell-jobs/weekly-digest.md", runOnly: true }] });
+    expect(await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "weekly-digest" } }]))
+      .toMatchObject({ kind: "blocked", issues: [{ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "duplicate-job" }] });
+    expect(await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "harbor-digest" } }])).toMatchObject(ready);
+  });
+
+  it("refuses an edit the next start from this shell would reject: 63 folder jobs there, none in the saved folder", async () => {
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: { MONO_AGENT_CRON_DIR: "cron" } });
+    await mkdir(join(f.cwd, "cron"), { mode: 0o700 });
+    await mkdir(join(f.cwd, "shell-jobs"), { mode: 0o700 });
+    for (let i = 1; i <= 63; i++) await writeFile(join(f.cwd, "shell-jobs", `digest-${String(i).padStart(2, "0")}.md`), `---\nexpression: 0 9 * * 1\n---\nDigest ${i}`, { mode: 0o600 });
+    const snapshot = await f.read();
+    expect(snapshot.cron).toMatchObject({ list: "config", runOnly: ["folder"] });
+    expect(snapshot.cron?.rows).toHaveLength(63);
+    expect(snapshot.cron?.rows.every((row) => row.runOnly === true && row.file?.startsWith("shell-jobs/"))).toBe(true);
+    const plan = await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "harbor-digest" } }]);
+    expect(plan).toMatchObject({ kind: "blocked", issues: [{ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "too-many-jobs" }] });
+    // Editing within the limit is fine for both starts.
+    expect(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject(ready);
+  });
+
+  it("validates the candidate with the adapter loader for the next start from this shell", async () => {
+    // A job file only this shell's folder has, which the agent's loader rejects.
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: { MONO_AGENT_CRON_DIR: "cron" },
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * *\n---\nDigest" } });
+    await mkdir(join(f.cwd, "cron"), { mode: 0o700 });
+    expect(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]))
+      .toMatchObject({ kind: "blocked", issues: [{ code: "cron-start-rejected", field: "cron.jobs", start: "shell", reason: "invalid" }] });
   });
 
   it("admits effort against the resulting route, including on the agent's own model", async () => {
@@ -414,23 +477,57 @@ describe("Scheduled jobs in Capabilities", () => {
     expect(await pinned.jobs([{ handle: (await pinned.saved())[0]!.handle, cells: { effort: "ultra" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "effort-unsupported" }] });
   });
 
-  it("keeps settings the console does not know on a job, and refuses an edit that would change their meaning", async () => {
-    const f = await fixture({ cron: { jobs: [{ ...brief, promptPath: "prompts/brief.md" }] } });
+  it("admits an inherited effort against the primary model the same draft saves", async () => {
+    const f = await fixture({ cron: { jobs: [brief] } });
     const [row] = await f.saved();
-    expect(await f.jobs([{ handle: row!.handle, cells: { prompt: "Summarize Harbor for Atlas." } }])).toMatchObject({ kind: "blocked", issues: [{ code: "cron-unknown-setting", field: "cron.jobs", key: "promptPath" }] });
-    // The edit keeps the key; the agent's own loader then decides, so the
-    // review reports the composed file, never the key's value.
-    expect(await f.jobs([{ handle: row!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "candidate-invalid" }] });
+    const edits = (effort: string): SettingsV2Intent => ({ kind: "edit", basic: [{ kind: "set", field: "runtime.model", value: "openai-codex:gpt-6.1-sol" }],
+      edits: [{ kind: "rows", field: "cron.jobs", rows: [{ handle: row!.handle, cells: { effort } }] }] });
+    // Terra advertises none; Sol, the primary this draft saves, does not.
+    expect(await f.jobs([{ handle: row!.handle, cells: { effort: "none" } }])).toMatchObject(ready);
+    expect(await f.review(edits("none"))).toMatchObject({ kind: "blocked", issues: [{ code: "effort-unsupported", field: "cron.jobs" }] });
+    expect(await f.review(edits("high"))).toMatchObject(ready);
+  });
+
+  it("refuses an effort at Save that the capability no longer admits", async () => {
+    const f = await fixture({ cron: { jobs: [brief] } });
+    const plan = await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { effort: "high" } }]);
+    expect(plan).toMatchObject(ready);
+    capability.withdrawn = true;
+    try { await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" }); }
+    finally { capability.withdrawn = false; }
+    expect((await f.file()).cron).toEqual({ jobs: [brief] });
+  });
+
+  it("keeps settings the console does not know on a job, and refuses any edit that would drop one, including Remove and unset", async () => {
+    const f = await fixture({ cron: { jobs: [{ ...brief, promptPath: "prompts/brief.md" }, seed] } });
+    const [row, other] = await f.saved();
+    const refusal = { kind: "blocked", issues: [{ code: "cron-unknown-setting", field: "cron.jobs", key: "promptPath" }] };
+    // Remove, and removing every row, which unsets the list.
+    expect(await f.jobs([keep([other!])[0]!])).toMatchObject(refusal);
+    expect(await f.jobs([])).toMatchObject(refusal);
+    // A retained edit keeps the key, whichever known field it touches; the
+    // agent's own loader then decides, and the review never shows the value.
+    for (const cells of [{ prompt: "Summarize Harbor for Atlas." }, { expression: "30 6 * * 1-5" }]) {
+      const plan = await f.jobs([{ handle: row!.handle, cells }, keep([other!])[0]!]);
+      expect(plan).toMatchObject({ kind: "blocked", issues: [{ code: "candidate-invalid" }] });
+      expect(JSON.stringify(plan)).not.toContain("prompts/brief.md");
+    }
     const registry = expandedSettingsRegistry((scope, value) => createHash("sha256").update(`${scope}:${value}`).digest("hex"));
-    const json = { cron: { jobs: [{ ...brief, promptPath: "prompts/brief.md" }] } } as SettingsJson;
+    const json = { cron: { jobs: [{ ...brief, promptPath: "prompts/brief.md" }, seed] } } as SettingsJson;
     const saved = registry.value("cron.jobs", json, "rev");
-    const handle = saved.state === "value" ? (saved.value as readonly SettingsV2Row[])[0]!.handle : "";
+    const [first, second] = saved.state === "value" ? (saved.value as readonly SettingsV2Row[]).map(({ handle }) => handle) : [];
     const loaded = resolveJsonMonoAgentConfig({ cwd: f.cwd, json: { runtime: { model }, context: { identityPath: "IDENTITY.md" } } as SettingsJson });
-    const edited = registry.evaluate(json, "rev", [{ kind: "rows", field: "cron.jobs", rows: [{ handle, cells: { expression: "30 6 * * 1-5" } }] }], loaded, false);
-    expect(edited.issues, JSON.stringify(edited.issues)).toEqual([]);
-    expect(edited.candidate.cron).toEqual({ jobs: [{ ...brief, promptPath: "prompts/brief.md", expression: "30 6 * * 1-5" }] });
-    expect(registry.evaluate(json, "rev", [{ kind: "rows", field: "cron.jobs", rows: [{ handle, cells: { prompt: null } }] }], loaded, false).issues)
-      .toEqual([{ code: "cron-unknown-setting", field: "cron.jobs", key: "promptPath" }]);
+    const evaluate = (edit: SettingsV2Edit) => registry.evaluate(json, "rev", [edit], loaded, false);
+    for (const cells of [{ prompt: "Summarize Harbor for Atlas." }, { expression: "30 6 * * 1-5" }, { prompt: null }]) {
+      const edited = evaluate({ kind: "rows", field: "cron.jobs", rows: [{ handle: first!, cells }, { handle: second!, cells: {} }] });
+      expect(edited.issues, JSON.stringify(edited.issues)).toEqual([]);
+      expect((edited.candidate.cron as { jobs: Record<string, unknown>[] }).jobs[0]).toMatchObject({ promptPath: "prompts/brief.md" });
+    }
+    const dropped = [{ code: "cron-unknown-setting", field: "cron.jobs", key: "promptPath" }];
+    expect(evaluate({ kind: "rows", field: "cron.jobs", rows: [{ handle: second!, cells: {} }] }).issues).toEqual(dropped);
+    expect(evaluate({ kind: "unset", field: "cron.jobs" }).issues).toEqual(dropped);
+    // Rows without unknown keys still come and go freely.
+    expect(evaluate({ kind: "rows", field: "cron.jobs", rows: [{ handle: first!, cells: {} }] }).issues).toEqual([]);
   });
 
   it("refuses a destination that the same draft removes from the allowed chats", async () => {
@@ -441,6 +538,18 @@ describe("Scheduled jobs in Capabilities", () => {
       { kind: "set", field: "telegram.allowedChatIds", value: ["-1001234500012"] }] });
     expect(plan).toMatchObject({ kind: "blocked", issues: expect.arrayContaining([{ code: "destination-removed", field: "cron.jobs" }, { code: "destination-removed", field: "telegram.allowedChatIds" }]) });
     expect(await f.jobs([{ handle: row!.handle, cells: { notify: true, notifyConversationId: chat } }])).toMatchObject(ready);
+  });
+
+  it("checks a pinned destination against the audience the candidate allows, even when the draft leaves it alone", async () => {
+    // The config no longer allows the chat; the running agent still offers it.
+    const f = await fixture({ cron: { jobs: [seed] }, config: { telegram: { enabled: false, allowedChatIds: ["-1001234500012"] } } });
+    const [row] = await f.saved();
+    expect(await f.jobs([{ handle: row!.handle, cells: { notify: true, notifyConversationId: chat } }]))
+      .toMatchObject({ kind: "blocked", issues: [{ code: "destination-unavailable", field: "cron.jobs" }] });
+    // The saved environment's list wins over the file's, as the channel loader layers them.
+    const env = await fixture({ cron: { jobs: [seed] }, config: { telegram: { enabled: false, allowedChatIds: ["-1001234500012"] } },
+      durable: { MONO_AGENT_TELEGRAM_ALLOWED_CHAT_IDS: "-1001234500011" } });
+    expect(await env.jobs([{ handle: (await env.saved())[0]!.handle, cells: { notify: true, notifyConversationId: chat } }])).toMatchObject(ready);
   });
 
   it("matches pauses by the trimmed runtime ID without rewriting the saved one", async () => {
