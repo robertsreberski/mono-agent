@@ -83,3 +83,72 @@ export function seedLegacySilentCron(database: DatabaseSync, id = "legacy-silent
   if (options.delivered) database.prepare(`INSERT INTO notification_deliveries (source_id, delivery_key, thread_id, message_id, trigger_kind, job_id, run_id, payload_sha256, created_at, completed_at)
     VALUES ('fixture-agent', ?, 'fixture-thread', ?, 'cron', 'legacy-job', ?, ?, ?, ?)`).run(id, id, id, "c".repeat(64), at, at);
 }
+
+/**
+ * A schema-46 web state as the console left it before tool payloads moved out
+ * of line: every payload inline in `parts_json`, no reference tables, no
+ * `tool-payloads.sqlite`. v47 only ADDS two tables and an index, so the v46
+ * layout is the current one without them -- rebuilt here from that rule rather
+ * than by re-stamping a current file that still holds them.
+ *
+ * All content is synthetic. Rows are written raw, exactly as a v46 console
+ * stored them; `messages` maps a fixture name to its message id.
+ */
+export interface V46ToolPayloadFixture {
+  readonly threads: { readonly a: string; readonly b: string };
+  readonly messages: Readonly<Record<"media" | "delegation" | "running" | "sharedA" | "sharedB", string>>;
+  readonly toolCallIds: readonly (readonly [message: string, toolCallId: string])[];
+  readonly bodies: { readonly image: string; readonly bash: string; readonly shared: string };
+}
+
+export function seedV46ToolPayloads(
+  database: DatabaseSync,
+  ids: { readonly threads: { readonly a: string; readonly b: string }; readonly messages: V46ToolPayloadFixture["messages"] },
+): V46ToolPayloadFixture {
+  // Deterministic bytes that look like a PNG body to a base64 reader.
+  const pixels = Buffer.alloc(150 * 1024);
+  for (let index = 0; index < pixels.length; index += 1) pixels[index] = (index * 131 + (index >> 7) * 17) & 0xff;
+  const image = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pixels]).toString("base64");
+  const bash = Array.from({ length: 1_200 }, (_, line) => `step ${String(line).padStart(4, "0")}: compiled module-${line % 37}.ts`).join("\n").slice(0, 30_000);
+  const json = { rows: Array.from({ length: 120 }, (_, row) => ({ id: row, name: `Morgan item ${row}`, born: "1990-05-17" })) };
+  const shared = "shared synthetic report line\n".repeat(1_400);
+  const nested = "nested child output\n".repeat(1_000);
+  const partial = "partial streamed output\n".repeat(2_200);
+  const parts: Record<keyof V46ToolPayloadFixture["messages"], unknown[]> = {
+    media: [
+      { type: "text", text: "Morgan asked for the chart and the build log." },
+      { type: "tool-call", toolCallId: "read-image", toolName: "Read", status: "complete", args: { file_path: "/tmp/chart.png" }, result: { type: "image", data: image, mimeType: "image/png" } },
+      { type: "tool-call", toolCallId: "bash-log", toolName: "Bash", status: "complete", args: { command: "make all" }, result: bash },
+      { type: "tool-call", toolCallId: "json-rows", toolName: "Exec", status: "complete", args: { command: "query" }, result: json },
+    ],
+    delegation: [
+      { type: "text", text: "Delegated the review for Morgan." },
+      { type: "subagent", toolCallId: "agent-call", name: "reviewer", status: "complete", args: { prompt: "Review it" }, result: "Looks fine.",
+        calls: [{ toolCallId: "child-bash", toolName: "Bash", status: "complete", args: { command: "npm test" }, result: nested }] },
+      { type: "tool-call", toolCallId: "ask", toolName: "AskUser", status: "complete", args: { question: "Which one?", context: "c".repeat(10_240) }, result: "The first." },
+      { type: "tool-call", toolCallId: "stalled", toolName: "Bash", status: "running", args: { command: "sleep" }, result: "s".repeat(12_000) },
+    ],
+    running: [
+      { type: "text", text: "Still working for Morgan." },
+      { type: "tool-call", toolCallId: "live", toolName: "Bash", status: "running", args: { command: "tail -f" }, result: partial },
+    ],
+    sharedA: [{ type: "text", text: "First copy of the report." }, { type: "tool-call", toolCallId: "report-a", toolName: "Bash", status: "complete", result: shared }],
+    sharedB: [{ type: "text", text: "Second copy of the report." }, { type: "tool-call", toolCallId: "report-b", toolName: "Bash", status: "complete", result: shared }],
+  };
+  // Raw v46 writes: no seq bump, and the search trigger sees text parts only.
+  const update = database.prepare("UPDATE messages SET parts_json = ? WHERE id = ?");
+  for (const [name, value] of Object.entries(parts)) update.run(JSON.stringify(value), ids.messages[name as keyof typeof parts]);
+  database.prepare("UPDATE messages SET status = 'running' WHERE id = ?").run(ids.messages.running);
+  database.exec(`DROP TABLE tool_payload_refs; DROP TABLE tool_payload_backfill; PRAGMA user_version = 46;`);
+  return {
+    threads: ids.threads,
+    messages: ids.messages,
+    toolCallIds: [
+      [ids.messages.media, "read-image"], [ids.messages.media, "bash-log"], [ids.messages.media, "json-rows"],
+      [ids.messages.delegation, "agent-call"], [ids.messages.delegation, "child-bash"], [ids.messages.delegation, "ask"],
+      [ids.messages.delegation, "stalled"], [ids.messages.running, "live"],
+      [ids.messages.sharedA, "report-a"], [ids.messages.sharedB, "report-b"],
+    ],
+    bodies: { image, bash, shared },
+  };
+}
