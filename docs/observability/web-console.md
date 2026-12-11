@@ -403,7 +403,9 @@ single reason as before. A long list of services shows the first few and
 says how many more there are. The console keeps the host's readiness
 assessment for up to 5 minutes and shows when it was made: **Check now**
 and the end of an update or move assess again, and status refreshes in
-between reuse it. The view cannot prove future registry access, build
+between reuse it. When the target or the host's update inputs changed since
+that assessment (for example a check from the host's CLI), nothing is
+offered: the view shows it is checking until the host has assessed again. The view cannot prove future registry access, build
 success or a later change on the host. The host re-checks everything when
 you confirm (it never reuses that assessment), and a reason that appeared
 after the view was read is refused with every reason's fixed text and next

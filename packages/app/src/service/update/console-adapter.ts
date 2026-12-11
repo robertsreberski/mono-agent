@@ -243,18 +243,58 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
    * time; only the single-flight refresh or a check assesses, and admission
    * never uses it.
    */
-  let readiness: { readonly at: number; readonly snapshot: ReadinessSnapshot } | undefined;
-  /** An ended operation changed what readiness would find: the next snapshot assesses again. */
-  let readinessDue = false;
-  const observeReadiness = (seen: ReadinessSnapshot | undefined): void => {
-    if (seen === undefined || seen === readiness?.snapshot) return;
-    readiness = { at: clock(), snapshot: seen };
-    readinessDue = false;
+  let readiness: { readonly at: number; readonly snapshot: ReadinessSnapshot; readonly generation: number } | undefined;
+  /**
+   * Invalidation generation: bumped by every check, every ended operation and
+   * every change of target or inputs (a rejected reuse). An assessment
+   * publishes only while its generation is current, so a slow one that
+   * started before can never clear a newer need or overwrite a newer result.
+   */
+  let readinessGeneration = 0;
+  /** The generation whose assessment is in flight (single-flight per generation). */
+  let assessing: number | undefined;
+  /** The target or inputs changed since the cached assessment: offers are withheld and the view reports checking until it is assessed again. */
+  let readinessPending = false;
+  const invalidateReadiness = (): void => { readinessGeneration += 1; };
+  /**
+   * Ordinary snapshots reuse the current generation's assessment until it
+   * ages out; otherwise they assess, once per generation. While that
+   * generation's assessment is in flight elsewhere, a snapshot without one
+   * withholds the offer (`pending`) instead of assessing twice.
+   */
+  const readinessFor = (fresh: boolean): {
+    readonly request: ReadinessRequest; readonly generation: number; readonly assessed: boolean; readonly outcome: { rejected: boolean };
+  } => {
+    const generation = readinessGeneration;
+    const current = readiness !== undefined && readiness.generation === generation && clock() - readiness.at < readinessInterval;
+    const assess = fresh || (!current && assessing !== generation);
+    const outcome = { rejected: false };
+    if (assess) assessing = generation;
+    else if (readiness === undefined) {
+      readinessPending = true;
+      return { request: { pending: true }, generation, assessed: false, outcome };
+    }
+    const observe = (seen: ReadinessSnapshot | undefined, rejected: boolean): void => {
+      if (rejected) {
+        // Another process changed the target or inputs: assess again before anything is offered.
+        outcome.rejected = true;
+        if (generation === readinessGeneration) invalidateReadiness();
+        readinessPending = true;
+        return;
+      }
+      // Only the current generation's own assessment publishes; a stale one changes nothing.
+      if (!assess || generation !== readinessGeneration) return;
+      readinessPending = false;
+      if (seen !== undefined) readiness = { at: clock(), snapshot: seen, generation };
+    };
+    return {
+      request: { ...(assess || readiness === undefined ? {} : { reuse: readiness.snapshot }), observe },
+      generation, assessed: assess, outcome,
+    };
   };
-  /** Assess on a check, after an ended operation, or once the last assessment is older than the interval; otherwise reuse it. */
-  const readinessFor = (fresh: boolean): ReadinessRequest => {
-    const assess = fresh || readinessDue || readiness === undefined || clock() - readiness.at >= readinessInterval;
-    return { ...(assess || readiness === undefined ? {} : { reuse: readiness.snapshot }), observe: observeReadiness };
+  /** The in-flight mark of a finished (or failed) assessment. */
+  const settleReadiness = (asked: { readonly generation: number; readonly assessed: boolean }): void => {
+    if (asked.assessed && assessing === asked.generation) assessing = undefined;
   };
   const checkRuns = new Map<HostUpdateCheckTrigger, Promise<CheckReply>>();
   let refreshQueued = false;
@@ -274,17 +314,28 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     refreshing ??= (async () => {
       const epoch = checkEpoch;
       const ended = endedSeen;
+      // The console's view includes readiness: every blocker admission would refuse with.
+      const asked = readinessFor(false);
+      let again = false;
       try {
-        // The console's view includes readiness: every blocker admission would refuse with.
-        const status = (await engine.read(ready, { readiness: readinessFor(false) })).status;
+        const status = (await engine.read(ready, { readiness: asked.request })).status;
         if (closed || epoch !== checkEpoch) return false;
+        // Its own assessment went stale while it ran (a check or an ended operation): never published; read again.
+        if (asked.assessed && asked.generation !== readinessGeneration) {
+          again = true;
+          return false;
+        }
+        // A changed target or inputs: publish the withheld offer (reported as checking), then assess.
+        again = asked.outcome.rejected;
         snapshot = { at: clock(), update: toUpdate(status), ended };
         return true;
       } catch {
         // Keep serving the last snapshot; the next expired read queues another refresh.
         return false;
       } finally {
+        settleReadiness(asked);
         refreshing = undefined;
+        if (again && !closed) queueRefresh();
       }
     })();
     return refreshing;
@@ -310,10 +361,13 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     if (existing !== undefined) return existing;
     const run = (async (): Promise<CheckReply> => {
       checkEpoch += 1;
+      // A check always assesses readiness, as a newer generation than anything in flight.
+      invalidateReadiness();
       const started = ++checkStarts;
       const ended = endedSeen;
       try {
-        const outcome = await engine.check(ready, { trigger, readiness: readinessFor(true) });
+        const asked = readinessFor(true);
+        const outcome = await engine.check(ready, { trigger, readiness: asked.request }).finally(() => { settleReadiness(asked); });
         if (closed) throw new Error("The console host-update adapter is closed.");
         const update = toUpdate(outcome.report.status);
         // A late report from an earlier-started check never replaces the
@@ -360,7 +414,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     if (key === lastEnded) return;
     lastEnded = key;
     endedSeen += 1;
-    readinessDue = true;
+    invalidateReadiness();
     queueRefresh();
   };
 
@@ -419,7 +473,8 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       return snapshot.update;
     },
     check: async () => await runCheck("manual"),
-    checking: () => checkRuns.size > 0,
+    // Also while readiness is assessed again for a changed target: nothing is offered meanwhile.
+    checking: () => checkRuns.size > 0 || readinessPending,
     async apply(input) {
       if (unsupported !== undefined) return CONSOLE_APPLY_UNSUPPORTED;
       if (closed || env === undefined || snapshot === undefined) return UPDATE_NOT_READY;

@@ -588,30 +588,81 @@ describe("console host-update adapter", () => {
     expect(JSON.stringify(mapped)).not.toMatch(/leaked|com\.mono-agent|\/home\/example/u);
   });
 
+  /**
+   * A fake engine honoring the readiness request like the host: an assessment
+   * (optionally held at `gate` until released), the reused snapshot when its
+   * key matches `key`, else a rejection that withholds the offer.
+   */
+  function readinessEngine(real: HostUpdateReport) {
+    const state = { key: "target-a", assessments: 0, answered: 0, gate: undefined as Promise<void> | undefined, requests: [] as string[] };
+    const answer = async (kind: string, request: ReadinessRequest | undefined): Promise<HostUpdateReport> => {
+      const reused = request?.reuse;
+      const pending = request?.pending === true || (reused !== undefined && reused.key !== state.key);
+      state.requests.push(`${kind}:${request?.pending === true ? "pending" : reused === undefined ? "assess" : pending ? "rejected" : "reuse"}`);
+      let snapshot: ReadinessSnapshot | undefined;
+      if (!pending) {
+        if (reused !== undefined) snapshot = reused;
+        else {
+          const n = state.assessments += 1;
+          const key = state.key;
+          const gate = state.gate;
+          state.gate = undefined;
+          if (gate !== undefined) await gate;
+          snapshot = { mode: "first-move", key, checkedAt: `2030-01-02T12:00:${String(n).padStart(2, "0")}.000Z`, assessment: { blockers: [] } };
+        }
+      }
+      request?.observe?.(snapshot, pending);
+      state.answered += 1;
+      return { ...real, status: { ...real.status, apply: pending
+        ? { available: false, reasons: [{ code: "readiness_pending", message: "checking" }], mode: "first-move" }
+        : { ...real.status.apply, readinessCheckedAt: snapshot!.checkedAt } } };
+    };
+    return {
+      state,
+      engine: {
+        read: async (_env: HostUpdateEnvironment, options?: { readonly readiness?: ReadinessRequest }) => await answer("read", options?.readiness),
+        check: async (_env: HostUpdateEnvironment, options?: { readonly readiness?: ReadinessRequest }) =>
+          ({ report: await answer("check", options?.readiness), error: null, errorDetail: null }),
+      },
+    };
+  }
+  const checkedAtOf = (update: Awaited<ReturnType<ReturnType<typeof createConsoleHostUpdate>["status"]>>): string | undefined =>
+    update.state === "ready" ? update.status.apply.readinessCheckedAt : undefined;
+
+  /** A finished move of this npm install, as progress reads it: the operation ended. */
+  async function writeEndedMove(f: UpdateFixture, npmRoot: string): Promise<void> {
+    const at = "2030-01-02T12:00:00.000Z";
+    const clone = managedClonePaths(f.home);
+    const plan: HandoffPlan = {
+      schema: HANDOFF_PLAN_SCHEMA, operationId: "op-0123456789abcdef",
+      npm: { packageRoot: npmRoot, cliPath: join(npmRoot, "dist", "cli.js"), version: "0.27.1" },
+      clone: { repo: clone.repo, packageRoot: clone.packageRoot, cliPath: clone.cliPath },
+      pins: { endpoint: f.upstream, installedVersion: "0.27.1", tagObject: "c".repeat(40), tagCommit: A, mainCommit: B },
+      tools: { node: realpathSync(process.execPath), git: realpathSync("/usr/bin/git") },
+      cohort: [{ id: "svc_web", kind: "web-console", label: "com.mono-agent-web", helperSourceGuard: null }], managedElsewhere: [], notRunning: [],
+    };
+    await writeApplyJournal(updatePaths(f.home), {
+      schema: APPLY_JOURNAL_SCHEMA, operationId: plan.operationId, checkoutPath: clone.repo, target: { channel: "nightly", commit: B },
+      handoff: { plan, progress: { stage: "transferring", attempt: 1, reservation: { source: "1:1", repo: "1:2", gitDir: "1:3" },
+        build: { pnpm: ["/opt/example/pnpm"], pnpmVersion: "11.18.0", targetVersion: "0.28.0" } } },
+      state: "terminal", createdAt: at, updatedAt: at, phases: [{ name: "submitting", at }, { name: "running", at }],
+      services: [{ id: "web", kind: "web", label: "com.mono-agent-web", state: "new", updatedAt: at, wasRunning: true }],
+      updater: { label: UPDATER_LAUNCHD_LABEL }, outcome: { result: "succeeded", at },
+    });
+  }
+
   it("keeps readiness in its own paced cache: snapshots reuse it with its time, a check or an ended operation assesses again", async () => {
     const f = fixture();
     const env = f.env({ packageRoot: npmInstall(f) });
-    const real = await readHostUpdateStatus(env);
+    const fake = readinessEngine(await readHostUpdateStatus(env));
+    const requests = fake.state.requests;
     let now = 0;
-    let assessments = 0;
-    const requests: string[] = [];
-    /** A fake engine honoring the readiness request: an assessment, or the reused snapshot. */
-    const answer = (kind: string, request: ReadinessRequest | undefined): HostUpdateReport => {
-      const reused = request?.reuse;
-      requests.push(`${kind}:${reused === undefined ? "assess" : "reuse"}`);
-      const snapshot: ReadinessSnapshot = reused ?? { mode: "first-move", checkedAt: `2030-01-02T12:00:0${String(assessments += 1)}.000Z`, assessment: { blockers: [] } };
-      request?.observe?.(snapshot, false);
-      return { ...real, status: { ...real.status, apply: { ...real.status.apply, readinessCheckedAt: snapshot.checkedAt } } };
-    };
     const queue = deferred();
     const adapter = await started({
       environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer, clock: () => now, defer: queue.defer,
       // Below the host's minimum check interval: clamped up to it.
       readinessIntervalMs: 1_000,
-      engine: {
-        read: async (_env, options) => answer("read", options?.readiness),
-        check: async (_env, options) => ({ report: answer("check", options?.readiness), error: null, errorDetail: null }),
-      },
+      engine: fake.engine,
     });
     const refreshAt = async (at: number) => {
       now = at;
@@ -622,7 +673,7 @@ describe("console host-update adapter", () => {
     // Ordinary snapshots inside the interval reuse the assessment and its time.
     await refreshAt(20_000);
     await expect.poll(() => requests).toEqual(["read:assess", "read:reuse"]);
-    expect(await adapter.status()).toMatchObject({ status: { apply: { readinessCheckedAt: "2030-01-02T12:00:01.000Z" } } });
+    expect(checkedAtOf(await adapter.status())).toBe("2030-01-02T12:00:01.000Z");
     // Once the (clamped) interval has passed, the next snapshot assesses again.
     await refreshAt(61_000);
     await expect.poll(() => requests.at(-1)).toBe("read:assess");
@@ -631,7 +682,95 @@ describe("console host-update adapter", () => {
     expect(requests.at(-1)).toBe("check:assess");
     await refreshAt(80_000);
     await expect.poll(() => requests.at(-1)).toBe("read:reuse");
-    expect(await adapter.status()).toMatchObject({ status: { apply: { readinessCheckedAt: "2030-01-02T12:00:03.000Z" } } });
+    expect(checkedAtOf(await adapter.status())).toBe("2030-01-02T12:00:03.000Z");
+    adapter.stop();
+  });
+
+  it("never publishes a slow assessment that an ended operation made stale, and assesses again", async () => {
+    const f = fixture();
+    const npmRoot = npmInstall(f);
+    const env = f.env({ packageRoot: npmRoot });
+    const fake = readinessEngine(await readHostUpdateStatus(env));
+    let now = 0;
+    const queue = deferred();
+    const adapter = await started({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer, clock: () => now, defer: queue.defer, engine: fake.engine,
+    });
+    // An expired snapshot starts an assessment that is held after reading the pre-completion state.
+    let release!: () => void;
+    fake.state.gate = new Promise((resolve) => { release = resolve; });
+    now = 6 * 60_000;
+    await adapter.status();
+    queue.flush();
+    await expect.poll(() => fake.state.requests).toEqual(["read:assess", "read:assess"]);
+    // The operation ends while it is held; progress sees the end.
+    await writeEndedMove(f, npmRoot);
+    expect(await adapter.operation!()).toMatchObject({ result: "succeeded" });
+    release();
+    // The held (pre-end) assessment never publishes: the next status catches up with a fresh one.
+    const after = await adapter.status();
+    expect(checkedAtOf(after)).toBe("2030-01-02T12:00:03.000Z");
+    // Its later snapshots reuse that fresh assessment, never the stale one.
+    now += 20_000;
+    await adapter.status();
+    queue.flush();
+    await expect.poll(() => fake.state.requests.at(-1)).toBe("read:reuse");
+    expect(checkedAtOf(await adapter.status())).toBe("2030-01-02T12:00:03.000Z");
+    adapter.stop();
+  });
+
+  it("never lets a slow snapshot's assessment overwrite a newer check's", async () => {
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f) });
+    const fake = readinessEngine(await readHostUpdateStatus(env));
+    let now = 0;
+    const queue = deferred();
+    const adapter = await started({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer, clock: () => now, defer: queue.defer, engine: fake.engine,
+    });
+    let release!: () => void;
+    fake.state.gate = new Promise((resolve) => { release = resolve; });
+    now = 6 * 60_000;
+    await adapter.status();
+    queue.flush();
+    await expect.poll(() => fake.state.requests).toEqual(["read:assess", "read:assess"]);
+    // A newer check assesses (#3) and publishes while the snapshot's assessment (#2) is held.
+    const checked = await adapter.check();
+    expect(checkedAtOf(checked.update)).toBe("2030-01-02T12:00:03.000Z");
+    release();
+    await expect.poll(() => fake.state.answered).toBe(3);
+    // The held one finishes later and changes nothing: later snapshots reuse the check's assessment.
+    now += 20_000;
+    await adapter.status();
+    queue.flush();
+    await expect.poll(() => fake.state.requests.at(-1)).toBe("read:reuse");
+    expect(checkedAtOf(await adapter.status())).toBe("2030-01-02T12:00:03.000Z");
+    adapter.stop();
+  });
+
+  it("withholds the offer and reports checking when the target changed since readiness was assessed, then assesses again", async () => {
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f) });
+    const fake = readinessEngine(await readHostUpdateStatus(env));
+    let now = 0;
+    const queue = deferred();
+    const adapter = await started({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer, clock: () => now, defer: queue.defer, engine: fake.engine,
+    });
+    // Another process (the CLI) checked and recorded a different target.
+    fake.state.key = "target-b";
+    now = 20_000;
+    await adapter.status();
+    queue.flush();
+    await expect.poll(() => fake.state.requests).toEqual(["read:assess", "read:rejected"]);
+    const withheld = await adapter.status();
+    expect(withheld).toMatchObject({ status: { apply: { available: false, reasons: [{ code: "readiness_pending" }] } } });
+    expect(adapter.checking()).toBe(true);
+    // A fresh assessment for target B is queued right away; then it is offered again.
+    queue.flush();
+    await expect.poll(() => fake.state.requests.at(-1)).toBe("read:assess");
+    await expect.poll(() => adapter.checking()).toBe(false);
+    expect(checkedAtOf(await adapter.status())).toBe("2030-01-02T12:00:02.000Z");
     adapter.stop();
   });
 

@@ -516,9 +516,15 @@ describe("managed clone — in-place updates", () => {
     const result = await preflight(f);
     if (result.kind !== "plan") throw new Error("expected a plan");
     // The owner adds a linked worktree on main while the clone is detached.
+    const readiness = async () => (await readHostUpdateStatus(f.env({ platform: "darwin" }), { readiness: {
+      guiDomain: async () => true, freeBytes: async () => ({ device: "1", free: 100 * 1024 ** 3 }), forecastPnpm: async (pin) => ({ kind: "host", version: pin.version }),
+    } })).detail.readiness?.blockers.map((blocker) => blocker.code);
+    expect(await readiness()).not.toContain("checkout-unsupported-layout");
     const linked = join(f.root, "linked");
     f.git(f.checkout, "worktree", "add", "-q", linked, "main");
     expect(codes(await preflight(f))).toEqual(["checkout-unsupported-layout"]);
+    // Status's readiness shares the local reattach layout check (no upstream needed).
+    expect(await readiness()).toContain("checkout-unsupported-layout");
     const { result: built } = await build(f, result.plan);
     expect(built).toMatchObject({ ok: false, step: "verify-plan", detail: expect.stringContaining("another worktree") });
     expect(f.git(f.checkout, "rev-parse", "HEAD")).toBe(tagCommit);

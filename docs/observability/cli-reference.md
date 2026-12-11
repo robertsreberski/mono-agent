@@ -299,7 +299,11 @@ mono-agent update --agent personal --console  # build the target, restart only t
   restarting it once from this install (`mono-agent restart` in its folder)
   or stop it, then check again. An earlier in-place update's hold is not
   listed only when the next update provably clears it: its journal names the
-  same operation and launchd proves that updater ended. The readiness
+  same operation and launchd proves that updater ended. A first move that
+  ended before it stopped any service, whose checkout location the next
+  move provably retires, is not reported as still running either. For the
+  managed clone's move from a release to nightly, its local layout (a plain
+  local `main`, no other worktree) is checked too. The readiness
   assessment itself never fetches, downloads, writes, takes a lock or runs a
   build tool. `update status` otherwise behaves as before: it may still run
   its paced update check (and record its result), and `--channel` saves the

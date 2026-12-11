@@ -149,7 +149,13 @@ export async function runHandoffPreflight(
 export async function collectHandoffHostChecks(
   input: Pick<ApplyPreflightInput, "env" | "freeBytes">,
   install: DetectedInstall,
-  options: { readonly strictInventory?: StrictInventoryOutcome; readonly reconcilable?: boolean; readonly readOnly?: boolean } = {},
+  options: {
+    readonly strictInventory?: StrictInventoryOutcome;
+    readonly reconcilable?: boolean;
+    readonly readOnly?: boolean;
+    /** Status only: this ended pre-cutover move's journal is provably reconciled (abandoned) by admission. */
+    readonly reconciledMove?: string;
+  } = {},
 ): Promise<{ readonly refusals: readonly ApplyRefusal[]; readonly roster?: ReturnType<typeof handoffRoster>; readonly home?: string }> {
   const { env } = input;
   const refusals: ApplyRefusal[] = [];
@@ -158,7 +164,8 @@ export async function collectHandoffHostChecks(
   const journal = await readApplyJournal(paths);
   if (journal.kind === "invalid") refusals.push({ code: "apply-journal-unreadable", message: `The apply journal is unreadable (${journal.detail}).` });
   else if (journal.kind === "valid" && journal.journal.state === "resumable") refusals.push(refusal("handoff-recovery-required"));
-  else if (journal.kind === "valid" && journal.journal.state !== "terminal" && options.reconcilable !== true) {
+  else if (journal.kind === "valid" && journal.journal.state !== "terminal" && options.reconcilable !== true
+    && !(journal.journal.handoff !== undefined && journal.journal.operationId === options.reconciledMove)) {
     refusals.push({ code: "apply-operation-pending", message: `Update apply operation ${journal.journal.operationId} has not finished; check \`mono-agent update status\`.` });
   }
   const hold = await readUpdateHoldRecord(paths);

@@ -257,6 +257,9 @@ export function isFreshApplyCheck(checkedAt: string | null, now: Date): boolean 
   return age >= 0 && age <= APPLY_TARGET_MAX_AGE_MS;
 }
 
+/** Fixed console text: the target or inputs changed since readiness was assessed; it is being assessed again. */
+export const READINESS_PENDING_MESSAGE = "The host is checking what would block this target before offering it; this takes a moment.";
+
 /** Fixed console text: a first move cannot start while an earlier attempt's checkout location remains. */
 export const MOVE_LOCATION_OCCUPIED_MESSAGE = "The managed clone's checkout location on the host is occupied, so a move cannot start. "
   + "Inspect it on the host and move it aside (mono-agent update status there names it), then check again.";
@@ -269,6 +272,7 @@ function applyAvailability(
   moveBlocked = false,
   readiness?: ReadinessAssessment,
   readinessCheckedAt?: string,
+  readinessPending = false,
 ): UpdateApplyAvailability {
   const unavailable = (code: string, message: string): UpdateApplyAvailability => ({ available: false, reasons: [{ code, message }] });
   const npm = status.install.sourceKind === "npm-install";
@@ -301,6 +305,7 @@ function applyAvailability(
     reasons.push({ code: "controller_unverified", message: "This console could not verify that it is managed by this install." });
   }
   if (readiness !== undefined) reasons.push(...publicReadinessReasons(readiness.blockers));
+  if (readinessPending) reasons.push({ code: "readiness_pending", message: READINESS_PENDING_MESSAGE });
   if (status.stale || !isFreshApplyCheck(status.lastCheckedAt, now) || status.target?.commit === undefined) {
     reasons.push({ code: "check_required", message: "Check now to confirm the current target before applying." });
   } else if (npm ? !(status.availability?.state === "unknown" && status.availability.reason === "handoff_candidate")
@@ -320,7 +325,8 @@ function applyAvailability(
   return { available: true, reasons: [], mode, ...extras };
 }
 
-type MoveStatus = PendingMove | { readonly state: "abandonable" };
+/** `abandonable`: an ended pre-cutover move whose reservation admission provably retires (it reconciles that operation). */
+type MoveStatus = PendingMove | { readonly state: "abandonable"; readonly operationId: string };
 
 interface PendingMove {
   /** `resumable` also for an attempt launchd proves ended without recording it (a killed runner). */
@@ -354,7 +360,8 @@ async function pendingMoveFor(env: HostUpdateEnvironment, paths: UpdatePaths, in
     if (ended) {
       if (endedMoveDisposition(journal) === "abandon") {
         const reservation = reservationPaths(await realpath(env.homeDir).catch(() => env.homeDir));
-        return await canRetireSource(reservation, journal.handoff!.progress.reservation, journal.operationId) ? { state: "abandonable" } : undefined;
+        return await canRetireSource(reservation, journal.handoff!.progress.reservation, journal.operationId)
+          ? { state: "abandonable", operationId: journal.operationId } : undefined;
       }
       state = "resumable";
     }
@@ -397,7 +404,8 @@ export async function readHostUpdateStatus(
   // Readiness reads the strict roster admission uses; the status shows it
   // when it is complete, and the ordinary roster when it is not.
   const reuse = options.readiness?.reuse;
-  const assess = options.readiness !== undefined && reuse === undefined;
+  const pending = options.readiness?.pending === true;
+  const assess = options.readiness !== undefined && reuse === undefined && !pending;
   let strict: StrictInventoryOutcome | undefined;
   if (assess && env.platform === "darwin") {
     strict = await collectUpdateInventory(install.cliPath, { ...inventoryInput, includeHelperCapabilities: true, strict: true })
@@ -471,22 +479,30 @@ export async function readHostUpdateStatus(
     : isSourceCheckoutKind(install.kind) ? "update" as const
       : install.kind === "npm-install" && enrollment.channel === "nightly" ? "first-move" as const : undefined;
   const targetCommit = readinessMode === "update" ? target?.commit : undefined;
+  // What an assessment was made for: the mode, the target and the inputs (install, build, channel, trust).
+  const readinessKey = readinessMode === undefined ? undefined
+    : JSON.stringify([readinessMode, targetCommit ?? null, installKey(install), buildKey(install), enrollment.channel, trust.key]);
   let snapshot: ReadinessSnapshot | undefined;
   let rejected = false;
-  if (reuse !== undefined) {
-    // A cheap snapshot reuses an earlier assessment only for the same mode and target.
-    if (readinessMode !== undefined && reuse.mode === readinessMode && reuse.targetCommit === targetCommit) snapshot = reuse;
-    else rejected = readinessMode !== undefined;
+  if (pending) {
+    rejected = readinessKey !== undefined;
+  } else if (reuse !== undefined) {
+    // A cheap snapshot reuses an earlier assessment only for the same mode, target and inputs.
+    if (readinessKey !== undefined && reuse.key === readinessKey) snapshot = reuse;
+    else rejected = readinessKey !== undefined;
   } else if (strict !== undefined && readinessMode !== undefined) {
     const assessment = readinessMode === "update"
       ? await assessInPlaceReadiness(env, { strictInventory: strict, channel: enrollment.channel, ...(targetCommit === undefined ? {} : { targetCommit }) }, options.readiness)
-      : await assessFirstMoveReadiness(env, install, { strictInventory: strict }, options.readiness);
-    snapshot = { mode: readinessMode, ...(targetCommit === undefined ? {} : { targetCommit }), checkedAt: env.now().toISOString(), assessment };
+      : await assessFirstMoveReadiness(env, install, {
+        strictInventory: strict, ...(move?.state === "abandonable" ? { reconciledMove: move.operationId } : {}),
+      }, options.readiness);
+    snapshot = { mode: readinessMode, ...(targetCommit === undefined ? {} : { targetCommit }), key: readinessKey!, checkedAt: env.now().toISOString(), assessment };
   }
   if (cancelled(env)) throw new HostUpdateCheckCancelled();
   options.readiness?.observe?.(snapshot, rejected);
   const readiness = snapshot?.assessment;
-  const apply = applyAvailability(status, now, pendingMove, enrollment.issue, moveBlockedBy !== undefined, readiness, snapshot?.checkedAt);
+  // Never offered without readiness for this target and these inputs: withheld while it is assessed again.
+  const apply = applyAvailability(status, now, pendingMove, enrollment.issue, moveBlockedBy !== undefined, readiness, snapshot?.checkedAt, rejected);
   return {
     status: { ...status, apply },
     detail: {

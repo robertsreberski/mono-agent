@@ -857,18 +857,9 @@ async function reattachTarget(
   head: string,
   mainCommit: string,
 ): Promise<TargetResult> {
-  const symbolic = await git(["symbolic-ref", "--quiet", MAIN_REF], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
-  if (symbolic.code !== 1 || symbolic.timedOut) {
-    return { refusals: [refusal("checkout-unsupported-layout", symbolic.code === 0
-      ? "Local `main` is a symbolic ref; the managed clone reattaches only to a plain `main` branch."
-      : "Whether local `main` is a symbolic ref could not be read.")] };
-  }
-  const local = await git(["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
-  const from = local.code === 0 && /^[0-9a-f]{40,64}$/u.test(local.stdout.trim()) ? local.stdout.trim()
-    : local.code === 1 && !local.timedOut ? null : undefined;
-  if (from === undefined) return { refusals: [refusal("target-unresolved", "The checkout's local `main` could not be read.")] };
-  const worktrees = await managedCloneWorktreeRefusal(git, checkout);
-  if (worktrees !== undefined) return { refusals: [refusal("checkout-unsupported-layout", `${worktrees.charAt(0).toUpperCase()}${worktrees.slice(1)}.`)] };
+  const layout = await reattachLayout(git, checkout);
+  if ("refusal" in layout) return { refusals: [layout.refusal] };
+  const { from } = layout;
   const headVersion = await packageVersionAt(git, checkout, head);
   const released = await stableStartingPoint(git, checkout, endpoint, state, head, headVersion);
   // Its own cause (no version, not the release, or the tag could not be fetched) stays visible.
@@ -880,6 +871,28 @@ async function reattachTarget(
   const versions = reattachVersionRefusal(headVersion, await packageVersionAt(git, checkout, mainCommit));
   if (versions !== undefined) return { refusals: [versions] };
   return { commit: mainCommit, reattachFrom: from };
+}
+
+/**
+ * The managed clone's local reattach layout, read-only and without the
+ * upstream: local `main` absent or a plain branch (never a symbolic ref), and
+ * the clone its only worktree. `from` is local `main` (null when absent).
+ * Shared by admission and `update status`.
+ */
+async function reattachLayout(git: GitRunner, checkout: string): Promise<{ readonly from: string | null } | { readonly refusal: ApplyRefusal }> {
+  const symbolic = await git(["symbolic-ref", "--quiet", MAIN_REF], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
+  if (symbolic.code !== 1 || symbolic.timedOut) {
+    return { refusal: refusal("checkout-unsupported-layout", symbolic.code === 0
+      ? "Local `main` is a symbolic ref; the managed clone reattaches only to a plain `main` branch."
+      : "Whether local `main` is a symbolic ref could not be read.") };
+  }
+  const local = await git(["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
+  const from = local.code === 0 && /^[0-9a-f]{40,64}$/u.test(local.stdout.trim()) ? local.stdout.trim()
+    : local.code === 1 && !local.timedOut ? null : undefined;
+  if (from === undefined) return { refusal: refusal("target-unresolved", "The checkout's local `main` could not be read.") };
+  const worktrees = await managedCloneWorktreeRefusal(git, checkout);
+  if (worktrees !== undefined) return { refusal: refusal("checkout-unsupported-layout", `${worktrees.charAt(0).toUpperCase()}${worktrees.slice(1)}.`) };
+  return { from };
 }
 
 /** The reattach target must declare a readable app version no lower than the detached release's. */
@@ -970,15 +983,16 @@ export async function localTargetRefusals(
     if (targetCommit === undefined || await fastForwards(git, checkout, head, targetCommit) !== false) return [];
     return [refusal("stable-downgrade", "The checked release is not ahead of the checkout (that would be a downgrade or a sideways move); nothing to apply.")];
   }
-  if (targetCommit === undefined) return [];
   if (!context.reattach) {
     // Off `main` is the host checks' own refusal.
-    if (state.ref.kind !== "branch" || state.ref.ref !== MAIN_REF) return [];
+    if (targetCommit === undefined || state.ref.kind !== "branch" || state.ref.ref !== MAIN_REF) return [];
     return await fastForwards(git, checkout, head, targetCommit) === false ? [nightlyForwardRefusal(false)] : [];
   }
-  const local = await git(["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
-  const from = local.code === 0 && /^[0-9a-f]{40,64}$/u.test(local.stdout.trim()) ? local.stdout.trim() : undefined;
-  for (const [commit, what] of [[head, "the detached release"], ...(from === undefined ? [] : [[from, "local `main`"]])] as const) {
+  // The managed clone's reattach layout needs no target: a plain local `main` and no other worktree.
+  const layout = await reattachLayout(git, checkout);
+  if ("refusal" in layout) return [layout.refusal];
+  if (targetCommit === undefined) return [];
+  for (const [commit, what] of [[head, "the detached release"], ...(layout.from === null ? [] : [[layout.from, "local `main`"]])] as const) {
     if (await fastForwards(git, checkout, commit, targetCommit) === false) return [reattachForwardRefusal(false, what)];
   }
   return [];

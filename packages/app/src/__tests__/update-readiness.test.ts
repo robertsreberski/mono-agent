@@ -11,7 +11,7 @@ import { writeApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyRefusal } from "../service/update/apply-preflight.js";
 import type { GitRunner } from "../service/update/git.js";
-import { readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
+import { READINESS_PENDING_MESSAGE, readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
 import type { HostUpdateEnvironment } from "../service/update/host-update.js";
 import { ORPHANED_CONTROLLER, serviceId } from "../service/update/inventory.js";
 import { managedClonePaths } from "../service/update/managed-clone.js";
@@ -19,7 +19,7 @@ import { ensurePrivateUpdatesDirectory, updatePaths } from "../service/update/po
 import { adjacentNpmCli, forecastPnpm } from "../service/update/pnpm-toolchain.js";
 import type { HostPnpmProbe } from "../service/update/pnpm-toolchain.js";
 import { FIRST_MOVE_UNVERIFIED, HOST_PNPM_UNVERIFIED } from "../service/update/readiness.js";
-import type { ReadinessOptions } from "../service/update/readiness.js";
+import type { ReadinessOptions, ReadinessSnapshot } from "../service/update/readiness.js";
 import { createUpdateFixture, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -234,6 +234,23 @@ describe("update readiness — in place", () => {
     const text = renderUpdateReport(invalid);
     expect(text).toContain(`Console-started updates: ${invalid.status.apply.reasons[0]!.message}`);
     expect(text).not.toContain("turned off in the host's update policy");
+  });
+
+  it("reuses an assessment only for the same target and inputs; otherwise withholds the offer as pending", async () => {
+    const { f } = await checkoutHost();
+    let seen: ReadinessSnapshot | undefined;
+    await readHostUpdateStatus(darwin(f), { readiness: { ...SEAMS, observe: (snapshot) => { seen = snapshot; } } });
+    expect(seen?.key).toEqual(expect.any(String));
+    const reused = await readHostUpdateStatus(darwin(f), { readiness: { reuse: seen! } });
+    expect(reused.status.apply.reasons.map((reason) => reason.code)).not.toContain("readiness_pending");
+    expect(reused.status.apply.readinessCheckedAt).toBe(seen!.checkedAt);
+    // Made for another target (or other inputs): never offered without matching readiness.
+    let rejected = false;
+    const other = await readHostUpdateStatus(darwin(f), { readiness: { reuse: { ...seen!, key: "another target" }, observe: (_snapshot, wasRejected) => { rejected = wasRejected; } } });
+    expect(rejected).toBe(true);
+    expect(other.status.apply).toMatchObject({ available: false });
+    expect(other.status.apply.reasons).toContainEqual({ code: "readiness_pending", message: READINESS_PENDING_MESSAGE });
+    expect(other.status.apply.readinessCheckedAt).toBeUndefined();
   });
 
   it("is not assessed without the readiness option (the console's apply re-read and older callers)", async () => {

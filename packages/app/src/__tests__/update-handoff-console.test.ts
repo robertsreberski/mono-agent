@@ -247,6 +247,13 @@ describe("console — resuming an interrupted move", () => {
     // Ended before any stop: nothing to resume (the next admission ends it).
     await writeApplyJournal(updatePaths(env.homeDir), { ...running, services: [] });
     expect((await readHostUpdateStatus(env)).status.apply.mode).not.toBe("resume");
+    // Readiness carries that operation's abandonment proof: admission reconciles it, so it is not
+    // "another update is still running" (the move is offered again once the host checks pass).
+    const abandoned = await readHostUpdateStatus(env, { readiness: { guiDomain: async () => true, freeBytes: async () => ({ device: "1", free: 100 * 1024 ** 3 }) } });
+    expect(abandoned.status.apply.mode).toBe("first-move");
+    expect(abandoned.detail.readiness?.state).not.toBe("not-assessed");
+    expect(abandoned.detail.readiness?.blockers.map((blocker) => blocker.code)).not.toContain("apply-operation-pending");
+    expect(abandoned.status.apply.reasons.map((reason) => reason.code)).not.toContain("apply_operation_pending");
   });
 
   it("says an occupied checkout location blocks the move, and names a failed move as its origin only when the journal proves it", async () => {

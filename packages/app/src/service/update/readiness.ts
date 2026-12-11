@@ -49,6 +49,8 @@ export interface ReadinessAssessment {
 export interface ReadinessSnapshot {
   readonly mode: "update" | "first-move";
   readonly targetCommit?: string;
+  /** The mode, target and inputs (install, build, channel, trust) it was made for; reuse needs the same key. */
+  readonly key: string;
   readonly checkedAt: string;
   readonly assessment: ReadinessAssessment;
 }
@@ -57,6 +59,8 @@ export interface ReadinessSnapshot {
 export interface ReadinessRequest extends ReadinessOptions {
   /** Reuse this earlier assessment instead of assessing (a cheap snapshot); it applies only to the same mode and target. */
   readonly reuse?: ReadinessSnapshot;
+  /** An assessment for this is in flight elsewhere: do not assess; withhold the offer as pending. */
+  readonly pending?: true;
   /** Receives the snapshot the report used (fresh or reused; undefined when none applies), and whether `reuse` no longer matched. */
   readonly observe?: (snapshot: ReadinessSnapshot | undefined, rejected: boolean) => void;
 }
@@ -128,7 +132,15 @@ async function defaultForecastPnpm(pin: PnpmPin, homeDir: string): Promise<PnpmR
 export async function assessFirstMoveReadiness(
   env: HostUpdateEnvironment,
   install: DetectedInstall,
-  context: { readonly strictInventory: StrictInventoryOutcome },
+  context: {
+    readonly strictInventory: StrictInventoryOutcome;
+    /**
+     * An ended pre-cutover move whose reservation admission provably retires:
+     * its unfinished journal is reconciled by the move's admission, so it is
+     * not "another update still running". Independent of hold suppression.
+     */
+    readonly reconciledMove?: string;
+  },
   options: ReadinessOptions = {},
 ): Promise<ReadinessAssessment> {
   const blockers: ApplyRefusal[] = [];
@@ -137,6 +149,7 @@ export async function assessFirstMoveReadiness(
   }
   const host = await collectHandoffHostChecks({ env, ...(options.freeBytes === undefined ? {} : { freeBytes: options.freeBytes }) }, install, {
     strictInventory: context.strictInventory, reconcilable: await reconcilable(env), readOnly: true,
+    ...(context.reconciledMove === undefined ? {} : { reconciledMove: context.reconciledMove }),
   });
   blockers.push(...host.refusals);
   const node = await realpath(process.execPath).catch(() => undefined);
