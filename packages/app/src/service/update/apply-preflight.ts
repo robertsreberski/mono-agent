@@ -1,6 +1,5 @@
-import { constants as fsConstants } from "node:fs";
-import { access, lstat, open, realpath, statfs } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { lstat, realpath, statfs } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import process from "node:process";
 
 import { appBuildStampRefusal } from "./app-build-stamp.js";
@@ -27,6 +26,8 @@ import { detectInstall, effectiveInstall, isSourceCheckoutKind, readBuildAttesta
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
 import { managedCloneWorktreeRefusal } from "./managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
+import { parsePnpmPackageManager, selectPnpm } from "./pnpm-toolchain.js";
+import type { HostPnpmProbe, PnpmPin } from "./pnpm-toolchain.js";
 import { enrolledInstallMismatch } from "./policy-binding.js";
 import type { UpdateInventory } from "./types.js";
 import { compareSemver, isExactSemver } from "./semver.js";
@@ -94,8 +95,22 @@ export interface ApplyRefusal {
 }
 
 export type ApplyPreflightResult =
-  | ({ readonly kind: "plan" | "already-built"; readonly plan: ApplyPlan } & ApplyRestartForecast)
+  | ({ readonly kind: "plan" | "already-built"; readonly plan: ApplyPlan; readonly pnpm?: PnpmForecast } & ApplyRestartForecast)
   | { readonly kind: "refused"; readonly refusals: readonly ApplyRefusal[] };
+
+/**
+ * Which pnpm a build plan will run, for the owner (never persisted):
+ * a compatible host pnpm, the updater's verified private copy, or a private
+ * copy the updater will install before the build.
+ */
+export interface PnpmForecast {
+  readonly source: "host" | "private" | "install";
+  /** The version that runs (a host pnpm may be newer than the pin). */
+  readonly version: string;
+}
+
+/** Resolved build tools plus, for the owner's view only, where the pnpm comes from. */
+export type ResolvedApplyTools = ApplyPlanTools & { readonly pnpmForecast?: PnpmForecast };
 
 /** What the cutover is expected to restart, from the preflight's own (read-only) evidence. */
 export interface ApplyRestartForecast {
@@ -145,8 +160,12 @@ export interface ApplyPreflightInput {
   readonly agentBuild?: (label: string) => Promise<RunningBuildEvidence | undefined>;
   /** Tests: a fixed approved endpoint (otherwise resolved from the checkout's origin). */
   readonly upstream?: UpstreamResolution;
-  /** Resolve the build tools for the pnpm version the TARGET commit pins. */
-  readonly resolveTools?: (checkout: string, pinnedPnpm: string) => Promise<ApplyPlanTools | ApplyRefusal>;
+  /**
+   * Resolve the build tools for the pnpm the TARGET commit pins (read-only:
+   * never installs). `pin` is undefined for a restart-only plan, which needs
+   * only Node and git.
+   */
+  readonly resolveTools?: (checkout: string, pin: PnpmPin | undefined, homeDir: string) => Promise<ResolvedApplyTools | ApplyRefusal>;
   /** Wait for the update-check lock (fetch/resolve serialization). */
   readonly lockWaitMs?: number;
   readonly freeBytes?: (path: string) => Promise<{ readonly device: string; readonly free: number }>;
@@ -291,6 +310,12 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
 
   // Layout at the target, then tools pinned by the TARGET (that is what gets installed).
   let tools: ApplyPlanTools | undefined;
+  let pnpmForecast: PnpmForecast | undefined;
+  // The root marker alone is not enough: a package-only app build after a root
+  // build rewrites dist and removes the app's own stamp. Then it is rebuilt.
+  const alreadyBuilt = !("refusals" in target) && state.head === target.commit && attestation.state === "attested"
+    && attestation.commit === target.commit && attestation.sourceState === "clean"
+    && appBuildStampRefusal(install.cliPath, { commit: target.commit }) === undefined;
   if (!("refusals" in target)) {
     // Same rule as the update check: only shallow boundaries reachable from the
     // checkout, the target or the attested build make the history incomplete.
@@ -300,13 +325,19 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     if (await hasSubmodules(git, checkout, target.commit)) {
       refusals.push(refusal("checkout-unsupported-layout", "The target commit contains submodules (.gitmodules); apply does not update submodules."));
     }
-    const pinned = await pnpmPinAt(git, checkout, target.commit);
-    if (pinned === undefined) {
+    // A restart-only update (already built) runs no build, so it needs no pnpm.
+    const pinned = alreadyBuilt ? undefined : await pnpmPinAt(git, checkout, target.commit);
+    if (!alreadyBuilt && pinned === undefined) {
       refusals.push(refusal("tool-unavailable", "The target commit does not pin a pnpm version (root package.json packageManager)."));
     } else {
-      const resolved = await (input.resolveTools ?? defaultResolveTools)(checkout, pinned);
+      const resolved = await (input.resolveTools ?? defaultResolveTools)(checkout, pinned, env.homeDir);
       if ("code" in resolved) refusals.push(resolved);
-      else tools = resolved;
+      else {
+        const { pnpmForecast: forecast, ...planTools } = resolved;
+        tools = planTools;
+        pnpmForecast = forecast ?? (planTools.pnpmVersion === undefined ? undefined
+          : { source: planTools.privatePnpm === undefined ? "host" : "install", version: planTools.pnpmVersion });
+      }
     }
   }
   let selection: ApplySelection | undefined;
@@ -323,11 +354,6 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   // (an owned console is in the cohort whether or not it is loaded).
   const owned = new Set([...roster.cohort.map((service) => service.label), ...roster.notRunning]);
   const retry = applyRetryLabels(journal).filter((label) => owned.has(label));
-  // The root marker alone is not enough: a package-only app build after a root
-  // build rewrites dist and removes the app's own stamp. Then it is rebuilt.
-  const alreadyBuilt = state.head === target.commit && attestation.state === "attested"
-    && attestation.commit === target.commit && attestation.sourceState === "clean"
-    && appBuildStampRefusal(install.cliPath, { commit: target.commit }) === undefined;
   const plan: ApplyPlan = {
     schema: "mono-agent.update-apply-plan.v1",
     operationId: input.operationId,
@@ -350,7 +376,8 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
     ...(retry.length === 0 ? {} : { retry }),
   };
   const forecast = await restartForecast(plan, inventoryServices, input);
-  return alreadyBuilt ? { kind: "already-built", plan, ...forecast } : { kind: "plan", plan, ...forecast };
+  const view = { plan, ...(pnpmForecast === undefined || alreadyBuilt ? {} : { pnpm: pnpmForecast }), ...forecast };
+  return alreadyBuilt ? { kind: "already-built", ...view } : { kind: "plan", ...view };
 }
 
 /**
@@ -615,13 +642,12 @@ async function hasSubmodules(git: GitRunner, checkout: string, revision: string)
   return probe.code === 0;
 }
 
-/** `packageManager: pnpm@X.Y.Z` of the root package.json at an exact commit. */
-export async function pnpmPinAt(git: GitRunner, checkout: string, commit: string): Promise<string | undefined> {
+/** `packageManager: pnpm@X.Y.Z[+sha512.<hex>]` of the root package.json at an exact commit. */
+export async function pnpmPinAt(git: GitRunner, checkout: string, commit: string): Promise<PnpmPin | undefined> {
   const shown = await git(["show", "--no-color", "--end-of-options", `${commit}:package.json`], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 256 * 1024 });
   if (shown.code !== 0 || shown.truncated) return undefined;
   try {
-    const manifest = JSON.parse(shown.stdout) as { packageManager?: unknown };
-    return typeof manifest.packageManager === "string" ? /^pnpm@(\d+\.\d+\.\d+)(?:\+.*)?$/u.exec(manifest.packageManager)?.[1] : undefined;
+    return parsePnpmPackageManager((JSON.parse(shown.stdout) as { packageManager?: unknown }).packageManager);
   } catch {
     return undefined;
   }
@@ -822,92 +848,34 @@ async function defaultFreeBytes(path: string): Promise<{ readonly device: string
 
 /**
  * The tools the build children run: this process's Node (the same binary
- * services were installed with), the checkout's pinned pnpm (`packageManager`)
- * found next to that Node or in fixed system locations (never PATH), and the
- * trusted git. JS entrypoints run through the recorded Node, so no `env node`
- * lookup happens.
+ * services were installed with, resolved to its real path), the trusted git
+ * and — for a build — the pnpm selected for the TARGET's pin
+ * (pnpm-toolchain.ts): a compatible host pnpm at a fixed location, else the
+ * updater's private copy of exactly the pin, which the runner installs when
+ * it is missing. Read-only: this never installs or downloads anything.
  */
-export async function defaultResolveTools(_checkout: string, pinned: string): Promise<ApplyPlanTools | ApplyRefusal> {
+export async function defaultResolveTools(_checkout: string, pin: PnpmPin | undefined, homeDir: string): Promise<ResolvedApplyTools | ApplyRefusal> {
   const node = await realpath(process.execPath).catch(() => undefined);
   const { resolveGitExecutable } = await import("./git.js");
   const gitCandidate = await resolveGitExecutable();
   const git = gitCandidate === undefined ? undefined : await realpath(gitCandidate).catch(() => undefined);
   if (node === undefined || git === undefined) return refusal("tool-unavailable", "Node or git could not be resolved to a trusted absolute path.");
-  const selected = await selectPinnedPnpm([join(dirname(process.execPath), "pnpm"), "/opt/homebrew/bin/pnpm", "/usr/local/bin/pnpm"], pinned, node);
-  return "code" in selected ? selected : { node, pnpm: selected.argv, pnpmVersion: selected.version, git };
+  return pin === undefined ? { node, git } : await resolvePlanTools(pin, { node, git, paths: updatePaths(homeDir) });
 }
 
-/**
- * The first approved pnpm location whose version is exactly the pinned one.
- * A location with another version does not stop the search (a stale pnpm next
- * to Node must not hide an exact match in a system location); the mismatch is
- * reported only when no location matches.
- */
-export async function selectPinnedPnpm(
-  candidates: readonly string[],
-  pinned: string,
-  node: string,
-  probe: {
-    readonly resolve: (path: string) => Promise<string | undefined>;
-    readonly trusted: (path: string) => Promise<boolean>;
-    readonly isScript: (path: string) => Promise<boolean>;
-    readonly version: (argv: readonly string[], node: string) => Promise<string | undefined>;
-  } = {
-    resolve: async (path) => await realpath(path).catch(() => undefined),
-    trusted: trustedExecutable, isScript: isNodeScript, version: pnpmVersion,
-  },
-): Promise<{ readonly argv: readonly string[]; readonly version: string } | ApplyRefusal> {
-  const mismatched: string[] = [];
-  for (const candidate of candidates) {
-    const resolved = await probe.resolve(candidate);
-    if (resolved === undefined || !await probe.trusted(resolved)) continue;
-    const argv = await probe.isScript(resolved) ? [node, resolved] : [resolved];
-    const version = await probe.version(argv, node);
-    if (version === undefined) continue;
-    if (version === pinned) return { argv, version };
-    mismatched.push(version);
+/** Plan tools for a pin from a read-only pnpm selection (tests inject the probe and fixture scope). */
+export async function resolvePlanTools(
+  pin: PnpmPin,
+  context: { readonly node: string; readonly git: string; readonly paths: ReturnType<typeof updatePaths>; readonly probe?: HostPnpmProbe; readonly fixtureHome?: string | null },
+): Promise<ResolvedApplyTools | ApplyRefusal> {
+  const { node, git } = context;
+  const selected = await selectPnpm(pin, context);
+  if ("code" in selected) return selected;
+  if (selected.kind === "host") {
+    return { node, git, pnpmVersion: pin.version, pnpm: selected.argv, pnpmForecast: { source: "host", version: selected.version } };
   }
-  if (mismatched.length > 0) {
-    return refusal("pnpm-version-mismatch", `pnpm ${[...new Set(mismatched)].join(", ")} is installed but the target commit pins pnpm ${pinned}; install pnpm ${pinned} first.`);
-  }
-  return refusal("tool-unavailable", "pnpm was not found next to this Node or in /opt/homebrew/bin or /usr/local/bin.");
-}
-
-async function trustedExecutable(path: string): Promise<boolean> {
-  try {
-    const details = await lstat(path);
-    if (!details.isFile() || (details.mode & 0o022) !== 0) return false;
-    if (typeof process.getuid === "function" && details.uid !== 0 && details.uid !== process.getuid()) return false;
-    await access(path, fsConstants.R_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function isNodeScript(path: string): Promise<boolean> {
-  if (/\.(?:c|m)?js$/u.test(path)) return true;
-  const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW).catch(() => undefined);
-  if (handle === undefined) return false;
-  try {
-    const buffer = Buffer.alloc(64);
-    const { bytesRead } = await handle.read(buffer, 0, 64, 0);
-    return /^#!.*\bnode\b/u.test(buffer.subarray(0, bytesRead).toString("utf8").split("\n")[0] ?? "");
-  } finally {
-    await handle.close();
-  }
-}
-
-async function pnpmVersion(argv: readonly string[], node: string): Promise<string | undefined> {
-  const { runBoundedProcess } = await import("./bounded-process.js");
-  // Explicit neutral cwd: pnpm must not pick up (or try to switch to) a
-  // project's packageManager while reporting its own version.
-  const result = await runBoundedProcess(argv[0]!, [...argv.slice(1), "--version"], {
-    cwd: "/",
-    env: { PATH: `${dirname(node)}:/usr/bin:/bin`, HOME: process.env.HOME ?? "/", LANG: "C" },
-    timeoutMs: 15_000,
-    maxOutputBytes: 1_024,
-  });
-  const version = result.stdout.trim();
-  return result.code === 0 && /^\d+\.\d+\.\d+$/u.test(version) ? version : undefined;
+  return {
+    node, git, pnpmVersion: pin.version, privatePnpm: { sha512: selected.sha512 },
+    pnpmForecast: { source: selected.kind === "private" ? "private" : "install", version: pin.version },
+  };
 }

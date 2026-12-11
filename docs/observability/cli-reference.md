@@ -90,13 +90,33 @@ mono-agent update --agent personal --console  # build the target, restart only t
   the same command is saved first). The last operation and each service's state
   appear in `update status`; the updater's private log is
   `~/.mono-agent/updates/apply-runner.log`.
+- **Build tool (pnpm).** The build uses a pnpm compatible with the target's
+  `packageManager` pin: the same major version, at or above the pinned
+  version. Only three places are checked: next to the Node that runs the
+  update, `/opt/homebrew/bin/pnpm` and `/usr/local/bin/pnpm` (never your
+  `PATH`, shell profile, `PNPM_HOME`, Corepack, volta or asdf). Otherwise the
+  updater uses its own copy of exactly the pinned version under
+  `~/.mono-agent/updates/tools/`, installing it first when needed with the
+  npm next to that Node (`npm pack`, your `~/.npmrc` registry and proxy, no
+  install scripts) and checking it against the pin's `sha512` hash before
+  unpacking it. `mono-agent update` says which pnpm the build will use,
+  including "will install"; only the background updater downloads, before
+  it touches the checkout or stops anything. A copy installed earlier is
+  re-verified and reused without a download. Every nested `pnpm` call of
+  the build runs the same pnpm. When no compatible pnpm is found and the pin
+  has no `sha512` hash, or no npm sits next to the Node, the update is
+  refused before it starts: install a compatible pnpm in one of the three
+  places. A download or verification failure ends the update before any
+  change, with no fallback registry. An update that only restarts services
+  onto an already-built target needs no pnpm.
 - **Moving an npm installation to the managed clone.** On an npm
   installation whose channel is nightly
   (`mono-agent update status --channel nightly`), `mono-agent update` (no
   `--agent` or `--console`: the first move is every owned running service)
   moves this host to the managed clone. Prerequisites: macOS, your logged-in
-  session, git, the pnpm version the target pins (next to your Node or in
-  `/opt/homebrew/bin` or `/usr/local/bin`), about 4 GiB free under your home,
+  session, git, a pnpm as described under *Build tool* (the target is known
+  only once the updater has cloned it, so a pnpm problem shows up then,
+  still before anything stops), about 4 GiB free under your home,
   and a free `~/.mono-agent/updates/source` location. If it contains only
   owner-private `discarded-op-*` directories from earlier moves, the
   confirmed update relocates them; inspect and move aside any other contents
@@ -109,8 +129,9 @@ mono-agent update --agent personal --console  # build the target, restart only t
   (10-minute limit; the tips must still be the pinned ones), proves the
   installed release is that tag on trusted `main`, refuses a lower target
   version or a Node outside the target's `engines`, publishes the checkout
-  as `repo` without ever replacing anything there, installs and builds it
-  with the pinned pnpm on the updater's Node, attests it, and stages the new
+  as `repo` without ever replacing anything there, selects (or installs) the
+  build's pnpm, installs and builds the clone with it on the updater's Node,
+  attests it, and stages the new
   runtime. Only then does it restart each running agent (busy ones are
   interrupted), then the console, onto the clone, which becomes their
   controller; services keep their folders and configuration and from now on

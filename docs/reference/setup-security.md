@@ -369,6 +369,27 @@ trust model:
   is then started on the updater's Node. Every resume relaunches the same
   verified runner closure the first attempt used, so removing or upgrading
   the npm installation mid-move changes neither.
+- **Build tool.** The same pnpm rules apply to the move and to in-place
+  updates. A host pnpm counts only at three fixed paths (next to the
+  updater's real Node, `/opt/homebrew/bin`, `/usr/local/bin`) and only with
+  the pinned major version, at or above the pinned version; the build's
+  environment never inherits the owner's `PATH`. Otherwise the updater
+  provisions exactly the pin: `npm pack` through the npm beside its Node,
+  with the owner's `HOME` and npm configuration (so a configured registry or
+  proxy is used), lifecycle scripts disabled, a time limit, and staging under
+  `~/.mono-agent/updates/tools/`, never in the checkout. The tarball must
+  match the `sha512` in the target commit's `packageManager` field, not
+  registry metadata, before anything is unpacked. Absolute or `..` paths,
+  links, devices, duplicate names and anything other than `pnpm` at the
+  pinned version with a known entrypoint refuse the whole package. The
+  verified tree is published atomically as
+  `tools/pnpm-<version>-<sha512>/` and compared with its kept tarball before
+  every reuse. npm's output and debug logs are not kept. The build's `PATH`
+  starts with a private directory holding only a `pnpm` launcher for the
+  selected tool, so nested `pnpm` calls cannot switch tools. Status and
+  admission only report what will happen; the CLI and console never
+  download. Under the internal fixture account home, nothing is downloaded:
+  only a fixture-local tarball, through the same verifier.
 - **Scoped ownership.** Only services the npm installation owns and that
   are running at admission move; ownership is re-proved under each
   service's lifecycle lock, and either recorded controller (npm, or the

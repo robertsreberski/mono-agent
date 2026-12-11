@@ -409,7 +409,7 @@ export interface ApplyOperationSummary {
 }
 
 /** Steps whose failure happens before the marker is invalidated or the checkout moves. */
-const UNTOUCHED_BUILD_STEPS = new Set(["verify-plan", "hold", "drain", "lock"]);
+const UNTOUCHED_BUILD_STEPS = new Set(["verify-plan", "tools", "hold", "drain", "lock"]);
 
 /**
  * How to recover from a failed in-place build. Before the marker was

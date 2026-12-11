@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import process from "node:process";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -12,11 +13,14 @@ import { inspectMaintenanceSource } from "../service/update/maintenance-source.j
 import { acquireFilesystemLifecycleLock } from "../service/launchd/launchd-lifecycle-lock.js";
 import { launchdPathsFor } from "../service/launchd/launchd.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
+import { parseApplyPlan } from "../service/update/apply-plan.js";
 import type { ApplyPlan } from "../service/update/apply-plan.js";
 import { runApplyPreflight } from "../service/update/apply-preflight.js";
 import { runBoundedProcess } from "../service/update/bounded-process.js";
 import { readBuildAttestation, runnerSourceRefusal } from "../service/update/install.js";
 import { updatePaths } from "../service/update/policy.js";
+import { adjacentNpmCli, pnpmLauncherDirectory, privatePnpmDirectory } from "../service/update/pnpm-toolchain.js";
+import { fakePnpmMembers, packTarball, sha512Hex } from "./fixtures/pnpm-tarball.js";
 import { createUpdateFixture, fakeMetadata } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -65,10 +69,14 @@ function runningJournal(plan: ApplyPlan): ApplyJournal {
 interface Observed { buildSawMarker?: string; buildCouldLock?: boolean; drainSawHold?: boolean; drainHead?: string; calls: string[][] }
 
 /** Fake pnpm: install succeeds unless told otherwise; build behaves like the root provenance build. */
-function fakePnpm(f: UpdateFixture, observed: Observed, behaviour: { install?: number; build?: number; markerCommit?: string } = {}): BuildCommandRunner {
+function fakePnpm(f: UpdateFixture, observed: Observed, behaviour: { install?: number; build?: number; markerCommit?: string; node?: string; pnpm?: readonly string[] } = {}): BuildCommandRunner {
   return async (argv, options) => {
     observed.calls.push([...argv.slice(2)]);
-    expect(options.env).toEqual(buildChildEnvironment({ tools: TOOLS } as unknown as ApplyPlan, f.home));
+    const pnpm = behaviour.pnpm ?? TOOLS.pnpm;
+    expect(argv.slice(0, 2)).toEqual(pnpm);
+    expect(options.env).toEqual(buildChildEnvironment({ tools: { node: behaviour.node ?? TOOLS.node } }, f.home, pnpmLauncherDirectory(updatePaths(f.home), "op-0123456789")));
+    // The launcher the build's PATH starts with dispatches exactly the planned pnpm.
+    expect(readFileSync(join(pnpmLauncherDirectory(updatePaths(f.home), "op-0123456789"), "pnpm"), "utf8")).toContain(`exec '${pnpm[0]!}' '${pnpm[1]!}' "$@"`);
     if (argv[2] === "install") return { code: behaviour.install ?? 0, stdout: "Lockfile is up to date\nDone\n", stderr: "", timedOut: false, truncated: false };
     const script = await provenance();
     observed.buildSawMarker = JSON.stringify((await readBuildAttestation(f.checkout)).attestation);
@@ -225,6 +233,96 @@ describe("in-place build — nightly", () => {
     expect(await runApplyBuild(run)).toEqual({ ok: true, built: false });
     expect(observed.calls).toEqual([]);
     expect(phases(run.journal())).toEqual(["build:verified-plan", "build:hold", "build:attested"]);
+  });
+});
+
+/** A fictional runtime whose Node has (or lacks) npm next to it, inside the fixture. */
+function runtimeNode(f: UpdateFixture, npm = true): string {
+  const bin = join(f.root, "runtime", "bin");
+  mkdirSync(bin, { recursive: true });
+  const node = join(bin, "node");
+  symlinkSync(process.execPath, node);
+  if (npm) {
+    mkdirSync(dirname(adjacentNpmCli(node)), { recursive: true });
+    writeFileSync(adjacentNpmCli(node), "// fictional npm\n");
+  }
+  return node;
+}
+
+describe("in-place build — the updater's private pnpm", () => {
+  const tarball = packTarball(fakePnpmMembers("11.20.0"));
+  const pin = { version: "11.20.0", sha512: sha512Hex(tarball) };
+  const pinnedManifest = `${JSON.stringify({ name: "mono-agent", private: true, packageManager: `pnpm@11.20.0+sha512.${pin.sha512}` })}\n`;
+
+  it("installs and verifies the pinned pnpm before the hold, then builds with it (top-level and through the launcher)", async () => {
+    const f = fixture = track(createUpdateFixture());
+    f.writePolicy();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    const target = f.publish("feat: newer pnpm", { "package.json": pinnedManifest });
+    const node = runtimeNode(f);
+    const base = await planFor(f);
+    const plan: ApplyPlan = { ...base, tools: { node, git: base.tools.git, pnpmVersion: pin.version, privatePnpm: { sha512: pin.sha512 } } };
+    const observed: Observed = { calls: [] };
+    const entry = join(privatePnpmDirectory(updatePaths(f.home), pin), "package", "bin", "pnpm.mjs");
+    const build = fakePnpm(f, observed, { node, pnpm: [node, entry] });
+    const order: string[] = [];
+    const run: BuildCommandRunner = async (argv, options) => {
+      if (argv[2] === "pack") {
+        order.push(`pack hold=${(await readUpdateHoldRecord(updatePaths(f.home))).kind}`);
+        writeFileSync(join(argv[argv.indexOf("--pack-destination") + 1]!, "pnpm-11.20.0.tgz"), tarball);
+        return { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
+      }
+      order.push(argv[2]!);
+      return await build(argv, options);
+    };
+    const result = await runApplyBuild(deps(f, plan, observed, { run }));
+    expect(result).toEqual({ ok: true, built: true });
+    expect(order).toEqual(["pack hold=absent", "install", "run"]);
+    expect(f.git(f.checkout, "rev-parse", "HEAD")).toBe(target);
+    // The launcher is removed once the build ends.
+    expect(existsSync(pnpmLauncherDirectory(updatePaths(f.home), "op-0123456789"))).toBe(false);
+  });
+
+  it("a pnpm that cannot be installed fails before the hold: nothing touched, nothing restarted", async () => {
+    const f = fixture = track(createUpdateFixture());
+    f.writePolicy();
+    const before = f.git(f.checkout, "rev-parse", "HEAD");
+    f.publish("feat: newer pnpm", { "package.json": pinnedManifest });
+    const node = runtimeNode(f, false);
+    const base = await planFor(f);
+    const plan: ApplyPlan = { ...base, tools: { node, git: base.tools.git, pnpmVersion: pin.version, privatePnpm: { sha512: pin.sha512 } } };
+    const observed: Observed = { calls: [] };
+    let drained = false;
+    let restarted = false;
+    const run = deps(f, plan, observed, {
+      drain: async () => { drained = true; return true; },
+      cutover: async () => { restarted = true; return { ok: true, restarted: 0, onTarget: 0, notRunning: 0 }; },
+    });
+    const final = await runPlannedApply(run);
+    expect(final.outcome).toMatchObject({ result: "failed", detail: expect.stringContaining("the tools step failed: No npm was found next to this Node") });
+    expect(final.outcome?.detail).toContain("Nothing was changed");
+    expect(observed.calls).toEqual([]);
+    expect(drained).toBe(false);
+    expect(restarted).toBe(false);
+    expect(f.git(f.checkout, "rev-parse", "HEAD")).toBe(before);
+    expect((await readUpdateHoldRecord(updatePaths(f.home))).kind).toBe("absent");
+  });
+
+  it("re-proves the pinned hash, and a restart-only plan needs no pnpm", async () => {
+    const f = fixture = track(createUpdateFixture());
+    f.writePolicy();
+    f.publish("feat: newer pnpm", { "package.json": pinnedManifest });
+    const base = await planFor(f);
+    const tools = { node: base.tools.node, git: base.tools.git, pnpmVersion: pin.version };
+    expect(await reproveApplyPlan(f.env().git!, updatePaths(f.home), { ...base, tools: { ...tools, privatePnpm: { sha512: pin.sha512 } } })).toBeUndefined();
+    expect(await reproveApplyPlan(f.env().git!, updatePaths(f.home), { ...base, tools: { ...tools, privatePnpm: { sha512: "0".repeat(128) } } }))
+      .toBe("the target commit pins a different pnpm hash than the plan");
+    expect(await reproveApplyPlan(f.env().git!, updatePaths(f.home), { ...base, tools: { node: base.tools.node, git: base.tools.git } }))
+      .toBe("the plan names no pnpm to build with");
+    expect(parseApplyPlan({ ...base, tools: { node: base.tools.node, git: base.tools.git } })).toBe("the plan tools are invalid");
+    expect(parseApplyPlan({ ...base, alreadyBuilt: true, tools: { node: base.tools.node, git: base.tools.git } })).toMatchObject({ alreadyBuilt: true });
+    expect(parseApplyPlan({ ...base, tools: { ...TOOLS, privatePnpm: { sha512: pin.sha512 } } })).toBe("the plan tools are invalid");
+    expect(parseApplyPlan({ ...base, tools: { ...tools, privatePnpm: { sha512: pin.sha512 } } })).toMatchObject({ tools: { privatePnpm: { sha512: pin.sha512 } } });
   });
 });
 
@@ -578,7 +676,7 @@ describe("in-place build — corrections", () => {
 
 describe("status text is true per failed step", () => {
   it("says untouched before marker invalidation and invalid marker after", () => {
-    for (const step of ["verify-plan", "hold", "drain", "lock"]) expect(buildFailureEffect(`${step}: x`)).toContain("Nothing was changed");
+    for (const step of ["verify-plan", "tools", "hold", "drain", "lock"]) expect(buildFailureEffect(`${step}: x`)).toContain("Nothing was changed");
     for (const step of ["checkout", "install", "build"]) expect(buildFailureEffect(`${step}: x`)).toContain("invalid build marker");
     expect(buildFailureEffect("attest: x")).toContain("not attested");
   });

@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import process from "node:process";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -17,6 +17,8 @@ import { runHandoff } from "../service/update/handoff-run.js";
 import type { HandoffRunDeps } from "../service/update/handoff-run.js";
 import { managedCloneLayoutRefusal, managedClonePaths } from "../service/update/managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths } from "../service/update/policy.js";
+import { adjacentNpmCli, pnpmLauncherDirectory, privatePnpmDirectory } from "../service/update/pnpm-toolchain.js";
+import { fakePnpmMembers, packTarball, sha512Hex } from "./fixtures/pnpm-tarball.js";
 import { createUpdateFixture, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -201,6 +203,64 @@ describe("first move — failures before any stop end it with nothing changed", 
     expectSetAside({ ...h, plan: next }, failedAgain);
     expect(readdirSync(reservationPaths(h.f.home).discarded)).toEqual([next.operationId]);
     expect(await readUpdatePolicy(paths)).toMatchObject({ kind: "valid", policy: { sourceKind: "npm-install" } });
+  });
+
+  it("a pnpm that cannot be installed ends the move before any stop, after the clone and before the build", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
+    // A runtime whose Node has no npm next to it, and no compatible host pnpm: the private copy cannot be installed.
+    const bin = join(h.f.root, "runtime", "bin");
+    mkdirSync(bin, { recursive: true });
+    const node = join(bin, "node");
+    symlinkSync(process.execPath, node);
+    const calls: string[][] = [];
+    let transferred = false;
+    const final = await runHandoff(deps(h, {
+      calls,
+      resolveTools: async (_checkout, pin) => ({ node, git: h.plan.tools.git, pnpmVersion: pin.version, privatePnpm: { sha512: "d".repeat(128) } }),
+      cutover: async () => { transferred = true; return { ok: true, restarted: 0, notRunning: 0, onTarget: 0 }; },
+    }));
+    expect(transferred).toBe(false);
+    expect(calls).toEqual([]);
+    expect(final.phases.find((phase) => phase.name === "handoff:failed")?.detail).toMatch(/^tool-unavailable: No npm was found next to this Node/u);
+    expect(final.outcome?.detail).toContain("before any service was stopped");
+    expectSetAside(h, final);
+    expect(await readUpdatePolicy(paths)).toMatchObject({ kind: "valid", policy: { sourceKind: "npm-install" } });
+  });
+
+  it("installs the pinned private pnpm before the build and builds with it", async () => {
+    const h = await host();
+    const paths = updatePaths(h.f.home);
+    await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
+    const bin = join(h.f.root, "runtime", "bin");
+    mkdirSync(bin, { recursive: true });
+    const node = join(bin, "node");
+    symlinkSync(process.execPath, node);
+    mkdirSync(dirname(adjacentNpmCli(node)), { recursive: true });
+    writeFileSync(adjacentNpmCli(node), "// fictional npm\n");
+    const tarball = packTarball(fakePnpmMembers("11.18.0"));
+    const pin = { version: "11.18.0", sha512: sha512Hex(tarball) };
+    const calls: string[][] = [];
+    const build = fakeBuild(h.plan, h.f, calls);
+    const launchers: string[] = [];
+    const final = await runHandoff(deps(h, {
+      resolveTools: async () => ({ node, git: h.plan.tools.git, pnpmVersion: pin.version, privatePnpm: { sha512: pin.sha512 } }),
+      run: async (argv, options) => {
+        if (argv[2] === "pack") {
+          calls.push(["npm", "pack", argv[3]!]);
+          writeFileSync(join(argv[argv.indexOf("--pack-destination") + 1]!, "pnpm-11.18.0.tgz"), tarball);
+          return { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
+        }
+        launchers.push(options.env.PATH!.split(":")[0]!);
+        expect(argv.slice(0, 2)).toEqual([node, join(privatePnpmDirectory(paths, pin), "package", "bin", "pnpm.mjs")]);
+        return await build(argv, options);
+      },
+    }));
+    expect(final).toMatchObject({ state: "terminal", outcome: { result: "succeeded" } });
+    expect(calls[0]).toEqual(["npm", "pack", "pnpm@11.18.0"]);
+    expect(launchers).toEqual([pnpmLauncherDirectory(paths, OP), pnpmLauncherDirectory(paths, OP)]);
+    expect(existsSync(pnpmLauncherDirectory(paths, OP))).toBe(false);
   });
 
   it("refuses an occupied managed checkout location and leaves it as it was", async () => {

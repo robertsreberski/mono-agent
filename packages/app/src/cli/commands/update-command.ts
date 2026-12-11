@@ -298,6 +298,7 @@ async function executeApply(
   }
   say(`Target: ${target}${preflight.kind === "already-built" ? " (already built)" : ` (will build in ${plan.checkoutPath})`}\n`);
   if (plan.reattachMain !== undefined) say("Branch: the managed clone moves from its detached release onto local `main` at the target.\n");
+  if (preflight.pnpm !== undefined) say(PNPM_FORECAST_TEXT[preflight.pnpm.source](preflight.pnpm.version));
   say(preflight.restart.length === 0 ? "Restart: none of the selected services is running.\n"
     : `Restart, in order (busy agents are interrupted): ${preflight.restart.map(displayLabel).join(", ")}\n`);
   if (preflight.onTarget.length > 0) say(`Already on the target: ${preflight.onTarget.map(displayLabel).join(", ")}\n`);
@@ -315,6 +316,13 @@ async function executeApply(
   }
   return final?.outcome?.result === "succeeded" ? 0 : 1;
 }
+
+/** Which pnpm the build runs; "install" is only announced here, the updater installs it. */
+const PNPM_FORECAST_TEXT: Readonly<Record<"host" | "private" | "install", (version: string) => string>> = {
+  host: (version) => `Build tool: pnpm ${version}, installed on this host.\n`,
+  private: (version) => `Build tool: pnpm ${version}, the updater's verified private copy.\n`,
+  install: (version) => `Build tool: the updater will install pnpm ${version} privately before the build (from the npm registry this account uses, checked against the target's pinned sha512).\n`,
+};
 
 function displayLabel(label: string): string {
   if (label === "com.mono-agent-web" || label.startsWith("com.mono-agent-web.")) return "web console";

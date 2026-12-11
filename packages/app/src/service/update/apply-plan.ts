@@ -11,9 +11,23 @@ import type { UpdateChannel } from "./types.js";
 export interface ApplyPlanTools {
   /** Absolute Node executable the build children run on. */
   readonly node: string;
-  /** Exact argv prefix for pnpm (e.g. [node, <pnpm.mjs>] or [<pnpm binary>]). */
-  readonly pnpm: readonly string[];
-  readonly pnpmVersion: string;
+  /**
+   * The pnpm version the TARGET pins (`packageManager`), re-proved by the
+   * runner. Absent only in a restart-only plan (already built): it runs no
+   * build, so it needs no pnpm.
+   */
+  readonly pnpmVersion?: string;
+  /**
+   * A compatible host pnpm: exact argv prefix (e.g. [node, <pnpm.mjs>] or
+   * [<pnpm binary>]). Exactly one of this and `privatePnpm` in a build plan.
+   */
+  readonly pnpm?: readonly string[];
+  /**
+   * No compatible host pnpm: the runner uses its private copy of exactly the
+   * pin, reusing it after revalidation or installing it (verified against
+   * this SHA-512, the target's pin) before it touches the checkout.
+   */
+  readonly privatePnpm?: { readonly sha512: string };
   readonly git: string;
 }
 
@@ -117,6 +131,24 @@ export function selectedApplyRetryLabels(plan: Pick<ApplyPlan, "cohort" | "selec
     ? plan.selection.console : plan.selection.agents === "all" || plan.selection.agents.includes(label));
 }
 
+/**
+ * Node and git always. A build plan also names the pinned pnpm version and
+ * exactly one of a host argv or the private copy's SHA-512; a restart-only
+ * (already built) plan may name no pnpm at all.
+ */
+function isPlanTools(tools: unknown, alreadyBuilt: unknown): boolean {
+  if (!isObject(tools) || !exactKeys(tools, ["node", "git"], ["pnpm", "pnpmVersion", "privatePnpm"])
+    || !isCanonicalPath(tools.node) || !isCanonicalPath(tools.git)) return false;
+  if (tools.pnpmVersion === undefined) return alreadyBuilt === true && tools.pnpm === undefined && tools.privatePnpm === undefined;
+  if (typeof tools.pnpmVersion !== "string" || !/^\d+\.\d+\.\d+$/u.test(tools.pnpmVersion)) return false;
+  if ((tools.pnpm === undefined) === (tools.privatePnpm === undefined)) return false;
+  if (tools.pnpm !== undefined) {
+    return Array.isArray(tools.pnpm) && tools.pnpm.length >= 1 && tools.pnpm.length <= 2 && tools.pnpm.every(isCanonicalPath);
+  }
+  const hash = tools.privatePnpm;
+  return isObject(hash) && exactKeys(hash, ["sha512"]) && typeof hash.sha512 === "string" && /^[0-9a-f]{128}$/u.test(hash.sha512);
+}
+
 // SHA-1 or SHA-256 object names (the journal uses the same rule).
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -166,11 +198,7 @@ export function parseApplyPlan(value: unknown): ApplyPlan | string {
       || !isObject(reattach) || !exactKeys(reattach, ["from"])
       || !(reattach.from === null || (typeof reattach.from === "string" && COMMIT.test(reattach.from)))) return "the plan reattach is invalid";
   }
-  const tools = value.tools;
-  if (!isObject(tools) || !exactKeys(tools, ["node", "pnpm", "pnpmVersion", "git"])
-    || !isCanonicalPath(tools.node) || !isCanonicalPath(tools.git)
-    || !Array.isArray(tools.pnpm) || tools.pnpm.length < 1 || tools.pnpm.length > 2 || !tools.pnpm.every(isCanonicalPath)
-    || typeof tools.pnpmVersion !== "string" || !/^\d+\.\d+\.\d+$/u.test(tools.pnpmVersion)) return "the plan tools are invalid";
+  if (!isPlanTools(value.tools, value.alreadyBuilt)) return "the plan tools are invalid";
   if (!Array.isArray(value.cohort) || value.cohort.length > APPLY_MAX_ROSTER || !value.cohort.every((service: unknown) => isObject(service)
     && exactKeys(service, ["id", "kind", "label", "helperSourceGuard"])
     && typeof service.id === "string" && service.id.length > 0 && service.id.length <= 128
