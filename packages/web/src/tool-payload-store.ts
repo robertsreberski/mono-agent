@@ -17,7 +17,14 @@ const PAYLOADS_SHAPE = `(
   body BLOB NOT NULL,
   created_at TEXT NOT NULL,
   last_used_at TEXT NOT NULL,
-  unreferenced_since TEXT
+  unreferenced_since TEXT,
+  mark_epoch INTEGER CHECK (mark_epoch IS NULL OR mark_epoch > 0),
+  CHECK ((unreferenced_since IS NULL) = (mark_epoch IS NULL))
+)`;
+
+const META_SHAPE = `(
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
 )`;
 
 export interface ToolPayloadStoreStats {
@@ -93,14 +100,45 @@ export class ToolPayloadStore {
     if (version === 0) {
       this.database.exec(`BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS payloads ${PAYLOADS_SHAPE};
-        CREATE INDEX IF NOT EXISTS payloads_gc ON payloads(digest, unreferenced_since);
+        CREATE INDEX IF NOT EXISTS payloads_gc ON payloads(digest, unreferenced_since, mark_epoch);
+        CREATE TABLE IF NOT EXISTS meta ${META_SHAPE};
         PRAGMA user_version = ${TOOL_PAYLOAD_STORE_SCHEMA_VERSION};
         COMMIT;`);
     }
     const ddl = this.database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'payloads'").get() as { sql: string } | undefined;
-    if (ddl?.sql !== `CREATE TABLE payloads ${PAYLOADS_SHAPE}`) {
+    const meta = this.database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() as { sql: string } | undefined;
+    if (ddl?.sql !== `CREATE TABLE payloads ${PAYLOADS_SHAPE}` || meta?.sql !== `CREATE TABLE meta ${META_SHAPE}`) {
       throw new WebConsoleError("storage_corrupt", "Tool payload store has an invalid shape.", 500);
     }
+  }
+
+  /**
+   * Pair this file with the main database's sealing key. The first open
+   * records the key's fingerprint; every later open must present the same
+   * key, so a `state.sqlite` restored from another backup (a different,
+   * well-formed key) is refused instead of silently trusting nothing.
+   */
+  bindKeyFingerprint(fingerprint: string, options: { readonly replace: boolean }): "matched" | "mismatched" {
+    return this.write(() => {
+      // `replace` only when the main database names no body: nothing sealed
+      // under the old key survives, so its bodies are plain orphans.
+      this.database.prepare(`INSERT INTO meta (key, value) VALUES ('seal_key_fingerprint', ?)
+        ON CONFLICT(key) DO ${options.replace ? "UPDATE SET value = excluded.value" : "NOTHING"}`).run(fingerprint);
+      const stored = (this.database.prepare("SELECT value FROM meta WHERE key = 'seal_key_fingerprint'").get() as { value: string }).value;
+      return stored === fingerprint ? "matched" : "mismatched";
+    });
+  }
+
+  /**
+   * Start a garbage-collection batch: a new, durable mark generation. Marks
+   * stamped with it can only be deleted by a LATER batch.
+   */
+  nextMarkEpoch(): number {
+    return this.write(() => {
+      this.database.prepare(`INSERT INTO meta (key, value) VALUES ('gc_epoch', '1')
+        ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`).run();
+      return Number((this.database.prepare("SELECT value FROM meta WHERE key = 'gc_epoch'").get() as { value: string }).value);
+    });
   }
 
   has(digest: string): boolean {
@@ -120,7 +158,7 @@ export class ToolPayloadStore {
    */
   putMany(bodies: ReadonlyMap<string, string>, now: string): number {
     if (bodies.size === 0) return 0;
-    const reuse = this.database.prepare("UPDATE payloads SET last_used_at = ?, unreferenced_since = NULL WHERE digest = ?");
+    const reuse = this.database.prepare("UPDATE payloads SET last_used_at = ?, unreferenced_since = NULL, mark_epoch = NULL WHERE digest = ?");
     const insert = this.database.prepare(`INSERT INTO payloads (digest, encoding, chars, stored_bytes, body, created_at, last_used_at)
       VALUES (?, 'gzip', ?, ?, ?, ?, ?)`);
     return this.write(() => {
@@ -140,7 +178,7 @@ export class ToolPayloadStore {
    * Returns the digests that are not stored at all.
    */
   touch(digests: Iterable<string>, now: string): string[] {
-    const reuse = this.database.prepare("UPDATE payloads SET last_used_at = ?, unreferenced_since = NULL WHERE digest = ?");
+    const reuse = this.database.prepare("UPDATE payloads SET last_used_at = ?, unreferenced_since = NULL, mark_epoch = NULL WHERE digest = ?");
     return this.write(() => [...digests].filter((digest) => Number(reuse.run(now, digest).changes) === 0));
   }
 
@@ -160,36 +198,41 @@ export class ToolPayloadStore {
     }
   }
 
-  /** One page of the garbage-collection walk, in digest order after `after`. */
-  scan(after: string, limit: number): Array<{ readonly digest: string; readonly unreferencedSince: string | null }> {
-    return (this.database.prepare(`SELECT digest, unreferenced_since FROM payloads WHERE digest > ?
-      ORDER BY digest LIMIT ?`).all(after, limit) as Array<{ digest: string; unreferenced_since: string | null }>)
-      .map((row) => ({ digest: row.digest, unreferencedSince: row.unreferenced_since }));
+  /** One page of the garbage-collection walk, in digest order after `after` (an index-only read). */
+  scan(after: string, limit: number): Array<{ readonly digest: string; readonly unreferencedSince: string | null; readonly markEpoch: number | null }> {
+    return (this.database.prepare(`SELECT digest, unreferenced_since, mark_epoch FROM payloads WHERE digest > ?
+      ORDER BY digest LIMIT ?`).all(after, limit) as Array<{ digest: string; unreferenced_since: string | null; mark_epoch: number | null }>)
+      .map((row) => ({ digest: row.digest, unreferencedSince: row.unreferenced_since, markEpoch: row.mark_epoch === null ? null : Number(row.mark_epoch) }));
   }
 
   /**
    * Apply one garbage-collection decision batch atomically: clear the mark of
-   * bodies found referenced, mark newly unreferenced ones, then delete those
-   * whose mark is at or before `deleteMarkedBefore`. The delete re-checks the
-   * mark, so a body reused (and so unmarked) since the scan survives.
+   * bodies found referenced, mark newly unreferenced ones with `epoch`, and
+   * delete the listed bodies only if each still carries EXACTLY the mark it
+   * was scanned with. A reuse since the scan clears the mark, so that body
+   * survives; a mark from this batch can never be listed.
    */
   collect(input: {
     readonly referenced: readonly string[];
     readonly unreferenced: readonly string[];
     readonly now: string;
-    readonly deleteMarkedBefore?: string;
+    readonly epoch: number;
+    readonly delete?: ReadonlyArray<{ readonly digest: string; readonly markEpoch: number }>;
   }): { readonly marked: number; readonly deleted: number } {
     return this.write(() => {
       if (input.referenced.length > 0) {
-        this.database.prepare(`UPDATE payloads SET unreferenced_since = NULL
+        this.database.prepare(`UPDATE payloads SET unreferenced_since = NULL, mark_epoch = NULL
           WHERE digest IN (SELECT value FROM json_each(?)) AND unreferenced_since IS NOT NULL`).run(JSON.stringify(input.referenced));
       }
-      if (input.unreferenced.length === 0) return { marked: 0, deleted: 0 };
-      const marked = Number(this.database.prepare(`UPDATE payloads SET unreferenced_since = ?
-        WHERE digest IN (SELECT value FROM json_each(?)) AND unreferenced_since IS NULL`).run(input.now, JSON.stringify(input.unreferenced)).changes);
-      const deleted = input.deleteMarkedBefore === undefined ? 0 : Number(this.database.prepare(`DELETE FROM payloads
-        WHERE digest IN (SELECT value FROM json_each(?)) AND unreferenced_since IS NOT NULL AND unreferenced_since <= ?`)
-        .run(JSON.stringify(input.unreferenced), input.deleteMarkedBefore).changes);
+      let deleted = 0;
+      const remove = this.database.prepare("DELETE FROM payloads WHERE digest = ? AND mark_epoch = ? AND mark_epoch < ?");
+      for (const candidate of input.delete ?? []) {
+        deleted += Number(remove.run(candidate.digest, candidate.markEpoch, input.epoch).changes);
+      }
+      const marked = input.unreferenced.length === 0 ? 0 : Number(this.database.prepare(`UPDATE payloads
+        SET unreferenced_since = ?, mark_epoch = ?
+        WHERE digest IN (SELECT value FROM json_each(?)) AND unreferenced_since IS NULL`)
+        .run(input.now, input.epoch, JSON.stringify(input.unreferenced)).changes);
       return { marked, deleted };
     });
   }
@@ -206,9 +249,10 @@ export class ToolPayloadStore {
     }
   }
 
-  /** Return free pages to the filesystem without copying the file. */
-  incrementalVacuum(): void {
-    this.database.exec("PRAGMA incremental_vacuum;");
+  /** Return free pages to the filesystem without copying the file; `pages` caps the work. */
+  incrementalVacuum(pages?: number): void {
+    if (pages === undefined) this.database.exec("PRAGMA incremental_vacuum;");
+    else this.database.exec(`PRAGMA incremental_vacuum(${String(Math.max(1, Math.floor(pages)))});`);
   }
 
   checkpoint(): void {

@@ -107,10 +107,10 @@ describe("tool payload storage", () => {
     const raw = new DatabaseSync(join(stateDir, "state.sqlite"));
     raw.exec("PRAGMA foreign_keys = ON");
     raw.prepare("DELETE FROM messages WHERE id = ?").run(ids[0]!);
-    expect(reopened.collectToolPayloadGarbage({ graceMs: 0 }).deleted).toBe(0);
+    expect(reopened.collectToolPayloadGarbage({ graceMs: 0, untilDone: true }).deleted).toBe(0);
     raw.prepare("DELETE FROM messages WHERE id = ?").run(ids[2]!);
     raw.close();
-    expect(reopened.collectToolPayloadGarbage({ graceMs: 0 }).deleted).toBe(1);
+    expect(reopened.collectToolPayloadGarbage({ graceMs: 0, untilDone: true }).deleted).toBe(1);
     expect(reopened.toolPayloadStats()).toMatchObject({ bodies: 0, references: 0 });
     reopened.close();
   });
@@ -326,6 +326,130 @@ describe("tool payload storage hardening", () => {
       expect(read()).toContain("Readable prose for Morgan.");
       expect(read()).not.toContain("hhhh");
     } finally {
+      reopened.close();
+    }
+  });
+});
+
+function setKey(stateDir: string, value: string | undefined): void {
+  const raw = new DatabaseSync(join(stateDir, "state.sqlite"));
+  if (value === undefined) raw.prepare("DELETE FROM settings WHERE key = 'tool_payload_seal_key_v1'").run();
+  else raw.prepare("UPDATE settings SET value = ? WHERE key = 'tool_payload_seal_key_v1'").run(value);
+  raw.close();
+}
+
+describe("tool payload sealing key", () => {
+  async function backfilled(): Promise<{ stateDir: string; ids: string[] }> {
+    const { store, stateDir, ids } = await storeWithMessages(1);
+    store.close();
+    writeLegacyParts(stateDir, ids[0]!, legacyParts());
+    const reopened = await WebStore.open({ stateDir });
+    reopened.backfillToolPayloads();
+    reopened.close();
+    return { stateDir, ids };
+  }
+
+  it("refuses to open references whose key is missing or malformed, naming a partial restore", async () => {
+    for (const damage of [undefined, "not-a-key"]) {
+      const { stateDir } = await backfilled();
+      setKey(stateDir, damage);
+      await expect(WebStore.open({ stateDir })).rejects.toMatchObject({
+        code: "storage_restore_incomplete",
+        message: expect.stringMatching(damage === undefined ? /key is missing.*same backup/su : /key is malformed.*same backup/su),
+      });
+    }
+  });
+
+  it("refuses a well-formed key that does not belong with the payload file", async () => {
+    const { stateDir } = await backfilled();
+    setKey(stateDir, Buffer.alloc(32, 9).toString("base64url"));
+    await expect(WebStore.open({ stateDir })).rejects.toMatchObject({
+      code: "storage_restore_incomplete",
+      message: expect.stringContaining("does not match tool-payloads.sqlite"),
+    });
+  });
+
+  it("opens a matched restore of both files and hydrates its references", async () => {
+    const { stateDir, ids } = await backfilled();
+    const root = await temporaryRoot();
+    cleanup.push(root);
+    const restored = join(root, "state");
+    const fresh = await WebStore.open({ stateDir: restored });
+    fresh.close();
+    const { copyFile } = await import("node:fs/promises");
+    for (const name of ["state.sqlite", "tool-payloads.sqlite"]) {
+      for (const suffix of ["-wal", "-shm"]) await rm(join(restored, `${name}${suffix}`), { force: true });
+      await copyFile(join(stateDir, name), join(restored, name));
+    }
+    const store = await WebStore.open({ stateDir: restored });
+    try {
+      const message = store.getMessage(ids[0]!)!;
+      expect(store.hydrateToolPayloads(ids[0]!, message.parts[1]!)).toMatchObject({ result: bashOutput });
+    } finally {
+      store.close();
+    }
+  });
+
+  it("makes a key when none exists and nothing is sealed, and keeps the winner", async () => {
+    const { store, stateDir } = await storeWithMessages(1);
+    store.close();
+    setKey(stateDir, undefined);
+    const first = await WebStore.open({ stateDir });
+    first.close();
+    const raw = new DatabaseSync(join(stateDir, "state.sqlite"));
+    const key = (raw.prepare("SELECT value FROM settings WHERE key = 'tool_payload_seal_key_v1'").get() as { value: string }).value;
+    raw.close();
+    expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    const second = await WebStore.open({ stateDir });
+    second.close();
+    const again = new DatabaseSync(join(stateDir, "state.sqlite"));
+    expect(again.prepare("SELECT value FROM settings WHERE key = 'tool_payload_seal_key_v1'").get()).toEqual({ value: key });
+    again.close();
+  });
+});
+
+describe("tool payload collection ordering", () => {
+  it("never deletes a mark in the batch that made it, even when the clock moves backwards", async () => {
+    const { store, stateDir, ids } = await storeWithMessages(1);
+    store.close();
+    writeLegacyParts(stateDir, ids[0]!, legacyParts());
+    const clock = clockAt("2026-03-01T00:00:00.000Z");
+    const reopened = await WebStore.open({ stateDir, clock: clock.now });
+    try {
+      reopened.backfillToolPayloads();
+      deleteMessage(stateDir, ids[0]!);
+      // The clock jumps far back: a fresh mark looks older than any cutoff.
+      clock.set("2025-01-01T00:00:00.000Z");
+      expect(reopened.collectToolPayloadGarbage({ graceMs: 0 })).toMatchObject({ marked: 1, deleted: 0 });
+      // Only a later batch, after its own completed checkpoint, may delete it.
+      expect(reopened.collectToolPayloadGarbage({ graceMs: 0 })).toMatchObject({ deleted: 1, durable: true });
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("lets a partial checkpoint (a reader pinning WAL frames) authorize nothing", async () => {
+    const { store, stateDir, ids } = await storeWithMessages(2);
+    store.close();
+    writeLegacyParts(stateDir, ids[0]!, legacyParts());
+    const clock = clockAt("2026-03-01T00:00:00.000Z");
+    const reopened = await WebStore.open({ stateDir, clock: clock.now });
+    const reader = new DatabaseSync(join(stateDir, "state.sqlite"));
+    try {
+      reopened.backfillToolPayloads();
+      deleteMessage(stateDir, ids[0]!);
+      expect(reopened.collectToolPayloadGarbage()).toMatchObject({ marked: 1, deleted: 0 });
+      clock.set("2026-03-03T00:00:00.000Z");
+      // A reader holds a snapshot, then a later commit adds WAL frames it pins.
+      reader.exec("BEGIN");
+      reader.prepare("SELECT count(*) FROM messages").get();
+      writeLegacyParts(stateDir, ids[1]!, [{ type: "text", text: "a later write" }]);
+      expect(reopened.collectToolPayloadGarbage()).toMatchObject({ deleted: 0, durable: false });
+      reader.exec("COMMIT");
+      expect(reopened.collectToolPayloadGarbage()).toMatchObject({ deleted: 1, durable: true });
+    } finally {
+      if (reader.isTransaction) reader.exec("ROLLBACK");
+      reader.close();
       reopened.close();
     }
   });

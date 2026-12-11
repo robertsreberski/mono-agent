@@ -70,26 +70,36 @@ describe("ToolPayloadStore", () => {
     expect(() => ToolPayloadStore.open(path)).toThrow(expect.objectContaining({ code: "unsupported_storage_schema" }));
   });
 
-  it("marks before it deletes, and a reuse clears the mark so the body survives", async () => {
+  it("deletes only marks from an earlier epoch that are still exactly as scanned", async () => {
     const store = ToolPayloadStore.open(await storePath());
     const [kept, reused, orphan] = ["kept-", "reused-", "orphan-"].map((prefix) => prefix.repeat(2_000));
     store.putMany(new Map([kept!, reused!, orphan!].map((text) => [sha(text), text])), "2026-01-01T00:00:00.000Z");
     const all = [kept!, reused!, orphan!].map(sha);
-    // First pass: nothing is deleted, unreferenced bodies are only marked.
-    expect(store.collect({ referenced: [sha(kept!)], unreferenced: [sha(reused!), sha(orphan!)], now: "2026-01-02T00:00:00.000Z" }))
+    const first = store.nextMarkEpoch();
+    expect(store.collect({ referenced: [sha(kept!)], unreferenced: [sha(reused!), sha(orphan!)], now: "2026-01-02T00:00:00.000Z", epoch: first }))
       .toEqual({ marked: 2, deleted: 0 });
-    expect(store.scan("", 10).map((row) => row.unreferencedSince)).toHaveLength(3);
-    // A writer reuses one marked body before the next pass.
+    const marks = store.scan("", 10).filter((row) => row.markEpoch !== null).map((row) => ({ digest: row.digest, markEpoch: row.markEpoch! }));
+    // A mark can never be deleted in the batch (epoch) that made it.
+    expect(store.collect({ referenced: [], unreferenced: [], now: "2026-01-02T00:00:00.000Z", epoch: first, delete: marks }).deleted).toBe(0);
+    // A writer reuses one marked body before the next batch.
     store.putMany(new Map([[sha(reused!), reused!]]), "2026-01-03T00:00:00.000Z");
-    const second = store.collect({
-      referenced: [sha(kept!)], unreferenced: [sha(reused!), sha(orphan!)], now: "2026-01-04T00:00:00.000Z",
-      deleteMarkedBefore: "2026-01-03T12:00:00.000Z",
-    });
-    // The reused body was re-marked at 01-04, after the cutoff, so it stays.
-    expect(second).toEqual({ marked: 1, deleted: 1 });
+    const second = store.nextMarkEpoch();
+    expect(second).toBeGreaterThan(first);
+    const outcome = store.collect({ referenced: [sha(kept!)], unreferenced: [sha(reused!), sha(orphan!)], now: "2026-01-04T00:00:00.000Z", epoch: second, delete: marks });
+    // The reused body lost the scanned mark, so it is re-marked, not deleted.
+    expect(outcome).toEqual({ marked: 1, deleted: 1 });
     expect(new Set(store.digests())).toEqual(new Set(all.filter((digest) => digest !== sha(orphan!))));
     expect(store.touch([sha(orphan!), sha(kept!)], "2026-01-05T00:00:00.000Z")).toEqual([sha(orphan!)]);
-    store.incrementalVacuum();
+    store.incrementalVacuum(16);
+    store.close();
+  });
+
+  it("binds the sealing key fingerprint and reports a different key", async () => {
+    const store = ToolPayloadStore.open(await storePath());
+    expect(store.bindKeyFingerprint("a".repeat(64), { replace: false })).toBe("matched");
+    expect(store.bindKeyFingerprint("a".repeat(64), { replace: false })).toBe("matched");
+    expect(store.bindKeyFingerprint("b".repeat(64), { replace: false })).toBe("mismatched");
+    expect(store.bindKeyFingerprint("b".repeat(64), { replace: true })).toBe("matched");
     store.close();
   });
 

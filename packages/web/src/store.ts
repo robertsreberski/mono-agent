@@ -7,6 +7,7 @@ import type { WebCancelOrigin } from "./contracts.js";
 import { agentLogoUrl, type AgentLogo } from "./agent-logo.js";
 import { CONSOLE_READ_TOOL_NAMES, executeConsoleTool, type ConsoleToolScope, type ConsoleToolOperation, type ConsoleToolCommit } from "./console-tools.js";
 import { createECDH, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { statSync } from "node:fs";
 import { chmod, lstat, readdir, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -692,6 +693,11 @@ export const WEB_SEARCH_HIGHLIGHT_CLOSE = "\u0003";
  * prefix `*` so typing narrows results as you go. Tokens are ANDed: adding a
  * word should cut the result list, not grow it.
  */
+/** Freed payload pages returned per online collection call; offline compaction returns them all. */
+const TOOL_PAYLOAD_ONLINE_VACUUM_PAGES = 256;
+/** Above this, an online collection tick skips the checkpoint (and so deletes nothing) rather than copy a large WAL. */
+const TOOL_PAYLOAD_ONLINE_CHECKPOINT_MAX_WAL_BYTES = 64 * 1024 * 1024;
+
 export function messageSearchMatchExpression(raw: string): string | undefined {
   const tokens = raw.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   return tokens.length === 0 ? undefined : tokens.map((token) => `"${token}"*`).join(" ");
@@ -1213,34 +1219,66 @@ export class WebStore {
   private async openToolPayloads(): Promise<void> {
     const path = this.paths.toolPayloadDatabase;
     const existing = await lstat(path).catch(() => undefined);
-    if (existing === undefined
-      && this.database.prepare("SELECT 1 FROM tool_payload_refs LIMIT 1").get() !== undefined) {
+    const hasRefs = (): boolean => this.database.prepare("SELECT 1 FROM tool_payload_refs LIMIT 1").get() !== undefined;
+    if (existing === undefined && hasRefs()) {
       throw new WebConsoleError(
         "storage_corrupt",
         "Web state references stored tool payloads, but tool-payloads.sqlite is missing.",
         500,
       );
     }
-    this.toolPayloadKey = this.ensureToolPayloadKey();
-    this.toolPayloads = ToolPayloadStore.open(path);
+    const { key, referenced } = this.ensureToolPayloadKey();
+    const payloads = ToolPayloadStore.open(path);
+    try {
+      if (payloads.bindKeyFingerprint(toolPayloadKeyFingerprint(key), { replace: !referenced }) === "mismatched") {
+        throw toolPayloadRestoreIncomplete(
+          "The tool payload key in state.sqlite does not match tool-payloads.sqlite.",
+        );
+      }
+    } catch (error) {
+      payloads.close();
+      throw error;
+    }
+    this.toolPayloadKey = key;
+    this.toolPayloads = payloads;
   }
 
   /**
    * The key that seals references to this database's messages. Kept in the
-   * same file as the references it vouches for, so a restore, a compaction or
-   * a reset always moves them together; it never leaves the server.
+   * same file as the references it vouches for, so a whole-file backup, a
+   * compaction or a reset always moves them together; it never leaves the
+   * server.
+   *
+   * A key is created only while no reference exists. References without a
+   * well-formed key mean a partial restore: every stored reference would
+   * otherwise read as a literal object, so the store refuses to open and
+   * says so. Read, check and create happen in one write transaction, and a
+   * racing creator's key wins through the conflict clause.
    */
-  private ensureToolPayloadKey(): Buffer {
-    const existing = this.database.prepare("SELECT value FROM settings WHERE key = 'tool_payload_seal_key_v1'")
-      .get() as unknown as { value: string } | undefined;
-    const value = existing?.value ?? randomBytes(32).toString("base64url");
-    if (!/^[A-Za-z0-9_-]{43}$/u.test(value)) {
-      throw new WebConsoleError("storage_corrupt", "The stored tool payload key is invalid.", 500);
-    }
-    if (existing === undefined) {
-      this.database.prepare("INSERT INTO settings (key, value) VALUES ('tool_payload_seal_key_v1', ?)").run(value);
-    }
-    return Buffer.from(value, "base64url");
+  private ensureToolPayloadKey(): { readonly key: Buffer; readonly referenced: boolean } {
+    const valid = (value: string | undefined): value is string => value !== undefined && /^[A-Za-z0-9_-]{43}$/u.test(value);
+    const read = (): string | undefined => (this.database.prepare("SELECT value FROM settings WHERE key = 'tool_payload_seal_key_v1'")
+      .get() as unknown as { value: string } | undefined)?.value;
+    return this.transaction(() => {
+      const referenced = this.database.prepare("SELECT 1 FROM tool_payload_refs LIMIT 1").get() !== undefined;
+      let value = read();
+      if (!valid(value)) {
+        if (referenced) {
+          throw toolPayloadRestoreIncomplete(
+            value === undefined
+              ? "Web state references stored tool payloads, but its tool payload key is missing."
+              : "Web state references stored tool payloads, but its tool payload key is malformed.",
+          );
+        }
+        // Nothing is sealed yet, so a missing or malformed key can be (re)made.
+        this.database.prepare(`INSERT INTO settings (key, value) VALUES ('tool_payload_seal_key_v1', ?)
+          ON CONFLICT(key) DO ${value === undefined ? "NOTHING" : "UPDATE SET value = excluded.value"}`)
+          .run(randomBytes(32).toString("base64url"));
+        value = read();
+        if (!valid(value)) throw new WebConsoleError("storage_corrupt", "The stored tool payload key is invalid.", 500);
+      }
+      return { key: Buffer.from(value, "base64url"), referenced };
+    });
   }
 
   private payloadStore(): ToolPayloadStore {
@@ -1403,20 +1441,26 @@ export class WebStore {
    * Collect bodies no reference names, a bounded slice at a time.
    *
    * Two-phase, so the grace period runs from when a body was FOUND
-   * unreferenced (or last reused), never from when it was created: the first
-   * pass that sees a body unreferenced only marks it; a later pass deletes it
-   * if it is still marked, the mark is older than `graceMs`, and the mark
-   * predates a main-database checkpoint that completed at the start of this
-   * batch -- so the reference removals that made it unreferenced are durable
-   * before the body goes. If that checkpoint cannot complete, the batch only
-   * marks. Every batch reads the references and deletes bodies while holding
-   * the main database's write lock; a writer reusing a body clears its mark
-   * first, so neither another connection nor a crash can strand a reference.
+   * unreferenced (or last reused), never from when it was created. Every
+   * batch starts a new durable mark generation (epoch) and then a main-
+   * database checkpoint:
+   *  - a body found unreferenced is only MARKED, with this batch's epoch;
+   *  - a body is deleted only if it is still unreferenced (an indexed
+   *    `EXISTS`, under the main write lock), still carries exactly the mark it
+   *    was scanned with, that mark is from an EARLIER batch, the mark is older
+   *    than `graceMs`, and this batch's checkpoint copied the whole WAL.
+   * The earlier batch observed "unreferenced" before this batch's checkpoint,
+   * so the reference removals behind the mark are durable before the body
+   * goes -- by ordering, not by wall-clock time. A partial or skipped
+   * checkpoint (a reader pinning frames, a WAL too large to checkpoint on the
+   * request path) authorizes nothing: that batch only marks and unmarks. A
+   * writer reusing a body clears its mark first.
    *
-   * Online callers get at most `maxBodies` examined per call and resume from
-   * a cursor on the next. `untilDone` walks every body (offline compaction);
-   * with `graceMs: 0` it also deletes in the same pass -- only safe while the
-   * service lease excludes every other writer.
+   * Online callers get at most `maxBodies` examined, and at most a few hundred
+   * freed pages returned, per call; the walk resumes from a cursor.
+   * `untilDone` (offline compaction, under the service lease) walks every
+   * body and, with `graceMs: 0`, makes a second pass so marks from the first
+   * can be collected; it also reclaims every free page.
    *
    * Expiry of referenced bodies is deliberately not implemented here.
    */
@@ -1428,58 +1472,74 @@ export class WebStore {
     const store = this.payloadStore();
     const graceMs = options.graceMs ?? 24 * 60 * 60 * 1_000;
     const batchSize = 256;
-    const maxBodies = options.untilDone === true ? Number.POSITIVE_INFINITY : options.maxBodies ?? 512;
-    const referencedQuery = this.database.prepare(
-      "SELECT DISTINCT digest FROM tool_payload_refs WHERE digest IN (SELECT value FROM json_each(?))",
-    );
-    if (options.untilDone === true) this.toolPayloadGcCursor = "";
+    const untilDone = options.untilDone === true;
+    const maxBodies = untilDone ? Number.POSITIVE_INFINITY : options.maxBodies ?? 512;
+    const exists = this.database.prepare("SELECT EXISTS (SELECT 1 FROM tool_payload_refs WHERE digest = ?) AS referenced");
+    let cycles = untilDone ? (graceMs === 0 ? 2 : 1) : 1;
+    if (untilDone) this.toolPayloadGcCursor = "";
     let scanned = 0;
     let marked = 0;
     let deleted = 0;
     let durable = true;
-    while (scanned < maxBodies) {
-      const checkpointAt = this.now();
-      const batchDurable = this.checkpointMainDatabase();
+    while (scanned < maxBodies && cycles > 0) {
+      const epoch = store.nextMarkEpoch();
+      const batchDurable = this.checkpointMainDatabase(untilDone);
       durable &&= batchDurable;
       const now = this.now();
       const graceCutoff = new Date(this.clock().getTime() - graceMs).toISOString();
-      const cutoff = !batchDurable ? undefined
-        : graceMs === 0 ? now : (graceCutoff < checkpointAt ? graceCutoff : checkpointAt);
-      const rows = store.scan(this.toolPayloadGcCursor, Math.min(batchSize, maxBodies - scanned));
-      if (rows.length === 0) {
-        this.toolPayloadGcCursor = "";
-        break;
-      }
+      const limit = Math.min(batchSize, maxBodies - scanned);
+      const rows = store.scan(this.toolPayloadGcCursor, limit);
       this.transaction(() => {
-        const digests = rows.map((row) => row.digest);
-        const referenced = new Set((referencedQuery.all(JSON.stringify(digests)) as Array<{ digest: string }>).map((row) => row.digest));
-        const outcome = store.collect({
-          referenced: digests.filter((digest) => referenced.has(digest)),
-          unreferenced: digests.filter((digest) => !referenced.has(digest)),
-          now,
-          ...(cutoff === undefined ? {} : { deleteMarkedBefore: cutoff }),
-        });
+        const referenced: string[] = [];
+        const unreferenced: string[] = [];
+        const removable: Array<{ digest: string; markEpoch: number }> = [];
+        for (const row of rows) {
+          if (Number((exists.get(row.digest) as { referenced: number }).referenced) === 1) {
+            referenced.push(row.digest);
+            continue;
+          }
+          unreferenced.push(row.digest);
+          if (batchDurable && row.markEpoch !== null && row.markEpoch < epoch
+            && row.unreferencedSince !== null && row.unreferencedSince <= graceCutoff) {
+            removable.push({ digest: row.digest, markEpoch: row.markEpoch });
+          }
+        }
+        const outcome = store.collect({ referenced, unreferenced, now, epoch, delete: removable });
         marked += outcome.marked;
         deleted += outcome.deleted;
       });
       scanned += rows.length;
-      this.toolPayloadGcCursor = rows.at(-1)!.digest;
-      if (rows.length < batchSize && scanned < maxBodies) {
+      if (rows.length < limit) {
+        // End of the walk: wrap, and (offline) start the confirming cycle.
         this.toolPayloadGcCursor = "";
-        break;
+        cycles -= 1;
+        if (!untilDone) break;
+      } else {
+        this.toolPayloadGcCursor = rows.at(-1)!.digest;
       }
     }
-    if (deleted > 0) store.incrementalVacuum();
+    if (deleted > 0) store.incrementalVacuum(untilDone ? undefined : TOOL_PAYLOAD_ONLINE_VACUUM_PAGES);
     return { scanned, marked, deleted, durable };
   }
 
   /**
    * Make every committed main-database transaction durable: a passive
    * checkpoint that copies the whole WAL syncs it and the database file.
-   * `false` when it could not (an open transaction, a reader pinning frames).
+   * `false` -- authorizing no deletion -- when it could not: an open
+   * transaction, a reader pinning frames (a partial checkpoint), or, online,
+   * a WAL too large to copy on the request path.
    */
-  private checkpointMainDatabase(): boolean {
+  private checkpointMainDatabase(offline: boolean): boolean {
     if (this.database.isTransaction) return false;
+    if (!offline) {
+      let walBytes = 0;
+      try {
+        walBytes = statSync(`${this.paths.database}-wal`).size;
+      } catch {
+        walBytes = 0;
+      }
+      if (walBytes > TOOL_PAYLOAD_ONLINE_CHECKPOINT_MAX_WAL_BYTES) return false;
+    }
     try {
       const result = this.database.prepare("PRAGMA wal_checkpoint(PASSIVE)").get() as { busy: number; log: number; checkpointed: number } | undefined;
       return result !== undefined && Number(result.busy) === 0 && Number(result.log) === Number(result.checkpointed);
@@ -11069,4 +11129,18 @@ interface UsageRollupRow {
 
 function usageRangeTooLarge(): WebConsoleError {
   return new WebConsoleError("usage_range_too_large", "This usage range is too large. Choose a shorter range.", 413);
+}
+
+/** A partial restore: the references, their key and their bodies must come back together. */
+function toolPayloadRestoreIncomplete(cause: string): WebConsoleError {
+  return new WebConsoleError(
+    "storage_restore_incomplete",
+    `${cause} Restore state.sqlite and tool-payloads.sqlite together from the same backup.`,
+    500,
+  );
+}
+
+/** Identifies the sealing key without revealing it; recorded in the payload file. */
+function toolPayloadKeyFingerprint(key: Buffer): string {
+  return createHash("sha256").update("mono-tool-payload-key-v1\0").update(key).digest("hex");
 }

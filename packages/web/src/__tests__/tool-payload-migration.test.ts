@@ -198,13 +198,13 @@ describe("v46 → v47 tool payload migration", () => {
       const sharedDigest = sha(fixture.bodies.shared);
       final.patchThread(fixture.threads.b, { archived: true });
       await final.deleteArchivedThread(fixture.threads.b);
-      final.collectToolPayloadGarbage({ graceMs: 0 });
+      final.collectToolPayloadGarbage({ graceMs: 0, untilDone: true });
       const sharedRef = JSON.parse(stored("sharedA"))[1].result;
       expect(final.hydrateToolPayloads(fixture.messages.sharedA, { type: "tool-call", toolCallId: "probe", toolName: "Bash", status: "complete",
         result: sharedRef })).toMatchObject({ result: fixture.bodies.shared });
       final.patchThread(fixture.threads.a, { archived: true });
       await final.deleteArchivedThread(fixture.threads.a);
-      expect(final.collectToolPayloadGarbage({ graceMs: 0 }).deleted).toBeGreaterThan(0);
+      expect(final.collectToolPayloadGarbage({ graceMs: 0, untilDone: true }).deleted).toBeGreaterThan(0);
       expect(final.toolPayloadStats()).toMatchObject({ bodies: 0, references: 0 });
       expect(sharedRef.digest).toBe(sharedDigest);
       expect(() => final.hydrateToolPayloads(fixture.messages.sharedA, { type: "tool-call", toolCallId: "probe", toolName: "Bash", status: "complete",

@@ -2728,6 +2728,48 @@ describe("web HTTP server", () => {
     }
   });
 
+  it("retries the background backfill after a rejected free-space probe and then finishes it", async () => {
+    const first = await start();
+    const threadId = await createThread(first.baseUrl, "agent-one");
+    const message = wireMessages(await settleTurn(first.baseUrl, threadId, "go")).at(-1)!;
+    await first.handle.stop();
+    const database = join(first.root, "state", "state.sqlite");
+    const legacy = "legacy synthetic output\n".repeat(1_000);
+    const raw = new DatabaseSync(database);
+    raw.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(JSON.stringify([
+      { type: "text", text: "answer" },
+      { type: "tool-call", toolCallId: "legacy", toolName: "Bash", status: "complete", result: legacy },
+    ]), message.id);
+    raw.close();
+    let probes = 0;
+    const warnings: string[] = [];
+    const handle = await startWebServer({
+      port: 0, stateDir: join(first.root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
+      discoverImpl: async () => [fakeDiscoveredAgent()], fetchImpl: operatorFetch(),
+      toolPayloadBackfillIntervalMs: 5,
+      freeSpaceImpl: async () => {
+        probes += 1;
+        if (probes === 1) throw Object.assign(new Error("statfs failed"), { code: "EIO" });
+        return Number.MAX_SAFE_INTEGER;
+      },
+      logger: { warn: (text: string) => { warnings.push(text); } },
+    });
+    servers.push(handle);
+    const state = () => {
+      const read = new DatabaseSync(database, { readOnly: true });
+      try {
+        return read.prepare("SELECT completed_at, (SELECT parts_json FROM messages WHERE id = ?) AS parts FROM tool_payload_backfill").get(message.id) as { completed_at: string | null; parts: string };
+      } finally { read.close(); }
+    };
+    for (let attempt = 0; attempt < 400 && state().completed_at === null; attempt += 1) {
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+    }
+    expect(probes).toBeGreaterThan(1);
+    expect(warnings).toContain("Tool payload backfill batch failed; retrying.");
+    expect(state().completed_at).not.toBeNull();
+    expect(state().parts).toContain("$monoToolPayload");
+  });
+
   it("keeps large settled tool payloads out of parts_json and fails loudly when a body is lost", async () => {
     const { baseUrl, root } = await start({ fetchImpl: toolHeavyAgentFetch() });
     const threadId = await createThread(baseUrl, "agent-one");
