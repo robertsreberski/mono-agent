@@ -1,6 +1,7 @@
 import { historyCallScope } from "./continuity-e2-history.mjs";
 import { createHash } from "node:crypto";
 import { parseConversationHistoryText } from "./continuity-observation-retrieval.mjs";
+import { previewWebToolPayloadPart } from "./continuity-observation-tool-payload.mjs";
 import { MAX_ROW_BYTES, fail, object, time, jsonLines } from "./continuity-observation-input.mjs";
 
 export const REASONS = ["model_change", "legacy_unbound_model", "detached_context", "idle_timeout", "rollover", "cancelled", "resume", "continuation", "proactive", "cancelled_turn_reseed", "failed_turn_reseed", "cancelled_turn_resume", "failed_turn_resume", "unknown"];
@@ -22,7 +23,7 @@ export function parseParts(row) {
   try {
     const parts = JSON.parse(row.parts_json);
     if (!Array.isArray(parts) || parts.length > MAX_TURN_EVENTS) return { parts: [], invalid: 1, oversized: 0 };
-    return { parts, invalid: 0, oversized: 0 };
+    return { parts: parts.map(previewWebToolPayloadPart), invalid: 0, oversized: 0 };
   } catch { return { parts: [], invalid: 1, oversized: 0 }; }
 }
 export function statements(db) {
