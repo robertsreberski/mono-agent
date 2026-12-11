@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.30.1 — Update blockers, listener settings and safer updates (2026-12-11)
+
 - Refine the web console's question card. Choices are calmer selectable tiles
   with one consistent type scale, the custom reply and submit button are sized
   like other console controls, and an incomplete form shows a quiet outline
