@@ -232,6 +232,13 @@ export interface WebReplacementApplyPolicy {
   readonly beforeStop?: () => Promise<void>;
   /** Wait up to this long for the web lifecycle lock (the console's helper holds it during a pass) instead of refusing. */
   readonly lifecycleLockWaitMs?: number;
+  /**
+   * Readiness budget for the replacement (default: the ordinary 15 s). A large
+   * owner state can take longer to open; under this budget the wait still ends
+   * at once when the replacement it saw exits, launchd restarts it under a new
+   * PID, or its label unloads.
+   */
+  readonly readyTimeoutMs?: number;
 }
 
 export type WebReplacementStep =
@@ -240,6 +247,7 @@ export type WebReplacementStep =
   | "published"
   | "helper-bootstrapped"
   | "main-bootstrapped"
+  | "waiting-ready"
   | "ready";
 
 export async function startWebBackground(
@@ -725,10 +733,13 @@ export async function startWebBackground(
       return await fail(`launchctl could not start mono-agent web (exit ${String(bootstrapped.code)})`);
     }
     step("main-bootstrapped");
-    const ready = await waitForWebReady(host, port, launchctl, uid, deps, replacementWriters);
-    if (!ready) {
+    step("waiting-ready");
+    const ready = await waitForWebReady(host, port, launchctl, uid, deps, replacementWriters, apply?.readyTimeoutMs);
+    if (ready !== "ready") {
       stderr.write(ui.hint("Inspect `mono-agent web logs`, then retry `mono-agent web restart`."));
-      return await fail("mono-agent web did not become healthy before the startup timeout");
+      return await fail(ready === "timeout"
+        ? "mono-agent web did not become healthy before the startup timeout"
+        : `mono-agent web stopped before it became healthy: ${ready.stopped}`);
     }
     step("ready");
     await releaseManagedCloneStop(deps.homeDir ?? accountHomeDirectory(), WEB_LAUNCHD_LABEL, cloneGuard)
@@ -1447,6 +1458,14 @@ async function restoreWebPublication(
   }
 }
 
+/**
+ * Wait for the replacement to be loaded, alive and healthy. Without an
+ * explicit budget (ordinary start/restart) this is the fixed 15 s wait. With
+ * one (Apply), the longer wait ends early when the replacement is provably
+ * not the one that will become healthy: its label unloaded, a PID it was seen
+ * running under exited, or launchd now runs it under a different PID (a crash
+ * and respawn). A PID not yet assigned while launchd spawns is not a failure.
+ */
 async function waitForWebReady(
   host: string,
   port: number,
@@ -1454,17 +1473,34 @@ async function waitForWebReady(
   uid: number,
   deps: RunWebCommandDeps,
   writers?: LaunchdWriterHistory,
-): Promise<boolean> {
+  timeoutMs?: number,
+): Promise<"ready" | "timeout" | { readonly stopped: string }> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolvePromise) => setTimeout(resolvePromise, ms)));
   const healthcheck = deps.healthcheck ?? webHealthcheck;
-  const deadline = now() + READY_TIMEOUT_MS;
+  const isAlive = deps.isAlive ?? processIsAlive;
+  const failFast = timeoutMs !== undefined;
+  const deadline = now() + (timeoutMs ?? READY_TIMEOUT_MS);
+  let seenPid: number | undefined;
+  let seenWorkerPid: number | undefined;
   for (;;) {
     const service = await readWebWorker(launchctl, uid, deps);
     writers?.observe(service);
-    if (service.loaded && service.workerPid !== undefined && (deps.isAlive ?? processIsAlive)(service.workerPid)
-      && await healthcheck(healthUrl(host, port))) return true;
-    if (now() >= deadline) return false;
+    if (failFast) {
+      if (!service.loaded) return { stopped: "its LaunchAgent was unloaded" };
+      seenPid ??= service.pid;
+      seenWorkerPid ??= service.workerPid;
+      if ((service.pid !== undefined && service.pid !== seenPid)
+        || (service.workerPid !== undefined && service.workerPid !== seenWorkerPid)) {
+        return { stopped: "launchd restarted it under a new PID (it crashed while starting)" };
+      }
+      if ((seenPid !== undefined && !isAlive(seenPid)) || (seenWorkerPid !== undefined && !isAlive(seenWorkerPid))) {
+        return { stopped: "its process exited while starting" };
+      }
+    }
+    if (service.loaded && service.workerPid !== undefined && isAlive(service.workerPid)
+      && await healthcheck(healthUrl(host, port))) return "ready";
+    if (now() >= deadline) return "timeout";
     await sleep(READY_POLL_MS);
   }
 }

@@ -29,7 +29,7 @@ import {
   UPDATER_LAUNCHD_LABEL,
   updaterPlistInput,
 } from "../service/update/apply-updater.js";
-import { loadedDefinitionEnvironment, replaceWebConsole, webDefinitionIdentity } from "../service/update/apply-runner.js";
+import { APPLY_WEB_READY_TIMEOUT_MS, loadedDefinitionEnvironment, replaceWebConsole, webDefinitionIdentity } from "../service/update/apply-runner.js";
 import { managedWebPaths } from "../service/web/web-maintenance-paths.js";
 import { buildWebLaunchdProgramArguments, WEB_LAUNCHD_LABEL } from "../service/launchd/launchd.js";
 import { installedLauncherFixture } from "./fixtures/installed-launcher.js";
@@ -522,6 +522,41 @@ describe("web console replacement", () => {
     const late = await replaced(deps(after, { restartWeb: async (_options, policy) => { await policy.onMainLaunchBoundary?.(); return 1; } }));
     expect(late.outcome.detail).toContain("previous console was deliberately not restored");
     expect(late.journal.phases.map((phase) => phase.name)).toContain("web:launch-boundary");
+  });
+
+  it("gives the lifecycle the update's readiness budget, so a slow but healthy start ends web:new", async () => {
+    const paths = await runningOperation();
+    let pid = 777;
+    const budgets: (number | undefined)[] = [];
+    const result = await replaced(deps(paths, {
+      webPid: () => pid,
+      // The lifecycle as it behaves: a console healthy 40 s after its launch is ready only within a longer budget.
+      restartWeb: async (_options, policy) => {
+        budgets.push(policy.readyTimeoutMs);
+        await policy.onMainLaunchBoundary?.();
+        pid = 888;
+        return (policy.readyTimeoutMs ?? 15_000) >= 40_000 ? 0 : 1;
+      },
+    }));
+    expect(budgets).toEqual([APPLY_WEB_READY_TIMEOUT_MS]);
+    expect(APPLY_WEB_READY_TIMEOUT_MS).toBe(180_000);
+    expect(result.outcome).toEqual({ ok: true, detail: "replaced" });
+    expect(result.journal.phases.at(-1)?.name).toBe("web:new");
+    expect(result.journal.services).toMatchObject([{ id: "web", state: "new", previousPid: 777, newPid: 888 }]);
+  });
+
+  it("keeps today's failure detail when the lifecycle exits non-zero after the launch boundary", async () => {
+    const paths = await runningOperation();
+    const late = await replaced(deps(paths, {
+      // A console that never became healthy within the budget, or stopped while starting.
+      restartWeb: async (_options, policy) => { await policy.onMainLaunchBoundary?.(); return 1; },
+    }));
+    expect(late.outcome).toEqual({
+      ok: false,
+      detail: "the web lifecycle failed after the replacement may have started (exit 1); the previous console was deliberately not restored and the console may be down. Run `mono-agent update` again to start it on the new build, or `mono-agent web restart`",
+    });
+    expect(late.journal.phases.at(-1)?.name).toBe("web:failed");
+    expect(late.journal.services).toMatchObject([{ id: "web", state: "failed", previousPid: 777, wasRunning: true }]);
   });
 
   it("a main bootstrap refused after the launch boundary is a failure the next update retries, never a success", async () => {
