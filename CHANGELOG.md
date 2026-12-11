@@ -8,6 +8,15 @@
   Work that ends without a final receipt (cancelled, failed or interrupted by a
   restart) still reads as unknown with the priced part known, and an unpriced
   request still makes the total unknown.
+- Fix `mono-agent update` reporting the web console as failed, with "the
+  console may be down", when the new console was only slow to start. An
+  update now waits up to 3 minutes for the replacement console to become
+  healthy, so a console with a large history finishes as updated. A console
+  that exits, is restarted by launchd or is unloaded while starting still
+  fails at once. `mono-agent web restart` keeps its 15-second wait and
+  rollback. The update onto this release still uses the previous updater, so
+  it may report the console as failed once; run Update again to record it
+  as up to date.
 
 ## 0.30.1 — Update blockers, listener settings and safer updates (2026-12-11)
 
