@@ -600,16 +600,14 @@ describe("console host-update adapter", () => {
       const pending = request?.pending === true || (reused !== undefined && reused.key !== state.key);
       state.requests.push(`${kind}:${request?.pending === true ? "pending" : reused === undefined ? "assess" : pending ? "rejected" : "reuse"}`);
       let snapshot: ReadinessSnapshot | undefined;
+      // What the read saw is fixed now; a gate holds it (any kind of read) before it answers.
+      const n = !pending && reused === undefined ? state.assessments += 1 : 0;
+      const key = state.key;
+      const gate = state.gate;
+      state.gate = undefined;
+      if (gate !== undefined) await gate;
       if (!pending) {
-        if (reused !== undefined) snapshot = reused;
-        else {
-          const n = state.assessments += 1;
-          const key = state.key;
-          const gate = state.gate;
-          state.gate = undefined;
-          if (gate !== undefined) await gate;
-          snapshot = { mode: "first-move", key, checkedAt: `2030-01-02T12:00:${String(n).padStart(2, "0")}.000Z`, assessment: { blockers: [] } };
-        }
+        snapshot = reused ?? { mode: "first-move", key, checkedAt: `2030-01-02T12:00:${String(n).padStart(2, "0")}.000Z`, assessment: { blockers: [] } };
       }
       request?.observe?.(snapshot, pending);
       state.answered += 1;
@@ -745,6 +743,66 @@ describe("console host-update adapter", () => {
     queue.flush();
     await expect.poll(() => fake.state.requests.at(-1)).toBe("read:reuse");
     expect(checkedAtOf(await adapter.status())).toBe("2030-01-02T12:00:03.000Z");
+    adapter.stop();
+  });
+
+  it("never returns or publishes a check's readiness that an ended operation made stale; it withholds the offer and assesses again", async () => {
+    const f = fixture();
+    const npmRoot = npmInstall(f);
+    const env = f.env({ packageRoot: npmRoot });
+    const fake = readinessEngine(await readHostUpdateStatus(env));
+    let now = 0;
+    const queue = deferred();
+    const adapter = await started({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer, clock: () => now, defer: queue.defer, engine: fake.engine,
+    });
+    // A manual check samples readiness (#2) and is held; the operation ends meanwhile.
+    let release!: () => void;
+    fake.state.gate = new Promise((resolve) => { release = resolve; });
+    const checking = adapter.check();
+    await expect.poll(() => fake.state.requests).toEqual(["read:assess", "check:assess"]);
+    await writeEndedMove(f, npmRoot);
+    expect(await adapter.operation!()).toMatchObject({ result: "succeeded" });
+    release();
+    // The reply carries no stale readiness and no offer; the published snapshot neither.
+    const reply = await checking;
+    expect(reply.update).toMatchObject({ status: { apply: { available: false, reasons: [{ code: "readiness_pending" }] } } });
+    expect(checkedAtOf(reply.update)).toBeUndefined();
+    expect(adapter.checking()).toBe(true);
+    // A fresh assessment (#3) follows.
+    queue.flush();
+    await expect.poll(() => fake.state.requests.at(-1)).toBe("read:assess");
+    await expect.poll(() => adapter.checking()).toBe(false);
+    expect(checkedAtOf(await adapter.status())).toBe("2030-01-02T12:00:03.000Z");
+    adapter.stop();
+  });
+
+  it("ignores a stale snapshot's mismatch released after a fresh check: it never sets checking", async () => {
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f) });
+    const fake = readinessEngine(await readHostUpdateStatus(env));
+    let now = 0;
+    const queue = deferred();
+    const adapter = await started({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer, clock: () => now, defer: queue.defer, engine: fake.engine,
+    });
+    // Another process recorded target B; a snapshot reuses A's readiness, sees the mismatch, and is held.
+    fake.state.key = "target-b";
+    let release!: () => void;
+    fake.state.gate = new Promise((resolve) => { release = resolve; });
+    now = 20_000;
+    await adapter.status();
+    queue.flush();
+    await expect.poll(() => fake.state.requests).toEqual(["read:assess", "read:rejected"]);
+    // A fresh check assesses B and publishes it.
+    const checked = await adapter.check();
+    expect(checkedAtOf(checked.update)).toBe("2030-01-02T12:00:02.000Z");
+    expect(adapter.checking()).toBe(false);
+    // The stale snapshot's mismatch arrives later: it changes nothing.
+    release();
+    await expect.poll(() => fake.state.answered).toBe(3);
+    expect(adapter.checking()).toBe(false);
+    expect(checkedAtOf(await adapter.status())).toBe("2030-01-02T12:00:02.000Z");
     adapter.stop();
   });
 

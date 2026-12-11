@@ -479,9 +479,10 @@ export async function readHostUpdateStatus(
     : isSourceCheckoutKind(install.kind) ? "update" as const
       : install.kind === "npm-install" && enrollment.channel === "nightly" ? "first-move" as const : undefined;
   const targetCommit = readinessMode === "update" ? target?.commit : undefined;
-  // What an assessment was made for: the mode, the target and the inputs (install, build, channel, trust).
+  // What an assessment was made for: the mode, the target (a first move's candidate SHA too) and the
+  // inputs (install, build, channel, trust).
   const readinessKey = readinessMode === undefined ? undefined
-    : JSON.stringify([readinessMode, targetCommit ?? null, installKey(install), buildKey(install), enrollment.channel, trust.key]);
+    : JSON.stringify([readinessMode, target?.commit ?? null, installKey(install), buildKey(install), enrollment.channel, trust.key]);
   let snapshot: ReadinessSnapshot | undefined;
   let rejected = false;
   if (pending) {

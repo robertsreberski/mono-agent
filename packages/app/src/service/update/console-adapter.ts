@@ -18,6 +18,7 @@ import {
   fixtureConsoleHostUpdateAllowed,
   hostUpdateAutoCheckEnabled,
   MIN_CHECK_INTERVAL_MS,
+  READINESS_PENDING_MESSAGE,
   readHostUpdateStatus,
   readWebRecordBinding,
   runHostUpdateCheck,
@@ -275,15 +276,17 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       return { request: { pending: true }, generation, assessed: false, outcome };
     }
     const observe = (seen: ReadinessSnapshot | undefined, rejected: boolean): void => {
+      // A stale callback (its generation was superseded while it ran) changes nothing, pending state included.
+      if (generation !== readinessGeneration) return;
       if (rejected) {
         // Another process changed the target or inputs: assess again before anything is offered.
         outcome.rejected = true;
-        if (generation === readinessGeneration) invalidateReadiness();
+        invalidateReadiness();
         readinessPending = true;
         return;
       }
-      // Only the current generation's own assessment publishes; a stale one changes nothing.
-      if (!assess || generation !== readinessGeneration) return;
+      // Only the current generation's own assessment publishes.
+      if (!assess) return;
       readinessPending = false;
       if (seen !== undefined) readiness = { at: clock(), snapshot: seen, generation };
     };
@@ -305,6 +308,15 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
   let closed = false;
 
   const toUpdate = (status: HostUpdateStatus): WebHostUpdate => ({ state: "ready", status: toWebHostUpdateStatus(status) });
+  /** The status with its (stale) readiness removed and the offer withheld until the host has assessed again. */
+  const withheldReadiness = (status: HostUpdateStatus): HostUpdateStatus => ({
+    ...status,
+    apply: {
+      available: false,
+      reasons: [{ code: "readiness_pending", message: READINESS_PENDING_MESSAGE }],
+      ...(status.apply.mode === undefined ? {} : { mode: status.apply.mode }),
+    },
+  });
 
   const refresh = (): Promise<boolean> => {
     const ready = env;
@@ -320,8 +332,9 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       try {
         const status = (await engine.read(ready, { readiness: asked.request })).status;
         if (closed || epoch !== checkEpoch) return false;
-        // Its own assessment went stale while it ran (a check or an ended operation): never published; read again.
-        if (asked.assessed && asked.generation !== readinessGeneration) {
+        // Its readiness went stale while it ran (a check or an ended operation): never published; read again.
+        // (Its own rejection also moves the generation on; that withheld snapshot is published.)
+        if (asked.generation !== readinessGeneration && !asked.outcome.rejected) {
           again = true;
           return false;
         }
@@ -359,6 +372,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     if (ready === undefined || snapshot === undefined) return Promise.reject(new HostUpdateNotReady());
     const existing = checkRuns.get(trigger);
     if (existing !== undefined) return existing;
+    let requeue = false;
     const run = (async (): Promise<CheckReply> => {
       checkEpoch += 1;
       // A check always assesses readiness, as a newer generation than anything in flight.
@@ -369,7 +383,15 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
         const asked = readinessFor(true);
         const outcome = await engine.check(ready, { trigger, readiness: asked.request }).finally(() => { settleReadiness(asked); });
         if (closed) throw new Error("The console host-update adapter is closed.");
-        const update = toUpdate(outcome.report.status);
+        // Its assessment was invalidated while it ran (an operation ended, another check started):
+        // neither its readiness nor its offer is returned or published; a fresh assessment follows.
+        const stale = asked.generation !== readinessGeneration;
+        // A later check assesses the current generation itself; otherwise one is queued.
+        if (stale && checkStarts === started) {
+          readinessPending = true;
+          requeue = true;
+        }
+        const update = toUpdate(stale ? withheldReadiness(outcome.report.status) : outcome.report.status);
         // A late report from an earlier-started check never replaces the
         // snapshot of a check that started later; the caller still gets its own.
         if (started > publishedCheck) {
@@ -380,6 +402,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       } finally {
         checkEpoch += 1;
         checkRuns.delete(trigger);
+        if (requeue && !closed) queueRefresh();
       }
     })();
     checkRuns.set(trigger, run);

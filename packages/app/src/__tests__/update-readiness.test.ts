@@ -2,9 +2,10 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync,
 import { dirname, join } from "node:path";
 import process from "node:process";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { renderUpdateReport } from "../cli/commands/update-command.js";
+import { createConsoleHostUpdate } from "../service/update/console-adapter.js";
 import { buildLaunchdMaintenancePlistXml, deriveLaunchdLabel } from "../service/launchd/launchd.js";
 import { writeUpdateHold } from "../service/update/apply-hold.js";
 import { writeApplyJournal } from "../service/update/apply-journal.js";
@@ -19,7 +20,7 @@ import { ensurePrivateUpdatesDirectory, updatePaths } from "../service/update/po
 import { adjacentNpmCli, forecastPnpm } from "../service/update/pnpm-toolchain.js";
 import type { HostPnpmProbe } from "../service/update/pnpm-toolchain.js";
 import { FIRST_MOVE_UNVERIFIED, HOST_PNPM_UNVERIFIED } from "../service/update/readiness.js";
-import type { ReadinessOptions, ReadinessSnapshot } from "../service/update/readiness.js";
+import type { ReadinessOptions, ReadinessRequest, ReadinessSnapshot } from "../service/update/readiness.js";
 import { createUpdateFixture, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -286,6 +287,59 @@ describe("update readiness — the first move of an npm host", () => {
     expect(text).toContain("not verified until it runs");
     expect(text).toContain("The pnpm the target pins");
     expect(text).toContain("its location is freed, so the move can simply be retried");
+  });
+
+  it("never offers candidate B with the readiness cached for candidate A (the console's real cache), even within its interval", async () => {
+    const { f, env } = await npmHost();
+    // The installed release is tagged upstream (the move's baseline), then main moves on: candidate A.
+    f.git(f.work, "tag", "-a", "-m", "release", `v${STARTING_VERSION}`);
+    f.git(f.work, "push", "-q", "origin", `v${STARTING_VERSION}`);
+    f.publish("feat: candidate A");
+    let free = 100 * GIB;
+    const seams = (request: ReadinessRequest | undefined): ReadinessRequest | undefined =>
+      request === undefined ? undefined : { ...request, guiDomain: async () => true, freeBytes: async () => ({ device: "1", free }) };
+    const withSeams = <T extends { readonly readiness?: ReadinessRequest }>(options: T | undefined): T => {
+      const readiness = seams(options?.readiness);
+      return { ...options, ...(readiness === undefined ? {} : { readiness }) } as T;
+    };
+    let now = Date.parse("2030-01-02T12:00:00.000Z");
+    const clocked = { ...env, now: () => new Date(now), minCheckIntervalMs: 0 };
+    expect((await runHostUpdateCheck(clocked)).error).toBeNull();
+    const candidateA = (await readHostUpdateStatus(clocked)).status.target?.commit;
+    const queue: (() => void)[] = [];
+    const adapter = createConsoleHostUpdate({
+      environment: async () => ({ kind: "ready", env: clocked }), consoleProcess: { pid: 1, build: undefined },
+      setTimer: () => ({ cancel: () => undefined }), clock: () => now, defer: (callback) => { queue.push(callback); }, fixture: true, fixtureAllowed: async () => true,
+      engine: {
+        read: async (target, options) => await readHostUpdateStatus(target, withSeams(options)),
+        check: async (target, options) => await runHostUpdateCheck(target, withSeams(options)),
+      },
+    });
+    adapter.start();
+    const ready = async () => { for (;;) { try { return await adapter.status(); } catch { await new Promise((resolve) => { setTimeout(resolve, 10); }); } } };
+    const a = await ready();
+    expect(a).toMatchObject({ status: { target: { commit: candidateA }, apply: { readinessCheckedAt: expect.any(String) } } });
+    expect(a.state === "ready" && a.status.apply.reasons.map((reason) => reason.code)).not.toContain("disk_space_low");
+    // Disk space drops; the host's CLI records candidate B (another process), within the readiness interval.
+    free = GIB;
+    const candidateB = f.publish("feat: candidate B");
+    now += 20_000;
+    expect((await runHostUpdateCheck(clocked)).error).toBeNull();
+    // The next snapshot must not reuse A's readiness for B: the offer is withheld while it is assessed again.
+    await adapter.status();
+    for (const run of queue.splice(0)) run();
+    await vi.waitFor(async () => { expect((await adapter.status())).toMatchObject({ status: { target: { commit: candidateB } } }); });
+    const withheld = await adapter.status();
+    expect(withheld.state === "ready" && withheld.status.apply.reasons.map((reason) => reason.code)).toContain("readiness_pending");
+    expect(withheld.state === "ready" && withheld.status.apply.readinessCheckedAt).toBeFalsy();
+    // Assessed again for B: the low disk is reported.
+    for (const run of queue.splice(0)) run();
+    await vi.waitFor(async () => {
+      const b = await adapter.status();
+      expect(b.state === "ready" && b.status.apply.reasons.map((reason) => reason.code)).toContain("disk_space_low");
+    });
+    expect(adapter.checking()).toBe(false);
+    adapter.stop();
   });
 
   it("lists an orphaned controller, an occupied clone location and low disk together before the move is offered", async () => {
