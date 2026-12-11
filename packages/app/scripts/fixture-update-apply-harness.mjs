@@ -75,7 +75,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import {
-  boundedTail, classifyOutages, compareEvidence, evaluateCloneLifecycleRefusal, evaluateConsoleBlockers, evaluateConsoleMove, evaluateFirstUpdate, evaluateHandoff,
+  boundedTail, classifyOutages, compareEvidence, evaluateCloneLifecycleRefusal, evaluateConsoleBlockers, evaluateConsoleMove, evaluateFirstUpdate, evaluateHandoff, evaluateReassessment,
   evaluateManagedCloneBranch, evaluateManagedCloneEnrollment, evaluateMoveOffer, evaluateNothingToDo, evaluatePnpmExecution, evaluateSubsetUpdate, labelEvidence,
   parseConsoleUpdateView,
   outagesFromProbes, parseLaunchctlList, printExcerpt, scrubJson, summarizeEvidence,
@@ -714,7 +714,7 @@ function stepsFor(allow, uid, inputs) {
         },
         consoleBlockersFixed: {
           kind: "remove", path: join(updates, "source", "leftover"), paths: [join(updates, "source", "leftover"), join(updates, "source"), plist(allow.stoppedAgent.helperLabel)],
-          detail: "fix both: restore the helper plist's exact original bytes (0600), then remove source/leftover and source/ (non-recursive rmdir); check again as the blockers' next steps say: POST /api/v1/host/update/check (readiness is assessed again; a recently_checked reply only means nothing was refetched), then GET /api/v1/host/update every 2 s for at most 120 s until it offers the first move again",
+          detail: "fix both: restore the helper plist's exact original bytes (0600), then remove source/leftover and source/ (non-recursive rmdir); check again as the blockers' next steps say: POST /api/v1/host/update/check (readiness is assessed again; a recently_checked reply only means nothing was refetched), then GET /api/v1/host/update every 2 s for at most 120 s until it offers the first move again. Proof of reassessment (evaluateReassessment): the check reply or that offer carries the candidate with no reasons and a readinessCheckedAt newer than the blocked status's",
         },
         consoleMove: {
           kind: "http", port: allow.ports.console,
@@ -1210,7 +1210,8 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     const recheck = await consoleCall("POST", "/api/v1/host/update/check", {});
     const recheckView = parseConsoleUpdateView(recheck);
     result.recheck = { status: recheck.status, error: recheck.error, checkError: recheckView.checkError ?? null,
-      available: recheckView.status?.apply?.available, codes: (recheckView.status?.apply?.reasons ?? []).map((reason) => reason?.code) };
+      available: recheckView.status?.apply?.available, codes: (recheckView.status?.apply?.reasons ?? []).map((reason) => reason?.code),
+      readinessCheckedAt: recheckView.status?.apply?.readinessCheckedAt };
     if (recheck.status !== 200 || (recheckView.checkError !== null && recheckView.checkError !== undefined && recheckView.checkError.code !== "recently_checked")) {
       result.offerProblems = [`checking again after the fix failed (${String(recheck.status ?? recheck.error)}, ${String(recheckView.checkError?.code ?? "no check error")})`];
       return result;
@@ -1222,7 +1223,8 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       const read = await consoleCall("GET", "/api/v1/host/update");
       view = parseConsoleUpdateView(read);
       result.offerReads.push({ at: new Date().toISOString(), ...(read.error === undefined ? { status: read.status } : { error: read.error }),
-        available: view.status?.apply?.available, codes: (view.status?.apply?.reasons ?? []).map((reason) => reason?.code) });
+        available: view.status?.apply?.available, codes: (view.status?.apply?.reasons ?? []).map((reason) => reason?.code),
+        readinessCheckedAt: view.status?.apply?.readinessCheckedAt });
       if (view.status?.apply?.available === true || Date.now() >= offerUntil || stopping) break;
       await new Promise((resolvePromise) => { setTimeout(resolvePromise, 2_000); });
     }
@@ -1232,7 +1234,11 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       view: { state: view.state, reason: view.reason, detail: view.detail, checking: view.checking },
       checkError: offer.checkError, install: status?.install?.sourceKind, apply: status?.apply, target: status?.target, lastCheckedAt: status?.lastCheckedAt,
     };
-    result.offerProblems = evaluateMoveOffer({ offer, candidate });
+    // The offer must come from a readiness assessment made after the fix, not the cached blocked one.
+    result.offerProblems = [
+      ...evaluateMoveOffer({ offer, candidate }),
+      ...evaluateReassessment({ blocked: result.blocked.apply, recheck: recheckView.status, offer: status, candidate }),
+    ];
     if (result.offerProblems.length > 0) return result;
     const apply = await consoleCall("POST", "/api/v1/host/update/apply", {
       confirmed: true, selection: { all: true }, expectedTarget: { channel: "nightly", commit: status.target.commit, checkedAt: status.lastCheckedAt },

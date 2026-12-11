@@ -430,9 +430,30 @@ export function evaluateConsoleBlockers(input) {
     if (typeof inventory.remedy !== "string" || inventory.remedy.length === 0) problems.push("the incomplete-roster reason has no next step");
   }
   if (!reasons.some((reason) => reason?.code === "move_location_occupied")) problems.push("the console does not list the occupied clone location (move_location_occupied)");
+  if (!isTimestamp(apply?.readinessCheckedAt)) problems.push("the blocked status carries no readinessCheckedAt (readiness was not assessed)");
   const wire = JSON.stringify(view.status ?? {});
   for (const value of forbidden) if (value.length > 0 && wire.includes(value)) problems.push(`the HTTP status contains ${value}`);
   return problems;
+}
+
+const isTimestamp = (value) => typeof value === "string" && Number.isFinite(Date.parse(value));
+
+/**
+ * npm-handoff-console, after the blockers are fixed: the console really
+ * assessed readiness again. Either the POST check's own reply, or a later
+ * GET, must carry the candidate with an explicitly empty reasons list and a
+ * `readinessCheckedAt` newer than the blocked status's. A stale offer (an
+ * old assessment, or none) fails, whatever Apply would later do.
+ */
+export function evaluateReassessment(input) {
+  const { blocked, recheck, offer, candidate } = input;
+  const before = blocked?.readinessCheckedAt;
+  if (!isTimestamp(before)) return ["the blocked status carries no readinessCheckedAt to compare with"];
+  const fresh = (status) => status?.target?.commit === candidate?.commit && Array.isArray(status?.apply?.reasons) && status.apply.reasons.length === 0
+    && isTimestamp(status.apply.readinessCheckedAt) && Date.parse(status.apply.readinessCheckedAt) > Date.parse(before);
+  if (fresh(recheck) || fresh(offer)) return [];
+  const seen = (status) => `${String(status?.apply?.readinessCheckedAt ?? "none")} with ${String(status?.apply?.reasons?.length ?? "no")} reasons`;
+  return [`the console offered the move without a readiness assessment newer than the blocked one (${before}): the check carried ${seen(recheck)}, the offer ${seen(offer)}`];
 }
 
 const MOVE_PHASES = [
