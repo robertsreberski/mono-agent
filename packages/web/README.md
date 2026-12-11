@@ -39,8 +39,11 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   again. Stable binds the release version and the full peeled release-tag
   commit; the request never chooses a source or ref. The no-store
   `GET /api/v1/host/update/operation` reads the latest journal, including after
-  a console restart. The browser never retries Apply automatically. Unmanaged
-  and opted-out hosts refuse Apply. On a policy mismatch, use the enrolled
+  a console restart. Newer hosts add `startedAt`, segmented `progress` with the
+  current step, and each service's `since` and restart `step`; the status adds
+  `behind` and CHANGELOG `highlights`. Every such field is optional, and the
+  browser keeps the coarse view without them. The browser never retries Apply
+  automatically. Unmanaged and opted-out hosts refuse Apply. On a policy mismatch, use the enrolled
   install on the host; the browser does not receive its path. The browser's exact Origin is not
   authentication: a network-reachable operator on an opted-in host can trigger
   updates. Keep access restricted by the host firewall or tailnet. The web
@@ -1720,10 +1723,15 @@ WebHostUpdateApplyReason
 WebHostUpdateApplyRequest
 WebHostUpdateCheckResult
 WebHostUpdateError
+WebHostUpdateHighlights
 WebHostUpdateOperation
+WebHostUpdateProgress
 WebHostUpdateResumeTarget
+WebHostUpdateSegment
 WebHostUpdateServiceProgress
+WebHostUpdateServiceStep
 WebHostUpdateStatus
+WebHostUpdateStepCode
 WebHostUpdateView
 WebJobActivity
 WebLiveInputReceipt

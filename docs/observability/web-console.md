@@ -308,13 +308,25 @@ colors. Theme choice is explicit rather than inferred from the hostname.
 **Settings → Console → Updates** (or **Settings: Updates** in the command
 palette, which works even when no agent is discovered or selected) opens a
 host-level view of what the managed console's install offers and lets you apply
-it on eligible hosts. It shows the channel and source, installed build, target,
-last check, what changed (nightly
-commit subjects or stable release notes, shown as plain text), and the managed
-services grouped as this install / managed elsewhere / unknown. Each service
-shows its running build as matching or differing from the install, and a
-**Needs restart** mark when an owned service runs a build that differs from the
-install. The update icon appears in the dashboard header only when an update is
+it on eligible hosts. The top of the view shows the installed build and the
+target side by side, how far the install is behind (commits, and releases
+newer than the installed build's version when the host can count them from the
+target's CHANGELOG), **Update all** and **Check now**. Below it, a statistics
+strip counts agents on the target and agents that still need a restart, and
+shows the last check and the last update with how long it took. The web
+console is never counted as an agent. **What's new** lists the user-facing
+CHANGELOG entries the target brings over the installed build, grouped by
+release, each with its first sentence and the rest behind **More**. Entries
+that only moved into a release section between the two builds are not
+repeated. The list is bounded; when entries were left out it ends with
+"…and more". When the host cannot read both CHANGELOGs (for example on an npm
+install), the view shows the release notes, then the commit subjects; on
+nightly the commit list stays available as its own disclosure. All of this is
+plain text. **Agents** lists each agent with its running build and a state such
+as **On target** or **Needs restart**, followed by agents managed elsewhere or
+of unknown ownership. **Web console** is its own card, because it serves this
+page and restarts last. The channel, source, builds, build tool and background
+checks are under **Install details**. The update icon appears in the dashboard header only when an update is
 available or at least one owned service needs a restart, and opens the same
 view. **Check now** asks the host to refresh; the button is disabled while a
 check runs, including a scheduled check, which the open view follows until it
@@ -358,11 +370,45 @@ If an earlier update left a selected service stopped mid-restart, a new update
 can retry it. Services that changed ownership, state, or definition after
 planning are not restarted under the stale plan. A console left offline after
 a failed replacement must be recovered from the host.
-If selected, the console restarts last. Expect roughly 10 seconds of
-connection loss in that case. The page reconnects and reads the latest
-operation and each service's result without clearing drafts or retrying
-Apply. If the console stays offline, run `mono-agent update status` on the
-host for details. See the [`update` command](/observability/cli-reference/#update).
+If selected, the console restarts last, and the page briefly loses its
+connection. It reconnects and reads the latest operation and each service's
+result without clearing drafts or retrying Apply. If the console stays
+offline, run `mono-agent update status` on the host for details. See the
+[`update` command](/observability/cli-reference/#update).
+
+While an update runs, the view shows a progress bar split into its parts:
+preparing, the build, the checks before anything restarts, the agents and the
+console. Each part fills by the steps the host has recorded, never by a time
+estimate. A completed part with usable host timestamps shows how long it took;
+the current step shows its elapsed time. Under the bar, the current step is
+named with its count, for example **Installing dependencies · step 4 of 6**,
+**Validating agent folders · 8 of 14** or **Restarting kestrel · 8 of 14**,
+together with the time since the update started. The agent count, the current
+step's count, the bar and the spoken milestones all count the same agents;
+agents left alone because they changed since planning are counted
+separately, never as updated. During the checks,
+the host inspects every selected service, validates each agent's folder and
+prepares the new runtime before it stops anything, which can take a few
+minutes on a large host. The agent list highlights the agent restarting now
+and what it is doing (preparing its runtime, replacing the worker, waiting for
+it to report ready, verifying the new build), marks each finished agent with
+the time it came back, and lists agents the update leaves alone after them.
+The web console has its own card with its restart step and a note when the page
+is reconnecting. If the updater ends without finishing, the part it was in is
+marked as stopped, the parts it never reached stay waiting, and nothing is
+shown as still in progress. Screen readers hear one short announcement per
+part, at most one agent count every 30 seconds, Apply feedback such as a
+refusal, progress becoming unreadable or readable again, and the result, never
+the ticking time. The updater writes these sub-steps to an owner-private
+`~/.mono-agent/updates/apply-progress.json` beside the journal, which stays the
+record of what happened. The file is advisory: it is not synced to disk, the
+updater never waits for it, and the console uses it only for the runner attempt
+that wrote it (a resumed move never shows the previous attempt's steps). The
+runner log also records how long each check took. A console from before this
+view shows the earlier coarse progress instead. The bar appears once the
+console runs this version; the check counts and restart sub-steps appear from
+the first update started from an install already running this version,
+because each update runs the updater of the install it starts from.
 
 On an npm installation whose channel is nightly, the view offers **Move to
 managed clone** instead (all services only). The confirmation states that
