@@ -1,3 +1,4 @@
+import { inspectCredentialReconciliation } from "../setup/channel-credential-reconciliation.js";
 import "./settings-probe-recorder.js";
 import { resolveCredentialEnvironmentName } from "../setup/credential-names.js";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -384,4 +385,27 @@ it("keeps the fence when dotenv changes after CLI re-attestation and before clea
     expect(await readFile(f.dotenvPath, "utf8")).toBe(changed);
     expect(await readFile(f.configPath, "utf8")).toBe(config);
   } finally { inject.mockRestore(); }
+});
+
+it.each([["webhook", "MONO_AGENT_WEBHOOK"], ["openai-api", "MONO_AGENT_OPENAI_API"]] as const)("holds %s restart, refuses unsafe reconciliation choices and prints the actual bearer variable", async (card, prefix) => {
+  const f = await fixture();
+  await writeFile(f.dotenvPath, `${prefix}_ENABLED=true\n`, { mode: 0o600 });
+  await fences.withCredentialPublication(f.configPath, () => fences.beginCredentialPublication(f.configPath, f.dotenvPath, card));
+  const common = { ...f, card };
+  await expect(inspectCredentialReconciliation({ ...common, choice: "confirm-stored-tokens" })).rejects.toThrow("A stored bearer could not be confirmed.");
+  await expect(inspectCredentialReconciliation({ ...common, choice: "keep-disabled" })).rejects.toThrow("Disable the listener in the environment first.");
+  await expect(inspectCredentialReconciliation({ ...common, choice: "finish" })).rejects.toThrow("Confirm the bearer separately");
+  const print = vi.fn(), ask = vi.fn();
+  expect(await runReconcileCredentials(f.configPath, card, { interactive: true, print, ask }, f.cwd)).toBe(1);
+  expect(print.mock.calls.flat().join("\n")).toContain(`store the intended ${card === "webhook" ? "MONO_AGENT_WEBHOOK_API_KEY" : "MONO_AGENT_OPENAI_API_KEY"} `);
+  expect(print.mock.calls.flat().join("\n")).not.toContain(`${prefix}_ENABLED=true`);
+  expect(ask).not.toHaveBeenCalled();
+  const { parseCliArgs } = await import("../cli/cli-args.js");
+  const { runBackgroundCommand } = await import("../cli/commands/cli-background-command.js");
+  const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    expect(await runBackgroundCommand(parseCliArgs(["restart", "--config", f.configPath]), "restart", {}, "darwin")).toBe(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Bearer setup is unfinished"));
+  } finally { log.mockRestore(); }
+  expect(fences.hasCredentialFence(f.configPath)).toBe(true);
 });

@@ -1,3 +1,4 @@
+import { beginCredentialPublication, withCredentialPublication } from "../setup/channel-credential-fence.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -337,8 +338,12 @@ it.each(["valid", "drift", "legacy-held", "refused-candidate"] as const)("verifi
 });
 
 
-it.each(["managed-mac", "terminal-mac", "systemd-linux"])("wires the shipped worker startup protocol only for managed macOS (%s)", async (mode) => {
+it.each([
+  ["managed-mac", undefined], ["terminal-mac", undefined], ["systemd-linux", undefined],
+  ["managed-mac", "openai-api"], ["terminal-mac", "webhook"], ["systemd-linux", "webhook"],
+] as const)("reaches app startup with the expected supervision for %s (listener fence=%s)", async (mode, card) => {
   const args = { ...await approved(), foreground: true, configPath };
+  if (card !== undefined) await withCredentialPublication(configPath, () => beginCredentialPublication(configPath, join(dir, ".env"), card));
   const guard = new Error("fixture stopped at app startup");
   await mkdir(join(dir, ".mono-agent", "locks"), { mode: 0o700 });
   const hostPlatform = process.platform;

@@ -119,15 +119,15 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     await input.readDurableEnvironment?.().catch(() => null);
   const validate = async (json: SettingsJson, candidatePath: string, routes: ReturnType<typeof catalogScope>["hasDiscoveredRoute"],
     files?: Awaited<ReturnType<typeof v2Policy>>["files"], retained?: Awaited<ReturnType<typeof v2Policy>>["retained"],
-    channelInputs?: { readonly durableEnvironment: SettingsDurableEnvironment | null | undefined; readonly touchesChannels: boolean }) => {
+    channelInputs?: { readonly durableEnvironment: SettingsDurableEnvironment | null | undefined; readonly touchesChannels: boolean; readonly retainedListenerEnvironment?: Record<string, string | undefined> }) => {
     const pending = channelInputs === undefined ? await input.readCredentialPending?.() : undefined;
     const durable = channelInputs === undefined ? pending === undefined ? undefined : await readDurable() : channelInputs.durableEnvironment;
-    const env = channelInputs?.touchesChannels ? durable?.env ?? input.env : input.env;
+    const env = channelInputs?.touchesChannels ? { ...(durable?.env ?? input.env), ...channelInputs.retainedListenerEnvironment } : input.env;
     // Managed workers reconstruct trigger paths from durable dotenv, not the
     // previous worker's loaded env. Foreground keeps its live shell overrides.
     const startup = input.managedTriggerInputs ? durable ?? await readDurable() : undefined;
     if (input.managedTriggerInputs && startup == null) return blocked();
-    const dependency = await configCandidateValidator({ cwd: input.cwd, env, configPath: input.configPath }, input.provenance, true)(json, candidatePath, routes, files, retained, startup?.env ?? env);
+    const dependency = await configCandidateValidator({ cwd: input.cwd, env, configPath: input.configPath }, input.provenance, true)(json, candidatePath, routes, files, retained, startup == null ? env : { ...startup.env, ...channelInputs?.retainedListenerEnvironment });
     if (pending !== undefined && durable?.fingerprint !== (await readDurable())?.fingerprint) return conflict();
     return {
       evidence: hash(JSON.stringify([dependency.evidence, durable === null ? "env-unknown" : durable?.fingerprint, startup?.fingerprint])),
@@ -440,9 +440,10 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     if (undo) {
       const inverse = await evaluateSettingsInverse(base.json, candidate, context, options);
       if (inverse.kind !== "reviewed") return blocked();
-      return { ...inverse, channelInputs };
+      return { ...inverse, channelInputs: { ...channelInputs, retainedListenerEnvironment: inverse.retainedListenerEnvironment } };
     }
-    return { ...await evaluateSettingsPolicy(base.json, candidate, context, options), channelInputs };
+    const policy = await evaluateSettingsPolicy(base.json, candidate, context, options);
+    return { ...policy, channelInputs: { ...channelInputs, retainedListenerEnvironment: policy.retainedListenerEnvironment } };
   }
   function candidateIssues(baseForCatalog: SettingsJson, policy: Awaited<ReturnType<typeof v2Policy>>, changed: readonly { readonly field: string }[]) {
     const ids = new Set(changed.map(({ field }) => field));
@@ -584,7 +585,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           bytes = undo?.bytes ?? serialized(candidate);
           dependencies = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath, catalogScope(undo === undefined ? base.json : candidate).hasDiscoveredRoute, policy.files, policy.retained, policy.channelInputs)).then(({ evidence }) => evidence);
           const checked = await v2Policy(base, candidate, undo !== undefined);
-          if (checked.issues.length || checked.dependencies !== policy.dependencies || !equal(checked.effects, policy.effects)) return conflict();
+          if (checked.dependencies !== policy.dependencies || !equal(checked.effects, policy.effects)) return conflict();
         } catch (error) {
           if (error instanceof AgentSettingsError && error.code === "agent_settings_conflict") throw error;
           if (error instanceof MonoAgentConfigError && error.code === "invalid_model_reference" && typeof error.details.providerId === "string"
@@ -675,12 +676,11 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const current = await saveBase(reviewed);
       const attest = async () => {
         const policy = await v2Policy(current, candidate, undo !== undefined).catch(conflict);
-        if (policy.issues.length || policy.dependencies !== reviewed.policy || !equal(policy.effects, reviewed.inverseEffects)) return conflict();
+        if (policy.dependencies !== reviewed.policy || !equal(policy.effects, reviewed.inverseEffects)) return conflict();
         return policy;
       };
       if (undo === undefined && hash(serialized(candidate)) !== reviewed.result) return conflict();
       const policy = await attest();
-      if (policy.issues.length) return conflict();
       if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent)).changes).length) return conflict();
       const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files, policy.retained, policy.channelInputs).catch(blocked);
       await attest();

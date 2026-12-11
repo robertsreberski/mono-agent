@@ -1,3 +1,4 @@
+import { listenerLoopback } from "./agent-settings-presentation";
 import { SETTINGS_V2_FIELDS, isSettingsV2Listener, type SettingsV2Issue, type SettingsV2Unavailable } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { ExpandedCapability, expandedNodes } from "./ExpandedSettings";
 import type { useManagedSettingsOwner } from "./ManagedSettingsStatus";
@@ -273,9 +274,11 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
                 pending: group?.channelSetup?.activation?.target === "credential-setup" }}
               onReportedConfigPending={(pending) => recordConfigPending(channel, pending)} setNotice={(value, settled) => { retainCredentialNotice(channel, value, settled); if (settled) editor.refresh(); }} />) : undefined;
           const listener = group && isSettingsV2Listener(group.group) ? group.group : undefined;
+          const hostField = listener === "webhook" ? "webhook.host" : "openaiApi.host";
+          const hostDraft = editor.expanded[hostField];
           const bearer = listener && agent.supportsCredentialSetup ? <CredentialControls agent={agent} card={listener} restart={restart} notice={credentialNotice(listener)}
             saveRevision={credentialNotices[listener]?.saveRevision ?? 0} disclosureTitle="Client bearer" channelKey={{ field: "bearer", state: group?.listener?.bearer,
-              pending: group?.listener?.pending !== undefined, required: group?.listener?.saved?.allowNonLoopback === true }}
+              pending: group?.listener?.pending !== undefined, required: !listenerLoopback(hostDraft?.kind === "set" ? hostDraft.value : hostDraft === undefined ? group?.listener?.saved?.host : undefined) }}
             onReportedConfigPending={(pending) => recordConfigPending(listener, pending)} setNotice={(value, settled) => { retainCredentialNotice(listener, value, settled); if (settled) editor.refresh(); }} /> : undefined;
           return group ? <ExpandedCapability channelKeys={channelKeys ?? bearer} key={`${agent.sourceId}:${group.revision}:${field.value}`} capability={field.value} snapshot={group} editor={editor} catalog={catalog} label={agent.label} {...(memoryMode === undefined ? {} : { memoryMode })} jump={jump} providerLink={link?.("providers", "Sign-in on Providers")} /> : null;
         }

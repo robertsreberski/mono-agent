@@ -1,6 +1,6 @@
 import { publishLoadedTriggerProof } from "../../service/background/loaded-trigger-proof.js";
 import { captureStartupTriggerInputs, captureTriggerInputFingerprint } from "../../setup/settings-trigger-inputs.js";
-import { credentialStartupRefusal, hasCredentialFence } from "../../setup/channel-credential-fence.js";
+import { credentialFenceBlocksAgentStart, credentialStartupRefusal, hasCredentialFence } from "../../setup/channel-credential-fence.js";
 import { launchdWorkerInfo } from "../../service/launchd/launchd-worker.js";
 import { refuseManagedRuntimeLaunch } from "../../service/managed-runtime/runtime-launch-refusal.js";
 import { ensureStartable } from "../../service/start-preflight.js";
@@ -419,7 +419,7 @@ async function runForeground(
   const managedSettingsTarget = managedBackgroundWorker && !systemdBackgroundWorker && dispatchPlatform === "darwin";
   const cwd = process.cwd();
   const configPath = await canonicalBackgroundConfigPath(cwd, args.configPath);
-  if (hasCredentialFence(configPath)) {
+  if (await credentialFenceBlocksAgentStart(configPath)) {
     process.stderr.write(ui.errorLine(await credentialStartupRefusal(configPath)));
     return managedBackgroundWorker || systemdBackgroundWorker ? 0 : 1;
   }
@@ -689,7 +689,7 @@ export async function runBackgroundCommand(
 ): Promise<number> {
   if (command === "start" || command === "restart") {
     const configPath = await canonicalBackgroundConfigPath(process.cwd(), args.configPath);
-    if (hasCredentialFence(configPath)) {
+    if (command === "restart" ? hasCredentialFence(configPath) : await credentialFenceBlocksAgentStart(configPath)) {
       process.stderr.write(ui.errorLine(await credentialStartupRefusal(configPath)));
       return 1;
     }

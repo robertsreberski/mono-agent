@@ -41,7 +41,7 @@ vi.mock("node:child_process", async (original) => {
     return wrapped as T;
   };
   return { ...actual, execFile: guard(actual.execFile), execFileSync: guard(actual.execFileSync), spawn: guard(actual.spawn), spawnSync: guard(actual.spawnSync),
-    exec: guard(actual.exec), execSync: guard(actual.execSync) };
+    exec: guard(actual.exec), execSync: guard(actual.execSync), fork: () => { probes.push("fork"); throw new Error("An actual host probe is forbidden in a settings or token transaction."); } };
 });
 const uncalled = (surface: string) => () => { probes.push(surface); throw new Error("An actual host probe is forbidden in a settings or token transaction."); };
 vi.mock("../channels/channel-plugins.js", async (original) => ({
@@ -57,8 +57,13 @@ beforeEach(() => {
   vi.spyOn(net.Socket.prototype, "connect").mockImplementation(uncalled("connect"));
   vi.spyOn(dns, "lookup").mockImplementation(uncalled("dns"));
   vi.spyOn(dnsPromises, "lookup").mockImplementation(uncalled("dns"));
-  vi.spyOn(dns, "resolve").mockImplementation(uncalled("dns"));
-  vi.spyOn(dnsPromises, "resolve").mockImplementation(uncalled("dns"));
+  for (const resolver of [dns, dnsPromises]) {
+    for (const method of ["resolve", "resolve4", "resolve6", "resolveAny"] as const) {
+      vi.spyOn(resolver, method).mockImplementation(uncalled("dns"));
+      vi.spyOn(resolver.Resolver.prototype, method).mockImplementation(uncalled("dns"));
+    }
+    vi.spyOn(resolver, "Resolver").mockImplementation(function () { return uncalled("dns")(); });
+  }
   vi.stubGlobal("fetch", uncalled("fetch"));
 });
 afterEach(async () => {

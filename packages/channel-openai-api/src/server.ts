@@ -207,13 +207,13 @@ export async function startOpenAIApiAdapter(
     new OpenAIApiAdapterError(
       "unsafe_host",
       "OpenAI API adapter refuses to bind a non-loopback host unless allowNonLoopback is true.",
-      { host: boundHost },
+      { host: boundHost, listenerBind: "non-loopback-disabled" },
     ));
   if (!isLoopbackHost(host) && apiKey === undefined) {
     throw new OpenAIApiAdapterError(
       "missing_required_config",
       "OpenAI API adapter requires an API key for every non-loopback bind.",
-      { host },
+      { host, listenerBind: "bearer-required" },
     );
   }
 
@@ -369,7 +369,7 @@ export async function startOpenAIApiAdapter(
     throw new OpenAIApiAdapterError(
       "unsafe_host",
       "OpenAI API adapter resolved a loopback host to a non-loopback bind address.",
-      { host, boundAddress: address.address },
+      { host, boundAddress: address.address, listenerBind: "non-loopback-disabled" },
     );
   }
   if (boundNonLoopback && apiKey === undefined) {
@@ -377,7 +377,7 @@ export async function startOpenAIApiAdapter(
     throw new OpenAIApiAdapterError(
       "missing_required_config",
       "OpenAI API adapter requires an API key when the actual bound address is non-loopback.",
-      { host, boundAddress: address.address },
+      { host, boundAddress: address.address, listenerBind: "bearer-required" },
     );
   }
 

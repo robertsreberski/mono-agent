@@ -65,6 +65,13 @@ omitted from a hand-written config, the webhook channel remains off.
 | `endpoints` | array | — | Multiple named endpoints — see [Multiple endpoints](#multiple-endpoints). |
 | `dir` | string | `webhook` | Folder of `*.md` endpoint files, resolved against the app working directory. |
 
+At startup, `MONO_AGENT_WEBHOOK_API_KEY` can come from the process environment
+or the selected owner-only dotenv file. A process value can override the file.
+The Console needs a verifiable durable bearer before it enables an exposed
+listener or widens access. An unconfirmed bearer write prevents restart and
+refuses only Webhook’s non-loopback bind; a fresh agent start can still bring
+up other channels.
+
 :::caution
 The webhook server binds to loopback by default. A non-loopback `host` (e.g. `0.0.0.0`) is rejected unless `allowNonLoopback: true` **and** a non-empty `apiKey` are both set. The built-in static bearer protects every invoke and status route, but public exposure still needs TLS, rate limiting, key rotation, and any provider-specific signature verification at a reverse proxy or integration boundary you control.
 :::

@@ -9710,6 +9710,30 @@
         },
         "mb": {
           "type": "number"
+        },
+        "retention": {
+          "type": "object",
+          "properties": {
+            "beforeMs": {
+              "type": "number"
+            },
+            "afterMs": {
+              "type": "number"
+            },
+            "beforeCount": {
+              "type": "number"
+            },
+            "afterCount": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "beforeMs",
+            "afterMs",
+            "beforeCount",
+            "afterCount"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -10071,10 +10095,51 @@
           "properties": {
             "state": {
               "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "not-bound"
+            },
+            "reason": {
+              "type": "string",
               "enum": [
-                "unknown",
-                "not-bound",
-                "refused"
+                "off",
+                "saved-on",
+                "config-invalid",
+                "trigger-inputs",
+                "bind-failed",
+                "no-endpoints"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "bearer-required",
+                "non-loopback-disabled",
+                "bearer-setup-unfinished"
               ]
             }
           },

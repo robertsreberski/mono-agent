@@ -530,3 +530,8 @@
   .cap-editor .cap-listener-controls > .cap-tap::after { display: none; }
   .cap-listener-effect + .cap-v2-cell label.cap-checkbox { min-height: 44px; }
 }
+
+@media (max-width: 560px) {
+  .cap-listener-controls > .cap-text-wrap:has(input[aria-label="Numeric address"]) { flex: 1 1 100%; width: 100%; }
+  .cap-listener-controls > .cap-text-wrap:has(input[aria-label="Numeric address"]) > input { width: 100%; }
+}

@@ -6,7 +6,7 @@ import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_MAX_ROWS, SETTINGS
 } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import type { AgentSettingsEditor } from "./use-agent-settings-editor";
 import { ModelName, RoutePicker, SelectWrap, activateBand, type SettingsCatalog } from "./AgentSettingsField";
-import { durations, exactDuration, naturalUnit, parseDuration, type DurationUnit } from "./agent-settings-presentation";
+import { durations, durationDisplay, exactDuration, listenerLoopback, naturalUnit, parseDuration, type DurationUnit } from "./agent-settings-presentation";
 import type { AgentSettingsEffort } from "@mono-agent/channel-operator/agent-settings";
 import { Terminal } from "./CapabilityTree";
 import { Icon } from "../Icon";
@@ -605,26 +605,39 @@ export function SandboxSummary({ value, label, preview = false }: { readonly val
 function formatSocket(address: string, port: number): string {
   return `${address.includes(":") && !address.startsWith("[") ? `[${address}]` : address}:${port}`;
 }
-function ListenerInEffect({ projection, label }: { readonly projection: SettingsV2ListenerProjection | undefined; readonly label: string }) {
+function ListenerInEffect({ projection, label, bindDraft }: { readonly projection: SettingsV2ListenerProjection | undefined; readonly label: string; readonly bindDraft: boolean }) {
   const running = projection?.inEffect, saved = projection?.saved, loaded = projection?.loaded;
-  const isListening = running?.state === "listening";
   const state = running?.state ?? "unknown";
   const changed = saved && loaded ? (Object.keys(saved) as (keyof typeof saved)[]).filter((key) => saved[key] !== loaded[key]) : [];
   const keys = { enabled: "On", host: "Address", port: "Port", allowNonLoopback: "Other machines", bearerRequired: "Bearer", basePath: "Path", modelId: "Model name",
     defaultMode: "Answer", retentionMs: "Retention", maxStoredRequests: "Stored requests", maxRunMs: "Longest run", maxAttachmentBytes: "Largest attachment" };
-  const value = (key: keyof typeof keys, value: string | number | boolean | undefined) => key === "port" && value === 0 ? "Automatic"
-    : key === "maxAttachmentBytes" && typeof value === "number" ? `${value / 1_000_000} MB`
-    : typeof value === "boolean" ? value ? "Yes" : "No" : String(value ?? "Not set");
+  const description = (key: keyof typeof keys) => {
+    const value = saved?.[key];
+    return key === "enabled" ? value ? "on" : "off" : key === "bearerRequired" ? value ? "bearer required" : "no bearer required"
+      : key === "allowNonLoopback" ? value ? "other machines allowed" : "other machines not allowed"
+        : `${keys[key]}: ${key === "port" && value === 0 ? "Automatic" : key === "maxAttachmentBytes" && typeof value === "number" ? `${value / 1_000_000} MB`
+          : (key === "retentionMs" || key === "maxRunMs") && typeof value === "number" ? durationDisplay(value) : String(value ?? "Not set")}`;
+  };
+  const validate = <code>mono-agent validate</code>;
+  const reason = running?.state === "listening" ? `${running.loopback ? "This machine only." : "Other machines can connect."} ${running.bearerRequired ? "Every request must carry the bearer." : "No bearer is asked for."}`
+    : running?.state === "refused" ? running.reason === "bearer-required" && projection?.bearer === "not-set"
+      ? `${label} did not open it: another address is set, and no bearer is stored.`
+      : running.reason === "bearer-setup-unfinished" ? "Bearer setup is unfinished. Confirm the bearer or keep the listener disabled."
+        : <>The listener did not open. Check the saved address and bearer, or run {validate} in the owner terminal.</>
+    : running?.state === "not-bound" ? running.reason === "trigger-inputs" ? <>Webhook endpoint inputs need attention. Run {validate} in the agent folder.</>
+      : running.reason === "config-invalid" ? <>The listener configuration is invalid. Run {validate} in the agent folder.</>
+      : running.reason === "bind-failed" ? "The listener could not bind. Check the address and port in the owner terminal."
+      : running.reason === "no-endpoints" ? "No Webhook endpoints are enabled."
+      : saved?.enabled ? `Saved on. It opens when ${label} next starts.` : "The listener is off."
+    : `This ${label} has not reported where the listener is bound. Check again after it restarts.`;
   return <div className="cap-v2-cell cap-listener-effect"><strong>In effect</strong><div>
-    <strong className="cap-listener-state" data-state={state}>{isListening ? `Listening on ${formatSocket(running.address, running.port)}`
+    <strong className="cap-listener-state" data-state={state}>{running?.state === "listening" ? `Listening on ${formatSocket(running.address, running.port)}`
       : state === "not-bound" ? "Not bound" : state === "refused" ? "Refused" : "Unknown"}</strong>
-    <p className="settings-row-note">{isListening ? `${running.loopback ? "This machine only." : "Other machines can connect."} ${running.bearerRequired ? "Every request must carry the bearer." : "No bearer is asked for."}`
-      : state === "not-bound" ? saved?.enabled ? "Saved on, but no listener is bound in this start." : "The listener is off."
-        : state === "refused" ? "The listener did not open. Check the saved address and bearer, or run validate in the owner terminal."
-          : `${label} has not reported where the listener is bound. Check again after it restarts.`}</p>
-    {changed.length > 0 && <><p className="settings-row-note"><strong>{isListening ? "Running listener differs from saved." : "Loaded listener settings differ from saved."}</strong> Saved settings apply on next start.</p>
-      <p className="settings-row-note"><strong>Saved:</strong> {changed.map((key) => `${keys[key]}: ${value(key, saved?.[key])}`).join(" · ")}</p>
-      <p className="settings-row-note"><strong>Loaded:</strong> {changed.map((key) => `${keys[key]}: ${value(key, loaded?.[key])}`).join(" · ")}</p></>}
+    <p className="settings-row-note">{reason}</p>
+    {running?.state === "listening" && running.bearerRequired && projection?.bearer === "this-run-only" && <p className="settings-row-note">This bearer is only in the running process. The next start needs it in the agent folder or the environment it starts with.</p>}
+    {running?.state === "listening" && bindDraft && <p className="settings-row-note">This is the running listener. The address below applies when {label} next starts.</p>}
+    {running?.state === "listening" && changed.length > 0 && <><p className="settings-row-note"><strong>Saved settings differ from the running listener.</strong> They apply when {label} next starts.</p>
+      <p className="settings-row-note"><strong>Saved:</strong> {changed.map(description).join(" · ")}.</p></>}
   </div></div>;
 }
 export function ExpandedCapability({ capability, snapshot, editor, catalog, label, memoryMode, jump, providerLink, channelKeys }: { readonly capability: SettingsV2Capability; readonly snapshot: SettingsV2Snapshot;
@@ -648,9 +661,11 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
   const listener = isSettingsV2Listener(capability) ? capability : undefined;
   const listenerPrefix = listener === "webhook" ? "webhook" : "openaiApi";
   const listenerHost = resolved(`${listenerPrefix}.host`);
-  const otherAddress = addressMode || typeof listenerHost === "string" && listenerHost !== "127.0.0.1";
+  const otherAddress = addressMode || !listenerLoopback(listenerHost);
   const listenerSetup = snapshot.listener;
   const bearerLocked = listenerSetup?.durableBearer !== true;
+  const permissionField = `${listenerPrefix}.allowNonLoopback` as const;
+  const bindDraft = ["host", "port", "allowNonLoopback"].some((field) => editor.expanded[`${listenerPrefix}.${field}` as SettingsV2Field] !== undefined);
   const allField = channel === "telegram" ? "telegram.allowAllChats" : "slack.allowAllChannels";
   const audienceField = channel === "telegram" ? "telegram.allowedChatIds" : "slack.allowedChannelIds";
   const all = resolved(allField) === true;
@@ -677,7 +692,9 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
     const authoredUnavailable = field.unavailable?.code === "needs-audience" && (all || audience.length > 0) ? undefined : field.unavailable;
     const unavailable = protectedControl ? protectedOff ? { code: "protection-off" as const } : field.unavailable?.code === "protection-off" ? undefined : field.unavailable : authoredUnavailable;
     const renderUnsupported = id === "tools.web.fetch.render" && unavailable?.code === "path-platform-unsupported";
-    const bindLocked = listener !== undefined && id === `${listenerPrefix}.allowNonLoopback` && bearerLocked;
+    const bindRow = listener !== undefined && id === permissionField;
+    const bindLocked = bindRow && bearerLocked && value !== true;
+    const refusedWithoutBearer = bindRow && value === true && bearerLocked && listenerSetup?.inEffect.state === "refused" && listenerSetup.inEffect.reason === "bearer-required";
     const enableHeld = listener !== undefined && id === `${listenerPrefix}.enabled` && listenerSetup?.pending !== undefined && value !== true;
     const disabled = locked || bindLocked || enableHeld || unavailable !== undefined && !renderUnsupported;
     const repeated = unavailable !== undefined && ((unavailable.code === "protection-off" && id !== "sandbox.network.mode") || (unavailable.code === "desktop-unavailable" && id !== "tools.computerUse.backend"));
@@ -700,7 +717,7 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
       <WebChain id={id} allowed={SETTINGS_V2_FIELDS[id][2].chain} selected={value === undefined ? id === "tools.web.search.backend" ? ["parallel", "ollama"] : ["local"] : strings(value)}
         disabled={disabled} isDefault={value === undefined} dirty={editor.expanded[id] !== undefined} set={set} revert={() => editor.changeExpanded(id)} />{reason}</div>;
     let body: ReactNode;
-    const attrs = { id: `${controlId}-input`, disabled, "aria-describedby": reason || bindLocked || enableHeld ? helpId : pendingSetup ? `channel-${channel}-credential-setup` : undefined };
+    const attrs = { id: `${controlId}-input`, disabled, "aria-describedby": reason || bindLocked || refusedWithoutBearer || enableHeld ? helpId : pendingSetup ? `channel-${channel}-credential-setup` : undefined };
     const defaultLabel = id === "sandbox.mode" ? fields.some((entry) => entry.id !== id && resolved(entry.id) !== undefined)
       ? "Native sandbox" : "Off until configured" : defaultLabels[id];
     const offDraft = id === "sandbox.mode" && value === "off" && editor.expanded[id] !== undefined;
@@ -722,15 +739,24 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
           : id === "tools.disallowedTools" ? "Blocked tools stay blocked, whatever is allowed above." : undefined);
     if (listener && id === `${listenerPrefix}.host`) {
       body = <><div className="cap-listener-controls"><Select {...attrs} value={otherAddress ? "other" : "local"} onChange={(event) => {
-        const other = event.currentTarget.value === "other"; chooseAddress(other); if (!other) set("127.0.0.1");
+        const other = event.currentTarget.value === "other"; chooseAddress(other);
+        if (!other) {
+          set("127.0.0.1");
+          if (resolved(permissionField) === true && fields.some(({ id, unavailable }) => id === permissionField && unavailable === undefined)) {
+            editor.changeExpanded(permissionField, { kind: "set", field: permissionField, value: false });
+          }
+        }
       }}><option value="local">This machine only</option><option value="other">Other address</option></Select>
         {otherAddress && <Text aria-label="Numeric address" aria-describedby={`${controlId}-address-note`} disabled={disabled} maxLength={253} spellCheck={false} autoComplete="off"
           value={typeof value === "string" && value !== "127.0.0.1" ? value : ""} onChange={(event) => {
-            const next = event.currentTarget.value; if (/^[A-Za-z0-9.:[\]-]*$/u.test(next)) set(next || undefined);
+            const raw = event.currentTarget.value;
+            const next = raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+            if (/^[A-Za-z0-9.:-]*$/u.test(next)) set(next || undefined);
           }} />}</div>
-        <p id={`${controlId}-address-note`} className="settings-row-note" aria-live="polite">{otherAddress
-          ? "Use a numeric address of this machine. 0.0.0.0 means all interfaces. Other machines need explicit permission."
-          : "127.0.0.1. Nothing outside this machine can connect."}</p></>;
+        <p id={`${controlId}-address-note`} className="settings-row-note">{otherAddress
+          ? "A numeric address of this machine. 0.0.0.0 means all of them."
+          : `${value ?? "127.0.0.1"}. Nothing outside this machine can connect.`}</p>
+        <span className="sr-only" role="status">{otherAddress ? "Other machines permission is below." : ""}</span></>;
     } else if (listener && id === `${listenerPrefix}.port`) {
       const fixed = portMode || typeof value === "number" && value > 0;
       body = <><div className="cap-listener-controls"><Select {...attrs} value={fixed ? "fixed" : "automatic"} onChange={(event) => {
@@ -742,8 +768,9 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
     } else if (listener && id === `${listenerPrefix}.allowNonLoopback`) {
       if (!otherAddress && editor.expanded[id] === undefined && !field.environment) return null;
       body = <><Checkbox id={attrs.id} disabled={disabled} describe={attrs["aria-describedby"]} value={value ?? false} set={set} action="Allow other machines to connect" accessibleName="Allow other machines to connect" />
-        <div id={bindLocked && !reason ? helpId : undefined} className="cap-v2-reason"><p className="settings-row-note">{bindLocked ? <><strong>Needs a client bearer first.</strong> Store one below. Without it this listener cannot open to other machines.</> : "Every request must carry the client bearer."}</p>
-          {bindLocked && channelKeys && <button className="cap-revert" type="button" onClick={() => document.getElementById(`channel-${listener}-bearer`)?.focus()}>Go to Client bearer</button>}</div></>;
+        <div id={(bindLocked || refusedWithoutBearer) && !reason ? helpId : undefined} className="cap-v2-reason"><p className="settings-row-note">{bindLocked ? <><strong>Needs a client bearer first.</strong> Store one below. Without it this listener cannot open to other machines.</> : refusedWithoutBearer ? <><strong>No bearer is stored.</strong> {label} will keep refusing this listener until one is stored below, or this is turned off.</>
+          : bearerLocked && value === true ? "A durable client bearer is needed to widen access from the console." : "Every request must carry the client bearer."}</p>
+          {(bindLocked || refusedWithoutBearer) && channelKeys && <button className="cap-revert" type="button" onClick={() => document.getElementById(`channel-${listener}-bearer`)?.focus()}>Go to Client bearer</button>}</div></>;
     } else if (channel && id === audienceField) {
       const allProjection = fields.find((field) => field.id === allField);
       body = <><Select {...attrs} id={`channel-${channel}-audience`} aria-label={expandedLabels[id]} disabled={disabled || allProjection?.unavailable !== undefined} value={all ? "all" : "listed"}
@@ -796,8 +823,9 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
     if (id === "sandbox.network.allowlist" && network !== "allowlist" && !protectedOff && value === undefined) return null;
     return <div className="cap-v2-cell" id={controlId} key={id} data-dirty={(id === audienceField && channel ? dirtyAudience : editor.expanded[id] !== undefined) || undefined}>
       <label htmlFor={id === audienceField && channel ? `channel-${channel}-audience` : attrs.id}>{expandedLabels[id]}</label><div>{body}{note && <p className="settings-row-note">{note}</p>}{reason}{enableHeld && <p id={helpId} className="settings-row-note">Confirm the bearer setup first.</p>}</div>
-      {bindLocked && !field.environment || enableHeld && !field.environment ? <span className="cap-v2-aside">Unavailable</span> : unavailable && !renderUnsupported ? unavailable.code === "protection-off" || repeated ? null : <span className="cap-v2-aside">{field.environment ? "Environment" : "Unavailable"}</span>
-        : <div className="cap-v2-aside">{id === audienceField && channel ? null : value === undefined ? <span>Default</span> : <button type="button" className="settings-button is-ghost cap-drawn" aria-label={`Use default for ${expandedLabels[id]}`} disabled={disabled} onClick={() => { if (id === `${listenerPrefix}.host`) chooseAddress(false); if (id === `${listenerPrefix}.port`) choosePort(false); set(undefined); }}>Use default</button>}
+      {bindLocked && !field.environment || enableHeld && !field.environment ? <div className="cap-v2-aside"><span>Unavailable</span>
+        {bindRow && editor.expanded[id] !== undefined && <button type="button" className="cap-revert" disabled={locked} onClick={() => editor.changeExpanded(id)}>Revert</button>}</div> : unavailable && !renderUnsupported ? unavailable.code === "protection-off" || repeated ? null : <span className="cap-v2-aside">{field.environment ? "Environment" : "Unavailable"}</span>
+        : <div className="cap-v2-aside">{id === audienceField && channel || bindRow ? null : value === undefined ? <span>Default</span> : <button type="button" className="settings-button is-ghost cap-drawn" aria-label={`Use default for ${expandedLabels[id]}`} disabled={disabled} onClick={() => { if (id === `${listenerPrefix}.host`) chooseAddress(false); if (id === `${listenerPrefix}.port`) choosePort(false); set(undefined); }}>Use default</button>}
           {(id === audienceField && channel ? dirtyAudience : editor.expanded[id]) && <button type="button" className="cap-revert" disabled={locked} onClick={() => {
             if (id === audienceField && channel) { editor.changeExpanded(allField); if (!onlyDefaultChanged) editor.changeExpanded(id); }
             else { if (id === `${listenerPrefix}.host`) chooseAddress(false); if (id === `${listenerPrefix}.port`) choosePort(false); editor.changeExpanded(id); }
@@ -809,7 +837,7 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
   const sMentions = ["slack.botUserIds", "slack.mentionTextAliases", "slack.stripMentionText", "slack.unfurlLinks", "slack.unfurlMedia", "slack.resolveUserNames", "slack.resolveChannelNames"] as const;
   return <div className="cap-v2" key={`${snapshot.revision}:${capability}`}>
     {capability === "sandbox" && snapshot.sandbox && <SandboxSummary value={snapshot.sandbox} label={label} />}
-    {listener ? <><ListenerInEffect projection={listenerSetup} label={label} />
+    {listener ? <><ListenerInEffect projection={listenerSetup} label={label} bindDraft={bindDraft} />
       {byId(`${listenerPrefix}.enabled`)}{byId(`${listenerPrefix}.host`)}{byId(`${listenerPrefix}.allowNonLoopback`)}{byId(`${listenerPrefix}.port`)}{channelKeys}
       {listenerSetup?.pending && <div className="cap-token-setup"><p className="settings-row-note"><strong>Client bearer change not confirmed.</strong> Verify the selected dotenv. Do not enter the bearer again yet.</p>
         {listenerSetup.pending === "credential-fence-unreadable" ? <p className="settings-row-note">Use <code>{`mono-agent reconcile-credentials --config <path-to-config> --card ${listener}`}</code> in the owner terminal.</p>
@@ -818,7 +846,7 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
           <button type="button" className="settings-button" disabled={locked || editor.count > 0}
             onClick={() => void editor.reviewChanges({ kind: "credential-reconcile", card: listener, choice: "keep-disabled" })}>Keep disabled</button></div>}</div>}
       {listener === "webhook" ? <><More title="Defaults and limits" count="5 settings">{except(["webhook.enabled", "webhook.host", "webhook.port", "webhook.allowNonLoopback"])}</More>
-        <ChannelTerminalRow label="Endpoints">Manage endpoint paths, prompts and result destinations in the agent folder.</ChannelTerminalRow></>
+        <ChannelTerminalRow label="Endpoints"><strong>Set in the agent folder.</strong> Manage endpoint paths, prompts and result destinations there.</ChannelTerminalRow></>
         : <>{byId("openaiApi.basePath")}{byId("openaiApi.modelId")}</>}
     </> : channel ? <>{byId(`${channel}.enabled`)}{channelKeys}
       {activation?.target === "credential-setup" && (activation.code === "credential-fence-unreadable"
@@ -930,9 +958,9 @@ const effectCopy = (label: string) => ({
   "channel-retention-changed": ["Webhook request status retention changes."],
   "other-config-restored": ["Undo also restores settings this page does not show.", "Check the file in the owner terminal if you need to see them."],
 } satisfies Record<SettingsV2Effect["code"], readonly [string, string?]>);
-const channelEffect = (label: string, { channel, code, count, names, before, after, address, port, mb, label: parameter }: SettingsV2Effect, changes: readonly SettingsV2Change[]) => {
+const channelEffect = (label: string, { channel, code, count, names, before, after, address, port, mb, retention, label: parameter }: SettingsV2Effect, changes: readonly SettingsV2Change[]) => {
   const name = channel === undefined ? "Channel" : expandedTitles[channel];
-  const socket = port === undefined ? undefined : port === 0 ? `${address ? `${address}, ` : ""}automatic port` : address ? formatSocket(address, port) : `port ${port}`;
+  const socket = port === undefined ? undefined : port === 0 ? `${address ? `${address}, ` : ""}automatic port` : address ? `${address}, port ${port}` : `port ${port}`;
   const audience = channel === "telegram" ? "chats" : "channels";
   const listed = `${count ?? 0} listed ${count === 1 ? audience.slice(0, -1) : audience}`;
   const changeTo = (field: SettingsV2Field) => {
@@ -942,8 +970,15 @@ const channelEffect = (label: string, { channel, code, count, names, before, aft
   switch (code) {
     case "listener-exposure-changed": return [after === "Other machines" ? `Other machines can reach the ${name} listener.` : `The ${name} listener stops accepting connections from other machines.`,
       after === "Other machines" ? `${socket ? `${socket}. ` : ""}Every request must carry the stored bearer.` : undefined];
-    case "listener-auth-changed": return [after === "Required" ? `The ${name} listener requires a bearer.` : `The ${name} listener stops enforcing the bearer.`, socket];
-    case "channel-retention-changed": return ["Webhook request status retention changes.", after && before ? `${after} instead of ${before}.` : undefined];
+    case "listener-auth-changed": return [after === "Required" ? `The ${name} listener asks for a bearer.` : `The ${name} listener no longer asks for a bearer.`,
+      address !== undefined && listenerLoopback(address) ? "It stays on this machine." : undefined];
+    case "channel-retention-changed": {
+      if (retention === undefined) return ["Webhook request status retention changes.", after && before ? `${after} instead of ${before}.` : undefined];
+      const { beforeMs, afterMs, beforeCount, afterCount } = retention;
+      return [afterMs > beforeMs ? "Request statuses are kept longer." : afterMs < beforeMs ? "Request statuses are kept for less time."
+        : "The number of stored request statuses changes.", [afterMs !== beforeMs ? `${durationDisplay(afterMs)} instead of ${durationDisplay(beforeMs)}.` : "",
+        afterCount !== beforeCount ? `Keep up to ${afterCount} requests instead of ${beforeCount}.` : ""].filter(Boolean).join(" ")];
+    }
     case "channel-allow-all": return [`${channel === "telegram" ? "Any Telegram chat that finds the bot" : "Any Slack channel the bot can see"} can talk to ${label}.`,
       count === 1 ? `The ${listed} is kept but no longer limits anyone.` : count ? `The ${listed} are kept but no longer limit anyone.` : "No listed IDs limit access."];
     case "channel-activation": return [`${name} turns ${after === "On" ? "on" : "off"}.`, after === "On" && count ? `People in the ${listed} can start work for ${label}.` : undefined];
@@ -958,7 +993,7 @@ const channelEffect = (label: string, { channel, code, count, names, before, aft
     }
     case "interaction-starts-run": return [`${channel === "telegram" ? count === 1 ? "A Telegram command" : "Telegram commands" : count === 1 ? "A Slack shortcut or Home button" : "Slack shortcuts or Home buttons"} can start work for ${label}.`, names?.join(", ")];
     case "attachment-budget-changed": {
-      if (channel === "webhook") return [Number.parseFloat(after ?? "0") > Number.parseFloat(before ?? "0") ? "Larger Webhook uploads are accepted." : "Webhook accepts smaller uploads.", mb === undefined ? undefined : `Up to ${mb} MB each.`];
+      if (channel === "webhook") return [Number.parseFloat(after ?? "0") > Number.parseFloat(before ?? "0") ? "Larger uploads are accepted." : "Smaller uploads are accepted.", mb === undefined ? undefined : `Up to ${mb} MB each.`];
       const [oldDownload, oldUpload] = before?.split(" / ") ?? [];
       const [download, upload] = after?.split(" / ") ?? [];
       if (download && upload && oldDownload === download && oldUpload) return [Number.parseFloat(upload) > Number.parseFloat(oldUpload) ? "Larger Telegram uploads are accepted." : "Telegram accepts smaller uploads.", `Up to ${upload} each.`];
@@ -983,14 +1018,14 @@ export function SettingsEffects({ effects, label, changes = [], undo = false, ba
     {(Object.keys(headings) as (keyof typeof headings)[]).map((heading) => {
       const rows = effects.filter(({ code }) => SETTINGS_V2_EFFECTS[code][0] === heading);
       if (rows.length === 0 && !basic?.[heading]?.length) return null;
-      return <div className="cap-effect-category" key={heading}><h4>{headings[heading]}</h4><ul>{rows.map(({ code, count, order, strict, channel, names, before, after, address, port, mb, label: parameter }) => {
+      return <div className="cap-effect-category" key={heading}><h4>{headings[heading]}</h4><ul>{rows.map(({ code, count, order, strict, channel, names, before, after, address, port, mb, retention, label: parameter }) => {
         const capability = SETTINGS_V2_EFFECTS[code][1];
         const first = order?.[0];
         const lead = code === "ollama-credential-required" && strict === true ? "Web search is unavailable until a key is bound."
           : first === undefined ? copy[code][0] : `${code === "search-audience" ? "Search queries" : "Fetch URLs"} go to ${settingsV2WebBackendLabel(first)}${order!.length > 1 ? " first" : ""}.`;
         if (channel) {
           const [title, detail] = channelEffect(label, { code, channel, ...(count === undefined ? {} : { count }), ...(names === undefined ? {} : { names }),
-            ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }), ...(parameter === undefined ? {} : { label: parameter }), ...(address === undefined ? {} : { address }), ...(port === undefined ? {} : { port }), ...(mb === undefined ? {} : { mb }) }, changes);
+            ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }), ...(parameter === undefined ? {} : { label: parameter }), ...(address === undefined ? {} : { address }), ...(port === undefined ? {} : { port }), ...(mb === undefined ? {} : { mb }), ...(retention === undefined ? {} : { retention }) }, changes);
           return <li key={`${code}:${channel}`}><strong>{title ?? lead}</strong>{detail ? ` ${detail}` : ""} <small>{expandedTitles[channel]}</small></li>;
         }
         return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map(settingsV2WebBackendLabel).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" || capability === "channels" ? "Config file" : expandedTitles[capability]}</small></li>;
@@ -1075,9 +1110,17 @@ export function ExpandedDiff({ change, catalog }: { readonly change: SettingsV2C
     </ul>;
   }
   if (change.field === "providers" && change.before.state !== "oversized" && change.after.state !== "oversized") return <DefinitionDiff catalog={catalog} before={collection(change.before)} after={collection(change.after)} />;
-  if (kind === "port") {
-    const portText = (value: SettingsV2Value) => value.state === "value" ? value.value === 0 ? "Automatic" : String(value.value) : value.state === "unset" ? "Default · Automatic" : "Invalid";
-    return <div className="cap-diff-line"><span className="cap-before">{portText(change.before)}</span><span aria-hidden="true">→</span><strong>{portText(change.after)}</strong></div>;
+  const listener = isSettingsV2Listener(SETTINGS_V2_FIELDS[change.field][0]);
+  if (listener && (kind === "port" || kind === "listener-host" || kind === "duration" || change.field.endsWith(".allowNonLoopback"))) {
+    const named = (value: SettingsV2Value) => {
+      if (value.state !== "unset" && value.state !== "value") return "Invalid";
+      const scalar = value.state === "value" ? value.value : undefined;
+      if (kind === "port") return scalar ? String(scalar) : "Automatic";
+      if (kind === "listener-host") return listenerLoopback(scalar) ? "This machine only" : String(scalar);
+      if (kind === "duration") return durationDisplay(typeof scalar === "number" ? scalar : durationDefaults[change.field] ?? 0);
+      return scalar === true ? "Allowed" : "Not allowed";
+    };
+    return <div className="cap-diff-line"><span className="cap-before">{named(change.before)}</span><span aria-hidden="true">→</span><strong>{named(change.after)}</strong></div>;
   }
   const order = typeof kind === "object" && "chain" in kind;
   if (!settingsV2Rows(kind) || change.before.state === "oversized" || change.after.state === "oversized") return <div className="cap-diff-line">

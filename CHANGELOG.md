@@ -4,7 +4,8 @@
 
 - Edit Webhook and OpenAI-compatible API listeners in Capabilities, review
   access and limits, and see the actual running bind separately from saved
-  settings. Allow other machines only with a verified durable client bearer.
+  settings. Widen access from the console only with a verified durable client
+  bearer. Existing startup environments keep working.
 
 - Fix source installs and updates that use standalone pnpm so the release-age
   policy check runs with the native executable.

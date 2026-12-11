@@ -175,6 +175,13 @@ other channel.
 
 If Open WebUI and the agent run on different hosts, set `allowNonLoopback: true`, bind a reachable `host`, and protect the port with `MONO_AGENT_OPENAI_API_KEY` (and ideally a TLS-terminating proxy). Wildcard binds report concrete loopback, private-LAN, and Tailscale base URLs; use one of those rather than `0.0.0.0` as a client URL.
 
+The bearer can come from the process environment at startup or the selected
+owner-only dotenv file. A process value can override the file. The Console
+requires a verifiable durable bearer before it enables an exposed listener or
+widens access. An unconfirmed bearer write prevents restart and refuses only
+this listener’s non-loopback bind; a fresh agent start can still bring up its
+other channels.
+
 For an end-to-end walkthrough, see the playbook [OpenAI endpoint with Open WebUI](/playbooks/openai-endpoint-open-webui/).
 
 ## Related

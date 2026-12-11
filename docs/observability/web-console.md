@@ -508,7 +508,10 @@ terminal can also reconcile the change with `mono-agent reconcile-credentials`.
 **Webhook** and **OpenAI-compatible API** have separate listener settings. New
 addresses must be numeric. Use **This machine only** for loopback (a bearer is
 optional), or choose **Other address**. Connections from other machines require
-explicit permission and a verified durable client bearer. Port **Automatic**
+explicit permission and a bearer. Enabling or widening access from the Console
+requires a verified durable bearer. Startup still accepts a bearer from the
+process environment; **This run only** warns that the next start needs it again.
+Port **Automatic**
 chooses a port on each start; only **In effect** shows the actual address, port
 and bearer requirement for the running listener, not a Preview or draft.
 Review, Save and Undo do not look up names or try ports. Settings apply on next
@@ -518,8 +521,9 @@ model route.
 
 The Webhook and OpenAI-compatible **Client bearer** rows only store or rotate
 the bearer; they never enable a listener. Restart is held while a bearer write
-is unconfirmed. Verify the selected dotenv before reconciling; do not resend an
-unconfirmed credential automatically.
+is unconfirmed. On a fresh start, only that listener’s non-loopback bind is
+refused; the rest of the agent can start. Verify the selected dotenv before
+reconciling; do not resend an unconfirmed credential automatically.
 
 The OpenAI-compatible channel’s write-only **client bearer** remains separate
 from model-provider sign-in. Embedded hosts without a reloadable `dotenvPath`

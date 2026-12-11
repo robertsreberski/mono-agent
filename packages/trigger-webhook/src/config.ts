@@ -139,10 +139,10 @@ export async function loadWebhookAdapterConfig(input: LoadWebhookAdapterConfigIn
   const listener = parseWebhookListenerConfig(json, input.env);
   const { enabled, host, allowNonLoopback, apiKey, defaultMode } = listener;
   if (enabled && !isLoopbackHost(host) && !allowNonLoopback) {
-    throw invalidConfig("MONO_AGENT_WEBHOOK_ALLOW_NON_LOOPBACK must be true when the enabled webhook adapter binds a non-loopback host.", { listenerBind: true });
+    throw invalidConfig("MONO_AGENT_WEBHOOK_ALLOW_NON_LOOPBACK must be true when the enabled webhook adapter binds a non-loopback host.", { listenerBind: "non-loopback-disabled" });
   }
   if (enabled && !isLoopbackHost(host) && apiKey === undefined) {
-    throw invalidConfig("MONO_AGENT_WEBHOOK_API_KEY is required when the enabled webhook adapter binds a non-loopback host.", { listenerBind: true });
+    throw invalidConfig("MONO_AGENT_WEBHOOK_API_KEY is required when the enabled webhook adapter binds a non-loopback host.", { listenerBind: "bearer-required" });
   }
   const env = layerWebhookJsonOntoEnv(json, input.env);
   const configEndpoints = loadConfigEndpoints(json, env, defaultMode);

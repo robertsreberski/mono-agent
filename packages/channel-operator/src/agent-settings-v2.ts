@@ -244,6 +244,7 @@ export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonl
   readonly channel?: SettingsV2CredentialChannel; readonly names?: readonly string[];
   readonly before?: string; readonly after?: string; readonly label?: "default channel";
   readonly address?: string; readonly port?: number; readonly mb?: number;
+  readonly retention?: { readonly beforeMs: number; readonly afterMs: number; readonly beforeCount: number; readonly afterCount: number };
 }
 export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
 const issueCodes = ["path-platform-unsupported","invalid-value", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row", "environment", "topic-chat", "thread-reply-needs-ack", "needs-bearer", ...activationCodes] as const;
@@ -318,8 +319,12 @@ export interface SettingsV2ListenerIntent {
   readonly maxRunMs?: number;
   readonly maxAttachmentBytes?: number;
 }
+const listenerRefusals = ["bearer-required", "non-loopback-disabled", "bearer-setup-unfinished"] as const;
+const listenerWaits = ["off", "saved-on", "config-invalid", "trigger-inputs", "bind-failed", "no-endpoints"] as const;
 export type SettingsV2ListenerEffect =
-  | { readonly state: "unknown" | "not-bound" | "refused" }
+  | { readonly state: "unknown" }
+  | { readonly state: "not-bound"; readonly reason?: typeof listenerWaits[number] }
+  | { readonly state: "refused"; readonly reason?: typeof listenerRefusals[number] }
   | { readonly state: "listening"; readonly start: string; readonly address: string; readonly port: number; readonly loopback: boolean; readonly bearerRequired: boolean };
 export interface SettingsV2ListenerProjection {
   readonly saved?: SettingsV2ListenerIntent;
@@ -431,7 +436,7 @@ export function parseSettingsV2Edit(raw: unknown): SettingsV2Edit {
     // syntax is diagnosed by the registry as a field issue during Review.
     const value = id === "sandbox.denyWrite" ? entries(r.value).map((entry) => typeof entry === "string" ? entry : invalid())
       : scalar(r.value, kind, false) as SettingsV2Scalar;
-    return { kind: "set", field: id, value };
+    return { kind: "set", field: id, value: kind === "listener-host" && typeof value === "string" && value.startsWith("[") ? listenerAddress(value.slice(1, -1)) : value };
   }
   if (r.kind !== "rows" || !settingsV2Rows(kind) || has(r, "value")) return invalid();
   const rows = entries(r.rows).map((item) => {
@@ -569,13 +574,15 @@ function listenerIntent(raw: unknown, group: SettingsV2Listener): SettingsV2List
 }
 function listenerProjection(raw: unknown, group: SettingsV2Listener): SettingsV2ListenerProjection {
   const r = object(raw, ["saved", "loaded", "inEffect", "bearer", "durableBearer", "pending"]);
-  const b = object(r.inEffect, ["state", "start", "address", "port", "loopback", "bearerRequired"]);
+  const b = object(r.inEffect, ["state", "start", "address", "port", "loopback", "bearerRequired", "reason"]);
   const state = choice(b.state, ["unknown", "not-bound", "refused", "listening"] as const);
-  if (state !== "listening" && Object.keys(b).length !== 1) return invalid();
-  const inEffect: SettingsV2ListenerEffect = state !== "listening" ? { state } : {
-    state, start: typeof b.start === "string" && /^[a-f0-9-]{36}$/u.test(b.start) ? b.start : invalid(),
-    address: listenerAddress(b.address), port: listenerPort(b.port, 1), loopback: bool(b.loopback), bearerRequired: bool(b.bearerRequired),
-  };
+  if (state !== "listening" && [b.start, b.address, b.port, b.loopback, b.bearerRequired].some((item) => item !== undefined)) return invalid();
+  if ((state === "unknown" || state === "listening") && b.reason !== undefined) return invalid();
+  const inEffect: SettingsV2ListenerEffect = state === "unknown" ? { state } : state === "refused" ? { state, ...(b.reason === undefined ? {} : { reason: choice(b.reason, listenerRefusals) }) }
+    : state === "not-bound" ? { state, ...(b.reason === undefined ? {} : { reason: choice(b.reason, listenerWaits) }) } : {
+      state, start: typeof b.start === "string" && /^[a-f0-9-]{36}$/u.test(b.start) ? b.start : invalid(),
+      address: listenerAddress(b.address), port: listenerPort(b.port, 1), loopback: bool(b.loopback), bearerRequired: bool(b.bearerRequired),
+    };
   if (inEffect.state === "listening" && !inEffect.loopback && !inEffect.bearerRequired) return invalid();
   return { inEffect, bearer: choice(r.bearer, ["stored", "not-set", "this-run-only", "set-elsewhere", "not-confirmed"]), durableBearer: bool(r.durableBearer),
     ...(r.pending === undefined ? {} : { pending: choice(r.pending, ["setup-unfinished", "save-not-confirmed", "credential-fence-unreadable"] as const) }),
@@ -595,7 +602,7 @@ function parseChannelSetup(raw: unknown, group: SettingsV2Channel): SettingsV2Ch
 }
 export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
   const effects = entries(raw, Object.keys(SETTINGS_V2_EFFECTS).length + 8).map((value) => {
-    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb"]);
+    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention"]);
     const code = choice(r.code, Object.keys(SETTINGS_V2_EFFECTS) as SettingsV2EffectCode[]);
     const choices = code === "search-audience" ? searchBackends : code === "fetch-audience" ? fetchProviders : undefined;
     if (r.order !== undefined && choices === undefined) return invalid();
@@ -608,6 +615,8 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
     const listener = channel !== undefined && isSettingsV2Listener(channel);
     if (listenerCode && !listener || (code === "attachment-budget-changed" || code === "channel-retention-changed") && channel === "openai-api") return invalid();
     if ((r.address !== undefined || r.port !== undefined) && code !== "listener-exposure-changed" && code !== "listener-auth-changed") return invalid();
+    if (r.retention !== undefined && code !== "channel-retention-changed") return invalid();
+    const retention = r.retention === undefined ? undefined : object(r.retention, ["beforeMs", "afterMs", "beforeCount", "afterCount"]);
     const mb = listener && code === "attachment-budget-changed" ? r.mb : undefined;
     if (mb !== r.mb || listener && code === "attachment-budget-changed" && (typeof mb !== "number" || !Number.isSafeInteger(Math.round(mb * 1_000_000)) || mb !== Math.round(mb * 1_000_000) / 1_000_000 || mb < 0.000001 || mb > 2147.483648)) return invalid();
     if (b3 && r.count !== undefined && integer(r.count) > 2_147_483_648) return invalid();
@@ -632,7 +641,9 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
       ...(r.order === undefined ? {} : { order: chain(r.order, choices!) as SettingsV2WebDestination[] }),
       ...(r.strict === undefined ? {} : { strict: r.strict }),
       ...(r.address === undefined ? {} : { address: listenerAddress(r.address) }), ...(r.port === undefined ? {} : { port: listenerPort(r.port) }),
-      ...(typeof mb === "number" ? { mb } : {}) };
+      ...(typeof mb === "number" ? { mb } : {}), ...(retention === undefined ? {} : { retention: {
+        beforeMs: integer(retention.beforeMs, 1), afterMs: integer(retention.afterMs, 1), beforeCount: integer(retention.beforeCount, 1), afterCount: integer(retention.afterCount, 1),
+      } }) };
   });
   distinct(effects.map(({ code, channel }) => `${code}:${channel ?? ""}`));
   return effects;

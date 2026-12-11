@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { lstat, mkdir, realpath, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { SETTINGS_V2_CREDENTIAL_CHANNELS, type SettingsV2CredentialChannel } from "@mono-agent/channel-operator";
+import { SETTINGS_V2_CREDENTIAL_CHANNELS, isSettingsV2Listener, type SettingsV2CredentialChannel } from "@mono-agent/channel-operator";
 import { shellQuote } from "../service/web/presentation.js";
 import { withSettingsJsonLock } from "@mono-agent/contracts";
 import { readBoundedOwnerOnlyFile, syncDirectory, writeJsonAtomic } from "../durable-state/private-files.js";
@@ -53,6 +53,14 @@ export async function readCredentialFence(configPath: string): Promise<Fence | u
     || value.phase !== "publishing" && value.phase !== "verified"
     || typeof value.dotenvParent !== "string" || value.dotenvParent !== await attestDirectory(dirname(value.dotenvPath))) throw new Error("Credential setup fence cannot be verified.");
   return value as Fence;
+}
+
+/** Only a verified listener-local marker may let the rest of the agent start. */
+export async function credentialFenceBlocksAgentStart(configPath: string): Promise<boolean> {
+  try {
+    const fence = await readCredentialFence(configPath);
+    return fence !== undefined && !isSettingsV2Listener(fence.card);
+  } catch { return true; }
 }
 
 /** This separate lease is held across dotenv + config writes. Config writers
@@ -110,5 +118,5 @@ export function credentialFenceRepairInstructions(configPath: string): string {
 export async function credentialStartupRefusal(configPath: string): Promise<string> {
   const fence = await readCredentialFence(configPath).catch(() => undefined);
   return fence === undefined ? `Token setup could not be verified. ${credentialFenceRepairInstructions(configPath)}`
-    : `Token setup is unfinished. In the owner terminal (from the agent's start directory), run: ${credentialReconcileCommand(configPath, fence.card)}`;
+    : `${isSettingsV2Listener(fence.card) ? "Bearer" : "Token"} setup is unfinished. In the owner terminal (from the agent's start directory), run: ${credentialReconcileCommand(configPath, fence.card)}`;
 }

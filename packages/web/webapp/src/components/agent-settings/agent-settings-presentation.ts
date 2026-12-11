@@ -61,6 +61,21 @@ export function parsePercent(input: string): number | undefined {
   return Number(`${whole.slice(0, -2)}.${whole.slice(-2)}${match[2] ?? ""}`);
 }
 export const editorEffort = (effort: string) => effort === "none" ? "None" : effort === "auto" ? "Auto" : effortName(effort);
+export function listenerLoopback(host: unknown): boolean {
+  if (host === undefined || host === "" || typeof host === "string" && host.toLowerCase() === "localhost") return true;
+  if (typeof host !== "string") return false;
+  if (/^127(?:\.(?:0|[1-9]\d{0,2})){3}$/u.test(host) && host.split(".").slice(1).every((n) => Number(n) <= 255)) return true;
+  const literal = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  if (!/^[a-f0-9:.]*:[a-f0-9:.]*$/iu.test(literal)) return false;
+  try { const canonical = new URL(`http://[${literal}]`).hostname; return canonical === "[::1]" || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/u.test(canonical); }
+  catch { return false; }
+}
+export function durationDisplay(ms: number, short = false): string {
+  const { text, unit } = exactDuration(ms, naturalUnit(ms));
+  const name = short ? ({ milliseconds: "ms", seconds: "sec", minutes: "min", hours: "hr", days: "days" } as Record<string, string>)[unit] ?? unit
+    : text === "1" && unit.endsWith("s") ? unit.slice(0, -1) : unit;
+  return `${text} ${name}`;
+}
 export function settingDisplay(id: FieldIdV1, state: DraftValue | undefined, hint?: AgentSettingsHint): string {
   if (state?.state === "invalid") return state.text;
   if (state?.state === "unset") return hint?.defaultLabel ? `Default · ${hint.defaultLabel}` : "Default";

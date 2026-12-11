@@ -836,7 +836,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("listener B3
   const local = { enabled: true, host: "127.0.0.1", port: 0, allowNonLoopback: false, bearerRequired: false };
   const webhook = { ...local, defaultMode: "sync" as const, retentionMs: 300000, maxStoredRequests: 100, maxRunMs: 1200000, maxAttachmentBytes: 20971520 };
   let stored = false;
-  let effect: "unknown" | "refused" = "unknown";
+  let effect: "unknown" | "refused" | "bind-failed" | "process-only" = "unknown";
+  const exposed = () => effect === "refused" || effect === "process-only";
   vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => {
     const base = fixture(group);
     if (group === "webhook") return { ...base, fields: base.fields.map((field) => field.id === "webhook.enabled" ? { ...field, saved: { state: "value", value: false } } : field), listener: { saved: { ...webhook, enabled: false, bearerRequired: stored }, loaded: webhook,
@@ -844,14 +845,17 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("listener B3
         start: "12345678-1234-1234-1234-123456789012", loopback: true, bearerRequired: false } } };
     if (group !== "openai-api") throw new Error("Unnegotiated group");
     const apiIntent = { ...local, basePath: "/v1", modelId: "atlas" };
-    const savedApi = effect === "refused" ? { ...apiIntent, host: "192.0.2.10", port: 8787, allowNonLoopback: true } : apiIntent;
+    const savedApi = exposed() ? { ...apiIntent, host: "192.0.2.10", port: 8787, allowNonLoopback: true } : { ...apiIntent, host: "localhost" };
+    const inEffect = !stored ? { state: "not-bound" as const, reason: "off" as const } : effect === "refused" ? { state: effect, reason: "bearer-required" as const }
+      : effect === "process-only" ? { state: "listening" as const, start: "12345678-1234-1234-1234-123456789012", address: "192.0.2.10", port: 8787, loopback: false, bearerRequired: true }
+      : effect === "bind-failed" ? { state: "not-bound" as const, reason: "bind-failed" as const } : { state: "unknown" as const };
     return { ...base, fields: base.fields.map((field) => field.id === "openaiApi.basePath" ? { ...field, environment: "MONO_AGENT_OPENAI_API_BASE_PATH", unavailable: { code: "environment" }, saved: { state: "value", value: "/v1" } }
       : field.id === "openaiApi.enabled" ? { ...field, saved: { state: "value", value: true } }
       : field.id === "openaiApi.modelId" ? { ...field, saved: { state: "value", value: "atlas" } }
-      : field.id === "openaiApi.host" && effect === "refused" ? { ...field, saved: { state: "value", value: "192.0.2.10" } }
-      : field.id === "openaiApi.port" && effect === "refused" ? { ...field, saved: { state: "value", value: 8787 } }
-      : field.id === "openaiApi.allowNonLoopback" && effect === "refused" ? { ...field, saved: { state: "value", value: true } } : field),
-      listener: { saved: savedApi, loaded: { ...apiIntent, enabled: false }, inEffect: { state: stored ? effect : "not-bound" }, bearer: "not-set", durableBearer: false } };
+      : field.id === "openaiApi.host" ? { ...field, saved: { state: "value", value: savedApi.host } }
+      : field.id === "openaiApi.port" && exposed() ? { ...field, saved: { state: "value", value: 8787 } }
+      : field.id === "openaiApi.allowNonLoopback" && exposed() ? { ...field, saved: { state: "value", value: true } } : field),
+      listener: { saved: savedApi, loaded: effect === "refused" ? savedApi : { ...apiIntent, enabled: false }, inEffect, bearer: effect === "process-only" ? "this-run-only" : "not-set", durableBearer: false } };
   });
   vi.spyOn(api, "credentials").mockImplementation(async () => ({ version: 1, fence: "12345678-1234-1234-1234-123456789012", process: baseline.process,
     cards: (["webhook", "openai-api"] as const).map((id) => ({ id, available: true, configReady: true, configPending: false, reason: "ready", fields: [{ id: "bearer", state: id === "webhook" && stored ? "set" : "not-set" }] })) }));
@@ -867,7 +871,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("listener B3
       { kind: "set", field: "webhook.host", value: "192.0.2.10" }, { kind: "set", field: "webhook.allowNonLoopback", value: true },
       { kind: "set", field: "webhook.enabled", value: true }, { kind: "set", field: "webhook.port", value: 8787 },
       { kind: "set", field: "webhook.retentionMs", value: 600000 }, { kind: "set", field: "webhook.maxStoredRequests", value: 60 },
-      { kind: "set", field: "webhook.maxAttachmentBytes", value: 30000001 },
+      { kind: "set", field: "webhook.maxAttachmentBytes", value: 30000000 },
     ]) });
     if (request.intent.kind !== "edit") throw new Error("Expected fictional listener edits");
     const changes = request.intent.edits.flatMap((edit) => edit.kind === "set" ? [{ field: edit.field,
@@ -877,8 +881,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("listener B3
       changes, warnings: [], basicIssues: [], basicChanges: [], issues: [],
       effects: [{ code: "channel-activation", channel: "webhook", before: "Off", after: "On" }, { code: "listener-exposure-changed", channel: "webhook", address: "192.0.2.10", port: 8787, before: "Not exposed", after: "Other machines" },
         { code: "listener-auth-changed", channel: "webhook", address: "192.0.2.10", port: 8787, before: "Not enforced", after: "Required" },
-        { code: "attachment-budget-changed", channel: "webhook", mb: 30.000001, before: "20.97152 MB", after: "30.000001 MB" },
-        { code: "channel-retention-changed", channel: "webhook", before: "300000 ms · 100 requests", after: "600000 ms · 60 requests" }],
+        { code: "attachment-budget-changed", channel: "webhook", mb: 30, before: "20.97152 MB", after: "30 MB" },
+        { code: "channel-retention-changed", channel: "webhook", retention: { beforeMs: 300000, afterMs: 600000, beforeCount: 100, afterCount: 60 } }],
     };
   });
   render(<CapabilityBrowserPreview width={width} editable credentials settingsGroups={["webhook", "openai-api"]} synthetic />);
@@ -887,6 +891,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("listener B3
   const apiAnchor = document.querySelector("#capability-openai-api");
   const apiScope = show("openai-api", "channels-automation");
   expect(await apiScope.findByText("Not bound", { exact: true })).toBeVisible();
+  expect(apiScope.getByText("Saved on. It opens when Atlas next starts.")).toBeVisible();
+  expect(apiScope.getByText("localhost. Nothing outside this machine can connect.")).toBeVisible();
   await shot("b3b1-not-bound", width, color, apiAnchor);
   const webhookScope = show("webhook", "channels-automation");
   const anchor = document.querySelector("#capability-webhook");
@@ -898,7 +904,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("listener B3
   expect(webhookScope.getByRole("checkbox", { name: "Allow other machines to connect" })).toBeDisabled();
   expect(webhookScope.getByText("Needs a client bearer first.")).toBeVisible();
   expect(webhookScope.getByText("Listening on 127.0.0.1:49213")).toBeVisible();
-  await shot("b3b1-bearer-locked", width, color, anchor);
+  expect(webhookScope.getByText("Not set", { exact: true })).toHaveAttribute("data-warning", "true");
+  await shot("b3b1-bearer-locked", width, color, width === 390 ? document.getElementById("agent-setting-webhook.allowNonLoopback") : anchor);
   fireEvent.click(webhookScope.getByRole("button", { name: "Go to Client bearer" }));
   const bearer = document.getElementById("channel-webhook-bearer")!;
   expect(bearer).toHaveFocus();
@@ -908,7 +915,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("listener B3
   fireEvent.change(bearerInput, { target: { value: "synthetic-browser-bearer" } });
   fireEvent.click(webhookScope.getByRole("button", { name: "Store bearer" }));
   await waitFor(() => expect(webhookScope.getByRole("checkbox", { name: "Allow other machines to connect" })).toBeEnabled());
-  expect(webhookScope.getByText("Running listener differs from saved.")).toBeVisible();
+  expect(webhookScope.getByText("Saved settings differ from the running listener.")).toBeVisible();
   if ((bearer.parentElement as HTMLDetailsElement).open) bearer.click();
   fireEvent.click(webhookScope.getByRole("checkbox", { name: "Webhook Off" }));
   fireEvent.click(webhookScope.getByRole("checkbox", { name: "Allow other machines to connect" }));
@@ -923,16 +930,36 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("listener B3
   effect = "refused";
   fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
   if (!apiScope.queryByText("Refused", { exact: true })) await waitFor(() => expect(apiScope.getByText("Refused", { exact: true })).toBeVisible());
-  await shot("b3b1-refused", width, color, document.querySelector("#capability-openai-api"));
+  expect(apiScope.getByText("Atlas did not open it: another address is set, and no bearer is stored.")).toBeVisible();
+  expect(apiScope.getByText("No bearer is stored.")).toBeVisible();
+  const permission = apiScope.getByRole("checkbox", { name: "Allow other machines to connect" });
+  expect(permission).toBeEnabled();
+  expect(permission).toBeChecked();
+  await shot("b3b1-refused", width, color, apiAnchor);
+  fireEvent.click(permission);
+  expect(permission).not.toBeChecked();
+  expect(permission).toBeDisabled();
+  fireEvent.click(within(document.getElementById("agent-setting-openaiApi.allowNonLoopback")!).getByRole("button", { name: "Revert" }));
+  effect = "bind-failed";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  expect(await apiScope.findByText("The listener could not bind. Check the address and port in the owner terminal.")).toBeVisible();
+  await shot("b3b1-bind-failed", width, color, apiAnchor);
+  effect = "process-only";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  expect(await apiScope.findByText("This bearer is only in the running process. The next start needs it in the agent folder or the environment it starts with.")).toBeVisible();
+  expect(apiScope.getByText("This run only", { exact: true })).toBeVisible();
+  await shot("b3b1-this-run-only", width, color, apiAnchor);
   const advanced = webhookScope.getByText("Defaults and limits", { exact: true });
   fireEvent.click(advanced);
   fireEvent.change(webhookScope.getByLabelText("Keep request statuses", { exact: true }), { target: { value: "10" } });
   fireEvent.change(webhookScope.getByLabelText("Stored requests", { exact: true }), { target: { value: "60" } });
-  fireEvent.change(webhookScope.getByLabelText("Largest attachment", { exact: true }), { target: { value: "30.000001" } });
-  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  fireEvent.change(webhookScope.getByLabelText("Largest attachment", { exact: true }), { target: { value: "30" } });
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
   const sheet = await screen.findByRole("dialog");
   expect(within(sheet).getByText("Other machines can reach the Webhook listener.")).toBeVisible();
-  expect(within(sheet).getByText("Webhook request status retention changes.")).toBeVisible();
-  expect(sheet).toHaveTextContent("30.000001 MB");
+  expect(within(sheet).getByText("Request statuses are kept longer.")).toBeVisible();
+  expect(sheet).toHaveTextContent("30 MB");
+  expect(sheet).toHaveTextContent("10 minutes instead of 5 minutes");
+  expect(sheet).toHaveTextContent("192.0.2.10, port 8787");
   await shot("b3b1-review", width, color);
 }, 45_000);

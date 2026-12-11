@@ -52,10 +52,10 @@ export async function loadOpenAIApiAdapterConfig(
   const config = parseOpenAIApiListenerConfig(json, input.env);
   const { enabled, host, allowNonLoopback, apiKey } = config;
   if (enabled && !isLoopbackHost(host) && !allowNonLoopback) {
-    throw invalidConfig("MONO_AGENT_OPENAI_API_ALLOW_NON_LOOPBACK must be true when the enabled OpenAI API binds a non-loopback host.", { listenerBind: true });
+    throw invalidConfig("MONO_AGENT_OPENAI_API_ALLOW_NON_LOOPBACK must be true when the enabled OpenAI API binds a non-loopback host.", { listenerBind: "non-loopback-disabled" });
   }
   if (enabled && !isLoopbackHost(host) && apiKey === undefined) {
-    throw invalidConfig("MONO_AGENT_OPENAI_API_KEY is required when the enabled OpenAI API binds a non-loopback host.", { listenerBind: true });
+    throw invalidConfig("MONO_AGENT_OPENAI_API_KEY is required when the enabled OpenAI API binds a non-loopback host.", { listenerBind: "bearer-required" });
   }
   return config;
 }

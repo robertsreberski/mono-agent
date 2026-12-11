@@ -87,6 +87,10 @@ it("exposes listener binding evidence and only bounded listener effect parameter
     undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy",
     listener: { inEffect: socket, bearer: "stored", durableBearer: true } };
   expect(parseSettingsV2Snapshot(snapshot).listener?.inEffect).toEqual(socket);
+  expect(operatorAdapter.parseSettingsV2Edit({ kind: "set", field: "webhook.host", value: "[::1]" })).toEqual({ kind: "set", field: "webhook.host", value: "::1" });
+  const refused = { state: "refused", reason: "bearer-required" };
+  expect(parseSettingsV2Snapshot({ ...snapshot, listener: { ...snapshot.listener, inEffect: refused } }).listener?.inEffect).toEqual(refused);
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, listener: { ...snapshot.listener, inEffect: { ...refused, reason: "bind-failed" } } })).toThrow();
   for (const inEffect of [{ ...socket, bearerRequired: false }, { ...socket, port: 0 }, { ...socket, address: "https://example.com" }, { ...socket, address: "::::" },
     { ...socket, apiKey: "synthetic-redaction-check" }, { ...socket, state: "unknown" }]) {
     expect(() => parseSettingsV2Snapshot({ ...snapshot, listener: { ...snapshot.listener, inEffect } })).toThrow();

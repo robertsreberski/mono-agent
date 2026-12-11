@@ -1,3 +1,4 @@
+import "./settings-probe-recorder.js";
 import { captureSettingsTriggerInputs } from "../setup/settings-trigger-inputs.js";
 import { saveAndRestartManagedSettings } from "../setup/managed-settings-restart.js";
 import { loadBackgroundSnapshotKey } from "../service/background/background-snapshot-key.js";
@@ -31,6 +32,15 @@ import * as preflight from "../service/start-preflight.js";
 import * as background from "../service/background/background.js";
 import * as depsModule from "../service/background/deps.js";
 import * as snapshots from "../service/background/background-snapshot.js";
+
+// Keep real private locks, but supply the same synthetic OS identity to the
+// owner marker and its liveness checks. Restore policy never invokes host probes.
+vi.mock("@mono-agent/conversation/process-incarnation", async (original) => ({
+  ...await original<typeof import("@mono-agent/conversation/process-incarnation")>(),
+  currentProcessIncarnation: async (schema = "mono-agent.process-incarnation.v1") => ({ schema, bootSessionId: "fixture-boot", processStartId: "fixture-start" }),
+  isSameProcessIncarnation: async (pid: number) => pid === process.pid,
+  isProcessIncarnationLive: async (pid: number) => pid === process.pid,
+}));
 
 const state = vi.hoisted(() => ({ home: "", refuseRename: "" }));
 vi.mock("node:fs/promises", async (original) => {

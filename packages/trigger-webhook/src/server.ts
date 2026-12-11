@@ -24,6 +24,7 @@ import {
   close,
   hostForUrl,
   isLoopbackHost,
+  normalizeHostForBind,
   listen,
   readAuthorizationBearer,
   sanitizeInboundHttpHeaders,
@@ -368,7 +369,7 @@ export async function startWebhookAdapter(options: WebhookAdapterOptions,
   createHttpServer: typeof createServer = createServer,
 ): Promise<WebhookAdapterStartResult> {
   validateOptions(options);
-  const host = options.host ?? DEFAULT_HOST;
+  const host = normalizeHostForBind(options.host ?? DEFAULT_HOST);
   const port = options.port ?? DEFAULT_PORT;
   const apiKey = normalizeOptionalString(options.apiKey);
   const retentionMs = options.retentionMs ?? DEFAULT_RETENTION_MS;
@@ -379,13 +380,13 @@ export async function startWebhookAdapter(options: WebhookAdapterOptions,
     new WebhookAdapterError(
       "unsafe_host",
       "Webhook adapter refuses to bind a non-loopback host unless allowNonLoopback is true.",
-      { host: boundHost },
+      { host: boundHost, listenerBind: "non-loopback-disabled" },
     ));
   if (!isLoopbackHost(host) && apiKey === undefined) {
     throw new WebhookAdapterError(
       "missing_required_config",
       "Webhook adapter requires an API key for every non-loopback bind.",
-      { host },
+      { host, listenerBind: "bearer-required" },
     );
   }
 
@@ -506,7 +507,7 @@ export async function startWebhookAdapter(options: WebhookAdapterOptions,
     throw new WebhookAdapterError(
       "unsafe_host",
       "Webhook adapter resolved a loopback host to a non-loopback bind address.",
-      { host, boundAddress: address.address, boundPort },
+      { host, boundAddress: address.address, boundPort, listenerBind: "non-loopback-disabled" },
     );
   }
   if (boundNonLoopback && apiKey === undefined) {
@@ -514,7 +515,7 @@ export async function startWebhookAdapter(options: WebhookAdapterOptions,
     throw new WebhookAdapterError(
       "missing_required_config",
       "Webhook adapter requires an API key when the actual bound address is non-loopback.",
-      { host, boundAddress: address.address, boundPort },
+      { host, boundAddress: address.address, boundPort, listenerBind: "bearer-required" },
     );
   }
 

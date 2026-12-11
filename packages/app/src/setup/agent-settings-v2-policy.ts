@@ -277,8 +277,8 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
     if (!equal(retainedProviderMetadata(oldProviders), retainedProviderMetadata(nextProviders)) || !explains(pi(oldProviders), pi(nextProviders), expanded)
         || !explains(oldRest, nextRest, expanded)) emit("other-config-restored");
   }
-  const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox, durable === null ? "env-unknown" : durable?.fingerprint])).digest("hex");
-  return { before, after, issues, effects: [...effects.values(), ...webProviders.effects, ...channelReview.effects, ...listenerReview.effects], listenerStartupProofRequired: listenerReview.startupProofRequired, dependencies, ...(sandbox === undefined ? {} : { sandbox }), ...trust };
+  const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox, issues, durable === null ? "env-unknown" : durable?.fingerprint])).digest("hex");
+  return { before, after, issues, effects: [...effects.values(), ...webProviders.effects, ...channelReview.effects, ...listenerReview.effects], listenerStartupProofRequired: listenerReview.startupProofRequired, retainedListenerEnvironment: listenerReview.retainedListenerEnvironment, dependencies, ...(sandbox === undefined ? {} : { sandbox }), ...trust };
 }
 
 /** One evaluator for every restore owner. Legacy callers can decide compatibility

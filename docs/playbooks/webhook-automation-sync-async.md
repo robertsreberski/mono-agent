@@ -61,7 +61,9 @@ The first three are **config** coverage (the `webhook` section plus `MONO_AGENT_
 The matching env overrides are `MONO_AGENT_WEBHOOK_HOST`, `MONO_AGENT_WEBHOOK_PORT`, `MONO_AGENT_WEBHOOK_DEFAULT_MODE`, `MONO_AGENT_WEBHOOK_API_KEY`, `MONO_AGENT_WEBHOOK_RETENTION_MS`, `MONO_AGENT_WEBHOOK_MAX_STORED_REQUESTS`, `MONO_AGENT_WEBHOOK_NOTIFY`, `MONO_AGENT_WEBHOOK_NOTIFY_CONVERSATION_ID`, and `MONO_AGENT_WEBHOOK_ENDPOINTS_JSON` (the `endpoints` array as a JSON string). Set `MONO_AGENT_WEBHOOK_API_KEY` to require `Authorization: Bearer <key>` on both invocation and status polling; it is optional for this loopback recipe.
 
 :::caution
-The server binds to loopback by default. A non-loopback `host` (e.g. `0.0.0.0`) is rejected unless `allowNonLoopback: true` and a non-empty `MONO_AGENT_WEBHOOK_API_KEY` are both configured. The built-in bearer is necessary but public exposure still needs TLS, rate limiting, and any provider-specific verification at a reverse proxy or integration boundary you control.
+The server binds to loopback by default. A non-loopback `host` (e.g. `0.0.0.0`) is rejected unless `allowNonLoopback: true` and a non-empty `MONO_AGENT_WEBHOOK_API_KEY` are both configured. Supply the key in the effective start environment or the
+selected owner-only `.env`. The Console needs a verifiable durable bearer to
+widen access. The built-in bearer is necessary but public exposure still needs TLS, rate limiting, and any provider-specific verification at a reverse proxy or integration boundary you control.
 :::
 
 ### Endpoints as markdown files

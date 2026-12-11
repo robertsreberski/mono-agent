@@ -50,19 +50,11 @@ export function listenerProjection(group: SettingsV2Listener, json: SettingsJson
     ...(pending === undefined ? {} : { pending }) };
 }
 
-/** Standalone adapters validate their actual key at the socket. The app also
- * verifies the key belongs to the selected next-start source, not a transient
- * process override. A refusal here never stops the rest of the agent. */
-export function verifyListenerStartup(group: SettingsV2Listener, config: ListenerConfig, json: SettingsJson, durable: Env): boolean {
-  if (!config.enabled) return true;
-  const intent = parse(group, json, durable);
-  return config.allowNonLoopback && config.apiKey !== undefined && intent.apiKey === config.apiKey;
-}
-
 export function listenerSettingsPolicy(old: SettingsJson, next: SettingsJson, durable: Env | null, live: Env,
   pending?: (group: SettingsV2Listener) => ListenerCredentialPending) {
   const effects: SettingsV2Effect[] = [], issues: SettingsV2Issue[] = [];
   let startupProofRequired = false;
+  const retainedListenerEnvironment: Env = {};
   for (const group of listenerGroups) {
     if (!listenerSectionChanged(group, old, next)) continue;
     const prefix = listenerSection(group), enabled = listenerEnabledField(group);
@@ -84,34 +76,41 @@ export function listenerSettingsPolicy(old: SettingsJson, next: SettingsJson, du
     if (changed.includes(field("host")) && after.host !== before?.host && !numeric(after.host)) issue("invalid-value", field("host"));
     if (changed.includes("openaiApi.basePath") && lookup(next, "openaiApi.basePath") !== undefined && !literalPath(lookup(next, "openaiApi.basePath"))) issue("invalid-value", "openaiApi.basePath");
     const remote = !isLoopbackHost(after.host);
-    const oldRemote = before?.enabled === true && !isLoopbackHost(before.host) && before.allowNonLoopback && before.apiKey !== undefined;
+    const liveBearer = present(live[keyName(group)]) ? live[keyName(group)] : undefined;
+    const oldRemote = before?.enabled === true && !isLoopbackHost(before.host) && before.allowNonLoopback && (before.apiKey !== undefined || liveBearer !== undefined);
     const newRemote = after.enabled && remote;
     if (newRemote && !after.allowNonLoopback) issue("invalid-value", field("allowNonLoopback"));
     const hold = pending?.(group);
-    if (newRemote || remote && after.allowNonLoopback && changed.includes(field("allowNonLoopback"))) {
+    // A changed active socket can expose the channel at a different address
+    // or port. A non-bind edit may retain an already-running shell bearer;
+    // never use that transient input to authorize an enable or wider bind.
+    const socketChanged = before === undefined || normalizeHostForBind(before.host) !== normalizeHostForBind(after.host) || before.port !== after.port;
+    const widening = newRemote && (!oldRemote || socketChanged) || remote && after.allowNonLoopback && changed.includes(field("allowNonLoopback"));
+    if (widening) {
       startupProofRequired = true;
       if (hold !== undefined) issue(hold, field("allowNonLoopback"));
       else if (after.apiKey === undefined) issue("needs-bearer", field("allowNonLoopback"));
     } else if (after.enabled && !before?.enabled && hold !== undefined) issue(hold, enabled);
+    if (!widening && newRemote && oldRemote && after.apiKey === undefined && liveBearer !== undefined) retainedListenerEnvironment[keyName(group)] = liveBearer;
     if (issues.some(({ field: id }) => id?.startsWith(`${prefix}.`))) continue;
     const emit = (code: SettingsV2Effect["code"], details: Omit<SettingsV2Effect, "code" | "channel">) => effects.push({ code, channel: group, ...details });
     if ((before?.enabled ?? false) !== after.enabled) emit("channel-activation", { before: before?.enabled ? "On" : "Off", after: after.enabled ? "On" : "Off" });
     const bind = { ...(numeric(after.host) ? { address: normalizeHostForBind(after.host) } : {}), port: after.port };
-    if (oldRemote !== newRemote || newRemote && (before?.host !== after.host || before.port !== after.port)) {
+    if (oldRemote !== newRemote || newRemote && socketChanged) {
       emit("listener-exposure-changed", { ...bind, before: oldRemote ? "Other machines" : "Not exposed", after: newRemote ? "Other machines" : "Not exposed" });
     }
-    const oldAuth = before?.enabled === true && before.apiKey !== undefined, newAuth = after.enabled && after.apiKey !== undefined;
-    if (oldAuth !== newAuth) emit("listener-auth-changed", { ...bind, before: oldAuth ? "Required" : "Not enforced", after: newAuth ? "Required" : "Not enforced" });
+    const oldAuth = before?.enabled === true && (before.apiKey !== undefined || liveBearer !== undefined);
+    const newAuth = after.apiKey !== undefined || !widening && liveBearer !== undefined;
+    if (after.enabled && oldAuth !== newAuth) emit("listener-auth-changed", { ...bind, before: oldAuth ? "Required" : "Not enforced", after: newAuth ? "Required" : "Not enforced" });
     if (after.enabled && "retentionMs" in after) {
       const previous = before?.enabled && "retentionMs" in before ? before : undefined;
       const oldBytes = previous?.maxAttachmentBytes ?? DEFAULT_AGENT_ATTACHMENT_MAX_BYTES;
       const bytes = after.maxAttachmentBytes ?? DEFAULT_AGENT_ATTACHMENT_MAX_BYTES;
       if (oldBytes !== bytes) emit("attachment-budget-changed", { mb: bytes / 1_000_000, before: `${oldBytes / 1_000_000} MB`, after: `${bytes / 1_000_000} MB` });
-      const retention = (ms: number, count: number) => `${ms} ms · ${count} requests`;
-      const beforeRetention = retention(previous?.retentionMs ?? 300_000, previous?.maxStoredRequests ?? 100);
-      const afterRetention = retention(after.retentionMs, after.maxStoredRequests);
-      if (beforeRetention !== afterRetention) emit("channel-retention-changed", { before: beforeRetention, after: afterRetention });
+      const retention = { beforeMs: previous?.retentionMs ?? 300_000, afterMs: after.retentionMs,
+        beforeCount: previous?.maxStoredRequests ?? 100, afterCount: after.maxStoredRequests };
+      if (retention.beforeMs !== retention.afterMs || retention.beforeCount !== retention.afterCount) emit("channel-retention-changed", { retention });
     }
   }
-  return { issues, effects, startupProofRequired };
+  return { issues, effects, startupProofRequired, retainedListenerEnvironment };
 }

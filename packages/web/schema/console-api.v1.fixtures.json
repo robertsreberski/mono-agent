@@ -1621,6 +1621,16 @@
             "port": 0,
             "before": "Not exposed",
             "after": "Other machines"
+          },
+          {
+            "code": "channel-retention-changed",
+            "channel": "webhook",
+            "retention": {
+              "beforeMs": 300000,
+              "afterMs": 120000,
+              "beforeCount": 100,
+              "afterCount": 60
+            }
           }
         ],
         "issues": [],
