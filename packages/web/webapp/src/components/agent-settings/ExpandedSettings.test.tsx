@@ -231,11 +231,29 @@ it("reviews Webhook endpoints with named paths, answers and destinations and no 
   expect(screen.getByText("Model: Atlas’s model")).toBeVisible();
   expect(screen.getByText("The built-in endpoint stops accepting requests.")).toBeVisible();
   expect(screen.getByText("A new Webhook endpoint can start work.")).toBeVisible();
-  expect(screen.getByText("Webhook endpoints accept requests at different paths.").parentElement).toHaveTextContent("harbor-intake: /hooks/harbor-v2 instead of /hooks/harbor. grove-alerts: /hooks/grove-v2 instead of /hooks/grove. And 2 more. Callers using the old paths get no answer.");
-  expect(screen.getByText("harbor-intake answers later.")).toBeVisible();
+  expect(screen.getByText("Webhook endpoints accept requests at different paths.").parentElement).toHaveTextContent("harbor-intake: /hooks/harbor-v2 instead of /hooks/harbor. grove-alerts: /hooks/grove-v2 instead of /hooks/grove. And 2 more. Requests to the old paths get Not Found.");
+  expect(screen.getByText("harbor-intake answers later.").parentElement).toHaveTextContent("The caller gets a request ID and looks the answer up, instead of waiting for it.");
   expect(screen.getByText("harbor-intake results are no longer sent.").parentElement).toHaveTextContent("They went to Telegram −1001234500011.");
   expect(screen.getByText("harbor-intake uses a different model.").parentElement).toHaveTextContent("Harbor Deep instead of Atlas’s model.");
-  expect(screen.getByText("Fewer Webhook endpoints accept requests.").parentElement).toHaveTextContent("2 instead of 3.");
+  expect(screen.getByText("Fewer Webhook endpoints accept requests.").parentElement).toHaveTextContent("2 accepting instead of 3.");
+  // An added endpoint names its path, answer, result and prompt size.
+  expect(screen.getByText("atlas-relay").parentElement).toHaveTextContent("atlas-relay · Added /hooks/atlas · The listener’s default answer · result off · prompt written here, 96 bytes");
+  // The arrow travels with the new value.
+  expect(screen.getByText("/hooks/harbor-v2", { selector: "strong" }).parentElement!.firstElementChild).toHaveTextContent("→");
   expect(document.body.textContent).not.toMatch(/abcdef123456|fedcba654321|scheduled job/iu);
   expect(screen.getAllByText("Webhook", { selector: "small" }).length).toBe(7);
+});
+
+it("names the inherited answer of an added endpoint, a missing prompt, and an answer that now waits", () => {
+  render(<>
+    <ExpandedDiff catalog={catalog} label="Atlas" endpointDefaultMode="sync" change={{ field: "webhook.endpoints", before: { state: "unset" },
+      after: value<readonly SettingsV2Row[]>([{ handle: "atlas", cells: { name: "atlas-relay", path: "/hooks/atlas" } }, { handle: "grove", cells: { name: "grove-alerts", path: "/hooks/grove", mode: "async", notify: true } }]) }} />
+    <SettingsEffects label="Atlas" effects={[{ code: "endpoint-mode-changed", channel: "webhook-endpoints", count: 1, modes: [{ name: "seed-relay", before: "async", after: "sync" }] },
+      { code: "endpoint-path-changed", channel: "webhook-endpoints", count: 1, paths: [{ name: "seed-relay", before: "/hooks/seed", after: "/hooks/seed-v2" }] }]} />
+  </>);
+  expect(screen.getByText("atlas-relay").parentElement).toHaveTextContent("atlas-relay · Added /hooks/atlas · While the caller waits · result off · no prompt");
+  expect(screen.getByText("grove-alerts").parentElement).toHaveTextContent("grove-alerts · Added /hooks/grove · Later · result inherited · no prompt");
+  expect(screen.getByText("seed-relay answers while the caller waits.").parentElement).toHaveTextContent("The caller gets the answer in the same request, instead of a request ID.");
+  expect(screen.getByText("seed-relay accepts requests at a different path.").parentElement).toHaveTextContent("/hooks/seed-v2 instead of /hooks/seed. Requests to the old path get Not Found.");
+  expect(document.body.textContent).not.toMatch(/Instead of later|Not set/u);
 });

@@ -656,20 +656,38 @@ const endpointName = (cells: CronCells) => typeof cells.name === "string" && cel
 function EndpointChip({ source }: { readonly source: SettingsV2EndpointRow["source"] | "config" }) {
   return source === "builtin" ? <span className="cap-source-chip">BUILT IN</span> : <SourceChip source={source} />;
 }
-function LockedEndpointRow({ row, reasonId, runOnly }: { readonly row: SettingsV2EndpointRow; readonly reasonId?: string; readonly runOnly: boolean }) {
+/**
+ * One endpoint's facts: the path gives way first (ellipsis, the full path in
+ * its title), the answer and result stay whole, then the file it comes from.
+ */
+function EndpointFacts({ path, rest, file }: { readonly path: string | undefined; readonly rest: string; readonly file?: string | undefined }) {
+  return <span className="cap-endpoint-facts">
+    <span className="cap-endpoint-line"><code title={path}>{path ?? "No path"}</code><span className="cap-endpoint-rest"><span className="cap-endpoint-sep"> · </span>{rest}</span></span>
+    {file !== undefined && <span className="cap-endpoint-file"><span className="cap-endpoint-sep"> · </span><span className="cap-cron-file" title={file}>{file}</span></span>}
+  </span>;
+}
+const PATTERN_LEAD = "This path is a route pattern.";
+/** Names for a sentence: up to three, then a count. */
+const endpointList = (names: readonly string[]) => names.length > 3 ? `${names.length} other endpoints`
+  : names.length < 3 ? names.join(" and ") : `${names[0]}, ${names[1]} and ${names[2]}`;
+function LockedEndpointRow({ row, reasonId, runOnly, builtinNote }: { readonly row: SettingsV2EndpointRow; readonly reasonId?: string; readonly runOnly: boolean; readonly builtinNote?: ReactNode }) {
   return <li className="cap-item" data-locked data-source={row.source}><div className="cap-item-row is-locked">
     <span className="cap-item-id cap-locked-name">{row.name}</span>
-    <span className="cap-item-summary"><EndpointChip source={row.source} />{runOnly && <span className="cap-source-chip">THIS RUN ONLY</span>}<span className="cap-cron-facts">{row.source === "folder" && <><span className="cap-cron-file" title={row.file}>{row.file}</span><span className="cap-cron-sep"> · </span></>}<span className="cap-cron-when"><code title={row.path}>{row.path}</code> · {answerWords[row.mode]}</span></span></span>
+    <span className="cap-item-summary"><EndpointChip source={row.source} />{runOnly && <span className="cap-source-chip">THIS RUN ONLY</span>}
+      <EndpointFacts path={row.path} rest={answerWords[row.mode]} file={row.source === "folder" ? row.file : undefined} /></span>
     <span className="cap-item-state" data-tone="quiet">{row.enabled ? undefined : "Off"}</span>
-    <span className="cap-item-actions"><Terminal /></span>
+    {/* The built-in endpoint is replaced here, with Add endpoint: no terminal marker. */}
+    <span className="cap-item-actions">{row.source === "builtin" ? null : <Terminal />}</span>
   </div>{row.source === "legacy" && <p id={reasonId} className="settings-row-note cap-item-reason cap-v2-reason"><Reason text={reasons["endpoint-legacy"]} /></p>}
-  {row.source === "builtin" && <p id={reasonId} className="settings-row-note cap-item-reason cap-v2-reason"><strong>Used while no endpoint is defined.</strong> Adding one replaces it.</p>}
-  {row.pattern && <p className="settings-row-note cap-item-reason"><strong>A route pattern.</strong> Kept as written; new paths here are literal, and none may overlap it.</p>}</li>;
+  {row.source === "builtin" && <p id={reasonId} className="settings-row-note cap-item-reason cap-v2-reason">{builtinNote}</p>}
+  {row.pattern && <p className="settings-row-note cap-item-reason"><strong>{PATTERN_LEAD}</strong> It is kept as written. New paths here are literal, and none may overlap it.</p>}</li>;
 }
 
 /** Endpoints in the config file are edited here; folder, environment, older and built-in endpoints are shown locked. */
-function WebhookEndpoints({ field, snapshot, editor, catalog, label, locked }: { readonly field: SettingsV2Projection; readonly snapshot: SettingsV2Snapshot; readonly editor: AgentSettingsEditor;
-  readonly catalog: SettingsCatalog; readonly label: string; readonly locked: boolean }) {
+function WebhookEndpoints({ field, snapshot, editor, catalog, label, locked, listening }: { readonly field: SettingsV2Projection; readonly snapshot: SettingsV2Snapshot; readonly editor: AgentSettingsEditor;
+  readonly catalog: SettingsCatalog; readonly label: string; readonly locked: boolean;
+  /** Whether the Webhook listener is on, as saved or drafted: what accepts requests depends on it. */
+  readonly listening: boolean }) {
   const id = useId();
   const [opened, setOpened] = useState<string>();
   const [announcement, announce] = useState("");
@@ -713,15 +731,27 @@ function WebhookEndpoints({ field, snapshot, editor, catalog, label, locked }: {
   const configured = environment ? 0 : field.saved.state === "oversized" ? field.saved.count : field.saved.state === "invalid" ? undefined : stored.length;
   const count = endpoints === undefined || endpoints.partial || endpoints.folder === "unavailable" || configured === undefined ? undefined
     : [...external, ...folder, ...builtin].filter((row) => !row.runOnly).length + configured;
-  const shellOnly = endpoints?.runOnlyPartial ? 0 : [...external, ...folder].filter((row) => row.runOnly).length;
+  const runOnlyRows = [...external, ...folder, ...builtin].filter((row) => row.runOnly);
+  const shellOnly = endpoints?.runOnlyPartial ? 0 : runOnlyRows.length;
+  // A start that loads the built-in endpoint loads nothing else: where the other start's rows differ, they replace it.
+  const instead = builtin.length > 0 && runOnlyRows.length > 0;
+  const managedRows = [...external, ...folder].filter((row) => !row.runOnly);
+  const builtinNote = (row: SettingsV2EndpointRow) => !instead ? <><strong>Used while no endpoint is defined.</strong> Adding one replaces it.</>
+    : row.runOnly ? <><strong>Used by this run, while no endpoint is defined.</strong> The next managed start loads {managedRows.every(({ source }) => source === "legacy")
+      ? "the older single-endpoint settings" : endpointList(managedRows.map(({ name }) => name))} instead.</>
+    : <><strong>Used by the next managed start, while no endpoint is defined.</strong> This run loads {endpointList(runOnlyRows.map(({ name }) => name))} instead. Adding one replaces it.</>;
   // Removing the last endpoint any source defines brings the built-in one back.
   const revealsBuiltin = !environment && !legacy && rows.length === 0 && removed.length > 0 && folder.every((row) => row.runOnly) && external.every((row) => row.runOnly);
+  const returns = listening ? "will accept requests again." : "will accept requests once the Webhook listener is on.";
   return <section className="cap-list cap-cron-list cap-endpoint-list" aria-label="Endpoints">
-    <header><strong>Endpoints{count !== undefined && <> <small>{count}</small>{shellOnly > 0 && <> <small>· {shellOnly} more in this run only</small></>}</>}</strong><span className="settings-row-note">Config endpoints are edited here. Folder endpoints are files in the agent folder.</span></header>
+    <header><strong>Endpoints{count !== undefined && <> <small>{count}</small>{shellOnly > 0 && <> <small>· {instead ? `this run loads ${shellOnly} other${shellOnly === 1 ? "" : "s"} instead` : `${shellOnly} more in this run only`}</small></>}</>}</strong>
+      <span className="settings-row-note">Each path starts a run. Two endpoints can’t share a name or a path.</span></header>
     <ul className="cap-list-items">
-      {builtin.map((row) => <LockedEndpointRow key="builtin" row={row} reasonId={`${id}-builtin`} runOnly={false} />)}
+      {builtin.filter((row) => !row.runOnly).map((row) => <LockedEndpointRow key="builtin" row={row} reasonId={`${id}-builtin`} runOnly={false} builtinNote={builtinNote(row)} />)}
       {external.map((row, index) => <LockedEndpointRow key={`${row.source}:${row.runOnly ? "run" : "managed"}:${row.name}`} row={row}
         reasonId={index === firstLegacy ? `${id}-legacy` : `${id}-legacy-${index}`} runOnly={row.runOnly === true} />)}
+      {/* This shell's built-in endpoint follows the managed start's own rows. */}
+      {builtin.filter((row) => row.runOnly).map((row) => <LockedEndpointRow key="builtin-run" row={row} reasonId={`${id}-builtin`} runOnly builtinNote={builtinNote(row)} />)}
       {environment ? stored.map((row) => <li className="cap-item" key={row.handle} data-locked><div className="cap-item-row is-locked is-unused">
         <s className="cap-item-id cap-locked-name">{endpointName(row.cells)}</s>
         <span className="cap-item-summary"><SourceChip source="config" /><span><s><code>{String(row.cells.path ?? "")}</code></s> · not used</span></span>
@@ -734,9 +764,10 @@ function WebhookEndpoints({ field, snapshot, editor, catalog, label, locked }: {
         const name = endpointName(cells);
         if (base?.pattern) return <li className="cap-item" key={key} data-locked><div className="cap-item-row is-locked">
           <span className="cap-item-id cap-locked-name">{name}</span>
-          <span className="cap-item-summary"><SourceChip source="config" /><span className="cap-cron-facts"><span className="cap-cron-when"><code title={String(cells.path ?? "")}>{String(cells.path ?? "")}</code></span></span></span>
+          <span className="cap-item-summary"><SourceChip source="config" /><EndpointFacts path={String(cells.path ?? "")}
+            rest={answerWords[cells.mode === "sync" || cells.mode === "async" ? cells.mode : defaultMode]} /></span>
           <span className="cap-item-state" data-tone="quiet">{cells.enabled === false ? "Off" : undefined}</span><span className="cap-item-actions"><Terminal /></span></div>
-          <p className="settings-row-note cap-item-reason cap-v2-reason"><strong>This path is a route pattern.</strong> It is kept as written. Edit or remove this endpoint in the agent folder.</p></li>;
+          <p className="settings-row-note cap-item-reason cap-v2-reason"><strong>{PATTERN_LEAD}</strong> It is kept as written. Edit or remove this endpoint in the agent folder.</p></li>;
         const open = opened === key;
         const enabled = cells.enabled !== false;
         const mode = cells.mode === "sync" || cells.mode === "async" ? cells.mode : undefined;
@@ -752,13 +783,13 @@ function WebhookEndpoints({ field, snapshot, editor, catalog, label, locked }: {
           <div className="cap-item-row" data-open={open || undefined}>
             <div className="cap-item-id"><button id={control_("open")} type="button" className="settings-button is-ghost" aria-expanded={open} aria-controls={control_("body")}
               onClick={() => setOpened(open ? undefined : key)}><Icon name="chevron" size={12} className="cap-tree-chevron" />{name}</button></div>
-            <span className="cap-item-summary"><SourceChip source="config" /><span className="cap-cron-facts"><span className="cap-cron-when"><code title={typeof cells.path === "string" ? cells.path : undefined}>{typeof cells.path === "string" ? cells.path : "No path"}</code> · {answerWords[mode ?? defaultMode]} · {result}</span></span></span>
+            <span className="cap-item-summary"><SourceChip source="config" /><EndpointFacts path={typeof cells.path === "string" ? cells.path : undefined} rest={`${answerWords[mode ?? defaultMode]} · ${result}`} /></span>
             <span className="cap-item-state" data-tone="quiet">{!saved ? "New" : enabled ? undefined : "Off"}</span>
             <div className="cap-item-actions cap-route-actions"><button type="button" className="settings-button is-ghost cap-drawn" disabled={disabled} aria-label={`Remove ${name}`}
               onClick={() => {
                 const last = rows.length === 1 && folder.every((item) => item.runOnly) && external.every((item) => item.runOnly);
                 persist(rows.filter((_, i) => i !== index));
-                announce(`${name} removed.${saved ? " Restore is available until you save." : ""}${last ? ` Removing the last endpoint brings back the built-in one: ${BUILT_IN_PATH} will accept requests again.` : ""}`);
+                announce(`${name} removed.${saved ? " Restore is available until you save." : ""}${last ? ` Removing the last endpoint brings back the built-in one: ${BUILT_IN_PATH} ${returns}` : ""}`);
                 if (saved) focus(row.handle!, "restore"); else focus("add", "add");
               }}><Icon name="close" size={14} strokeWidth={2} /></button></div>
           </div>
@@ -816,7 +847,7 @@ function WebhookEndpoints({ field, snapshot, editor, catalog, label, locked }: {
             <More title="Advanced" count={`1 setting${cells.maxRunMs !== undefined ? " · set" : ""}`}>
               <div className="cap-v2-cell" data-dirty={dirty("maxRunMs") || undefined}><label htmlFor={control_("run")}>Longest run</label><div>
                 <Duration id={control_("run")} label="Longest run" value={cells.maxRunMs} disabled={disabled} set={(ms) => setCells(index, { maxRunMs: ms ?? null })} />
-                <p className="settings-row-note">{cells.maxRunMs === 0 ? "No limit. " : ""}Default · the listener’s Longest run. Zero means No limit.</p></div><div className="cap-v2-aside">{revert("maxRunMs")}</div></div>
+                <p className="settings-row-note">Empty uses the listener’s Longest run. Zero disables the run limit.</p></div><div className="cap-v2-aside">{revert("maxRunMs")}</div></div>
             </More>
           </div>}
         </li>;
@@ -829,11 +860,11 @@ function WebhookEndpoints({ field, snapshot, editor, catalog, label, locked }: {
             const before = next.findIndex(({ handle }) => stored.findIndex((entry) => entry.handle === handle) > index);
             next.splice(before < 0 ? next.length : before, 0, { handle: row.handle, cells: {} }); persist(next); announce(`${name} restored.`); focus(row.handle, "open");
           }}>Restore</button></div>
-          {revealsBuiltin && <p className="settings-row-note cap-item-reason"><strong>Removing the last endpoint brings back the built-in one.</strong> <code>{BUILT_IN_PATH}</code> will accept requests again.</p>}</li>;
+          {revealsBuiltin && <p className="settings-row-note cap-item-reason cap-endpoint-note"><strong>Removing the last endpoint brings back the built-in one.</strong> <code>{BUILT_IN_PATH}</code> {returns}</p>}</li>;
       })}
       {folder.map((row) => <LockedEndpointRow key={`folder:${row.runOnly ? "run" : "managed"}:${row.file ?? row.name}`} row={row} runOnly={row.runOnly === true} />)}
     </ul>
-    {environment && <p className="settings-row-note cap-v2-reason"><strong>The endpoint list is set by the environment.</strong> <code>MONO_AGENT_WEBHOOK_ENDPOINTS_JSON</code> replaces the endpoints in the config file.{stored.length === 1 ? " The endpoint written there is kept but not used." : stored.length > 1 ? ` The ${stored.length} endpoints written there are kept but not used.` : ""} Folder endpoints still accept requests.</p>}
+    {environment && <p className="settings-row-note cap-v2-reason"><strong>The endpoint list is set by the environment.</strong> <code>MONO_AGENT_WEBHOOK_ENDPOINTS_JSON</code> replaces the endpoints in the config file.{stored.length === 1 ? " The endpoint written there is kept but not used." : stored.length > 1 ? ` The ${stored.length} endpoints written there are kept but not used.` : ""} {listening ? "Folder endpoints still accept requests." : "Folder endpoints are still loaded."}</p>}
     {runOnly.has("list") && <p className="settings-row-note cap-v2-reason"><strong>Endpoint list: this run only.</strong> {RUN_ONLY}</p>}
     {runOnly.has("folder") && <p className="settings-row-note cap-v2-reason"><strong>Folder binding: this run only.</strong> {RUN_ONLY}</p>}
     {runOnly.size > 0 && <p className="settings-row-note cap-v2-reason"><strong>Two starts read different endpoints.</strong> Rows marked This run only are what a start from this shell uses; the other rows are what the next managed start uses. Both are checked.</p>}
@@ -1299,7 +1330,8 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
           <button type="button" className="settings-button" disabled={locked || editor.count > 0}
             onClick={() => void editor.reviewChanges({ kind: "credential-reconcile", card: listener, choice: "keep-disabled" })}>Keep disabled</button></div>}</div>}
       {listener === "webhook" ? <><More title="Defaults and limits" count="5 settings">{except(["webhook.enabled", "webhook.host", "webhook.port", "webhook.allowNonLoopback"])}</More>
-        {endpointsField !== undefined && endpoints !== undefined ? <div id="agent-setting-webhook.endpoints"><WebhookEndpoints field={endpointsField} snapshot={endpoints} editor={editor} catalog={catalog} label={label} locked={locked} /></div>
+        {endpointsField !== undefined && endpoints !== undefined ? <div id="agent-setting-webhook.endpoints"><WebhookEndpoints field={endpointsField} snapshot={endpoints} editor={editor} catalog={catalog} label={label} locked={locked}
+          listening={editor.expanded["webhook.enabled"] !== undefined || listenerSetup?.saved === undefined ? resolved("webhook.enabled") === true : listenerSetup.saved.enabled} /></div>
           : editor.groupFailures["webhook-endpoints"] !== undefined ? <ChannelTerminalRow label="Endpoints"><strong>Endpoints could not be read.</strong> Refresh settings, or manage endpoints in the agent folder.</ChannelTerminalRow>
           : <ChannelTerminalRow label="Endpoints"><strong>Set in the agent folder.</strong> Manage endpoint paths, prompts and result destinations there.</ChannelTerminalRow>}</>
         : <>{byId("openaiApi.basePath")}{byId("openaiApi.modelId")}</>}
@@ -1499,13 +1531,15 @@ const endpointEffect = (label: string, { code, count, names, targets, routes, vo
     case "interaction-starts-run": return [count === 1 ? "A new Webhook endpoint can start work." : "New Webhook endpoints can start work.", `${listed}.`];
     case "endpoint-path-changed": {
       const single = paths?.length === 1 && count === 1 ? paths[0]! : undefined;
-      if (single !== undefined) return [`${single.name} accepts requests at a different path.`, `${single.after} instead of ${single.before}. Callers using the old path get no answer.`];
-      return ["Webhook endpoints accept requests at different paths.", `${paths === undefined ? `${listed}.` : `${paths.map(({ name, before, after }) => `${name}: ${after} instead of ${before}.`).join(" ")}${moreJobs(count, paths.length)}`} Callers using the old paths get no answer.`];
+      // The listener has no route for a path no endpoint uses: its requests get Not Found.
+      if (single !== undefined) return [`${single.name} accepts requests at a different path.`, `${single.after} instead of ${single.before}. Requests to the old path get Not Found.`];
+      return ["Webhook endpoints accept requests at different paths.", `${paths === undefined ? `${listed}.` : `${paths.map(({ name, before, after }) => `${name}: ${after} instead of ${before}.`).join(" ")}${moreJobs(count, paths.length)}`} Requests to the old paths get Not Found.`];
     }
     case "endpoint-mode-changed": {
       const word = (mode: "sync" | "async") => mode === "sync" ? "while the caller waits" : "later";
       const single = modes?.length === 1 && count === 1 ? modes[0]! : undefined;
-      if (single !== undefined) return [`${single.name} answers ${word(single.after)}.`, `Instead of ${word(single.before!)}.${single.after === "async" ? " The caller gets a request ID and looks the answer up." : ""}`];
+      if (single !== undefined) return [`${single.name} answers ${word(single.after)}.`, single.after === "async"
+        ? "The caller gets a request ID and looks the answer up, instead of waiting for it." : "The caller gets the answer in the same request, instead of a request ID."];
       return ["Webhook endpoints answer differently.", `${modes === undefined ? `${listed}.` : `${modes.map(({ name, before, after }) => `${name}: ${word(after)} instead of ${word(before!)}.`).join(" ")}${moreJobs(count, modes.length)}`}`];
     }
     case "notification-destination-changed": {
@@ -1526,7 +1560,7 @@ const endpointEffect = (label: string, { code, count, names, targets, routes, vo
       return ["Webhook endpoints use different models.", `${routes === undefined ? `${listed}.` : `${routes.map(({ name, before, after }) => `${name}: ${route(after)}${before === undefined ? "" : ` instead of ${route(before)}`}.`).join(" ")}${moreJobs(count, routes.length)}`} Usage and cost can change with them.`];
     }
     case "trigger-volume-changed": return volume === undefined ? ["The number of accepting Webhook endpoints changes."]
-      : [volume.after > volume.before ? "More Webhook endpoints accept requests." : "Fewer Webhook endpoints accept requests.", `${volume.after} instead of ${volume.before}.`];
+      : [volume.after > volume.before ? "More Webhook endpoints accept requests." : "Fewer Webhook endpoints accept requests.", `${volume.after} accepting instead of ${volume.before}.`];
     default: return [SETTINGS_V2_EFFECT_TEXT[code]];
   }
 };
@@ -1749,9 +1783,14 @@ function CronDiff({ before, after, catalog, label }: { readonly before: readonly
     })}
   </div>;
 }
-function EndpointDiff({ before, after, catalog, label }: { readonly before: readonly SettingsV2Row[]; readonly after: readonly SettingsV2Row[]; readonly catalog: SettingsCatalog; readonly label: string }) {
+function EndpointDiff({ before, after, catalog, label, defaultMode }: { readonly before: readonly SettingsV2Row[]; readonly after: readonly SettingsV2Row[]; readonly catalog: SettingsCatalog; readonly label: string;
+  /** The listener default an added endpoint without its own answer inherits, when this review does not change it. */
+  readonly defaultMode?: "sync" | "async" | undefined }) {
   const id = (row: SettingsV2Row) => endpointName(row.cells);
   const prompt = (cell: unknown) => typeof cell === "object" && cell !== null && "bytes" in cell && "digest" in cell ? cell as { readonly bytes: number; readonly digest: string } : undefined;
+  const answer = (cells: CronCells) => cells.mode === "sync" || cells.mode === "async" ? answerWords[cells.mode] : defaultMode === undefined ? "The listener’s default answer" : answerWords[defaultMode];
+  // The arrow travels with the new value, so a wrapped line never ends in one.
+  const arrowTo = (value: string) => <span className="cap-diff-after"><span aria-hidden="true">→</span><strong>{value}</strong></span>;
   const promptSize = (cell: unknown) => prompt(cell) === undefined ? "Not set" : `Written here, ${prompt(cell)!.bytes} bytes`;
   const model = (cells: CronCells) => typeof cells.model === "string" ? catalog.labels.get(canonicalRef(cells.model)) ?? cells.model : `${label}’s model`;
   const lines: readonly (readonly [string, (cells: CronCells) => string])[] = [
@@ -1767,19 +1806,24 @@ function EndpointDiff({ before, after, catalog, label }: { readonly before: read
     {before.filter((row) => !after.some((item) => id(item) === id(row))).map((row) => <div key={row.handle}><s>{id(row)}</s> · Removed</div>)}
     {after.flatMap((row) => {
       const prior = before.find((item) => id(item) === id(row));
-      if (!prior) return [<div key={row.handle}><strong>{id(row)}</strong> · Added <small><code>{String(row.cells.path ?? "")}</code> · {cronDestination(row.cells) === "off" ? "result off" : `result to ${destinationName(row.cells)}`} · {promptSize(row.cells.prompt)}</small></div>];
+      if (!prior) {
+        const added = prompt(row.cells.prompt);
+        return [<div key={row.handle}><strong>{id(row)}</strong> · Added <small><code>{String(row.cells.path ?? "")}</code> · {answer(row.cells)} · {cronDestination(row.cells) === "off" ? "result off" : cronDestination(row.cells) === "inherited" ? "result inherited" : `result to ${destinationName(row.cells)}`} · {added === undefined ? "no prompt" : `prompt written here, ${added.bytes} bytes`}</small></div>];
+      }
       // Prompts compare by digest: a same-length replacement is still a change, and the text never shows.
       const was = prompt(prior.cells.prompt), now = prompt(row.cells.prompt);
       const promptLine = was?.digest === now?.digest ? null : was !== undefined && now !== undefined && was.bytes === now.bytes
         ? <div className="cap-diff-line" key="Prompt"><strong>Prompt replaced · {now.bytes} bytes</strong></div>
-        : <div className="cap-diff-line" key="Prompt"><span className="cap-before">Prompt: {promptSize(prior.cells.prompt)}</span><span aria-hidden="true">→</span><strong>{promptSize(row.cells.prompt)}</strong></div>;
+        : <div className="cap-diff-line" key="Prompt"><span className="cap-before">Prompt: {promptSize(prior.cells.prompt)}</span>{arrowTo(promptSize(row.cells.prompt))}</div>;
       const shown = lines.flatMap(([name, show], index) => [...(index === 3 && promptLine ? [promptLine] : []),
-        ...(show(prior.cells) === show(row.cells) ? [] : [<div className="cap-diff-line" key={name}><span className="cap-before">{name}: {show(prior.cells)}</span><span aria-hidden="true">→</span><strong>{show(row.cells)}</strong></div>])]);
+        ...(show(prior.cells) === show(row.cells) ? [] : [<div className="cap-diff-line" key={name}><span className="cap-before">{name}: {show(prior.cells)}</span>{arrowTo(show(row.cells))}</div>])]);
       return shown.length ? [<div key={row.handle}><small>{id(row)}</small>{shown}</div>] : [];
     })}
   </div>;
 }
-export function ExpandedDiff({ change, catalog, label: agentLabel = "The agent" }: { readonly change: SettingsV2Change; readonly catalog: SettingsCatalog; readonly label?: string }) {
+export function ExpandedDiff({ change, catalog, label: agentLabel = "The agent", endpointDefaultMode }: { readonly change: SettingsV2Change; readonly catalog: SettingsCatalog; readonly label?: string;
+  /** The listener default an added Webhook endpoint inherits, when known and unchanged by this review. */
+  readonly endpointDefaultMode?: "sync" | "async" | undefined }) {
   const kind = SETTINGS_V2_FIELDS[change.field][2];
   if (["tools", "servers", "hosts", "folders"].includes(String(kind)) && change.before.state === "value" && change.after.state === "value") {
     const old = strings(change.before.value), next = strings(change.after.value);
@@ -1789,7 +1833,7 @@ export function ExpandedDiff({ change, catalog, label: agentLabel = "The agent" 
       {removed.map((item) => <li key={`remove:${item}`}><s>{item}</s> Removed</li>)}
     </ul>;
   }
-  if (change.field === "webhook.endpoints" && change.before.state !== "oversized" && change.after.state !== "oversized") return <EndpointDiff before={collection(change.before)} after={collection(change.after)} catalog={catalog} label={agentLabel} />;
+  if (change.field === "webhook.endpoints" && change.before.state !== "oversized" && change.after.state !== "oversized") return <EndpointDiff before={collection(change.before)} after={collection(change.after)} catalog={catalog} label={agentLabel} defaultMode={endpointDefaultMode} />;
   if (change.field === "cron.jobs" && change.before.state !== "oversized" && change.after.state !== "oversized") return <CronDiff before={collection(change.before)} after={collection(change.after)} catalog={catalog} label={agentLabel} />;
   if (change.field === "providers" && change.before.state !== "oversized" && change.after.state !== "oversized") return <DefinitionDiff catalog={catalog} before={collection(change.before)} after={collection(change.after)} />;
   if (change.field === "telegram.pollWatchdogMs") {

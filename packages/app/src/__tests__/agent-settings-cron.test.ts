@@ -653,11 +653,13 @@ describe("Scheduled jobs in Capabilities", () => {
   });
 
   it("names the start whose folder fails its trust check, only to a console that reviewed Scheduled jobs", async () => {
-    // This shell's folder is trusted; the next managed start's is group-writable.
+    // This shell's folder is trusted; the next managed start's is world-writable,
+    // which every platform refuses (a group-writable folder is trusted on Linux
+    // when the group is the owner's private group).
     const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: {},
       folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
     await mkdir(join(f.cwd, "cron"), { mode: 0o700 });
-    await chmod(join(f.cwd, "cron"), 0o770);
+    await chmod(join(f.cwd, "cron"), 0o777);
     const edit = async () => f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]);
     expect((await edit()).issues).toEqual([{ code: "unsafe-path", field: "cron.jobs", start: "managed" }]);
     // A drafted primary model validates both starts too; an older console sees the plain refusal.

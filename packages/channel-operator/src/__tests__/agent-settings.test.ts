@@ -368,7 +368,13 @@ it("parses Webhook endpoint rows, projection, effects and refusals strictly", as
   expect(bad({ rows: [{ ...snapshot.endpoints.rows[1], file: undefined }] })).toThrow();
   expect(bad({ rows: [{ ...snapshot.endpoints.rows[0], prompt: "Private" }] })).toThrow();
   expect(bad({ rows: [{ ...snapshot.endpoints.rows[0], mode: "later" }] })).toThrow();
-  expect(bad({ rows: [{ ...builtin.endpoints.rows[0], runOnly: true }], runOnly: ["list"] })).toThrow();
+  // A start from this shell may load the built-in endpoint instead of the managed start's older fields.
+  const shellBuiltin = { ...snapshot, endpoints: { ...snapshot.endpoints, list: "legacy", runOnly: ["list"], rows: [
+    { source: "legacy", name: "default", path: "/hooks/legacy", enabled: true, mode: "sync" }, { ...builtin.endpoints.rows[0], runOnly: true }] } };
+  expect(parseSettingsV2Snapshot(shellBuiltin)).toEqual(shellBuiltin);
+  expect(bad({ rows: [{ ...builtin.endpoints.rows[0], runOnly: true }] })).toThrow();
+  expect(bad({ rows: [{ ...builtin.endpoints.rows[0], runOnly: true }], runOnly: ["folder"] })).toThrow();
+  expect(bad({ rows: [{ ...builtin.endpoints.rows[0], pattern: true }] })).toThrow();
   expect(bad({ rows: [builtin.endpoints.rows[0], builtin.endpoints.rows[0]] })).toThrow();
   expect(bad({ rows: [{ ...snapshot.endpoints.rows[0], runOnly: true }] })).toThrow();
   expect(bad({ partial: false })).toThrow();

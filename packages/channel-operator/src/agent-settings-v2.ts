@@ -821,7 +821,8 @@ function endpointProjection(raw: unknown): SettingsV2EndpointProjection {
   const rows = entries(r.rows, SETTINGS_V2_CRON_ROWS).map((value) => {
     const row = object(value, ["source", "name", "path", "enabled", "mode", "file", "pattern", "runOnly"]);
     const source = choice(row.source, ["environment", "folder", "legacy", "builtin"] as const);
-    if ((row.file !== undefined) !== (source === "folder") || source === "builtin" && (row.pattern !== undefined || row.runOnly !== undefined)) return invalid();
+    // A start from this shell may load the built-in endpoint while the next managed start loads another list.
+    if ((row.file !== undefined) !== (source === "folder") || source === "builtin" && row.pattern !== undefined) return invalid();
     return { source, name: text(row.name, 255), path: text(row.path, 255), enabled: bool(row.enabled), mode: mode(row.mode),
       ...(row.file === undefined ? {} : { file: text(row.file, 255) }), ...(row.pattern === undefined ? {} : { pattern: yes(row.pattern) }),
       ...(row.runOnly === undefined ? {} : { runOnly: yes(row.runOnly) }) };

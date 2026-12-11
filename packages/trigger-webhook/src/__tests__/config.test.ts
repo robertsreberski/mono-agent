@@ -1,7 +1,10 @@
+import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import express from "express";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -529,10 +532,20 @@ describe("endpoint sources and routes for hosts that attribute rows", () => {
     }
     expect(webhookEndpointPathsMayOverlap("/Hooks/Harbor", "/hooks/harbor/")).toBe(true);
     expect(webhookEndpointPathsMayOverlap("/hooks/harbor", "/hooks/grove")).toBe(false);
-    // A pattern may match any path that starts with its literal prefix.
+    // A pattern overlaps a literal path when the listener's matcher accepts the literal or its trailing-slash form.
     expect(webhookEndpointPathsMayOverlap("/hooks/:id", "/Hooks/harbor")).toBe(true);
     expect(webhookEndpointPathsMayOverlap("/hooks/:id", "/grove/harbor")).toBe(false);
+    expect(webhookEndpointPathsMayOverlap("/hooks/:id", "/hooks/a/b")).toBe(false);
     expect(webhookEndpointPathsMayOverlap("/hooks/*rest", "/hooks/a/b")).toBe(true);
+    // An optional group reaches the bare prefix: /foo/{:id} accepts /foo/, which /foo also accepts.
+    expect(webhookEndpointPathsMayOverlap("/foo/{:id}", "/foo")).toBe(true);
+    expect(webhookEndpointPathsMayOverlap("/Foo", "/foo/{:id}")).toBe(true);
+    expect(webhookEndpointPathsMayOverlap("/foo{/:id}", "/foo")).toBe(true);
+    expect(webhookEndpointPathsMayOverlap("/foo{-:id}", "/foo")).toBe(true);
+    expect(webhookEndpointPathsMayOverlap("/foo/{:id}", "/foobar")).toBe(false);
+    // A pattern the matcher cannot read is never ruled out.
+    expect(webhookEndpointPathsMayOverlap("/foo/(", "/foo")).toBe(true);
+    expect(webhookEndpointPathsMayOverlap("/foo/:", "/grove")).toBe(true);
     expect(webhookEndpointPathsMayOverlap("/hooks/:id", "/hooks/:other")).toBe(true);
     expect(webhookEndpointPathsMayOverlap("/a/:id", "/b/:id")).toBe(false);
     expect(webhookEndpointPathsMayOverlap("relative", "/hooks")).toBe(true);
@@ -541,5 +554,26 @@ describe("endpoint sources and routes for hosts that attribute rows", () => {
     expect(isWebhookStatusRoute("/Hooks/Requests/abc", ["/hooks/harbor"])).toBe(true);
     expect(isWebhookStatusRoute("/hooks/requests", ["/hooks/harbor"])).toBe(false);
     expect(isWebhookStatusRoute("/grove/requests/abc", ["/hooks/harbor"])).toBe(false);
+  });
+
+  it("decides literal-to-pattern overlap exactly as the listener's own Express router routes a POST", async () => {
+    // The adapter's matcher is the one Express's router loads.
+    const own = createRequire(import.meta.url);
+    const router = createRequire(own.resolve("express")).resolve("router");
+    expect(realpathSync(own.resolve("path-to-regexp"))).toBe(realpathSync(createRequire(router).resolve("path-to-regexp")));
+    // Registered as the listener registers endpoints, then reached without a socket.
+    const routed = (pattern: string, request: string) => new Promise<boolean>((resolve) => {
+      const app = express.Router();
+      app.post(pattern, () => resolve(true));
+      app(Object.assign(Object.create(null), { method: "POST", url: request, headers: {} }) as express.Request, {} as express.Response, () => resolve(false));
+    });
+    const patterns = ["/foo/{:id}", "/foo{/:id}", "/hooks/:id", "/hooks/*rest", "/Hooks/{:a}-{:b}", "/x/{*rest}"];
+    const literals = ["/foo", "/FOO", "/foobar", "/hooks", "/hooks/harbor", "/hooks/a/b", "/hooks/a-b", "/x", "/x/y/z"];
+    for (const pattern of patterns) {
+      for (const literal of literals) {
+        const reached = await routed(pattern, literal) || await routed(pattern, `${literal}/`);
+        expect(webhookEndpointPathsMayOverlap(literal, pattern), `${pattern} ~ ${literal}`).toBe(reached);
+      }
+    }
   });
 });

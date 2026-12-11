@@ -348,11 +348,13 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   const ownReview = review?.mode === "saving" && savingSource !== source ? undefined : review;
   const groups = (draft?.base.groups ?? view?.groups ?? []).filter(({ group }) => current?.groupFailures[group] === undefined).map((baseline) => {
     // A bearer write does not touch the draft's config revision. Refresh live
-    // listener evidence and dotenv ownership in place, and Automations' pause
-    // state for Scheduled jobs, but never rebase edits onto a different config
-    // revision or a different process generation.
+    // listener evidence and dotenv ownership in place, Automations' pause
+    // state for Scheduled jobs, and the folder, environment and built-in
+    // sources beside Webhook endpoints (a folder member changes without the
+    // config file), but never rebase edits onto a different config revision
+    // or a different process generation.
     const group = current?.groups?.find(({ group, revision }) => group === baseline.group && revision === baseline.revision);
-    return (isSettingsV2Listener(baseline.group) || baseline.group === "cron") && !drift && group !== undefined ? group : baseline;
+    return (isSettingsV2Listener(baseline.group) || baseline.group === "cron" || baseline.group === "webhook-endpoints") && !drift && group !== undefined ? group : baseline;
   });
   return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, groups,
     groupFailures: current?.groupFailures ?? {}, expandedUnavailable, undo: current?.groups?.[0]?.undo ?? current?.snapshot.undo, expanded, expandedIssues, changeExpanded, changes, count, discardableCount, reloadLossRisk, drift, issues, review: ownReview,

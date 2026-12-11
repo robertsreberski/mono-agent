@@ -389,7 +389,8 @@ saved route-pattern path, and an `endpoints` projection: locked environment,
 folder, older single-endpoint and `builtin` rows (name, path, answer mode,
 enabled, file and `pattern`; never a prompt), the listener's `defaultMode`,
 `partial`, `runOnlyPartial`, `runOnly` and destinations as for Scheduled jobs.
-Refusals add `duplicate-endpoint`, `endpoint-path-pattern`,
+At most one `builtin` row; it carries `runOnly: true` (under the `list` marker)
+when only a start from this shell loads it. Refusals add `duplicate-endpoint`, `endpoint-path-pattern`,
 `endpoint-path-overlap`, `endpoint-legacy`, `endpoint-legacy-revealed`,
 `endpoint-unknown-setting` (with `key`) and `endpoint-start-rejected` (with
 `start` and `reason`), and an `unsafe-path` for one start's endpoints folder

@@ -326,6 +326,97 @@ describe("Webhook endpoints in Capabilities", () => {
       .toMatchObject(refused("unsafe-path", { start: "managed" }));
   });
 
+  it("refuses a new literal path an optional route group reaches, in Preview and again at Save", async () => {
+    // A saved /foo/{:id} accepts /foo/, and so does a new /foo.
+    const f = await fixture({ webhook: { endpoints: [harbor, { name: "foo-optional", path: "/foo/{:id}" }] } });
+    const rows = await f.saved();
+    expect(await f.endpoints([...keep(rows), { cells: { name: "foo-bare", path: "/foo" } }])).toMatchObject(refused("endpoint-path-overlap"));
+    expect(await f.endpoints([...keep(rows), { cells: { name: "foo-bare", path: "/FOO" } }])).toMatchObject(refused("endpoint-path-overlap"));
+    expect(await f.endpoints([...keep(rows), { cells: { name: "foo-bar", path: "/foobar" } }])).toMatchObject(ready);
+    // The same pattern in the folder, added after Preview: Save refuses and writes nothing.
+    const g = await fixture({ webhook: { endpoints: [harbor] }, folder: { "seed-relay.md": folderEndpoint("/hooks/seed") } });
+    const plan = await g.endpoints([...keep(await g.saved()), { cells: { name: "foo-bare", path: "/foo" } }]);
+    expect(plan).toMatchObject(ready);
+    await writeFile(join(g.cwd, "webhook", "foo-optional.md"), folderEndpoint("/foo{/:id}"), { mode: 0o600 });
+    const written = await readFile(g.configPath, "utf8");
+    await expect(g.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+    expect(await readFile(g.configPath, "utf8")).toBe(written);
+    expect(await g.endpoints([...keep(await g.saved()), { cells: { name: "foo-bare", path: "/foo" } }])).toMatchObject(refused("endpoint-path-overlap"));
+  });
+
+  it("reviews a listener default change on every endpoint that inherits it; older consoles see neither the effect nor a restore notice", async () => {
+    const f = await fixture({ webhook: { defaultMode: "sync", endpoints: [harbor, { ...grove, mode: "sync" }] }, folder: { "atlas-relay.md": folderEndpoint("/hooks/atlas") }, durable: {} });
+    const later = (groups?: readonly SettingsV2Group[]) => f.review({ kind: "edit", basic: [], edits: [{ kind: "set", field: "webhook.defaultMode", value: "async" }] }, groups);
+    const plan = await later();
+    expect(plan, JSON.stringify(plan)).toMatchObject(ready);
+    // grove-alerts answers while the caller waits by its own setting: unaffected.
+    expect(plan.kind === "ready" && plan.effects.filter(({ channel }) => channel === "webhook-endpoints")).toEqual([{ code: "endpoint-mode-changed", channel: "webhook-endpoints", count: 2,
+      modes: [{ name: "atlas-relay", before: "sync", after: "async" }, { name: "harbor-intake", before: "sync", after: "async" }] }]);
+    const older = await later(["telegram", "webhook"]);
+    expect(older).toMatchObject(ready);
+    expect(older.kind === "ready" && older.effects.filter(({ channel, code }) => channel === "webhook-endpoints" || code === "other-config-restored")).toEqual([]);
+    await f.save(plan);
+    expect((await f.file()).webhook).toEqual({ enabled: true, defaultMode: "async", endpoints: [harbor, { ...grove, mode: "sync" }] });
+    // The built-in endpoint inherits it too.
+    const builtin = await fixture({ durable: {} });
+    expect((await builtin.review({ kind: "edit", basic: [], edits: [{ kind: "set", field: "webhook.defaultMode", value: "async" }] })).effects
+      .filter(({ channel }) => channel === "webhook-endpoints")).toEqual([{ code: "endpoint-mode-changed", channel: "webhook-endpoints", count: 1, modes: [{ name: "default", before: "sync", after: "async" }] }]);
+  });
+
+  it("projects each start's winning list: this shell's own list or built-in endpoint is This run only, and counted", async () => {
+    // This shell sets the endpoint list; the next managed start reads the config file.
+    const shellList = await fixture({ webhook: { endpoints: [harbor] }, durable: {},
+      env: { MONO_AGENT_WEBHOOK_ENDPOINTS_JSON: JSON.stringify([{ name: "atlas-relay", path: "/hooks/atlas", prompt: "Relay for Atlas." }]) } });
+    const listed = await shellList.read();
+    expect(listed.endpoints).toMatchObject({ list: "config", runOnly: ["list"], rows: [{ source: "environment", name: "atlas-relay", runOnly: true }] });
+    expect(listed.endpoints).not.toHaveProperty("partial");
+    expect(listed.endpoints).not.toHaveProperty("runOnlyPartial");
+    expect(listed.fields.find(({ id }) => id === "webhook.endpoints")).not.toHaveProperty("unavailable");
+    // The saved environment sets the list and this shell clears it: its config list is not shown as This run only rows, so it is not counted.
+    const cleared = await fixture({ webhook: { endpoints: [harbor] }, env: { MONO_AGENT_WEBHOOK_ENDPOINTS_JSON: "" },
+      durable: { MONO_AGENT_WEBHOOK_ENDPOINTS_JSON: JSON.stringify([{ name: "atlas-relay", path: "/hooks/atlas" }]) } });
+    expect((await cleared.read()).endpoints).toMatchObject({ list: "environment", runOnlyPartial: true, rows: [{ source: "environment", name: "atlas-relay" }] });
+    expect((await cleared.read()).endpoints?.rows[0]).not.toHaveProperty("runOnly");
+    // This shell clears it and the config list is empty: this run loads the built-in endpoint, shown as This run only and counted.
+    const emptied = await fixture({ webhook: { endpoints: [] }, env: { MONO_AGENT_WEBHOOK_ENDPOINTS_JSON: "" },
+      durable: { MONO_AGENT_WEBHOOK_ENDPOINTS_JSON: JSON.stringify([{ name: "atlas-relay", path: "/hooks/atlas" }]) } });
+    const projected = (await emptied.read()).endpoints;
+    expect(projected).toMatchObject({ list: "environment", runOnly: ["list"], rows: [{ source: "environment", name: "atlas-relay" }, { source: "builtin", runOnly: true }] });
+    expect(projected).not.toHaveProperty("runOnlyPartial");
+    // The saved environment sets the older single-endpoint values and this shell clears them: this run loads the built-in endpoint instead.
+    const legacy = { MONO_AGENT_WEBHOOK_PATH: "/hooks/legacy", MONO_AGENT_WEBHOOK_PROMPT: "Legacy relay." };
+    const builtin = await fixture({ durable: legacy, env: { MONO_AGENT_WEBHOOK_PATH: "", MONO_AGENT_WEBHOOK_PROMPT: "" } });
+    expect((await builtin.read()).endpoints).toEqual({ list: "legacy", defaultMode: "sync", runOnly: ["list"],
+      rows: [{ source: "legacy", name: "default", path: "/hooks/legacy", enabled: true, mode: "sync" }, { source: "builtin", name: "default", path: "/webhook/invoke", enabled: true, mode: "sync", runOnly: true }],
+      destinations: expect.any(Array), inherited: expect.any(Object) });
+  });
+
+  it("refuses a removal that reveals older settings only the next managed start loads", async () => {
+    const f = await fixture({ webhook: { endpoints: [harbor] }, durable: { MONO_AGENT_WEBHOOK_PATH: "/hooks/legacy", MONO_AGENT_WEBHOOK_PROMPT: "Legacy relay." },
+      env: { MONO_AGENT_WEBHOOK_PATH: "", MONO_AGENT_WEBHOOK_PROMPT: "" } });
+    expect(await f.endpoints([])).toMatchObject(refused("endpoint-legacy-revealed"));
+  });
+
+  it("keeps the built-in path accepting: no replaced or returns effect when an endpoint sits at /webhook/invoke", async () => {
+    const f = await fixture();
+    expect(await f.endpoints([{ cells: { name: "invoke-relay", path: "/webhook/invoke" } }])).toMatchObject({ ...ready,
+      effects: [{ code: "interaction-starts-run", channel: "webhook-endpoints", count: 1, names: ["invoke-relay"] }] });
+    const g = await fixture({ webhook: { endpoints: [{ name: "invoke-relay", path: "/webhook/invoke" }] } });
+    expect(await g.endpoints([])).toMatchObject({ ...ready, effects: [] });
+  });
+
+  it("reviews a restored endpoint folder, and keeps the saved endpoint order whatever order rows are sent in", async () => {
+    const f = await fixture({ webhook: { endpoints: [harbor, grove, { name: "atlas-relay", path: "/hooks/atlas" }] }, folderName: "relay-hooks",
+      folder: { "seed-relay.md": folderEndpoint("/hooks/seed") } });
+    const base = { runtime: { model }, context: { identityPath: "IDENTITY.md" } };
+    const restored = await evaluateSettingsInverse({ ...base, webhook: { enabled: true } }, { ...base, webhook: { enabled: true, dir: "relay-hooks" } }, { cwd: f.cwd, configPath: f.configPath, env: f.env });
+    expect(restored).toMatchObject({ kind: "reviewed", effects: expect.arrayContaining([{ code: "builtin-endpoint-changed", channel: "webhook-endpoints", builtin: "replaced" },
+      { code: "interaction-starts-run", channel: "webhook-endpoints", count: 1, names: ["seed-relay"] }]) });
+    const [a, b, c] = await f.saved();
+    await f.save(await f.endpoints([{ handle: c!.handle, cells: { mode: "async" } }, keep([b!])[0]!, keep([a!])[0]!]));
+    expect((await f.file()).webhook).toMatchObject({ endpoints: [harbor, grove, { name: "atlas-relay", path: "/hooks/atlas", mode: "async" }] });
+  });
+
   it("negotiates the group: older consoles never edit endpoints and get the generic disclosure for Undo", async () => {
     const f = await fixture({ webhook: { endpoints: [harbor] } });
     const plan = await f.endpoints([...keep(await f.saved()), { cells: { name: "atlas-relay", path: "/hooks/atlas" } }]);

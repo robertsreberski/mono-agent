@@ -1,5 +1,7 @@
 import { dirname } from "node:path";
 
+import { match } from "path-to-regexp";
+
 import { normalizePath, webhookStatusBasePath } from "./server.js";
 
 /**
@@ -40,26 +42,47 @@ export function isLiteralWebhookPath(path: string): boolean {
   return segments.length > 0 && segments.every((segment) => LITERAL_SEGMENT.test(segment) && segment !== "." && segment !== "..");
 }
 
-/** The literal text before a pattern's first route syntax, case-folded; the whole key for a literal path. */
-function literalPrefix(path: string): { readonly prefix: string; readonly pattern: boolean } {
+/** The literal text before a pattern's first route syntax, case-folded. */
+function literalPrefix(path: string): string {
   const key = webhookEndpointRouteKey(path);
   const index = key.search(ROUTE_SYNTAX);
-  return index < 0 ? { prefix: key, pattern: false } : { prefix: key.slice(0, index), pattern: true };
+  return index < 0 ? key : key.slice(0, index);
+}
+
+/**
+ * The listener's own matcher for one registered endpoint path: Express 5
+ * registers `app.post(path)` through path-to-regexp with the router defaults
+ * (case-insensitive, whole path, optional trailing slash, trailing slashes of
+ * the registered path removed). Undefined when the path cannot be compiled.
+ */
+function listenerRoute(path: string): ((request: string) => boolean) | undefined {
+  try {
+    const test = match(path === "/" ? path : path.replace(/\/+$/u, ""), { sensitive: false, end: true, trailing: true, decode: false });
+    return (request) => { try { return test(request) !== false; } catch { return true; } };
+  } catch { return undefined; }
 }
 
 /**
  * Whether one request could reach both paths. Literal paths overlap only when
- * their route keys are equal. A pattern can match any path that begins with its
- * literal prefix, so an overlap with a pattern is ruled out only when neither
- * prefix starts the other. Conservative: true unless an overlap is ruled out.
+ * their route keys are equal. A literal path accepts itself and its
+ * trailing-slash form in any case, so a pattern overlaps it exactly when the
+ * listener's matcher for that pattern accepts either form; an optional group
+ * such as `/hooks/{:id}` reaches `/hooks/`, and so overlaps `/hooks`. Two
+ * patterns are compared by their literal prefixes. Conservative: true when a
+ * path cannot be read or a pattern cannot be analysed.
  */
 export function webhookEndpointPathsMayOverlap(a: string, b: string): boolean {
-  let left, right;
-  try { left = literalPrefix(a); right = literalPrefix(b); } catch { return true; }
-  if (!left.pattern && !right.pattern) return left.prefix === right.prefix;
-  if (left.pattern && right.pattern) return left.prefix.startsWith(right.prefix) || right.prefix.startsWith(left.prefix);
-  const [pattern, literal] = left.pattern ? [left.prefix, right.prefix] : [right.prefix, left.prefix];
-  return literal.startsWith(pattern);
+  let left: string, right: string;
+  try { left = normalizePath(a); right = normalizePath(b); } catch { return true; }
+  const leftPattern = isWebhookPathPattern(left), rightPattern = isWebhookPathPattern(right);
+  if (!leftPattern && !rightPattern) return left.toLowerCase() === right.toLowerCase();
+  if (leftPattern && rightPattern) {
+    const [x, y] = [literalPrefix(left), literalPrefix(right)];
+    return x.startsWith(y) || y.startsWith(x);
+  }
+  const [pattern, literal] = leftPattern ? [left, right] : [right, left];
+  const matches = listenerRoute(pattern);
+  return matches === undefined || [literal, `${literal}/`].some(matches);
 }
 
 /**

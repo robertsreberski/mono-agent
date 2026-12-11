@@ -32,10 +32,14 @@ function loadedName(row: unknown): string | undefined {
 }
 export const endpointRows: TriggerRowList = { field: FIELD, rows: rawRows, id: loadedName };
 
-/** Whether a config edit touches what decides the endpoint list: the list, its folder or the older single-endpoint fields. */
+/**
+ * Whether a config edit touches what decides the endpoints and how they
+ * answer: the list, its folder, the older single-endpoint fields, or the
+ * listener default every endpoint without its own answer mode inherits.
+ */
 export function endpointInputsChanged(old: SettingsJson, next: SettingsJson): boolean {
   const a = section(old), b = section(next);
-  return ["endpoints", "dir", ...LEGACY_FIELDS].some((key) => !equal(a[key], b[key]));
+  return ["endpoints", "dir", "defaultMode", ...LEGACY_FIELDS].some((key) => !equal(a[key], b[key]));
 }
 
 interface Sources {
@@ -114,8 +118,13 @@ export async function endpointProjection(json: SettingsJson, env: EndpointEnviro
     ...(from.legacy === undefined ? [] : [mark(lockedRow("legacy", from.legacy), only)])];
   const folderRows = (from: Sources, only: boolean) => { const name = filed(from);
     return (from.folder ?? []).map(({ file, endpoint }) => mark(lockedRow("folder", endpoint, name(file ?? `${endpoint.name}.md`)), only)); };
-  // While nothing defines an endpoint, the managed start synthesizes one.
-  const builtin = effective(s)?.[0]?.builtin ? [lockedRow("builtin", { ...DEFAULT_WEBHOOK_ENDPOINT, mode: s.defaultMode, enabled: true })] : [];
+  // While nothing defines an endpoint, a start synthesizes one. When only this
+  // shell's start does (its own values remove what the managed start loads),
+  // the built-in row is This run only and the list source is marked.
+  const builtinRow = (from: Sources) => lockedRow("builtin", { ...DEFAULT_WEBHOOK_ENDPOINT, mode: from.defaultMode, enabled: true });
+  const managedBuiltin = effective(s)?.[0]?.builtin === true;
+  const shellBuiltin = h !== undefined && !managedBuiltin && effective(h)?.[0]?.builtin === true;
+  const builtin = managedBuiltin ? [builtinRow(s)] : shellBuiltin ? [mark(builtinRow(h!), true)] : [];
   const candidates = [...listRows(s, false), ...(shellList ? listRows(h!, true) : []), ...folderRows(s, false), ...(shellFolder ? folderRows(h!, true) : []), ...builtin];
   const rows = candidates.filter((row): row is SettingsV2EndpointRow => row !== undefined).slice(0, 128);
   // As for Scheduled jobs, the count stands only when the saved environment was
@@ -130,9 +139,10 @@ export async function endpointProjection(json: SettingsJson, env: EndpointEnviro
     } catch { return false; }
   };
   const partial = env.durable === null || rows.length < candidates.length || !await accepted(s, managed) || h !== undefined && !await accepted(h, shell!);
-  const runOnlyPartial = h !== undefined && h.list !== "none" && !shellList
+  // This shell's own list is counted only when it is shown as This run only rows (its own list, or the built-in endpoint).
+  const runOnlyPartial = h !== undefined && h.list !== "none" && !shellList && !shellBuiltin
     && !(h.list === s.list && equal(h.inline, s.inline) && equal(h.environment, s.environment) && equal(h.legacy, s.legacy));
-  const marked = [...(shellList ? ["list" as const] : []), ...(shellFolder ? ["folder" as const] : [])];
+  const marked = [...(shellList || shellBuiltin ? ["list" as const] : []), ...(shellFolder ? ["folder" as const] : [])];
   return { list: s.list, rows, defaultMode: s.defaultMode, ...(partial ? { partial: true as const } : {}), ...(runOnlyPartial ? { runOnlyPartial: true as const } : {}),
     ...(s.folder === undefined || shellFolder && h!.folder === undefined ? { folder: "unavailable" as const } : {}),
     ...cronDestinations(options.destinations), ...(marked.length ? { runOnly: marked } : {}) };
@@ -172,6 +182,7 @@ const named = (names: readonly string[]) => ({ count: names.length, names: names
 export async function endpointSettingsPolicy(old: SettingsJson, next: SettingsJson, input: EndpointPolicyInput) {
   const issues: SettingsV2Issue[] = [], effects: SettingsV2Effect[] = [];
   // Folder contents and both starts' inputs are bound by candidate validation, never here.
+  // A listener default change reaches every endpoint that inherits its answer mode.
   if (!endpointInputsChanged(old, next)) return { issues, effects };
   const issue = (code: SettingsV2Issue["code"]) => { if (!issues.some((entry) => entry.code === code)) issues.push({ code, field: FIELD }); };
   const listChanged = !equal(section(old).endpoints, section(next).endpoints);
@@ -260,7 +271,8 @@ export async function endpointSettingsPolicy(old: SettingsJson, next: SettingsJs
       return safeValue(value.before) && safeValue(value.after) ? value : undefined; });
     emit("endpoint-path-changed", { count, ...(list === undefined ? {} : { paths: list }) });
   }
-  const answered = kept.filter((name) => a.get(name)!.mode !== b.get(name)!.mode);
+  // The built-in endpoint inherits the listener default too.
+  const answered = [...kept, ...(builtinBefore && builtinAfter ? [DEFAULT_WEBHOOK_ENDPOINT.name] : [])].filter((name) => a.get(name)!.mode !== b.get(name)!.mode);
   if (answered.length) {
     const { count, list } = transitions<"sync" | "async">(answered, (name) => ({ before: a.get(name)!.mode, after: b.get(name)!.mode }));
     emit("endpoint-mode-changed", { count, ...(list === undefined ? {} : { modes: list }) });
