@@ -136,3 +136,78 @@ it("reports Telegram watchdog fields on opt-in without breaking legacy v2 snapsh
   expect(await request("preview", false)).toMatchObject({ receipt, effects: [oldEffect] });
   expect(await request("preview", true)).toMatchObject({ receipt, effects: [oldEffect, watchdog] });
 });
+
+it("serves Scheduled jobs only to callers that send the Cron header", async () => {
+  const { registerAgentSettingsRoutes } = await import("../tui/agent-settings-routes.js");
+  const { SETTINGS_V2_CRON_HEADER: header } = await import("../agent-settings-v2.js");
+  const handlers = new Map<string, Function>();
+  const transport = { use: vi.fn(), get: (path: string, handler: Function) => handlers.set(path, handler),
+    post: (path: string, ...steps: Function[]) => handlers.set(path, steps.at(-2)!) };
+  const common = { process: processIdentity, version: 2, revision };
+  const preview = vi.fn(async () => ({ ...common, kind: "no-op", intent: "undo", changes: [], basicChanges: [], basicIssues: [], warnings: [], issues: [], effects: [] }));
+  const read = vi.fn(async () => ({ ...common, group: "cron", fields: [{ id: "cron.jobs", saved: { state: "unset" } }], undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy",
+    cron: { list: "none", rows: [], control: { state: "unknown" }, destinations: "unknown" } }));
+  registerAgentSettingsRoutes(transport as unknown as import("express").Express, "", { v2: { groups: ["telegram", "cron"], read, preview } } as unknown as import("../agent-settings.js").AgentSettingsService);
+  async function call(route: string, claim: boolean, body?: unknown) {
+    const req = { params: { group: "cron" }, body, get: (name: string) => claim && name === header ? "1" : undefined };
+    const res = { type: vi.fn().mockReturnThis(), send: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn(), vary: vi.fn(), off: vi.fn() };
+    await handlers.get(`/v2/agent-settings/${route}`)!(req, res);
+    return res;
+  }
+  expect((await call(":group", false)).json).toHaveBeenCalledWith({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  expect(read).not.toHaveBeenCalled();
+  const served = await call(":group", true);
+  expect(served.vary).toHaveBeenCalledWith(header);
+  expect(JSON.parse(served.send.mock.calls[0]![0])).toMatchObject({ group: "cron", cron: { list: "none" } });
+  const edit = { ...common, groups: ["telegram", "cron"], intent: { kind: "edit", basic: [], edits: [{ kind: "rows", field: "cron.jobs", rows: [] }] } };
+  expect((await call("preview", false, edit)).json).toHaveBeenCalledWith({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  await call("preview", false, { ...common, groups: ["telegram", "cron"], intent: { kind: "undo" } });
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["telegram"] }));
+  await call("preview", true, { ...common, groups: ["telegram", "cron"], intent: { kind: "undo" } });
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["telegram", "cron"] }));
+});
+
+it("parses Scheduled jobs rows, projection and effects strictly", async () => {
+  const { parseSettingsV2Edit, parseSettingsV2Effects, parseSettingsV2Snapshot, parseSettingsV2Value, settingsV2CronScope } = await import("../agent-settings-v2.js");
+  expect(settingsV2CronScope(["telegram", "cron"], false)).toEqual(["telegram"]);
+  expect(settingsV2CronScope(["telegram", "cron"], true)).toEqual(["telegram", "cron"]);
+  const row = { handle: "c".repeat(64), cells: { id: "morning-brief", enabled: true, expression: "30 6 * * 1-5", timezone: "Europe/Rome",
+    prompt: { bytes: 40, digest: "0123456789ab" }, notify: true, notifyConversationId: "telegram:-1001234500011", effort: "high" }, preflight: true };
+  expect(parseSettingsV2Value("cron.jobs", { state: "value", value: [row] })).toEqual({ state: "value", value: [row] });
+  expect(() => parseSettingsV2Value("cron.jobs", { state: "value", value: [{ ...row, cells: { ...row.cells, preflight: ["node"] } }] })).toThrow();
+  expect(() => parseSettingsV2Value("telegram.commands", { state: "value", value: [{ handle: row.handle, cells: {}, preflight: true }] })).toThrow();
+  expect(() => parseSettingsV2Edit({ kind: "rows", field: "cron.jobs", rows: [{ cells: { id: "morning-brief", preflight: ["node", "check.js"] } }] })).toThrow();
+  expect(() => parseSettingsV2Edit({ kind: "rows", field: "cron.jobs", rows: [{ cells: { id: "morning-brief", effort: "extreme" } }] })).toThrow();
+  const snapshot = { version: 2, process: processIdentity, revision, group: "cron", fields: [{ id: "cron.jobs", saved: { state: "unset" }, environment: "MONO_AGENT_CRON_JOBS_JSON", unavailable: { code: "environment" } }],
+    undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy",
+    cron: { list: "environment", rows: [{ source: "folder", id: "weekly-digest", file: "weekly-digest.md", expression: "0 9 * * 1", timezone: "UTC", enabled: true }],
+      control: { state: "known", paused: ["seed-order"], resumed: [] }, destinations: [{ value: "web:new", label: "New web conversation" }] } };
+  expect(parseSettingsV2Snapshot(snapshot)).toEqual(snapshot);
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, fields: [{ ...snapshot.fields[0], environment: "MONO_AGENT_CRON_PROMPT" }] })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, rows: [{ ...snapshot.cron.rows[0], file: undefined }] } })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, rows: [{ ...snapshot.cron.rows[0], prompt: "Private" }] } })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, control: { state: "unknown", paused: [] } } })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, group: "telegram" })).toThrow();
+  const { cron: _projection, ...withoutCron } = snapshot;
+  expect(() => parseSettingsV2Snapshot(withoutCron)).toThrow();
+  const { SETTINGS_V2_FIELD_IDS, SETTINGS_V2_FIELDS } = await import("../agent-settings-v2.js");
+  const telegram = { ...withoutCron, group: "telegram", fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "telegram").map((id) => ({ id, saved: { state: "unset" } })) };
+  expect(parseSettingsV2Snapshot(telegram)).toMatchObject({ group: "telegram" });
+  expect(() => parseSettingsV2Snapshot({ ...telegram, cron: snapshot.cron })).toThrow();
+  const effects = [
+    { code: "trigger-schedule-changed", channel: "cron", count: 1, names: ["morning-brief"], schedule: { beforeExpression: "0 7 * * *", beforeTimezone: "UTC", afterExpression: "30 6 * * *", afterTimezone: "UTC" } },
+    { code: "cron-override-retained", channel: "cron", count: 1, names: ["seed-order"], override: "paused" },
+    { code: "cron-override-retained", channel: "cron", count: 1, names: ["retired"], override: "paused", removed: true },
+    { code: "interaction-starts-run", channel: "cron", count: 1, names: ["seed-order"] },
+    { code: "notification-destination-changed", channel: "cron", count: 1, names: ["morning-brief"], before: "Inherited", after: "Telegram · -1001234500011" },
+    { code: "trigger-volume-changed", channel: "cron", volume: { before: 1, after: 2 } },
+  ];
+  expect(parseSettingsV2Effects(effects)).toEqual(effects);
+  expect(() => parseSettingsV2Effects([{ code: "trigger-volume-changed", channel: "cron" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "cron-override-retained", channel: "cron", names: ["seed-order"] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "preflight-armed", channel: "telegram", names: ["seed-order"] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "channel-activation", channel: "cron", before: "Off", after: "On" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "preflight-armed", channel: "cron", names: ["node scripts/check.js"] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "listener-auth-changed", channel: "webhook", override: "paused" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effects[0], schedule: { ...effects[0]!.schedule, prompt: "Private" } }])).toThrow();
+});

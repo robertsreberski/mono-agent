@@ -214,6 +214,8 @@ export interface WebAgentSummary {
   readonly supportsCapabilityActions?: true;
   readonly agentSettingsVersion?: 1;
   readonly agentSettingsV2Groups?: readonly import("@mono-agent/channel-operator/client").SettingsV2Group[];
+  /** The Scheduled jobs settings group; requested with `X-Mono-Agent-Settings-Cron: 1`. */
+  readonly agentSettingsV2Cron?: true;
   readonly supportsCredentialSetup?: true;
   readonly supportsProviderUsage?: true;
   readonly supportsProviderUsageRefresh?: true;

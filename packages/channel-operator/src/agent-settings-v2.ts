@@ -4,8 +4,8 @@ export const SETTINGS_V2_REQUEST_BYTES = 64 * 1024;
 export const SETTINGS_V2_RESPONSE_BYTES = 128 * 1024;
 export const SETTINGS_V2_MAX_ROWS = 32;
 export const SETTINGS_V2_PROMPT_BYTES = 8 * 1024;
-export type SettingsV2Group = "delegation" | "tools" | "sandbox" | "web" | "providers" | SettingsV2CredentialChannel;
-export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api"] as const satisfies readonly SettingsV2Group[];
+export type SettingsV2Group = "delegation" | "tools" | "sandbox" | "web" | "providers" | SettingsV2CredentialChannel | "cron";
+export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api", "cron"] as const satisfies readonly SettingsV2Group[];
 export const SETTINGS_V2_CLAIM = { version: 2, groups: SETTINGS_V2_GROUPS } as const;
 
 const profiles = { name: "id", description: "text", prompt: "prompt", promptPath: "path", model: "model", effort: AGENT_SETTINGS_EFFORTS,
@@ -28,6 +28,8 @@ const telegramCommands = { command: "command-name", description: "text", prompt:
 const slackAction = { prompt: "prompt", channelId: "channel-id", ackText: "text", threadReply: "boolean" } as const;
 const slackShortcuts = { callbackId: "action-id", ...slackAction } as const;
 const slackHomeButtons = { actionId: "action-id", label: "text", ...slackAction } as const;
+const cronJobs = { id: "job-id", enabled: "boolean", expression: "cron-expression", timezone: "timezone", prompt: "prompt", conversationId: "conversation-id",
+  maxRunMs: "duration", notify: "boolean", notifyConversationId: "destination", notifyFailureCooldownHours: "positive", model: "model", effort: AGENT_SETTINGS_EFFORTS } as const;
 // The field ids are protocol identifiers, never caller-supplied JSON paths.
 export const SETTINGS_V2_FIELDS = {
   "subagents.enabled": ["delegation", "subagents", "boolean"],
@@ -143,6 +145,7 @@ export const SETTINGS_V2_FIELDS = {
   "openaiApi.allowNonLoopback": ["openai-api", "openai-api", "boolean"],
   "openaiApi.basePath": ["openai-api", "openai-api", "text"],
   "openaiApi.modelId": ["openai-api", "openai-api", "text"],
+  "cron.jobs": ["cron", "cron", { keys: cronJobs, ordered: false }],
 } as const;
 export type SettingsV2Field = keyof typeof SETTINGS_V2_FIELDS;
 export type SettingsV2Capability = typeof SETTINGS_V2_FIELDS[SettingsV2Field][1];
@@ -160,6 +163,8 @@ export interface SettingsV2Row extends SettingsV2ModelRow {
   readonly credentialBound?: true;
   readonly builtin?: true;
   readonly afterRestart?: true;
+  /** A Cron job declares a check before running; its command stays in the agent folder. */
+  readonly preflight?: true;
 }
 export interface SettingsV2RowEdit extends SettingsV2ModelRowEdit { readonly models?: readonly SettingsV2ModelRowEdit[] }
 export type SettingsV2Edit = { readonly kind: "unset"; readonly field: SettingsV2Field }
@@ -168,7 +173,7 @@ export type SettingsV2Edit = { readonly kind: "unset"; readonly field: SettingsV
 export type SettingsV2Value = { readonly state: "unset" | "invalid" } | { readonly state: "oversized"; readonly count: number }
   | { readonly state: "value"; readonly value: SettingsV2Scalar | readonly SettingsV2Row[] };
 const activationCodes = ["needs-token", "needs-both-tokens", "needs-audience", "setup-unfinished", "save-not-confirmed", "credential-fence-unreadable", "durable-env-unavailable"] as const;
-const reasons = ["path-platform-unsupported","protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "credential-bound", "opaque-value", "collection-too-large", "environment", ...activationCodes] as const;
+const reasons = ["path-platform-unsupported","protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "credential-bound", "opaque-value", "collection-too-large", "environment", ...activationCodes, "cron-legacy"] as const;
 const targets = ["memory", "tool-policy", "sandbox", "mcp"] as const;
 export interface SettingsV2Unavailable { readonly code: typeof reasons[number]; readonly target?: typeof targets[number] }
 export interface SettingsV2Projection { readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly defaultTokens?: readonly string[]; readonly promptPathUnavailable?: "path-platform-unsupported"; readonly unavailable?: SettingsV2Unavailable; readonly environment?: string }
@@ -199,6 +204,7 @@ export interface SettingsV2Snapshot extends SettingsV2Envelope, SettingsV2Invent
   /** Effective timeout for the running Telegram generation; 0 means disabled. */
   readonly loadedTelegramPollWatchdogMs?: number;
   readonly listener?: SettingsV2ListenerProjection;
+  readonly cron?: SettingsV2CronProjection;
 }
 export type SettingsV2Intent = { readonly kind: "undo" } | { readonly kind: "subagents-enable" }
   | { readonly kind: "credential-reconcile"; readonly card: SettingsV2CredentialChannel; readonly choice: "finish" | "keep-disabled" | "confirm-stored-tokens" }
@@ -230,6 +236,8 @@ export const SETTINGS_V2_EFFECTS = {
   "channel-context-changed": ["audience", "channels"], "channel-retention-changed": ["audience", "channels"],
   "webhook-run-limit-changed": ["execution", "channels"], "telegram-poll-watchdog-changed": ["protection", "channels"],
   "listener-exposure-changed": ["protection", "channels"], "listener-auth-changed": ["protection", "channels"], "send-scope": ["audience", "channels"],
+  "trigger-schedule-changed": ["execution", "cron"], "cron-override-retained": ["execution", "cron"], "preflight-armed": ["execution", "cron"],
+  "notification-destination-changed": ["audience", "cron"], "trigger-route-changed": ["model", "cron"], "trigger-volume-changed": ["model", "cron"],
   "other-config-restored": ["execution", "settings"],
 } as const;
 export type SettingsV2EffectCode = keyof typeof SETTINGS_V2_EFFECTS;
@@ -244,12 +252,25 @@ export function settingsV2WebBackendLabel(id: string): string {
   return Object.hasOwn(webBackendLabels, id) ? webBackendLabels[id as SettingsV2WebDestination] : id;
 }
 export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonly count?: number; readonly order?: readonly SettingsV2WebDestination[]; readonly strict?: boolean;
-  readonly channel?: SettingsV2CredentialChannel; readonly names?: readonly string[];
+  readonly channel?: SettingsV2EffectScope; readonly names?: readonly string[];
   readonly before?: string; readonly after?: string; readonly label?: "default channel";
   readonly address?: string; readonly port?: number; readonly mb?: number;
   readonly pollWatchdog?: { readonly beforeMs: number; readonly afterMs: number };
   readonly runLimit?: { readonly beforeMs: number; readonly afterMs: number };
   readonly retention?: { readonly beforeMs: number; readonly afterMs: number; readonly beforeCount: number; readonly afterCount: number };
+  /** One changed job's schedule, as typed; present only when exactly one job changed. */
+  readonly schedule?: { readonly beforeExpression: string; readonly beforeTimezone: string; readonly afterExpression: string; readonly afterTimezone: string };
+  /** Which Automations state an ID keeps; `removed` marks a pause kept for a removed job. */
+  readonly override?: "paused" | "resumed" | "mixed";
+  readonly removed?: true;
+  /** Enabled scheduled jobs before and after. */
+  readonly volume?: { readonly before: number; readonly after: number };
+}
+/** Opt in to the Scheduled jobs group; older readers reject its rows, projection and effect codes. */
+export const SETTINGS_V2_CRON_HEADER = "X-Mono-Agent-Settings-Cron";
+/** Drop the Scheduled jobs group from a scope that did not negotiate it. */
+export function settingsV2CronScope<T extends readonly SettingsV2Group[] | undefined>(groups: T, supported: boolean): T {
+  return supported || groups === undefined ? groups : groups.filter((group) => group !== "cron") as unknown as T;
 }
 /** Opt in to the new Telegram fields; v0.30.0 readers reject unknown settings fields/effects. */
 export const SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER = "X-Mono-Agent-Settings-Telegram-Watchdog";
@@ -259,7 +280,7 @@ export function settingsV2WatchdogView<T extends SettingsV2Snapshot | { readonly
     : { ...view, loadedTelegramPollWatchdogMs: undefined };
 }
 export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
-const issueCodes = ["path-platform-unsupported","invalid-value", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row", "environment", "topic-chat", "thread-reply-needs-ack", "needs-bearer", ...activationCodes] as const;
+const issueCodes = ["path-platform-unsupported","invalid-value", "invalid-schedule", "duplicate-job", "cron-legacy", "cron-legacy-revealed", "destination-unavailable", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row", "environment", "topic-chat", "thread-reply-needs-ack", "needs-bearer", ...activationCodes] as const;
 export interface SettingsV2Issue { readonly code: typeof issueCodes[number]; readonly field?: SettingsV2Field }
 interface SettingsV2ReviewBody extends SettingsV2Envelope {
   readonly revision: string;
@@ -313,12 +334,41 @@ export function parseSettingsV2Groups(raw: unknown): SettingsV2Group[] {
   return SETTINGS_V2_GROUPS.filter((group) => values.includes(group));
 }
 const field = (raw: unknown) => choice(raw, SETTINGS_V2_FIELD_IDS);
-export const settingsV2Rows = (kind: typeof SETTINGS_V2_FIELDS[SettingsV2Field][2]): kind is typeof SETTINGS_V2_FIELDS["peers" | "subagents.definitions" | "subagents.models" | "providers" | "telegram.topics" | "telegram.commands" | "slack.shortcuts" | "slack.homeTab.buttons"][2] => typeof kind === "object" && "keys" in kind && !Array.isArray(kind);
+export const settingsV2Rows = (kind: typeof SETTINGS_V2_FIELDS[SettingsV2Field][2]): kind is typeof SETTINGS_V2_FIELDS["peers" | "subagents.definitions" | "subagents.models" | "providers" | "telegram.topics" | "telegram.commands" | "slack.shortcuts" | "slack.homeTab.buttons" | "cron.jobs"][2] => typeof kind === "object" && "keys" in kind && !Array.isArray(kind);
 export type SettingsV2Channel = "telegram" | "slack";
 export type SettingsV2Listener = "webhook" | "openai-api";
 export type SettingsV2CredentialChannel = SettingsV2Channel | SettingsV2Listener;
 export const SETTINGS_V2_CREDENTIAL_CHANNELS = ["telegram", "slack", "webhook", "openai-api"] as const;
 export const isSettingsV2Listener = (group: string): group is SettingsV2Listener => group === "webhook" || group === "openai-api";
+/** Effects name the group whose review scope they belong to. */
+export type SettingsV2EffectScope = SettingsV2CredentialChannel | "cron";
+export type SettingsV2CronSource = "environment" | "folder" | "legacy";
+/** A row the console cannot edit. Only identity, file and schedule are projected; never the prompt or a command. */
+export interface SettingsV2CronRow {
+  readonly source: SettingsV2CronSource;
+  readonly id: string;
+  readonly expression: string;
+  readonly timezone: string;
+  readonly enabled: boolean;
+  readonly file?: string;
+  readonly preflight?: true;
+}
+export interface SettingsV2CronDestination { readonly value: string; readonly label: string }
+/** Read-only Automations state for job IDs: paused or resumed there. Unknown is never proof of either. */
+export type SettingsV2CronControl = { readonly state: "known"; readonly paused: readonly string[]; readonly resumed: readonly string[] } | { readonly state: "unknown" };
+export interface SettingsV2CronProjection {
+  /** Which inline source the next start uses; folder jobs merge in either way. */
+  readonly list: "config" | "environment" | "legacy" | "none";
+  readonly rows: readonly SettingsV2CronRow[];
+  readonly folder?: "unavailable";
+  readonly control: SettingsV2CronControl;
+  /** Loaded destinations a result may be sent to, or why the list is not offered. */
+  readonly destinations: readonly SettingsV2CronDestination[] | "collection-too-large" | "unknown";
+  /** What an inherited destination resolves to now; absent when it is not resolvable. */
+  readonly inherited?: SettingsV2CronDestination;
+}
+export const SETTINGS_V2_CRON_DESTINATIONS = 64;
+const SETTINGS_V2_CRON_ROWS = 128;
 export interface SettingsV2ListenerIntent {
   readonly enabled: boolean;
   readonly host: string;
@@ -396,6 +446,9 @@ function scalar(raw: unknown, kind: ScalarKind, promptProjection: boolean): Sett
       distinct(values.map((value) => kind === "channel-ids" ? value.toLowerCase() : value));
       return values;
     }
+    case "job-id": case "cron-expression": return text(raw, 256);
+    case "timezone": return text(raw, 128);
+    case "conversation-id": case "destination": return text(raw, 512);
     case "listener-host": return listenerHost(raw);
     case "port": return listenerPort(raw);
     case "integer": case "duration": return integer(raw);
@@ -469,13 +522,14 @@ export function parseSettingsV2Value(id: SettingsV2Field, raw: unknown): Setting
   const kind = SETTINGS_V2_FIELDS[id][2];
   if (!settingsV2Rows(kind)) return { state: "value", value: scalar(r.value, kind, true) as SettingsV2Scalar };
   const rows = entries(r.value).map((item) => {
-    const row = object(item, id === "providers" ? ["handle", "cells", "models", "modelsUnavailable", "addressUnavailable", "opaque", "credentialBound", "builtin", "afterRestart"] : ["handle", "cells"]);
+    const row = object(item, id === "providers" ? ["handle", "cells", "models", "modelsUnavailable", "addressUnavailable", "opaque", "credentialBound", "builtin", "afterRestart"]
+      : id === "cron.jobs" ? ["handle", "cells", "preflight"] : ["handle", "cells"]);
     if (row.models !== undefined && row.modelsUnavailable !== undefined) return invalid();
     return { handle: token(row.handle), cells: cells(row.cells, kind.keys, true) as SettingsV2ReadCells,
       ...(row.models === undefined ? {} : { models: modelRows(row.models) }),
       ...(row.modelsUnavailable === undefined ? {} : { modelsUnavailable: choice(row.modelsUnavailable, ["opaque-value", "collection-too-large"] as const) }),
       ...(row.addressUnavailable === undefined ? {} : { addressUnavailable: choice(row.addressUnavailable, ["opaque-value"] as const) }),
-      ...Object.fromEntries(["opaque", "credentialBound", "builtin", "afterRestart"].flatMap((key) => row[key] === undefined ? [] : [[key, yes(row[key])]])) };
+      ...Object.fromEntries(["opaque", "credentialBound", "builtin", "afterRestart", "preflight"].flatMap((key) => row[key] === undefined ? [] : [[key, yes(row[key])]])) };
   });
   distinct(rows.map((row) => row.handle));
   return { state: "value", value: rows };
@@ -525,7 +579,7 @@ function sandbox(raw: unknown): SettingsV2Sandbox {
     network: choice(r.network, ["none", "localhost", "allowlist", "all"]), fallback: choice(r.fallback, ["fail-closed", "unsafe-host-process"]), retainedJobs: integer(r.retainedJobs) };
 }
 export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
-  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs"]);
+  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron"]);
   const group = parseSettingsV2Group(r.group);
   const expected = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group);
   const fields = entries(r.fields, expected.length).map((rawField) => {
@@ -536,6 +590,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
     if (f.defaultTokens !== undefined && id !== "sandbox.denyWrite") return invalid();
     if (f.environment !== undefined && (typeof f.environment !== "string" || /_(TOKEN|KEY)$/u.test(f.environment)
       || (isSettingsV2Listener(group) ? !(group === "webhook" ? /^MONO_AGENT_WEBHOOK_[A-Z_]+$/u : /^MONO_AGENT_OPENAI_API_[A-Z_]+$/u).test(f.environment)
+        : group === "cron" ? f.environment !== "MONO_AGENT_CRON_JOBS_JSON"
         : !isChannel(group) || !/^MONO_AGENT_(TELEGRAM|SLACK)_[A-Z_]+$/u.test(f.environment)))) return invalid();
     return { id, ...(f.environment === undefined ? {} : { environment: f.environment }), saved: parseSettingsV2Value(id, f.saved),
       ...(f.promptPathUnavailable === undefined ? {} : { promptPathUnavailable: choice(f.promptPathUnavailable, ["path-platform-unsupported"] as const) }),
@@ -550,6 +605,8 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
   if (r.loadedTelegramPollWatchdogMs !== undefined && group !== "telegram") return invalid();
   if (r.listener !== undefined && !isSettingsV2Listener(group)) return invalid();
   const listener = r.listener === undefined ? undefined : listenerProjection(r.listener, group as SettingsV2Listener);
+  if ((r.cron !== undefined) !== (group === "cron")) return invalid();
+  const cron = r.cron === undefined ? undefined : cronProjection(r.cron);
   const inventory = (value: unknown) => entries(value, 128).map((value) => text(value, 128));
   const mcpServers = entries(r.mcpServers).map((value) => {
     const row = object(value, ["name", "transport"]);
@@ -560,7 +617,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
     ...(r.sandbox === undefined ? {} : { sandbox: sandbox(r.sandbox) }),
     ...(channelSetup === undefined ? {} : { channelSetup }),
     ...(r.loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs: milliseconds(r.loadedTelegramPollWatchdogMs, telegramPollWatchdogMaxMs) }),
-    ...(listener === undefined ? {} : { listener }),
+    ...(listener === undefined ? {} : { listener }), ...(cron === undefined ? {} : { cron }),
     knownTools: inventory(r.knownTools), callableTools: inventory(r.callableTools), toolEvidence: choice(r.toolEvidence, ["policy", "last-turn"]), mcpServers, peers: inventory(r.peers) };
 }
 const bool = (raw: unknown): boolean => typeof raw === "boolean" ? raw : invalid();
@@ -604,6 +661,31 @@ function listenerProjection(raw: unknown, group: SettingsV2Listener): SettingsV2
     ...(r.pending === undefined ? {} : { pending: choice(r.pending, ["setup-unfinished", "save-not-confirmed", "credential-fence-unreadable"] as const) }),
     ...(r.saved === undefined ? {} : { saved: listenerIntent(r.saved, group) }), ...(r.loaded === undefined ? {} : { loaded: listenerIntent(r.loaded, group) }) };
 }
+function cronDestination(raw: unknown): SettingsV2CronDestination {
+  const r = object(raw, ["value", "label"]);
+  return { value: text(r.value, 512), label: text(r.label, 128) };
+}
+function cronProjection(raw: unknown): SettingsV2CronProjection {
+  const r = object(raw, ["list", "rows", "folder", "control", "destinations", "inherited"]);
+  const rows = entries(r.rows, SETTINGS_V2_CRON_ROWS).map((value) => {
+    const row = object(value, ["source", "id", "expression", "timezone", "enabled", "file", "preflight"]);
+    const source = choice(row.source, ["environment", "folder", "legacy"] as const);
+    if ((row.file !== undefined) !== (source === "folder")) return invalid();
+    return { source, id: text(row.id, 256), expression: text(row.expression, 256), timezone: text(row.timezone, 128), enabled: bool(row.enabled),
+      ...(row.file === undefined ? {} : { file: text(row.file, 255) }), ...(row.preflight === undefined ? {} : { preflight: yes(row.preflight) }) };
+  });
+  const c = object(r.control, ["state", "paused", "resumed"]);
+  const state = choice(c.state, ["known", "unknown"] as const);
+  if ((state === "unknown") !== (c.paused === undefined && c.resumed === undefined)) return invalid();
+  const ids = (value: unknown) => { const list = entries(value, SETTINGS_V2_CRON_ROWS).map((id) => text(id, 256)); distinct(list); return list; };
+  const control: SettingsV2CronControl = state === "unknown" ? { state } : { state, paused: ids(c.paused), resumed: ids(c.resumed) };
+  const destinations = r.destinations === "collection-too-large" || r.destinations === "unknown" ? r.destinations
+    : entries(r.destinations, SETTINGS_V2_CRON_DESTINATIONS).map(cronDestination);
+  if (Array.isArray(destinations)) distinct(destinations.map(({ value }) => value));
+  return { list: choice(r.list, ["config", "environment", "legacy", "none"] as const), rows,
+    ...(r.folder === undefined ? {} : { folder: choice(r.folder, ["unavailable"] as const) }), control, destinations,
+    ...(r.inherited === undefined ? {} : { inherited: cronDestination(r.inherited) }) };
+}
 function parseChannelSetup(raw: unknown, group: SettingsV2Channel): SettingsV2ChannelSetup {
   const r = object(raw, ["bot", "app", "activation", "confirmStoredTokens", "clearWithoutConfig"]);
   if ((group === "slack") !== (r.app !== undefined)) return invalid();
@@ -618,16 +700,21 @@ function parseChannelSetup(raw: unknown, group: SettingsV2Channel): SettingsV2Ch
 }
 export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
   const effects = entries(raw, Object.keys(SETTINGS_V2_EFFECTS).length + 8).map((value) => {
-    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention", "runLimit", "pollWatchdog"]);
+    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention", "runLimit", "pollWatchdog", "schedule", "override", "removed", "volume"]);
     const code = choice(r.code, Object.keys(SETTINGS_V2_EFFECTS) as SettingsV2EffectCode[]);
     const choices = code === "search-audience" ? searchBackends : code === "fetch-audience" ? fetchProviders : undefined;
     if (r.order !== undefined && choices === undefined) return invalid();
     if (r.strict !== undefined && (code !== "ollama-credential-required" || typeof r.strict !== "boolean")) return invalid();
-    const b3 = SETTINGS_V2_EFFECTS[code][1] === "channels";
+    const cronCode = SETTINGS_V2_EFFECTS[code][1] === "cron";
+    const b3 = SETTINGS_V2_EFFECTS[code][1] === "channels" || cronCode;
     if (b3 !== (r.channel !== undefined) || !b3 && [r.names, r.before, r.after, r.label].some((item) => item !== undefined)) return invalid();
     const listenerCode = code === "listener-exposure-changed" || code === "listener-auth-changed" || code === "channel-retention-changed" || code === "webhook-run-limit-changed";
-    const channel = b3 ? choice(r.channel, code === "channel-activation" || code === "attachment-budget-changed" || listenerCode
-      ? SETTINGS_V2_CREDENTIAL_CHANNELS : ["telegram", "slack"] as const) : undefined;
+    const channel: SettingsV2EffectScope | undefined = b3 ? choice<SettingsV2EffectScope>(r.channel, cronCode ? ["cron"] : code === "interaction-starts-run" ? ["telegram", "slack", "cron"]
+      : code === "channel-activation" || code === "attachment-budget-changed" || listenerCode ? SETTINGS_V2_CREDENTIAL_CHANNELS : ["telegram", "slack"]) : undefined;
+    if ((r.schedule !== undefined && code !== "trigger-schedule-changed") || ((r.override !== undefined) !== (code === "cron-override-retained"))
+      || (r.removed !== undefined && (code !== "cron-override-retained" || r.removed !== true)) || ((r.volume !== undefined) !== (code === "trigger-volume-changed"))) return invalid();
+    const schedule = r.schedule === undefined ? undefined : object(r.schedule, ["beforeExpression", "beforeTimezone", "afterExpression", "afterTimezone"]);
+    const volume = r.volume === undefined ? undefined : object(r.volume, ["before", "after"]);
     const listener = channel !== undefined && isSettingsV2Listener(channel);
     if (listenerCode && !listener || (code === "attachment-budget-changed" || code === "channel-retention-changed") && channel === "openai-api") return invalid();
     if ((r.address !== undefined || r.port !== undefined) && code !== "listener-exposure-changed" && code !== "listener-auth-changed") return invalid();
@@ -641,14 +728,16 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
     if (mb !== r.mb || listener && code === "attachment-budget-changed" && (typeof mb !== "number" || !Number.isSafeInteger(Math.round(mb * 1_000_000)) || mb !== Math.round(mb * 1_000_000) / 1_000_000 || mb < 0.000001 || mb > 2147.483648)) return invalid();
     if (b3 && r.count !== undefined && integer(r.count) > 2_147_483_648) return invalid();
     if (r.label !== undefined && (code !== "channel-audience-changed" || channel !== "slack")) return invalid();
-    if (r.names !== undefined && code !== "interaction-starts-run" && code !== "channel-audience-changed") return invalid();
+    if (r.names !== undefined && code !== "interaction-starts-run" && code !== "channel-audience-changed" && (!cronCode || code === "trigger-volume-changed")) return invalid();
     if ((r.before === undefined) !== (r.after === undefined)) return invalid();
-    if (r.before !== undefined && !["channel-activation", "channel-audience-changed", "channel-context-changed", "attachment-budget-changed", "channel-retention-changed", "listener-exposure-changed", "listener-auth-changed"].includes(code)) return invalid();
+    if (r.before !== undefined && !["channel-activation", "channel-audience-changed", "channel-context-changed", "attachment-budget-changed", "channel-retention-changed", "listener-exposure-changed", "listener-auth-changed",
+      "notification-destination-changed", "trigger-route-changed"].includes(code)) return invalid();
     if (code === "channel-audience-changed" && (r.before !== undefined || r.label !== undefined)
       && (channel !== "slack" || r.label !== "default channel" || r.before === undefined)) return invalid();
     const parameter = (raw: unknown) => code === "channel-audience-changed" && raw !== "None" ? channelId(raw, channel as SettingsV2Channel) : text(raw, 80);
     const names = r.names === undefined ? undefined : entries(r.names, 3).map((name) => {
       if (code === "channel-audience-changed") return channelId(name, channel as SettingsV2Channel);
+      if (channel === "cron") return typeof name === "string" && /^[A-Za-z0-9_.-]{1,64}$/u.test(name) ? name : invalid();
       if (typeof name !== "string" || !/^\/?[A-Za-z0-9_.-]{1,64}$/u.test(name)) return invalid();
       return name;
     });
@@ -668,9 +757,14 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
       } }),
       ...(retention === undefined ? {} : { retention: {
         beforeMs: integer(retention.beforeMs, 1), afterMs: integer(retention.afterMs, 1), beforeCount: integer(retention.beforeCount, 1), afterCount: integer(retention.afterCount, 1),
-      } }) };
+      } }),
+      ...(schedule === undefined ? {} : { schedule: { beforeExpression: text(schedule.beforeExpression, 256), beforeTimezone: text(schedule.beforeTimezone, 128),
+        afterExpression: text(schedule.afterExpression, 256), afterTimezone: text(schedule.afterTimezone, 128) } }),
+      ...(r.override === undefined ? {} : { override: choice(r.override, ["paused", "resumed", "mixed"] as const) }),
+      ...(r.removed === true ? { removed: true as const } : {}),
+      ...(volume === undefined ? {} : { volume: { before: integer(volume.before), after: integer(volume.after) } }) };
   });
-  distinct(effects.map(({ code, channel }) => `${code}:${channel ?? ""}`));
+  distinct(effects.map(({ code, channel, removed }) => `${code}:${channel ?? ""}:${removed ? "removed" : ""}`));
   return effects;
 }
 export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
@@ -756,5 +850,11 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "channel-audience-changed": "The listed audience or the default destination changes.",
   "channel-context-changed": "Slack thread context sent to the model changes.",
   "send-scope": "The scope of Telegram send tools or project topic mirroring changes.",
+  "trigger-schedule-changed": "A scheduled job runs at a different time.",
+  "cron-override-retained": "A pause or resume set in Automations stays recorded for this job ID and keeps applying.",
+  "preflight-armed": "A job with a check before running can run; the check runs a command from the agent folder.",
+  "notification-destination-changed": "Scheduled job results go to a different destination.",
+  "trigger-route-changed": "A scheduled job uses a different model; usage and cost can change with it.",
+  "trigger-volume-changed": "The number of enabled scheduled jobs changes.",
   "other-config-restored": "The earlier file also restores settings outside this editor. Inspect the file in the owner terminal if you need to verify those changes.",
 };

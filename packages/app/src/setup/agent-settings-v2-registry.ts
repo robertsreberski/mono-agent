@@ -98,7 +98,8 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
         }));
         const large = Object.values(cells).find((cell) => Array.isArray(cell) && cell.length > SETTINGS_V2_MAX_ROWS);
         if (Array.isArray(large)) return oversized(large.length);
-        result.push({ handle: handles?.[index] ?? handle(rev, id, index), cells });
+        // Only the presence of a Cron check is projected; its command stays in the file.
+        result.push({ handle: handles?.[index] ?? handle(rev, id, index), cells, ...(id === "cron.jobs" && own(row, "preflight") !== undefined ? { preflight: true } : {}) });
       }
       if (Buffer.byteLength(JSON.stringify(result)) > 48 * 1024) return oversized(rows.length);
       raw = result;
@@ -164,7 +165,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
           const before = original === undefined ? undefined : rowOf(id, original.row);
           const after = { ...before };
           const identity = id === "peers" ? "alias" : id === "telegram.commands" ? "command" : id === "slack.shortcuts" ? "callbackId"
-            : id === "slack.homeTab.buttons" ? "actionId" : "name";
+            : id === "slack.homeTab.buttons" ? "actionId" : id === "cron.jobs" ? "id" : "name";
           let bad = false;
           if (platform === "win32" && row.cells.promptPath != null && row.cells.promptPath !== before?.promptPath) {
             issue(id, "path-platform-unsupported"); continue;
@@ -208,6 +209,9 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
         }
         next = entries.map((entry) => entry.data);
         if (equal(previous ?? [], next)) continue;
+        // Never author an empty job list: an explicit [] hides the older single-job
+        // fields. Removing the last row unsets the list; policy checks the reveal.
+        if (id === "cron.jobs" && next.length === 0) next = undefined;
       } else if (edit.kind === "set") {
         next = id === "sandbox.denyWrite" ? denyWritePatterns(edit.value as readonly string[]) : id === "telegram.reactions"
           ? Object.fromEntries(["working", "done", "error"].map((flag) => [flag, (edit.value as readonly string[]).includes(flag)])) : edit.value;

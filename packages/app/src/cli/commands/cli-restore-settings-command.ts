@@ -1,4 +1,4 @@
-import { SETTINGS_V2_EFFECT_TEXT, settingsV2WebBackendLabel } from "@mono-agent/channel-operator";
+import { SETTINGS_V2_EFFECT_TEXT, settingsV2WebBackendLabel, type SettingsV2Effect } from "@mono-agent/channel-operator";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import type { SettingsRecovery } from "@mono-agent/web";
@@ -51,6 +51,21 @@ function defaultTerminal(): RestoreSettingsTerminal {
   };
 }
 
+/** Bounded, named values for one Scheduled jobs effect; never prompts, commands or raw milliseconds. */
+function cronEffectDetail(effect: SettingsV2Effect): string {
+  const jobs = effect.names?.length ? ` ${effect.names.join(", ")}${effect.count !== undefined && effect.count > effect.names.length ? ` and ${effect.count - effect.names.length} more` : ""}.` : "";
+  if (effect.code === "trigger-volume-changed" && effect.volume) return ` Enabled jobs: ${effect.volume.before} → ${effect.volume.after}.`;
+  if (effect.code === "trigger-schedule-changed" && effect.schedule) {
+    const { beforeExpression, beforeTimezone, afterExpression, afterTimezone } = effect.schedule;
+    return `${jobs} ${afterExpression} (${afterTimezone}) instead of ${beforeExpression} (${beforeTimezone}).`;
+  }
+  if (effect.code === "cron-override-retained") {
+    const state = effect.override === "paused" ? "Paused in Automations" : effect.override === "resumed" ? "Resumed in Automations" : "Paused or resumed in Automations";
+    return `${jobs} ${state}${effect.removed ? "; the state stays recorded for the removed job IDs" : ""}. Nothing here clears it.`;
+  }
+  return `${jobs}${effect.before !== undefined && effect.after !== undefined ? ` ${effect.before} → ${effect.after}.` : ""}`;
+}
+
 export async function runRestoreSettings(path: string, terminal: RestoreSettingsTerminal = defaultTerminal()): Promise<number> {
   if (terminal.platform !== "darwin" || !terminal.interactive) {
     terminal.error("Settings recovery requires the owner terminal on macOS. Nothing was changed.\n");
@@ -71,7 +86,11 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
     for (const effect of review.effects) {
       const message = effect.code === "ollama-credential-required" && effect.strict === true
         ? "Web search is unavailable until a key is bound." : SETTINGS_V2_EFFECT_TEXT[effect.code];
-      const channels = { telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API" } as const;
+      const channels = { telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API", cron: "Scheduled jobs" } as const;
+      if (effect.channel === "cron") {
+        terminal.output(`- ${effect.code === "interaction-starts-run" ? "A scheduled job can start work." : message} ${channels.cron}.${cronEffectDetail(effect)}\n`);
+        continue;
+      }
       const address = effect.address === undefined ? "" : ` Address: ${effect.address}.`;
       const port = effect.port === undefined ? "" : ` Port: ${effect.port === 0 ? "Automatic" : effect.port}.`;
       const transition = effect.before && effect.after ? ` ${effect.label ? "Default channel: " : ""}${effect.before} → ${effect.after}.` : "";

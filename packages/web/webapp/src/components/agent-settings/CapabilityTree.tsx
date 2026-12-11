@@ -181,7 +181,7 @@ export function CapabilityTree({ agent, groups, expansion = emptyExpansion, onOp
                       open={expansion[`capability-${node.disclosure.id}`] ?? node.disclosure.rollup !== undefined} onOpen={onOpen}>
                       {node.disclosure.fields.map(field => <Field key={field.id} field={field} control={control(node, field)} />)}
                     </Disclosure>}
-                    {node.links && <div className="cap-links">{node.links.map(leaf => <span key={leaf}>{link?.(leaf, links[leaf]) ?? links[leaf]}</span>)}</div>}
+                    {node.links && <div className="cap-links">{node.linksNote && <p className="settings-row-note">{node.linksNote}</p>}{node.links.map(leaf => <span key={leaf}>{link?.(leaf, links[leaf]) ?? links[leaf]}</span>)}</div>}
                     {node.guide && <ManualSetup key={agent.generation ?? "unknown"} node={node} open={expansion[`${id}-manual`] ?? false} onOpen={onOpen} />}
                   </div>
                 </Disclosure>

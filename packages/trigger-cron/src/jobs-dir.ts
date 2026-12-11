@@ -57,9 +57,10 @@ export async function loadCronJobsFromDirectory(dir: string): Promise<CronJobCon
   return parser.rows;
 }
 
-export function parseCronJobsFromFiles(
+/** Folder jobs paired with the Markdown file that defines each one. */
+export function parseCronFolderJobs(
   files: readonly { readonly name: string; readonly content: string }[],
-): CronJobConfig[] {
+): { readonly file: string; readonly job: CronJobConfig }[] {
   const parser = createFolderParser();
   for (const { name, content } of files) {
     const label = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?").slice(0, 100);
@@ -75,11 +76,12 @@ export function parseCronJobsFromFiles(
       throw invalidConfig(`${label}: ${reason} Edit this file or move it out of the folder.`, { source: "verified-folder" });
     }
   }
-  return parser.rows;
+  return parser.rows.map((job, index) => ({ file: parser.files[index]!, job }));
 }
 
 function createFolderParser() {
   const jobs: CronJobConfig[] = [];
+  const files: string[] = [];
   const seenIds = new Map<string, string>();
   function add(name: string, content: string) {
     const job = parseCronJobMarkdown(name, content);
@@ -92,8 +94,9 @@ function createFolderParser() {
     }
     seenIds.set(job.id, name);
     jobs.push(job);
+    files.push(name);
   }
-  return { rows: jobs, add };
+  return { rows: jobs, files, add };
 }
 
 /**

@@ -33,10 +33,14 @@ describe("operator-adapter public API", () => {
   it("exposes the same B2b claim and provider model row contracts from root and client", () => {
     const model: SettingsV2ModelRow = { handle: "1".repeat(64), cells: { name: "small" } };
     const edit: SettingsV2ModelRowEdit = { handle: model.handle, cells: { "pricing.input_per_million": 0.1 } };
-    expect(operatorAdapter.SETTINGS_V2_CLAIM).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api"] });
+    expect(operatorAdapter.SETTINGS_V2_CLAIM).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api", "cron"] });
     expect(client.SETTINGS_V2_CLAIM).toBe(operatorAdapter.SETTINGS_V2_CLAIM);
     expect(client.CREDENTIAL_LISTENERS_HEADER).toBe(operatorAdapter.CREDENTIAL_LISTENERS_HEADER);
     expect(client.isSettingsV2Listener).toBe(operatorAdapter.isSettingsV2Listener);
+    expect(client.SETTINGS_V2_CRON_HEADER).toBe("X-Mono-Agent-Settings-Cron");
+    expect(client.SETTINGS_V2_CRON_HEADER).toBe(operatorAdapter.SETTINGS_V2_CRON_HEADER);
+    expect(client.settingsV2CronScope).toBe(operatorAdapter.settingsV2CronScope);
+    expect(client.SETTINGS_V2_CRON_DESTINATIONS).toBe(64);
     expect(client.SETTINGS_V2_CREDENTIAL_CHANNELS).toBe(operatorAdapter.SETTINGS_V2_CREDENTIAL_CHANNELS);
     expect(client.settingsV2WebBackendLabel).toBe(operatorAdapter.settingsV2WebBackendLabel);
     expect(["parallel", "searxng", "duckduckgo", "fictional"].map(client.settingsV2WebBackendLabel))

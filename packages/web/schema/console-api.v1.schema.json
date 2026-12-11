@@ -4719,7 +4719,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7047-7079-src_api-contract.ts-7021-7080-src_api-contract.ts-7006-7080-src_api-contract.ts-7004-7082-src_api-contract.ts-6972-7083-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7378-7410-src_api-contract.ts-7352-7411-src_api-contract.ts-7337-7411-src_api-contract.ts-7335-7413-src_api-contract.ts-7303-7414-src_api-contract.ts-375-10609-src_api-contract.ts-0-10610%3E"
         }
       },
       "required": [
@@ -4891,7 +4891,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-5325-5355-src_api-contract.ts-5300-5356-src_api-contract.ts-5268-5357-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-5656-5686-src_api-contract.ts-5631-5687-src_api-contract.ts-5599-5688-src_api-contract.ts-375-10609-src_api-contract.ts-0-10610%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -4915,7 +4915,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-5229-5266-src_api-contract.ts-5204-5267-src_api-contract.ts-5175-5268-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-5560-5597-src_api-contract.ts-5535-5598-src_api-contract.ts-5506-5599-src_api-contract.ts-375-10609-src_api-contract.ts-0-10610%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5235,7 +5235,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7239-7268-src_api-contract.ts-7213-7269-src_api-contract.ts-7198-7269-src_api-contract.ts-7196-7271-src_api-contract.ts-7168-7272-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7570-7599-src_api-contract.ts-7544-7600-src_api-contract.ts-7529-7600-src_api-contract.ts-7527-7602-src_api-contract.ts-7499-7603-src_api-contract.ts-375-10609-src_api-contract.ts-0-10610%3E"
         }
       },
       "required": [
@@ -5618,6 +5618,18 @@
       ],
       "additionalProperties": false
     },
+    "ApiSettingsV2Cron": {
+      "$ref": "#/definitions/SettingsV2CronProjection"
+    },
+    "ApiSettingsV2CronControl": {
+      "$ref": "#/definitions/SettingsV2CronControl"
+    },
+    "ApiSettingsV2CronDestination": {
+      "$ref": "#/definitions/SettingsV2CronDestination"
+    },
+    "ApiSettingsV2CronRow": {
+      "$ref": "#/definitions/SettingsV2CronRow"
+    },
     "ApiSettingsV2Listener": {
       "$ref": "#/definitions/SettingsV2ListenerProjection"
     },
@@ -5774,7 +5786,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6535-6579-src_api-contract.ts-6509-6580-src_api-contract.ts-6494-6580-src_api-contract.ts-6492-6582-src_api-contract.ts-6468-6583-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6866-6910-src_api-contract.ts-6840-6911-src_api-contract.ts-6825-6911-src_api-contract.ts-6823-6913-src_api-contract.ts-6799-6914-src_api-contract.ts-375-10609-src_api-contract.ts-0-10610%3E"
         }
       },
       "required": [
@@ -7048,7 +7060,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-6535-6579-src_api-contract.ts-6509-6580-src_api-contract.ts-6494-6580-src_api-contract.ts-6492-6582-src_api-contract.ts-6468-6583-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-6866-6910-src_api-contract.ts-6840-6911-src_api-contract.ts-6825-6911-src_api-contract.ts-6823-6913-src_api-contract.ts-6799-6914-src_api-contract.ts-375-10609-src_api-contract.ts-0-10610>": {
       "anyOf": [
         {
           "type": "object",
@@ -7203,7 +7215,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7047-7079-src_api-contract.ts-7021-7080-src_api-contract.ts-7006-7080-src_api-contract.ts-7004-7082-src_api-contract.ts-6972-7083-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7378-7410-src_api-contract.ts-7352-7411-src_api-contract.ts-7337-7411-src_api-contract.ts-7335-7413-src_api-contract.ts-7303-7414-src_api-contract.ts-375-10609-src_api-contract.ts-0-10610>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7251,7 +7263,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7239-7268-src_api-contract.ts-7213-7269-src_api-contract.ts-7198-7269-src_api-contract.ts-7196-7271-src_api-contract.ts-7168-7272-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7570-7599-src_api-contract.ts-7544-7600-src_api-contract.ts-7529-7600-src_api-contract.ts-7527-7602-src_api-contract.ts-7499-7603-src_api-contract.ts-375-10609-src_api-contract.ts-0-10610>": {
       "type": "object",
       "properties": {
         "type": {
@@ -9596,6 +9608,169 @@
         }
       ]
     },
+    "SettingsV2CronControl": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "known"
+            },
+            "paused": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "resumed": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "state",
+            "paused",
+            "resumed"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "Read-only Automations state for job IDs: paused or resumed there. Unknown is never proof of either."
+    },
+    "SettingsV2CronDestination": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2CronProjection": {
+      "type": "object",
+      "properties": {
+        "list": {
+          "type": "string",
+          "enum": [
+            "config",
+            "environment",
+            "legacy",
+            "none"
+          ],
+          "description": "Which inline source the next start uses; folder jobs merge in either way."
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SettingsV2CronRow"
+          }
+        },
+        "folder": {
+          "type": "string",
+          "const": "unavailable"
+        },
+        "control": {
+          "$ref": "#/definitions/SettingsV2CronControl"
+        },
+        "destinations": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SettingsV2CronDestination"
+              }
+            },
+            {
+              "type": "string",
+              "const": "collection-too-large"
+            },
+            {
+              "type": "string",
+              "const": "unknown"
+            }
+          ],
+          "description": "Loaded destinations a result may be sent to, or why the list is not offered."
+        },
+        "inherited": {
+          "$ref": "#/definitions/SettingsV2CronDestination",
+          "description": "What an inherited destination resolves to now; absent when it is not resolvable."
+        }
+      },
+      "required": [
+        "list",
+        "rows",
+        "control",
+        "destinations"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2CronRow": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/definitions/SettingsV2CronSource"
+        },
+        "id": {
+          "type": "string"
+        },
+        "expression": {
+          "type": "string"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "file": {
+          "type": "string"
+        },
+        "preflight": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "source",
+        "id",
+        "expression",
+        "timezone",
+        "enabled"
+      ],
+      "additionalProperties": false,
+      "description": "A row the console cannot edit. Only identity, file and schedule are projected; never the prompt or a command."
+    },
+    "SettingsV2CronSource": {
+      "type": "string",
+      "enum": [
+        "environment",
+        "folder",
+        "legacy"
+      ]
+    },
     "SettingsV2Edit": {
       "anyOf": [
         {
@@ -9684,7 +9859,7 @@
           "type": "boolean"
         },
         "channel": {
-          "$ref": "#/definitions/SettingsV2CredentialChannel"
+          "$ref": "#/definitions/SettingsV2EffectScope"
         },
         "names": {
           "type": "array",
@@ -9766,6 +9941,61 @@
             "afterCount"
           ],
           "additionalProperties": false
+        },
+        "schedule": {
+          "type": "object",
+          "properties": {
+            "beforeExpression": {
+              "type": "string"
+            },
+            "beforeTimezone": {
+              "type": "string"
+            },
+            "afterExpression": {
+              "type": "string"
+            },
+            "afterTimezone": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "beforeExpression",
+            "beforeTimezone",
+            "afterExpression",
+            "afterTimezone"
+          ],
+          "additionalProperties": false,
+          "description": "One changed job's schedule, as typed; present only when exactly one job changed."
+        },
+        "override": {
+          "type": "string",
+          "enum": [
+            "paused",
+            "resumed",
+            "mixed"
+          ],
+          "description": "Which Automations state an ID keeps; `removed` marks a pause kept for a removed job."
+        },
+        "removed": {
+          "type": "boolean",
+          "const": true
+        },
+        "volume": {
+          "type": "object",
+          "properties": {
+            "before": {
+              "type": "number"
+            },
+            "after": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "before",
+            "after"
+          ],
+          "additionalProperties": false,
+          "description": "Enabled scheduled jobs before and after."
         }
       },
       "required": [
@@ -9820,8 +10050,26 @@
         "listener-exposure-changed",
         "listener-auth-changed",
         "send-scope",
+        "trigger-schedule-changed",
+        "cron-override-retained",
+        "preflight-armed",
+        "notification-destination-changed",
+        "trigger-route-changed",
+        "trigger-volume-changed",
         "other-config-restored"
       ]
+    },
+    "SettingsV2EffectScope": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/SettingsV2CredentialChannel"
+        },
+        {
+          "type": "string",
+          "const": "cron"
+        }
+      ],
+      "description": "Effects name the group whose review scope they belong to."
     },
     "SettingsV2Field": {
       "type": "string",
@@ -9938,7 +10186,8 @@
         "openaiApi.port",
         "openaiApi.allowNonLoopback",
         "openaiApi.basePath",
-        "openaiApi.modelId"
+        "openaiApi.modelId",
+        "cron.jobs"
       ]
     },
     "SettingsV2Group": {
@@ -9965,6 +10214,10 @@
         },
         {
           "$ref": "#/definitions/SettingsV2CredentialChannel"
+        },
+        {
+          "type": "string",
+          "const": "cron"
         }
       ]
     },
@@ -10068,6 +10321,11 @@
           "enum": [
             "path-platform-unsupported",
             "invalid-value",
+            "invalid-schedule",
+            "duplicate-job",
+            "cron-legacy",
+            "cron-legacy-revealed",
+            "destination-unavailable",
             "unknown-row",
             "inapplicable",
             "unsafe-path",
@@ -10713,6 +10971,11 @@
         "afterRestart": {
           "type": "boolean",
           "const": true
+        },
+        "preflight": {
+          "type": "boolean",
+          "const": true,
+          "description": "A Cron job declares a check before running; its command stays in the agent folder."
         }
       },
       "additionalProperties": false,
@@ -11005,6 +11268,9 @@
         },
         "listener": {
           "$ref": "#/definitions/SettingsV2ListenerProjection"
+        },
+        "cron": {
+          "$ref": "#/definitions/SettingsV2CronProjection"
         }
       },
       "required": [
@@ -11045,7 +11311,8 @@
             "setup-unfinished",
             "save-not-confirmed",
             "credential-fence-unreadable",
-            "durable-env-unavailable"
+            "durable-env-unavailable",
+            "cron-legacy"
           ]
         },
         "target": {
@@ -11497,6 +11764,11 @@
           "items": {
             "$ref": "#/definitions/SettingsV2Group"
           }
+        },
+        "agentSettingsV2Cron": {
+          "type": "boolean",
+          "const": true,
+          "description": "The Scheduled jobs settings group; requested with `X-Mono-Agent-Settings-Cron: 1`."
         },
         "supportsCredentialSetup": {
           "type": "boolean",
@@ -12220,7 +12492,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-5229-5266-src_api-contract.ts-5204-5267-src_api-contract.ts-5175-5268-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-5560-5597-src_api-contract.ts-5535-5598-src_api-contract.ts-5506-5599-src_api-contract.ts-375-10609-src_api-contract.ts-0-10610>": {
       "anyOf": [
         {
           "type": "object",
@@ -12271,7 +12543,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-5325-5355-src_api-contract.ts-5300-5356-src_api-contract.ts-5268-5357-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-5656-5686-src_api-contract.ts-5631-5687-src_api-contract.ts-5599-5688-src_api-contract.ts-375-10609-src_api-contract.ts-0-10610>": {
       "anyOf": [
         {
           "type": "object",

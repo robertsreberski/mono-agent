@@ -14,7 +14,7 @@ import {
   type AgentSettingsValue, type FieldIdV1,
 } from "@mono-agent/channel-operator";
 import {
-  mergeSettingsJsonPatch, readSettingsJsonBackup, restoreGuardedSettingsJson,
+  mergeSettingsJsonPatch, readSettingsJsonBackup, restoreGuardedSettingsJson, type NotifyDestination,
   SettingsJsonError, writeSettingsJson, type SettingsJson, type SettingsJsonValue, type GuardedSettingsJsonWrite,
 } from "@mono-agent/contracts";
 import { readSandboxConfig, resolveConfiguredProviders, MonoAgentConfigError, resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
@@ -43,6 +43,7 @@ import { channelEnvNames, channelSetup, channelEnvironmentValue } from "./settin
 import { listenerEnabledField, listenerEnvNames, listenerGroups, listenerProjection, listenerSectionChanged } from "./settings-listener-policy.js";
 import type { SettingsDurableEnvironment } from "./settings-durable-environment.js";
 import { UnsafeSettingsFolder, UnsafeSettingsPath } from "./settings-path-trust.js";
+import { CRON_JOBS_ENV, cronDestinationIssues, cronProjection } from "./settings-cron-policy.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { isAgentToolAllowed, isAgentToolDenied } from "../tools/known-tools.js";
 import { persistentSubagentsEnabled } from "../subagents/subagent-instances.js";
@@ -84,6 +85,8 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
   readonly readCredentialShadow?: () => Promise<(name: string) => boolean>;
   readonly readTelegramPollWatchdog?: () => number | undefined;
   readonly readListener?: (group: SettingsV2Listener) => Pick<SettingsV2ListenerProjection, "loaded" | "inEffect">;
+  /** Destinations the running agent may message, from loaded adapter state; never re-read from saved settings. */
+  readonly readNotifyDestinations?: () => Promise<readonly NotifyDestination[]>;
   readonly readCredentialPending?: () => Promise<SettingsPolicyInput["channelPending"]>;
   readonly routeInputsKnown: boolean;
   readonly catalog: Pick<ProviderModelCatalog, "lookup" | "isEmbeddingOnly" | "listProviders">;
@@ -91,7 +94,7 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
   readonly log?: (message: string) => void;
   readonly current?: () => boolean;
   readonly now?: () => number;
-  readonly policy?: Pick<SettingsPolicyInput, "getuid" | "sandboxBoundary" | "account" | "desktopHome" | "loadedMcp"> & {
+  readonly policy?: Pick<SettingsPolicyInput, "getuid" | "sandboxBoundary" | "account" | "desktopHome" | "loadedMcp" | "inspectCronControl"> & {
     readonly desktopSupported?: boolean;
     readonly loadedSandbox?: () => SandboxEffectiveState | undefined;
     readonly peerIdentities?: () => Promise<readonly string[]>;
@@ -432,7 +435,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     const state = loadedSandbox();
     const options = state === undefined ? {} : { loadedSandbox: state };
     const touchesChannels = !equal(base.json.telegram, candidate.telegram) || !equal(base.json.slack, candidate.slack)
-      || listenerGroups.some((group) => listenerSectionChanged(group, base.json, candidate));
+      || listenerGroups.some((group) => listenerSectionChanged(group, base.json, candidate)) || !equal(base.json.cron, candidate.cron);
     const channelPending = await input.readCredentialPending?.();
     const durableEnvironment = touchesChannels || channelPending !== undefined ? await readDurable() : undefined;
     const channelInputs = { durableEnvironment, touchesChannels };
@@ -446,7 +449,9 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     const policy = await evaluateSettingsPolicy(base.json, candidate, context, options);
     return { ...policy, channelInputs: { ...channelInputs, retainedListenerEnvironment: policy.retainedListenerEnvironment } };
   }
-  function candidateIssues(baseForCatalog: SettingsJson, policy: Awaited<ReturnType<typeof v2Policy>>, changed: readonly { readonly field: string }[]) {
+  const loadedDestinations = async () => await input.readNotifyDestinations?.().catch(() => undefined);
+  function candidateIssues(baseForCatalog: SettingsJson, policy: Awaited<ReturnType<typeof v2Policy>>, changed: readonly { readonly field: string }[],
+    jobs?: { readonly before: SettingsJson; readonly after: SettingsJson; readonly destinations: readonly NotifyDestination[] | undefined }) {
     const ids = new Set(changed.map(({ field }) => field));
     const issues: SettingsV2Issue[] = [];
     const { before, after } = policy;
@@ -465,6 +470,19 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         issues.push({ code: "model-unavailable", field });
       }
     }
+    if (ids.has("cron.jobs") && jobs !== undefined) {
+      // Model and effort overrides use the loaded catalog, like helper profiles.
+      const prior = new Map((Array.isArray(lookup(jobs.before, "cron.jobs")) ? lookup(jobs.before, "cron.jobs") as unknown[] : [])
+        .flatMap((row) => typeof record(row)?.id === "string" ? [[record(row)!.id as string, record(row)!.model] as const] : []));
+      const rows = Array.isArray(lookup(jobs.after, "cron.jobs")) ? lookup(jobs.after, "cron.jobs") as unknown[] : [];
+      if (rows.some((raw) => {
+        const row = record(raw), model = row?.model;
+        if (typeof model !== "string" || (typeof row!.id === "string" && prior.get(row!.id) === model)) return false;
+        const ref = reference(model);
+        return ref === undefined || eligible.stale || !eligible.eligible.includes(ref.provider) || input.catalog.lookup(ref) === undefined || input.catalog.isEmbeddingOnly(ref);
+      })) issues.push({ code: "model-unavailable", field: "cron.jobs" });
+      issues.push(...cronDestinationIssues(jobs.before, jobs.after, jobs.destinations));
+    }
     return issues;
   }
   const v2 = {
@@ -479,6 +497,11 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const listener = listenerGroup === undefined ? undefined : listenerProjection(listenerGroup, base.json, durable?.env ?? null, input.env,
         input.readListener?.(listenerGroup), (await input.readCredentialPending?.())?.(listenerGroup), await input.readCredentialShadow?.());
       const loadedTelegramPollWatchdogMs = channel === "telegram" ? input.readTelegramPollWatchdog?.() : undefined;
+      // Scheduled jobs: sources, read-only Automations state and loaded destinations. Never resets control state.
+      const cronDurable = group === "cron" ? await readDurable() : undefined;
+      const cronEnv = cronDurable === null || cronDurable === undefined ? input.env : cronDurable.env;
+      const cron = group === "cron" ? await cronProjection(base.json, cronEnv, input.cwd, {
+        ...(input.policy?.inspectCronControl === undefined ? {} : { inspect: input.policy.inspectCronControl }), destinations: await loadedDestinations() }) : undefined;
       const backup = await undoBase(base, 2);
       const mcpPath = lookup(base.json, "tools.mcpConfigPath");
       const mcp = typeof mcpPath === "string" && group !== "sandbox" ? input.policy?.loadedMcp?.(resolve(input.cwd, mcpPath.trim())) : undefined;
@@ -489,6 +512,13 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           if (name !== undefined && (effectiveEnv[name]?.trim() || listenerGroup !== undefined && input.env[name]?.trim())) {
             const saved = channelEnvironmentValue(id, effectiveEnv[name]?.trim() ? effectiveEnv[name]! : input.env[name]!);
             return { ...field, saved, environment: name, unavailable: { code: saved.state === "oversized" ? "collection-too-large" as const : "environment" as const } };
+          }
+          if (id === "cron.jobs" && cron !== undefined && field.unavailable === undefined) {
+            // A winning environment list keeps config rows but makes them read-only;
+            // the older single-job fields refuse new list rows until moved.
+            if (cron.list === "environment") return { ...field, environment: CRON_JOBS_ENV, unavailable: { code: "environment" as const } };
+            if (cron.list === "legacy") return { ...field, unavailable: { code: "cron-legacy" as const } };
+            if (cronDurable === null) return { ...field, unavailable: { code: "durable-env-unavailable" as const } };
           }
           if (setup?.activation !== undefined && id === `${channel}.enabled`
               && (field.saved.state !== "value" || field.saved.value !== true || (setup.activation.target === "credential-setup" || setup.activation.target === "environment"))) {
@@ -526,7 +556,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const result = { ...v2Envelope, group, revision: revision(base.digest), fields, ...inventory, mcpServers, peers,
         undo: backup.reason === "eligible" && backup.requiresReview ? "requires-v2-review" as const : backup.reason,
         ...(sandbox === undefined ? {} : { sandbox }), ...(setup === undefined ? {} : { channelSetup: setup }),
-        ...(loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs }), ...(listener === undefined ? {} : { listener }) };
+        ...(loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs }), ...(listener === undefined ? {} : { listener }), ...(cron === undefined ? {} : { cron }) };
       if (Buffer.byteLength(JSON.stringify(result)) > SETTINGS_V2_RESPONSE_BYTES) return fail("agent_settings_response_too_large");
       if ((await source()).digest !== base.digest) return conflict();
       return result;
@@ -545,7 +575,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         const undo = request.intent.kind === "undo" ? await undoBase(base, 2) : undefined;
         if (undo !== undefined && undo.reason !== "eligible") return refuse(undo.reason === "plugin-declarations-changed" ? undo.reason : "undo-unavailable");
         const groups = request.groups ?? [];
-        const canShow = (group: SettingsV2Group) => !(SETTINGS_V2_CREDENTIAL_CHANNELS as readonly SettingsV2Group[]).includes(group) || groups.includes(group);
+        const canShow = (group: SettingsV2Group) => !(SETTINGS_V2_CREDENTIAL_CHANNELS as readonly SettingsV2Group[]).includes(group) && group !== "cron" || groups.includes(group);
         if (request.intent.kind === "edit" && request.intent.edits.some(({ field }) => !canShow(SETTINGS_V2_FIELDS[field][0]))) return fail("agent_settings_unsupported");
         if (request.intent.kind === "credential-reconcile") {
           const { card, choice } = request.intent;
@@ -583,7 +613,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         let policy: Awaited<ReturnType<typeof v2Policy>>, bytes: string | Buffer, dependencies: string;
         try {
           policy = await v2Policy(base, candidate, undo !== undefined);
-          const issues = [...policy.issues, ...(undo === undefined ? candidateIssues(base.json, policy, draft?.changes ?? []) : [])];
+          const issues = [...policy.issues, ...(undo === undefined ? candidateIssues(base.json, policy, draft?.changes ?? [], { before: base.json, after: candidate, destinations: await loadedDestinations() }) : [])];
           if (issues.length) return { ...header, kind: "blocked", issues: issues.map((issue) => issue.field !== undefined && !canShow(SETTINGS_V2_FIELDS[issue.field][0]) ? { code: "candidate-invalid" as const } : issue) };
           bytes = undo?.bytes ?? serialized(candidate);
           dependencies = await withConfigCandidate(bytes, (candidatePath) => validate(candidate, candidatePath, catalogScope(undo === undefined ? base.json : candidate).hasDiscoveredRoute, policy.files, policy.retained, policy.channelInputs)).then(({ evidence }) => evidence);
@@ -611,8 +641,9 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         }) : summary.basicChanges;
         if (basicChanges.length + changes.length > AGENT_SETTINGS_MAX_EDITS) return refuse("collection-too-large");
         const visibleEffects = policy.effects.filter(({ channel }) => channel === undefined || canShow(channel));
-        const other = visibleEffects.length !== policy.effects.length || undo && SETTINGS_V2_CREDENTIAL_CHANNELS.some((channel) => !canShow(channel) && (isSettingsV2Listener(channel)
-          ? listenerSectionChanged(channel, base.json, candidate) : !equal(candidate[channel], base.json[channel])));
+        const other = visibleEffects.length !== policy.effects.length || undo && (SETTINGS_V2_CREDENTIAL_CHANNELS.some((channel) => !canShow(channel) && (isSettingsV2Listener(channel)
+          ? listenerSectionChanged(channel, base.json, candidate) : !equal(candidate[channel], base.json[channel])))
+          || !canShow("cron") && !equal(lookup(candidate, "cron.jobs"), lookup(base.json, "cron.jobs")));
         if (other && !visibleEffects.some(({ code }) => code === "other-config-restored")) visibleEffects.push({ code: "other-config-restored" });
         const pending = (await input.readCredentialPending?.());
         const pendingChannels = SETTINGS_V2_CREDENTIAL_CHANNELS.filter((channel) => pending?.(channel) !== undefined);
@@ -684,7 +715,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       };
       if (undo === undefined && hash(serialized(candidate)) !== reviewed.result) return conflict();
       const policy = await attest();
-      if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent)).changes).length) return conflict();
+      if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent)).changes,
+        { before: current.json, after: candidate, destinations: await loadedDestinations() }).length) return conflict();
       const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files, policy.retained, policy.channelInputs).catch(blocked);
       await attest();
       if (evidence.evidence !== reviewed.dependencies || input.current?.() === false || now() >= reviewed.expires) return conflict();

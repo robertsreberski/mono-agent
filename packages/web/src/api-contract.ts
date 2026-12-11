@@ -1,4 +1,4 @@
-import type { SettingsV2ListenerEffect, SettingsV2ListenerIntent, SettingsV2ListenerProjection } from "@mono-agent/channel-operator/client";
+import type { SettingsV2CronControl, SettingsV2CronDestination, SettingsV2CronProjection, SettingsV2CronRow, SettingsV2ListenerEffect, SettingsV2ListenerIntent, SettingsV2ListenerProjection } from "@mono-agent/channel-operator/client";
 import type * as C from "@mono-agent/contracts";
 import type * as M from "./managed-settings.js";
 import type * as W from "./contracts.js";
@@ -35,6 +35,10 @@ export interface WebApiDtos {
   readonly ApiSettingsV2Listener: SettingsV2ListenerProjection;
   readonly ApiSettingsV2ListenerIntent: SettingsV2ListenerIntent;
   readonly ApiSettingsV2ListenerInEffect: SettingsV2ListenerEffect;
+  readonly ApiSettingsV2Cron: SettingsV2CronProjection;
+  readonly ApiSettingsV2CronRow: SettingsV2CronRow;
+  readonly ApiSettingsV2CronControl: SettingsV2CronControl;
+  readonly ApiSettingsV2CronDestination: SettingsV2CronDestination;
   readonly ApiSettingsV2Snapshot: W.SettingsV2Snapshot;
   readonly ApiSettingsV2PreviewInput: W.SettingsV2PreviewInput;
   readonly ApiSettingsV2Preview: W.SettingsV2Preview;

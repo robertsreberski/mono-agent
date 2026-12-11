@@ -355,6 +355,15 @@ opt into a Telegram snapshot’s loaded polling watchdog and polling-watchdog
 review effects. Without the header, responses omit those additions so strict
 older readers can still edit Telegram settings.
 
+The `cron` group (Scheduled jobs) is served only to callers that send
+`X-Mono-Agent-Settings-Cron: 1` (`SETTINGS_V2_CRON_HEADER`). Without it, reads
+of the group and `cron.jobs` edits are refused, and `settingsV2CronScope` drops
+`cron` from a preview scope, so Undo shows the generic `other-config-restored`
+disclosure instead of Scheduled jobs effect codes. The group projects config
+rows with preflight presence only, locked environment, folder and older
+single-job rows (identity, file and schedule), read-only Automations pause
+state and up to 64 loaded result destinations.
+
 
 ### Start here
 
@@ -470,6 +479,8 @@ RedactedTuiAdapterConfig
 RequestToolEnvironmentConfig
 SETTINGS_V2_CLAIM
 SETTINGS_V2_CREDENTIAL_CHANNELS
+SETTINGS_V2_CRON_DESTINATIONS
+SETTINGS_V2_CRON_HEADER
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
 SETTINGS_V2_FIELDS
@@ -486,9 +497,15 @@ SettingsV2Change
 SettingsV2Channel
 SettingsV2ChannelSetup
 SettingsV2CredentialChannel
+SettingsV2CronControl
+SettingsV2CronDestination
+SettingsV2CronProjection
+SettingsV2CronRow
+SettingsV2CronSource
 SettingsV2Edit
 SettingsV2Effect
 SettingsV2EffectCode
+SettingsV2EffectScope
 SettingsV2Field
 SettingsV2Group
 SettingsV2Intent
@@ -577,6 +594,7 @@ parseSettingsV2Saved
 parseSettingsV2Snapshot
 parseSettingsV2Value
 redactTuiAdapterConfig
+settingsV2CronScope
 settingsV2Rows
 settingsV2WatchdogView
 settingsV2WebBackendLabel
@@ -656,6 +674,8 @@ MAX_CAPABILITY_SETUP_BYTES
 OperatorStreamFrameTooLargeError
 SETTINGS_V2_CLAIM
 SETTINGS_V2_CREDENTIAL_CHANNELS
+SETTINGS_V2_CRON_DESTINATIONS
+SETTINGS_V2_CRON_HEADER
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
 SETTINGS_V2_FIELDS
@@ -672,9 +692,15 @@ SettingsV2Change
 SettingsV2Channel
 SettingsV2ChannelSetup
 SettingsV2CredentialChannel
+SettingsV2CronControl
+SettingsV2CronDestination
+SettingsV2CronProjection
+SettingsV2CronRow
+SettingsV2CronSource
 SettingsV2Edit
 SettingsV2Effect
 SettingsV2EffectCode
+SettingsV2EffectScope
 SettingsV2Field
 SettingsV2Group
 SettingsV2Intent
@@ -741,6 +767,7 @@ parseSettingsV2Saved
 parseSettingsV2Snapshot
 parseSettingsV2Value
 readOperatorStreamFrames
+settingsV2CronScope
 settingsV2Rows
 settingsV2WatchdogView
 settingsV2WebBackendLabel

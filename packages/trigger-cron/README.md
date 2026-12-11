@@ -211,7 +211,9 @@ folder; without the callback it uses its standalone directory reader.
 | `toCronJobs` | Drop disabled config entries and produce scheduler-ready jobs. |
 | `startCronAdapter` | Start scheduling in a custom host and obtain snapshots, run-now, effective-enable, and stop controls. |
 | `validateCronExpression` | Validate user input with the scheduler's parser. |
-| `loadCronJobsFromDirectory` / `parseCronJobMarkdown` | Build custom directory-backed authoring flows. |
+| `loadCronJobsFromDirectory` / `parseCronJobMarkdown` / `parseCronFolderJobs` | Build custom directory-backed authoring flows. |
+| `loadCronJobSources` / `cronJobListSource` | Attribute rows to the environment list, `cron.jobs`, the older single-job fields, or folder files before merging. |
+| `checkCronJobDefinition` / `normalizeCronJobConfig` | Check one job's identity, schedule, bounds and preflight syntax with the loader's rules, including disabled jobs. |
 | `CronJobResult` | Handle every terminal and overlap/queue result explicitly. |
 
 <!-- public-api-inventory:start -->
@@ -236,8 +238,11 @@ CronFiringIdentity
 CronFolderReader
 CronJob
 CronJobConfig
+CronJobDefinitionIssue
+CronJobListSource
 CronJobResult
 CronJobSnapshot
+CronJobSources
 CronOverflowPolicy
 CronOverlapMode
 CronPreflightErrorCode
@@ -258,8 +263,13 @@ MAX_CRON_PREFLIGHT_TIMEOUT_MS
 MAX_CRON_TIMEZONE_BYTES
 RedactedCronAdapterConfig
 boundCronPreflightText
+checkCronJobDefinition
+cronJobListSource
 loadCronAdapterConfig
+loadCronJobSources
 loadCronJobsFromDirectory
+normalizeCronJobConfig
+parseCronFolderJobs
 parseCronJobMarkdown
 redactCronAdapterConfig
 startCronAdapter

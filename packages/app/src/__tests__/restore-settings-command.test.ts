@@ -90,3 +90,28 @@ it.each([
   expect(f.terminal.output.mock.invocationCallOrder[effectIndex]).toBeLessThan(f.terminal.confirm.mock.invocationCallOrder[0]!);
   expect(f.controller.restoreForOwner).not.toHaveBeenCalled();
 });
+
+it("prints Scheduled jobs effects with named values and no prompt or command text", async () => {
+  const f = fixture();
+  f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "save-fixture", sourceId: "source-fixture", configPath: "/fictional/config.json", review: {
+    status: "ready", version: 2, effects: [
+      { code: "trigger-schedule-changed", channel: "cron", count: 1, names: ["morning-brief"],
+        schedule: { beforeExpression: "30 6 * * 1-5", beforeTimezone: "Europe/Rome", afterExpression: "0 7 * * 1-5", afterTimezone: "Europe/Rome" } },
+      { code: "cron-override-retained", channel: "cron", count: 1, names: ["seed-order"], override: "paused" },
+      { code: "notification-destination-changed", channel: "cron", count: 1, names: ["morning-brief"], before: "Telegram · -1001234500011", after: "Inherited" },
+      { code: "trigger-volume-changed", channel: "cron", volume: { before: 2, after: 3 } },
+      { code: "interaction-starts-run", channel: "cron", count: 1, names: ["seed-order"] },
+    ],
+    receipt: "fictional-preview", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
+  } });
+  f.terminal.confirm.mockResolvedValueOnce("cancel");
+  expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
+  const printed = f.terminal.output.mock.calls.map(([message]) => message).join("");
+  expect(printed).toContain("Scheduled jobs. morning-brief. 0 7 * * 1-5 (Europe/Rome) instead of 30 6 * * 1-5 (Europe/Rome).");
+  expect(printed).toContain("seed-order. Paused in Automations. Nothing here clears it.");
+  expect(printed).toContain("morning-brief. Telegram · -1001234500011 → Inherited.");
+  expect(printed).toContain("Enabled jobs: 2 → 3.");
+  expect(printed).toContain("- A scheduled job can start work. Scheduled jobs. seed-order.");
+  expect(printed).not.toMatch(/commands, shortcuts/u);
+  expect(printed).not.toMatch(/folders?\)/u);
+});

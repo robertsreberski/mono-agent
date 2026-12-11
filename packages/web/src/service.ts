@@ -902,7 +902,10 @@ export class WebService {
         ? { agentSettingsVersion: 1 as const } : {}),
       ...(agent.status === "online" && connection?.info.agentSettingsV2Groups?.length && connection.pid !== undefined
         && agent.generation === connection.processGeneration && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
-        ? { agentSettingsV2Groups: connection.info.agentSettingsV2Groups } : {}),
+        // Scheduled jobs is advertised separately: a console that predates it never
+        // reads the group or includes it in a review scope.
+        ? { agentSettingsV2Groups: connection.info.agentSettingsV2Groups.filter((group) => group !== "cron"),
+          ...(connection.info.agentSettingsV2Groups.includes("cron") ? { agentSettingsV2Cron: true as const } : {}) } : {}),
       ...(connection?.info.supportsCapabilityActions === true ? { supportsCapabilityActions: true as const } : {}),
       ...(providerUsage ? { supportsProviderUsage: true as const } : {}),
       ...(providerUsage && connection?.info.supportsProviderUsageRefresh === true ? { supportsProviderUsageRefresh: true as const } : {}),
@@ -926,6 +929,7 @@ export class WebService {
       projected.supportsCapabilityActions === true ? "capabilityActions" : "",
       projected.agentSettingsVersion === 1 ? "agentSettings:v1" : "",
       JSON.stringify(projected.agentSettingsV2Groups),
+      projected.agentSettingsV2Cron === true ? "agentSettingsV2Cron" : "",
       projected.supportsProviderUsage === true ? "providerUsage" : "",
       projected.supportsProviderUsageRefresh === true ? "providerUsageRefresh" : "",
       projected.supportsProviderUsageHistory === true ? "providerUsageHistory" : "",

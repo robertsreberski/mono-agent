@@ -95,6 +95,15 @@
   Status cannot prove future registry access, build success or a later change
   on the host.
 
+- Edit scheduled jobs (`cron.jobs`) in Capabilities. Each job shows whether it
+  comes from the config file, the jobs folder, `MONO_AGENT_CRON_JOBS_JSON` or
+  the older single-job fields; only config jobs are edited, and the console
+  never writes an empty list. Results go to **Off** or a destination the
+  running agent can message; **Inherited** stays only while saved. Jobs paused
+  in Automations show that state, and settings never clear it. Review and
+  `mono-agent restore-settings` name schedule, model, destination, enabled-job
+  and retained-pause changes; checks before running stay in the agent folder.
+
 - Edit Webhook and OpenAI-compatible API listeners in Capabilities, review
   access and limits, and see the actual running bind separately from saved
   settings. Widen access from the console only with a verified durable client

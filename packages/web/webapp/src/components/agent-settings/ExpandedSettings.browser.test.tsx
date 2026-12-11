@@ -91,7 +91,7 @@ function expectTouchControls() {
   }
 }
 const screenshots = import.meta.env.VITE_AGENT_SETTINGS_SHOTS as string | undefined;
-const shot = async (label: string, width: number, color: string, anchor?: Element | null) => {
+const shot = async (label: string, width: number, color: string, anchor?: Element | null, touch = true) => {
   // Finish any scheduled focus restoration before positioning the evidence frame.
   if (anchor) {
     await new Promise<void>((done) => requestAnimationFrame(() => done()));
@@ -103,7 +103,8 @@ const shot = async (label: string, width: number, color: string, anchor?: Elemen
     else anchor.scrollIntoView({ block: "nearest", behavior: "instant" });
   }
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
-  if (width === 390 && matchMedia("(pointer: coarse)").matches) expectTouchControls();
+  // A frame with every editor control locked has no target to measure.
+  if (width === 390 && matchMedia("(pointer: coarse)").matches && touch) expectTouchControls();
   if (screenshots && (width === 390) === matchMedia("(pointer: coarse)").matches) await page.screenshot({ path: `${screenshots}/${label}-${width}-${color}.png` });
 };
 function toggle(kind: "group" | "node", name: string) {
@@ -1003,4 +1004,140 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("listener B3
   expect(sheet).toHaveTextContent("10 minutes instead of 5 minutes");
   expect(sheet).toHaveTextContent("192.0.2.10, port 8787");
   await shot("b3b1-review", width, color);
+}, 45_000);
+
+it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled jobs B3b2a rows, sources, pause state, destinations and Review in the real shell at %ipx %s", async (width, color) => {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(width, 900);
+  await commands.emulateColorScheme(color);
+  await commands.emulateReducedMotion("reduce");
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  const chat = "telegram:-1001234500011";
+  const prompt = { bytes: 212, digest: "c".repeat(12) };
+  const jobs: readonly SettingsV2Row[] = [
+    { handle: "7".repeat(64), preflight: true, cells: { id: "morning-brief", enabled: true, expression: "0 7 * * 1-5", timezone: "Europe/Rome", prompt, notify: true, model: "harbor:deep" } },
+    { handle: "8".repeat(64), cells: { id: "seed-order", enabled: true, expression: "0 10 1 * *", timezone: "UTC", prompt, notify: true, notifyConversationId: chat } },
+    { handle: "9".repeat(64), cells: { id: "harbor-digest", enabled: false, expression: "0 9 * * 1", timezone: "UTC", prompt } },
+  ];
+  const folder = [{ source: "folder" as const, id: "weekly-digest", file: "weekly-digest.md", expression: "0 9 * * 1", timezone: "UTC", enabled: true },
+    { source: "folder" as const, id: "tool-check", file: "tool-check.md", expression: "*/30 * * * *", timezone: "UTC", enabled: false }];
+  let mode: "mixed" | "unknown" | "environment" | "legacy" = "mixed";
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => {
+    if (group !== "cron") throw new Error("Unnegotiated group");
+    const base = fixture(group);
+    const field = mode === "legacy" ? { id: "cron.jobs" as const, saved: { state: "unset" as const }, unavailable: { code: "cron-legacy" as const } }
+      : { id: "cron.jobs" as const, saved: { state: "value" as const, value: mode === "environment" ? jobs.slice(0, 1) : jobs },
+        ...(mode === "environment" ? { environment: "MONO_AGENT_CRON_JOBS_JSON", unavailable: { code: "environment" as const } } : {}) };
+    return { ...base, fields: [field], cron: {
+      list: mode === "environment" ? "environment" : mode === "legacy" ? "legacy" : "config",
+      rows: [...(mode === "environment" ? [{ source: "environment" as const, id: "backup-check", expression: "15 2 * * *", timezone: "UTC", enabled: true },
+        { source: "environment" as const, id: "seed-order", expression: "0 10 1 * *", timezone: "UTC", enabled: true }] : []),
+        ...(mode === "legacy" ? [{ source: "legacy" as const, id: "default", expression: "0 7 * * *", timezone: "UTC", enabled: true, preflight: true as const }] : []), ...folder.slice(0, mode === "mixed" || mode === "unknown" ? 2 : 1)],
+      control: mode === "unknown" ? { state: "unknown" } : { state: "known", paused: ["seed-order"], resumed: [] },
+      destinations: [{ value: chat, label: "Telegram · -1001234500011" }, { value: "slack:C0HARBOR01", label: "Slack · C0HARBOR01" }, { value: "web:new", label: "New web conversation" }],
+      inherited: { value: chat, label: "Telegram · -1001234500011" },
+    } };
+  });
+  vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    const request = parseSettingsV2PreviewInput(raw);
+    expect(request.groups).toEqual(["cron"]);
+    if (request.intent.kind !== "edit") throw new Error("Expected fictional job edits");
+    const edit = request.intent.edits.find(({ field }) => field === "cron.jobs");
+    expect(edit).toEqual({ field: "cron.jobs", kind: "rows", rows: [{ handle: jobs[0]!.handle, cells: { expression: "30 6 * * 1-5", notifyConversationId: chat } },
+      { handle: jobs[1]!.handle, cells: {} }, { handle: jobs[2]!.handle, cells: { enabled: true } }] });
+    return { version: 2, process: request.process, revision: request.revision, intent: "edit", kind: "ready", expiresAt: new Date(Date.now() + 300000).toISOString(), receipt: "a".repeat(64),
+      changes: [{ field: "cron.jobs", before: { state: "value", value: jobs }, after: { state: "value", value: [
+        { ...jobs[0]!, cells: { ...jobs[0]!.cells, expression: "30 6 * * 1-5", notifyConversationId: chat } }, jobs[1]!, { ...jobs[2]!, cells: { ...jobs[2]!.cells, enabled: true } }] } }],
+      warnings: [], basicIssues: [], basicChanges: [], issues: [], effects: [
+        { code: "trigger-schedule-changed", channel: "cron", count: 1, names: ["morning-brief"], schedule: { beforeExpression: "0 7 * * 1-5", beforeTimezone: "Europe/Rome", afterExpression: "30 6 * * 1-5", afterTimezone: "Europe/Rome" } },
+        { code: "interaction-starts-run", channel: "cron", count: 1, names: ["harbor-digest"] },
+        { code: "notification-destination-changed", channel: "cron", count: 1, names: ["morning-brief"], before: "Inherited", after: "Telegram · -1001234500011" },
+        { code: "trigger-volume-changed", channel: "cron", volume: { before: 1, after: 2 } },
+      ] };
+  });
+  render(<CapabilityBrowserPreview width={width} editable credentials settingsGroups={["cron"]} synthetic />);
+  expect(screen.getByText("Synthetic settings fixture")).toBeVisible();
+  await screen.findByText("What Atlas can do and how it is configured.");
+  const scope = show("cron", "channels-automation");
+  const anchor = document.querySelector("#capability-cron");
+  await scope.findByRole("button", { name: "morning-brief" });
+  expect(scope.getAllByText("CONFIG")).toHaveLength(3);
+  expect(scope.getAllByText("FOLDER")).toHaveLength(2);
+  expect(scope.getByText("weekly-digest.md")).toBeVisible();
+  expect(scope.getByText("Paused in Automations")).toBeVisible();
+  expect(scope.getByText("Run now, pause and history are in Automations.")).toBeVisible();
+  expect(scope.queryByText(/node |check-harvest/u)).toBeNull();
+  await shot("b3b2a-jobs", width, color, anchor);
+  fireEvent.click(scope.getByRole("button", { name: "morning-brief" }));
+  expect(scope.getByText("Fixed after the first save. To rename it, remove this job and add a new one.")).toBeVisible();
+  expect(scope.getByText("A check runs before this job.")).toBeVisible();
+  const destination = scope.getByLabelText("Send the result to");
+  expect(destination).toHaveValue("inherited");
+  expect(within(destination).getByRole("option", { name: "Inherited · Telegram · −1001234500011" })).toBeTruthy();
+  expect(scope.getByText("Inherited, not pinned.")).toBeVisible();
+  await shot("b3b2a-destination-inherited", width, color, destination.closest(".cap-v2-cell"));
+  fireEvent.change(scope.getByLabelText("Schedule, five fields"), { target: { value: "30 6 * * 1-5" } });
+  await shot("b3b2a-job-open", width, color, document.getElementById(`${scope.getByRole("button", { name: "morning-brief" }).id.replace(/-open$/u, "-row")}`));
+  fireEvent.change(destination, { target: { value: "off" } });
+  expect(within(destination).getByRole("option", { name: /Inherited/u })).toBeTruthy();
+  await shot("b3b2a-destination-off", width, color, destination.closest(".cap-v2-cell"));
+  fireEvent.change(destination, { target: { value: chat } });
+  expect(scope.getByText("Only chats and channels Atlas is allowed to message are listed. Nothing is sent to test it.")).toBeVisible();
+  await shot("b3b2a-destination-chosen", width, color, destination.closest(".cap-v2-cell"));
+  fireEvent.click(scope.getByRole("button", { name: "morning-brief" }));
+  fireEvent.click(scope.getByRole("button", { name: "seed-order" }));
+  expect(scope.getByText("Paused from Automations.")).toBeVisible();
+  // Inherited is offered only while it is the saved value.
+  expect(within(scope.getByLabelText("Send the result to")).queryByRole("option", { name: /Inherited/u })).toBeNull();
+  expect(scope.getByRole("checkbox", { name: "Scheduled On" })).toBeChecked();
+  await shot("b3b2a-paused", width, color, scope.getByText("Paused from Automations.").closest(".cap-item"));
+  fireEvent.click(scope.getByRole("button", { name: "seed-order" }));
+  fireEvent.click(scope.getByRole("button", { name: "harbor-digest" }));
+  fireEvent.click(scope.getByRole("checkbox", { name: "Scheduled Off" }));
+  fireEvent.click(scope.getByRole("button", { name: "harbor-digest" }));
+  // Remove moves focus to Restore; Restore returns it to the row.
+  fireEvent.click(scope.getByRole("button", { name: "Remove seed-order" }));
+  await waitFor(() => expect(scope.getByRole("button", { name: "Restore seed-order" })).toHaveFocus());
+  expect(scope.getByText("Its pause stays recorded in Automations for this ID. A job added later with the same ID starts paused.")).toBeVisible();
+  fireEvent.click(scope.getByRole("button", { name: "Restore seed-order" }));
+  await waitFor(() => expect(scope.getByRole("button", { name: "seed-order" })).toHaveFocus());
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const sheet = await screen.findByRole("dialog");
+  expect(await within(sheet).findByText("A scheduled job runs at a different time.")).toBeVisible();
+  expect(sheet).toHaveTextContent("morning-brief: 30 6 * * 1-5 instead of 0 7 * * 1-5, Europe/Rome.");
+  expect(sheet).toHaveTextContent("Telegram · −1001234500011, instead of the inherited destination.");
+  expect(sheet).toHaveTextContent("2 enabled instead of 1.");
+  expect(sheet).toHaveTextContent("Nothing is sent, opened or run to check these settings: no test message, no listener, no job.");
+  expect(sheet.textContent).not.toContain(prompt.digest);
+  await shot("b3b2a-review", width, color);
+  fireEvent.click(within(sheet).getByRole("button", { name: "Back to edits" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  for (const [next, label] of [["unknown", "b3b2a-pause-unknown"], ["environment", "b3b2a-environment"], ["legacy", "b3b2a-legacy"]] as const) {
+    mode = next;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+    if (next === "unknown") {
+      await waitFor(() => expect(scope.getAllByText("Pause state unknown").length).toBeGreaterThan(0));
+      fireEvent.click(scope.getByRole("button", { name: "seed-order" }));
+      expect(scope.getByText(/could not read Automations’ state/u)).toBeVisible();
+    }
+    if (next === "environment") {
+      await waitFor(() => expect(scope.getByText("The job list is set by the environment.")).toBeVisible());
+      expect(scope.getAllByText("ENVIRONMENT")).toHaveLength(2);
+      expect(scope.getAllByText(/not used/u)).toHaveLength(2);
+      expect(scope.getByRole("button", { name: "Add job" })).toBeDisabled();
+      expect(scope.queryByRole("button", { name: /Remove/u })).toBeNull();
+    }
+    if (next === "legacy") {
+      await waitFor(() => expect(scope.getByText("LEGACY")).toBeVisible());
+      expect(scope.getByRole("button", { name: "Add job" })).toBeDisabled();
+      expect(scope.getByText("This job comes from the older single-job settings.")).toBeVisible();
+      expect(scope.getByRole("button", { name: "Add job" })).toHaveAccessibleDescription(/older single-job settings/u);
+    }
+    await shot(label, width, color, anchor, next === "unknown");
+  }
 }, 45_000);

@@ -1,5 +1,5 @@
 import { parseSettingsV2Groups, parseSettingsV2Preview, parseSettingsV2RestartResult, parseSettingsV2Saved, parseSettingsV2Snapshot,
-  SETTINGS_V2_RESPONSE_BYTES, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2RestartInput, type SettingsV2SaveInput,
+  SETTINGS_V2_RESPONSE_BYTES, SETTINGS_V2_CRON_HEADER, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2RestartInput, type SettingsV2SaveInput,
 } from "@mono-agent/channel-operator/client";
 import { parseAgentSettingsSaveAndRestartResult, type AgentSettingsSaveAndRestartInput } from "@mono-agent/channel-operator/client";
 import {
@@ -454,7 +454,7 @@ export class OperatorClient {
       const read = operation === "read";
       const response = await this.request(`${this.baseUrl}/v2/agent-settings/${read ? input : operation}`, {
         method: read ? "GET" : "POST", headers: {
-          ...this.headers(!read), ...(operation !== "save" ? { [SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER]: "1" } : {}),
+          ...this.headers(!read), ...(operation !== "save" ? { [SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER]: "1", [SETTINGS_V2_CRON_HEADER]: "1" } : {}),
         }, signal: AbortSignal.timeout(35_000),
         ...(read ? {} : { body: JSON.stringify(input) }),
       }, codes);

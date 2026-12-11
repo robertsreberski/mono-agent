@@ -27,6 +27,9 @@ const countDraft = (draft: Draft | undefined) => Object.keys(draft?.values ?? {}
 const draftKeys = (draft: Draft | undefined) => Object.values(draft?.expanded ?? {}).filter((edit): edit is SettingsV2Edit => edit !== undefined);
 const draftMatches = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const groupSet = (groups: readonly SettingsV2Group[] | undefined) => (groups ?? []).join(",");
+/** Scheduled jobs are advertised apart from the groups older consoles read. */
+const settingsGroups = (agent: Pick<AgentSummary, "agentSettingsV2Groups" | "agentSettingsV2Cron"> | null | undefined): SettingsV2Group[] | undefined =>
+  agent?.agentSettingsV2Groups === undefined ? undefined : [...agent.agentSettingsV2Groups, ...(agent.agentSettingsV2Cron ? ["cron" as const] : [])];
 type GroupFailure = "unavailable" | "too-large" | "changed";
 type Snapshot = Base & { readonly source: string; readonly groupFailures: Partial<Record<SettingsV2Group, GroupFailure>> };
 
@@ -90,7 +93,7 @@ function withDraft(drafts: ReadonlyMap<string, Draft>, source: string, next: Dra
 /** One workspace draft per source; uncertainty is separately retained by source, not a replay queue. */
 export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, active: boolean, source = agent?.sourceId) {
   const generation = agent?.generation;
-  const groupKey = groupSet(agent?.agentSettingsV2Groups);
+  const groupKey = groupSet(settingsGroups(agent));
   const hasBasic = agent?.agentSettingsVersion === 1;
   const canSubmit = agent?.status === "online" && (agent.agentSettingsVersion === 1 || groupKey.length > 0);
   const owner = useRef({ source, generation, canSubmit, active, groupKey, hasBasic });
@@ -274,7 +277,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       const useV2 = !hasBasic || (rawIntent !== "edit" ? Boolean(current.groups?.length)
         : draftKeys(draft).length > 0 || (Boolean(current.groups?.length) && Object.keys(current.groupFailures).length === 0));
       // Advertised groups negotiate the wire format even if a snapshot read failed.
-      const groups = agent?.agentSettingsV2Groups;
+      const groups = settingsGroups(agent);
       const extended = useV2 ? await api.previewAgentSettingsV2(source, { version: 2, revision, process,
         ...(groups === undefined ? {} : { groups }),
         intent: rawIntent === "edit" ? { kind: "edit", edits: draftKeys(draft), basic } : typeof rawIntent === "string" ? { kind: rawIntent } : rawIntent }) : undefined;

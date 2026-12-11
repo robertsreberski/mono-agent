@@ -595,6 +595,32 @@ start; a refused listener does not stop the rest of the agent. Webhook endpoint
 rows stay in the agent folder. The API model name is what clients see, not a
 model route.
 
+**Scheduled jobs** edits the `cron.jobs` list. Every row carries its source:
+**CONFIG** rows open and are edited here; **FOLDER**, **ENVIRONMENT** and
+**LEGACY** rows are locked and show only the job ID, file and schedule, never a
+prompt or a command. When `MONO_AGENT_CRON_JOBS_JSON` sets the list, config rows
+are kept but marked not used and are read-only. While the older single-job
+`cron.*` fields are in effect, they appear as one **LEGACY** row and new list
+rows are refused until the job is moved into the list in the agent folder. The
+console never writes an empty list: removing the last row unsets `cron.jobs`,
+and is refused if that would bring the older single-job fields back. Job IDs are
+fixed once saved (remove and add to rename), and duplicates are refused even on
+disabled rows or against folder and environment jobs. Schedules are five fields
+and a time zone as typed. **Check before running** shows only whether a check
+exists; its command stays in the agent folder. **Send the result to** offers
+**Off**, each chat or channel the running agent may message, and **New web
+conversation**; **Inherited** appears only while it is the saved value, with
+what it resolves to when exactly one destination exists. Nothing is sent to
+test a destination. A job paused or resumed from **Automations** shows that
+state next to the configured value; settings never resume, clear or prune
+Automations state, and **Pause state unknown** is never treated as proof. Review
+names schedule, model, destination and enabled-job-count changes, a pause or
+resume an added job ID picks up, and a pause that stays recorded for a removed
+ID. **Run now and pause** keeps its guided action; run now, pause and history
+stay in Automations. The group is served only to consoles that send
+`X-Mono-Agent-Settings-Cron: 1`; older consoles keep their earlier groups and
+see Cron changes in Undo as settings this page does not show.
+
 The Webhook and OpenAI-compatible **Client bearer** rows only store or rotate
 the bearer; they never enable a listener. Restart is held while a bearer write
 is unconfirmed. Managed `mono-agent start` is also held if the service is running,

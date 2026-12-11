@@ -1080,6 +1080,22 @@ On start the CLI prints per-section status blocks:
 
 A channel shown as `disabled` is opted out via its `enabled` flag rather than misconfigured. See [Channels overview](/channels/) and [Artifacts & traces](/observability/artifacts-and-traces/).
 
+## `restore-settings`
+
+```bash
+mono-agent restore-settings --config ./mono-agent.config.json
+```
+
+Use the interactive macOS owner terminal to restore the exact settings saved
+before a failed managed Save & restart. It lists what undoing allows before
+asking you to type `restore`, consumes the single Undo slot and never starts
+the agent. Scheduled jobs effects name the job IDs and use readable values: a
+schedule as typed with its time zone, result destinations as **Off**,
+**Inherited** or a channel and chat ID, model routes, and enabled jobs before
+and after. A pause or resume set in Automations that stays recorded for a
+restored or removed job ID is listed; restoring never clears it. Prompts and
+check-before-running commands are never printed.
+
 ## `reconcile-credentials`
 
 ```bash

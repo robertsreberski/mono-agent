@@ -239,7 +239,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   const focusExpandedIssue = (issue: SettingsV2Issue) => {
     if (!issue.field) return;
     const [group, capability] = SETTINGS_V2_FIELDS[issue.field];
-    setOpen(group === "delegation" ? "capability-group-delegation-background" : group === "providers" ? "capability-group-identity-models" : group === "telegram" || group === "slack" || isSettingsV2Listener(group) ? "capability-group-channels-automation" : "capability-group-tools-web", true);
+    setOpen(group === "delegation" ? "capability-group-delegation-background" : group === "providers" ? "capability-group-identity-models" : group === "telegram" || group === "slack" || group === "cron" || isSettingsV2Listener(group) ? "capability-group-channels-automation" : "capability-group-tools-web", true);
     setOpen(`capability-${expandedNodes[capability]}`, true);
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const field = document.getElementById(`agent-setting-${issue.field}`);
