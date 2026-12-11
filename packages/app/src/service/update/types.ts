@@ -114,6 +114,16 @@ export type UpdateChangesUnavailableCode =
   | "notes_unreachable"
   | "notes_absent";
 
+/**
+ * The user-facing CHANGELOG entries the target brings over the installed
+ * build, grouped by the target's sections (`unreleased` or a release
+ * version, newest first). Sanitized, bounded untrusted text.
+ */
+export interface UpdateHighlights {
+  readonly releases: readonly { readonly version: string; readonly entries: readonly string[] }[];
+  readonly truncated: boolean;
+}
+
 /** Result of one successful check, cached until the next one. */
 export interface UpdateCheckResult {
   readonly channel: UpdateChannel;
@@ -124,6 +134,14 @@ export interface UpdateCheckResult {
   readonly changes: UpdateChanges;
   /** True when this install's build already is the target (no rebuild needed). */
   readonly targetBuilt: boolean;
+  /**
+   * Source checkouts, an available target: commits between the build and the
+   * release tag (stable), and releases the target's CHANGELOG lists newer
+   * than the build's own version.
+   */
+  readonly behind?: { readonly commits?: number; readonly releases?: number };
+  /** Source checkouts, an available target: what it brings (from both builds' CHANGELOG.md). */
+  readonly highlights?: UpdateHighlights;
   /**
    * npm host, nightly only: the pins the move to the managed clone is bound
    * to (owner-private cache; never projected onto `.status`).
@@ -316,6 +334,10 @@ export interface HostUpdateStatus {
   readonly relation: UpdateRelation | null;
   readonly availability: UpdateAvailability | null;
   readonly changes: UpdateChanges | null;
+  /** How far the install is behind an available target (source checkouts). */
+  readonly behind?: { readonly commits?: number; readonly releases?: number };
+  /** What an available target brings; absent when unknown. */
+  readonly highlights?: UpdateHighlights;
   readonly rollout: UpdateRollout;
   readonly inventory: UpdateInventory["platform"];
   readonly services: readonly UpdateServiceEntry[];

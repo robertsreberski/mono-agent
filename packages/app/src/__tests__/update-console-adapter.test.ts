@@ -843,6 +843,8 @@ describe("console host-update adapter", () => {
       relation: "behind",
       availability: { state: "available", ...extra },
       changes: { kind: "commits", from: B, to: A, total: 1, truncated: false, ...extra, commits: [{ commit: A, subject: "feat: x", ...extra }] },
+      behind: { commits: 1, ...extra },
+      highlights: { truncated: false, ...extra, releases: [{ version: "unreleased", entries: ["Add orbit."], ...extra }] },
       rollout: { targetBuilt: false, ...extra, restart: { state: "target_not_built", ownedRunning: 1, onTarget: 0, needsRestart: 1, unknown: 0, ...extra } },
       inventory: "launchd",
       services: [{ ...service({ runningBuild: { ...running(B), ...extra } as never }), ...extra }],
@@ -854,6 +856,7 @@ describe("console host-update adapter", () => {
     const mapped = toWebHostUpdateStatus(status);
     expect(JSON.stringify(mapped)).not.toContain("leaked");
     expect(JSON.stringify(mapped)).not.toContain("schema");
+    expect(mapped).toMatchObject({ behind: { commits: 1 }, highlights: { truncated: false, releases: [{ version: "unreleased", entries: ["Add orbit."] }] } });
     const notes = toWebHostUpdateStatus({ ...status, changes: { kind: "release-notes", version: "0.28.0", source: "github-release", text: "t", truncated: false, ...extra } } as never);
     const unavailable = toWebHostUpdateStatus({ ...status, changes: { kind: "unavailable", code: "not_offered", reason: "r", ...extra },
       availability: { state: "not-available", reason: "diverged", message: "m", ...extra } } as never);

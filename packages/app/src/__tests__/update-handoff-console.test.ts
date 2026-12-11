@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebHostUpdateApplyRequest } from "@mono-agent/web";
 
 import { renderUpdateReport } from "../cli/commands/update-command.js";
-import { APPLY_JOURNAL_SCHEMA, writeApplyJournal } from "../service/update/apply-journal.js";
+import { APPLY_JOURNAL_SCHEMA, applyPaths, withApplyPhase, writeApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import { UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
 import { applyFromConsole, readConsoleApplyOperation } from "../service/update/console-apply.js";
@@ -396,5 +396,96 @@ describe("console — resuming an interrupted move", () => {
     const clone = await readConsoleApplyOperation({ ...env, packageRoot: plan.clone.packageRoot }, async () => true);
     expect(clone).toMatchObject({ kind: "move", operationId: OP });
     expect(await readConsoleApplyOperation({ ...env, packageRoot: "/opt/example/other" }, async () => true)).toBeNull();
+  });
+});
+
+describe("console — move progress across runner attempts", () => {
+  const later = (seconds: number) => new Date(Date.parse(at) + seconds * 1_000).toISOString();
+  const segments = (operation: Awaited<ReturnType<typeof readConsoleApplyOperation>>) =>
+    operation !== null && operation !== "unreadable" ? Object.fromEntries(operation.progress!.segments.map((entry) => [entry.id, entry])) : {};
+  const progressFile = (attempt: { phase: number; at: string }, step: object, services: object = {}) => JSON.stringify({
+    schema: "mono-agent.update-apply-progress.v1", operationId: OP, attempt, updatedAt: later(30), step, services,
+  });
+
+  /** The first attempt reached the console's restart (waiting for it to report ready), then ended; the move was resumed. */
+  function interruptedAtConsole(plan: HandoffPlan): ApplyJournal {
+    const base: ApplyJournal = {
+      ...resumable(plan), state: "running", updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "start-1" },
+      phases: [{ name: "submitting", at: later(0) }, { name: "running", at: later(1) }], services: [],
+    };
+    const first = ([["handoff:reserved", 2], ["handoff:published", 3], ["handoff:built", 4], ["cutover:preflight", 5]] as const)
+      .reduce((journal, [name, second]) => withApplyPhase(journal, name, later(second)), base);
+    const ready = withApplyPhase(first, "cutover:ready", later(6), {}, "1 to restart");
+    return withApplyPhase(ready, "web:restarting", later(7), { services: [
+      { id: "web", kind: "web", label: "com.mono-agent-web", state: "restarting", updatedAt: later(7), wasRunning: true, stoppedDefinition: "d".repeat(64) },
+    ] });
+  }
+
+  it("never shows the earlier attempt's sub-steps or console times as the resumed attempt's, before and after its preflight begins", async () => {
+    const { env, plan } = await npmHost();
+    const paths = updatePaths(env.homeDir);
+    const first = interruptedAtConsole(plan);
+    // The earlier attempt's advisory snapshot stays on disk: the console was waiting for the replacement to report ready.
+    writeFileSync(applyPaths(paths).progressPath, progressFile({ phase: 1, at: later(1) }, { code: "replacing-console", since: later(7) },
+      { "com.mono-agent-web": { step: "waiting-ready", since: later(8) } }), { mode: 0o600 });
+    await writeApplyJournal(paths, first);
+    const during = await readConsoleApplyOperation(env, async () => false);
+    expect(during).toMatchObject({ result: "active", progress: { phase: "console", detailed: true },
+      services: [expect.objectContaining({ state: "restarting", step: "waiting-ready" })] });
+
+    // Ended, then resumed: waiting for the new runner.
+    const ended = withApplyPhase({ ...first, state: "resumable", updater: { label: UPDATER_LAUNCHD_LABEL } }, "handoff:resumable", later(9));
+    const resumed = withApplyPhase({ ...ended, state: "submitting", updater: { label: UPDATER_LAUNCHD_LABEL },
+      handoff: { ...ended.handoff!, progress: { ...ended.handoff!.progress, attempt: 2 } } }, "handoff:resumed", later(10));
+    await writeApplyJournal(paths, resumed);
+    const waiting = await readConsoleApplyOperation(env, async () => false);
+    expect(waiting).toMatchObject({ result: "active", progress: { phase: "prepare", detailed: false, step: { code: "preparing", since: later(10) } } });
+    expect(waiting !== null && waiting !== "unreadable" ? waiting.services[0] : undefined).toEqual(expect.objectContaining({ state: "pending" }));
+    expect(waiting !== null && waiting !== "unreadable" ? waiting.services[0] : undefined).not.toHaveProperty("step");
+    expect(segments(waiting)).toMatchObject({ clone: { state: "done" }, build: { state: "done" }, preflight: { state: "pending" }, console: { state: "pending" } });
+    expect(segments(waiting).console).not.toHaveProperty("startedAt");
+
+    // The new runner authenticated and re-proves the clone: no preflight of its own yet.
+    const running = withApplyPhase({ ...resumed, state: "running", updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4343, processStartedAt: "start-2" } }, "running", later(11));
+    await writeApplyJournal(paths, running);
+    const proving = await readConsoleApplyOperation(env, async () => false);
+    expect(proving).toMatchObject({ result: "active", progress: { phase: "preflight", detailed: false, step: { code: "checking-services", since: later(11) } } });
+    const row = proving !== null && proving !== "unreadable" ? proving.services[0] : undefined;
+    expect(row).toMatchObject({ kind: "web-console", state: "pending" });
+    expect(row).not.toHaveProperty("step");
+    expect(row).not.toHaveProperty("since");
+    expect(segments(proving).console).toMatchObject({ state: "pending", completed: 0 });
+    expect(segments(proving).console).not.toHaveProperty("startedAt");
+
+    // Its preflight began (the rows are rewritten); the earlier attempt's console restart is still not this attempt's.
+    const preflight = withApplyPhase(running, "cutover:preflight", later(12), { services: [
+      { id: "web", kind: "web", label: "com.mono-agent-web", state: "pending", updatedAt: later(12), wasRunning: true, stoppedDefinition: "d".repeat(64) },
+    ] });
+    await writeApplyJournal(paths, preflight);
+    const checking = await readConsoleApplyOperation(env, async () => false);
+    expect(checking).toMatchObject({ progress: { phase: "preflight", detailed: false, step: { code: "checking-services", since: later(12) } } });
+    expect(segments(checking).preflight).toMatchObject({ state: "active", startedAt: later(12) });
+    expect(segments(checking).preflight).not.toHaveProperty("endedAt");
+    expect(segments(checking).console).not.toHaveProperty("startedAt");
+    // The new attempt's own snapshot is used.
+    writeFileSync(applyPaths(paths).progressPath, progressFile({ phase: running.phases.length - 1, at: later(11) }, { code: "inspecting", since: later(12), completed: 0, total: 1 }), { mode: 0o600 });
+    expect(await readConsoleApplyOperation(env, async () => false)).toMatchObject({ progress: { phase: "preflight", detailed: true, step: { code: "inspecting", completed: 0, total: 1 } } });
+  });
+
+  it("a move that ended without recording a failure leaves no part active", async () => {
+    const { env, plan } = await npmHost();
+    const paths = updatePaths(env.homeDir);
+    const crashed: ApplyJournal = { ...resumable(plan), state: "running", updater: { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "start-1" },
+      handoff: { plan, progress: { stage: "reserved", attempt: 1, reservation: { source: "1:1" } } },
+      phases: [{ name: "submitting", at }, { name: "running", at }, { name: "handoff:reserved", at }], services: [] };
+    await writeApplyJournal(paths, crashed);
+    const cloning = await readConsoleApplyOperation(env, async () => true);
+    expect(cloning).toMatchObject({ kind: "move", result: "interrupted", progress: { phase: "done" } });
+    expect(cloning).not.toHaveProperty("progress.step");
+    expect(Object.fromEntries(Object.entries(segments(cloning)).map(([id, entry]) => [id, (entry as { state: string }).state])))
+      .toEqual({ prepare: "done", clone: "failed", build: "pending", preflight: "pending", agents: "pending", console: "pending" });
+    await writeApplyJournal(paths, withApplyPhase(crashed, "handoff:published", later(1)));
+    const building = await readConsoleApplyOperation(env, async () => true);
+    expect(segments(building)).toMatchObject({ clone: { state: "done" }, build: { state: "failed" }, preflight: { state: "pending" } });
   });
 });

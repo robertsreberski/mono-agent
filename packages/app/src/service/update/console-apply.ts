@@ -3,11 +3,14 @@ import { join } from "node:path";
 import process from "node:process";
 
 import type {
-  WebHostUpdateApplyDecision, WebHostUpdateApplyRequest, WebHostUpdateOperation, WebHostUpdateServiceProgress,
+  WebHostUpdateApplyDecision, WebHostUpdateApplyRequest, WebHostUpdateOperation, WebHostUpdateProgress, WebHostUpdateSegment,
+  WebHostUpdateServiceProgress,
 } from "@mono-agent/web";
 
 import { applyRetryLabels, readApplyJournal } from "./apply-journal.js";
-import type { ApplyJournal } from "./apply-journal.js";
+import type { ApplyJournal, ApplyPhaseName } from "./apply-journal.js";
+import { applyRunnerAttempt, readApplyProgress } from "./apply-progress.js";
+import type { ApplyProgress } from "./apply-progress.js";
 import { defaultLiveBuildProbes } from "./apply-live-build-probes.js";
 import { selectedApplyRetryLabels, selectedCutoverServices } from "./apply-plan.js";
 import type { ApplyPlan } from "./apply-plan.js";
@@ -381,18 +384,21 @@ export async function readConsoleApplyOperation(
   const journal = await read();
   if (journal === undefined) return null;
   if (journal === "unreadable") return journal;
+  // Advisory sub-steps of a running operation's current runner attempt only; an absent, foreign, earlier or malformed file is the journal-only view.
+  const detail = async (current: ApplyJournal) => (current.state === "running" ? await readApplyProgress(paths, current) : undefined);
   const waitingForBootstrap = journal.state === "submitting" && env.now().getTime() - Date.parse(journal.updatedAt) < SUBMISSION_GRACE_MS;
   if (journal.state !== "terminal" && journal.state !== "resumable" && !waitingForBootstrap && await updaterEnded(env, journal)) {
     // Do not mistake a terminal write or replacement operation for a crash.
     const latest = await read();
     if (latest === undefined) return null;
     if (latest === "unreadable") return latest;
-    return projectOperation(latest, latest.operationId === journal.operationId && latest.updatedAt === journal.updatedAt);
+    const ended = latest.operationId === journal.operationId && latest.updatedAt === journal.updatedAt;
+    return projectOperation(latest, ended, ended ? undefined : await detail(latest));
   }
-  return projectOperation(journal, false);
+  return projectOperation(journal, false, await detail(journal));
 }
 
-function projectOperation(journal: ApplyJournal, ended: boolean): WebHostUpdateOperation | null {
+function projectOperation(journal: ApplyJournal, ended: boolean, detail?: ApplyProgress): WebHostUpdateOperation | null {
   const { target } = journal;
   const move = journal.handoff?.plan;
   // A move transfers its frozen cohort: every owned running service, the console last.
@@ -401,10 +407,23 @@ function projectOperation(journal: ApplyJournal, ended: boolean): WebHostUpdateO
   });
   if (target === null || plan === undefined) return null;
   const services = new Map<string, WebHostUpdateServiceProgress>();
-  const add = (label: string, kind: WebHostUpdateServiceProgress["kind"], state: WebHostUpdateServiceProgress["state"]): void => {
+  // A resumed move keeps the rows of its earlier runner attempt until this attempt's preflight rewrites them.
+  // This attempt began at its `running` phase, or at a resume still waiting for its runner.
+  const run = applyRunnerAttempt(journal);
+  const resume = journal.phases.map((phase) => phase.name).lastIndexOf("handoff:resumed");
+  const attemptAt = resume > (run?.phase ?? -1) ? journal.phases[resume]!.at : run?.at;
+  const attemptMs = attemptAt === undefined ? undefined : Date.parse(attemptAt);
+  const live = (journal.state === "running" || journal.state === "submitting") && !ended;
+  const add = (label: string, kind: WebHostUpdateServiceProgress["kind"], recorded: WebHostUpdateServiceProgress["state"], updatedAt?: string): void => {
     const id = serviceId(label);
     const displayName = kind === "web-console" ? "Web console" : label.replace(/^com\.mono-agent\./u, "").replace(/-[0-9a-f]{8}$/u, "").slice(0, 80) || "Agent";
-    services.set(id, { id, kind, displayName, state });
+    // A restart an earlier attempt left mid-way is history while this attempt runs: waiting for this attempt, never its current step.
+    const earlier = recorded === "restarting" && live && updatedAt !== undefined && attemptMs !== undefined && Date.parse(updatedAt) < attemptMs;
+    const state = earlier ? "pending" : recorded;
+    // The sub-step only while it restarts, and only from this operation's own progress.
+    const sub = state === "restarting" ? detail?.services[label] : undefined;
+    const since = sub?.since ?? (updatedAt !== undefined && state !== "pending" ? updatedAt : undefined);
+    services.set(id, { id, kind, displayName, state, ...(since === undefined ? {} : { since }), ...(sub === undefined ? {} : { step: sub.step }) });
   };
   const cutover = selectedCutoverServices(plan);
   const retries = new Set(selectedApplyRetryLabels(plan));
@@ -420,7 +439,7 @@ function projectOperation(journal: ApplyJournal, ended: boolean): WebHostUpdateO
     for (const label of plan.managedElsewhere) add(label, label.startsWith("com.mono-agent.") ? "agent" : "web-console", "skipped-managed-elsewhere");
   }
   for (const entry of journal.services) {
-    if (all || services.has(serviceId(entry.label))) add(entry.label, entry.kind === "web" ? "web-console" : "agent", entry.state);
+    if (all || services.has(serviceId(entry.label))) add(entry.label, entry.kind === "web" ? "web-console" : "agent", entry.state, entry.updatedAt);
   }
 
   const phase = journal.phases.at(-1)?.name;
@@ -436,10 +455,13 @@ function projectOperation(journal: ApplyJournal, ended: boolean): WebHostUpdateO
   const failure = result === "active" || result === "succeeded" ? undefined
     : operationFailureReason(journal.state === "terminal" || journal.state === "resumable" ? journal
       : { ...journal, state: "terminal", outcome: { result: "abandoned", at: journal.updatedAt } });
+  const rows = [...services.values()];
   return {
     ...(retryServiceIds.length === 0 ? {} : { retryServiceIds }),
     ...(move === undefined ? {} : { kind: "move" as const, revision: handoffRevision(journal) }),
     operationId: journal.operationId, updatedAt: journal.updatedAt, stage, result,
+    startedAt: journal.createdAt,
+    progress: projectProgress(journal, rows, result !== "active", detail),
     // An ended move that stopped nothing blocks nothing: the console offers the first move again and its admission ends it.
     ...(result === "interrupted" ? { recoveryRequired: journal.state !== "terminal"
       && !(move !== undefined && journal.state !== "resumable" && endedMoveDisposition(journal) === "abandon") } : {}),
@@ -447,4 +469,192 @@ function projectOperation(journal: ApplyJournal, ended: boolean): WebHostUpdateO
     target: { channel: target.channel, commit: target.commit, ...(target.version === undefined ? {} : { version: target.version }) },
     ...(failure === undefined ? {} : { failure: { code: failure.code, message: failure.message, remedy: failure.remedy } }),
   };
+}
+
+/** In-place build steps, in the order the journal records their completion. */
+const BUILD_PHASES: readonly ApplyPhaseName[] = ["build:verified-plan", "build:hold", "build:checkout", "build:install", "build:build", "build:attested"];
+/** What the build does after each recorded step (index = steps completed). */
+const BUILD_STEP_CODES = ["verifying-plan", "holding", "checking-out", "installing", "building", "attesting"] as const;
+/** The console's restart sub-steps, in order (the advisory progress names them). */
+const CONSOLE_STEPS = ["staging", "stopping", "publishing", "launching", "waiting-ready", "verifying"] as const;
+/** Rows a restart works through; the rest (not running, on target, elsewhere) are never restarted. */
+const RESTARTED: ReadonlySet<WebHostUpdateServiceProgress["state"]> = new Set(["pending", "restarting", "new", "failed", "needs-repair"]);
+const PREFLIGHT_UNITS = 1_000;
+
+/**
+ * Segmented progress from the journal (the authority), refined by the
+ * runner's advisory sub-steps when they belong to this operation's current
+ * runner attempt. Counts are steps, never time: the browser draws a
+ * determinate bar without an estimate. Cutover and console phases count from
+ * the current attempt only (a resumed move re-runs them). Once the operation
+ * ended, nothing is active: a part that started and did not finish failed,
+ * the parts it never reached stay pending.
+ */
+function projectProgress(
+  journal: ApplyJournal, rows: readonly WebHostUpdateServiceProgress[], finished: boolean, detail: ApplyProgress | undefined,
+): WebHostUpdateProgress {
+  const phases = journal.phases;
+  type Mark = { readonly index: number; readonly at: string; readonly detail?: string };
+  const latest = (name: ApplyPhaseName, from = 0): Mark | undefined => {
+    for (let index = phases.length - 1; index >= from; index -= 1) {
+      const phase = phases[index]!;
+      if (phase.name === name) return { index, at: phase.at, ...(phase.detail === undefined ? {} : { detail: phase.detail }) };
+    }
+    return undefined;
+  };
+  // The current runner attempt: the latest `running`, unless a resume after it still waits for its runner.
+  const resumed = latest("handoff:resumed");
+  const latestRun = applyRunnerAttempt(journal);
+  const attempt = latestRun !== undefined && (resumed === undefined || latestRun.phase > resumed.index) ? latestRun : undefined;
+  const bound = attempt?.phase ?? resumed?.index;
+  /** The latest such phase of the current runner attempt (after its `running`, or after a resume still waiting for one). */
+  const current = (name: ApplyPhaseName): Mark | undefined => (bound === undefined ? undefined : latest(name, bound + 1));
+  const after = (later: { readonly index: number } | undefined, earlier: { readonly index: number } | undefined): boolean =>
+    later !== undefined && (earlier === undefined || later.index > earlier.index);
+  const move = journal.handoff !== undefined;
+  const running = attempt === undefined ? undefined : { index: attempt.phase, at: attempt.at };
+  const segments: WebHostUpdateSegment[] = [];
+  const segment = (id: WebHostUpdateSegment["id"], state: WebHostUpdateSegment["state"], completed: number, total: number | null,
+    startedAt?: string, endedAt?: string): WebHostUpdateSegment =>
+    ({ id, state, completed, total, ...(startedAt === undefined ? {} : { startedAt }), ...(endedAt === undefined ? {} : { endedAt }) });
+
+  const firstRunning = phases.find((phase) => phase.name === "running");
+  // This attempt's start: the operation's, or a resume's.
+  const prepareSince = resumed?.at ?? journal.createdAt;
+  segments.push(segment("prepare", running !== undefined ? "done" : "active", running === undefined ? 0 : 1, 1, prepareSince, running?.at));
+
+  let buildStep: NonNullable<WebHostUpdateProgress["step"]> | undefined;
+  /** Where the build ended (its last phase), when it did. */
+  let built: Mark | undefined;
+  if (move) {
+    const published = latest("handoff:published");
+    built = latest("handoff:built");
+    const failedMove = current("handoff:failed");
+    const cloneState = published !== undefined ? "done" : failedMove !== undefined ? "failed" : running !== undefined ? "active" : "pending";
+    segments.push(segment("clone", cloneState, published === undefined ? 0 : 1, 1, latest("handoff:reserved")?.at ?? running?.at, published?.at));
+    const buildState = built !== undefined ? "done" : published === undefined ? "pending" : failedMove !== undefined ? "failed" : "active";
+    segments.push(segment("build", buildState, built === undefined ? 0 : 1, 1, published?.at, built?.at));
+    if (cloneState === "active") buildStep = { code: "creating-clone", since: latest("handoff:reserved")?.at ?? running!.at };
+    else if (buildState === "active") buildStep = { code: "building", since: published!.at };
+  } else {
+    built = latest("build:attested");
+    const completed = BUILD_PHASES.filter((name) => latest(name) !== undefined).length;
+    const failedBuild = latest("build:failed");
+    const state = built !== undefined ? "done" : failedBuild !== undefined ? "failed" : running !== undefined ? "active" : "pending";
+    const last = [...phases].reverse().find((phase) => (BUILD_PHASES as readonly string[]).includes(phase.name));
+    segments.push(segment("build", state, built === undefined ? completed : BUILD_PHASES.length, BUILD_PHASES.length, firstRunning?.at, built?.at));
+    if (state === "active") {
+      buildStep = { code: BUILD_STEP_CODES[Math.min(completed, BUILD_STEP_CODES.length - 1)]!, since: last?.at ?? running!.at,
+        completed, total: BUILD_PHASES.length };
+    }
+  }
+
+  // The current cutover attempt: its last preflight, and what followed it.
+  const preflight = current("cutover:preflight");
+  const ready = after(current("cutover:ready"), preflight) ? current("cutover:ready") : undefined;
+  const cutoverFailed = after(current("cutover:failed"), preflight) ? current("cutover:failed") : undefined;
+  // Built, and this attempt has not begun its preflight yet: it is proving what it built (a resumed move re-proves its clone).
+  const proving = preflight === undefined && built !== undefined && running !== undefined && !finished;
+  const provingSince = proving ? (built!.index > running!.index ? built!.at : running!.at) : undefined;
+  const preflightState = ready !== undefined ? "done" : proving ? "active" : preflight === undefined ? "pending" : cutoverFailed !== undefined ? "failed" : "active";
+  const sub = detail?.step;
+  const fraction = preflightState !== "active" || sub === undefined || preflight === undefined ? undefined : preflightFraction(sub);
+  segments.push(segment("preflight", preflightState,
+    preflightState === "done" ? PREFLIGHT_UNITS : fraction === undefined ? 0 : Math.round(fraction * PREFLIGHT_UNITS),
+    preflightState === "done" || fraction !== undefined ? PREFLIGHT_UNITS : null, preflight?.at ?? provingSince, ready?.at ?? cutoverFailed?.at));
+
+  // Agents and the console: the services this attempt restarts (its cohort).
+  const cohort = restartCohort(rows, ready);
+  const agents = rows.filter((row) => row.kind === "agent" && cohort.has(row));
+  const doneRow = (row: WebHostUpdateServiceProgress): boolean => row.state === "new" || row.state === "skipped-changed";
+  const agentsDone = agents.filter(doneRow).length;
+  const agentsFailed = agents.some((row) => row.state === "failed" || row.state === "needs-repair");
+  const webRestart = after(current("web:restarting"), ready) ? current("web:restarting") : undefined;
+  const agentsEnd = agents.length > 0 && agentsDone === agents.length
+    ? agents.map((row) => row.since ?? "").sort().at(-1) || webRestart?.at : undefined;
+  const agentsState = preflightState !== "done" ? "pending"
+    : agents.length === 0 ? "skipped" : agentsFailed ? "failed" : agentsDone === agents.length ? "done" : "active";
+  segments.push(segment("agents", agentsState, agentsDone, agents.length, ready?.at, agentsState === "done" ? agentsEnd : undefined));
+
+  const consoleRow = rows.find((row) => row.kind === "web-console" && cohort.has(row));
+  const consoleEnd = after(current("web:new"), webRestart) ? current("web:new") : after(current("web:failed"), webRestart) ? current("web:failed") : undefined;
+  let consoleState: WebHostUpdateSegment["state"];
+  if (preflightState !== "done") consoleState = "pending";
+  else if (consoleRow === undefined) consoleState = "skipped";
+  else if (doneRow(consoleRow)) consoleState = "done";
+  else if (consoleRow.state === "failed" || consoleRow.state === "needs-repair") consoleState = "failed";
+  else if (consoleRow.state === "restarting") consoleState = "active";
+  else consoleState = "pending";
+  const consoleSub = consoleRow?.step === undefined ? -1 : (CONSOLE_STEPS as readonly string[]).indexOf(consoleRow.step);
+  const boundary = after(current("web:launch-boundary"), webRestart);
+  const [consoleCompleted, consoleTotal] = consoleState === "done" ? [CONSOLE_STEPS.length, CONSOLE_STEPS.length]
+    : consoleSub >= 0 ? [consoleSub, CONSOLE_STEPS.length] : consoleState === "active" ? [boundary ? 1 : 0, 2] : [0, CONSOLE_STEPS.length];
+  segments.push(segment("console", consoleState, consoleCompleted, consoleTotal, webRestart?.at, consoleEnd?.at));
+
+  // Ended: a part that started and did not finish failed (it is never still running); the rest were not reached.
+  const settled = finished ? segments.map((entry) => (entry.state === "active" ? { ...entry, state: "failed" as const } : entry)) : segments;
+  const now = finished ? undefined : settled.find((entry) => entry.state === "active");
+  const phase: WebHostUpdateProgress["phase"] = finished ? "done" : now?.id ?? "finishing";
+  let step: WebHostUpdateProgress["step"];
+  switch (phase) {
+    case "prepare": step = { code: "preparing", since: prepareSince }; break;
+    case "clone": case "build": step = buildStep; break;
+    case "preflight":
+      step = preflight !== undefined && sub !== undefined && (sub.code === "inspecting" || sub.code === "validating" || sub.code === "staging")
+        ? { code: sub.code, since: sub.since, ...(sub.completed === undefined ? {} : { completed: sub.completed }), ...(sub.total === undefined ? {} : { total: sub.total }) }
+        : { code: "checking-services", since: preflight?.at ?? provingSince! };
+      break;
+    case "agents": step = { code: "restarting-agents", since: ready!.at, completed: agentsDone, total: agents.length }; break;
+    case "console": step = { code: "replacing-console", since: webRestart?.at ?? journal.updatedAt }; break;
+    case "finishing": step = { code: "finishing", since: phases.at(-1)!.at }; break;
+    default: step = undefined;
+  }
+  return { phase, segments: settled, ...(step === undefined ? {} : { step }), detailed: !finished && detail !== undefined };
+}
+
+/**
+ * The services the current attempt restarts: every row still in (or through)
+ * the restart sequence, plus the ones it left untouched because they changed
+ * *during* the restarts (they count as done). A row skipped as changed in the
+ * preflight was never in the sequence. The journal does not order a skip
+ * against the ready point other than by time, so a skip stamped in the same
+ * millisecond is ambiguous: the ready phase's own count (`N to restart`)
+ * decides it when it can, and otherwise it is left out (a conservative total,
+ * never a restart claimed done).
+ */
+function restartCohort(
+  rows: readonly WebHostUpdateServiceProgress[], ready: { readonly at: string; readonly detail?: string } | undefined,
+): ReadonlySet<WebHostUpdateServiceProgress> {
+  const cohort = new Set(rows.filter((row) => RESTARTED.has(row.state)));
+  if (ready === undefined) return cohort;
+  const readyMs = Date.parse(ready.at);
+  const skipped = rows.filter((row) => row.state === "skipped-changed");
+  const ambiguous: WebHostUpdateServiceProgress[] = [];
+  for (const row of skipped) {
+    const since = row.since === undefined ? Number.NaN : Date.parse(row.since);
+    if (since > readyMs) cohort.add(row);
+    else if (!(since < readyMs)) ambiguous.push(row);
+  }
+  const counted = /^(\d{1,4}) to restart$/u.exec(ready.detail ?? "")?.[1];
+  if (ambiguous.length > 0 && counted !== undefined && Number(counted) - cohort.size === ambiguous.length) {
+    for (const row of ambiguous) cohort.add(row);
+  }
+  return cohort;
+}
+
+/** How far the cutover preflight is (0–1): inspecting, validating and staging each take a third. */
+function preflightFraction(step: NonNullable<ApplyProgress["step"]>): number | undefined {
+  const part = (completed: number | undefined, total: number | undefined): number =>
+    total === undefined || total <= 0 ? 0 : Math.min(1, Math.max(0, (completed ?? 0) / total));
+  switch (step.code) {
+    case "inspecting": return part(step.completed, step.total) / 3;
+    case "validating": return (1 + part(step.completed, step.total)) / 3;
+    case "staging": {
+      const closures = step.total ?? 0;
+      const runtime = step.runtime === undefined ? 0 : Math.min(0.99, part(step.runtime.completed, step.runtime.total));
+      const staged = closures <= 0 ? runtime : Math.min(1, ((step.completed ?? 0) + runtime) / closures);
+      return (2 + staged) / 3;
+    }
+    default: return undefined;
+  }
 }

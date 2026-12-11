@@ -1,4 +1,5 @@
 import { readBoundedOwnerOnlyFile, writeJsonAtomic } from "../../durable-state/private-files.js";
+import { projectBehind, projectHighlights } from "./changelog-highlights.js";
 import { verifyUpdateStateChain } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
 import { isHandoffPins } from "./handoff-tips.js";
@@ -64,9 +65,21 @@ export async function readUpdateStatusCache(paths: UpdatePaths): Promise<UpdateS
   const cache: UpdateStatusCache = {};
   for (const channel of UPDATE_CHANNELS) {
     const entry = value.entries[channel];
-    if (isCacheEntry(entry, channel)) cache[channel] = entry;
+    if (isCacheEntry(entry, channel)) cache[channel] = withValidExtras(entry);
   }
   return cache;
+}
+
+/**
+ * Fields later builds added to a check result (`behind`, `highlights`) are
+ * optional: a malformed one is dropped on its own, never the whole entry.
+ */
+function withValidExtras(entry: UpdateCacheEntry): UpdateCacheEntry {
+  if (entry.result === null) return entry;
+  const { behind, highlights, ...rest } = entry.result;
+  const keptHighlights = highlights === undefined ? undefined : projectHighlights(highlights);
+  const keptBehind = projectBehind(behind);
+  return { ...entry, result: { ...rest, ...(keptBehind === undefined ? {} : { behind: keptBehind }), ...(keptHighlights === undefined ? {} : { highlights: keptHighlights }) } };
 }
 
 const ATTEMPT_SCHEMA = "mono-agent.update-attempt.v1";
