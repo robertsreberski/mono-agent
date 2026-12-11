@@ -16,6 +16,7 @@ import { endedMoveDisposition } from "./handoff-commit.js";
 import { handoffRevision } from "./handoff-plan.js";
 import type { HandoffPlan } from "./handoff-plan.js";
 import { HANDOFF_REFUSAL_TEXT, runUpdatePreflight } from "./handoff-preflight.js";
+import { operationFailureReason, PUBLIC_BLOCKERS } from "./readiness-messages.js";
 import type { ApplyRefusalCode } from "./apply-preflight.js";
 import { isProvenEnded, probeLaunchdLabelStrict, reconcileEndedUpdater, UPDATER_LAUNCHD_LABEL } from "./apply-updater.js";
 import { changeUpdatePolicy, isFreshApplyCheck, readHostUpdateStatus } from "./host-update.js";
@@ -40,21 +41,9 @@ const CHANGED = refused("update_target_changed", "The confirmed target changed o
 
 // Preflight and admission's diagnostics may include paths, raw tool output,
 // or the owner's upstream URL. Only allowlisted codes influence public text.
-const REFUSALS: Partial<Record<ApplyRefusalCode, string>> = {
-  "upstream-untrusted": "The update source is not trusted by the host policy.",
-  "target-unresolved": "The host could not resolve the target. Try again shortly.",
-  "checkout-dirty": "The source checkout has local changes.",
-  "checkout-not-on-main": "Nightly updates require the checkout to be on main.",
-  "checkout-not-at-release": "The checkout is not on main or a verified release.",
-  "disk-space-low": "The host does not have enough free disk space.",
-  "inventory-incomplete": "The host could not verify the full service roster.",
-  "helper-not-guard-capable": "A running agent's recovery helper needs a manual upgrade first.",
-  "helper-capability-unknown": "The host could not verify a running agent's recovery helper.",
-  "pnpm-version-mismatch": "No compatible pnpm is installed on the host, and the updater cannot install one.",
-  "tool-unavailable": "A required build tool is not available on the host.",
-  "selection-invalid": "The selected services are no longer owned by this install. Refresh the service list.",
-  ...HANDOFF_REFUSAL_TEXT,
-};
+const REFUSALS: Partial<Record<ApplyRefusalCode, string>> = Object.fromEntries(
+  Object.entries(PUBLIC_BLOCKERS).map(([code, text]) => [code, text.message]),
+);
 
 interface ConsoleApplyEngine {
   readonly read?: typeof readHostUpdateStatus;
@@ -434,6 +423,10 @@ function projectOperation(journal: ApplyJournal, ended: boolean): WebHostUpdateO
   const result = journal.outcome?.result === "abandoned" || journal.state === "resumable" || (journal.outcome === null && ended) ? "interrupted"
     : journal.outcome?.result ?? "active";
   const retryServiceIds = journal.state === "terminal" ? applyRetryLabels({ kind: "valid", journal }).map(serviceId) : [];
+  // Fixed text by the recorded code, never the journal's detail; an attempt launchd proves ended reads as abandoned.
+  const failure = result === "active" || result === "succeeded" ? undefined
+    : operationFailureReason(journal.state === "terminal" || journal.state === "resumable" ? journal
+      : { ...journal, state: "terminal", outcome: { result: "abandoned", at: journal.updatedAt } });
   return {
     ...(retryServiceIds.length === 0 ? {} : { retryServiceIds }),
     ...(move === undefined ? {} : { kind: "move" as const, revision: handoffRevision(journal) }),
@@ -443,5 +436,6 @@ function projectOperation(journal: ApplyJournal, ended: boolean): WebHostUpdateO
       && !(move !== undefined && journal.state !== "resumable" && endedMoveDisposition(journal) === "abandon") } : {}),
     services: [...services.values()],
     target: { channel: target.channel, commit: target.commit, ...(target.version === undefined ? {} : { version: target.version }) },
+    ...(failure === undefined ? {} : { failure: { code: failure.code, message: failure.message, remedy: failure.remedy } }),
   };
 }

@@ -226,7 +226,11 @@ describe("console — resuming an interrupted move", () => {
     mkdirSync(join(container, "something"), { recursive: true, mode: 0o700 });
     // Nothing proves where it came from: occupied, inspect and move aside, and no origin is claimed.
     const unknown = await readHostUpdateStatus(env);
-    expect(unknown.status.apply).toEqual({ available: false, reasons: [{ code: "move_location_occupied", message: MOVE_LOCATION_OCCUPIED_MESSAGE }] });
+    // Every independent reason is listed, the occupied location first.
+    expect(unknown.status.apply).toMatchObject({ available: false, mode: "first-move" });
+    expect(unknown.status.apply.reasons[0]).toEqual({ code: "move_location_occupied", message: MOVE_LOCATION_OCCUPIED_MESSAGE });
+    expect(unknown.status.apply.reasons.map((reason) => reason.code)).toEqual(before.reasons.length === 0
+      ? ["move_location_occupied"] : ["move_location_occupied", ...before.reasons.map((reason) => reason.code)]);
     expect(MOVE_LOCATION_OCCUPIED_MESSAGE).not.toMatch(/earlier move|left/u);
     // The console's DTO carries fixed text only; the CLI's detail names the path.
     expect(JSON.stringify(unknown.status)).not.toContain(env.homeDir);

@@ -385,6 +385,25 @@ its partial clone is set aside on the host without changing the services or
 policy. Check again and confirm a new move. If the checkout location contains
 mixed or unrecognized files, inspect it on the host first.
 
+Before **Update all** or **Move to managed clone** is offered, the host runs
+the same read-only checks as `mono-agent update`
+([readiness](/observability/cli-reference/#update)). When any of them would
+refuse, the view says **Update blocked** or **Move blocked** and lists every
+reason together. Each reason names the affected services by display name with
+their ownership reason, for example an orphaned controller whose install was
+removed, and says what to do next on the host. When none would refuse, the
+facts show which pnpm the build would use. On an npm installation the move is
+shown as a **Nightly move candidate**, never as available, together with what
+is verified only when the move runs: the target's pnpm, its history, registry
+access and the build. A move or update that fails shows its cause and next
+step in the progress panel, or under its history entry. The view shows only
+fixed host text, opaque service IDs and display names; host paths, launchd
+labels and tool output never reach the browser, and older hosts show their
+single reason as before. The view cannot prove future registry access, build
+success or a later change on the host. The host re-checks everything when you
+confirm, and a reason that appeared after the view was read is refused with
+its fixed text.
+
 A current successful check is required to apply. If the target changed or the
 check expired, use **Check now** and confirm again. A foreground `web run`,
 an unsupported platform or install, or a console that cannot verify its loaded

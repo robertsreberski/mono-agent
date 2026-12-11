@@ -15,7 +15,7 @@ import {
   WEB_LAUNCHD_LABEL,
 } from "../service/launchd/launchd.js";
 import type { LaunchctlRunner, MaintenancePlistInput } from "../service/launchd/launchd.js";
-import { assessServiceOwnership, collectUpdateInventory, createLaunchctlPrinter, servingConsoleMatchesRecord } from "../service/update/inventory.js";
+import { assessServiceOwnership, collectUpdateInventory, createLaunchctlPrinter, ORPHANED_CONTROLLER, servingConsoleMatchesRecord, StrictInventoryRefusal } from "../service/update/inventory.js";
 import { ensureManagedBackgroundRuntime } from "../service/managed-runtime/background-runtime.js";
 import * as maintenanceProof from "../service/managed-runtime/managed-runtime-maintenance-entry.js";
 import * as boundedProcess from "../service/update/bounded-process.js";
@@ -212,6 +212,22 @@ describe("update inventory", () => {
     const [service] = (await inventoryOf(h)).services;
     expect(service).toMatchObject({ ownership: "unknown", ownershipEvidence: "none", loaded: true });
     expect(service!.ownershipReason).toContain("loaded recovery helper differs");
+  });
+
+  it("names an orphaned controller: a loaded helper whose controller CLI no longer exists (a removed checkout)", async () => {
+    const h = host();
+    const atlas = h.addAgent("atlas");
+    h.load(atlas, { helperControllerCli: join(h.root, "removed-checkout", "packages", "app", "dist", "cli.js") });
+    const [service] = (await inventoryOf(h)).services;
+    expect(service).toMatchObject({ ownership: "unknown", loaded: true });
+    expect(service!.ownershipReason).toBe(`${ORPHANED_CONTROLLER}; the loaded recovery helper differs from its plist on disk`);
+    // Path-free: the reason crosses HTTP.
+    expect(service!.ownershipReason).not.toContain(h.root);
+    // The strict roster names it with that reason.
+    const refusal = await inventoryOf(h, { strict: true, listLoadedLabels: async () => [atlas.label, atlas.helperLabel] })
+      .then(() => undefined, (error: unknown) => error);
+    expect(refusal).toBeInstanceOf(StrictInventoryRefusal);
+    expect((refusal as StrictInventoryRefusal).services).toEqual([{ label: atlas.label, reason: service!.ownershipReason }]);
   });
 
   it("does not claim a service whose loaded agent definition is unparseable or differs", async () => {

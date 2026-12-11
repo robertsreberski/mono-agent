@@ -541,6 +541,59 @@ describe("console host-update adapter", () => {
     adapter.stop();
   });
 
+  it("projects typed readiness reasons (remedy, services by id and display name), the candidate's unverified list and the build tool, nothing else", async () => {
+    const extra = { leaked: "/home/example/secret", label: "com.mono-agent.orbit-0123abcd" };
+    const base = {
+      schema: "mono-agent.host-update-status.v1", generatedAt: "2026-11-28T10:00:00.000Z", channel: "nightly", channelSource: "default", enrollment: "default",
+      install: { sourceKind: "npm-install", packageVersion: "0.27.1", build: { state: "not-applicable" } },
+      target: { channel: "nightly", ref: "main", commit: A }, relation: "unknown", availability: null, changes: null,
+      rollout: { targetBuilt: null, restart: { state: "no_target", ownedRunning: 0, onTarget: 0, needsRestart: 0, unknown: 0 } },
+      inventory: "launchd", services: [], lastCheckedAt: null, lastAttemptAt: null, stale: false, staleReason: null, error: null,
+      autoCheck: true, allowConsoleApply: true,
+    };
+    const status = {
+      ...base,
+      apply: {
+        available: false, mode: "first-move", ...extra,
+        unverified: ["The target's history against the installed release (verified when the move starts)."],
+        buildTool: { source: "install", version: "11.18.0", ...extra },
+        reasons: [{
+          code: "inventory_incomplete", message: "The host could not verify the full service roster.", remedy: "Adopt or stop it.", ...extra,
+          services: [{ id: "svc_0000000000000009", displayName: "orbit", reason: "orphaned controller", ...extra }],
+        }, { code: "check_required", message: "Check now." }],
+      },
+    } as unknown as HostUpdateStatus;
+    const mapped = toWebHostUpdateStatus(status);
+    expect(mapped.apply).toEqual({
+      available: false, mode: "first-move",
+      unverified: ["The target's history against the installed release (verified when the move starts)."],
+      buildTool: { source: "install", version: "11.18.0" },
+      reasons: [
+        { code: "inventory_incomplete", message: "The host could not verify the full service roster.", remedy: "Adopt or stop it.",
+          services: [{ id: "svc_0000000000000009", displayName: "orbit", reason: "orphaned controller" }] },
+        { code: "check_required", message: "Check now." },
+      ],
+    });
+    expect(JSON.stringify(mapped)).not.toMatch(/leaked|com\.mono-agent|\/home\/example/u);
+    // The adapter's reads and checks ask for readiness.
+    const f = fixture();
+    const env = f.env({ packageRoot: npmInstall(f) });
+    const real = await readHostUpdateStatus(env);
+    const reads: unknown[] = [];
+    const checks: unknown[] = [];
+    const adapter = await started({
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined },
+      engine: {
+        read: async (_env, options) => { reads.push(options); return real; },
+        check: async (_env, options) => { checks.push(options); return { report: real, error: null, errorDetail: null }; },
+      },
+    });
+    await adapter.check();
+    expect(reads[0]).toEqual({ readiness: {} });
+    expect(checks[0]).toEqual({ trigger: "manual", readiness: {} });
+    adapter.stop();
+  });
+
   it("maps every nested level through an explicit allowlist", () => {
     const extra = { leaked: "/home/example/secret" };
     const status = {

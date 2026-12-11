@@ -609,7 +609,10 @@ async function assessAgent(input: {
     loadedHelper = helperState.output === undefined ? undefined : parseLoadedHelper(helperState.output);
     if (loadedHelper === undefined) return unknown("the loaded recovery helper definition could not be read", helper, true);
     if (!sameHelper(loadedHelper, helper)) {
-      return unknown("the loaded recovery helper differs from its plist on disk (another install may control it); restart the agent once to reconcile", helper, true);
+      // A loaded helper whose controller CLI is gone (a removed checkout or install) is an orphan: say so.
+      return unknown(await controllerMissing(loadedHelper.controllerCliPath, input.canonicalPath)
+        ? `${ORPHANED_CONTROLLER}; the loaded recovery helper differs from its plist on disk`
+        : "the loaded recovery helper differs from its plist on disk (another install may control it); restart the agent once to reconcile", helper, true);
     }
   }
   if (input.main.state === "loaded") {
@@ -828,6 +831,19 @@ function displayText(value: string): string {
   return sanitizeUntrustedText(value, { maxBytes: 80, multiline: false }).text;
 }
 
+/** Fixed ownership reason of a service whose recorded controller CLI no longer exists. */
+export const ORPHANED_CONTROLLER = "orphaned controller: the controller CLI it records no longer exists (its install or checkout was removed)";
+
+async function controllerMissing(controllerCliPath: string, canonicalPath: (path: string) => Promise<string>): Promise<boolean> {
+  if (!isAbsolute(controllerCliPath)) return false;
+  try {
+    await canonicalPath(controllerCliPath);
+    return false;
+  } catch (error) {
+    return (error as { code?: unknown }).code === "ENOENT";
+  }
+}
+
 async function classifyController(
   controllerCliPath: string,
   ownCli: string,
@@ -838,7 +854,7 @@ async function classifyController(
   try {
     canonical = await canonicalPath(controllerCliPath);
   } catch {
-    return { ownership: "unknown", reason: "the recorded controller CLI no longer exists" };
+    return { ownership: "unknown", reason: ORPHANED_CONTROLLER };
   }
   return canonical === ownCli
     ? { ownership: "owned", reason: "controlled by this install's CLI" }

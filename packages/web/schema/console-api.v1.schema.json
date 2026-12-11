@@ -12872,6 +12872,49 @@
         }
       ]
     },
+    "WebHostUpdateApplyReason": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "remedy": {
+          "type": "string"
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "displayName": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "displayName",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": false,
+      "description": "Why Apply is unavailable: a stable code and fixed public text, plus (for readiness blockers from the host's admission checks) the owner's next step and the services it names by opaque id, safe display name and fixed ownership reason. Never a path, launchd label or tool output."
+    },
     "WebHostUpdateApplyRequest": {
       "anyOf": [
         {
@@ -13391,6 +13434,27 @@
           "items": {
             "$ref": "#/definitions/WebHostUpdateServiceProgress"
           }
+        },
+        "failure": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "remedy": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "remedy"
+          ],
+          "additionalProperties": false,
+          "description": "A failed, interrupted or abandoned operation: its typed cause in fixed public text with the next step (never the journal's detail or tool output). Absent on older hosts and while active or succeeded."
         }
       },
       "required": [
@@ -13878,21 +13942,38 @@
             "reasons": {
               "type": "array",
               "items": {
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "message": {
-                    "type": "string"
-                  }
+                "$ref": "#/definitions/WebHostUpdateApplyReason"
+              },
+              "description": "Every independent reason Apply is unavailable (older hosts send at most one, without remedy or services)."
+            },
+            "unverified": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "`first-move` only: the move is a candidate, not a verified update; these fixed texts say what is checked only once it runs."
+            },
+            "buildTool": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "host",
+                    "private",
+                    "install"
+                  ]
                 },
-                "required": [
-                  "code",
-                  "message"
-                ],
-                "additionalProperties": false
-              }
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "version"
+              ],
+              "additionalProperties": false,
+              "description": "`update` only: which pnpm the build would run, when the host knows it locally."
             },
             "mode": {
               "type": "string",

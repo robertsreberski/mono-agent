@@ -5,7 +5,8 @@ import { readApplyJournal } from "./apply-journal.js";
 import { readUpdateHoldRecord } from "./apply-hold.js";
 import type { ApplyPlanService } from "./apply-plan.js";
 import { defaultGuiDomain, runApplyPreflight } from "./apply-preflight.js";
-import type { ApplyPreflightInput, ApplyPreflightResult, ApplyRefusal, ApplyRefusalCode, ApplyRestartForecast } from "./apply-preflight.js";
+import { inventoryRefusal } from "./apply-preflight.js";
+import type { ApplyPreflightInput, ApplyPreflightResult, ApplyRefusal, ApplyRefusalCode, ApplyRestartForecast, StrictInventoryOutcome } from "./apply-preflight.js";
 import { resolveGitExecutable } from "./git.js";
 import { HANDOFF_PLAN_SCHEMA, handoffTransferOrder, MIN_FREE_HANDOFF_BYTES } from "./handoff-plan.js";
 import type { HandoffPlan } from "./handoff-plan.js";
@@ -13,7 +14,7 @@ import { fixtureEndpointRefusal } from "./fixture-checkout.js";
 import { classifySourceLocation, DISCARD_SPACE_HINT, reservationPaths } from "./handoff-reservation.js";
 import { handoffEndpoint, resolveHandoffTips } from "./handoff-tips.js";
 import type { DetectedInstall } from "./install.js";
-import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
+import { collectUpdateInventory } from "./inventory.js";
 import { detectInstall, effectiveInstall } from "./install.js";
 import { managedClonePaths } from "./managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths } from "./policy.js";
@@ -99,62 +100,12 @@ export async function runHandoffPreflight(
     refusals.push(refusal("handoff-requires-all", "Run `mono-agent update` without --agent or --console."));
   }
 
-  // No conflicting operation: an unfinished move must be resumed, nothing else may start.
-  const journal = await readApplyJournal(paths);
-  if (journal.kind === "invalid") refusals.push({ code: "apply-journal-unreadable", message: `The apply journal is unreadable (${journal.detail}).` });
-  else if (journal.kind === "valid" && journal.journal.state === "resumable") refusals.push(refusal("handoff-recovery-required"));
-  else if (journal.kind === "valid" && journal.journal.state !== "terminal") {
-    refusals.push({ code: "apply-operation-pending", message: `Update apply operation ${journal.journal.operationId} has not finished; check \`mono-agent update status\`.` });
-  }
-  const hold = await readUpdateHoldRecord(paths);
-  if (hold.kind !== "absent") refusals.push({ code: "apply-hold-present", message: "An earlier update apply hold is present; check `mono-agent update status`." });
-
-  // Legacy-only leftovers can be relocated, but only confirmed admission writes them.
-  let home: string | undefined;
-  try {
-    await ensurePrivateUpdatesDirectory(paths);
-    home = await realpath(env.homeDir);
-    if ((await classifySourceLocation(reservationPaths(home))).kind === "blocked") {
-      refusals.push(refusal("managed-clone-path-unsafe", "~/.mono-agent/updates/source is occupied or unreadable. Inspect it and move it aside first."));
-    }
-  } catch {
-    refusals.push(refusal("managed-clone-path-unsafe", "The update state directory is not a private directory chain."));
-  }
-
-  // The exact owned cohort, by the npm CLI. npm helpers are exempt from the
-  // source-guard capability (their source is never rewritten), not from
-  // strict ownership, cohort re-proof or lifecycle locking.
-  let roster: { cohort: ApplyPlanService[]; managedElsewhere: string[]; notRunning: string[] } | undefined;
-  try {
-    const inventory = await collectUpdateInventory(install.cliPath, {
-      ...env.inventory, platform: env.platform, homeDir: env.homeDir, uid: env.uid, launchctl: env.launchctl,
-      includeHelperCapabilities: true, strict: true, ...(env.signal === undefined ? {} : { signal: env.signal }),
-    });
-    roster = handoffRoster(inventory);
-  } catch (error) {
-    refusals.push({ code: "inventory-incomplete", message: error instanceof StrictInventoryRefusal
-      ? `${error.message} The move needs a complete roster.` : "The launchd roster could not be read completely; retry shortly.",
-    ...(error instanceof StrictInventoryRefusal ? { services: error.services.map((service) => service.label) } : {}) });
-  }
-
-  // 4 GiB on the home volume (the clone, its fetch, state and one runtime closure all live there).
-  try {
-    const stats = await (input.freeBytes ?? (async (path: string) => {
-      const measured = await statfs(path);
-      return { device: "", free: measured.bavail * measured.bsize };
-    }))(paths.directory);
-    if (stats.free < MIN_FREE_HANDOFF_BYTES) {
-      refusals.push({ code: "disk-space-low", message: `The home volume has ${(stats.free / 1024 ** 3).toFixed(1)} GiB free; the move needs at least 4.0 GiB. ${DISCARD_SPACE_HINT}` });
-    }
-  } catch {
-    refusals.push({ code: "disk-space-low", message: "Free disk space could not be measured." });
-  }
+  const host = await collectHandoffHostChecks(input, install);
+  refusals.push(...host.refusals);
+  const { roster, home } = host;
 
   const git = env.git;
-  if (git === undefined) {
-    refusals.push({ code: "git-unavailable", message: "No trusted git executable was found." });
-    return { kind: "refused", refusals };
-  }
+  if (git === undefined) return { kind: "refused", refusals };
   // Under the fixture seam, only a fixture-local upstream is ever asked or fetched.
   const outsideFixture = await fixtureEndpointRefusal(handoffEndpoint(policy.trustedUpstreams)?.url ?? "", git);
   if (outsideFixture !== undefined) {
@@ -184,6 +135,74 @@ export async function runHandoffPreflight(
   };
   // Every owned running member moves (a controller move, even on the same build).
   return { kind: "handoff", plan, restart: handoffTransferOrder(plan).map((service) => service.label), onTarget: [] };
+}
+
+/**
+ * The move's read-only host checks, shared by admission and `update status`:
+ * no unfinished operation or hold, a free clone location, the strict owned
+ * roster, 4 GiB free and git. `strictInventory` supplies an already
+ * collected strict roster; `reconcilable` (status only) says launchd proves
+ * the last updater ended, so what it left is reconciled by the next
+ * admission. `readOnly` (status only) never creates the update state
+ * directory; status reports the clone location itself.
+ */
+export async function collectHandoffHostChecks(
+  input: Pick<ApplyPreflightInput, "env" | "freeBytes">,
+  install: DetectedInstall,
+  options: { readonly strictInventory?: StrictInventoryOutcome; readonly reconcilable?: boolean; readonly readOnly?: boolean } = {},
+): Promise<{ readonly refusals: readonly ApplyRefusal[]; readonly roster?: ReturnType<typeof handoffRoster>; readonly home?: string }> {
+  const { env } = input;
+  const refusals: ApplyRefusal[] = [];
+  const paths = updatePaths(env.homeDir);
+  // No conflicting operation: an unfinished move must be resumed, nothing else may start.
+  const journal = await readApplyJournal(paths);
+  if (journal.kind === "invalid") refusals.push({ code: "apply-journal-unreadable", message: `The apply journal is unreadable (${journal.detail}).` });
+  else if (journal.kind === "valid" && journal.journal.state === "resumable") refusals.push(refusal("handoff-recovery-required"));
+  else if (journal.kind === "valid" && journal.journal.state !== "terminal" && options.reconcilable !== true) {
+    refusals.push({ code: "apply-operation-pending", message: `Update apply operation ${journal.journal.operationId} has not finished; check \`mono-agent update status\`.` });
+  }
+  const hold = await readUpdateHoldRecord(paths);
+  if (hold.kind === "unreadable" || (hold.kind !== "absent" && options.reconcilable !== true)) {
+    refusals.push({ code: "apply-hold-present", message: "An earlier update apply hold is present; check `mono-agent update status`." });
+  }
+
+  // Legacy-only leftovers can be relocated, but only confirmed admission writes them.
+  let home: string | undefined;
+  try {
+    if (options.readOnly !== true) await ensurePrivateUpdatesDirectory(paths);
+    home = await realpath(env.homeDir);
+    if (options.readOnly !== true && (await classifySourceLocation(reservationPaths(home))).kind === "blocked") {
+      refusals.push(refusal("managed-clone-path-unsafe", "~/.mono-agent/updates/source is occupied or unreadable. Inspect it and move it aside first."));
+    }
+  } catch {
+    refusals.push(refusal("managed-clone-path-unsafe", "The update state directory is not a private directory chain."));
+  }
+
+  // The exact owned cohort, by the npm CLI. npm helpers are exempt from the
+  // source-guard capability (their source is never rewritten), not from
+  // strict ownership, cohort re-proof or lifecycle locking.
+  let roster: ReturnType<typeof handoffRoster> | undefined;
+  const strict = options.strictInventory ?? await collectUpdateInventory(install.cliPath, {
+    ...env.inventory, platform: env.platform, homeDir: env.homeDir, uid: env.uid, launchctl: env.launchctl,
+    includeHelperCapabilities: true, strict: true, ...(env.signal === undefined ? {} : { signal: env.signal }),
+  }).then((inventory): StrictInventoryOutcome => ({ kind: "ok", inventory }), (error: unknown): StrictInventoryOutcome => ({ kind: "failed", error }));
+  if (strict.kind === "ok") roster = handoffRoster(strict.inventory);
+  else refusals.push(inventoryRefusal(strict.error, "The move needs a complete roster."));
+
+  // 4 GiB on the home volume (the clone, its fetch, state and one runtime closure all live there).
+  try {
+    const stats = await (input.freeBytes ?? (async (path: string) => {
+      const measured = await statfs(path);
+      return { device: "", free: measured.bavail * measured.bsize };
+    }))(options.readOnly === true ? env.homeDir : paths.directory);
+    if (stats.free < MIN_FREE_HANDOFF_BYTES) {
+      refusals.push({ code: "disk-space-low", message: `The home volume has ${(stats.free / 1024 ** 3).toFixed(1)} GiB free; the move needs at least 4.0 GiB. ${DISCARD_SPACE_HINT}` });
+    }
+  } catch {
+    refusals.push({ code: "disk-space-low", message: "Free disk space could not be measured." });
+  }
+  if (env.git === undefined) refusals.push({ code: "git-unavailable", message: "No trusted git executable was found." });
+  return { refusals, ...(roster === undefined ? {} : { roster }), ...(home === undefined ? {} : { home }) };
 }
 
 /** The strict roster, keeping capability-unproven npm helpers in the cohort. */

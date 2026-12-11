@@ -241,9 +241,42 @@ export interface UpdateRollout {
   };
 }
 
+/** A service a readiness blocker names: opaque id, safe display name and its fixed, path-free reason. */
+export interface UpdateBlockerService {
+  readonly id: string;
+  readonly displayName: string;
+  readonly reason: string;
+}
+
+/**
+ * Why Apply is not available (HTTP-safe): a stable code, fixed public text,
+ * and, for readiness blockers, the owner's next step and the services it
+ * names. Never a path, launchd label or tool output.
+ */
+export interface UpdateApplyReason {
+  readonly code: string;
+  readonly message: string;
+  readonly remedy?: string;
+  readonly services?: readonly UpdateBlockerService[];
+}
+
+/** Which pnpm a build would run (never a path): a compatible host pnpm, the verified private copy, or one the updater will install. */
+export interface UpdateBuildTool {
+  readonly source: "host" | "private" | "install";
+  readonly version: string;
+}
+
 export interface UpdateApplyAvailability {
   readonly available: boolean;
-  readonly reasons: readonly { readonly code: string; readonly message: string }[];
+  /** Every independent reason, not just the first. */
+  readonly reasons: readonly UpdateApplyReason[];
+  /**
+   * `first-move` only: the move is offered as a candidate; these fixed texts
+   * say what is verified only once it runs (after cloning).
+   */
+  readonly unverified?: readonly string[];
+  /** In-place updates: which pnpm the build would run, when it is known locally. */
+  readonly buildTool?: UpdateBuildTool;
   /**
    * What Apply does on this install: `update` in place (a checkout),
    * `first-move` (an npm host on nightly: move every owned running service
@@ -328,7 +361,29 @@ export interface HostUpdateDetail {
   };
   /** Diagnostic text of the cached error (may name paths or git output). */
   readonly lastErrorDetail?: string;
+  /**
+   * CLI-only readiness (`update status` with readiness): every blocker the
+   * read-only admission checks found, with its local detail and the labels
+   * and ownership reasons of the services it names.
+   */
+  readonly readiness?: UpdateReadinessDetail;
   readonly services: readonly UpdateServiceDetail[];
+}
+
+/** One readiness blocker for the CLI (may name paths and labels). */
+export interface UpdateReadinessBlocker {
+  readonly code: string;
+  readonly message: string;
+  readonly remedy: string;
+  readonly services?: readonly { readonly label: string; readonly displayName: string; readonly reason: string }[];
+}
+
+export interface UpdateReadinessDetail {
+  /** `ready`: no blocker found; `candidate`: a first move with no blocker (some checks only run after cloning). */
+  readonly state: "ready" | "candidate" | "blocked" | "not-assessed";
+  readonly blockers: readonly UpdateReadinessBlocker[];
+  readonly buildTool?: UpdateBuildTool;
+  readonly unverified?: readonly string[];
 }
 
 export interface HostUpdateReport {

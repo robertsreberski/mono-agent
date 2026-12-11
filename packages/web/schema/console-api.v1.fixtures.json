@@ -2843,6 +2843,270 @@
       }
     },
     {
+      "name": "host-update-readiness-blocked",
+      "type": "ApiHostUpdate",
+      "value": {
+        "update": {
+          "state": "ready",
+          "status": {
+            "channel": "nightly",
+            "channelSource": "default",
+            "enrollment": "default",
+            "install": {
+              "sourceKind": "existing-checkout",
+              "packageVersion": "1.2.3",
+              "build": {
+                "state": "attested",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "sourceState": "clean",
+                "completedAt": "2030-01-02T12:00:00.000Z"
+              }
+            },
+            "target": {
+              "channel": "nightly",
+              "ref": "main",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd"
+            },
+            "relation": "behind",
+            "availability": {
+              "state": "available"
+            },
+            "changes": {
+              "kind": "commits",
+              "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "to": "dddddddddddddddddddddddddddddddddddddddd",
+              "total": 2,
+              "truncated": false,
+              "commits": [
+                {
+                  "commit": "dddddddddddddddddddddddddddddddddddddddd",
+                  "subject": "feat: fictional example change"
+                },
+                {
+                  "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "subject": "fix: another example"
+                }
+              ]
+            },
+            "rollout": {
+              "targetBuilt": false,
+              "restart": {
+                "state": "target_not_built",
+                "ownedRunning": 1,
+                "onTarget": 0,
+                "needsRestart": 0,
+                "unknown": 0
+              }
+            },
+            "inventory": "launchd",
+            "services": [
+              {
+                "id": "svc_0123456789abcdef",
+                "kind": "agent",
+                "displayName": "atlas",
+                "ownership": "owned",
+                "ownershipEvidence": "loaded",
+                "ownershipReason": "controlled by this install's CLI (verified against the loaded definitions)",
+                "loaded": true,
+                "needsRestart": false,
+                "runningBuild": {
+                  "state": "known",
+                  "version": "1.2.3",
+                  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "sourceState": "clean",
+                  "matchesInstall": true,
+                  "matchesTarget": false
+                }
+              },
+              {
+                "id": "svc_fedcba9876543210",
+                "kind": "agent",
+                "displayName": "beacon",
+                "ownership": "managed-elsewhere",
+                "ownershipEvidence": "on-disk",
+                "ownershipReason": "controlled by a different mono-agent install (recorded on disk; not loaded)",
+                "loaded": false,
+                "needsRestart": false,
+                "runningBuild": {
+                  "state": "unknown",
+                  "reason": "not_running"
+                }
+              }
+            ],
+            "lastCheckedAt": "2030-01-02T12:00:00.000Z",
+            "lastAttemptAt": "2030-01-02T12:00:00.000Z",
+            "stale": false,
+            "staleReason": null,
+            "error": null,
+            "autoCheck": true,
+            "allowConsoleApply": true,
+            "apply": {
+              "available": false,
+              "mode": "update",
+              "buildTool": {
+                "source": "install",
+                "version": "11.18.0"
+              },
+              "reasons": [
+                {
+                  "code": "inventory_incomplete",
+                  "message": "The host could not verify the full service roster.",
+                  "remedy": "Adopt or stop each listed service, then check again.",
+                  "services": [
+                    {
+                      "id": "svc_0000000000000009",
+                      "displayName": "Example agent",
+                      "reason": "orphaned controller: the controller CLI it records no longer exists (its install or checkout was removed)"
+                    }
+                  ]
+                },
+                {
+                  "code": "checkout_dirty",
+                  "message": "The source checkout has local changes.",
+                  "remedy": "Commit, stash or remove them on the host (ignored files are fine), then check again."
+                }
+              ]
+            }
+          }
+        },
+        "checking": false
+      }
+    },
+    {
+      "name": "host-update-first-move-candidate",
+      "type": "ApiHostUpdate",
+      "value": {
+        "update": {
+          "state": "ready",
+          "status": {
+            "channel": "nightly",
+            "channelSource": "policy",
+            "enrollment": "enrolled",
+            "install": {
+              "sourceKind": "npm-install",
+              "packageVersion": "1.2.3",
+              "build": {
+                "state": "not-applicable"
+              }
+            },
+            "target": {
+              "channel": "nightly",
+              "ref": "main",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd"
+            },
+            "relation": "unknown",
+            "availability": {
+              "state": "unknown",
+              "reason": "handoff_candidate",
+              "message": "origin/main is the candidate for moving this npm installation to the managed clone; its history is verified when the move runs."
+            },
+            "changes": {
+              "kind": "commits",
+              "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "to": "dddddddddddddddddddddddddddddddddddddddd",
+              "total": 2,
+              "truncated": false,
+              "commits": [
+                {
+                  "commit": "dddddddddddddddddddddddddddddddddddddddd",
+                  "subject": "feat: fictional example change"
+                },
+                {
+                  "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "subject": "fix: another example"
+                }
+              ]
+            },
+            "rollout": {
+              "targetBuilt": false,
+              "restart": {
+                "state": "target_not_built",
+                "ownedRunning": 1,
+                "onTarget": 0,
+                "needsRestart": 0,
+                "unknown": 0
+              }
+            },
+            "inventory": "launchd",
+            "services": [
+              {
+                "id": "svc_0123456789abcdef",
+                "kind": "agent",
+                "displayName": "atlas",
+                "ownership": "owned",
+                "ownershipEvidence": "loaded",
+                "ownershipReason": "controlled by this install's CLI (verified against the loaded definitions)",
+                "loaded": true,
+                "needsRestart": false,
+                "runningBuild": {
+                  "state": "known",
+                  "version": "1.2.3",
+                  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "sourceState": "clean",
+                  "matchesInstall": true,
+                  "matchesTarget": false
+                }
+              },
+              {
+                "id": "svc_fedcba9876543210",
+                "kind": "agent",
+                "displayName": "beacon",
+                "ownership": "managed-elsewhere",
+                "ownershipEvidence": "on-disk",
+                "ownershipReason": "controlled by a different mono-agent install (recorded on disk; not loaded)",
+                "loaded": false,
+                "needsRestart": false,
+                "runningBuild": {
+                  "state": "unknown",
+                  "reason": "not_running"
+                }
+              }
+            ],
+            "lastCheckedAt": "2030-01-02T12:00:00.000Z",
+            "lastAttemptAt": "2030-01-02T12:00:00.000Z",
+            "stale": false,
+            "staleReason": null,
+            "error": null,
+            "autoCheck": true,
+            "allowConsoleApply": true,
+            "apply": {
+              "available": true,
+              "reasons": [],
+              "mode": "first-move",
+              "unverified": [
+                "The pnpm the target pins, and whether a compatible host pnpm exists or the updater must install it (known only after cloning)."
+              ]
+            }
+          }
+        },
+        "checking": false
+      }
+    },
+    {
+      "name": "host-update-move-failed-cause",
+      "type": "ApiHostUpdateOperation",
+      "value": {
+        "operation": {
+          "operationId": "op-0000000000000004",
+          "kind": "move",
+          "revision": "2030-01-02T12:00:00.000Z#9",
+          "target": {
+            "channel": "nightly",
+            "commit": "dddddddddddddddddddddddddddddddddddddddd"
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "stage": "creating-clone",
+          "result": "failed",
+          "services": [],
+          "failure": {
+            "code": "build_tool_unavailable",
+            "message": "No usable pnpm was available for the build, and the updater could not install one.",
+            "remedy": "Run mono-agent update status on the host to see what is missing, provide it, then move again."
+          }
+        }
+      }
+    },
+    {
       "name": "host-update-unsupported",
       "type": "ApiHostUpdate",
       "value": {

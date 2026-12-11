@@ -7,8 +7,8 @@ import { api, ApiError } from "../../api";
 import { resetHostUpdateState } from "../../host-update";
 import { NotificationsProvider } from "../../notifications";
 import {
-  applyAvailable, applyCurrent, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, firstMove, moveInterrupted, moveSucceeded, npmStable,
-  resumeMove, stableNotes, upToDate, view,
+  applyAvailable, applyCurrent, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, firstMove, firstMoveBlocked, firstMoveCandidate,
+  moveInterrupted, moveSucceeded, npmStable, readinessBlocked, resumeMove, stableNotes, upToDate, view,
 } from "../../test/host-update-fixtures";
 import type { HostUpdateOperation, HostUpdateStatus } from "../../types";
 import { AgentSettingsScreen } from "../agent-settings/AgentSettingsScreen";
@@ -310,7 +310,7 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
     render(<UpdatesPreview layout={layout} productionSettings />);
     const move = page.getByRole("button", { name: "Move to managed clone", exact: true });
     await expect.element(move).toBeEnabled();
-    expect(screen.getByRole("heading", { name: "Nightly available through the managed clone" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Nightly move candidate" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "Update atlas" })).toBeNull();
     await capture("first-move-offer", screen.getByText(/Nightly runs from a managed clone of the trusted source/u));
     await move.click();
@@ -375,5 +375,72 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
     const npm = screen.getByText("npm install -g @mono-agent/app@latest");
     expect(screen.queryByRole("button", { name: /Move to managed clone|Update all/u })).toBeNull();
     await capture("npm-stable-check-only", npm.closest("p")!);
+  }, 30_000,
+);
+
+/**
+ * Readiness (synthetic states, fictional services): every blocker with the
+ * services it names and its next step, a first move as a candidate with what
+ * stays unverified, and a ready update. Both panels: the standalone Updates
+ * view and the Settings → Console → Updates leaf.
+ */
+it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
+  "shows readiness before Update or Move in both update panels (%ipx)", async (width, height, layout) => {
+    await page.viewport(width, height);
+    await commands.emulateColorScheme("light");
+    await commands.emulateReducedMotion("reduce");
+    vi.spyOn(api, "managedSettingsStatus").mockResolvedValue(null);
+    vi.spyOn(api, "hostUpdateOperation").mockResolvedValue({ operation: null });
+    const status = vi.spyOn(api, "hostUpdate");
+    const show = async (state: HostUpdateStatus, productionSettings: boolean) => {
+      cleanup();
+      resetHostUpdateState();
+      status.mockResolvedValue(view(state));
+      render(<UpdatesPreview layout={layout} productionSettings={productionSettings} />);
+    };
+    const capture = async (name: string, focus: Element) => {
+      focus.scrollIntoView({ block: "start" });
+      const pane = document.querySelector<HTMLElement>(".host-update-pane")!;
+      expect(pane.scrollWidth).toBeLessThanOrEqual(pane.clientWidth);
+      for (const element of document.querySelectorAll<HTMLElement>(".host-update-blocker, .host-update-summary")) {
+        expect(element.getBoundingClientRect().right).toBeLessThanOrEqual(width);
+      }
+      if (screenshots) await page.screenshot({ path: `${screenshots}/readiness-${name}-${width}.png` });
+    };
+    for (const productionSettings of [false, true]) {
+      // 1. Several blockers at once: each names its services and the next step; no Update.
+      await show(readinessBlocked, productionSettings);
+      expect(await screen.findByRole("heading", { name: "Update blocked" })).toBeVisible();
+      const blockers = screen.getByRole("region", { name: "Before updating" });
+      for (const reason of readinessBlocked.apply.reasons) {
+        expect(within(blockers).getByText(reason.message)).toBeVisible();
+        expect(within(blockers).getByText(`Next: ${reason.remedy!}`)).toBeVisible();
+      }
+      expect(within(blockers).getByText("comet")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Update all" })).toBeNull();
+      if (productionSettings) await capture("multiple-blockers", screen.getByRole("heading", { name: "Update blocked" }));
+
+      // 2. The move blocked by an orphaned controller and an occupied location.
+      await show(firstMoveBlocked, productionSettings);
+      expect(await screen.findByRole("heading", { name: "Move blocked" })).toBeVisible();
+      expect(within(screen.getByRole("region", { name: "Before the move can start" })).getByText("The host could not verify the full service roster.")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Move to managed clone" })).toBeNull();
+      if (productionSettings) await capture("first-move-blocked", screen.getByRole("heading", { name: "Move blocked" }));
+
+      // 3. A first move with no blocker: a candidate, with what is verified only when it runs.
+      await show(firstMoveCandidate, productionSettings);
+      expect(await screen.findByRole("heading", { name: "Nightly move candidate" })).toBeVisible();
+      expect(screen.getByRole("region", { name: "Checked only when the move runs" })).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Move to managed clone", exact: true })).toBeEnabled();
+      if (productionSettings) await capture("first-move-candidate", screen.getByRole("heading", { name: "Nightly move candidate" }));
+
+      // 4. Ready: no blocker, the build tool known, Update all enabled.
+      await show({ ...applyAvailable, apply: { ...applyAvailable.apply, mode: "update", buildTool: { source: "private", version: "11.18.0" } } }, productionSettings);
+      expect(await screen.findByRole("heading", { name: "Update available" })).toBeVisible();
+      expect(screen.getByText("pnpm 11.18.0 (the updater's verified copy)")).toBeVisible();
+      expect(screen.queryByRole("region", { name: "Before updating" })).toBeNull();
+      await expect.element(page.getByRole("button", { name: "Update all", exact: true })).toBeEnabled();
+      if (productionSettings) await capture("ready", screen.getByRole("heading", { name: "Update available" }));
+    }
   }, 30_000,
 );

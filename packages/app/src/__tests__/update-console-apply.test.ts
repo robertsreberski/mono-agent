@@ -235,6 +235,47 @@ describe("console update admission", () => {
     expect(f.materialize).not.toHaveBeenCalled();
   });
 
+  it("refuses a stale confirmation: blockers that appeared after the snapshot are all named in fixed text, never their detail", async () => {
+    const f = await fixture();
+    // The snapshot the browser confirmed said available; by admission the host has two new blockers.
+    f.preflight.mockResolvedValue({ kind: "refused", refusals: [
+      { code: "checkout-dirty", message: "untracked /home/example/checkout/notes.txt" },
+      { code: "inventory-incomplete", message: "Some mono-agent services have unknown ownership.", services: [label], serviceReasons: [{ label, reason: "orphaned controller" }] },
+      { code: "pnpm-version-mismatch", message: "pnpm 12.0.0 at /opt/example/bin/pnpm" },
+    ] });
+    const result = await applyFromConsole(f.reverify, input, f);
+    expect(result).toMatchObject({ result: "refused", code: "update_preflight_refused" });
+    const message = (result as { message: string }).message;
+    for (const text of ["The source checkout has local changes.", "The host could not verify the full service roster.",
+      "No compatible pnpm is installed on the host, and the updater cannot install one."]) expect(message).toContain(text);
+    expect(JSON.stringify(result)).not.toMatch(/\/home\/example|\/opt\/example|com\.mono-agent|orphaned/u);
+    expect(f.materialize).not.toHaveBeenCalled();
+    expect(f.admit).not.toHaveBeenCalled();
+  });
+
+  it("projects a failed operation's typed cause in fixed text, never the journal's detail", async () => {
+    const f = await fixture();
+    const failed = (phase: ApplyJournal["phases"][number]): ApplyJournal => ({
+      ...f.journal, state: "terminal", updater: { label: UPDATER_LAUNCHD_LABEL },
+      phases: [...f.journal.phases, phase, { name: "terminal", at }],
+      outcome: { result: "failed", at, detail: "pnpm said https://morgan:PASSCANARY@registry.example.invalid/x" },
+    });
+    for (const [phase, code] of [
+      [{ name: "build:failed", at, detail: "install: pnpm install exited 1" }, "install_failed"],
+      [{ name: "build:failed", at, detail: "tools: npm could not download pnpm 11.20.0" }, "build_tool_unavailable"],
+      [{ name: "build:failed", at, detail: "verify-plan: the roster changed" }, "plan_changed"],
+      [{ name: "web:failed", at, detail: "the console did not come back" }, "update_failed"],
+    ] as const) {
+      await writeApplyJournal(f.paths, failed(phase));
+      const operation = await readConsoleApplyOperation(f.env);
+      expect(operation).toMatchObject({ result: "failed", failure: { code, message: expect.any(String), remedy: expect.any(String) } });
+      expect(JSON.stringify(operation)).not.toMatch(/PASSCANARY|morgan|registry\.example|exited 1|roster changed/u);
+    }
+    // Active or succeeded: no failure.
+    await writeApplyJournal(f.paths, f.journal);
+    expect(await readConsoleApplyOperation(f.env, async () => false)).not.toHaveProperty("failure");
+  });
+
   it.each([
     [".mono-agent-build.json", "The host's current build could not be verified. Run mono-agent update status on the host for details."],
     [BUILD_LOCK_FILENAME, "A build is running on the host, or an interrupted build left its lock. Wait for it to finish, then try again; if it persists, run mono-agent update on the host for recovery steps."],

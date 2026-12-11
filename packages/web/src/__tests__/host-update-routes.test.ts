@@ -78,6 +78,38 @@ describe("host update routes", () => {
     } finally { await server.stop(); }
   });
 
+  it("serves typed readiness reasons and an operation's typed cause as the adapter built them; older shapes stay valid", async () => {
+    const blocked: WebHostUpdateStatus = {
+      ...status, allowConsoleApply: true,
+      apply: {
+        available: false, mode: "first-move",
+        unverified: ["The target's history against the installed release (verified when the move starts)."],
+        reasons: [
+          { code: "inventory_incomplete", message: "The host could not verify the full service roster.", remedy: "Adopt or stop each listed service, then check again.",
+            services: [{ id: "svc_0000000000000009", displayName: "orbit", reason: "orphaned controller: the controller CLI it records no longer exists (its install or checkout was removed)" }] },
+          { code: "checkout_dirty", message: "The source checkout has local changes.", remedy: "Commit, stash or remove them on the host, then check again." },
+        ],
+      },
+    };
+    const operation = {
+      operationId: "op-0123456789abcdef", kind: "move" as const, target: { channel: "nightly" as const, commit: "b".repeat(40) }, updatedAt: at,
+      stage: "creating-clone" as const, result: "failed" as const, services: [],
+      failure: { code: "build_tool_unavailable", message: "No usable pnpm was available for the build, and the updater could not install one.", remedy: "Run mono-agent update status on the host." },
+    };
+    for (const update of [{ state: "ready", status: blocked }, { state: "ready", status }] as const) {
+      const adapter = { status: vi.fn(async () => update), check: vi.fn(async () => ({ update, checkError: null })), checking: vi.fn(() => false), operation: vi.fn(async () => operation) };
+      const { server, origin, url } = await serve(adapter);
+      try {
+        const read = await fetch(url, { headers: { "X-Mono-Agent-Web-Origin": origin } });
+        const body = await read.json();
+        expect(body).toEqual({ update, checking: false });
+        expect(JSON.stringify(body)).not.toMatch(/\/Users\/|\/home\/|com\.mono-agent|_authToken/u);
+        const progress = await fetch(`${url}/operation`, { headers: { "X-Mono-Agent-Web-Origin": origin } });
+        expect(await progress.json()).toEqual({ operation });
+      } finally { await server.stop(); }
+    }
+  });
+
   it("maps adapter failures to a fixed message and never leaks diagnostics", async () => {
     const secretPath = "/home/example/src/mono-agent/.git";
     const adapter: WebHostUpdateAdapter = {

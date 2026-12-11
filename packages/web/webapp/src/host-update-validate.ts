@@ -184,17 +184,41 @@ function status(value: unknown): DisplayUpdateStatus | undefined {
   };
 }
 
+const MAX_REASONS = 32;
+const MAX_REASON_SERVICES = 64;
+const MAX_TEXT = 600;
+const bounded = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+
 /**
  * Apply availability. A resume needs no console opt-in check here (the host
- * decides); an unknown mode degrades to "not available".
+ * decides); an unknown mode degrades to "not available". Reasons from older
+ * hosts carry only a code and message; newer ones may add a remedy and the
+ * services they name (opaque id, display name, reason), all rendered as text.
  */
 function applyState(value: Json): DisplayUpdateStatus["apply"] {
   const apply = isObject(value.apply) ? value.apply : undefined;
   const reasons = apply !== undefined && Array.isArray(apply.reasons)
-    ? apply.reasons.filter((reason): reason is { code: string; message: string } =>
-      isObject(reason) && isString(reason.code) && isString(reason.message)).map((reason) => ({ code: reason.code, message: reason.message }))
+    ? (apply.reasons as readonly unknown[]).slice(0, MAX_REASONS).flatMap((reason) => {
+      if (!isObject(reason) || !isString(reason.code) || !isString(reason.message)) return [];
+      const services = Array.isArray(reason.services) ? (reason.services as readonly unknown[]).slice(0, MAX_REASON_SERVICES)
+        .filter((entry): entry is { id: string; displayName: string; reason: string } => isObject(entry) && isString(entry.id)
+          && /^svc_[0-9a-f]{16}$/u.test(entry.id) && isString(entry.displayName) && isString(entry.reason))
+        .map((entry) => ({ id: entry.id, displayName: bounded(entry.displayName, 80), reason: bounded(entry.reason, 240) })) : [];
+      return [{
+        code: reason.code, message: reason.message,
+        ...(isString(reason.remedy) ? { remedy: bounded(reason.remedy, MAX_TEXT) } : {}),
+        ...(services.length === 0 ? {} : { services }),
+      }];
+    })
     : [];
   const mode = apply?.mode === undefined ? undefined : pick(["update", "first-move", "resume", "unknown"], apply.mode, "unknown");
+  // A first move is a candidate: what it verifies only when it runs (fixed host text, shown as text).
+  const unverified = mode === "first-move" && Array.isArray(apply?.unverified)
+    ? (apply.unverified as readonly unknown[]).slice(0, 8).filter(isString).map((item) => bounded(item, MAX_TEXT)) : [];
+  const tool = apply?.buildTool;
+  const source = isObject(tool) ? pick(["host", "private", "install", "unknown"], tool.source, "unknown") : "unknown";
+  const buildTool = isObject(tool) && source !== "unknown" && isString(tool.version) && /^\d+\.\d+\.\d+$/u.test(tool.version)
+    ? { source, version: tool.version } : undefined;
   const resume = apply?.resumeTarget;
   const resumeTarget = isObject(resume) && operationId(resume.operationId) && commitSha(resume.commit) && isString(resume.revision)
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z#\d{1,4}$/u.test(resume.revision)
@@ -203,6 +227,8 @@ function applyState(value: Json): DisplayUpdateStatus["apply"] {
   const available = optedIn && apply?.available === true && mode !== "unknown" && (mode !== "resume" || resumeTarget !== undefined);
   return {
     available, reasons,
+    ...(unverified.length === 0 ? {} : { unverified }),
+    ...(buildTool === undefined ? {} : { buildTool }),
     ...(mode === undefined || mode === "unknown" ? {} : { mode }),
     ...(mode === "resume" && resumeTarget !== undefined ? { resumeTarget } : {}),
   };
@@ -286,6 +312,9 @@ export function parseHostUpdateOperation(value: unknown): DisplayUpdateOperation
     ...(isString(op.revision) && op.revision.length <= 128 ? { revision: op.revision } : {}),
     ...(retries.length === 0 ? {} : { retryServiceIds: retries }),
     ...(typeof op.recoveryRequired === "boolean" ? { recoveryRequired: op.recoveryRequired } : {}),
+    // A typed cause of a failed or interrupted operation (fixed host text); older hosts omit it.
+    ...(isObject(op.failure) && isString(op.failure.code) && isString(op.failure.message) && isString(op.failure.remedy)
+      ? { failure: { code: op.failure.code, message: bounded(op.failure.message, MAX_TEXT), remedy: bounded(op.failure.remedy, MAX_TEXT) } } : {}),
     target: { channel: op.target.channel, commit: op.target.commit, ...(isString(op.target.version) ? { version: op.target.version } : {}) },
   };
 }

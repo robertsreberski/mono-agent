@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildChildEnvironment, reproveApplyPlan, runApplyBuild, runPlannedApply } from "../service/update/apply-build.js";
 import type { ApplyBuildDeps, BuildCommandRunner } from "../service/update/apply-build.js";
 import { clearUpdateHold, readUpdateHoldRecord } from "../service/update/apply-hold.js";
-import { APPLY_JOURNAL_SCHEMA, buildFailureEffect, buildFailureRecovery, readApplyJournal, writeApplyJournal } from "../service/update/apply-journal.js";
+import { APPLY_JOURNAL_SCHEMA, buildFailureEffect, buildFailureRecovery, readApplyJournal, summarizeApplyJournal, writeApplyJournal } from "../service/update/apply-journal.js";
+import { renderApplyOperation } from "../cli/commands/update-command.js";
+import { CANARY_OUTPUT, expectNoCanary } from "./fixtures/credential-canaries.js";
 import { mutateApplyJournalLocked } from "../service/update/apply-updater.js";
 import { inspectMaintenanceSource } from "../service/update/maintenance-source.js";
 import { acquireFilesystemLifecycleLock } from "../service/launchd/launchd-lifecycle-lock.js";
@@ -307,6 +309,41 @@ describe("in-place build — the updater's private pnpm", () => {
     expect(restarted).toBe(false);
     expect(f.git(f.checkout, "rev-parse", "HEAD")).toBe(before);
     expect((await readUpdateHoldRecord(updatePaths(f.home))).kind).toBe("absent");
+  });
+
+  it("keeps npm's provisioning output and pnpm's install output out of every sink (credential canaries)", async () => {
+    const f = fixture = track(createUpdateFixture());
+    f.writePolicy();
+    f.writeMarker(f.git(f.checkout, "rev-parse", "HEAD"));
+    f.publish("feat: newer pnpm", { "package.json": pinnedManifest });
+    const node = runtimeNode(f, true);
+    const base = await planFor(f);
+    // 1. npm (pnpm provisioning) prints credentials and fails.
+    const npmPlan: ApplyPlan = { ...base, tools: { node, git: base.tools.git, pnpmVersion: pin.version, pnpm: [node, privatePnpmDirectory(updatePaths(f.home), pin)] } };
+    const npmNotes: string[] = [];
+    const npmRun = deps(f, npmPlan, { calls: [] }, {
+      run: async () => ({ code: 1, ...CANARY_OUTPUT, timedOut: false, truncated: false }),
+      note: (message) => { npmNotes.push(message); },
+    });
+    const npmFinal = await runPlannedApply(npmRun);
+    expect(npmFinal.outcome).toMatchObject({ result: "failed", detail: expect.stringContaining("npm could not download pnpm 11.20.0 (npm pack exited 1)") });
+    const npmSummary = summarizeApplyJournal({ kind: "valid", journal: npmFinal });
+    expectNoCanary({ journal: npmFinal, summary: npmSummary, cli: renderApplyOperation(npmSummary) }, npmNotes);
+    await clearUpdateHold(updatePaths(f.home), "op-0123456789");
+
+    // 2. pnpm install prints credentials (its tail cut inside a URL) and fails.
+    const installNotes: string[] = [];
+    const installRun = deps(f, { ...base, tools: { ...base.tools, pnpmVersion: pin.version } }, { calls: [] }, {
+      run: async (argv) => (argv.includes("install")
+        ? { code: 1, stdout: `ord:PASSCANARY2@registry.example.invalid/x\n${CANARY_OUTPUT.stdout}`, stderr: CANARY_OUTPUT.stderr, timedOut: false, truncated: true }
+        : { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false }),
+      note: (message) => { installNotes.push(message); },
+    });
+    const installFinal = await runPlannedApply(installRun);
+    expect(installFinal.outcome).toMatchObject({ result: "failed", detail: expect.stringContaining("the install step failed: pnpm install exited 1") });
+    expect(installNotes.some((note) => note.startsWith("install: Progress: resolved 12"))).toBe(true);
+    const installSummary = summarizeApplyJournal({ kind: "valid", journal: installFinal });
+    expectNoCanary({ journal: installFinal, summary: installSummary, cli: renderApplyOperation(installSummary) }, installNotes);
   });
 
   it("re-proves the pinned hash, and a restart-only plan needs no pnpm", async () => {

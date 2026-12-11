@@ -5,6 +5,7 @@ import process from "node:process";
 import { appBuildStampRefusal } from "./app-build-stamp.js";
 import { fixtureCheckoutRefusal } from "./fixture-checkout.js";
 import { applyRetryLabels, readApplyJournal } from "./apply-journal.js";
+import type { ApplyJournalRead } from "./apply-journal.js";
 import { readUpdateHoldRecord } from "./apply-hold.js";
 import { APPLY_SELECT_EVERYTHING, selectedApplyRetryLabels, selectedCutoverServices } from "./apply-plan.js";
 import { restartOnlyTools } from "./apply-plan.js";
@@ -24,13 +25,15 @@ import type { UpstreamResolution } from "./check.js";
 import type { GitRunner } from "./git.js";
 import type { HostUpdateEnvironment } from "./host-update.js";
 import { detectInstall, effectiveInstall, isSourceCheckoutKind, readBuildAttestation } from "./install.js";
+import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
 import { managedCloneWorktreeRefusal } from "./managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
+import type { UpdatePaths, UpdatePolicy } from "./policy.js";
 import { parsePnpmPackageManager, privatePnpmDirectory, privatePnpmPinFromArgv, selectPnpm } from "./pnpm-toolchain.js";
 import type { HostPnpmProbe, PnpmPin } from "./pnpm-toolchain.js";
 import { enrolledInstallMismatch } from "./policy-binding.js";
-import type { UpdateInventory } from "./types.js";
+import type { BuildAttestation, UpdateChannel, UpdateInventory } from "./types.js";
 import { compareSemver, isExactSemver } from "./semver.js";
 import { APP_PACKAGE_NAME, DEFAULT_NPM_REGISTRY, DEFAULT_TRUSTED_UPSTREAMS } from "./upstream.js";
 
@@ -93,6 +96,8 @@ export interface ApplyRefusal {
   readonly message: string;
   /** Services the owner must act on (labels), when the refusal names any. */
   readonly services?: readonly string[];
+  /** The named services with their (fixed, path-free) ownership reason, when known. */
+  readonly serviceReasons?: readonly { readonly label: string; readonly reason: string }[];
 }
 
 export type ApplyPreflightResult =
@@ -180,120 +185,13 @@ const refusal = (code: ApplyRefusalCode, message: string, services?: readonly st
  * Collect every refusal (never stop at the first) or return the exact plan.
  */
 export async function runApplyPreflight(input: ApplyPreflightInput): Promise<ApplyPreflightResult> {
+  const host = await collectApplyHostChecks(input);
+  if (host.kind === "early") return { kind: "refused", refusals: host.refusals };
   const { env } = input;
-  const refusals: ApplyRefusal[] = [];
-  if (env.platform !== "darwin") {
-    return { kind: "refused", refusals: [refusal("unsupported-platform", "Applying updates is supported only for macOS launchd installs.")] };
-  }
-  if (!await (input.guiDomain ?? defaultGuiDomain)()) {
-    refusals.push(refusal("no-gui-domain", "Run apply from your logged-in macOS session (the launchd GUI domain is not available)."));
-  }
-  const git = env.git;
-  if (git === undefined) refusals.push(refusal("git-unavailable", "No trusted git executable was found."));
-  const paths = updatePaths(env.homeDir);
-  const policyRead = await readUpdatePolicy(paths);
-  // The checkout at the fixed path acts as the managed clone only under its clone enrollment.
-  const install = effectiveInstall(await detectInstall(env.packageRoot, git, { homeDir: env.homeDir }), policyRead);
-  if (!isSourceCheckoutKind(install.kind) || install.checkoutRoot === undefined) {
-    refusals.push(refusal("not-a-source-checkout", install.kind === "npm-install"
-      ? "This is an npm installation; it is updated by moving it to the managed clone (`mono-agent update` on nightly)."
-      : `This install cannot be updated in place: ${install.unsupportedReason ?? "unsupported layout"}.`));
-    return { kind: "refused", refusals };
-  }
-  const checkout = install.checkoutRoot;
-  // Under the fixture seam, nothing outside the fixture is fetched, built or enrolled.
-  const outsideFixture = await fixtureCheckoutRefusal(git, checkout);
-  if (outsideFixture !== undefined) {
-    refusals.push(refusal("not-a-source-checkout", outsideFixture));
-    return { kind: "refused", refusals };
-  }
-  const policy = policyRead.kind === "valid" ? policyRead.policy : undefined;
-  if (policy === undefined) {
-    refusals.push(refusal("policy-not-enrolled", policyRead.kind === "invalid"
-      ? `The update policy is invalid (${policyRead.detail}); repair or remove it before retrying.`
-      : "This install is not enrolled; choose a channel with `mono-agent update status --channel <stable|nightly>` first."));
-  } else if (policy.sourceKind !== install.kind || policy.checkoutPath !== checkout
-    || (policy.packageRoot !== undefined && policy.packageRoot !== install.packageRoot)
-    || (install.kind === "updater-managed-clone" && policy.packageRoot !== install.packageRoot)) {
-    refusals.push(refusal("policy-mismatch", await enrolledInstallMismatch(policy, install, paths)));
-  }
-  const channel = policy?.channel ?? "stable";
-
-  // Apply state: an existing hold or unfinished operation blocks a new one.
-  const hold = await readUpdateHoldRecord(paths);
-  if (hold.kind !== "absent") {
-    refusals.push(refusal("apply-hold-present", hold.kind === "unreadable"
-      ? "An update apply hold is present but unreadable; inspect ~/.mono-agent/updates/apply-hold.json."
-      : "An earlier update apply still holds the checkout; check `mono-agent update status` (a stuck hold is cleared by the next apply once its updater is proven ended)."));
-  }
-  const journal = await readApplyJournal(paths);
-  if (journal.kind === "invalid") refusals.push(refusal("apply-journal-unreadable", `The apply journal is unreadable (${journal.detail}).`));
-  else if (journal.kind === "valid" && journal.journal.state !== "terminal") {
-    refusals.push(refusal("apply-operation-pending", `Update apply operation ${journal.journal.operationId} has not finished; check \`mono-agent update status\`.`));
-  }
-
-  // Build lock and marker.
-  const lock = inspectBuildLock(checkout);
-  if (lock.state !== "absent") refusals.push(refusal("build-lock-present", describeBuildLock(lock)));
-  const attestation = (await readBuildAttestation(checkout)).attestation;
-
-  // Strict cohort.
-  let roster: ApplyRoster | undefined;
-  let inventoryServices: ForecastInput[] = [];
-  try {
-    const inventory = await collectUpdateInventory(install.cliPath, {
-      ...env.inventory,
-      platform: env.platform,
-      homeDir: env.homeDir,
-      uid: env.uid,
-      launchctl: env.launchctl,
-      includeHelperCapabilities: true,
-      strict: true,
-      ...(env.signal === undefined ? {} : { signal: env.signal }),
-    });
-    const assessed = applyRosterFromInventory(inventory);
-    roster = assessed.roster;
-    refusals.push(...assessed.refusals);
-    inventoryServices = inventory.services.map((service, index) => ({
-      label: inventory.details[index]!.label, kind: service.kind, ownership: service.ownership, loaded: service.loaded, runningBuild: service.runningBuild,
-    }));
-  } catch (error) {
-    if (error instanceof StrictInventoryRefusal) {
-      refusals.push(refusal("inventory-incomplete", `${error.message} Apply needs a complete roster.`, error.services.map((service) => service.label)));
-    } else {
-      refusals.push(refusal("inventory-incomplete", "The launchd roster could not be read completely; retry shortly."));
-    }
-  }
-
-  // Disk space.
-  const free = input.freeBytes ?? defaultFreeBytes;
-  try {
-    const [checkoutVolume, stateVolume] = await Promise.all([free(checkout), free(paths.home)]);
-    const sameVolume = checkoutVolume.device === stateVolume.device;
-    const needCheckout = MIN_FREE_CHECKOUT_BYTES + (sameVolume ? MIN_FREE_STATE_BYTES : 0);
-    if (checkoutVolume.free < needCheckout) {
-      refusals.push(refusal("disk-space-low", `The checkout volume has ${gib(checkoutVolume.free)} free; apply needs at least ${gib(needCheckout)}.`));
-    }
-    if (!sameVolume && stateVolume.free < MIN_FREE_STATE_BYTES) {
-      refusals.push(refusal("disk-space-low", `The home volume has ${gib(stateVolume.free)} free; apply needs at least ${gib(MIN_FREE_STATE_BYTES)}.`));
-    }
-  } catch {
-    refusals.push(refusal("disk-space-low", "Free disk space could not be measured."));
-  }
-
-  if (git === undefined) return { kind: "refused", refusals };
-  // Checkout state (read-only: GIT_OPTIONAL_LOCKS=0 keeps status from refreshing the index).
-  const state = await inspectCheckout(git, checkout);
-  refusals.push(...state.refusals);
+  const { refusals, install, policy, channel, paths, checkout, journal, attestation, roster, inventoryServices, git, state } = host;
+  if (git === undefined || state === undefined) return { kind: "refused", refusals };
   if (state.head === undefined || state.ref === undefined || state.identity === undefined) return { kind: "refused", refusals };
-  // Only the managed clone may move from a detached release to nightly `main`
-  // (resolveTarget proves the release and both fast-forwards).
-  const reattach = channel === "nightly" && install.kind === "updater-managed-clone" && state.ref.kind === "detached";
-  if (channel === "nightly" && !reattach && !(state.ref.kind === "branch" && state.ref.ref === MAIN_REF)) {
-    refusals.push(refusal("checkout-not-on-main", state.ref.kind === "branch"
-      ? `Nightly applies fast-forward local \`main\`; the checkout is on \`${shortRef(state.ref.ref)}\`. Check out \`main\` first.`
-      : "Nightly applies fast-forward local `main`; the checkout is detached. Check out `main` first."));
-  }
+  const reattach = host.reattach;
 
   // Target: fetch and resolve under the update-check lock, so two preflights
   // (or a preflight and the update check) never interleave on the private refs.
@@ -312,36 +210,13 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   // Layout at the target, then tools pinned by the TARGET (that is what gets installed).
   let tools: ApplyPlanTools | undefined;
   let pnpmForecast: PnpmForecast | undefined;
-  // The root marker alone is not enough: a package-only app build after a root
-  // build rewrites dist and removes the app's own stamp. Then it is rebuilt.
-  const alreadyBuilt = !("refusals" in target) && state.head === target.commit && attestation.state === "attested"
-    && attestation.commit === target.commit && attestation.sourceState === "clean"
-    && appBuildStampRefusal(install.cliPath, { commit: target.commit }) === undefined;
+  let alreadyBuilt = false;
   if (!("refusals" in target)) {
-    // Same rule as the update check: only shallow boundaries reachable from the
-    // checkout, the target or the attested build make the history incomplete.
-    if (await hasIncompleteHistory(git, checkout, attestation, [target.commit, state.head])) {
-      refusals.push(refusal("checkout-shallow", "The checkout's history is incomplete (shallow) between it and the target; fetch its full history (`git fetch --unshallow`) first."));
-    }
-    if (await hasSubmodules(git, checkout, target.commit)) {
-      refusals.push(refusal("checkout-unsupported-layout", "The target commit contains submodules (.gitmodules); apply does not update submodules."));
-    }
-    // A restart-only update (already built) runs no build, so it needs no pnpm.
-    const pinned = alreadyBuilt ? undefined : await pnpmPinAt(git, checkout, target.commit);
-    if (!alreadyBuilt && pinned === undefined) {
-      refusals.push(refusal("tool-unavailable", PNPM_PIN_MISSING));
-    } else {
-      const resolved = await (input.resolveTools ?? defaultResolveTools)(checkout, pinned, env.homeDir);
-      if ("code" in resolved) refusals.push(resolved);
-      else {
-        const { pnpmForecast: forecast, ...planTools } = resolved;
-        tools = planTools;
-        pnpmForecast = forecast ?? (alreadyBuilt ? undefined : {
-          source: privatePnpmPinFromArgv(paths, planTools.pnpm, planTools.pnpmVersion) === undefined ? "host" : "install",
-          version: planTools.pnpmVersion,
-        });
-      }
-    }
+    const checked = await targetBuildChecks(input, { git, checkout, head: state.head, attestation, cliPath: install.cliPath, homeDir: env.homeDir }, target.commit);
+    refusals.push(...checked.refusals);
+    tools = checked.tools;
+    pnpmForecast = checked.pnpm;
+    alreadyBuilt = checked.alreadyBuilt;
   }
   let selection: ApplySelection | undefined;
   if (roster !== undefined) {
@@ -381,6 +256,217 @@ export async function runApplyPreflight(input: ApplyPreflightInput): Promise<App
   const forecast = await restartForecast(plan, inventoryServices, input);
   const view = { plan, ...(pnpmForecast === undefined || alreadyBuilt ? {} : { pnpm: pnpmForecast }), ...forecast };
   return alreadyBuilt ? { kind: "already-built", ...view } : { kind: "plan", ...view };
+}
+
+/** The strict roster, or how it failed (a `StrictInventoryRefusal` names the services and their ownership reasons). */
+export type StrictInventoryOutcome =
+  | { readonly kind: "ok"; readonly inventory: UpdateInventory }
+  | { readonly kind: "failed"; readonly error: unknown };
+
+/** One `inventory-incomplete` refusal for a failed strict roster, naming every service it could not place, with its reason. */
+export function inventoryRefusal(error: unknown, needs: string): ApplyRefusal {
+  if (!(error instanceof StrictInventoryRefusal)) {
+    return refusal("inventory-incomplete", "The launchd roster could not be read completely; retry shortly.");
+  }
+  const named = error.services.map((service) => ({ label: service.label, reason: service.reason }));
+  const listed = named.map((service) => `${service.label}: ${service.reason}`).join("; ");
+  return {
+    ...refusal("inventory-incomplete", `${error.message}${listed.length === 0 ? "" : ` (${listed})`} ${needs}`, named.map((service) => service.label)),
+    ...(named.length === 0 ? {} : { serviceReasons: named }),
+  };
+}
+
+/** The read-only host checks every in-place admission makes, before its target is fetched. */
+export type ApplyHostChecks =
+  /** Not an updateable checkout (or outside the fixture): nothing else applies. */
+  | { readonly kind: "early"; readonly refusals: ApplyRefusal[] }
+  | {
+    readonly kind: "checked";
+    readonly refusals: ApplyRefusal[];
+    readonly install: DetectedInstall;
+    readonly policy: UpdatePolicy | undefined;
+    readonly channel: UpdateChannel;
+    readonly paths: UpdatePaths;
+    readonly checkout: string;
+    readonly journal: ApplyJournalRead;
+    readonly attestation: BuildAttestation;
+    readonly roster: ApplyRoster | undefined;
+    readonly inventoryServices: ForecastInput[];
+    readonly git: GitRunner | undefined;
+    /** Absent when git is unavailable. */
+    readonly state: CheckoutState | undefined;
+    /** Only the managed clone may move from a detached release to nightly `main`. */
+    readonly reattach: boolean;
+  };
+
+/**
+ * GUI session, policy, hold, journal, build lock, strict roster, disk space
+ * and checkout state: read-only (no lock, no fetch, no write), shared by
+ * admission and `update status`. `strictInventory` supplies an already
+ * collected strict roster; `reconcilable` (status only) says launchd proves
+ * the last updater ended, so the hold and unfinished journal it left are
+ * cleared by the next admission's reconciliation and are not reported.
+ */
+export async function collectApplyHostChecks(
+  input: ApplyPreflightInput,
+  options: { readonly strictInventory?: StrictInventoryOutcome; readonly reconcilable?: boolean; readonly defaultChannel?: UpdateChannel } = {},
+): Promise<ApplyHostChecks> {
+  const { env } = input;
+  const refusals: ApplyRefusal[] = [];
+  if (env.platform !== "darwin") {
+    return { kind: "early", refusals: [refusal("unsupported-platform", "Applying updates is supported only for macOS launchd installs.")] };
+  }
+  if (!await (input.guiDomain ?? defaultGuiDomain)()) {
+    refusals.push(refusal("no-gui-domain", "Run apply from your logged-in macOS session (the launchd GUI domain is not available)."));
+  }
+  const git = env.git;
+  if (git === undefined) refusals.push(refusal("git-unavailable", "No trusted git executable was found."));
+  const paths = updatePaths(env.homeDir);
+  const policyRead = await readUpdatePolicy(paths);
+  // The checkout at the fixed path acts as the managed clone only under its clone enrollment.
+  const install = effectiveInstall(await detectInstall(env.packageRoot, git, { homeDir: env.homeDir }), policyRead);
+  if (!isSourceCheckoutKind(install.kind) || install.checkoutRoot === undefined) {
+    refusals.push(refusal("not-a-source-checkout", install.kind === "npm-install"
+      ? "This is an npm installation; it is updated by moving it to the managed clone (`mono-agent update` on nightly)."
+      : `This install cannot be updated in place: ${install.unsupportedReason ?? "unsupported layout"}.`));
+    return { kind: "early", refusals };
+  }
+  const checkout = install.checkoutRoot;
+  // Under the fixture seam, nothing outside the fixture is fetched, built or enrolled.
+  const outsideFixture = await fixtureCheckoutRefusal(git, checkout);
+  if (outsideFixture !== undefined) {
+    refusals.push(refusal("not-a-source-checkout", outsideFixture));
+    return { kind: "early", refusals };
+  }
+  const policy = policyRead.kind === "valid" ? policyRead.policy : undefined;
+  if (policy === undefined) {
+    refusals.push(refusal("policy-not-enrolled", policyRead.kind === "invalid"
+      ? `The update policy is invalid (${policyRead.detail}); repair or remove it before retrying.`
+      : "This install is not enrolled; choose a channel with `mono-agent update status --channel <stable|nightly>` first."));
+  } else if (policy.sourceKind !== install.kind || policy.checkoutPath !== checkout
+    || (policy.packageRoot !== undefined && policy.packageRoot !== install.packageRoot)
+    || (install.kind === "updater-managed-clone" && policy.packageRoot !== install.packageRoot)) {
+    refusals.push(refusal("policy-mismatch", await enrolledInstallMismatch(policy, install, paths)));
+  }
+  const channel = policy?.channel ?? options.defaultChannel ?? "stable";
+
+  // Apply state: an existing hold or unfinished operation blocks a new one.
+  const hold = await readUpdateHoldRecord(paths);
+  if (hold.kind === "unreadable" || (hold.kind !== "absent" && options.reconcilable !== true)) {
+    refusals.push(refusal("apply-hold-present", hold.kind === "unreadable"
+      ? "An update apply hold is present but unreadable; inspect ~/.mono-agent/updates/apply-hold.json."
+      : "An earlier update apply still holds the checkout; check `mono-agent update status` (a stuck hold is cleared by the next apply once its updater is proven ended)."));
+  }
+  const journal = await readApplyJournal(paths);
+  if (journal.kind === "invalid") refusals.push(refusal("apply-journal-unreadable", `The apply journal is unreadable (${journal.detail}).`));
+  else if (journal.kind === "valid" && journal.journal.state !== "terminal" && options.reconcilable !== true) {
+    refusals.push(refusal("apply-operation-pending", `Update apply operation ${journal.journal.operationId} has not finished; check \`mono-agent update status\`.`));
+  }
+
+  // Build lock and marker.
+  const lock = inspectBuildLock(checkout);
+  if (lock.state !== "absent") refusals.push(refusal("build-lock-present", describeBuildLock(lock)));
+  const attestation = (await readBuildAttestation(checkout)).attestation;
+
+  // Strict cohort.
+  let roster: ApplyRoster | undefined;
+  let inventoryServices: ForecastInput[] = [];
+  const strict = options.strictInventory ?? await collectUpdateInventory(install.cliPath, {
+    ...env.inventory,
+    platform: env.platform,
+    homeDir: env.homeDir,
+    uid: env.uid,
+    launchctl: env.launchctl,
+    includeHelperCapabilities: true,
+    strict: true,
+    ...(env.signal === undefined ? {} : { signal: env.signal }),
+  }).then((inventory): StrictInventoryOutcome => ({ kind: "ok", inventory }), (error: unknown): StrictInventoryOutcome => ({ kind: "failed", error }));
+  if (strict.kind === "ok") {
+    const inventory = strict.inventory;
+    const assessed = applyRosterFromInventory(inventory);
+    roster = assessed.roster;
+    refusals.push(...assessed.refusals);
+    inventoryServices = inventory.services.map((service, index) => ({
+      label: inventory.details[index]!.label, kind: service.kind, ownership: service.ownership, loaded: service.loaded, runningBuild: service.runningBuild,
+    }));
+  } else {
+    refusals.push(inventoryRefusal(strict.error, "Apply needs a complete roster."));
+  }
+
+  // Disk space.
+  const free = input.freeBytes ?? defaultFreeBytes;
+  try {
+    const [checkoutVolume, stateVolume] = await Promise.all([free(checkout), free(paths.home)]);
+    const sameVolume = checkoutVolume.device === stateVolume.device;
+    const needCheckout = MIN_FREE_CHECKOUT_BYTES + (sameVolume ? MIN_FREE_STATE_BYTES : 0);
+    if (checkoutVolume.free < needCheckout) {
+      refusals.push(refusal("disk-space-low", `The checkout volume has ${gib(checkoutVolume.free)} free; apply needs at least ${gib(needCheckout)}.`));
+    }
+    if (!sameVolume && stateVolume.free < MIN_FREE_STATE_BYTES) {
+      refusals.push(refusal("disk-space-low", `The home volume has ${gib(stateVolume.free)} free; apply needs at least ${gib(MIN_FREE_STATE_BYTES)}.`));
+    }
+  } catch {
+    refusals.push(refusal("disk-space-low", "Free disk space could not be measured."));
+  }
+
+  const common = { kind: "checked" as const, refusals, install, policy, channel, paths, checkout, journal, attestation, roster, inventoryServices, git };
+  if (git === undefined) return { ...common, state: undefined, reattach: false };
+  // Checkout state (read-only: GIT_OPTIONAL_LOCKS=0 keeps status from refreshing the index).
+  const state = await inspectCheckout(git, checkout);
+  refusals.push(...state.refusals);
+  if (state.head === undefined || state.ref === undefined || state.identity === undefined) return { ...common, state, reattach: false };
+  const reattach = channel === "nightly" && install.kind === "updater-managed-clone" && state.ref.kind === "detached";
+  if (channel === "nightly" && !reattach && !(state.ref.kind === "branch" && state.ref.ref === MAIN_REF)) {
+    refusals.push(refusal("checkout-not-on-main", state.ref.kind === "branch"
+      ? `Nightly applies fast-forward local \`main\`; the checkout is on \`${shortRef(state.ref.ref)}\`. Check out \`main\` first.`
+      : "Nightly applies fast-forward local `main`; the checkout is detached. Check out `main` first."));
+  }
+  return { ...common, state, reattach };
+}
+
+/**
+ * Read-only checks at an exact target commit already in the checkout:
+ * history, layout and the build tools it pins (never installs). Shared by
+ * admission (after the fetch) and `update status` (the checked target).
+ */
+export async function targetBuildChecks(
+  input: Pick<ApplyPreflightInput, "resolveTools">,
+  at: { readonly git: GitRunner; readonly checkout: string; readonly head: string; readonly attestation: BuildAttestation; readonly cliPath: string; readonly homeDir: string },
+  targetCommit: string,
+): Promise<{ readonly refusals: readonly ApplyRefusal[]; readonly alreadyBuilt: boolean; readonly tools?: ApplyPlanTools; readonly pnpm?: PnpmForecast }> {
+  const { git, checkout, attestation } = at;
+  const refusals: ApplyRefusal[] = [];
+  // The root marker alone is not enough: a package-only app build after a root
+  // build rewrites dist and removes the app's own stamp. Then it is rebuilt.
+  const alreadyBuilt = at.head === targetCommit && attestation.state === "attested"
+    && attestation.commit === targetCommit && attestation.sourceState === "clean"
+    && appBuildStampRefusal(at.cliPath, { commit: targetCommit }) === undefined;
+  // Same rule as the update check: only shallow boundaries reachable from the
+  // checkout, the target or the attested build make the history incomplete.
+  if (await hasIncompleteHistory(git, checkout, attestation, [targetCommit, at.head])) {
+    refusals.push(refusal("checkout-shallow", "The checkout's history is incomplete (shallow) between it and the target; fetch its full history (`git fetch --unshallow`) first."));
+  }
+  if (await hasSubmodules(git, checkout, targetCommit)) {
+    refusals.push(refusal("checkout-unsupported-layout", "The target commit contains submodules (.gitmodules); apply does not update submodules."));
+  }
+  // A restart-only update (already built) runs no build, so it needs no pnpm.
+  const pinned = alreadyBuilt ? undefined : await pnpmPinAt(git, checkout, targetCommit);
+  if (!alreadyBuilt && pinned === undefined) {
+    refusals.push(refusal("tool-unavailable", PNPM_PIN_MISSING));
+    return { refusals, alreadyBuilt };
+  }
+  const resolved = await (input.resolveTools ?? defaultResolveTools)(checkout, pinned, at.homeDir);
+  if ("code" in resolved) {
+    refusals.push(resolved);
+    return { refusals, alreadyBuilt };
+  }
+  const { pnpmForecast: forecast, ...tools } = resolved;
+  const paths = updatePaths(at.homeDir);
+  const pnpm = forecast ?? (alreadyBuilt ? undefined : {
+    source: privatePnpmPinFromArgv(paths, tools.pnpm, tools.pnpmVersion) === undefined ? "host" as const : "install" as const,
+    version: tools.pnpmVersion,
+  });
+  return { refusals, alreadyBuilt, tools, ...(pnpm === undefined ? {} : { pnpm }) };
 }
 
 /**
@@ -552,7 +638,7 @@ export const MAIN_REF = "refs/heads/main";
 
 export type CheckoutRef = { readonly kind: "branch"; readonly ref: string } | { readonly kind: "detached" };
 
-interface CheckoutState {
+export interface CheckoutState {
   readonly refusals: ApplyRefusal[];
   readonly head?: string;
   /** Full symbolic ref, or a real detach; absent when the probe failed (a refusal says so). */

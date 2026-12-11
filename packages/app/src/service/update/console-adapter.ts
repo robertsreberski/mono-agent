@@ -246,7 +246,8 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       const epoch = checkEpoch;
       const ended = endedSeen;
       try {
-        const status = (await engine.read(ready)).status;
+        // The console's view includes readiness: every blocker admission would refuse with.
+        const status = (await engine.read(ready, { readiness: {} })).status;
         if (closed || epoch !== checkEpoch) return false;
         snapshot = { at: clock(), update: toUpdate(status), ended };
         return true;
@@ -283,7 +284,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       const started = ++checkStarts;
       const ended = endedSeen;
       try {
-        const outcome = await engine.check(ready, { trigger });
+        const outcome = await engine.check(ready, { trigger, readiness: {} });
         if (closed) throw new Error("The console host-update adapter is closed.");
         const update = toUpdate(outcome.report.status);
         // A late report from an earlier-started check never replaces the
@@ -539,7 +540,15 @@ export function toWebHostUpdateStatus(status: HostUpdateStatus): WebHostUpdateSt
     allowConsoleApply: status.allowConsoleApply,
     apply: {
       available: status.apply.available,
-      reasons: status.apply.reasons.map((reason) => ({ code: reason.code, message: reason.message })),
+      reasons: status.apply.reasons.map((reason) => ({
+        code: reason.code, message: reason.message,
+        ...(reason.remedy === undefined ? {} : { remedy: reason.remedy }),
+        ...(reason.services === undefined ? {} : {
+          services: reason.services.map((service) => ({ id: service.id, displayName: service.displayName, reason: service.reason })),
+        }),
+      })),
+      ...(status.apply.unverified === undefined ? {} : { unverified: [...status.apply.unverified] }),
+      ...(status.apply.buildTool === undefined ? {} : { buildTool: { source: status.apply.buildTool.source, version: status.apply.buildTool.version } }),
       ...(status.apply.mode === undefined ? {} : { mode: status.apply.mode }),
       ...(status.apply.resumeTarget === undefined ? {} : { resumeTarget: {
         operationId: status.apply.resumeTarget.operationId, commit: status.apply.resumeTarget.commit, revision: status.apply.resumeTarget.revision,

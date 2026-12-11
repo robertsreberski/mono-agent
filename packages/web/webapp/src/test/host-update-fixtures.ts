@@ -145,3 +145,49 @@ export const moveSucceeded: import("../types").HostUpdateOperation = {
   operationId: moveInterrupted.operationId, kind: "move", target: moveInterrupted.target, updatedAt: at, revision: `${at}#30`, stage: "restarting-console", result: "succeeded",
   services: [{ id: "svc_0000000000000001", kind: "agent", displayName: "atlas", state: "new" }, { id: "svc_0000000000000002", kind: "web-console", displayName: "Web console", state: "new" }],
 };
+
+/** Readiness (synthetic): the host's admission checks found blockers before Update all. */
+const orphaned = "orphaned controller: the controller CLI it records no longer exists (its install or checkout was removed)";
+export const readinessBlocked: HostUpdateStatus = {
+  ...applyAvailable,
+  apply: {
+    available: false, mode: "update", buildTool: { source: "host", version: "11.18.0" },
+    reasons: [
+      { code: "inventory_incomplete", message: "The host could not verify the full service roster.",
+        remedy: "Adopt each listed service by restarting it once from this install (mono-agent restart in its folder), or stop it (mono-agent stop in its folder); then check again.",
+        services: [{ id: "svc_0000000000000004", displayName: "comet", reason: orphaned }] },
+      { code: "checkout_dirty", message: "The source checkout has local changes.", remedy: "Commit, stash or remove them on the host (ignored files are fine), then check again." },
+      { code: "disk_space_low", message: "The host does not have enough free disk space.", remedy: "Free disk space on the host (mono-agent update status says how much is needed), then check again." },
+    ],
+  },
+};
+
+const FIRST_MOVE_UNVERIFIED = [
+  "The pnpm the target pins, and whether a compatible host pnpm exists or the updater must install it (known only after cloning).",
+  "The target's history against the installed release (verified when the move starts).",
+  "Access to the npm registry for the target's dependencies (and pnpm, when it must be installed).",
+  "That the target installs and builds on this host.",
+];
+
+/** A first move offered as a candidate: what it verifies only once it runs. */
+export const firstMoveCandidate: HostUpdateStatus = { ...firstMove, apply: { ...firstMove.apply, unverified: FIRST_MOVE_UNVERIFIED } };
+
+/** A first move blocked by an orphaned controller and an occupied clone location. */
+export const firstMoveBlocked: HostUpdateStatus = {
+  ...firstMove,
+  apply: {
+    available: false, mode: "first-move", unverified: FIRST_MOVE_UNVERIFIED,
+    reasons: [
+      { code: "move_location_occupied", message: "The managed clone's checkout location on the host is occupied, so a move cannot start. Inspect it on the host and move it aside (mono-agent update status there names it), then check again." },
+      readinessBlocked.apply.reasons[0]!,
+    ],
+  },
+};
+
+/** A move that failed before any stop, with its typed cause. */
+export const moveFailedTool: import("../types").HostUpdateOperation = {
+  operationId: "op-0123456789abcdef", kind: "move", target: { channel: "nightly", commit: B }, updatedAt: at, revision: `${at}#9`,
+  stage: "creating-clone", result: "failed", services: [],
+  failure: { code: "build_tool_unavailable", message: "No usable pnpm was available for the build, and the updater could not install one.",
+    remedy: "Run mono-agent update status on the host to see what is missing, provide it, then move again." },
+};
