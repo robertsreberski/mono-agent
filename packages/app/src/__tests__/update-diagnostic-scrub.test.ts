@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { noteTail } from "../service/update/apply-build.js";
+import { noteChildResult } from "../service/update/apply-build.js";
 import { scrubRunnerLogMessage } from "../service/update/apply-runner-log.js";
-import { redactToolOutputLine, scrubCredentials, WITHHELD_OUTPUT_LINE } from "../service/update/diagnostic-scrub.js";
+import { childErrorCodes, scrubCredentials } from "../service/update/diagnostic-scrub.js";
+import { CANARIES, CANARY_OUTPUT } from "./fixtures/credential-canaries.js";
 
 // Fictional credentials only.
 describe("update diagnostic scrubbing", () => {
@@ -46,7 +47,6 @@ describe("update diagnostic scrubbing — review hardening", () => {
 
 describe("update diagnostic scrubbing — npm and pnpm output canaries", () => {
   // Fictional credentials: none of these may survive any updater-owned sink.
-  const CANARIES = ["AUTHCANARY1", "PASSCANARY2", "TOKENCANARY3", "s3cretCANARY4"];
   const OUTPUT = [
     "npm notice //registry.example.invalid/:_authToken=AUTHCANARY1",
     "npm error 401 GET https://morgan:PASSCANARY2@registry.example.invalid/pnpm/-/pnpm-11.20.0.tgz",
@@ -56,33 +56,37 @@ describe("update diagnostic scrubbing — npm and pnpm output canaries", () => {
 
   it("scrubs scheme-less userinfo, auth settings and well-known token formats", () => {
     const scrubbed = OUTPUT.map(scrubCredentials).join("\n");
-    for (const canary of CANARIES) expect(scrubbed).not.toContain(canary);
+    for (const canary of CANARIES.filter((canary) => canary.includes("CANARY"))) expect(scrubbed).not.toContain(canary);
     expect(scrubCredentials("ser:s3cretCANARY4@registry.example.invalid/x")).toBe("<credentials>@registry.example.invalid/x");
     // Ordinary output stays readable.
     expect(scrubCredentials("Progress: resolved 120, reused 118, downloaded 2, added 0")).toBe("Progress: resolved 120, reused 118, downloaded 2, added 0");
     expect(scrubCredentials("Done in 3.8s using pnpm v11.18.0")).toBe("Done in 3.8s using pnpm v11.18.0");
   });
 
-  it("withholds a tool-output line whole when what is left still looks like a credential", () => {
-    expect(redactToolOutputLine("leaked AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd")).toBe(WITHHELD_OUTPUT_LINE);
-    expect(redactToolOutputLine("see ~/.npmrc for the authToken setting")).toBe(WITHHELD_OUTPUT_LINE);
-    // Integrity strings and commit SHAs are not credentials.
-    expect(redactToolOutputLine(`ERR_PNPM_TARBALL_INTEGRITY expected sha512-${"A".repeat(86)}== at ${"a".repeat(40)}`)).not.toBe(WITHHELD_OUTPUT_LINE);
-    expect(redactToolOutputLine("Lockfile is up to date, resolution step is skipped")).toBe("Lockfile is up to date, resolution step is skipped");
+  it("keeps only pnpm's ERR_PNPM_* and npm's error code from tool output", () => {
+    expect(childErrorCodes(`${CANARY_OUTPUT.stdout}\n${CANARY_OUTPUT.stderr}`)).toEqual(["ERR_PNPM_FETCH_404", "ERR_PNPM_FETCH_401", "E401"]);
+    expect(childErrorCodes("npm ERR! code ENOTFOUND\nnpm ERR! code ENOTFOUND")).toEqual(["ENOTFOUND"]);
+    // Lowercase or mixed text after the prefix is not a code; nothing else is extracted.
+    expect(childErrorCodes("xERR_PNPM_X ERR_PNPM_abc npm error code e401 code E401")).toEqual([]);
+    expect(childErrorCodes("Lockfile is up to date, resolution step is skipped")).toEqual([]);
   });
 
-  it("noteTail drops a truncated tail's partial first line and redacts the rest before the runner log", () => {
+  it("the runner log gets the step, exit and error codes, never tool output — an unlabeled hex token and a long scoped package name included", () => {
     const notes: string[] = [];
-    noteTail((message) => { notes.push(message); }, "install", {
+    noteChildResult((message) => { notes.push(message); }, "install", {
       code: 1, timedOut: false, truncated: true,
       // The tail was cut inside a URL, after its scheme and user name.
-      stdout: `ord:PASSCANARY2@registry.example.invalid/pnpm\n${OUTPUT.join("\n")}`, stderr: "ken=TOKENCANARY3\nnpm error canary",
+      stdout: `ord:PASSCANARY2@registry.example.invalid/pnpm\n${CANARY_OUTPUT.stdout}\n${OUTPUT.join("\n")}`, stderr: `ken=TOKENCANARY3\n${CANARY_OUTPUT.stderr}`,
     });
+    expect(notes).toEqual([
+      "step=install exit=1 timedOut=false truncated=true",
+      "step=install codes=ERR_PNPM_FETCH_404,ERR_PNPM_FETCH_401,E401",
+    ]);
     const logged = notes.map(scrubRunnerLogMessage).join("\n");
     for (const canary of CANARIES) {
       expect(notes.join("\n")).not.toContain(canary);
       expect(logged).not.toContain(canary);
     }
-    expect(notes[0]).toBe("step=install exit=1 timedOut=false truncated=true");
+    expect(logged).not.toContain("@example-organization");
   });
 });

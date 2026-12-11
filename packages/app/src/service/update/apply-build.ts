@@ -4,7 +4,7 @@ import { realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { appBuildStampRefusal } from "./app-build-stamp.js";
-import { redactToolOutputLine } from "./diagnostic-scrub.js";
+import { childErrorCodes, scrubCredentials } from "./diagnostic-scrub.js";
 import { applyPaths, boundedDetail, buildFailureEffect, buildFailureRecovery, withApplyPhase } from "./apply-journal.js";
 import type { ApplyJournal, ApplyPhaseName } from "./apply-journal.js";
 import { writeUpdateHold } from "./apply-hold.js";
@@ -169,7 +169,7 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
       cwd: checkout, env: buildChildEnvironment(plan, deps.homeDir, launcher!), timeoutMs, maxOutputBytes: OUTPUT_TAIL_BYTES, tail: true,
       ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     });
-    noteTail(note, name, result);
+    noteChildResult(note, name, result);
     const label = name === "install" ? "pnpm install" : "pnpm run build";
     // A timeout or a stop is a failure whatever the exit code says.
     const killed = deps.signal?.aborted === true || result.timedOut;
@@ -486,22 +486,20 @@ export async function abandonedBuildLockNote(checkout: string, startedMs: number
 /** The last non-empty stderr line, credential-scrubbed and bounded (owner-facing context for a git refusal). */
 function lastLine(stderr: string): string {
   const line = stderr.split("\n").map((text) => text.trim()).filter((text) => text.length > 0).at(-1);
-  return line === undefined ? "" : `: ${redactToolOutputLine(line).slice(0, 200)}`;
+  return line === undefined ? "" : `: ${scrubCredentials(line).slice(0, 200)}`;
 }
 
 /**
- * Structured step/exit record, then a short, scrubbed output tail for the
- * private runner log only (the log scrubs again, paths included).
+ * What a pnpm child leaves in the private runner log: its step, exit and
+ * the error codes it printed (`ERR_PNPM_*`, npm's `code E*`). Its output is
+ * never persisted: it can carry a credential no scrubber recognizes.
  */
-export function noteTail(note: (message: string) => void, step: string, result: BoundedProcessResult): void {
+export function noteChildResult(note: (message: string) => void, step: string, result: BoundedProcessResult): void {
   note(`step=${step} exit=${String(result.code)} timedOut=${String(result.timedOut)} truncated=${String(result.truncated)}`);
-  // A truncated tail starts mid-line (possibly inside a URL after its scheme): that first line is dropped.
-  const lines = (output: string): string[] => {
-    const all = output.split("\n");
-    return result.truncated ? all.slice(1) : all;
-  };
-  const tail = [...lines(result.stdout), ...lines(result.stderr)].map((line) => line.trim()).filter((line) => line.length > 0).slice(-12);
-  for (const line of tail) note(`${step}: ${redactToolOutputLine(line)}`);
+  // A truncated tail starts mid-line: that partial first line could hold only part of a code.
+  const whole = (output: string): string => (result.truncated ? output.split("\n").slice(1).join("\n") : output);
+  const codes = childErrorCodes(`${whole(result.stdout)}\n${whole(result.stderr)}`);
+  if (codes.length > 0) note(`step=${step} codes=${codes.join(",")}`);
 }
 
 function errorText(error: unknown): string {

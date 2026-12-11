@@ -2947,6 +2947,7 @@
                 "source": "install",
                 "version": "11.18.0"
               },
+              "readinessCheckedAt": "2030-01-02T12:00:00.000Z",
               "reasons": [
                 {
                   "code": "inventory_incomplete",

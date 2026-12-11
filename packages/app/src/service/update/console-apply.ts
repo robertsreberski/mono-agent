@@ -25,6 +25,7 @@ import { isSourceCheckoutKind, runnerSourceRefusal } from "./install.js";
 import { serviceId } from "./inventory.js";
 import { readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
 import { publicErrorMessage } from "./public-messages.js";
+import type { UpdateApplyReason } from "./types.js";
 
 const refused = (code: Extract<WebHostUpdateApplyDecision, { result: "refused" }>["code"], message: string): WebHostUpdateApplyDecision =>
   ({ result: "refused", code, message });
@@ -42,8 +43,18 @@ const CHANGED = refused("update_target_changed", "The confirmed target changed o
 // Preflight and admission's diagnostics may include paths, raw tool output,
 // or the owner's upstream URL. Only allowlisted codes influence public text.
 const REFUSALS: Partial<Record<ApplyRefusalCode, string>> = Object.fromEntries(
-  Object.entries(PUBLIC_BLOCKERS).map(([code, text]) => [code, text.message]),
+  Object.entries(PUBLIC_BLOCKERS).map(([code, text]) => [code, `${text.message} ${text.remedy}`]),
 );
+
+/**
+ * Apply is unavailable in the host's own fresh status (something changed
+ * since the confirmation was shown): its fixed public reasons, never local
+ * detail, so the owner sees what blocks it now.
+ */
+function unavailableRefusal(lead: string, reasons: readonly UpdateApplyReason[]): WebHostUpdateApplyDecision {
+  const texts = [...new Set(reasons.map((reason) => (reason.remedy === undefined ? reason.message : `${reason.message} ${reason.remedy}`)))];
+  return refused("update_preflight_refused", [lead, ...texts, "Check the update status and try again."].join(" "));
+}
 
 interface ConsoleApplyEngine {
   readonly read?: typeof readHostUpdateStatus;
@@ -88,7 +99,7 @@ export async function applyFromConsole(
   if (status.lastCheckedAt !== expected.checkedAt || !isFreshApplyCheck(expected.checkedAt, env.now())
     || status.target?.channel !== expected.channel || status.target.commit !== expected.commit
     || status.target.version !== (expected.channel === "stable" ? expected.version : undefined)) return CHANGED;
-  if (!status.apply.available) return refused("update_preflight_refused", "The host cannot apply this target. Check the update status and try again.");
+  if (!status.apply.available) return unavailableRefusal("The host cannot apply this target.", status.apply.reasons);
 
   const selection = "all" in input.selection ? { agents: "all" as const, console: true } : {
     agents: input.selection.agents.flatMap((id) => {
@@ -213,9 +224,7 @@ async function moveFromConsole(
     const expected = (input as Extract<WebHostUpdateApplyRequest, { expectedTarget: unknown }>).expectedTarget;
     if (expected.channel !== "nightly" || status.lastCheckedAt !== expected.checkedAt || !isFreshApplyCheck(expected.checkedAt, env.now())
       || status.target?.channel !== "nightly" || status.target.commit !== expected.commit) return CHANGED;
-    if (!status.apply.available || status.apply.mode !== "first-move") {
-      return refused("update_preflight_refused", "The host cannot start the move. Check the update status and try again.");
-    }
+    if (!status.apply.available || status.apply.mode !== "first-move") return unavailableRefusal("The host cannot start the move.", status.apply.reasons);
   } else if (status.apply.mode !== "resume" || !status.apply.available || status.apply.resumeTarget === undefined
     || status.apply.resumeTarget.operationId !== resume.operationId || status.apply.resumeTarget.commit !== resume.commit
     || status.apply.resumeTarget.revision !== resume.revision) {

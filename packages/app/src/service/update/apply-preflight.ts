@@ -303,9 +303,10 @@ export type ApplyHostChecks =
  * GUI session, policy, hold, journal, build lock, strict roster, disk space
  * and checkout state: read-only (no lock, no fetch, no write), shared by
  * admission and `update status`. `strictInventory` supplies an already
- * collected strict roster; `reconcilable` (status only) says launchd proves
- * the last updater ended, so the hold and unfinished journal it left are
- * cleared by the next admission's reconciliation and are not reported.
+ * collected strict roster; `reconcilable` (status only) says the next
+ * admission's reconciliation provably clears the hold and unfinished journal
+ * (an in-place journal, a hold naming that operation, an updater launchd
+ * proves ended), so they are not reported.
  */
 export async function collectApplyHostChecks(
   input: ApplyPreflightInput,
@@ -431,9 +432,44 @@ export async function collectApplyHostChecks(
  */
 export async function targetBuildChecks(
   input: Pick<ApplyPreflightInput, "resolveTools">,
-  at: { readonly git: GitRunner; readonly checkout: string; readonly head: string; readonly attestation: BuildAttestation; readonly cliPath: string; readonly homeDir: string },
+  at: TargetCheckContext,
   targetCommit: string,
 ): Promise<{ readonly refusals: readonly ApplyRefusal[]; readonly alreadyBuilt: boolean; readonly tools?: ApplyPlanTools; readonly pnpm?: PnpmForecast }> {
+  const layout = await targetLayoutChecks(at, targetCommit);
+  const { alreadyBuilt } = layout;
+  const refusals = [...layout.refusals];
+  if (!alreadyBuilt && layout.pin === undefined) return { refusals, alreadyBuilt };
+  const resolved = await (input.resolveTools ?? defaultResolveTools)(at.checkout, layout.pin, at.homeDir);
+  if ("code" in resolved) {
+    refusals.push(resolved);
+    return { refusals, alreadyBuilt };
+  }
+  const { pnpmForecast: forecast, ...tools } = resolved;
+  const paths = updatePaths(at.homeDir);
+  const pnpm = forecast ?? (alreadyBuilt ? undefined : {
+    source: privatePnpmPinFromArgv(paths, tools.pnpm, tools.pnpmVersion) === undefined ? "host" as const : "install" as const,
+    version: tools.pnpmVersion,
+  });
+  return { refusals, alreadyBuilt, tools, ...(pnpm === undefined ? {} : { pnpm }) };
+}
+
+export interface TargetCheckContext {
+  readonly git: GitRunner;
+  readonly checkout: string;
+  readonly head: string;
+  readonly attestation: BuildAttestation;
+  readonly cliPath: string;
+  readonly homeDir: string;
+}
+
+/**
+ * History, layout and the pnpm pin at the target, without selecting a tool:
+ * `pin` is the target's pin when a build is needed (a missing pin is a refusal).
+ */
+export async function targetLayoutChecks(
+  at: TargetCheckContext,
+  targetCommit: string,
+): Promise<{ readonly refusals: readonly ApplyRefusal[]; readonly alreadyBuilt: boolean; readonly pin?: PnpmPin }> {
   const { git, checkout, attestation } = at;
   const refusals: ApplyRefusal[] = [];
   // The root marker alone is not enough: a package-only app build after a root
@@ -451,22 +487,8 @@ export async function targetBuildChecks(
   }
   // A restart-only update (already built) runs no build, so it needs no pnpm.
   const pinned = alreadyBuilt ? undefined : await pnpmPinAt(git, checkout, targetCommit);
-  if (!alreadyBuilt && pinned === undefined) {
-    refusals.push(refusal("tool-unavailable", PNPM_PIN_MISSING));
-    return { refusals, alreadyBuilt };
-  }
-  const resolved = await (input.resolveTools ?? defaultResolveTools)(checkout, pinned, at.homeDir);
-  if ("code" in resolved) {
-    refusals.push(resolved);
-    return { refusals, alreadyBuilt };
-  }
-  const { pnpmForecast: forecast, ...tools } = resolved;
-  const paths = updatePaths(at.homeDir);
-  const pnpm = forecast ?? (alreadyBuilt ? undefined : {
-    source: privatePnpmPinFromArgv(paths, tools.pnpm, tools.pnpmVersion) === undefined ? "host" as const : "install" as const,
-    version: tools.pnpmVersion,
-  });
-  return { refusals, alreadyBuilt, tools, ...(pnpm === undefined ? {} : { pnpm }) };
+  if (!alreadyBuilt && pinned === undefined) refusals.push(refusal("tool-unavailable", PNPM_PIN_MISSING));
+  return { refusals, alreadyBuilt, ...(pinned === undefined ? {} : { pin: pinned }) };
 }
 
 /**
@@ -776,13 +798,8 @@ async function resolveTarget(
     const mainCommit = await resolveCommit(git, checkout, APPLY_MAIN_REF, "origin/main");
     if (channel === "nightly" && reattach) return await reattachTarget(git, checkout, upstream.endpoint, state, head, mainCommit);
     if (channel === "nightly") {
-      const forward = head === mainCommit ? true : await isAncestor(git, checkout, head, mainCommit);
-      if (forward !== true) {
-        return { refusals: [refusal(forward === false ? "not-fast-forward" : "target-unresolved", forward === false
-          ? "Local `main` is not an ancestor of the upstream `main` (it has local commits or diverged); nightly applies only fast-forward."
-          : "Could not prove that upstream `main` fast-forwards the checkout.")] };
-      }
-      return { commit: mainCommit };
+      const forward = await fastForwards(git, checkout, head, mainCommit);
+      return forward === true ? { commit: mainCommit } : { refusals: [nightlyForwardRefusal(forward)] };
     }
     const headVersion = await packageVersionAt(git, checkout, head);
     const startRefusal = await stableStartingPoint(git, checkout, upstream.endpoint, state, head, headVersion);
@@ -857,12 +874,8 @@ async function reattachTarget(
   // Its own cause (no version, not the release, or the tag could not be fetched) stays visible.
   if (released !== undefined) return { refusals: [released] };
   for (const [commit, what] of [[head, "the detached release"], ...(from === null ? [] : [[from, "local `main`"]])] as const) {
-    const forward = commit === mainCommit ? true : await isAncestor(git, checkout, commit, mainCommit);
-    if (forward !== true) {
-      return { refusals: [refusal(forward === false ? "not-fast-forward" : "target-unresolved", forward === false
-        ? `Upstream \`main\` does not fast-forward ${what}; nightly applies only fast-forward.`
-        : `Could not prove that upstream \`main\` fast-forwards ${what}.`)] };
-    }
+    const forward = await fastForwards(git, checkout, commit, mainCommit);
+    if (forward !== true) return { refusals: [reattachForwardRefusal(forward, what)] };
   }
   const versions = reattachVersionRefusal(headVersion, await packageVersionAt(git, checkout, mainCommit));
   if (versions !== undefined) return { refusals: [versions] };
@@ -895,10 +908,7 @@ async function stableStartingPoint(
   headVersion: string | undefined,
 ): Promise<ApplyRefusal | undefined> {
   const ref = state.ref!;
-  if (ref.kind === "branch") {
-    return ref.ref === MAIN_REF ? undefined : refusal("checkout-not-at-release",
-      `Stable applies start from \`main\` or a detached release; the checkout is on \`${shortRef(ref.ref)}\`. Check out \`main\` first.`);
-  }
+  if (ref.kind === "branch") return stableBranchRefusal(ref);
   if (headVersion === undefined) {
     return refusal("checkout-not-at-release", "The detached checkout declares no @mono-agent/app version, so it cannot be a release; check out `main` first.");
   }
@@ -914,6 +924,64 @@ async function stableStartingPoint(
     }
     throw error;
   }
+}
+
+/** Stable starts from `main` (or a detached release, proven against the upstream tag by admission). */
+function stableBranchRefusal(ref: NonNullable<CheckoutState["ref"]>): ApplyRefusal | undefined {
+  return ref.kind !== "branch" || ref.ref === MAIN_REF ? undefined : refusal("checkout-not-at-release",
+    `Stable applies start from \`main\` or a detached release; the checkout is on \`${shortRef(ref.ref)}\`. Check out \`main\` first.`);
+}
+
+/** `from` is the target or its ancestor; undefined when git could not tell. */
+async function fastForwards(git: GitRunner, checkout: string, from: string, to: string): Promise<boolean | undefined> {
+  return from === to ? true : await isAncestor(git, checkout, from, to);
+}
+
+function nightlyForwardRefusal(forward: false | undefined): ApplyRefusal {
+  return refusal(forward === false ? "not-fast-forward" : "target-unresolved", forward === false
+    ? "Local `main` is not an ancestor of the upstream `main` (it has local commits or diverged); nightly applies only fast-forward."
+    : "Could not prove that upstream `main` fast-forwards the checkout.");
+}
+
+function reattachForwardRefusal(forward: false | undefined, what: string): ApplyRefusal {
+  return refusal(forward === false ? "not-fast-forward" : "target-unresolved", forward === false
+    ? `Upstream \`main\` does not fast-forward ${what}; nightly applies only fast-forward.`
+    : `Could not prove that upstream \`main\` fast-forwards ${what}.`);
+}
+
+/**
+ * Status only, read-only (no fetch): the local starting-point and ancestry
+ * rules admission applies, evaluated against the checked target already in
+ * the checkout. Stable's branch rule needs no target. What git cannot tell
+ * here is left to admission, which fetches and re-proves everything.
+ */
+export async function localTargetRefusals(
+  git: GitRunner,
+  checkout: string,
+  context: { readonly channel: UpdateChannel; readonly state: CheckoutState; readonly reattach: boolean; readonly targetCommit?: string },
+): Promise<readonly ApplyRefusal[]> {
+  const { channel, state, targetCommit } = context;
+  const head = state.head;
+  if (head === undefined || state.ref === undefined) return [];
+  if (channel === "stable") {
+    const start = stableBranchRefusal(state.ref);
+    if (start !== undefined) return [start];
+    // A stable target behind the checkout is a downgrade or sideways move.
+    if (targetCommit === undefined || await fastForwards(git, checkout, head, targetCommit) !== false) return [];
+    return [refusal("stable-downgrade", "The checked release is not ahead of the checkout (that would be a downgrade or a sideways move); nothing to apply.")];
+  }
+  if (targetCommit === undefined) return [];
+  if (!context.reattach) {
+    // Off `main` is the host checks' own refusal.
+    if (state.ref.kind !== "branch" || state.ref.ref !== MAIN_REF) return [];
+    return await fastForwards(git, checkout, head, targetCommit) === false ? [nightlyForwardRefusal(false)] : [];
+  }
+  const local = await git(["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`], { cwd: checkout, timeoutMs: LOCAL_TIMEOUT_MS, maxOutputBytes: 1_024 });
+  const from = local.code === 0 && /^[0-9a-f]{40,64}$/u.test(local.stdout.trim()) ? local.stdout.trim() : undefined;
+  for (const [commit, what] of [[head, "the detached release"], ...(from === undefined ? [] : [[from, "local `main`"]])] as const) {
+    if (await fastForwards(git, checkout, commit, targetCommit) === false) return [reattachForwardRefusal(false, what)];
+  }
+  return [];
 }
 
 async function present(path: string): Promise<boolean> {

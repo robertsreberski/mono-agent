@@ -12,8 +12,8 @@ import { runBoundedProcess } from "../service/update/bounded-process.js";
 import { updatePaths } from "../service/update/policy.js";
 import type { UpdatePaths } from "../service/update/policy.js";
 import {
-  adjacentNpmCli, DEFAULT_HOST_PNPM_PROBE, ensurePrivatePnpm, fixturePnpmTarball, hostPnpmCandidates, isCompatiblePnpm, packageManagerShim, parsePnpmPackageManager, PnpmToolchainError, probeHostPnpm,
-  privatePnpmDirectory, readPnpmTarball, removePnpmLauncher, selectHostPnpm, selectPnpm, verifyPrivatePnpm, writePnpmLauncher,
+  adjacentNpmCli, DEFAULT_HOST_PNPM_PROBE, ensurePrivatePnpm, fixturePnpmTarball, forecastPnpm, hostPnpmCandidates, isCompatiblePnpm, packageManagerShim, parsePnpmPackageManager, PnpmToolchainError, probeHostPnpm,
+  pnpmPackageVersion, privatePnpmDirectory, readPnpmTarball, removePnpmLauncher, selectHostPnpm, selectPnpm, verifyPrivatePnpm, writePnpmLauncher,
 } from "../service/update/pnpm-toolchain.js";
 import type { HostPnpmProbe, PnpmProvisionContext, ToolchainCommandRunner } from "../service/update/pnpm-toolchain.js";
 import { fakePnpmMembers, packTarball, sha512Hex } from "./fixtures/pnpm-tarball.js";
@@ -291,6 +291,69 @@ describe("read-only selection when no host pnpm is compatible", () => {
     mkdirSync(join(h.paths.directory, "tools", "fixture"), { recursive: true, mode: 0o700 });
     writeFileSync(fixturePnpmTarball(h.paths, PIN.version), GOOD, { mode: 0o600 });
     expect(await selectPnpm(PIN, { node: h.node, paths: h.paths, probe: NONE, fixtureHome: h.home })).toMatchObject({ kind: "install" });
+  });
+});
+
+describe("status's pnpm forecast (static evidence only, nothing runs)", () => {
+  /** The real filesystem probe, limited to this host's own candidate (never the machine's /opt/homebrew or /usr/local). */
+  const local = (h: Host): HostPnpmProbe => ({
+    ...DEFAULT_HOST_PNPM_PROBE,
+    resolve: async (path) => (path.startsWith(h.root) ? await DEFAULT_HOST_PNPM_PROBE.resolve(path) : undefined),
+    version: async () => { throw new Error("status must never run a pnpm"); },
+  });
+
+  /** An npm-style global pnpm next to Node: bin/pnpm links into the package, whose entry records any run. */
+  function packagedPnpm(h: Host, version: string, ran: string): void {
+    const pkg = join(h.root, "runtime", "lib", "node_modules", "pnpm");
+    mkdirSync(join(pkg, "bin"), { recursive: true });
+    writeFileSync(join(pkg, "package.json"), `${JSON.stringify({ name: "pnpm", version })}\n`, { mode: 0o644 });
+    writeFileSync(join(pkg, "bin", "pnpm.cjs"), `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(${JSON.stringify(ran)}, "ran\\n");\n`, { mode: 0o755 });
+    symlinkSync(join(pkg, "bin", "pnpm.cjs"), join(h.root, "runtime", "bin", "pnpm"));
+  }
+
+  it("reads a packaged host pnpm's version from its package.json without running it", async () => {
+    const h = host();
+    const ran = join(h.root, "ran");
+    packagedPnpm(h, "11.21.0", ran);
+    expect(await forecastPnpm(PIN, { node: h.node, paths: h.paths, probe: local(h), fixtureHome: null })).toEqual({ kind: "host", version: "11.21.0" });
+    // An incompatible packaged pnpm is not selected: the updater would install the pin.
+    expect(await forecastPnpm({ ...PIN, version: "12.0.0" }, { node: h.node, paths: h.paths, probe: local(h), fixtureHome: null })).toEqual({ kind: "install", version: "12.0.0" });
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  it("leaves a custom wrapper or compiled binary to the update instead of running it (not a blocker)", async () => {
+    const h = host();
+    const ran = join(h.root, "ran");
+    writeFileSync(join(h.root, "runtime", "bin", "pnpm"), `#!/bin/sh\necho wrapper >> ${JSON.stringify(ran)}\nmkdir -p "$HOME/.cache/wrapper"\necho 11.20.0\n`, { mode: 0o755 });
+    expect(await forecastPnpm(PIN, { node: h.node, paths: h.paths, probe: local(h), fixtureHome: null })).toEqual({ kind: "host-unverified" });
+    expect(existsSync(ran)).toBe(false);
+    // A package.json that is not pnpm's own says nothing about the version.
+    writeFileSync(join(h.root, "runtime", "package.json"), `${JSON.stringify({ name: "pnpm-wrapper", version: "11.20.0" })}\n`);
+    expect(await pnpmPackageVersion(join(h.root, "runtime", "bin", "pnpm"))).toBeUndefined();
+  });
+
+  it("uses the verified private copy, or forecasts an install, with no host pnpm", async () => {
+    const h = host();
+    expect(await forecastPnpm(PIN, { node: h.node, paths: h.paths, probe: local(h), fixtureHome: null })).toEqual({ kind: "install", version: PIN.version });
+    await ensurePrivatePnpm(PIN, provision(h, fakeNpm(GOOD, [])));
+    expect(await forecastPnpm(PIN, { node: h.node, paths: h.paths, probe: local(h), fixtureHome: null })).toEqual({ kind: "private", version: PIN.version });
+    // No hash and no host pnpm: the same fixed refusal as admission.
+    expect(await forecastPnpm({ version: "11.20.0" }, { node: h.node, paths: h.paths, probe: local(h), fixtureHome: null })).toMatchObject({ code: "tool-unavailable" });
+  });
+
+  it("refuses a manifest it cannot trust (a link, or writable by others)", async () => {
+    const h = host();
+    const pkg = join(h.root, "pkg");
+    mkdirSync(join(pkg, "bin"), { recursive: true });
+    writeFileSync(join(pkg, "real.json"), `${JSON.stringify({ name: "pnpm", version: "11.20.0" })}\n`);
+    symlinkSync(join(pkg, "real.json"), join(pkg, "package.json"));
+    expect(await pnpmPackageVersion(join(pkg, "bin", "pnpm.cjs"))).toBeUndefined();
+    rmSync(join(pkg, "package.json"));
+    writeFileSync(join(pkg, "package.json"), `${JSON.stringify({ name: "pnpm", version: "11.20.0" })}\n`);
+    chmodSync(join(pkg, "package.json"), 0o666);
+    expect(await pnpmPackageVersion(join(pkg, "bin", "pnpm.cjs"))).toBeUndefined();
+    chmodSync(join(pkg, "package.json"), 0o644);
+    expect(await pnpmPackageVersion(join(pkg, "bin", "pnpm.cjs"))).toBe("11.20.0");
   });
 });
 

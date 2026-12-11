@@ -9,11 +9,12 @@ import { UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
 import { createConsoleHostUpdate, FIXTURE_APPLY_REFUSED, HostUpdateNotReady, toWebHostUpdateStatus } from "../service/update/console-adapter.js";
 import { HANDOFF_PLAN_SCHEMA } from "../service/update/handoff-plan.js";
 import type { HandoffPlan } from "../service/update/handoff-plan.js";
-import { changeUpdatePolicy, compareRunning, readHostUpdateStatus, rolloutFor } from "../service/update/host-update.js";
+import { changeUpdatePolicy, compareRunning, readHostUpdateStatus, rolloutFor, runHostUpdateCheck } from "../service/update/host-update.js";
 import { managedClonePaths } from "../service/update/managed-clone.js";
 import { updatePaths } from "../service/update/policy.js";
 import type { HostUpdateEnvironment } from "../service/update/host-update.js";
-import type { HostUpdateStatus, InstallSummary, UpdateServiceEntry } from "../service/update/types.js";
+import type { ReadinessRequest, ReadinessSnapshot } from "../service/update/readiness.js";
+import type { HostUpdateReport, HostUpdateStatus, InstallSummary, UpdateServiceEntry } from "../service/update/types.js";
 import { createUpdateFixture, fakeMetadata } from "./fixtures/update-check-fixture.js";
 import type { FakeMetadataCalls, UpdateFixture } from "./fixtures/update-check-fixture.js";
 
@@ -501,8 +502,16 @@ describe("console host-update adapter", () => {
     const env = cloned.env();
     let now = 0;
     const queue = deferred();
+    const readiness: string[] = [];
     const adapter = await started({
       environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer, clock: () => now, defer: queue.defer,
+      engine: {
+        read: async (target, options) => {
+          readiness.push(options?.readiness?.reuse === undefined ? "assess" : "reuse");
+          return await readHostUpdateStatus(target, options);
+        },
+        check: runHostUpdateCheck,
+      },
     });
     const before = await adapter.status();
     expect(before).toMatchObject({ state: "ready" });
@@ -532,8 +541,10 @@ describe("console host-update adapter", () => {
     // Within the snapshot's TTL, so nothing else would refresh it.
     now = 1;
     expect(await adapter.operation!()).toMatchObject({ operationId: plan.operationId, kind: "move", result: "succeeded" });
-    // The next status read (even before the queued refresh runs) reports the committed clone.
+    // The next status read (even before the queued refresh runs) reports the committed clone,
+    // with readiness assessed again (the ended operation changed what it would find).
     expect(await adapter.status()).toMatchObject({ state: "ready", status: { install: { sourceKind: "updater-managed-clone" } } });
+    expect(readiness).toEqual(["assess", "assess"]);
     // Seeing the same ended journal again costs nothing more.
     const queued = queue.queue.length;
     await adapter.operation!();
@@ -556,7 +567,7 @@ describe("console host-update adapter", () => {
       apply: {
         available: false, mode: "first-move", ...extra,
         unverified: ["The target's history against the installed release (verified when the move starts)."],
-        buildTool: { source: "install", version: "11.18.0", ...extra },
+        buildTool: { source: "install", version: "11.18.0", ...extra }, readinessCheckedAt: "2026-11-28T09:59:00.000Z",
         reasons: [{
           code: "inventory_incomplete", message: "The host could not verify the full service roster.", remedy: "Adopt or stop it.", ...extra,
           services: [{ id: "svc_0000000000000009", displayName: "orbit", reason: "orphaned controller", ...extra }],
@@ -567,7 +578,7 @@ describe("console host-update adapter", () => {
     expect(mapped.apply).toEqual({
       available: false, mode: "first-move",
       unverified: ["The target's history against the installed release (verified when the move starts)."],
-      buildTool: { source: "install", version: "11.18.0" },
+      buildTool: { source: "install", version: "11.18.0" }, readinessCheckedAt: "2026-11-28T09:59:00.000Z",
       reasons: [
         { code: "inventory_incomplete", message: "The host could not verify the full service roster.", remedy: "Adopt or stop it.",
           services: [{ id: "svc_0000000000000009", displayName: "orbit", reason: "orphaned controller" }] },
@@ -575,22 +586,52 @@ describe("console host-update adapter", () => {
       ],
     });
     expect(JSON.stringify(mapped)).not.toMatch(/leaked|com\.mono-agent|\/home\/example/u);
-    // The adapter's reads and checks ask for readiness.
+  });
+
+  it("keeps readiness in its own paced cache: snapshots reuse it with its time, a check or an ended operation assesses again", async () => {
     const f = fixture();
     const env = f.env({ packageRoot: npmInstall(f) });
     const real = await readHostUpdateStatus(env);
-    const reads: unknown[] = [];
-    const checks: unknown[] = [];
+    let now = 0;
+    let assessments = 0;
+    const requests: string[] = [];
+    /** A fake engine honoring the readiness request: an assessment, or the reused snapshot. */
+    const answer = (kind: string, request: ReadinessRequest | undefined): HostUpdateReport => {
+      const reused = request?.reuse;
+      requests.push(`${kind}:${reused === undefined ? "assess" : "reuse"}`);
+      const snapshot: ReadinessSnapshot = reused ?? { mode: "first-move", checkedAt: `2030-01-02T12:00:0${String(assessments += 1)}.000Z`, assessment: { blockers: [] } };
+      request?.observe?.(snapshot, false);
+      return { ...real, status: { ...real.status, apply: { ...real.status.apply, readinessCheckedAt: snapshot.checkedAt } } };
+    };
+    const queue = deferred();
     const adapter = await started({
-      environment: ready(env), consoleProcess: { pid: 1, build: undefined },
+      environment: ready(env), consoleProcess: { pid: 1, build: undefined }, setTimer: timers().setTimer, clock: () => now, defer: queue.defer,
+      // Below the host's minimum check interval: clamped up to it.
+      readinessIntervalMs: 1_000,
       engine: {
-        read: async (_env, options) => { reads.push(options); return real; },
-        check: async (_env, options) => { checks.push(options); return { report: real, error: null, errorDetail: null }; },
+        read: async (_env, options) => answer("read", options?.readiness),
+        check: async (_env, options) => ({ report: answer("check", options?.readiness), error: null, errorDetail: null }),
       },
     });
+    const refreshAt = async (at: number) => {
+      now = at;
+      await adapter.status();
+      queue.flush();
+    };
+    expect(requests).toEqual(["read:assess"]);
+    // Ordinary snapshots inside the interval reuse the assessment and its time.
+    await refreshAt(20_000);
+    await expect.poll(() => requests).toEqual(["read:assess", "read:reuse"]);
+    expect(await adapter.status()).toMatchObject({ status: { apply: { readinessCheckedAt: "2030-01-02T12:00:01.000Z" } } });
+    // Once the (clamped) interval has passed, the next snapshot assesses again.
+    await refreshAt(61_000);
+    await expect.poll(() => requests.at(-1)).toBe("read:assess");
+    // An explicit check always assesses; the snapshots after it reuse that.
     await adapter.check();
-    expect(reads[0]).toEqual({ readiness: {} });
-    expect(checks[0]).toEqual({ trigger: "manual", readiness: {} });
+    expect(requests.at(-1)).toBe("check:assess");
+    await refreshAt(80_000);
+    await expect.poll(() => requests.at(-1)).toBe("read:reuse");
+    expect(await adapter.status()).toMatchObject({ status: { apply: { readinessCheckedAt: "2030-01-02T12:00:03.000Z" } } });
     adapter.stop();
   });
 

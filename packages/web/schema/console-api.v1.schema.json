@@ -13951,7 +13951,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "`first-move` only: the move is a candidate, not a verified update; these fixed texts say what is checked only once it runs."
+              "description": "Fixed texts saying what is checked only once Apply runs: for `first-move` (a candidate, not a verified update) what only the clone can tell; for `update`, a host pnpm whose version only running it tells."
             },
             "buildTool": {
               "type": "object",
@@ -13973,7 +13973,11 @@
                 "version"
               ],
               "additionalProperties": false,
-              "description": "`update` only: which pnpm the build would run, when the host knows it locally."
+              "description": "`update` only: which pnpm the build would run, when the host knows it locally (an exact X.Y.Z version)."
+            },
+            "readinessCheckedAt": {
+              "type": "string",
+              "description": "When the host last assessed readiness (`reasons` from its admission checks, `unverified`, `buildTool`). Snapshots between assessments reuse it; a check assesses again. Absent: not assessed (or an older host)."
             },
             "mode": {
               "type": "string",

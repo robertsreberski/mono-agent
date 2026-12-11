@@ -231,7 +231,7 @@ export const FIXTURES = [
     availability: { state: "not-available", reason: "stable_behind_installed", message: "Stable v1.2.0 is behind the installed build; downgrades are never offered." },
     changes: { kind: "unavailable", code: "not_offered", reason: "Stable v1.2.0 is behind the installed build; downgrades are never offered." } } }, checking: true }),
   fixture("host-update-readiness-blocked", "ApiHostUpdate", { update: { state: "ready", status: { ...hostUpdateStatus, allowConsoleApply: true, apply: {
-    available: false, mode: "update", buildTool: { source: "install", version: "11.18.0" },
+    available: false, mode: "update", buildTool: { source: "install", version: "11.18.0" }, readinessCheckedAt: at,
     reasons: [
       { code: "inventory_incomplete", message: "The host could not verify the full service roster.", remedy: "Adopt or stop each listed service, then check again.",
         services: [{ id: "svc_0000000000000009", displayName: "Example agent", reason: "orphaned controller: the controller CLI it records no longer exists (its install or checkout was removed)" }] },

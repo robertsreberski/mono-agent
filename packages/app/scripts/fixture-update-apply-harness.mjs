@@ -714,7 +714,7 @@ function stepsFor(allow, uid, inputs) {
         },
         consoleBlockersFixed: {
           kind: "remove", path: join(updates, "source", "leftover"), paths: [join(updates, "source", "leftover"), join(updates, "source"), plist(allow.stoppedAgent.helperLabel)],
-          detail: "fix both: restore the helper plist's exact original bytes (0600), then remove source/leftover and source/ (non-recursive rmdir); GET /api/v1/host/update every 2 s for at most 120 s (the console refreshes its cached status after 15 s) until it offers the first move again",
+          detail: "fix both: restore the helper plist's exact original bytes (0600), then remove source/leftover and source/ (non-recursive rmdir); check again as the blockers' next steps say: POST /api/v1/host/update/check (readiness is assessed again; a recently_checked reply only means nothing was refetched), then GET /api/v1/host/update every 2 s for at most 120 s until it offers the first move again",
         },
         consoleMove: {
           kind: "http", port: allow.ports.console,
@@ -1204,7 +1204,17 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       if (!fixed) { try { fix(); } catch { /* reported by the blocked evidence */ } }
     }
     if (result.blockerProblems.length > 0) return result;
-    // Fixed: the console's next status refresh offers the move (the check result itself is reused, not refetched).
+    // Fixed: check again (the blockers' next step). The console assesses readiness again on a
+    // check; ordinary snapshots reuse its last assessment. Inside the minimum check interval the
+    // reply is recently_checked (nothing refetched), which is expected here.
+    const recheck = await consoleCall("POST", "/api/v1/host/update/check", {});
+    const recheckView = parseConsoleUpdateView(recheck);
+    result.recheck = { status: recheck.status, error: recheck.error, checkError: recheckView.checkError ?? null,
+      available: recheckView.status?.apply?.available, codes: (recheckView.status?.apply?.reasons ?? []).map((reason) => reason?.code) };
+    if (recheck.status !== 200 || (recheckView.checkError !== null && recheckView.checkError !== undefined && recheckView.checkError.code !== "recently_checked")) {
+      result.offerProblems = [`checking again after the fix failed (${String(recheck.status ?? recheck.error)}, ${String(recheckView.checkError?.code ?? "no check error")})`];
+      return result;
+    }
     let view;
     result.offerReads = [];
     const offerUntil = Date.now() + 120_000;

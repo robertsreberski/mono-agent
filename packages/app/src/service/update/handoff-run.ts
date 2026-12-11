@@ -2,7 +2,7 @@ import { lstat, statfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { appBuildStampRefusal } from "./app-build-stamp.js";
-import { abandonedBuildLockNote, APPLY_TIMEOUTS_MS, attestTarget, buildChildEnvironment, noteTail, obtainPlannedPnpm } from "./apply-build.js";
+import { abandonedBuildLockNote, APPLY_TIMEOUTS_MS, attestTarget, buildChildEnvironment, noteChildResult, obtainPlannedPnpm } from "./apply-build.js";
 import type { BuildCommandRunner } from "./apply-build.js";
 import type { CutoverResult } from "./apply-cutover.js";
 import { clearUpdateHold } from "./apply-hold.js";
@@ -274,7 +274,7 @@ async function buildSteps(deps: HandoffRunDeps, env: Readonly<Record<string, str
     const result = await deps.run(argv, {
       cwd: checkout, env, timeoutMs, maxOutputBytes: 8 * 1024, tail: true, ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     });
-    noteTail(note, name, result);
+    noteChildResult(note, name, result);
     const label = name === "install" ? "pnpm install" : "pnpm run build";
     const killed = aborted() || result.timedOut;
     const lockNote = killed && name === "build" ? await abandonedBuildLockNote(checkout, startedMs, note) : "";

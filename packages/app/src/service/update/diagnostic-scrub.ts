@@ -51,18 +51,15 @@ export function scrubCredentials(text: string): string {
 
 const KNOWN_TOKEN = /\b(?:npm_[A-Za-z0-9]{20,}|gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,})/gu;
 
-/** Fixed text for a tool-output line that cannot be shown safely. */
-export const WITHHELD_OUTPUT_LINE = "<output line withheld: it may contain a credential>";
-
 /**
- * One line of npm or pnpm output for an updater-owned sink (the runner log):
- * scrubbed, and replaced whole by fixed text when what is left still looks
- * like a credential (a long opaque token outside a known integrity form) or
- * names an auth setting.
+ * The only fields of npm or pnpm output an updater sink keeps: pnpm's
+ * `ERR_PNPM_*` codes and npm's `code E*` error code, deduplicated and
+ * bounded. Everything else a build tool prints is never persisted (it can
+ * carry credentials no pattern recognizes).
  */
-export function redactToolOutputLine(line: string): string {
-  const scrubbed = scrubCredentials(line);
-  const opaque = scrubbed.replace(/\bsha(?:1|256|384|512)-[A-Za-z0-9+/=]+/gu, "").replace(/\b[0-9a-f]{7,128}\b/gu, "");
-  if (/[A-Za-z0-9+/_-]{32,}/u.test(opaque) || /_auth|authtoken|npmrc.*(?:token|auth)/iu.test(scrubbed.replace(/=<redacted>/gu, ""))) return WITHHELD_OUTPUT_LINE;
-  return scrubbed;
+export function childErrorCodes(output: string): readonly string[] {
+  const codes = new Set<string>();
+  for (const match of output.matchAll(/(?<![A-Za-z0-9_])ERR_PNPM_[A-Z0-9_]{1,64}(?![A-Za-z0-9_])/gu)) codes.add(match[0]);
+  for (const match of output.matchAll(/\bnpm (?:ERR!|error) code (E[A-Z0-9]{1,32})(?![A-Za-z0-9_])/gu)) codes.add(match[1]!);
+  return [...codes].slice(0, 8);
 }

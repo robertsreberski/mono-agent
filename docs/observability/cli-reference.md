@@ -89,13 +89,13 @@ mono-agent update --agent personal --console  # build the target, restart only t
   listed before the checkout or any service changes (a `--channel` given on
   the same command is saved first). The last operation and each service's state
   appear in `update status`; the updater's private log is
-  `~/.mono-agent/updates/apply-runner.log`. npm and pnpm output reaches only
-  that log, as a short tail with credentials redacted (registry
-  `user:password@` userinfo, auth settings such as `_authToken`, known
-  token formats). A partial first line is dropped, and a line that still
-  looks like a credential is replaced by fixed text. The journal,
-  `update status` and `--json` carry fixed failure text, such as `pnpm
-  install exited 1`, never tool output.
+  `~/.mono-agent/updates/apply-runner.log`. npm and pnpm output is never
+  kept, not even in that log, because it can carry a credential no pattern
+  recognizes. For each npm or pnpm step the log records the step, its exit,
+  whether it timed out, and only the error codes the tool printed (pnpm's
+  `ERR_PNPM_*`, npm's `code E*`). The journal, `update status` and `--json`
+  carry fixed failure text, such as `pnpm install exited 1`, never tool
+  output.
 - **Build tool (pnpm).** The build uses a pnpm compatible with the target's
   `packageManager` pin: the same major version, at or above the pinned
   version. Only three places are checked: next to the Node that runs the
@@ -282,23 +282,31 @@ mono-agent update --agent personal --console  # build the target, restart only t
   does not publish to the machine-wide one, and starts nothing.
 - **Readiness.** `update status` also runs the read-only checks that
   `mono-agent update` makes before it starts and lists every blocker at
-  once, each with its detail and next step. The checks are: your logged-in session, the
-  strict service roster, an earlier update's hold or unfinished journal, the
-  build lock, free disk space, git, and the checkout's state and layout. For a
-  checked target that is already in the checkout, they also cover its history, its layout and the pnpm
-  the build would use: a compatible host pnpm, the updater's verified
-  private copy, "will install pnpm X", or why none can be installed. A
-  service whose ownership is unknown is named with its reason. An orphaned
-  controller, whose recovery helper records a CLI from a removed install or
-  checkout, is reported in those words. Adopt it by restarting it once from
-  this install (`mono-agent restart` in its folder) or stop it, then check
-  again. A hold or journal left by an updater that launchd proves ended is
-  not listed, because the next update reconciles it first. Readiness never
-  fetches, downloads, writes or takes a lock, and the check keeps its
-  pacing. `--json` adds `detail.readiness`: `state` (`ready`, `candidate`,
+  once, each with its detail and next step. The checks are: your logged-in
+  session, the strict service roster, an earlier update's hold or unfinished
+  journal, the build lock, free disk space, git, and the checkout's state and
+  layout, with the branch rules (nightly fast-forwards local `main`; stable
+  starts from `main` or a detached release). For a checked target that is
+  already in the checkout, they also cover whether it fast-forwards the
+  checkout, its history, its layout and the pnpm the build would use: a
+  compatible host pnpm, the updater's verified private copy, "will install
+  pnpm X", or why none can be installed. A host pnpm's version is read from
+  its package's `package.json`; a pnpm known only by running it (a custom
+  wrapper or a compiled binary) is listed as checked when the update runs,
+  not as a blocker. A service whose ownership is unknown is named with its
+  reason. An orphaned controller, whose recovery helper records a CLI from a
+  removed install or checkout, is reported in those words. Adopt it by
+  restarting it once from this install (`mono-agent restart` in its folder)
+  or stop it, then check again. An earlier in-place update's hold is not
+  listed only when the next update provably clears it: its journal names the
+  same operation and launchd proves that updater ended. The readiness
+  assessment itself never fetches, downloads, writes, takes a lock or runs a
+  build tool. `update status` otherwise behaves as before: it may still run
+  its paced update check (and record its result), and `--channel` saves the
+  channel. `--json` adds `detail.readiness`: `state` (`ready`, `candidate`,
   `blocked` or `not-assessed`), `blockers[]` with `code`, `message`,
   `remedy` and `services[]` (`label`, `displayName`, `reason`),
-  `buildTool` and `unverified`. On an npm installation on nightly the first
+  `buildTool`, `unverified` and `checkedAt`. On an npm installation on nightly the first
   move is a *candidate*: it is offered once these host checks pass, but the
   target's pnpm pin, the pnpm it needs, its history, registry access and the
   build are verified only after the updater has cloned it. If that

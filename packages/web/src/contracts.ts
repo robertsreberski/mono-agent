@@ -1618,12 +1618,19 @@ export interface WebHostUpdateStatus {
     /** Every independent reason Apply is unavailable (older hosts send at most one, without remedy or services). */
     readonly reasons: readonly WebHostUpdateApplyReason[];
     /**
-     * `first-move` only: the move is a candidate, not a verified update;
-     * these fixed texts say what is checked only once it runs.
+     * Fixed texts saying what is checked only once Apply runs: for
+     * `first-move` (a candidate, not a verified update) what only the clone
+     * can tell; for `update`, a host pnpm whose version only running it tells.
      */
     readonly unverified?: readonly string[];
-    /** `update` only: which pnpm the build would run, when the host knows it locally. */
+    /** `update` only: which pnpm the build would run, when the host knows it locally (an exact X.Y.Z version). */
     readonly buildTool?: { readonly source: "host" | "private" | "install"; readonly version: string };
+    /**
+     * When the host last assessed readiness (`reasons` from its admission
+     * checks, `unverified`, `buildTool`). Snapshots between assessments
+     * reuse it; a check assesses again. Absent: not assessed (or an older host).
+     */
+    readonly readinessCheckedAt?: string;
     /**
      * `update`: build and restart in place (a source checkout). `first-move`:
      * an npm host on nightly moves every owned running service to the

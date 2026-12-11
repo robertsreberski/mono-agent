@@ -6,18 +6,19 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { renderUpdateReport } from "../cli/commands/update-command.js";
 import { buildLaunchdMaintenancePlistXml, deriveLaunchdLabel } from "../service/launchd/launchd.js";
-import { restartOnlyTools } from "../service/update/apply-plan.js";
-import { resolvePlanTools } from "../service/update/apply-preflight.js";
-import type { ApplyRefusal, ResolvedApplyTools } from "../service/update/apply-preflight.js";
+import { writeUpdateHold } from "../service/update/apply-hold.js";
+import { writeApplyJournal } from "../service/update/apply-journal.js";
+import type { ApplyJournal } from "../service/update/apply-journal.js";
+import type { ApplyRefusal } from "../service/update/apply-preflight.js";
 import type { GitRunner } from "../service/update/git.js";
 import { readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
 import type { HostUpdateEnvironment } from "../service/update/host-update.js";
 import { ORPHANED_CONTROLLER, serviceId } from "../service/update/inventory.js";
 import { managedClonePaths } from "../service/update/managed-clone.js";
 import { ensurePrivateUpdatesDirectory, updatePaths } from "../service/update/policy.js";
-import { adjacentNpmCli } from "../service/update/pnpm-toolchain.js";
-import type { HostPnpmProbe, PnpmPin } from "../service/update/pnpm-toolchain.js";
-import { FIRST_MOVE_UNVERIFIED } from "../service/update/readiness.js";
+import { adjacentNpmCli, forecastPnpm } from "../service/update/pnpm-toolchain.js";
+import type { HostPnpmProbe } from "../service/update/pnpm-toolchain.js";
+import { FIRST_MOVE_UNVERIFIED, HOST_PNPM_UNVERIFIED } from "../service/update/readiness.js";
 import type { ReadinessOptions } from "../service/update/readiness.js";
 import { createUpdateFixture, STARTING_VERSION } from "./fixtures/update-check-fixture.js";
 import type { UpdateFixture } from "./fixtures/update-check-fixture.js";
@@ -26,10 +27,8 @@ const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
 const GIB = 1024 ** 3;
-const HOST_PNPM = (_checkout: string, pin: PnpmPin | undefined): Promise<ResolvedApplyTools> => Promise.resolve(pin === undefined
-  ? restartOnlyTools("/opt/example/bin/node", "/usr/bin/git")
-  : { node: "/opt/example/bin/node", git: "/usr/bin/git", pnpmVersion: pin.version, pnpm: ["/opt/example/bin/pnpm"], pnpmForecast: { source: "host", version: pin.version } });
-const SEAMS: ReadinessOptions = { guiDomain: async () => true, freeBytes: async () => ({ device: "1", free: 100 * GIB }), resolveTools: HOST_PNPM };
+const HOST_PNPM: NonNullable<ReadinessOptions["forecastPnpm"]> = async (pin) => ({ kind: "host", version: pin.version });
+const SEAMS: ReadinessOptions = { guiDomain: async () => true, freeBytes: async () => ({ device: "1", free: 100 * GIB }), forecastPnpm: HOST_PNPM };
 
 function track(f: UpdateFixture): UpdateFixture {
   cleanups.push(f.cleanup);
@@ -138,15 +137,17 @@ describe("update readiness — in place", () => {
     symlinkSync(process.execPath, node);
     mkdirSync(dirname(adjacentNpmCli(node)), { recursive: true });
     writeFileSync(adjacentNpmCli(node), "// fictional npm\n");
-    const none: HostPnpmProbe = { resolve: async () => undefined, trusted: async () => true, isScript: async () => false, version: async () => undefined };
+    const none: HostPnpmProbe = {
+      resolve: async () => undefined, trusted: async () => true, isScript: async () => false,
+      version: async () => { throw new Error("readiness must never run a pnpm"); },
+    };
     const calls: string[][] = [];
     const env = darwin(f, { git: recordingGit(f.env().git!, calls) });
     const refs = f.git(f.checkout, "for-each-ref");
     const before = tree(f.root);
     const report = await readHostUpdateStatus(env, { readiness: {
       ...SEAMS,
-      resolveTools: async (_checkout, pin, homeDir) => pin === undefined ? restartOnlyTools(node, "/usr/bin/git")
-        : await resolvePlanTools(pin, { node, git: "/usr/bin/git", paths: updatePaths(homeDir), probe: none, fixtureHome: null }),
+      forecastPnpm: async (pin, homeDir) => await forecastPnpm(pin, { node, paths: updatePaths(homeDir), probe: none, fixtureHome: null }),
     } });
     expect(report.status.apply.buildTool).toEqual({ source: "install", version: "11.20.0" });
     expect(tree(f.root)).toEqual(before);
@@ -157,23 +158,82 @@ describe("update readiness — in place", () => {
       || (args[0] === "ls-remote" && !args.includes("--get-url")))).toEqual([]);
   });
 
-  it("shows which pnpm the build would run: compatible host, verified private copy, will install, or why it cannot", async () => {
+  it("shows which pnpm the build would run: compatible host, verified private copy, will install, checked when it runs, or why it cannot", async () => {
     const { f } = await checkoutHost();
-    const read = async (resolveTools: ReadinessOptions["resolveTools"]) => await readHostUpdateStatus(darwin(f), { readiness: { ...SEAMS, resolveTools } });
-    for (const source of ["host", "private", "install"] as const) {
-      const report = await read(async (checkout, pin) => ({ ...await HOST_PNPM(checkout, pin), pnpmForecast: { source, version: pin?.version ?? "?" } }));
-      expect(report.status.apply.buildTool).toEqual({ source, version: "11.18.0" });
-      expect(report.detail.readiness).toMatchObject({ state: "ready", blockers: [], buildTool: { source, version: "11.18.0" } });
+    const read = async (forecast: NonNullable<ReadinessOptions["forecastPnpm"]>) => await readHostUpdateStatus(darwin(f), { readiness: { ...SEAMS, forecastPnpm: forecast } });
+    for (const kind of ["host", "private", "install"] as const) {
+      const report = await read(async (pin) => ({ kind, version: pin.version }));
+      expect(report.status.apply.buildTool).toEqual({ source: kind, version: "11.18.0" });
+      expect(report.status.apply.unverified).toBeUndefined();
+      expect(report.detail.readiness).toMatchObject({ state: "ready", blockers: [], buildTool: { source: kind, version: "11.18.0" } });
     }
-    expect(renderUpdateReport(await read(async (checkout, pin) => ({ ...await HOST_PNPM(checkout, pin), pnpmForecast: { source: "install", version: "11.18.0" } }))))
+    expect(renderUpdateReport(await read(async (pin) => ({ kind: "install", version: pin.version }))))
       .toContain("Build tool: the updater will install pnpm 11.18.0 privately before the build");
+    // A host pnpm known only by running it (a wrapper): left to the update, not a blocker.
+    const unverified = await read(async () => ({ kind: "host-unverified" }));
+    expect(unverified.status.apply).toMatchObject({ mode: "update", unverified: [HOST_PNPM_UNVERIFIED] });
+    expect(unverified.status.apply.buildTool).toBeUndefined();
+    expect(unverified.detail.readiness).toMatchObject({ state: "ready", blockers: [], unverified: [HOST_PNPM_UNVERIFIED] });
+    expect(renderUpdateReport(unverified)).toContain(`Checked only when the update runs:\n  · ${HOST_PNPM_UNVERIFIED}`);
     const cannot: ApplyRefusal = { code: "pnpm-version-mismatch", message: "pnpm 12.0.0 is installed at /opt/example/bin/pnpm, but the target pins pnpm 11.18.0, and no npm is next to this Node to install it." };
-    const blocked = await read(async () => cannot);
+    const blocked = await read(async () => cannot as Awaited<ReturnType<NonNullable<ReadinessOptions["forecastPnpm"]>>>);
     expect(blocked.status.apply.reasons).toContainEqual(expect.objectContaining({
       code: "pnpm_version_mismatch", message: "No compatible pnpm is installed on the host, and the updater cannot install one.",
     }));
     expect(JSON.stringify(blocked.status)).not.toContain("/opt/example");
     expect(renderUpdateReport(blocked)).toContain(cannot.message);
+  });
+
+  it("applies admission's local starting-point and ancestry rules to the checked target, without fetching", async () => {
+    // Nightly: a clean local commit on main diverges from the checked target.
+    const { f } = await checkoutHost();
+    writeFileSync(join(f.checkout, "local.txt"), "local\n");
+    f.git(f.checkout, "add", "local.txt");
+    f.git(f.checkout, "-c", "user.name=Morgan", "-c", "user.email=morgan@example.invalid", "commit", "-q", "-m", "local work");
+    const diverged = await readHostUpdateStatus(darwin(f), { readiness: SEAMS });
+    expect(diverged.status.apply.reasons).toContainEqual(expect.objectContaining({ code: "not_fast_forward", remedy: expect.any(String) }));
+    expect(diverged.detail.readiness?.blockers.map((blocker) => blocker.code)).toContain("not-fast-forward");
+
+    // Stable: a clean checkout on a branch other than main.
+    const stable = await checkoutHost();
+    stable.f.writePolicy({ allowConsoleApply: true, channel: "stable" });
+    stable.f.git(stable.f.checkout, "checkout", "-q", "-b", "topic");
+    const branch = await readHostUpdateStatus(darwin(stable.f), { readiness: SEAMS });
+    expect(branch.detail.readiness?.blockers.map((blocker) => blocker.code)).toContain("checkout-not-at-release");
+    expect(branch.status.apply.reasons.map((reason) => reason.code)).toContain("checkout_not_at_release");
+  });
+
+  it("reports an ended updater's hold unless admission provably clears it (same operation as an in-place journal)", async () => {
+    const { f } = await checkoutHost();
+    const paths = updatePaths(f.home);
+    const journal = (operationId: string): ApplyJournal => ({
+      schema: "mono-agent.update-apply-journal.v1", operationId, checkoutPath: f.checkout, target: null,
+      state: "terminal", createdAt: "2026-11-28T09:00:00.000Z", updatedAt: "2026-11-28T09:05:00.000Z",
+      phases: [{ name: "submitting", at: "2026-11-28T09:00:00.000Z" }, { name: "running", at: "2026-11-28T09:00:00.000Z" }, { name: "terminal", at: "2026-11-28T09:05:00.000Z" }],
+      services: [], updater: { label: "com.mono-agent-update" }, outcome: { result: "failed", at: "2026-11-28T09:05:00.000Z", detail: "example" },
+    });
+    // A: a terminal in-place journal for operation A and a hold for operation B (no updater loaded) — admission refuses the foreign hold.
+    await writeApplyJournal(paths, journal("op-alpha-0001"));
+    await writeUpdateHold(paths, { checkoutPath: f.checkout, operationId: "op-bravo-0002", createdAt: "2026-11-28T09:00:00.000Z" });
+    const foreign = await readHostUpdateStatus(darwin(f), { readiness: SEAMS });
+    expect(foreign.status.apply.reasons.map((reason) => reason.code)).toContain("apply_hold_present");
+    // B: the hold names the journal's own operation — admission clears it, so it is not reported.
+    await writeApplyJournal(paths, journal("op-bravo-0002"));
+    const own = await readHostUpdateStatus(darwin(f), { readiness: SEAMS });
+    expect(own.status.apply.reasons.map((reason) => reason.code)).not.toContain("apply_hold_present");
+  });
+
+  it("the CLI's console summary names the actual whole-surface reason, and says turned off only when the policy turned it off", async () => {
+    const { f } = await checkoutHost();
+    const ready = await readHostUpdateStatus(darwin(f), { readiness: SEAMS });
+    const off = { ...ready, status: { ...ready.status, allowConsoleApply: false, apply: { available: false, reasons: [{ code: "console_apply_disabled", message: "Console-triggered updates are turned off in the host's update policy." }] } } };
+    expect(renderUpdateReport(off)).toContain("Console-started updates: turned off in the host's update policy");
+    writeFileSync(updatePaths(f.home).policyPath, "{ not json\n", { mode: 0o600 });
+    const invalid = await readHostUpdateStatus(darwin(f), { readiness: SEAMS });
+    expect(invalid.status.apply.reasons.map((reason) => reason.code)).toEqual(["policy_unusable"]);
+    const text = renderUpdateReport(invalid);
+    expect(text).toContain(`Console-started updates: ${invalid.status.apply.reasons[0]!.message}`);
+    expect(text).not.toContain("turned off in the host's update policy");
   });
 
   it("is not assessed without the readiness option (the console's apply re-read and older callers)", async () => {

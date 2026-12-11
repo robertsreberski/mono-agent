@@ -341,7 +341,12 @@ describe("in-place build — the updater's private pnpm", () => {
     });
     const installFinal = await runPlannedApply(installRun);
     expect(installFinal.outcome).toMatchObject({ result: "failed", detail: expect.stringContaining("the install step failed: pnpm install exited 1") });
-    expect(installNotes.some((note) => note.startsWith("install: Progress: resolved 12"))).toBe(true);
+    // Only the step, the exit and the error codes reach the runner log; no output line does.
+    expect(installNotes).toContain("step=install exit=1 timedOut=false truncated=true");
+    // The truncated tails' partial first lines are skipped (here stderr's ERR_PNPM_FETCH_401 line).
+    expect(installNotes).toContain("step=install codes=ERR_PNPM_FETCH_404,E401");
+    expect(installNotes.filter((note) => note.startsWith("install:"))).toEqual([]);
+    expect(npmNotes).toContain("step=pnpm-download codes=ERR_PNPM_FETCH_404,ERR_PNPM_FETCH_401,E401");
     const installSummary = summarizeApplyJournal({ kind: "valid", journal: installFinal });
     expectNoCanary({ journal: installFinal, summary: installSummary, cli: renderApplyOperation(installSummary) }, installNotes);
   });

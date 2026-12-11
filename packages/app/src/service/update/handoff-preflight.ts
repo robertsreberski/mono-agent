@@ -141,9 +141,9 @@ export async function runHandoffPreflight(
  * The move's read-only host checks, shared by admission and `update status`:
  * no unfinished operation or hold, a free clone location, the strict owned
  * roster, 4 GiB free and git. `strictInventory` supplies an already
- * collected strict roster; `reconcilable` (status only) says launchd proves
- * the last updater ended, so what it left is reconciled by the next
- * admission. `readOnly` (status only) never creates the update state
+ * collected strict roster; `reconcilable` (status only) says the next
+ * admission's reconciliation provably clears what an ended in-place
+ * updater left (see readiness.ts). `readOnly` (status only) never creates the update state
  * directory; status reports the clone location itself.
  */
 export async function collectHandoffHostChecks(

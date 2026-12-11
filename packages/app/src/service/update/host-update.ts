@@ -19,7 +19,7 @@ import { endedMoveDisposition } from "./handoff-commit.js";
 import { canRetireSource, classifySourceLocation, reservationPaths } from "./handoff-reservation.js";
 import type { StrictInventoryOutcome } from "./apply-preflight.js";
 import { assessFirstMoveReadiness, assessInPlaceReadiness } from "./readiness.js";
-import type { ReadinessAssessment, ReadinessOptions } from "./readiness.js";
+import type { ReadinessAssessment, ReadinessRequest, ReadinessSnapshot } from "./readiness.js";
 import { PUBLIC_BLOCKERS, publicReadinessReasons, refusalServices } from "./readiness-messages.js";
 import { handoffRevision } from "./handoff-plan.js";
 import { handoffEndpoint } from "./handoff-tips.js";
@@ -268,6 +268,7 @@ function applyAvailability(
   issue: Enrollment["issue"],
   moveBlocked = false,
   readiness?: ReadinessAssessment,
+  readinessCheckedAt?: string,
 ): UpdateApplyAvailability {
   const unavailable = (code: string, message: string): UpdateApplyAvailability => ({ available: false, reasons: [{ code, message }] });
   const npm = status.install.sourceKind === "npm-install";
@@ -308,9 +309,11 @@ function applyAvailability(
   }
   const mode = npm ? "first-move" as const : "update" as const;
   const extras = {
-    // The candidate is verified (pin, pnpm, history, release floor) only when the move runs.
-    ...(npm && readiness?.unverified !== undefined ? { unverified: readiness.unverified } : {}),
+    // The candidate is verified (pin, pnpm, history, release floor) only when the move runs;
+    // in place, a host pnpm known only by running it is checked when the update runs.
+    ...(readiness?.unverified === undefined ? {} : { unverified: readiness.unverified }),
     ...(!npm && readiness?.buildTool !== undefined ? { buildTool: { source: readiness.buildTool.source, version: readiness.buildTool.version } } : {}),
+    ...(readinessCheckedAt === undefined ? {} : { readinessCheckedAt }),
   };
   // The mode says what Apply would do once the reasons are resolved.
   if (reasons.length > 0) return { available: false, reasons, mode, ...extras };
@@ -375,7 +378,7 @@ export async function readHostUpdateStatus(
      * `mono-agent update` would refuse with, before it is pressed. Local only:
      * no fetch, download, write or lock; one strict roster read.
      */
-    readonly readiness?: ReadinessOptions;
+    readonly readiness?: ReadinessRequest;
   } = {},
 ): Promise<HostUpdateReport> {
   const paths = updatePaths(env.homeDir);
@@ -393,14 +396,16 @@ export async function readHostUpdateStatus(
   };
   // Readiness reads the strict roster admission uses; the status shows it
   // when it is complete, and the ordinary roster when it is not.
+  const reuse = options.readiness?.reuse;
+  const assess = options.readiness !== undefined && reuse === undefined;
   let strict: StrictInventoryOutcome | undefined;
-  if (options.readiness !== undefined && env.platform === "darwin") {
+  if (assess && env.platform === "darwin") {
     strict = await collectUpdateInventory(install.cliPath, { ...inventoryInput, includeHelperCapabilities: true, strict: true })
       .then((value): StrictInventoryOutcome => ({ kind: "ok", inventory: value }), (error: unknown): StrictInventoryOutcome => ({ kind: "failed", error }));
     if (cancelled(env)) throw new HostUpdateCheckCancelled();
   }
   const inventory = strict?.kind === "ok" ? strict.inventory
-    : await collectUpdateInventory(install.cliPath, { ...inventoryInput, includeHelperCapabilities: options.includeUpdateGuard === true || options.readiness !== undefined });
+    : await collectUpdateInventory(install.cliPath, { ...inventoryInput, includeHelperCapabilities: options.includeUpdateGuard === true || assess });
   const trust = await trustInputs(env, install, enrollment);
   const cache = await readUpdateStatusCache(paths);
   const updateHold = options.includeUpdateGuard === true ? (await readUpdateHold(paths, install.checkoutRoot)).state : undefined;
@@ -461,17 +466,31 @@ export async function readHostUpdateStatus(
   // occupancy likewise doesn't block an offer. Status never moves either.
   const moveBlockedBy = move === undefined && install.kind === "npm-install" && enrollment.channel === "nightly"
     ? await occupiedCloneLocation(env.homeDir, paths) : undefined;
-  const readiness = strict === undefined || pendingMove !== undefined || enrollment.issue !== undefined || inventory.platform !== "launchd" ? undefined
-    : isSourceCheckoutKind(install.kind)
-      ? await assessInPlaceReadiness(env, { strictInventory: strict, channel: enrollment.channel, ...(target?.commit === undefined ? {} : { targetCommit: target.commit }) }, options.readiness)
-      : install.kind === "npm-install" && enrollment.channel === "nightly"
-        ? await assessFirstMoveReadiness(env, install, { strictInventory: strict }, options.readiness) : undefined;
+  // What readiness applies to: an in-place update of a checkout, or an npm host's first move.
+  const readinessMode = pendingMove !== undefined || enrollment.issue !== undefined || inventory.platform !== "launchd" ? undefined
+    : isSourceCheckoutKind(install.kind) ? "update" as const
+      : install.kind === "npm-install" && enrollment.channel === "nightly" ? "first-move" as const : undefined;
+  const targetCommit = readinessMode === "update" ? target?.commit : undefined;
+  let snapshot: ReadinessSnapshot | undefined;
+  let rejected = false;
+  if (reuse !== undefined) {
+    // A cheap snapshot reuses an earlier assessment only for the same mode and target.
+    if (readinessMode !== undefined && reuse.mode === readinessMode && reuse.targetCommit === targetCommit) snapshot = reuse;
+    else rejected = readinessMode !== undefined;
+  } else if (strict !== undefined && readinessMode !== undefined) {
+    const assessment = readinessMode === "update"
+      ? await assessInPlaceReadiness(env, { strictInventory: strict, channel: enrollment.channel, ...(targetCommit === undefined ? {} : { targetCommit }) }, options.readiness)
+      : await assessFirstMoveReadiness(env, install, { strictInventory: strict }, options.readiness);
+    snapshot = { mode: readinessMode, ...(targetCommit === undefined ? {} : { targetCommit }), checkedAt: env.now().toISOString(), assessment };
+  }
   if (cancelled(env)) throw new HostUpdateCheckCancelled();
-  const apply = applyAvailability(status, now, pendingMove, enrollment.issue, moveBlockedBy !== undefined, readiness);
+  options.readiness?.observe?.(snapshot, rejected);
+  const readiness = snapshot?.assessment;
+  const apply = applyAvailability(status, now, pendingMove, enrollment.issue, moveBlockedBy !== undefined, readiness, snapshot?.checkedAt);
   return {
     status: { ...status, apply },
     detail: {
-      ...(options.readiness === undefined ? {} : { readiness: readinessDetail(readiness, apply, install, moveBlockedBy) }),
+      ...(options.readiness === undefined ? {} : { readiness: readinessDetail(readiness, apply, install, moveBlockedBy, snapshot?.checkedAt) }),
       ...(moveBlockedBy === undefined ? {} : { moveBlockedBy }),
       packageRoot: install.packageRoot,
       cliPath: install.cliPath,
@@ -495,6 +514,7 @@ function readinessDetail(
   apply: UpdateApplyAvailability,
   install: DetectedInstall,
   moveBlockedBy: HostUpdateDetail["moveBlockedBy"],
+  checkedAt: string | undefined,
 ): UpdateReadinessDetail {
   if (readiness === undefined) return { state: "not-assessed", blockers: [] };
   const blockers: UpdateReadinessBlocker[] = [
@@ -516,6 +536,7 @@ function readinessDetail(
     blockers,
     ...(apply.buildTool === undefined ? {} : { buildTool: apply.buildTool }),
     ...(readiness.unverified === undefined ? {} : { unverified: readiness.unverified }),
+    ...(checkedAt === undefined ? {} : { checkedAt }),
   };
 }
 
@@ -653,7 +674,7 @@ const inflightChecks = new Map<string, Promise<HostUpdateCheckOutcome>>();
 export async function runHostUpdateCheck(
   env: HostUpdateEnvironment,
   /** `readiness`: the returned report also runs the read-only admission checks (see `readHostUpdateStatus`). */
-  options: { readonly trigger?: HostUpdateCheckTrigger; readonly readiness?: ReadinessOptions } = {},
+  options: { readonly trigger?: HostUpdateCheckTrigger; readonly readiness?: ReadinessRequest } = {},
 ): Promise<HostUpdateCheckOutcome> {
   // Fast refusal before queueing; the check itself decides again under its lock.
   if (underFixture(env) && !await fixtureLocalNpmNightly(env, await readUpdatePolicy(updatePaths(env.homeDir)))) {

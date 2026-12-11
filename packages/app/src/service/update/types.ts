@@ -271,12 +271,15 @@ export interface UpdateApplyAvailability {
   /** Every independent reason, not just the first. */
   readonly reasons: readonly UpdateApplyReason[];
   /**
-   * `first-move` only: the move is offered as a candidate; these fixed texts
-   * say what is verified only once it runs (after cloning).
+   * Fixed texts saying what is verified only once Apply runs: for
+   * `first-move` (offered as a candidate) what only the clone can tell; for
+   * `update`, a host pnpm whose version is known only by running it.
    */
   readonly unverified?: readonly string[];
   /** In-place updates: which pnpm the build would run, when it is known locally. */
   readonly buildTool?: UpdateBuildTool;
+  /** When the host last assessed readiness (the reasons, `unverified` and `buildTool` it found); absent when not assessed. */
+  readonly readinessCheckedAt?: string;
   /**
    * What Apply does on this install: `update` in place (a checkout),
    * `first-move` (an npm host on nightly: move every owned running service
@@ -384,6 +387,8 @@ export interface UpdateReadinessDetail {
   readonly blockers: readonly UpdateReadinessBlocker[];
   readonly buildTool?: UpdateBuildTool;
   readonly unverified?: readonly string[];
+  /** When readiness was assessed (a console snapshot may reuse an earlier assessment). */
+  readonly checkedAt?: string;
 }
 
 export interface HostUpdateReport {

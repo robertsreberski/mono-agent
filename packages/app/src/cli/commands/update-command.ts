@@ -551,13 +551,24 @@ export function renderUpdateReport(report: HostUpdateReport): string {
     if (serviceDetail?.controllerCliPath !== undefined) lines.push(`      controller: ${serviceDetail.controllerCliPath}`);
   }
   lines.push(...readinessLines(status, detail));
-  lines.push(`Console-started updates: ${status.apply.available ? "available in Settings → Console → Updates"
-    : !status.allowConsoleApply ? "turned off in the host's update policy"
-      : status.apply.reasons.length > 1 ? "unavailable until the reasons above are resolved"
-        : status.apply.reasons[0]?.message ?? "unavailable on this host"}`);
+  lines.push(`Console-started updates: ${consoleApplySummary(status.apply)}`);
   lines.push(`Background checks: ${status.autoCheck ? "enabled (managed console, about every 6 hours)" : "disabled"}`);
   lines.push("Update: run `mono-agent update` to build the target and restart every owned running service (`--agent <name>`, `--console` select).");
   return terminalSafe(`${lines.join("\n")}\n`);
+}
+
+/** Reasons that make console Apply inapplicable as a whole (the host lists nothing else with them). */
+const WHOLE_SURFACE_REASONS = new Set([
+  "update_in_progress", "move_repair_required", "console_apply_disabled", "apply_unsupported", "policy_unusable", "policy_legacy_binding", "npm_stable_check_only",
+]);
+
+/** The Apply summary line: the actual whole-surface reason ("turned off" only when the policy turned it off), else the reasons. */
+function consoleApplySummary(apply: HostUpdateReport["status"]["apply"]): string {
+  if (apply.available) return "available in Settings → Console → Updates";
+  const whole = apply.reasons.find((reason) => WHOLE_SURFACE_REASONS.has(reason.code));
+  if (whole?.code === "console_apply_disabled") return "turned off in the host's update policy";
+  if (whole !== undefined) return whole.message;
+  return apply.reasons.length > 1 ? "unavailable until the reasons above are resolved" : apply.reasons[0]?.message ?? "unavailable on this host";
 }
 
 /** A preflight refusal as the CLI shows it: its own detail, the fixed next step and the services it names with their reasons. */
@@ -600,11 +611,13 @@ function readinessLines(status: HostUpdateReport["status"], detail: HostUpdateRe
   } else {
     lines.push(`Readiness: no blocker found for ${what}; it re-checks everything when it runs.`);
   }
+  if (!firstMove && readiness.unverified !== undefined) lines.push("  Checked only when the update runs:");
   for (const item of readiness.unverified ?? []) lines.push(`  · ${item}`);
   if (readiness.buildTool !== undefined) lines.push(PNPM_FORECAST_TEXT[readiness.buildTool.source](readiness.buildTool.version).replace(/\n$/u, ""));
   if (firstMove && readiness.state === "candidate") {
     lines.push("  If preparing the clone fails, nothing is moved and its location is freed, so the move can simply be retried.");
   }
+  if (readiness.checkedAt !== undefined) lines.push(`  Assessed at ${readiness.checkedAt}; the assessment is read-only (no fetch, write, lock or build-tool run).`);
   lines.push("  Readiness cannot prove future registry access, build success or a change on the host after this check.");
   return lines;
 }

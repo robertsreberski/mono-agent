@@ -399,10 +399,17 @@ access and the build. A move or update that fails shows its cause and next
 step in the progress panel, or under its history entry. The view shows only
 fixed host text, opaque service IDs and display names; host paths, launchd
 labels and tool output never reach the browser, and older hosts show their
-single reason as before. The view cannot prove future registry access, build
-success or a later change on the host. The host re-checks everything when you
-confirm, and a reason that appeared after the view was read is refused with
-its fixed text.
+single reason as before. A long list of services shows the first few and
+says how many more there are. The console keeps the host's readiness
+assessment for up to 5 minutes and shows when it was made: **Check now**
+and the end of an update or move assess again, and status refreshes in
+between reuse it. The view cannot prove future registry access, build
+success or a later change on the host. The host re-checks everything when
+you confirm (it never reuses that assessment), and a reason that appeared
+after the view was read is refused with every reason's fixed text and next
+step. The header icon and the Settings badge say **Update blocked** in the
+same cases as the view, including after a failed check while the last
+comparison is still shown.
 
 A current successful check is required to apply. If the target changed or the
 check expired, use **Check now** and confirm again. A foreground `web run`,

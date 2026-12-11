@@ -17,6 +17,7 @@ import {
   defaultHostUpdateEnvironment,
   fixtureConsoleHostUpdateAllowed,
   hostUpdateAutoCheckEnabled,
+  MIN_CHECK_INTERVAL_MS,
   readHostUpdateStatus,
   readWebRecordBinding,
   runHostUpdateCheck,
@@ -24,6 +25,7 @@ import {
 import type { HostUpdateCheckTrigger, HostUpdateEnvironment } from "./host-update.js";
 import { detectInstall } from "./install.js";
 import { servingConsoleMatchesRecord } from "./inventory.js";
+import type { ReadinessRequest, ReadinessSnapshot } from "./readiness.js";
 import type {
   HostUpdateStatus,
   InstallSummary,
@@ -116,6 +118,12 @@ export interface ConsoleHostUpdateOptions {
   /** Defers background refreshes out of the request path. */
   readonly defer?: (callback: () => void) => void;
   readonly statusTtlMs?: number;
+  /**
+   * How long one readiness assessment serves ordinary snapshots (never below
+   * the host's minimum check interval). An explicit check and an ended
+   * operation assess again at once.
+   */
+  readonly readinessIntervalMs?: number;
   readonly clock?: () => number;
   /** Backoff for transient verification/snapshot failures; the last delay repeats. */
   readonly retryDelaysMs?: readonly number[];
@@ -132,6 +140,7 @@ const INTERVAL_MS = 6 * 60 * 60_000;
 const JITTER_MS = 30 * 60_000;
 const INITIAL_JITTER_MS = 30_000;
 const STATUS_TTL_MS = 15_000;
+const READINESS_INTERVAL_MS = 5 * 60_000;
 const INIT_RETRY_DELAYS_MS = [5_000, 15_000, 60_000, 5 * 60_000, 15 * 60_000] as const;
 
 /** Derive the install from the record, verified against the loaded definition of this process. */
@@ -206,6 +215,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
   const updaterEnded = createCachedUpdaterProbe(clock);
   const random = options.random ?? Math.random;
   const ttl = options.statusTtlMs ?? STATUS_TTL_MS;
+  const readinessInterval = Math.max(options.readinessIntervalMs ?? READINESS_INTERVAL_MS, MIN_CHECK_INTERVAL_MS);
   const retryDelays = options.retryDelaysMs ?? INIT_RETRY_DELAYS_MS;
   const defer = options.defer ?? ((callback: () => void) => { setImmediate(callback); });
   const setTimer = options.setTimer ?? ((callback: () => void, ms: number) => {
@@ -227,6 +237,25 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
   let checkStarts = 0;
   let publishedCheck = 0;
   let refreshing: Promise<boolean> | undefined;
+  /**
+   * Readiness (strict roster, helper probes, checkout and toolchain reads) is
+   * its own cache: ordinary snapshots reuse the last assessment, with its
+   * time; only the single-flight refresh or a check assesses, and admission
+   * never uses it.
+   */
+  let readiness: { readonly at: number; readonly snapshot: ReadinessSnapshot } | undefined;
+  /** An ended operation changed what readiness would find: the next snapshot assesses again. */
+  let readinessDue = false;
+  const observeReadiness = (seen: ReadinessSnapshot | undefined): void => {
+    if (seen === undefined || seen === readiness?.snapshot) return;
+    readiness = { at: clock(), snapshot: seen };
+    readinessDue = false;
+  };
+  /** Assess on a check, after an ended operation, or once the last assessment is older than the interval; otherwise reuse it. */
+  const readinessFor = (fresh: boolean): ReadinessRequest => {
+    const assess = fresh || readinessDue || readiness === undefined || clock() - readiness.at >= readinessInterval;
+    return { ...(assess || readiness === undefined ? {} : { reuse: readiness.snapshot }), observe: observeReadiness };
+  };
   const checkRuns = new Map<HostUpdateCheckTrigger, Promise<CheckReply>>();
   let refreshQueued = false;
   let timer: { cancel(): void } | undefined;
@@ -247,7 +276,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       const ended = endedSeen;
       try {
         // The console's view includes readiness: every blocker admission would refuse with.
-        const status = (await engine.read(ready, { readiness: {} })).status;
+        const status = (await engine.read(ready, { readiness: readinessFor(false) })).status;
         if (closed || epoch !== checkEpoch) return false;
         snapshot = { at: clock(), update: toUpdate(status), ended };
         return true;
@@ -284,7 +313,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       const started = ++checkStarts;
       const ended = endedSeen;
       try {
-        const outcome = await engine.check(ready, { trigger, readiness: {} });
+        const outcome = await engine.check(ready, { trigger, readiness: readinessFor(true) });
         if (closed) throw new Error("The console host-update adapter is closed.");
         const update = toUpdate(outcome.report.status);
         // A late report from an earlier-started check never replaces the
@@ -331,6 +360,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     if (key === lastEnded) return;
     lastEnded = key;
     endedSeen += 1;
+    readinessDue = true;
     queueRefresh();
   };
 
@@ -549,6 +579,7 @@ export function toWebHostUpdateStatus(status: HostUpdateStatus): WebHostUpdateSt
       })),
       ...(status.apply.unverified === undefined ? {} : { unverified: [...status.apply.unverified] }),
       ...(status.apply.buildTool === undefined ? {} : { buildTool: { source: status.apply.buildTool.source, version: status.apply.buildTool.version } }),
+      ...(status.apply.readinessCheckedAt === undefined ? {} : { readinessCheckedAt: status.apply.readinessCheckedAt }),
       ...(status.apply.mode === undefined ? {} : { mode: status.apply.mode }),
       ...(status.apply.resumeTarget === undefined ? {} : { resumeTarget: {
         operationId: status.apply.resumeTarget.operationId, commit: status.apply.resumeTarget.commit, revision: status.apply.resumeTarget.revision,
