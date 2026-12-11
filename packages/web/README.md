@@ -1441,49 +1441,91 @@ Large tool payloads live outside `state.sqlite`. When a tool call, a
 delegation, or a delegation's nested call is no longer running (or its message
 has settled), any `args` or `result` whose serialized form is over 8,192
 characters is replaced inside `messages.parts_json` by a reference:
-`{"$monoToolPayload":1,"digest","chars","kind","preview"}`. The preview is
-exactly what a browser read serves anyway: the first 4,096 characters of a
+`{"$monoToolPayload":1,"digest","chars","kind","preview","seal"}`. The preview
+is exactly what a browser read serves anyway: the first 4,096 characters of a
 result, or the shaped arguments. The full body is stored once, gzip-compressed
 and keyed by the SHA-256 of its serialized text (the wire `resultDigest` /
 `argsDigest`), in `<state>/web/tool-payloads.sqlite`. AskUser arguments and
 answers, `structuredResult`, tool `history`, running calls, and strings with a
 lone surrogate always stay inline.
 
+- **Trust.** Tool values are arbitrary JSON, so the reference shape alone means
+  nothing. `seal` is an HMAC-SHA256, keyed by a random secret stored in
+  `state.sqlite` (`settings.tool_payload_seal_key_v1`), over the owning message
+  id and the body's digest, kind and length. A value is a reference only when
+  its seal verifies for the message it is read from. Any other object of that
+  shape is an ordinary literal, whether an agent produced it, an operator sent
+  it, or it sits in a pre-upgrade row. It is served unchanged, never hydrated,
+  and never adopted by the backfill. The key never leaves the server and moves
+  with the database through backup, compaction and reset.
 - **Reads.** Transcript pages, single messages, and SSE deltas serve the
   preview from the reference without reading the body. `?full=1` and
   `GET /threads/:id/messages/:messageId/tool-calls/:toolCallId` read the body
-  back and verify its digest and length. A missing or damaged body is a `500`
-  `tool_payload_unavailable` error and is never replaced by the preview. The wire
-  contract is unchanged.
+  back and verify its digest and length. A missing or damaged body, including
+  damaged row metadata, is a `500` `tool_payload_unavailable` error and is never
+  replaced by the preview. The wire contract is unchanged.
 - **Consistency.** A body commits to the payload file (`synchronous=FULL`)
   before the message row that names it commits. `tool_payload_refs` records
   every (message, body) pair in the same transaction as the row, and cascades
-  from `messages`, so thread deletion and cron retention release references. A
-  crash between the two commits leaves an unreferenced body. The hourly purge
-  removes unreferenced bodies after a 24-hour grace period and returns their
-  pages with `incremental_vacuum`. A body that any reference names is never
-  removed. Expiry of referenced bodies is not implemented.
+  from `messages`, so thread deletion and cron retention release references.
+  Garbage collection is two-phase and runs a bounded slice (512 bodies) per
+  minute from a cursor, never one long pass:
+  1. A body found unreferenced is first marked.
+  2. Reusing a body, or adding a reference to it, clears the mark.
+  3. A marked body is deleted only when all of these hold: it is still
+     unreferenced, its mark is older than the 24-hour grace period, and the
+     mark predates a main-database WAL checkpoint that completed at the start
+     of the slice. That checkpoint makes the reference removals durable before
+     the body goes. If the checkpoint cannot complete, the slice only marks.
+  4. References are checked and bodies deleted while holding the main
+     database's write lock.
+
+  The grace period therefore runs from when a body was found unreferenced or
+  last reused, not from when it was created. Freed pages are returned with
+  `incremental_vacuum`. A body that any reference names is never removed.
+  Expiry of referenced bodies is not implemented.
 - **Upgrade.** Step 47 only adds `tool_payload_refs` and the single-row
   `tool_payload_backfill` cursor. Opening an older database rewrites no
-  message. After startup, a background pass moves existing payloads out of
+  message, and the new schema is stamped only after the upgraded file passes
+  validation. After startup, a background pass moves existing payloads out of
   settled rows: one bounded batch about every 250 ms, pausing while the state
-  volume has less than 2 GiB free. Each row keeps its `seq` and `updated_at`,
-  no event is emitted, and the search index is left alone. Progress is logged
-  as counts only. If references exist but `tool-payloads.sqlite` is missing, the
-  console refuses to start (`storage_corrupt`) rather than create an empty file.
+  volume has less than 2 GiB free.
+  - Each rewritten row keeps its `seq` and `updated_at`, no event is emitted,
+    and the search index is left alone.
+  - A row whose parts do not parse is left as it is and counted.
+  - A failed batch (full disk, busy database, failed free-space probe) is
+    retried with capped backoff.
+  - Progress is logged as counts only.
+
+  If references exist but `tool-payloads.sqlite` is missing, the console
+  refuses to start (`storage_corrupt`) rather than create an empty file.
+  Messages whose rows were over the 2 MiB ReadConversation source limit only
+  because of tool payloads become readable to `ReadConversation` once
+  backfilled. Their prose is returned; their tool payloads are not.
 - **Compaction.** Moving payloads out does not shrink `state.sqlite` by itself.
   With the service stopped, `mono-agent web compact` does the following:
   finishes the backfill, removes unreferenced bodies, checks that the volume can
   hold a `VACUUM INTO` copy, writes and verifies that copy (`quick_check`,
-  schema version, row counts), and renames it over `state.sqlite`. It refuses
-  while the service holds its lease or when free space is short, and it never
-  runs at startup. `--dry-run` only reports sizes and the space check.
-  `compactWebState` is the library entry point.
+  schema version, row counts), and renames it over `state.sqlite`.
+  - It refuses while the service holds its lease or when free space is short,
+    and it never runs at startup.
+  - Only its own `state.sqlite.compact-<uuid>` leftovers are removed.
+  - The service lease excludes the console and the CLI's lifecycle lock
+    excludes other lifecycle commands. A direct SQLite connection that
+    bypasses the lease is not excluded and is unsupported while compaction
+    runs.
+  - `--dry-run` changes nothing on disk. It reads sizes and the SQLite header
+    under a transient lease. Its space figure is an initial estimate; the real
+    run re-checks after the backfill and may still refuse.
+  - `compactWebState` is the library entry point.
 - **Startup validation.** Opening the store no longer parses every message in
   JavaScript. A bounded SQL check (`json_valid` plus an array `json_type`) still
-  refuses a row that is not a JSON array. Per-part shape (unknown part types,
-  duplicate wake or steer keys, malformed quotes) is enforced when the message
-  is read, and that read fails with `storage_corrupt`.
+  refuses a row that is not a JSON array. Rows SQLite cannot parse but
+  JavaScript can, such as nesting deeper than 1,000 levels, are re-checked
+  individually and accepted. Per-part shape (unknown part types, duplicate
+  wake or steer keys, malformed quotes) is enforced when the message is read,
+  and that read fails with `storage_corrupt`. A settled turn is not failed
+  afterwards because an unrelated older row no longer parses.
 - **Backup and rollback.** Back up `state.sqlite` and `tool-payloads.sqlite`
   together, with the service stopped. Schema-46 binaries refuse a schema-47
   database. To roll back, restore a `state.sqlite` backup taken before the

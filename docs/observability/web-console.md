@@ -1929,8 +1929,12 @@ mono-agent web compact
 ```
 
 Compaction requires the same stopped service and lifecycle lock as reset. It
-refuses when the volume cannot hold a temporary copy of the database. Back up
-both SQLite files together, with the service stopped.
+refuses when the volume cannot hold a temporary copy of the database. The dry
+run changes nothing on disk; its space figure is an initial estimate, and the
+real run checks again after moving payloads. Do not open `state.sqlite` with
+other SQLite tools while compaction runs. Back up both SQLite files together,
+with the service stopped. Very large older messages become readable to
+`ReadConversation` once their tool payloads have moved out.
 
 ## Current scope
 

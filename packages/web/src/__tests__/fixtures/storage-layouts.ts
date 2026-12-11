@@ -110,7 +110,7 @@ export function seedV46ToolPayloads(
   for (let index = 0; index < pixels.length; index += 1) pixels[index] = (index * 131 + (index >> 7) * 17) & 0xff;
   const image = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pixels]).toString("base64");
   const bash = Array.from({ length: 1_200 }, (_, line) => `step ${String(line).padStart(4, "0")}: compiled module-${line % 37}.ts`).join("\n").slice(0, 30_000);
-  const json = { rows: Array.from({ length: 120 }, (_, row) => ({ id: row, name: `Morgan item ${row}`, born: "1990-05-17" })) };
+  const json = { rows: Array.from({ length: 170 }, (_, row) => ({ id: row, sku: `item-${row}`, batch: "2042-Q1", inStock: row % 3 !== 0 })) };
   const shared = "shared synthetic report line\n".repeat(1_400);
   const nested = "nested child output\n".repeat(1_000);
   const partial = "partial streamed output\n".repeat(2_200);
