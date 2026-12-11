@@ -358,3 +358,63 @@ describe("project month ledger", () => {
     expect(project(rows).costUsd).toBeCloseTo(4, 10);
   });
 });
+
+describe("running so-far receipts", () => {
+  // Stored shapes: the browser wire turns a null price into `costUnknown: true`.
+  const soFar = (cost: number) => telemetry("usage_update", { type: "usage_update", model: "atlas/standard", provisional: true, cumulativeUsd: cost });
+  const soFarUnknown = (known: number) => telemetry("usage_update", { type: "usage_update", model: "atlas/standard", provisional: true, costUnknown: true, knownCostUsd: known });
+  const final = (cost: number) => telemetry("usage_update", { type: "usage_update", model: "atlas/standard", cumulativeUsd: cost,
+    tokens: { input: 40, output: 2, cacheRead: 0, cacheCreation: 0 } });
+  const legacyMidRun = (known: number) => telemetry("usage_update", { type: "usage_update", model: "atlas/standard", costUnknown: true, knownCostUsd: known });
+  const syncChild = { ...subagent(0.25) } as CostTelemetryPart;
+  const detachedJob = { type: "process-job", job: { subagentProgress: { costUsd: 0.5 } } } as unknown as CostTelemetryPart;
+  const main = (parts: readonly CostTelemetryPart[], status?: string) => messageUsageRollup({ parts, ...(status === undefined ? {} : { status }) }).main;
+
+  it("shows a running message's fully priced spend as a number so far, in the message and the conversation total", () => {
+    expect(main([soFar(0.4)], "running")).toMatchObject({ costUsd: 0.4 });
+    expect(main([soFar(0.4)], "running")).not.toHaveProperty("knownCostUsd");
+    expect(latestMessageCostUsd([soFar(0.4)], "running")).toBe(0.4);
+    const total = sumThreadUsage([messageUsageRollup({ parts: [final(1)], status: "complete" }),
+      messageUsageRollup({ parts: [soFar(0.4)], status: "running" })]).total;
+    expect(total.costUsd).toBeCloseTo(1.4, 12);
+    expect(total).not.toHaveProperty("knownCostUsd");
+    expect(projectSummaryCost(sumScopedThreadUsage([{ threadId: "morgan", role: "assistant", rollup: messageUsageRollup({ parts: [soFar(0.4)], status: "running" }) }])))
+      .toMatchObject({ costUsd: 0.4 });
+  });
+
+  it.each(["cancelled", "failed", "interrupted", "complete", undefined])("reads a so-far receipt as an unknown floor once the message is %s without a final one", (status) => {
+    expect(main([soFar(0.4)], status)).toMatchObject({ costUsd: null, knownCostUsd: 0.4 });
+    expect(latestMessageCostUsd([soFar(0.4)], status)).toBeNull();
+    expect(sumThreadUsage([messageUsageRollup({ parts: [soFar(0.4)], ...(status === undefined ? {} : { status }) })]).total)
+      .toMatchObject({ costUsd: null, knownCostUsd: 0.4 });
+  });
+
+  it("keeps a completed message's final receipt exact", () => {
+    expect(main([soFar(0.4), final(0.6)], "complete")).toMatchObject({ costUsd: 0.6, tokens: { input: 40, output: 2 } });
+    expect(main([soFar(0.4), final(0.6)], "complete")).not.toHaveProperty("knownCostUsd");
+    expect(main([final(0.6)], "complete")).toMatchObject({ costUsd: 0.6 });
+  });
+
+  it("keeps a running message with an unpriced request unknown", () => {
+    expect(main([soFarUnknown(0.4)], "running")).toMatchObject({ costUsd: null, knownCostUsd: 0.4 });
+    expect(main([soFar(0.2), soFarUnknown(0.4)], "running")).toMatchObject({ costUsd: null, knownCostUsd: 0.4 });
+  });
+
+  it("applies the same rule beside a settled synchronous child and a detached job", () => {
+    const running = messageUsageRollup({ parts: [soFar(0.4), syncChild, detachedJob], status: "running" });
+    expect(running.main).toMatchObject({ costUsd: 0.4 });
+    expect(sumThreadUsage([running]).total.costUsd).toBeCloseTo(0.9, 12);
+    const ended = messageUsageRollup({ parts: [soFar(0.4), syncChild, detachedJob], status: "cancelled" });
+    expect(ended.main).toMatchObject({ costUsd: null, knownCostUsd: 0.4 });
+    expect(sumThreadUsage([ended]).total).toMatchObject({ costUsd: null, knownCostUsd: 0.9 });
+    // An explicitly unknown child keeps the running total unknown.
+    const unknownChild = { ...subagent(0), costUsd: null, knownCostUsd: 0.1 } as unknown as CostTelemetryPart;
+    expect(messageUsageRollup({ parts: [soFar(0.4), unknownChild], status: "running" }).main).toMatchObject({ costUsd: null });
+  });
+
+  it("keeps a legacy mid-run unknown row unknown, and a legacy numeric row numeric", () => {
+    expect(main([legacyMidRun(0.4)], "running")).toMatchObject({ costUsd: null, knownCostUsd: 0.4 });
+    expect(main([legacyMidRun(0.4)], "complete")).toMatchObject({ costUsd: null, knownCostUsd: 0.4 });
+    expect(main([telemetry("usage_update", { type: "usage_update", cumulativeUsd: 0.4 })], "cancelled")).toMatchObject({ costUsd: 0.4 });
+  });
+});

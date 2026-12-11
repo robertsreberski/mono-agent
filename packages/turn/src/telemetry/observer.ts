@@ -265,8 +265,11 @@ export function createMetricsObserver({ name = "metrics", maxLatencySamples = 2_
         state.knownCostUsd = typeof event.knownCostUsd === "number" && Number.isFinite(event.knownCostUsd) && event.knownCostUsd >= 0
           ? event.knownCostUsd : undefined;
       } else if (typeof event.cumulativeUsd === "number" && Number.isFinite(event.cumulativeUsd) && event.cumulativeUsd >= 0) {
-        state.cumulativeCostUsd = event.cumulativeUsd;
-        state.knownCostUsd = undefined;
+        // A provisional ("so far") receipt is not a certified total, and this
+        // snapshot cannot tell when the run ends: keep it an unknown floor.
+        const provisional = event.provisional === true;
+        state.cumulativeCostUsd = provisional ? null : event.cumulativeUsd;
+        state.knownCostUsd = provisional ? event.cumulativeUsd : undefined;
       }
       if (event.tokens && typeof event.tokens === "object") {
         if (Number.isFinite(Number(event.tokens.input))) state.tokens.input = Number(event.tokens.input);

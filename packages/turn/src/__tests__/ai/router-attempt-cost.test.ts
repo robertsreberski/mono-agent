@@ -259,10 +259,13 @@ describe("attempt receipt arithmetic", () => {
     expect(addAttemptReceipts(receipt(null), receipt(null))).not.toHaveProperty("knownCostUsd");
   });
 
-  it("never certifies a provisional total and keeps a final receipt's own context tokens", () => {
+  it("keeps a provisional total marked so far and keeps a final receipt's own context tokens", () => {
     const total = receipt(0.5);
-    expect(withLogicalTotal({ type: "cost_accumulated", provisional: true, cumulativeUsd: null, tokens: { input: 5, output: 1 } }, total))
-      .toMatchObject({ provisional: true, cumulativeUsd: null, knownCostUsd: 0.5, tokens: { input: 1, output: 1 } });
+    const soFar = withLogicalTotal({ type: "cost_accumulated", provisional: true, cumulativeUsd: 0.2, tokens: { input: 5, output: 1 } }, total);
+    expect(soFar).toMatchObject({ provisional: true, cumulativeUsd: 0.5, tokens: { input: 1, output: 1 } });
+    expect(soFar).not.toHaveProperty("contextTokens");
+    expect(withLogicalTotal({ type: "cost_accumulated", provisional: true, cumulativeUsd: null, tokens: { input: 5, output: 1 } }, receipt(null, 0.5)))
+      .toMatchObject({ provisional: true, cumulativeUsd: null, knownCostUsd: 0.5 });
     const finalEvent = withLogicalTotal({ type: "cost_accumulated", cumulativeUsd: 0.2, tokens: { input: 5, output: 1 } }, total);
     expect(finalEvent).toMatchObject({ cumulativeUsd: 0.5, contextTokens: 6, tokens: { input: 1, output: 1 } });
     // A cost-only receipt stays cost-only: no token sample, no occupancy.
@@ -343,6 +346,21 @@ describe("router attempt accounting: evidence, summaries and occupancy", () => {
     expect(result.cancelled).toBe(true);
     expect(result.usage).toMatchObject({ cost_usd: null, known_cost_usd: 0.5 });
     expect(receipts.at(-1)).toMatchObject({ cumulativeUsd: null, knownCostUsd: 0.5 });
+  });
+
+  it("publishes a fully priced routed so-far receipt as a number and never certifies it when cancelled", async () => {
+    const soFar = (model: RuntimeModelRef, cost: number): Event => ({ type: "cost_accumulated", sdk: "pi", model: model.reference,
+      provisional: true, cumulativeUsd: cost, tokens: tokens() });
+    const controller = new AbortController();
+    const { result, receipts } = await runRouted([
+      { events: [final(PRIMARY, 0.3)], result: retryableFailure(PRIMARY, 0.3) },
+      { events: [soFar(BACKUP, 0.2)], during: () => controller.abort(), result: { text: null, cancelled: true, events: [] } },
+    ], { options: { abortSignal: controller.signal } });
+    expect(receipts[1]).toMatchObject({ provisional: true, cumulativeUsd: 0.5 });
+    expect(receipts[1]).not.toHaveProperty("knownCostUsd");
+    expect(result.usage).toMatchObject({ cost_usd: null, known_cost_usd: 0.5 });
+    expect(receipts.at(-1)).toMatchObject({ cumulativeUsd: null, knownCostUsd: 0.5 });
+    expect(receipts.at(-1)!.provisional).toBeUndefined();
   });
 
   it("keeps every summary in every receipt of a later attempt, including between its two finals", async () => {

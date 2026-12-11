@@ -74,6 +74,13 @@ export type AgentStreamEvent =
   | {
       readonly type: "usage_update";
       readonly model?: string;
+      /**
+       * A "so far" receipt from a run that is still working, never a certified
+       * total. Its cost is current while the turn runs; a turn that ends with
+       * this as its last receipt (cancelled, failed, interrupted) reads it as
+       * an explicit unknown with the amount kept as known.
+       */
+      readonly provisional?: true;
       /** Cumulative run cost in USD, when the runtime prices the model. */
       readonly cumulativeUsd?: number | null;
       /** Known spend only, when the inclusive total is unknown. */

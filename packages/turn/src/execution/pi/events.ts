@@ -17,7 +17,7 @@ import {
   streamContentKey,
 } from "../../providers/pi/events.js";
 import { contextUsageFromAssistantMessage, costAccumulatedEvent, withSubagentUsage } from "./result-builder.js";
-import { addBilling, billingUsage, emptyBilling, requestBilling, incompleteUsage } from "./billing.js";
+import { addBilling, billingUsage, emptyBilling, requestBilling } from "./billing.js";
 import type { RunBilling } from "./billing.js";
 import { subagentUsageForRun } from "../../tools/delegation/agent-tool.js";
 import { classifyPiToolResult, toolLifecycleMetadata } from "../../runtime/tool-lifecycle.js";
@@ -339,19 +339,22 @@ export function createStreamSubscriber(runState: StreamSubscriberState, { onEven
 
 /**
  * Emit the run's "so far" cost receipt: every request billed so far plus every
- * synchronous delegation that already settled, as explicit unknown + known
- * (the run has not finished, so no total is certified yet). The final receipt
- * replaces it; a cancelled turn keeps it as its incomplete receipt.
+ * synchronous delegation that already settled, marked `provisional: true`.
+ * Fully priced spend is a number; any unpriced part makes it explicit unknown
+ * with the priced part known. The run has not finished, so the receipt is
+ * never a certified total: the final receipt replaces it, and every reader
+ * that settles a run without one (thrown, cancelled, restarted) reads it as
+ * explicit unknown with its amount kept as known.
  */
 export function emitProvisionalCost(runState: { streamBilling?: RunBilling | null | undefined }, { onEvent, options, model }: {
     onEvent: (event: any) => void;
     options: any;
     model: string;
 }): void {
-  const usage = incompleteUsage(withSubagentUsage(
+  const usage = withSubagentUsage(
     billingUsage(runState.streamBilling ?? emptyBilling()),
     subagentUsageForRun(options?.subagents, options?.toolContext?.runId),
-  ));
+  );
   if (usage.cost === undefined) return;
   onEvent(costAccumulatedEvent({ reference: model, usage, provisional: true }));
 }

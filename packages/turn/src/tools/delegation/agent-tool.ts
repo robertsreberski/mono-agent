@@ -1280,6 +1280,8 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
         if (phase.settled) return;
         if (event.cumulativeUsd === null || costNumber(event.cumulativeUsd) !== null) {
           phase.observed = true;
+          // A "so far" receipt is never a certified total; see combineChildPhases.
+          phase.provisional = event.provisional === true;
           phase.costUsd = costNumber(event.cumulativeUsd);
           const known = costNumber(event.knownCostUsd);
           if (phase.costUsd === null && known !== null) phase.knownCostUsd = known;
@@ -1314,6 +1316,8 @@ type ChildPhase = {
   observed: boolean;
   costUsd: number | null;
   knownCostUsd?: number;
+  /** The phase's cost is a child run's provisional ("so far") receipt, not a final one. */
+  provisional?: boolean;
   tokens: Record<ChildTokenKey, number>;
   settled: boolean;
 };
@@ -1339,6 +1343,7 @@ function settleChildPhase(phase: ChildPhase, result: unknown): void {
   const reported = reportedCost(result.usage, result.cost);
   if (reported.costUsd !== undefined) {
     phase.observed = true;
+    phase.provisional = false;
     phase.costUsd = reported.costUsd;
     if (reported.costUsd === null && reported.knownCostUsd !== undefined) phase.knownCostUsd = reported.knownCostUsd;
     else delete phase.knownCostUsd;
@@ -1360,12 +1365,15 @@ function settleChildPhase(phase: ChildPhase, result: unknown): void {
  * Add the phases once. A child that reported nothing carries no observation.
  * An explicit unknown — or a phase that measurably worked (tokens) without
  * reporting any price — makes the total unknown while everything priced stays
- * known.
+ * known. Every caller settles the delegation (budget, bookend, job, instance),
+ * so a phase whose last cost is a provisional ("so far") receipt, with no final
+ * receipt or result after it, counts as explicit unknown with its amount known.
  */
 function combineChildPhases(phases: readonly ChildPhase[]): ChildReceipt {
   const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   for (const phase of phases) for (const key of Object.keys(tokens) as ChildTokenKey[]) tokens[key] += phase.tokens[key];
-  const observed = phases.filter((phase) => phase.observed);
+  const observed = phases.filter((phase) => phase.observed).map((phase) => phase.provisional === true && phase.costUsd !== null
+    ? { ...phase, costUsd: null, knownCostUsd: phase.costUsd } : phase);
   const unpricedWork = phases.some((phase) => !phase.observed && Object.values(phase.tokens).some((value) => value > 0));
   if (observed.length === 0) return unpricedWork ? { costUsd: null, ...tokens } : tokens;
   const unknown = unpricedWork || observed.some((phase) => phase.costUsd === null);

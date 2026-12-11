@@ -103,7 +103,9 @@ it("publishes settled summary spend as a provisional receipt once per change", (
   // A summary before the first request still leaves a receipt.
   const summary = { type: "context_compaction", status: "completed", accounting: { requests: [request("summary:1", 0.2, "succeeded")] } };
   relay(summary);
-  expect(receipts()).toEqual([expect.objectContaining({ provisional: true, cumulativeUsd: null, knownCostUsd: 0.2, tokens: expect.objectContaining({ input: 100, output: 20 }) })]);
+  // Before any request the priced summary is the whole so-far spend.
+  expect(receipts()).toEqual([expect.objectContaining({ provisional: true, cumulativeUsd: 0.2, tokens: expect.objectContaining({ input: 100, output: 20 }) })]);
+  expect(receipts()[0]).not.toHaveProperty("knownCostUsd");
   relay(summary);
   expect(receipts()).toHaveLength(1);
   // A request's receipt is folded with the summary seen so far…

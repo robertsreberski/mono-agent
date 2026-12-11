@@ -677,7 +677,8 @@ describe("ACP bridge", () => {
         return { text: null, error: "Connection error.", failureKind: "provider_unavailable", cancelled: false, model: primary.reference, events: [], usage: usage(0.3) };
       },
       (options) => {
-        options.onEvent?.({ type: "cost_accumulated", sdk: "pi", model: backup.reference, provisional: true, cumulativeUsd: null, knownCostUsd: 0.2 });
+        // A priced "so far" receipt, the way Pi streams one while it works.
+        options.onEvent?.({ type: "cost_accumulated", sdk: "pi", model: backup.reference, provisional: true, cumulativeUsd: 0.2, tokens });
         options.onEvent?.({ type: "cost_accumulated", sdk: "pi", model: backup.reference, cumulativeUsd: 0.7, contextTokens: 12, tokens });
         return { text: "done", error: null, failureKind: null, cancelled: false, model: backup.reference, events: [], usage: usage(0.7) };
       },
@@ -696,6 +697,8 @@ describe("ACP bridge", () => {
     );
     const updates = streamed.filter((event) => event.type === "usage_update");
     expect(attempt).toBe(2);
+    // The routed so-far receipt crosses as cost only, numeric and marked.
+    expect(updates).toContainEqual({ type: "usage_update", model: backup.reference, provisional: true, cumulativeUsd: 0.5 });
 
     const server = createServer(async (request, response) => {
       if (request.method === "GET" && request.url === "/gui/v1/info") {

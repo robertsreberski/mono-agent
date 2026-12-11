@@ -621,9 +621,11 @@ describe("request billing receipts", () => {
     const receipts = emitted.filter((event) => event.type === "cost_accumulated");
     // The all-zero failure stub is no observation and emits nothing.
     expect(receipts).toHaveLength(2);
-    expect(receipts.every((event) => event.provisional === true && event.cumulativeUsd === null)).toBe(true);
-    expect(receipts[0]?.knownCostUsd).toBeCloseTo(1.2, 10);
-    expect(receipts[1]?.knownCostUsd).toBeCloseTo(2.4, 10);
+    // Every request so far is priced: the so-far amount is a number, marked
+    // provisional until the final receipt certifies the run's total.
+    expect(receipts.every((event) => event.provisional === true && !Object.hasOwn(event, "knownCostUsd"))).toBe(true);
+    expect(receipts[0]?.cumulativeUsd).toBeCloseTo(1.2, 10);
+    expect(receipts[1]?.cumulativeUsd).toBeCloseTo(2.4, 10);
     expect(receipts[1]?.tokens).toMatchObject({ input: 300_000 });
     expect(runState.streamBilling).toMatchObject({ requests: 2, unpriced: 0 });
   });
@@ -637,5 +639,17 @@ describe("request billing receipts", () => {
     const receipt = emitted.find((event) => event.type === "cost_accumulated");
     expect(receipt).toMatchObject({ provisional: true, cumulativeUsd: null });
     expect(receipt).not.toHaveProperty("knownCostUsd");
+  });
+
+  it("keeps a so-far receipt with an unpriced request explicit unknown with the priced part known", () => {
+    const runState = freshRunState();
+    const emitted: Array<Record<string, unknown>> = [];
+    const handler = createStreamSubscriber(runState, { onEvent: (event) => emitted.push(event), options: { cwd: "/repo" },
+      toolLimits: {}, harness: harnessDouble(), sdk: "pi", model: "faux:m" });
+    handler(billed({ input: 10, cost: 0.3 }));
+    handler(billed({ input: 10 }));
+    const receipts = emitted.filter((event) => event.type === "cost_accumulated");
+    expect(receipts[0]).toMatchObject({ provisional: true, cumulativeUsd: 0.3 });
+    expect(receipts[1]).toMatchObject({ provisional: true, cumulativeUsd: null, knownCostUsd: 0.3 });
   });
 });

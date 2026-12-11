@@ -158,8 +158,9 @@ function summaryReceipt(rows: readonly SummaryRow[]): AttemptReceipt {
 
 /**
  * Publish one `cost_accumulated` receipt with a logical-run total. A
- * provisional ("so far") receipt stays explicit unknown with the whole known
- * floor. Token counters are logical-run billing totals, but only on a receipt
+ * provisional ("so far") receipt keeps its marker and reports the logical
+ * total so far: a number when every part is priced, else explicit unknown
+ * with the whole known floor. Token counters are logical-run billing totals, but only on a receipt
  * that carried tokens itself: a cost-only receipt stays cost-only. A final
  * receipt's `contextTokens` stays the current attempt's own work (its explicit
  * value, else its own token counters), so occupancy readers never count an
@@ -168,8 +169,8 @@ function summaryReceipt(rows: readonly SummaryRow[]): AttemptReceipt {
 export function withLogicalTotal<T extends Record<string, any>>(event: T, total: AttemptReceipt): T {
   if (!isRecord(event) || event.type !== "cost_accumulated") return event;
   const provisional = event.provisional === true;
-  const cost = total.cost === undefined ? undefined : provisional ? null : total.cost;
-  const known = provisional ? total.cost ?? total.knownCostUsd : total.knownCostUsd;
+  const cost = total.cost;
+  const known = total.knownCostUsd;
   const { cumulativeUsd: _cost, knownCostUsd: _known, tokens: ownTokens, contextTokens: ownContext, ...rest } = event;
   const context = Number.isSafeInteger(ownContext) && ownContext >= 0 ? ownContext
     : isRecord(ownTokens) ? tokenSum(eventInference(event)) : undefined;

@@ -119,25 +119,32 @@ export function compactionCostEvent(result: { usage?: import("../contracts/runti
 
 /**
  * Fold summary requests observed so far into a provisional ("so far") run
- * receipt. The receipt is already explicit unknown + known, so a summary only
- * raises the known floor and its tokens; a summary request without a price
- * changes nothing that is not already unknown. A known amount is reported only
- * when the receipt or a dispatched summary observed a price (a measured zero
- * included); a never-dispatched summary is no spend.
+ * receipt. Fully priced spend on both sides stays a number; an unknown on
+ * either side (the receipt's own, or a dispatched summary request without a
+ * price) makes the so-far amount explicit unknown with every priced part kept
+ * as known. A known amount is reported only when the receipt or a dispatched
+ * summary observed a price (a measured zero included); a never-dispatched
+ * summary is no spend. The marker stays: the result is still only "so far".
  */
 export function withProvisionalCompaction<T extends { provisional?: unknown; cumulativeUsd?: unknown; knownCostUsd?: unknown; tokens?: Record<string, unknown> }>(event: T, collector: ReturnType<typeof createCompactionUsage>): T {
   if (event?.provisional !== true) return event;
   const slice = collector.slice();
   if (!slice) return event;
   const dispatched = slice.requests.some((row) => row.providerInvoked !== false);
+  const summaryCost = !dispatched ? undefined : finite(slice.cost_usd) ? slice.cost_usd : null;
   const summaryKnown = !dispatched ? undefined
     : finite(slice.cost_usd) ? slice.cost_usd : finite(slice.known_cost_usd) ? slice.known_cost_usd : undefined;
-  const ownKnown = finite(event.knownCostUsd) ? event.knownCostUsd : undefined;
-  const { knownCostUsd: _ownKnown, ...rest } = event;
+  const ownCost = event.cumulativeUsd === null ? null : finite(event.cumulativeUsd) ? event.cumulativeUsd : undefined;
+  const ownKnown = ownCost ?? (finite(event.knownCostUsd) ? event.knownCostUsd : undefined);
+  const { knownCostUsd: _ownKnown, cumulativeUsd: _ownCost, ...rest } = event;
   const tokens = event.tokens ?? {};
   const add = (value: unknown, extra: number | null | undefined) => (finite(value) ? value : 0) + (finite(extra) ? extra : 0);
-  return { ...rest, cumulativeUsd: null,
+  const unknown = ownCost === null || summaryCost === null;
+  const cost = unknown ? {
+    cumulativeUsd: null,
     ...(ownKnown === undefined && summaryKnown === undefined ? {} : { knownCostUsd: (ownKnown ?? 0) + (summaryKnown ?? 0) }),
+  } : ownCost === undefined && summaryCost === undefined ? {} : { cumulativeUsd: (ownCost ?? 0) + (summaryCost ?? 0) };
+  return { ...rest, ...cost,
     tokens: { ...tokens, input: add(tokens.input, slice.input_tokens), output: add(tokens.output, slice.output_tokens),
       cacheReadTokens: add(tokens.cacheReadTokens, slice.cache_read_tokens), cacheCreationTokens: add(tokens.cacheCreationTokens, slice.cache_write_tokens) } } as unknown as T;
 }
@@ -217,7 +224,8 @@ export function provisionalCompactionRelay(collector: ReturnType<typeof createCo
     const now = evidence();
     if (now === undefined || now === folded) return;
     folded = now;
-    sink?.(withReceiptParts(withProvisionalCompaction(base ?? { type: "cost_accumulated", sdk: "pi", model, provisional: true, cumulativeUsd: null,
+    // Before the first request a summary-only receipt has no own observation.
+    sink?.(withReceiptParts(withProvisionalCompaction(base ?? { type: "cost_accumulated", sdk: "pi", model, provisional: true,
       tokens: { input: 0, output: 0, cacheReadTokens: 0, cacheCreationTokens: 0 } }, collector),
     { inference: base ? eventInference(base) : { ...NO_INFERENCE }, summaries: summaries() }));
   };

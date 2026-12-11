@@ -1013,7 +1013,15 @@ describe("streamEventFromRuntimeEvent telemetry mapping", () => {
     // context occupancy, so only its cost crosses the wire.
     expect(streamEventFromRuntimeEvent({ type: "cost_accumulated", model: "faux:fictional", provisional: true, cumulativeUsd: null, knownCostUsd: 0.5,
       tokens: { input: 10, output: 5, cacheReadTokens: 300, cacheCreationTokens: 7 }, contextTokens: 22 }))
-      .toEqual({ type: "usage_update", model: "faux:fictional", cumulativeUsd: null, knownCostUsd: 0.5 });
+      .toEqual({ type: "usage_update", model: "faux:fictional", provisional: true, cumulativeUsd: null, knownCostUsd: 0.5 });
+  });
+
+  it("forwards a priced so-far receipt as a number marked provisional, and a final one unmarked", () => {
+    expect(streamEventFromRuntimeEvent({ type: "cost_accumulated", model: "faux:fictional", provisional: true, cumulativeUsd: 0.4,
+      tokens: { input: 10, output: 5, cacheReadTokens: 0, cacheCreationTokens: 0 } }))
+      .toEqual({ type: "usage_update", model: "faux:fictional", provisional: true, cumulativeUsd: 0.4 });
+    expect(streamEventFromRuntimeEvent({ type: "cost_accumulated", model: "faux:fictional", provisional: false, cumulativeUsd: 0.4 }))
+      .toEqual({ type: "usage_update", model: "faux:fictional", cumulativeUsd: 0.4 });
   });
 
   it("maps provider request lifecycle to provider_status", () => {
@@ -1870,7 +1878,7 @@ describe("respond() end-to-end event forwarding", () => {
       return events.filter((event) => event.type === "usage_update");
     };
     expect(await run({ cost_usd: 0.6, input_tokens: 40, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 3 })).toEqual([
-      { type: "usage_update", model: "faux:fictional", cumulativeUsd: null, knownCostUsd: 0.2 },
+      { type: "usage_update", model: "faux:fictional", provisional: true, cumulativeUsd: null, knownCostUsd: 0.2 },
       { type: "usage_update", model: "faux:fictional", cumulativeUsd: 0.6, tokens: { input: 40, output: 2, cacheRead: 0, cacheCreation: 3 } },
     ]);
     // An authoritative unknown keeps its known part; summary billing tokens are

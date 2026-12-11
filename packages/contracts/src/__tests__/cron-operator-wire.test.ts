@@ -706,7 +706,11 @@ it.each([{ cumulativeUsd: null }, { cumulativeUsd: null, knownCostUsd: 0 }, { cu
   expect(parseCronOperatorRunDetail(summary({ projection: "detail", events: [{ type: "usage_update", ...cost }], eventsIncluded: 1 })).events)
     .toEqual([{ type: "usage_update", ...cost }]);
 });
+it.each([{ provisional: true, cumulativeUsd: 0.4 }, { provisional: true, cumulativeUsd: null, knownCostUsd: 0.4 }])("accepts a so-far usage_update %j", (cost) => {
+  expect(parseCronOperatorRunDetail(summary({ projection: "detail", events: [{ type: "usage_update", ...cost }], eventsIncluded: 1 })).events)
+    .toEqual([{ type: "usage_update", ...cost }]);
+});
 it.each([{ cumulativeUsd: -1 }, { cumulativeUsd: "2" }, { cumulativeUsd: NaN }, { cumulativeUsd: null, knownCostUsd: -1 },
-  { cumulativeUsd: 1, knownCostUsd: 2 }])("rejects invalid usage_update money %j", (cost) => {
+  { cumulativeUsd: 1, knownCostUsd: 2 }, { cumulativeUsd: 1, provisional: false }, { cumulativeUsd: 1, provisional: "yes" }])("rejects invalid usage_update money %j", (cost) => {
   expect(() => parseCronOperatorRunDetail(summary({ projection: "detail", events: [{ type: "usage_update", ...cost }], eventsIncluded: 1 }))).toThrow();
 });
