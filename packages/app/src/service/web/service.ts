@@ -86,6 +86,8 @@ import { statusWeb } from "./status.js";
 import { ensureTailscaleServe, makeTailscaleRunner, readTailscaleDnsName, readTailscaleOwnership, removeOwnedTailscaleServe, tailscaleWebHostname } from "./tailscale.js";
 import { WEB_SERVICE_SCHEMA } from "./types.js";
 import type {
+  CompactWebStateOptions,
+  CompactWebStateResult,
   ManagedRuntimeResult,
   PrepareWebStateOptions,
   PreviousWebServiceSnapshot,
@@ -1036,13 +1038,90 @@ export async function resetWeb(options: RunWebCommandOptions, deps: RunWebComman
   const stderr = deps.stderr ?? process.stderr;
   const stdout = deps.stdout ?? process.stdout;
   const paths = managedWebPaths(deps.homeDir);
+  const outcome = await withStoppedWebState("reset", "mono-agent web reset --all --yes", options, deps, async () => {
+    const tailscaleOwnershipBefore = await readOptionalText(paths.tailscalePath);
+    await (deps.resetState ?? defaultResetWebState)({ stateDir: paths.stateDir, env: options.env });
+    if (tailscaleOwnershipBefore !== undefined) {
+      const after = await readOptionalText(paths.tailscalePath);
+      if (after !== tailscaleOwnershipBefore) {
+        await (deps.writePrivateFile ?? writeOwnerPrivateLaunchdFile)(paths.tailscalePath, tailscaleOwnershipBefore);
+        stderr.write(ui.errorLine("Reset changed the Tailscale ownership record; it was restored so a live route cannot become unowned."));
+        return 1;
+      }
+    }
+    return 0;
+  });
+  if (outcome !== 0) return outcome;
+  stdout.write(`${ui.badge("ok")}Reset all mono-agent web conversations, messages, attachments, and settings.\n`);
+  return 0;
+}
+
+/**
+ * Shrink the stopped console's `state.sqlite` after moving any remaining
+ * large tool payloads into `tool-payloads.sqlite`. Same guards as reset: the
+ * service, its maintenance helper and their LaunchAgent/systemd definitions
+ * must be gone, and the lifecycle lock is held throughout.
+ */
+export async function compactWeb(options: RunWebCommandOptions, deps: RunWebCommandDeps): Promise<number> {
+  const stdout = deps.stdout ?? process.stdout;
+  const paths = managedWebPaths(deps.homeDir);
+  let result: CompactWebStateResult | undefined;
+  const repeat = options.dryRun === true ? "mono-agent web compact --dry-run" : "mono-agent web compact";
+  // A dry run changes nothing on disk: it skips state preparation and the
+  // lifecycle lock (both may create or chmod files) and relies on the read-only
+  // service checks plus the web state lease, a transient lock on an existing file.
+  const outcome = await withStoppedWebState("compact", repeat, options, deps, async () => {
+    result = await (deps.compactState ?? defaultCompactWebState)({
+      stateDir: paths.stateDir, env: options.env, ...(options.dryRun === true ? { dryRun: true } : {}),
+    });
+    return 0;
+  }, options.dryRun === true);
+  if (outcome !== 0 || result === undefined) return outcome === 0 ? 1 : outcome;
+  stdout.write(renderCompactResult(result));
+  return 0;
+}
+
+function renderCompactResult(result: CompactWebStateResult): string {
+  const mib = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  const lines = [
+    `state.sqlite: ${mib(result.before.stateBytes)}${result.after === undefined ? "" : ` -> ${mib(result.after.stateBytes)}`}`,
+    `tool-payloads.sqlite: ${mib(result.before.toolPayloadBytes)}${result.after === undefined ? "" : ` -> ${mib(result.after.toolPayloadBytes)}`}`,
+    `free space: ${mib(result.freeBytes)} (compaction needs ${result.dryRun ? "an estimated " : ""}${mib(result.requiredFreeBytes)})`,
+  ];
+  if (!result.dryRun) {
+    lines.push(`moved payloads out of ${String(result.backfilledMessages)} message(s); removed ${String(result.removedPayloadBodies)} unreferenced body(ies)`);
+  }
+  const headline = result.dryRun
+    ? `${ui.badge("ok")}Dry run: nothing was changed (${result.uncheckpointedWal === true
+      ? `schema ${String(result.schemaVersion)} as of the last checkpoint; uncheckpointed changes are pending`
+      : `schema ${String(result.schemaVersion)}`}). Sizes are an initial estimate; the real run checks again.`
+    : `${ui.badge("ok")}Compacted the mono-agent web state.`;
+  return `${headline}\n${lines.map((line) => `  ${line}`).join("\n")}\n`;
+}
+
+/**
+ * Run an offline state operation only when no console process, maintenance
+ * helper, or service definition can touch the state, under the lifecycle lock.
+ * Returns the operation's exit code, or 1 after writing why it refused.
+ */
+async function withStoppedWebState(
+  action: "reset" | "compact",
+  repeat: string,
+  options: RunWebCommandOptions,
+  deps: RunWebCommandDeps,
+  operation: () => Promise<number>,
+  readOnly = false,
+): Promise<number> {
+  const stderr = deps.stderr ?? process.stderr;
+  const paths = managedWebPaths(deps.homeDir);
+  const verb = action === "reset" ? "resetting" : "compacting";
   if ((deps.platform ?? process.platform) === "linux") {
     const { inspectSystemd, readSystemdDefinition, SYSTEMD_WEB_IDENTITY } = await import("../systemd/systemd.js");
     const systemdDeps = { ...deps.systemd, ...(deps.homeDir === undefined ? {} : { homeDir: deps.homeDir }) };
     const service = await inspectSystemd(SYSTEMD_WEB_IDENTITY, systemdDeps).catch(() => undefined);
     const definition = await readSystemdDefinition(SYSTEMD_WEB_IDENTITY, systemdDeps);
     if (definition !== undefined || (service?.pid ?? 0) > 0 || service?.activeState === "activating") {
-      stderr.write(ui.errorLine("Run mono-agent web stop before resetting the systemd console."));
+      stderr.write(ui.errorLine(`Run mono-agent web stop before ${verb} the systemd console.`));
       return 1;
     }
   }
@@ -1054,20 +1133,24 @@ export async function resetWeb(options: RunWebCommandOptions, deps: RunWebComman
       launchdServiceInfo(launchctl, WEB_MAINTENANCE_LAUNCHD_LABEL, uid),
     ]);
     if (service.loaded || helper.loaded) {
-      stderr.write(ui.errorLine("Refusing to reset while mono-agent web is running."));
-      stderr.write(ui.hint("Run `mono-agent web stop`, then repeat `mono-agent web reset --all --yes`."));
+      stderr.write(ui.errorLine(`Refusing to ${action} while mono-agent web is running.`));
+      stderr.write(ui.hint(`Run \`mono-agent web stop\`, then repeat \`${repeat}\`.`));
       return 1;
     }
   }
-  await (deps.prepareState ?? defaultPrepareWebState)({ stateDir: paths.stateDir, env: options.env });
-  const release = await (deps.acquireLifecycleLock ?? acquireWebLifecycleLock)(paths);
-  if (release === undefined) {
-    stderr.write(ui.errorLine("Another mono-agent web lifecycle command is active."));
-    return 1;
+  let release: () => Promise<void> = async () => undefined;
+  if (!readOnly) {
+    await (deps.prepareState ?? defaultPrepareWebState)({ stateDir: paths.stateDir, env: options.env });
+    const acquired = await (deps.acquireLifecycleLock ?? acquireWebLifecycleLock)(paths);
+    if (acquired === undefined) {
+      stderr.write(ui.errorLine("Another mono-agent web lifecycle command is active."));
+      return 1;
+    }
+    release = acquired;
   }
   try {
     if ((deps.platform ?? process.platform) === "darwin") {
-      const cloneGuard = await webManagedCloneGuard(deps, "reset");
+      const cloneGuard = await webManagedCloneGuard(deps, action);
       if (cloneGuard.kind === "refused") {
         stderr.write(ui.errorLine(cloneGuard.message));
         return 1;
@@ -1075,28 +1158,17 @@ export async function resetWeb(options: RunWebCommandOptions, deps: RunWebComman
     }
     if (await readOptionalText(paths.launchd.plistPath) !== undefined
       || await readOptionalText(paths.maintenancePlistPath) !== undefined) {
-      stderr.write(ui.errorLine("Refusing to reset while web LaunchAgent definitions remain installed."));
-      stderr.write(ui.hint("Run `mono-agent web stop`, then repeat `mono-agent web reset --all --yes`."));
+      stderr.write(ui.errorLine(`Refusing to ${action} while web LaunchAgent definitions remain installed.`));
+      stderr.write(ui.hint(`Run \`mono-agent web stop\`, then repeat \`${repeat}\`.`));
       return 1;
     }
-    const tailscaleOwnershipBefore = await readOptionalText(paths.tailscalePath);
-    await (deps.resetState ?? defaultResetWebState)({ stateDir: paths.stateDir, env: options.env });
-    if (tailscaleOwnershipBefore !== undefined) {
-      const after = await readOptionalText(paths.tailscalePath);
-      if (after !== tailscaleOwnershipBefore) {
-        await (deps.writePrivateFile ?? writeOwnerPrivateLaunchdFile)(paths.tailscalePath, tailscaleOwnershipBefore);
-        stderr.write(ui.errorLine("Reset changed the Tailscale ownership record; it was restored so a live route cannot become unowned."));
-        return 1;
-      }
-    }
+    return await operation();
   } catch (error) {
-    stderr.write(ui.errorLine(`Could not reset the web console: ${errorMessage(error)}`));
+    stderr.write(ui.errorLine(`Could not ${action} the web console: ${errorMessage(error)}`));
     return 1;
   } finally {
     await release().catch(() => undefined);
   }
-  stdout.write(`${ui.badge("ok")}Reset all mono-agent web conversations, messages, attachments, and settings.\n`);
-  return 0;
 }
 
 function defaultCreateHostUpdate(input: {
@@ -1125,6 +1197,13 @@ async function defaultResetWebState(options: ResetWebStateOptions): Promise<void
     resetWebState(options: ResetWebStateOptions): Promise<void>;
   };
   await web.resetWebState(options);
+}
+
+async function defaultCompactWebState(options: CompactWebStateOptions): Promise<CompactWebStateResult> {
+  const web = await import(WEB_PACKAGE_NAME) as unknown as {
+    compactWebState(options: CompactWebStateOptions): Promise<CompactWebStateResult>;
+  };
+  return await web.compactWebState(options);
 }
 
 async function defaultPrepareWebState(options: PrepareWebStateOptions): Promise<void> {

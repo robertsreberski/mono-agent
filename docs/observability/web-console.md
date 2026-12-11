@@ -1917,6 +1917,25 @@ audit, and idempotency state. After reset, browsers reconcile the missing or
 rotated application-server key and subscribe again when permission permits;
 cron channels rebuild from the running agents.
 
+Large tool outputs (over 8,192 characters, such as long command logs or image
+reads) are stored compressed in `tool-payloads.sqlite` next to `state.sqlite`.
+Conversations keep a preview, and expanding a tool call loads the whole body.
+After upgrading, a background pass moves older outputs out of the database.
+To shrink `state.sqlite` afterwards, stop the service and run:
+
+```bash
+mono-agent web compact --dry-run   # sizes and free-space check only
+mono-agent web compact
+```
+
+Compaction requires the same stopped service and lifecycle lock as reset. It
+refuses when the volume cannot hold a temporary copy of the database. The dry
+run changes nothing on disk; its space figure is an initial estimate, and the
+real run checks again after moving payloads. Do not open `state.sqlite` with
+other SQLite tools while compaction runs. Back up both SQLite files together,
+with the service stopped. Very large older messages become readable to
+`ReadConversation` once their tool payloads have moved out.
+
 ## Current scope
 
 The web console covers discovery, configurable console identity, curated host themes, persistent multi-conversation chat, first-class cron channels, marked webhook notification conversations, structured `AskUser` forms, quoting, durable Web Push with a page-notification fallback, model/effort selection, streamed reasoning and tools, internal telemetry-backed context usage, cancellation, and attachments. It is responsive down to narrow phone widths and installable as a console-named PWA when served from a secure browser context.

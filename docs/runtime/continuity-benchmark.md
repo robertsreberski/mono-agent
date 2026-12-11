@@ -109,10 +109,19 @@ contiguous, non-overlapping closure/soul periods covering the entire interval:
 ```
 
 Each snapshot may also name `sidecar` and `journal` paths. Supported inputs are
-web schema 43 (validated column types), tool-history schema
+web schemas 43 and 47 (validated column types; 47 also requires its
+`tool_payload_refs` and `settings` tables), tool-history schema
 `mono-agent.session-tool-history.v1` (SQLite versions 2/3), and structurally
 validated `mono-harness` v2 journals. Other schemas are refused, not migrated or
-guessed. An entry's optional `agents` list selects exact private `threads.source_id`
+guessed. In a schema-47 snapshot, large tool payloads are stored references whose
+bodies live in `tool-payloads.sqlite`, which these readers never open. A value
+counts as a reference only when its seal verifies under the snapshot's own key
+for the message it is read from; it is then read as a truncated preview, and any
+other value is ordinary data. A snapshot whose references have no well-formed
+key (`WEB_TOOL_PAYLOAD_KEY_MISSING`) or whose key does not verify them
+(`WEB_TOOL_PAYLOAD_KEY_MISMATCH`) is refused as a partial restore. Raw rows kept
+in the private `source.json` stay exactly as stored: they carry seals, never the
+key. An entry's optional `agents` list selects exact private `threads.source_id`
 values; other threads count only as `excludedAgentThreads`, without scanning their
 messages. Reuse one web file only with explicit, disjoint agent sets. Different
 web files must have disjoint selected conversations in the interval. Omitting

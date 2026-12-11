@@ -22,6 +22,8 @@ export interface RunWebCommandOptions {
   readonly lines?: number;
   readonly all?: boolean;
   readonly yes?: boolean;
+  /** `mono-agent web compact --dry-run`: report sizes and the space check only. */
+  readonly dryRun?: boolean;
 }
 export const WEB_SERVICE_SCHEMA = "mono-agent.web-service.v1";
 export const TAILSCALE_OWNERSHIP_SCHEMA = "mono-agent.web-tailscale-serve.v1";
@@ -52,6 +54,27 @@ export interface StartWebServerOptions {
 export interface ResetWebStateOptions {
   readonly stateDir?: string;
   readonly env?: Record<string, string | undefined>;
+}
+
+export interface CompactWebStateOptions {
+  readonly stateDir?: string;
+  readonly env?: Record<string, string | undefined>;
+  readonly dryRun?: boolean;
+}
+
+/** The counts and sizes `@mono-agent/web`'s `compactWebState` reports; never content. */
+export interface CompactWebStateResult {
+  readonly dryRun: boolean;
+  readonly schemaVersion: number;
+  /** Dry run only: the header schema is as of the last checkpoint; a non-empty WAL exists. */
+  readonly uncheckpointedWal?: true;
+  readonly before: { readonly stateBytes: number; readonly toolPayloadBytes: number };
+  readonly after?: { readonly stateBytes: number; readonly toolPayloadBytes: number };
+  readonly requiredFreeBytes: number;
+  readonly freeBytes: number;
+  readonly backfilledMessages: number;
+  readonly removedPayloadBodies: number;
+  readonly removedLeftovers: number;
 }
 
 export interface PrepareWebStateOptions {
@@ -98,6 +121,7 @@ export interface RunWebCommandDeps {
     readonly build: BuildIdentity | undefined;
   }) => import("../update/console-adapter.js").ConsoleHostUpdate | undefined;
   readonly resetState?: (options: ResetWebStateOptions) => Promise<void>;
+  readonly compactState?: (options: CompactWebStateOptions) => Promise<CompactWebStateResult>;
   readonly prepareState?: (options: PrepareWebStateOptions) => Promise<void>;
   readonly waitForShutdown?: () => Promise<void>;
   readonly healthcheck?: (url: string) => Promise<boolean>;

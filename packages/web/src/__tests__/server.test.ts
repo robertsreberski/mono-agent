@@ -1,5 +1,6 @@
 import { AGENT_LOGO_MAX_BYTES } from "../agent-logo.js";
 import { logoJpeg, logoPng, pngChunk } from "./agent-logo-fixture.js";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { lstat, readFile, readdir, writeFile } from "node:fs/promises";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
@@ -2646,6 +2647,159 @@ describe("web HTTP server", () => {
       expect(refused.status).toBe(404);
       expect(await json(refused)).toMatchObject({ error: { code: "tool_call_not_found" } });
     }
+  });
+
+  it("round-trips an agent-supplied reference lookalike exactly and never reads a body for it", async () => {
+    // A genuine body in another conversation, and a lookalike naming its digest.
+    const body = "R".repeat(20 * 1_024);
+    const digest = createHash("sha256").update(body, "utf8").digest("hex");
+    const lookalike = { $monoToolPayload: 1, digest, chars: body.length, kind: "text", preview: "Fictional", seal: "c".repeat(64) };
+    const fetchImpl = operatorFetch({
+      turns: (request) => [
+        ...(String(request.text).includes("first")
+          ? [JSON.stringify({ kind: "event", event: { type: "tool_call_started", id: "real", name: "Exec", arguments: { command: "run" } } }),
+            JSON.stringify({ kind: "event", event: { type: "tool_call_completed", id: "real", name: "Exec", content: body } })]
+          : [JSON.stringify({ kind: "event", event: { type: "tool_call_started", id: "fake", name: "Exec", arguments: lookalike } }),
+            JSON.stringify({ kind: "event", event: { type: "tool_call_completed", id: "fake", name: "Exec", content: lookalike } })]),
+        JSON.stringify({ kind: "finish", finalText: "done" }),
+        "",
+      ].join("\n"),
+    });
+    const { baseUrl } = await start({ fetchImpl });
+    await settleTurn(baseUrl, await createThread(baseUrl, "agent-one"), "first");
+    const threadId = await createThread(baseUrl, "agent-one");
+    const detail = await settleTurn(baseUrl, threadId, "second");
+    const message = wireMessages(detail).at(-1)!;
+    const call = message.parts.find((part) => part.type === "tool-call") as Record<string, unknown>;
+    expect(call.args).toEqual(lookalike);
+    expect(call).not.toHaveProperty("argsTruncated");
+    const expanded = await json(await fetch(`${baseUrl}/api/v1/threads/${threadId}/messages/${message.id}/tool-calls/fake`));
+    expect((expanded.part as Record<string, unknown>).args).toEqual(lookalike);
+    expect(JSON.stringify(expanded)).not.toContain(body.slice(0, 64));
+    const full = await json(await fetch(`${baseUrl}/api/v1/threads/${threadId}?full=1`));
+    expect(JSON.stringify(full)).not.toContain(body.slice(0, 64));
+  });
+
+  it("completes a turn whose transcript holds an unrelated malformed settled row, without an unhandled rejection", async () => {
+    // Opening no longer parses every row, and starting a turn already refuses
+    // (request-scoped) when its own reads hit a damaged row. The post-commit
+    // read is the remaining path: the row is damaged while the turn runs.
+    let corrupt: (() => void) | undefined;
+    const fetchImpl = operatorFetch({
+      turns: async (request) => {
+        if (String(request.text) === "again") corrupt?.();
+        return [JSON.stringify({ kind: "append", delta: "fine" }), JSON.stringify({ kind: "finish", finalText: "fine" }), ""].join("\n");
+      },
+    });
+    const errors: string[] = [];
+    const { baseUrl, root } = await start({ fetchImpl, logger: { error: (message: string) => { errors.push(message); } } });
+    const threadId = await createThread(baseUrl, "agent-one");
+    const older = wireMessages(await settleTurn(baseUrl, threadId, "go")).at(-1)!;
+    corrupt = () => {
+      const raw = new DatabaseSync(join(root, "state", "state.sqlite"));
+      raw.prepare("INSERT INTO message_search_writes(message_id) VALUES (?)").run(older.id);
+      raw.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(JSON.stringify([{ type: "unknown-part" }]), older.id);
+      raw.prepare("DELETE FROM message_search_writes WHERE message_id = ?").run(older.id);
+      raw.close();
+    };
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const started = await fetch(`${baseUrl}/api/v1/threads/${threadId}/turns`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "again" }),
+      });
+      expect(started.status).toBe(202);
+      let status: string | undefined;
+      for (let attempt = 0; attempt < 300 && status !== "complete"; attempt += 1) {
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 10));
+        const listing = await json(await fetch(`${baseUrl}/api/v1/threads?sourceId=agent-one&archived=false&limit=10`));
+        status = (listing.threads as Array<{ id: string; runState?: { status?: string } }>).find((entry) => entry.id === threadId)?.runState?.status;
+      }
+      expect(status).toBe("complete");
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+      expect(unhandled).toEqual([]);
+      // Settled as a success: neither failed afterwards nor reported as a settlement failure.
+      expect(errors).toEqual([]);
+      // The damaged row is still an explicit error for whoever reads it.
+      expect((await fetch(`${baseUrl}/api/v1/threads/${threadId}/messages/${older.id}`)).status).toBe(500);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("retries the background backfill after a rejected free-space probe and then finishes it", async () => {
+    const first = await start();
+    const threadId = await createThread(first.baseUrl, "agent-one");
+    const message = wireMessages(await settleTurn(first.baseUrl, threadId, "go")).at(-1)!;
+    await first.handle.stop();
+    const database = join(first.root, "state", "state.sqlite");
+    const legacy = "legacy synthetic output\n".repeat(1_000);
+    const raw = new DatabaseSync(database);
+    raw.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(JSON.stringify([
+      { type: "text", text: "answer" },
+      { type: "tool-call", toolCallId: "legacy", toolName: "Bash", status: "complete", result: legacy },
+    ]), message.id);
+    raw.close();
+    let probes = 0;
+    const warnings: string[] = [];
+    const handle = await startWebServer({
+      port: 0, stateDir: join(first.root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
+      discoverImpl: async () => [fakeDiscoveredAgent()], fetchImpl: operatorFetch(),
+      toolPayloadBackfillIntervalMs: 5,
+      freeSpaceImpl: async () => {
+        probes += 1;
+        if (probes === 1) throw Object.assign(new Error("statfs failed"), { code: "EIO" });
+        return Number.MAX_SAFE_INTEGER;
+      },
+      logger: { warn: (text: string) => { warnings.push(text); } },
+    });
+    servers.push(handle);
+    const state = () => {
+      const read = new DatabaseSync(database, { readOnly: true });
+      try {
+        return read.prepare("SELECT completed_at, (SELECT parts_json FROM messages WHERE id = ?) AS parts FROM tool_payload_backfill").get(message.id) as { completed_at: string | null; parts: string };
+      } finally { read.close(); }
+    };
+    for (let attempt = 0; attempt < 400 && state().completed_at === null; attempt += 1) {
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+    }
+    expect(probes).toBeGreaterThan(1);
+    expect(warnings).toContain("Tool payload backfill batch failed; retrying.");
+    expect(state().completed_at).not.toBeNull();
+    expect(state().parts).toContain("$monoToolPayload");
+  });
+
+  it("keeps large settled tool payloads out of parts_json and fails loudly when a body is lost", async () => {
+    const { baseUrl, root } = await start({ fetchImpl: toolHeavyAgentFetch() });
+    const threadId = await createThread(baseUrl, "agent-one");
+    const detail = await settleTurn(baseUrl, threadId, "go");
+    const message = wireMessages(detail).at(-1);
+    if (message === undefined) throw new Error("Expected an assistant message.");
+    const state = new DatabaseSync(join(root, "state", "state.sqlite"));
+    const row = state.prepare("SELECT parts_json FROM messages WHERE id = ?").get(message.id) as { parts_json: string };
+    const refs = state.prepare("SELECT digest FROM tool_payload_refs WHERE message_id = ?").all(message.id) as Array<{ digest: string }>;
+    state.close();
+    // One shared 20 KB body for three calls; the row keeps only previews.
+    expect(row.parts_json).toContain("$monoToolPayload");
+    expect(row.parts_json.length).toBeLessThan(3 * 20 * 1_024);
+    expect(refs).toHaveLength(1);
+
+    const whole = await json(await fetch(`${baseUrl}/api/v1/threads/${threadId}?full=1`));
+    const wholeCall = wireMessages(whole).at(-1)?.parts.find((part) => part.type === "tool-call");
+    expect(wholeCall).toMatchObject({ result: "R".repeat(20 * 1_024) });
+
+    const payloads = new DatabaseSync(join(root, "state", "tool-payloads.sqlite"));
+    payloads.prepare("DELETE FROM payloads").run();
+    payloads.close();
+    const lost = await fetch(`${baseUrl}/api/v1/threads/${threadId}/messages/${message.id}/tool-calls/call-1`);
+    expect(lost.status).toBe(500);
+    expect(await json(lost)).toMatchObject({ error: { code: "tool_payload_unavailable" } });
+    const lostFull = await fetch(`${baseUrl}/api/v1/threads/${threadId}?full=1`);
+    expect(lostFull.status).toBe(500);
+    // A preview read needs no body at all.
+    const preview = await fetch(`${baseUrl}/api/v1/threads/${threadId}`);
+    expect(preview.status).toBe(200);
   });
 
   it("round-trips transcript markers over HTTP and two SSE connections with one-row paging", async () => {

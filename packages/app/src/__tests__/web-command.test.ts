@@ -863,6 +863,130 @@ describe("runWebCommand", () => {
     expect(resetState).toHaveBeenCalledOnce();
   });
 
+  it("compacts a stopped console under the lifecycle lock and reports sizes only", async () => {
+    const home = await testHome();
+    const compactState = vi.fn(async (options: { readonly dryRun?: boolean }) => ({
+      dryRun: options.dryRun === true, schemaVersion: 47,
+      before: { stateBytes: 8 * 1024 * 1024, toolPayloadBytes: 0 },
+      ...(options.dryRun === true ? {} : { after: { stateBytes: 2 * 1024 * 1024, toolPayloadBytes: 3 * 1024 * 1024 } }),
+      requiredFreeBytes: 300 * 1024 * 1024, freeBytes: 900 * 1024 * 1024,
+      backfilledMessages: 4, removedPayloadBodies: 1, removedLeftovers: 0,
+    }));
+    const release = vi.fn(async () => undefined);
+    for (const dryRun of [true, false]) {
+      let output = "";
+      await expect(runWebCommand(
+        { positionals: ["compact"], env: {}, ...(dryRun ? { dryRun: true } : {}) },
+        {
+          platform: "linux",
+          homeDir: home,
+          systemd: { run: async () => ({ code: 1, stdout: "", stderr: "Failed to connect to bus" }) },
+          prepareState,
+          acquireLifecycleLock: async () => release,
+          compactState,
+          stdout: { write: (text) => { output += text; } },
+          stderr: { write: () => undefined },
+        },
+      )).resolves.toBe(0);
+      expect(output).toContain(dryRun ? "Dry run: nothing was changed" : "Compacted the mono-agent web state");
+      if (dryRun) expect(output).toContain("compaction needs an estimated 300.0 MiB");
+      expect(output).toContain("state.sqlite: 8.0 MiB");
+    }
+    expect(compactState).toHaveBeenNthCalledWith(1, expect.objectContaining({ stateDir: managedWebPaths(home).stateDir, dryRun: true }));
+    expect(compactState.mock.calls[1]![0]).not.toHaveProperty("dryRun");
+    // Only the real run takes the lifecycle lock; the dry run is read-only.
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("dry-run compact prepares no state, takes no lifecycle lock and creates nothing", async () => {
+    const home = await testHome();
+    const compactState = vi.fn(async () => ({
+      dryRun: true, schemaVersion: 47, before: { stateBytes: 1024, toolPayloadBytes: 0 },
+      requiredFreeBytes: 2048, freeBytes: 4096, backfilledMessages: 0, removedPayloadBodies: 0, removedLeftovers: 0,
+    }));
+    await expect(runWebCommand(
+      { positionals: ["compact"], env: {}, dryRun: true },
+      {
+        platform: "linux",
+        homeDir: home,
+        systemd: { run: async () => ({ code: 1, stdout: "", stderr: "Failed to connect to bus" }) },
+        compactState,
+        stdout: { write: () => undefined },
+        stderr: { write: () => undefined },
+      },
+    )).resolves.toBe(0);
+    expect(compactState).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true }));
+    expect(await readdir(home)).toEqual([]);
+  });
+
+  it("labels a dry-run schema read behind an uncheckpointed WAL", async () => {
+    let output = "";
+    await expect(runWebCommand(
+      { positionals: ["compact"], env: {}, dryRun: true },
+      {
+        platform: "linux",
+        homeDir: await testHome(),
+        systemd: { run: async () => ({ code: 1, stdout: "", stderr: "Failed to connect to bus" }) },
+        compactState: async () => ({
+          dryRun: true, schemaVersion: 46, uncheckpointedWal: true, before: { stateBytes: 1024, toolPayloadBytes: 0 },
+          requiredFreeBytes: 2048, freeBytes: 4096, backfilledMessages: 0, removedPayloadBodies: 0, removedLeftovers: 0,
+        }),
+        stdout: { write: (text) => { output += text; } },
+        stderr: { write: () => undefined },
+      },
+    )).resolves.toBe(0);
+    expect(output).toContain("schema 46 as of the last checkpoint; uncheckpointed changes are pending");
+    expect(output).toContain("initial estimate");
+  });
+
+  it("refuses compact while the console runs and rejects --dry-run elsewhere", async () => {
+    const home = await testHome();
+    const compactState = vi.fn();
+    let errors = "";
+    const launchctl = async () => ({ code: 0, stdout: "pid = 777\n", stderr: "" });
+    await expect(runWebCommand(
+      { positionals: ["compact"], env: {} },
+      {
+        platform: "darwin",
+        homeDir: home,
+        getuid: () => 501,
+        launchctl,
+        compactState,
+        stdout: { write: () => undefined },
+        stderr: { write: (text) => { errors += text; } },
+      },
+    )).resolves.toBe(1);
+    expect(compactState).not.toHaveBeenCalled();
+    expect(errors).toContain("Refusing to compact while mono-agent web is running.");
+    expect(errors).toContain("mono-agent web compact");
+
+    await expect(runWebCommand(
+      { positionals: ["reset"], env: {}, all: true, yes: true, dryRun: true },
+      { compactState, stdout: { write: () => undefined }, stderr: { write: () => undefined } },
+    )).resolves.toBe(2);
+  });
+
+  it("reports a compaction failure without claiming success", async () => {
+    const home = await testHome();
+    let errors = "";
+    let output = "";
+    await expect(runWebCommand(
+      { positionals: ["compact"], env: {} },
+      {
+        platform: "linux",
+        homeDir: home,
+        systemd: { run: async () => ({ code: 1, stdout: "", stderr: "Failed to connect to bus" }) },
+        prepareState,
+        acquireLifecycleLock: async () => async () => undefined,
+        compactState: async () => { throw new Error("Compaction needs 300.0 MiB free on the state volume; 1.0 MiB is available."); },
+        stdout: { write: (text) => { output += text; } },
+        stderr: { write: (text) => { errors += text; } },
+      },
+    )).resolves.toBe(1);
+    expect(errors).toContain("Could not compact the web console");
+    expect(output).toBe("");
+  });
+
   it("refuses reset while the maintenance helper is loaded", async () => {
     const home = await testHome();
     const resetState = vi.fn();

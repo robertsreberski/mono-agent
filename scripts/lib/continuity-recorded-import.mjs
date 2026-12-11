@@ -4,6 +4,7 @@ import { dirname, basename, resolve, join } from "node:path";
 import { ROOT, MAX_ROW_BYTES, fail, keys, object, within, inputPath, openSnapshot, sourceStamps, assertUnchanged, jsonLines } from "./continuity-observation-input.mjs";
 import { SOURCE_SCHEMA, MAX_SOURCE_BYTES, MAX_RECORDS, INVENTORY_FIELDS, bytes, callKey, digest, emptyQuestions, emptyKeys, inventory, validateSource, ambiguousSteps, gapTier, attachmentReferences } from "./continuity-recorded-schema.mjs";
 
+import { previewWebToolPayloadParts, webToolPayloadRefDigests, webToolPayloadTrust } from "./continuity-observation-tool-payload.mjs";
 import { effectiveArguments, webProjectionArguments, hasRedactions, compareCopies, resultCopy, selectResult, textResult, webGroups, normalizeSidecar } from "./continuity-recorded-reconcile.mjs";
 export async function readRedactor() {
   if (!existsSync(new URL("../../packages/observability/dist/redaction.js", import.meta.url)) || !existsSync(new URL("../../packages/observability/dist/guards.js", import.meta.url))) fail("RECORDED_REDACTION_BUILD_REQUIRED");
@@ -88,6 +89,7 @@ export async function readRecordedSource(manifest, conversationId) {
   let web, sidecar;
   try {
     web = openSnapshot(m.web, "web");
+    const payloadTrustFor = webToolPayloadTrust(web), payloadRefDigests = webToolPayloadRefDigests(web);
     for (const thread of rows(web, "threads", "conversation_id=?", [conversationId], "id", retain)) {
       if (m.agent !== undefined && thread.source_id !== m.agent) continue;
       source.web.threads.push(thread);
@@ -124,6 +126,8 @@ export async function readRecordedSource(manifest, conversationId) {
       let parts;
       try { parts = JSON.parse(row.parts_json); } catch { /* retain the original malformed string */ }
       if (!Array.isArray(parts)) { counts.malformedParts++; gap("malformed_parts", { messageId: row.id }); continue; }
+      // A schema-47 payload reference is a preview of a body this reader never opens.
+      parts = previewWebToolPayloadParts(parts, payloadTrustFor(row.id), payloadRefDigests(row.id));
       const step = { messageId: row.id, turnId: row.turn_id, calls: [] }, toolAt = new Map();
       for (let index = 0; index < parts.length; index++) {
         const part = parts[index], provenance = { source: "web", messageId: row.id, turnId: row.turn_id, partIndex: index };

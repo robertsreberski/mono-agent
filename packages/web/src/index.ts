@@ -17,6 +17,8 @@ export {
   resolveWebStatePaths,
 } from "./state-paths.js";
 export type { WebStatePathOptions, WebStatePaths } from "./state-paths.js";
+export { compactWebState } from "./compact.js";
+export type { CompactWebStateOptions, CompactWebStateResult, WebStateFileSizes } from "./compact.js";
 
 export {
   beginWebExternalTurn,

@@ -6,7 +6,9 @@ import type { ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
 import type { WebCancelOrigin } from "./contracts.js";
 import { agentLogoUrl, type AgentLogo } from "./agent-logo.js";
 import { CONSOLE_READ_TOOL_NAMES, executeConsoleTool, type ConsoleToolScope, type ConsoleToolOperation, type ConsoleToolCommit } from "./console-tools.js";
-import { createECDH, createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createECDH, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { closeSync, openSync, readSync } from "node:fs";
+import { endianness } from "node:os";
 import { chmod, lstat, readdir, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -112,6 +114,11 @@ import { formatNotification, notificationThreadTag, previewQueuedNotificationTit
 import { webPushPreview } from "./push-preview.js";
 import { nextWakeOccurrence } from "./wake-schedule.js";
 import { prepareWebStatePaths, type WebStatePathOptions, type WebStatePaths } from "./state-paths.js";
+import { ToolPayloadStore } from "./tool-payload-store.js";
+import {
+  encodeToolPayloadParts, encodeToolPayloadPart, hydrateToolPayloadPart, toolPayloadDigests, toolPayloadTrust,
+  TOOL_PAYLOAD_EXTERNAL_CHARS, UNTRUSTED_TOOL_PAYLOADS, type ToolPayloadBodies, type ToolPayloadTrust,
+} from "./tool-payloads.js";
 
 /** The mutable fields of one conversation. */
 interface ThreadPatch {
@@ -687,6 +694,11 @@ export const WEB_SEARCH_HIGHLIGHT_CLOSE = "\u0003";
  * prefix `*` so typing narrows results as you go. Tokens are ANDed: adding a
  * word should cut the result list, not grow it.
  */
+/** Freed payload pages returned per online collection call; offline compaction returns them all. */
+const TOOL_PAYLOAD_ONLINE_VACUUM_PAGES = 256;
+/** Above this much uncheckpointed WAL content, an online collection tick skips the checkpoint (and so deletes nothing). */
+const TOOL_PAYLOAD_ONLINE_CHECKPOINT_MAX_WAL_BYTES = 64 * 1024 * 1024;
+
 export function messageSearchMatchExpression(raw: string): string | undefined {
   const tokens = raw.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   return tokens.length === 0 ? undefined : tokens.map((token) => `"${token}"*`).join(" ");
@@ -1126,6 +1138,10 @@ export class WebStore {
    * columns the caller moves.
    */
   private readonly partsWriteStatements = new Map<string, StatementSync>();
+  /** Full tool payload bodies; opened right after the schema, before any write. */
+  private toolPayloads: ToolPayloadStore | undefined;
+  /** Seals this database's references; see {@link ToolPayloadTrust}. */
+  private toolPayloadKey: Buffer | undefined;
 
   private constructor(database: DatabaseSync, paths: WebStatePaths, clock: () => Date) {
     this.database = database;
@@ -1151,6 +1167,7 @@ export class WebStore {
     const store = new WebStore(database, paths, options.clock ?? (() => new Date()));
     try {
       store.initialize();
+      await store.openToolPayloads();
       await Promise.all([
         chmod(paths.database, 0o600),
         chmod(`${paths.database}-wal`, 0o600).catch(ignoreMissing),
@@ -1189,7 +1206,402 @@ export class WebStore {
     // connection this is about to close.
     this.partsWriteStatements.clear();
     this.streamSnapshots.clear();
+    this.toolPayloads?.close();
     this.database.close();
+  }
+
+  /**
+   * Open the out-of-line payload file beside `state.sqlite`.
+   *
+   * References without their file mean bodies were lost (a partial restore,
+   * a deleted file): recreating an empty file would turn every expanded tool
+   * call into an error later, so the console refuses to start instead.
+   */
+  private async openToolPayloads(): Promise<void> {
+    const path = this.paths.toolPayloadDatabase;
+    const existing = await lstat(path).catch(() => undefined);
+    const hasRefs = (): boolean => this.database.prepare("SELECT 1 FROM tool_payload_refs LIMIT 1").get() !== undefined;
+    if (existing === undefined && hasRefs()) {
+      throw new WebConsoleError(
+        "storage_corrupt",
+        "Web state references stored tool payloads, but tool-payloads.sqlite is missing.",
+        500,
+      );
+    }
+    const { key, referenced } = this.ensureToolPayloadKey();
+    const payloads = ToolPayloadStore.open(path);
+    try {
+      if (payloads.bindKeyFingerprint(toolPayloadKeyFingerprint(key), { replace: !referenced }) === "mismatched") {
+        throw toolPayloadRestoreIncomplete(
+          "The tool payload key in state.sqlite does not match tool-payloads.sqlite.",
+        );
+      }
+    } catch (error) {
+      payloads.close();
+      throw error;
+    }
+    this.toolPayloadKey = key;
+    this.toolPayloads = payloads;
+  }
+
+  /**
+   * The key that seals references to this database's messages. Kept in the
+   * same file as the references it vouches for, so a whole-file backup, a
+   * compaction or a reset always moves them together; it never leaves the
+   * server.
+   *
+   * A key is created only while no reference exists. References without a
+   * well-formed key mean a partial restore: every stored reference would
+   * otherwise read as a literal object, so the store refuses to open and
+   * says so. Read, check and create happen in one write transaction, and a
+   * racing creator's key wins through the conflict clause.
+   */
+  private ensureToolPayloadKey(): { readonly key: Buffer; readonly referenced: boolean } {
+    const valid = (value: string | undefined): value is string => value !== undefined && /^[A-Za-z0-9_-]{43}$/u.test(value);
+    const read = (): string | undefined => (this.database.prepare("SELECT value FROM settings WHERE key = 'tool_payload_seal_key_v1'")
+      .get() as unknown as { value: string } | undefined)?.value;
+    return this.transaction(() => {
+      const referenced = this.database.prepare("SELECT 1 FROM tool_payload_refs LIMIT 1").get() !== undefined;
+      let value = read();
+      if (!valid(value)) {
+        if (referenced) {
+          throw toolPayloadRestoreIncomplete(
+            value === undefined
+              ? "Web state references stored tool payloads, but its tool payload key is missing."
+              : "Web state references stored tool payloads, but its tool payload key is malformed.",
+          );
+        }
+        // Nothing is sealed yet, so a missing or malformed key can be (re)made.
+        this.database.prepare(`INSERT INTO settings (key, value) VALUES ('tool_payload_seal_key_v1', ?)
+          ON CONFLICT(key) DO ${value === undefined ? "NOTHING" : "UPDATE SET value = excluded.value"}`)
+          .run(randomBytes(32).toString("base64url"));
+        value = read();
+        if (!valid(value)) throw new WebConsoleError("storage_corrupt", "The stored tool payload key is invalid.", 500);
+      }
+      return { key: Buffer.from(value, "base64url"), referenced };
+    });
+  }
+
+  private payloadStore(): ToolPayloadStore {
+    if (this.toolPayloads === undefined) throw new WebConsoleError("storage_corrupt", "The tool payload store is not open.", 500);
+    return this.toolPayloads;
+  }
+
+  /**
+   * Which values in ONE message's parts are storage-minted references. Before
+   * the payload file opens (schema initialization) nothing is.
+   */
+  toolPayloadTrust(messageId: string): ToolPayloadTrust {
+    return this.toolPayloadKey === undefined ? UNTRUSTED_TOOL_PAYLOADS : toolPayloadTrust(this.toolPayloadKey, messageId);
+  }
+
+  /**
+   * Replace large settled tool payloads with references and store their
+   * bodies -- durably, BEFORE the caller writes the row that names them.
+   */
+  private encodeToolPayloads(messageId: string, parts: readonly WebMessagePart[], settled: boolean): WebMessagePart[] {
+    // Schema initialization (and the recovery it runs) precedes the payload
+    // file; anything written then stays inline for the backfill to move.
+    if (this.toolPayloads === undefined) return [...parts];
+    const encoded = encodeToolPayloadParts(parts, { settled, trust: this.toolPayloadTrust(messageId) });
+    this.storeToolPayloadBodies(encoded.bodies);
+    return encoded.parts;
+  }
+
+  private storeToolPayloadBodies(bodies: ToolPayloadBodies): void {
+    if (bodies.size > 0) this.payloadStore().putMany(bodies, this.now());
+  }
+
+  /**
+   * Make the message's reference rows exactly the bodies its genuine
+   * references name. Same transaction as the row write. A row that starts
+   * naming a body marks that body used first, so a collector can never take it
+   * between this write and its commit.
+   */
+  private syncToolPayloadRefs(messageId: string, digests: ReadonlySet<string>): void {
+    const current = (this.database.prepare("SELECT digest FROM tool_payload_refs WHERE message_id = ?").all(messageId) as Array<{ digest: string }>)
+      .map((row) => row.digest);
+    if (current.length === digests.size && current.every((digest) => digests.has(digest))) return;
+    const stale = current.filter((digest) => !digests.has(digest));
+    if (stale.length > 0) {
+      this.database.prepare("DELETE FROM tool_payload_refs WHERE message_id = ? AND digest IN (SELECT value FROM json_each(?))")
+        .run(messageId, JSON.stringify(stale));
+    }
+    const added = [...digests].filter((digest) => !current.includes(digest));
+    if (added.length === 0) return;
+    if (this.payloadStore().touch(added, this.now()).length > 0) {
+      throw new WebConsoleError("tool_payload_unavailable", "A stored tool payload is missing.", 500);
+    }
+    const insert = this.database.prepare("INSERT OR IGNORE INTO tool_payload_refs (message_id, digest) VALUES (?, ?)");
+    for (const digest of added) insert.run(messageId, digest);
+  }
+
+  /**
+   * Move one bounded batch of existing large payloads out of `parts_json`.
+   *
+   * Rows are walked by rowid from a durable cursor; only settled rows whose
+   * stored text is over the externalization threshold are read at all
+   * (`octet_length` answers from the record header). The wire output of a
+   * rewritten row is identical, so the row keeps its `seq` and `updated_at`,
+   * emits no event, and the search index is left untouched. Bodies commit
+   * first; the row rewrite, its reference rows and the cursor commit together.
+   * A crash between the two leaves orphan bodies that the rerun reuses.
+   *
+   * A row whose stored parts do not parse (`storage_corrupt`) is left exactly
+   * as it is, counted in `skipped`, and passed over; any other failure fails
+   * the batch without moving the cursor, so the caller can retry it.
+   *
+   * `cursor` runs an independent pass (compaction) without moving the
+   * persisted one.
+   */
+  backfillToolPayloads(options: {
+    readonly maxRows?: number;
+    readonly maxSourceBytes?: number;
+    readonly cursor?: number;
+    /** Test seam: runs after the bodies are durable and before the row batch commits. */
+    readonly beforeCommit?: () => void;
+  } = {}): { readonly scanned: number; readonly rewritten: number; readonly skipped: number; readonly cursor: number; readonly done: boolean } {
+    const maxRows = options.maxRows ?? 64;
+    const maxSourceBytes = options.maxSourceBytes ?? 16 * 1024 * 1024;
+    const persisted = options.cursor === undefined;
+    const state = this.database.prepare("SELECT after_rowid, completed_at FROM tool_payload_backfill WHERE id = 1")
+      .get() as { after_rowid: number; completed_at: string | null };
+    const after = options.cursor ?? Number(state.after_rowid);
+    if (persisted && state.completed_at !== null) return { scanned: 0, rewritten: 0, skipped: 0, cursor: after, done: true };
+    const candidates = this.database.prepare(`SELECT rowid AS cursor, octet_length(parts_json) AS bytes FROM messages
+      WHERE rowid > ? AND status <> 'running' AND octet_length(parts_json) > ?
+      ORDER BY rowid LIMIT ?`).all(after, TOOL_PAYLOAD_EXTERNAL_CHARS, maxRows) as Array<{ cursor: number; bytes: number }>;
+    if (candidates.length === 0) {
+      if (persisted) {
+        this.database.prepare("UPDATE tool_payload_backfill SET completed_at = ? WHERE id = 1 AND completed_at IS NULL").run(this.now());
+      }
+      return { scanned: 0, rewritten: 0, skipped: 0, cursor: after, done: true };
+    }
+    let budget = 0;
+    const batch = candidates.filter((row, index) => {
+      budget += Number(row.bytes);
+      return index === 0 || budget <= maxSourceBytes;
+    });
+    const read = this.database.prepare("SELECT id, parts_json FROM messages WHERE rowid = ?");
+    const bodies: ToolPayloadBodies = new Map();
+    const rewrites: Array<{ cursor: number; id: string; before: string; after: string; digests: Set<string> }> = [];
+    let skipped = 0;
+    for (const row of batch) {
+      const message = read.get(row.cursor) as { id: string; parts_json: string } | undefined;
+      if (message === undefined) continue;
+      let parts: WebMessagePart[];
+      try {
+        parts = parseParts(message.parts_json);
+      } catch (error) {
+        if (!(error instanceof WebConsoleError) || error.code !== "storage_corrupt") throw error;
+        skipped += 1;
+        continue;
+      }
+      const trust = this.toolPayloadTrust(message.id);
+      // Lookalikes in old rows carry no seal for this message, so they stay
+      // literal values: never adopted, never hydrated.
+      const encoded = encodeToolPayloadParts(parts, { settled: true, trust });
+      if (encoded.parts.every((part, index) => part === parts[index])) continue;
+      for (const [digest, text] of encoded.bodies) bodies.set(digest, text);
+      rewrites.push({
+        cursor: row.cursor, id: message.id, before: message.parts_json,
+        after: serializeParts(encoded.parts), digests: toolPayloadDigests(encoded.parts, trust),
+      });
+    }
+    this.storeToolPayloadBodies(bodies);
+    const nextCursor = batch.at(-1)!.cursor;
+    let rewritten = 0;
+    this.transaction(() => {
+      const marker = this.database.prepare("INSERT OR IGNORE INTO message_search_writes(message_id) VALUES (?)");
+      const unmark = this.database.prepare("DELETE FROM message_search_writes WHERE message_id = ?");
+      const update = this.database.prepare("UPDATE messages SET parts_json = ? WHERE rowid = ? AND id = ? AND parts_json = ?");
+      for (const rewrite of rewrites) {
+        marker.run(rewrite.id);
+        const changed = Number(update.run(rewrite.after, rewrite.cursor, rewrite.id, rewrite.before).changes);
+        unmark.run(rewrite.id);
+        if (changed === 0) continue;
+        this.syncToolPayloadRefs(rewrite.id, rewrite.digests);
+        rewritten += 1;
+      }
+      if (persisted) this.database.prepare("UPDATE tool_payload_backfill SET after_rowid = ? WHERE id = 1").run(nextCursor);
+      options.beforeCommit?.();
+    });
+    return { scanned: batch.length, rewritten, skipped, cursor: nextCursor, done: false };
+  }
+
+  /** Whether the persisted background backfill has walked every row. */
+  toolPayloadBackfillComplete(): boolean {
+    return (this.database.prepare("SELECT completed_at FROM tool_payload_backfill WHERE id = 1").get() as { completed_at: string | null })
+      .completed_at !== null;
+  }
+
+  /** Where the online collector's walk resumes; a full cycle wraps to the start. */
+  private toolPayloadGcCursor = "";
+
+  /**
+   * Collect bodies no reference names, a bounded slice at a time.
+   *
+   * Two-phase, so the grace period runs from when a body was FOUND
+   * unreferenced (or last reused), never from when it was created. Every
+   * batch starts a new durable mark generation (epoch) and then a main-
+   * database checkpoint:
+   *  - a body found unreferenced is only MARKED, with this batch's epoch;
+   *  - a body is deleted only if it is still unreferenced (an indexed
+   *    `EXISTS`, under the main write lock), still carries exactly the mark it
+   *    was scanned with, that mark is from an EARLIER batch, the mark is older
+   *    than `graceMs`, and this batch's checkpoint copied the whole WAL.
+   * The earlier batch observed "unreferenced" before this batch's checkpoint,
+   * so the reference removals behind the mark are durable before the body
+   * goes -- by ordering, not by wall-clock time. A partial or skipped
+   * checkpoint (a reader pinning frames, a WAL too large to checkpoint on the
+   * request path) authorizes nothing: that batch only marks and unmarks. A
+   * writer reusing a body clears its mark first.
+   *
+   * Online callers get at most `maxBodies` examined, and at most a few hundred
+   * freed pages returned, per call; the walk resumes from a cursor.
+   * `untilDone` (offline compaction, under the service lease) walks every
+   * body and, with `graceMs: 0`, makes a second pass so marks from the first
+   * can be collected; it also reclaims every free page.
+   *
+   * Expiry of referenced bodies is deliberately not implemented here.
+   */
+  collectToolPayloadGarbage(options: {
+    readonly graceMs?: number;
+    readonly maxBodies?: number;
+    readonly untilDone?: boolean;
+  } = {}): {
+    readonly scanned: number;
+    readonly marked: number;
+    readonly deleted: number;
+    readonly durable: boolean;
+    /** Set when a batch skipped its checkpoint for this much uncheckpointed WAL content. */
+    readonly walGuardBytes?: number;
+  } {
+    const store = this.payloadStore();
+    const graceMs = options.graceMs ?? 24 * 60 * 60 * 1_000;
+    const batchSize = 256;
+    const untilDone = options.untilDone === true;
+    const maxBodies = untilDone ? Number.POSITIVE_INFINITY : options.maxBodies ?? 512;
+    const exists = this.database.prepare("SELECT EXISTS (SELECT 1 FROM tool_payload_refs WHERE digest = ?) AS referenced");
+    let cycles = untilDone ? (graceMs === 0 ? 2 : 1) : 1;
+    if (untilDone) this.toolPayloadGcCursor = "";
+    let scanned = 0;
+    let marked = 0;
+    let deleted = 0;
+    let durable = true;
+    let walGuardBytes: number | undefined;
+    while (scanned < maxBodies && cycles > 0) {
+      const epoch = store.nextMarkEpoch();
+      const checkpoint = this.checkpointMainDatabase(untilDone);
+      const batchDurable = checkpoint === true;
+      if (typeof checkpoint === "object") walGuardBytes = Math.max(walGuardBytes ?? 0, checkpoint.walGuardBytes);
+      durable &&= batchDurable;
+      const now = this.now();
+      const graceCutoff = new Date(this.clock().getTime() - graceMs).toISOString();
+      const limit = Math.min(batchSize, maxBodies - scanned);
+      const rows = store.scan(this.toolPayloadGcCursor, limit);
+      this.transaction(() => {
+        const referenced: string[] = [];
+        const unreferenced: string[] = [];
+        const removable: Array<{ digest: string; markEpoch: number }> = [];
+        for (const row of rows) {
+          if (Number((exists.get(row.digest) as { referenced: number }).referenced) === 1) {
+            referenced.push(row.digest);
+            continue;
+          }
+          unreferenced.push(row.digest);
+          if (batchDurable && row.markEpoch !== null && row.markEpoch < epoch
+            && row.unreferencedSince !== null && row.unreferencedSince <= graceCutoff) {
+            removable.push({ digest: row.digest, markEpoch: row.markEpoch });
+          }
+        }
+        const outcome = store.collect({ referenced, unreferenced, now, epoch, delete: removable });
+        marked += outcome.marked;
+        deleted += outcome.deleted;
+      });
+      scanned += rows.length;
+      if (rows.length < limit) {
+        // End of the walk: wrap, and (offline) start the confirming cycle.
+        this.toolPayloadGcCursor = "";
+        cycles -= 1;
+        if (!untilDone) break;
+      } else {
+        this.toolPayloadGcCursor = rows.at(-1)!.digest;
+      }
+    }
+    if (deleted > 0) store.incrementalVacuum(untilDone ? undefined : TOOL_PAYLOAD_ONLINE_VACUUM_PAGES);
+    return { scanned, marked, deleted, durable, ...(walGuardBytes === undefined ? {} : { walGuardBytes }) };
+  }
+
+  /**
+   * Make every committed main-database transaction durable: a passive
+   * checkpoint that copies the whole WAL syncs it and the database file.
+   * `false` -- authorizing no deletion -- when it could not: an open
+   * transaction, a reader pinning frames (a partial checkpoint), or, online,
+   * too much uncheckpointed WAL content to copy on the request path
+   * (`{ walGuardBytes }`).
+   */
+  private checkpointMainDatabase(offline: boolean): boolean | { readonly walGuardBytes: number } {
+    if (this.database.isTransaction) return false;
+    if (!offline) {
+      // The guard measures uncheckpointed frames, not the -wal file size: a
+      // PASSIVE checkpoint never shrinks the file, so one burst would leave a
+      // high-water size that blocks deletion until restart. Unknown counts
+      // skip the checkpoint (no deletion), which only ever errs safe.
+      const pending = this.uncheckpointedWalBytes();
+      if (pending === undefined) return { walGuardBytes: -1 };
+      if (pending > TOOL_PAYLOAD_ONLINE_CHECKPOINT_MAX_WAL_BYTES) return { walGuardBytes: pending };
+    }
+    try {
+      const result = this.database.prepare("PRAGMA wal_checkpoint(PASSIVE)").get() as { busy: number; log: number; checkpointed: number } | undefined;
+      return result !== undefined && Number(result.busy) === 0 && Number(result.log) === Number(result.checkpointed);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Bytes of WAL content not yet copied into the database: `(mxFrame -
+   * nBackfill)` frames, read from the documented WAL-index header at the start
+   * of `-shm` (https://sqlite.org/walformat.html; native byte order). A racy
+   * read is fine for a cost guard. `undefined` when the header is unreadable.
+   */
+  private uncheckpointedWalBytes(): number | undefined {
+    let descriptor: number | undefined;
+    try {
+      descriptor = openSync(`${this.paths.database}-shm`, "r");
+      const header = Buffer.alloc(100);
+      if (readSync(descriptor, header, 0, header.length, 0) < header.length) return undefined;
+      const read16 = (offset: number) => (endianness() === "LE" ? header.readUInt16LE(offset) : header.readUInt16BE(offset));
+      const read32 = (offset: number) => (endianness() === "LE" ? header.readUInt32LE(offset) : header.readUInt32BE(offset));
+      if (read32(0) !== 3_007_000 || header[12] !== 1) return undefined;
+      const pageSize = read16(14) === 1 ? 65_536 : read16(14);
+      const frames = Math.max(0, read32(16) - read32(96));
+      return frames * (pageSize + 24);
+    } catch {
+      return undefined;
+    } finally {
+      if (descriptor !== undefined) closeSync(descriptor);
+    }
+  }
+
+  /** Counts for compaction and logs; no content. */
+  toolPayloadStats(): { readonly bodies: number; readonly storedBytes: number; readonly references: number } {
+    const references = Number((this.database.prepare("SELECT count(*) AS n FROM tool_payload_refs").get() as { n: number }).n);
+    return { ...this.payloadStore().stats(), references };
+  }
+
+  /**
+   * One part of `messageId` with every genuine reference replaced by its
+   * whole, verified body. A lookalike value is returned as the literal it is.
+   * A missing or damaged body raises `tool_payload_unavailable`; it never
+   * falls back to the preview.
+   */
+  hydrateToolPayloads<T extends WebMessagePart>(messageId: string, part: T): T {
+    const trust = this.toolPayloadTrust(messageId);
+    if (toolPayloadDigests([part], trust).size === 0) return part;
+    const store = this.payloadStore();
+    return hydrateToolPayloadPart(part, (digest) => store.get(digest), trust);
   }
 
   /**
@@ -2296,8 +2708,11 @@ export class WebStore {
           && (definitelySilentCronRun(run)
             || (run.status === "succeeded" && run.fieldsTruncated?.includes("text") === true && prior?.cron_suppressed === 1));
         if (!suppressed) parts = parts.map(clearSilentCronPart);
-        const serializedParts = serializeParts(parts);
         const status = cronMessageStatus(run.status);
+        // Compared in stored form: a reloaded run detail carries whole payloads
+        // the row already holds as references, and must not read as a change.
+        parts = this.encodeToolPayloads(messageId, parts, status !== "running");
+        const serializedParts = serializeParts(parts);
         const turnStatus = status === "running" ? "running" : status;
         const finishedAt = status === "running" ? null : run.completedAt ?? run.orderedAt;
         const existingTurn = sqliteTextQuery(this.database, `
@@ -2395,6 +2810,7 @@ export class WebStore {
               id, thread_id, turn_id, role, parts_json, created_at, updated_at, status, cron_suppressed
             ) VALUES (?, ?, ?, 'assistant', ?, ?, ?, ?, ?)
           `).run(messageId, channel.thread_id, turnId, serializedParts, run.orderedAt, now, status, suppressed ? 1 : 0);
+          this.syncToolPayloadRefs(messageId, toolPayloadDigests(parts, this.toolPayloadTrust(messageId)));
           written.add(messageId);
           storedChanged = true;
         } else if (
@@ -5668,13 +6084,20 @@ export class WebStore {
       );
       // Match the durable read projection without a JSON round trip. Preserve
       // unchanged references so append-only deltas stay append-only.
+      // Large payloads of calls that finished leave the row here, once: the
+      // encoded part is what the snapshot caches, so later flushes neither
+      // rewrite nor re-hash the body.
+      const bodies: ToolPayloadBodies = new Map();
+      const trust = this.toolPayloadTrust(message.id);
+      const encodeOptions = { settled: message.status !== "running", trust };
       for (let index = 0; index < parts.length; index++) {
         const part = parts[index]!;
         if (part === message.parts[index]) continue;
         const durable = canonicalizePersistedPartHistory(durableMessagePart(part));
         if (!isWebMessagePart(durable)) throw new WebConsoleError("storage_corrupt", "Invalid streaming message part.", 500);
-        parts[index] = durable;
+        parts[index] = this.toolPayloads === undefined ? durable : encodeToolPayloadPart(durable, encodeOptions, bodies);
       }
+      this.storeToolPayloadBodies(bodies);
       const now = this.now();
       // A terminal compaction may be replayed or updated by later frames. One
       // durable row per operation is written in the same transaction as the answer.
@@ -5689,6 +6112,11 @@ export class WebStore {
         WHERE id = ? AND turn_id = ? AND thread_id = ? AND seq = ? RETURNING seq`)
         .get(serialized, now, message.id, turn.id, turn.thread_id, message.seq) as { seq: number } | undefined;
       if (changed === undefined) throw STREAM_SEQUENCE_CONFLICT;
+      const digests = toolPayloadDigests(parts, trust);
+      const priorDigests = toolPayloadDigests(message.parts, trust);
+      if (digests.size !== priorDigests.size || [...digests].some((digest) => !priorDigests.has(digest))) {
+        this.syncToolPayloadRefs(message.id, digests);
+      }
       const attribution = runAttribution(turn);
       const committed: WebMessage = { ...message, parts, updatedAt: now, seq: changed.seq, ...(attribution === undefined ? {} : { attribution }) };
       return {
@@ -6638,12 +7066,17 @@ export class WebStore {
           backfillMessageSearch: () => this.database.exec(MESSAGE_SEARCH_BACKFILL_SQL),
           refreshMessageSearch: () => this.database.exec(MESSAGE_SEARCH_SCHEMA_SQL),
         });
-        if (migrating) this.database.exec(`PRAGMA user_version = ${WEB_STORAGE_SCHEMA_VERSION}; COMMIT`);
+        // An upgrade is stamped only once the upgraded file validates, so a
+        // refusal leaves the older schema (and its binary) in place.
+        if (migrating) {
+          this.validateStorage();
+          this.database.exec(`PRAGMA user_version = ${WEB_STORAGE_SCHEMA_VERSION}; COMMIT`);
+        }
       } catch (error) {
         if (this.database.isTransaction) this.database.exec("ROLLBACK");
         throw error;
       }
-      this.validateStorage();
+      if (!migrating) this.validateStorage();
     } catch (error) {
       if (error instanceof WebConsoleError) throw error;
       // Fixed browser body, but keep the redacted original as the local cause
@@ -6924,13 +7357,30 @@ export class WebStore {
     if (requiredTables.size > 0) {
       throw new WebConsoleError("storage_corrupt", `Web state is missing tables: ${[...requiredTables].join(", ")}.`, 500);
     }
-    const messages = this.database.prepare("SELECT id, parts_json FROM messages").all() as unknown as Array<{ id: string; parts_json: string }>;
-    for (const message of messages) {
+    // Bounded: SQLite checks every row's JSON and array shape in C instead of
+    // materializing and parsing every message in JavaScript. Per-part shape
+    // (unknown part types, duplicate wake/steer keys, malformed quotes) is no
+    // longer checked here; `parseParts` still enforces it on every read of the
+    // row and fails that read as `storage_corrupt`. SQLite's parser also refuses some JSON that JavaScript accepts (nesting
+    // deeper than 1,000 levels), so each row SQLite flags is re-checked alone
+    // in JavaScript; only a row that is not a JSON array there is corrupt.
+    const flagged = this.database.prepare(`SELECT rowid AS cursor, id FROM messages
+      WHERE rowid > ? AND CASE WHEN json_valid(parts_json) THEN json_type(parts_json) <> 'array' ELSE 1 END
+      ORDER BY rowid LIMIT 1`);
+    const text = this.database.prepare("SELECT parts_json FROM messages WHERE rowid = ?");
+    for (let after = 0; ;) {
+      const row = flagged.get(after) as { cursor: number; id: string } | undefined;
+      if (row === undefined) break;
+      let parsed: unknown;
       try {
-        parseParts(message.parts_json);
+        parsed = JSON.parse((text.get(row.cursor) as { parts_json: string }).parts_json) as unknown;
       } catch {
-        throw new WebConsoleError("storage_corrupt", `Message ${message.id} contains invalid persisted parts.`, 500);
+        parsed = undefined;
       }
+      if (!Array.isArray(parsed)) {
+        throw new WebConsoleError("storage_corrupt", `Message ${row.id} contains invalid persisted parts.`, 500);
+      }
+      after = Number(row.cursor);
     }
   }
 
@@ -7037,7 +7487,7 @@ export class WebStore {
   ): StoredTurnFinish {
     const turn = this.requireTurn(turnId);
     if (turn.status !== "running") {
-      return this.requireThreadDetail(turn.thread_id);
+      return this.terminalThreadDetail(turn.thread_id);
     }
     const write = this.transaction(() => this.finishTurnInTransaction(
       turnId,
@@ -7052,9 +7502,26 @@ export class WebStore {
       replyProcessGeneration,
     ));
     return {
-      ...this.requireThreadDetail(turn.thread_id),
+      ...this.terminalThreadDetail(turn.thread_id, write),
       ...(write === undefined ? {} : { write }),
     };
+  }
+
+  /**
+   * The conversation as a settled turn reports it. The turn is already
+   * committed; an unrelated older row that no longer parses must not turn that
+   * success into a failure, so the transcript page degrades to the settled
+   * message alone and the damaged row stays an error for whoever reads it.
+   */
+  private terminalThreadDetail(threadId: string, write?: StoredMessageWrite): WebThreadDetail {
+    try {
+      return this.requireThreadDetail(threadId);
+    } catch (error) {
+      if (!(error instanceof WebConsoleError) || error.code !== "storage_corrupt") throw error;
+      const thread = this.getThread(threadId);
+      if (thread === undefined) throw error;
+      return { thread, messages: write === undefined ? [] : [write.message] };
+    }
   }
 
   private finishTurnInTransaction(
@@ -7305,8 +7772,14 @@ export class WebStore {
       assignments.push("turn_id = ?");
       values.push(columns.turnId);
     }
+    // Large settled payloads leave the row here, and only here or in the
+    // stream flush; the bodies are durable before this row names them.
+    const settled = columns.status !== undefined
+      ? columns.status !== "running"
+      : (this.database.prepare("SELECT status FROM messages WHERE id = ?").get(id) as { status: string } | undefined)?.status !== "running";
+    const stored = this.encodeToolPayloads(id, parts, settled);
     assignments.push("parts_json = ?");
-    values.push(serializeParts(parts));
+    values.push(serializeParts(stored));
     if (columns.createdAt !== undefined) {
       assignments.push("created_at = ?");
       values.push(columns.createdAt);
@@ -7335,6 +7808,7 @@ export class WebStore {
       if (row === undefined) {
         throw new WebConsoleError("storage_corrupt", `Message ${id} is missing from this conversation.`, 500);
       }
+      if (this.toolPayloads !== undefined) this.syncToolPayloadRefs(id, toolPayloadDigests(stored, this.toolPayloadTrust(id)));
       if (precomputeSearch) {
         const body = parts.filter((part): part is Extract<WebMessagePart, { type: "text" }> => part.type === "text")
           .map((part) => part.text).join(" ").replace(/[\u0002\u0003]/gu, "");
@@ -9960,9 +10434,9 @@ function isWebToolCall(value: unknown): boolean {
     && isWebToolCallStatus(call.status)
     // Nullish is accepted, not just absent: `JSON.stringify` writes NaN and
     // Infinity as `null`, so a database written before durations were
-    // canonicalized can hold one. `validateStorage()` re-parses every message at
-    // open, so being strict here would refuse the whole store over a
-    // display-only value the renderers already drop.
+    // canonicalized can hold one. Every read re-parses the message, so being
+    // strict here would make the conversation unreadable over a display-only
+    // value the renderers already drop.
     && (call.executionMs == null || typeof call.executionMs === "number")
     && (call.history === undefined || isSessionToolHistoryMetadata(call.history));
 }
@@ -10692,4 +11166,18 @@ interface UsageRollupRow {
 
 function usageRangeTooLarge(): WebConsoleError {
   return new WebConsoleError("usage_range_too_large", "This usage range is too large. Choose a shorter range.", 413);
+}
+
+/** A partial restore: the references, their key and their bodies must come back together. */
+function toolPayloadRestoreIncomplete(cause: string): WebConsoleError {
+  return new WebConsoleError(
+    "storage_restore_incomplete",
+    `${cause} Restore state.sqlite and tool-payloads.sqlite together from the same backup.`,
+    500,
+  );
+}
+
+/** Identifies the sealing key without revealing it; recorded in the payload file. */
+function toolPayloadKeyFingerprint(key: Buffer): string {
+  return createHash("sha256").update("mono-tool-payload-key-v1\0").update(key).digest("hex");
 }

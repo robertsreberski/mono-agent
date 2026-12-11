@@ -3,7 +3,7 @@ import process from "node:process";
 
 import { invalidWebConsoleName, isWebTheme, WEB_THEMES } from "../../service/web/web-service-definition.js";
 import { errorMessage, renderWebHelp } from "../../service/web/presentation.js";
-import { resetWeb, runWebForeground, startWebBackground, stopWebBackground, tailWebLogs } from "../../service/web/service.js";
+import { compactWeb, resetWeb, runWebForeground, startWebBackground, stopWebBackground, tailWebLogs } from "../../service/web/service.js";
 import { statusWeb } from "../../service/web/status.js";
 import * as ui from "../ui.js";
 
@@ -37,7 +37,7 @@ export async function runWebCommand(
     return 2;
   }
 
-  if ((deps.platform ?? process.platform) === "linux" && action !== "run" && action !== "reset") {
+  if ((deps.platform ?? process.platform) === "linux" && action !== "run" && action !== "reset" && action !== "compact") {
     if (action === undefined) stdout.write(renderWebHelp());
     const { runSystemdWebCommand } = await import("../../service/systemd/systemd-command.js");
     const { isSystemdUserManagerUnavailable } = await import("../../service/systemd/systemd.js");
@@ -57,14 +57,15 @@ export async function runWebCommand(
     }
   }
 
-  if ((deps.platform ?? process.platform) === "linux" && action === "reset") {
+  // A dry run is read-only, so it takes no lock that could create files.
+  if ((deps.platform ?? process.platform) === "linux" && (action === "reset" || (action === "compact" && options.dryRun !== true))) {
     const { withSystemdLock, SYSTEMD_WEB_IDENTITY } = await import("../../service/systemd/systemd.js");
     try {
       return await withSystemdLock(SYSTEMD_WEB_IDENTITY, {
         ...deps.systemd, ...(deps.homeDir === undefined ? {} : { homeDir: deps.homeDir }),
-      }, () => resetWeb(options, deps));
+      }, () => action === "reset" ? resetWeb(options, deps) : compactWeb(options, deps));
     } catch (error) {
-      stderr.write(ui.errorLine(`Linux web reset failed: ${errorMessage(error)}`));
+      stderr.write(ui.errorLine(`Linux web ${action} failed: ${errorMessage(error)}`));
       return 1;
     }
   }
@@ -89,11 +90,13 @@ export async function runWebCommand(
       return await tailWebLogs(options, deps);
     case "reset":
       return await resetWeb(options, deps);
+    case "compact":
+      return await compactWeb(options, deps);
   }
   return 2;
 }
 
-const WEB_ACTIONS: ReadonlySet<string> = new Set(["start", "stop", "restart", "status", "logs", "run", "reset"]);
+const WEB_ACTIONS: ReadonlySet<string> = new Set(["start", "stop", "restart", "status", "logs", "run", "reset", "compact"]);
 
 function validateWebFlags(action: string | undefined, options: RunWebCommandOptions): string | undefined {
   if (options.loopback === true && options.host !== undefined) {
@@ -125,6 +128,9 @@ function validateWebFlags(action: string | undefined, options: RunWebCommandOpti
   }
   if ((options.all === true || options.yes === true) && action !== "reset") {
     return "--all and --yes are only supported for mono-agent web reset in this command namespace.";
+  }
+  if (options.dryRun === true && action !== "compact") {
+    return "--dry-run is only supported for mono-agent web compact in this command namespace.";
   }
   if (action === "reset" && (options.all !== true || options.yes !== true)) {
     return "Destructive reset requires the exact confirmation: mono-agent web reset --all --yes.";

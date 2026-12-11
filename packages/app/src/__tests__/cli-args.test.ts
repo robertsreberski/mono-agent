@@ -719,6 +719,12 @@ describe("parseCliArgs", () => {
       all: true,
       yes: true,
     });
+    expect(parseCliArgs(["web", "compact", "--dry-run"])).toMatchObject({
+      command: "web",
+      positionals: ["compact"],
+      dryRun: true,
+    });
+    expect(() => parseCliArgs(["web", "status", "--dry-run"])).toThrow(/dry-run/u);
     expect(() => parseCliArgs(["start", "--loopback"])).toThrow(/loopback/u);
     expect(() => parseCliArgs(["status", "--theme", "plum"])).toThrow(/theme/u);
     expect(() => parseCliArgs(["web", "status", "--theme", "plum"])).toThrow(/web start/u);

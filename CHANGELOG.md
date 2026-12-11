@@ -32,6 +32,24 @@
   The check counts and restart sub-steps appear from the first update started
   from an install already running this version; the confirmation no longer
   promises a 10-second disconnect.
+- Keep the web console's database small and fast to open as tool output
+  grows. Settled tool arguments and results over 8,192 serialized
+  characters, including image reads and calls nested in subagent runs, are
+  stored compressed in a new `tool-payloads.sqlite` next to `state.sqlite`.
+  Transcripts keep the same preview, and expanding a call still returns the
+  whole body, checked against its digest. A missing body is reported as
+  `tool_payload_unavailable` instead of falling back to the preview. A tool
+  value that merely looks like a stored reference stays ordinary data.
+  Existing conversations move over in the background after the upgrade, and
+  very large old messages become readable to ReadConversation once their
+  payloads have moved. Stop the service and run `mono-agent web compact` (or
+  `--dry-run` first, which changes nothing and gives an initial estimate) to
+  shrink `state.sqlite`; it refuses while the console runs or when free space
+  is short. Startup no longer parses every stored message. Back up both files
+  together: the console refuses to open a `state.sqlite` whose stored
+  references lack their key or belong to a different `tool-payloads.sqlite`.
+  Rolling back to an older version needs a pre-upgrade `state.sqlite` backup
+  (schema 47).
 
 ## 0.30.1 — Update blockers, listener settings and safer updates (2026-12-11)
 

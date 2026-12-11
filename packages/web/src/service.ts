@@ -138,6 +138,8 @@ import { errorCode, errorMessage, WebConsoleError } from "./errors.js";
 import { collectKnownWebSecrets, createSecretSafeWebLogger, redactWebSecretText } from "./log-redaction.js";
 import { OperatorClient, OperatorTurnFrameError, type AgentSettingsCall, type OperatorInfo, type SettingsV2Call } from "./operator-client.js";
 import { isAskUserToolName } from "./run-activity.js";
+import { payloadPreview, shapedArgs, wholePayloadDigest, type ToolPayloadTrust } from "./tool-payloads.js";
+import { volumeFreeBytes } from "./tool-payload-store.js";
 import {
   generateWebPushIdentity,
   normalizeWebPushEndpoint,
@@ -175,6 +177,18 @@ import {
 
 const DEFAULT_DISCOVERY_INTERVAL_MS = 5_000;
 const DEFAULT_PURGE_INTERVAL_MS = 60 * 60 * 1_000;
+/** About four batches a second: steady progress without competing with live writes. */
+const DEFAULT_TOOL_PAYLOAD_BACKFILL_INTERVAL_MS = 250;
+const TOOL_PAYLOAD_BACKFILL_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024;
+const TOOL_PAYLOAD_BACKFILL_LOW_SPACE_RETRY_MS = 60_000;
+const TOOL_PAYLOAD_BACKFILL_RETRY_BASE_MS = 1_000;
+const TOOL_PAYLOAD_BACKFILL_RETRY_MAX_MS = 5 * 60_000;
+const TOOL_PAYLOAD_LOG_INTERVAL_MS = 10 * 60_000;
+/** A slice of the body walk per tick; a full cycle over a large archive takes minutes, not one blocking pass. */
+const DEFAULT_TOOL_PAYLOAD_GC_INTERVAL_MS = 60_000;
+const TOOL_PAYLOAD_GC_BODIES_PER_TICK = 512;
+/** At most one "deletion deferred by WAL size" warning per hour. */
+const TOOL_PAYLOAD_GC_SKIP_LOG_INTERVAL_MS = 60 * 60 * 1_000;
 const INFO_TIMEOUT_MS = 2_500;
 /** Only bound a human steer after its target turn has settled. */
 export const SETTLED_TURN_LIVE_INPUT_GRACE_MS = 60_000;
@@ -232,16 +246,6 @@ const REPLY_ACCESS_BUCKET_MS = 5 * 60 * 1_000;
  * `setReplyDownloadHeaders` already refuse to treat it as an image.
  */
 const REPLY_IMAGE_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-
-/**
- * How much of a tool call's `result`/`args` a browser read carries.
- *
- * Measured on a real fleet transcript: a 4-message tool-heavy conversation is
- * 231 KB, of which 211 KB is `tool-call` result bodies (single `Exec`/`ReadSkill`
- * results run 14-21 KB). The rows are collapsed, so what the operator sees of
- * one is its first screenful; the rest is a request away.
- */
-const TOOL_PAYLOAD_PREVIEW_CHARS = 4_096;
 
 /**
  * Telemetry whose `data` the console actually reads.
@@ -322,64 +326,13 @@ function shapeTelemetryPart(part: WebTelemetryPart): WebTelemetryPart {
   };
 }
 
-/**
- * What a truncated payload was cut from, so the console can prove a body it is
- * holding is still that payload.
- *
- * The preview says how long the whole body is and what its first characters
- * are, and a repaired body used to be restored on those two facts alone -- so a
- * rewritten result of the same length with the same head put the OLD body back
- * under the NEW preview. The digest closes that: a console restores only what
- * the server names as the same content, and drops the repair otherwise.
- *
- * Over the SERIALIZED text, which is what both sides already have: a string
- * payload as itself, anything else as its JSON. Nothing here is a secret and
- * nothing is keyed -- it is an identity, not a signature.
- */
-function payloadDigest(text: string): string {
-  return createHash("sha256").update(text, "utf8").digest("hex");
-}
-
-/**
- * The head of an oversized payload, or `undefined` when it is small enough (or
- * cannot be serialized, in which case it is left exactly as stored).
- */
-function payloadPreview(
-  value: unknown,
-): { readonly preview: unknown; readonly length: number; readonly digest: string } | undefined {
-  if (value === undefined) return undefined;
-  const text = typeof value === "string" ? value : jsonTextOf(value);
-  if (text === undefined || text.length <= TOOL_PAYLOAD_PREVIEW_CHARS) return undefined;
-  return {
-    preview: text.slice(0, TOOL_PAYLOAD_PREVIEW_CHARS),
-    length: text.length,
-    digest: payloadDigest(text),
-  };
-}
-
-/** The same name the shaper gives a payload, for a whole one. See {@link payloadDigest}. */
-function wholePayloadDigest(value: unknown): string | undefined {
-  if (value === undefined) return undefined;
-  const text = typeof value === "string" ? value : jsonTextOf(value);
-  return text === undefined ? undefined : payloadDigest(text);
-}
-
-/** `undefined` for anything JSON cannot express, which is then left as stored. */
-function jsonTextOf(value: unknown): string | undefined {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return undefined;
-  }
-}
-
-function shapeToolCall(call: WebToolCall): WebToolCall {
+function shapeToolCall(call: WebToolCall, trust: ToolPayloadTrust): WebToolCall {
   // AskUser's arguments and answer ARE the card the console renders, and they
   // are bounded at the emitter. `structuredResult` is never shaped here: MCP
   // and canonical host outcomes are already bounded and remain opaque.
   if (isAskUserToolName(call.toolName)) return call;
-  const args = shapedArgs(call.args);
-  const result = payloadPreview(call.result);
+  const args = shapedArgs(call.args, trust);
+  const result = payloadPreview(call.result, trust);
   if (args === undefined && result === undefined) return call;
   return {
     ...call,
@@ -392,74 +345,13 @@ function shapeToolCall(call: WebToolCall): WebToolCall {
   };
 }
 
-function shapeToolCallPart(part: WebToolCallPart): WebToolCallPart {
-  return { ...shapeToolCall(part), type: "tool-call" };
+function shapeToolCallPart(part: WebToolCallPart, trust: ToolPayloadTrust): WebToolCallPart {
+  return { ...shapeToolCall(part, trust), type: "tool-call" };
 }
 
-/**
- * A tool call's arguments, cut to fit -- serialized ONCE.
- *
- * The size question and the two answers to it all read the same JSON text: the
- * object shaper used to serialize to decide whether it had work, and the
- * whole-value fallback then serialized the same value again to answer the same
- * question. Every under-budget object args paid for both, on every transcript
- * read and now on every streamed delta.
- */
-function shapedArgs(
-  args: unknown,
-): { readonly preview: unknown; readonly length: number; readonly digest: string } | undefined {
-  if (args === undefined) return undefined;
-  const text = typeof args === "string" ? args : jsonTextOf(args);
-  // Under budget, or nothing JSON can express: left exactly as stored.
-  if (text === undefined || text.length <= TOOL_PAYLOAD_PREVIEW_CHARS) return undefined;
-  const shaped = shapedArgsObject(args, text)
-    ?? { preview: text.slice(0, TOOL_PAYLOAD_PREVIEW_CHARS), length: text.length };
-  return { ...shaped, digest: payloadDigest(text) };
-}
-
-/**
- * An oversized ARGUMENTS OBJECT with its string leaves cut back to fit, rather
- * than replaced by the head of its JSON text.
- *
- * Arguments are not opaque the way a result is: the console reads named keys out
- * of them -- `command`, `file_path`, a delegation's `prompt` -- for the row
- * summary and the Task note, and the head of a JSON text is none of those. It is
- * also what an operator scans, and a mid-object slice reads as garbage. Nothing
- * is added or removed, so the object keeps its shape and every key keeps its
- * place, and the longest string pays first.
- *
- * Termination is the bounded pass count, NOT an assumption that every slice
- * shrinks the serialization: cutting between a surrogate pair leaves a lone
- * surrogate that `JSON.stringify` writes as `\udXXX`, which can make one pass
- * longer than the last. Anything still over budget after eight passes falls
- * back to the whole-value head.
- */
-function shapedArgsObject(
-  args: unknown,
-  original: string,
-): { readonly preview: unknown; readonly length: number } | undefined {
-  if (args === null || typeof args !== "object" || Array.isArray(args)) return undefined;
-  let shaped: Record<string, unknown> = { ...(args as Record<string, unknown>) };
-  for (let pass = 0; pass < 8; pass += 1) {
-    const text = jsonTextOf(shaped);
-    if (text === undefined) return undefined;
-    if (text.length <= TOOL_PAYLOAD_PREVIEW_CHARS) return { preview: shaped, length: original.length };
-    const longest = Object.entries(shaped)
-      .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 1)
-      .sort(([, left], [, right]) => right.length - left.length)[0];
-    if (longest === undefined) return undefined;
-    const [key, value] = longest;
-    const keep = Math.max(1, value.length - (text.length - TOOL_PAYLOAD_PREVIEW_CHARS));
-    shaped = { ...shaped, [key]: value.slice(0, keep) };
-  }
-  // Too many oversized leaves to fit: fall back to the whole-value head rather
-  // than serve an object that is still over budget.
-  return undefined;
-}
-
-function shapeSubagentPart(part: WebSubagentPart): WebSubagentPart {
-  const args = shapedArgs(part.args);
-  const result = payloadPreview(part.result);
+function shapeSubagentPart(part: WebSubagentPart, trust: ToolPayloadTrust): WebSubagentPart {
+  const args = shapedArgs(part.args, trust);
+  const result = payloadPreview(part.result, trust);
   return {
     ...part,
     ...(args === undefined
@@ -468,7 +360,7 @@ function shapeSubagentPart(part: WebSubagentPart): WebSubagentPart {
     ...(result === undefined
       ? {}
       : { result: result.preview, resultTruncated: true, resultBytes: result.length, resultDigest: result.digest }),
-    calls: part.calls.map(shapeToolCall),
+    calls: part.calls.map((call) => shapeToolCall(call, trust)),
   };
 }
 
@@ -484,9 +376,9 @@ function shapeSubagentPart(part: WebSubagentPart): WebSubagentPart {
  * child is answered by synthesizing that child as the tool-call part it would
  * have been, which comes back through here as a part in its own right.
  */
-function nameWholePayloads(part: WebToolCallPart | WebSubagentPart): WebToolCallPart | WebSubagentPart {
-  const args = wholePayloadDigest(part.args);
-  const result = wholePayloadDigest(part.result);
+function nameWholePayloads(part: WebToolCallPart | WebSubagentPart, trust: ToolPayloadTrust): WebToolCallPart | WebSubagentPart {
+  const args = wholePayloadDigest(part.args, trust);
+  const result = wholePayloadDigest(part.result, trust);
   if (args === undefined && result === undefined) return part;
   return {
     ...part,
@@ -539,6 +431,17 @@ export interface CreateWebServiceOptions extends WebStatePathOptions, DiscoverOp
    */
   readonly probeFailureTolerance?: number;
   readonly purgeIntervalMs?: number;
+  /**
+   * Delay between background tool-payload backfill batches; `0` disables the
+   * background pass (`mono-agent web compact` still finishes it offline).
+   */
+  readonly toolPayloadBackfillIntervalMs?: number;
+  /** The backfill pauses while the state volume has less free space than this. Default 2 GiB. */
+  readonly toolPayloadBackfillMinFreeBytes?: number;
+  /** Delay between bounded tool-payload garbage-collection slices; `0` disables online collection. */
+  readonly toolPayloadGcIntervalMs?: number;
+  /** Test seam: free bytes on the state volume. Production uses `statfs`. */
+  readonly freeSpaceImpl?: (path: string) => Promise<number>;
   readonly discoverImpl?: (options: DiscoverOperatorAgentsOptions) => Promise<readonly DiscoveredOperatorAgent[]>;
   /** Test/embedding override; production defaults to one 64 MiB weighted attachment turn. */
   readonly maxActiveAttachmentTurnBytes?: number;
@@ -773,6 +676,13 @@ export class WebService {
   private purgeTimer: ReturnType<typeof setInterval> | undefined;
   private wakeTimer: ReturnType<typeof setInterval> | undefined;
   private purgePromise: Promise<void> | undefined;
+  private toolPayloadBackfillTimer: ReturnType<typeof setTimeout> | undefined;
+  private toolPayloadBackfillTotals = {
+    batches: 0, scanned: 0, rewritten: 0, skipped: 0, failures: 0, lowSpaceLogged: false, lastFailureLogAt: -Infinity, lastSkipLogAt: -Infinity,
+  };
+  private toolPayloadGcTimer: ReturnType<typeof setTimeout> | undefined;
+  private toolPayloadGcWalSkips = 0;
+  private toolPayloadGcWalSkipLogAt = Number.NEGATIVE_INFINITY;
   private refreshPromise: Promise<void> | undefined;
   private refreshController: AbortController | undefined;
   private eventSequence = 0;
@@ -1387,13 +1297,16 @@ export class WebService {
       (part): part is WebToolCallPart | WebSubagentPart =>
         (part.type === "tool-call" || part.type === "subagent") && part.toolCallId === toolCallId,
     );
-    if (owned !== undefined) return nameWholePayloads(owned);
+    // Hydrated parts hold no reference any more, so the digest is computed over
+    // the whole body -- the same name the preview carried.
+    const trust = this.store.toolPayloadTrust(message.id);
+    if (owned !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(message.id, owned), trust);
     for (const part of message.parts) {
       if (part.type !== "subagent") continue;
       const call = part.calls.find((candidate) => candidate.toolCallId === toolCallId);
       // A subagent's child owns no part of its own, so it answers as the
       // tool-call part it would have been outside the delegation.
-      if (call !== undefined) return nameWholePayloads({ type: "tool-call" as const, ...call });
+      if (call !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(message.id, { type: "tool-call" as const, ...call }), trust);
     }
     throw new WebConsoleError("tool_call_not_found", "The tool call is unavailable.", 404);
   }
@@ -2847,7 +2760,7 @@ export class WebService {
       ...(requestedModel === undefined ? {} : { requestedModel }),
       ...(requestedEffort === undefined ? {} : { requestedEffort }),
     });
-    this.launchTurn(started, connection.client, quotedText);
+    this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, quotedText).completion);
     // The operator's own row, inserted by `beginTurn` and announced by nothing
     // else. A console that did not issue this turn holds neither it nor the
     // assistant row the deltas are about to describe, and it no longer answers
@@ -2968,7 +2881,7 @@ export class WebService {
     });
 
     if (claimed.created && started !== undefined) {
-      this.launchTurn(started, connection.client, quotedText);
+      this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, quotedText).completion);
       this.emit("message.changed", threadId, { messageId: started.userMessageId, updatedAt: started.thread.updatedAt });
       this.emit("turn.changed", threadId, { turn: started.thread.runState });
       this.emitThread("threads.changed", { thread: started.thread });
@@ -3192,6 +3105,8 @@ export class WebService {
     if (this.discoveryTimer !== undefined) clearInterval(this.discoveryTimer);
     if (this.purgeTimer !== undefined) clearInterval(this.purgeTimer);
     if (this.wakeTimer !== undefined) clearInterval(this.wakeTimer);
+    if (this.toolPayloadBackfillTimer !== undefined) clearTimeout(this.toolPayloadBackfillTimer);
+    if (this.toolPayloadGcTimer !== undefined) clearTimeout(this.toolPayloadGcTimer);
     const pendingRefresh = this.refreshPromise;
     const pendingPurge = this.purgePromise;
     this.refreshController?.abort(new Error("Web service is stopping."));
@@ -3436,6 +3351,21 @@ export class WebService {
     return redactWebSecretText(errorMessage(failure), this.knownSecrets).slice(0, 1_000);
   }
 
+  /**
+   * A launch nobody awaits. A settlement failure is logged rather than left
+   * as an unhandled rejection, which Node's default handling turns into a
+   * process exit; a throwing logger cannot re-detach it.
+   */
+  private detachTurn(threadId: string, completion: Promise<void>): void {
+    completion.catch((error: unknown) => {
+      try {
+        this.options.logger?.error?.("Turn settlement failed.", { threadId, errorCode: errorCode(error) ?? "unknown" });
+      } catch {
+        // Nothing left to report to.
+      }
+    });
+  }
+
   private launchTurn(
     started: StoredTurnExecution,
     client: OperatorClient,
@@ -3653,7 +3583,7 @@ export class WebService {
           this.failTurnBeforeDispatch(threadId, started.turnId, operatorText.length);
           continue;
         }
-        this.launchTurn(started, connection.client, started.text);
+        this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, started.text).completion);
         // BOTH rows. `promoteNextQueuedLiveInput` rewrites the queued operator
         // message (its live-input status becomes "applied") as well as opening
         // the assistant row, and a console that heard only about the second was
@@ -4703,6 +4633,112 @@ export class WebService {
       }, purgeInterval);
       this.purgeTimer.unref();
     }
+    this.scheduleToolPayloadBackfill(this.options.toolPayloadBackfillIntervalMs ?? DEFAULT_TOOL_PAYLOAD_BACKFILL_INTERVAL_MS);
+    this.scheduleToolPayloadGc(this.options.toolPayloadGcIntervalMs ?? DEFAULT_TOOL_PAYLOAD_GC_INTERVAL_MS);
+  }
+
+  /**
+   * Move existing large tool payloads out of `parts_json`, one bounded batch
+   * per tick, until the persisted cursor reaches the end. Pauses while the
+   * volume is short of space: the payload file grows before compaction can
+   * shrink `state.sqlite`. A failed tick (a rejected free-space probe, a full
+   * disk, a busy database) is retried with capped exponential backoff and a
+   * rate-limited warning; it never stops the pass and never spins. Logs counts
+   * only, never content.
+   */
+  private scheduleToolPayloadBackfill(delayMs: number): void {
+    const interval = this.options.toolPayloadBackfillIntervalMs ?? DEFAULT_TOOL_PAYLOAD_BACKFILL_INTERVAL_MS;
+    if (interval <= 0 || this.stopped) return;
+    this.toolPayloadBackfillTimer = setTimeout(() => {
+      this.toolPayloadBackfillTimer = undefined;
+      void this.runToolPayloadBackfillTick().then(
+        (next) => {
+          this.toolPayloadBackfillTotals.failures = 0;
+          if (next !== undefined) this.scheduleToolPayloadBackfill(next);
+        },
+        (error: unknown) => {
+          const totals = this.toolPayloadBackfillTotals;
+          totals.failures += 1;
+          const retryMs = Math.min(TOOL_PAYLOAD_BACKFILL_RETRY_MAX_MS, TOOL_PAYLOAD_BACKFILL_RETRY_BASE_MS * 2 ** Math.min(totals.failures - 1, 16));
+          const now = Date.now();
+          if (now - totals.lastFailureLogAt >= TOOL_PAYLOAD_LOG_INTERVAL_MS) {
+            totals.lastFailureLogAt = now;
+            this.options.logger?.warn?.("Tool payload backfill batch failed; retrying.", {
+              errorCode: errorCode(error) ?? "unknown", failures: totals.failures, retryMs,
+            });
+          }
+          this.scheduleToolPayloadBackfill(retryMs);
+        },
+      );
+    }, delayMs);
+    this.toolPayloadBackfillTimer.unref();
+  }
+
+  /** One backfill batch; resolves the delay before the next one, or `undefined` when done. */
+  private async runToolPayloadBackfillTick(): Promise<number | undefined> {
+    if (this.stopped || this.store.toolPayloadBackfillComplete()) return undefined;
+    const interval = this.options.toolPayloadBackfillIntervalMs ?? DEFAULT_TOOL_PAYLOAD_BACKFILL_INTERVAL_MS;
+    const minimum = this.options.toolPayloadBackfillMinFreeBytes ?? TOOL_PAYLOAD_BACKFILL_MIN_FREE_BYTES;
+    const free = await (this.options.freeSpaceImpl ?? volumeFreeBytes)(this.store.paths.root);
+    if (this.stopped) return undefined;
+    const totals = this.toolPayloadBackfillTotals;
+    if (free < minimum) {
+      if (!totals.lowSpaceLogged) {
+        totals.lowSpaceLogged = true;
+        this.options.logger?.warn?.("Tool payload backfill paused: low free space on the state volume.", { freeBytes: free, minimumBytes: minimum });
+      }
+      return TOOL_PAYLOAD_BACKFILL_LOW_SPACE_RETRY_MS;
+    }
+    totals.lowSpaceLogged = false;
+    const batch = this.store.backfillToolPayloads();
+    totals.batches += 1;
+    totals.scanned += batch.scanned;
+    totals.rewritten += batch.rewritten;
+    totals.skipped += batch.skipped;
+    const counts = { batches: totals.batches, scanned: totals.scanned, rewritten: totals.rewritten, skipped: totals.skipped };
+    if (batch.done) {
+      this.options.logger?.info?.("Tool payload backfill complete.", counts);
+      return undefined;
+    }
+    if (batch.skipped > 0 && Date.now() - totals.lastSkipLogAt >= TOOL_PAYLOAD_LOG_INTERVAL_MS) {
+      totals.lastSkipLogAt = Date.now();
+      this.options.logger?.warn?.("Tool payload backfill left unreadable messages in place.", counts);
+    }
+    if (totals.batches % 200 === 0) this.options.logger?.info?.("Tool payload backfill progress.", counts);
+    return interval;
+  }
+
+  /**
+   * Collect unreferenced payload bodies a bounded slice per tick, resuming
+   * from the store's cursor, so a large archive never holds the event loop.
+   */
+  private scheduleToolPayloadGc(delayMs: number): void {
+    const interval = this.options.toolPayloadGcIntervalMs ?? DEFAULT_TOOL_PAYLOAD_GC_INTERVAL_MS;
+    if (interval <= 0 || this.stopped) return;
+    this.toolPayloadGcTimer = setTimeout(() => {
+      this.toolPayloadGcTimer = undefined;
+      if (this.stopped) return;
+      try {
+        const outcome = this.store.collectToolPayloadGarbage({ maxBodies: TOOL_PAYLOAD_GC_BODIES_PER_TICK });
+        if (outcome.deleted > 0) this.options.logger?.info?.("Removed unreferenced tool payload bodies.", { count: outcome.deleted });
+        if (outcome.walGuardBytes !== undefined) {
+          this.toolPayloadGcWalSkips += 1;
+          if (Date.now() - this.toolPayloadGcWalSkipLogAt >= TOOL_PAYLOAD_GC_SKIP_LOG_INTERVAL_MS) {
+            this.toolPayloadGcWalSkipLogAt = Date.now();
+            // Counts only; -1 bytes means the WAL index could not be read.
+            this.options.logger?.warn?.("Tool payload collection deferred deletion: too much uncheckpointed WAL.", {
+              uncheckpointedBytes: outcome.walGuardBytes,
+              skippedTicks: this.toolPayloadGcWalSkips,
+            });
+            this.toolPayloadGcWalSkips = 0;
+          }
+        }
+      } catch (error) {
+        this.options.logger?.warn?.("Tool payload collection failed; retrying.", { errorCode: errorCode(error) ?? "unknown" });
+      }
+      this.scheduleToolPayloadGc(interval);
+    }, delayMs);
+    this.toolPayloadGcTimer.unref();
   }
 
   private purgeOrphans(): Promise<void> {
@@ -5575,7 +5611,11 @@ export class WebService {
         ...(part.reason === undefined ? {} : { reason: part.reason }), restartable };
     }
     if (part.type === "telemetry" && (part.kind === "continuity_upkeep" || isUpkeepTelemetry(part.event, dataLayers(part.data)))) return shapeTelemetryPart(part);
-    if (options.full === true) return part;
+    // `?full=1` promises whole bodies: a stored reference is read back and
+    // verified, and a missing or damaged body is an explicit error.
+    if (options.full === true) {
+      return part.type === "tool-call" || part.type === "subagent" ? this.store.hydrateToolPayloads(message.id, part) : part;
+    }
     if (message.role === "assistant"
       && message.turnId === undefined
       && message.parts.length === 1
@@ -5583,8 +5623,8 @@ export class WebService {
       return parseCronReplyContext(part.text) ?? part;
     }
     if (part.type === "telemetry") return shapeTelemetryPart(part);
-    if (part.type === "tool-call") return shapeToolCallPart(part);
-    if (part.type === "subagent") return shapeSubagentPart(part);
+    if (part.type === "tool-call") return shapeToolCallPart(part, this.store.toolPayloadTrust(message.id));
+    if (part.type === "subagent") return shapeSubagentPart(part, this.store.toolPayloadTrust(message.id));
     return part;
   }
 

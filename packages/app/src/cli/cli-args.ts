@@ -1072,7 +1072,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   assertFlagCommand(preset !== undefined, "--preset", cmd, ["init", "validate"]);
   assertFlagCommand(withChannels !== undefined, "--with", cmd, ["init"]);
   assertFlagCommand(yes, "--yes", cmd, ["init", "web"]);
-  assertFlagCommand(dryRun, "--dry-run", cmd, positionals[0] === "curate" && positionals[1] === "prepare" ? ["init", "memory"] : ["init"]);
+  assertFlagCommand(dryRun, "--dry-run", cmd, positionals[0] === "curate" && positionals[1] === "prepare"
+    ? ["init", "memory"] : positionals[0] === "compact" ? ["init", "web"] : ["init"]);
   assertFlagCommand(all, "--all", cmd, ["web"]);
   assertFlagCommand(since !== undefined, "--since", cmd, ["runs"]);
   assertFlagCommand(until !== undefined, "--until", cmd, ["runs"]);

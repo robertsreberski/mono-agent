@@ -20,6 +20,8 @@ export interface WebStatePathOptions {
 export interface WebStatePaths {
   readonly root: string;
   readonly database: string;
+  /** Full tool payload bodies, out of line from `database`; see `ToolPayloadStore`. */
+  readonly toolPayloadDatabase: string;
   readonly uploads: string;
   readonly logs: string;
   readonly marker: string;
@@ -42,6 +44,7 @@ export function resolveWebStatePaths(options: WebStatePathOptions = {}): WebStat
   return {
     root,
     database: resolve(root, "state.sqlite"),
+    toolPayloadDatabase: resolve(root, "tool-payloads.sqlite"),
     uploads: resolve(root, "uploads"),
     logs: resolve(root, "logs"),
     marker: resolve(root, STATE_MARKER),
@@ -122,6 +125,9 @@ export async function resetWebState(options: WebStatePathOptions = {}): Promise<
       removeOwnedFile(paths.database),
       removeOwnedFile(`${paths.database}-wal`),
       removeOwnedFile(`${paths.database}-shm`),
+      removeOwnedFile(paths.toolPayloadDatabase),
+      removeOwnedFile(`${paths.toolPayloadDatabase}-wal`),
+      removeOwnedFile(`${paths.toolPayloadDatabase}-shm`),
       removeOwnedIngressFile(paths.notificationIngress),
     ]);
     await verifyDirectory(paths.uploads);
