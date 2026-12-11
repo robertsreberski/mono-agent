@@ -41,6 +41,10 @@
 //                                  and followed through the console's HTTP API
 //                                  (same-Origin requests, as the browser sends
 //                                  them) across the console's own replacement.
+//                                  Before Move is offered, the console must list
+//                                  an orphaned controller and an occupied clone
+//                                  location together (readiness); both are fixed
+//                                  before the move is confirmed.
 // Internal: --probe-child <json> (read-only probes, run under the fixture env).
 //
 // Safety: the fixture lives under the fixed, validated parent realpath("/tmp")
@@ -60,7 +64,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, symlinkSync,
+  chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { request } from "node:http";
@@ -71,7 +75,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import {
-  boundedTail, classifyOutages, compareEvidence, evaluateCloneLifecycleRefusal, evaluateConsoleMove, evaluateFirstUpdate, evaluateHandoff,
+  boundedTail, classifyOutages, compareEvidence, evaluateCloneLifecycleRefusal, evaluateConsoleBlockers, evaluateConsoleMove, evaluateFirstUpdate, evaluateHandoff,
   evaluateManagedCloneBranch, evaluateManagedCloneEnrollment, evaluateMoveOffer, evaluateNothingToDo, evaluatePnpmExecution, evaluateSubsetUpdate, labelEvidence,
   parseConsoleUpdateView,
   outagesFromProbes, parseLaunchctlList, printExcerpt, scrubJson, summarizeEvidence,
@@ -97,6 +101,7 @@ const {
   scopedFixedServiceLabel,
 } = await import(dist("host/fixture-account-home.js"));
 const { scrubRunnerLogMessage } = await import(dist("service/update/apply-runner-log.js"));
+const { serviceId } = await import(dist("service/update/inventory.js"));
 const NPM_SCENARIOS = ["npm-handoff", "npm-handoff-console"];
 const SCENARIOS = ["default", "managed-clone", ...NPM_SCENARIOS];
 
@@ -702,9 +707,18 @@ function stepsFor(allow, uid, inputs) {
     },
     ...(npm ? {
       ...(viaConsole ? {
+        consoleBlockers: {
+          kind: "write", path: plist(allow.stoppedAgent.helperLabel),
+          paths: [plist(allow.stoppedAgent.helperLabel), join(updates, "source"), join(updates, "source", "leftover")],
+          detail: `readiness before Move: two independent blockers. (1) An orphaned controller: rewrite the stopped agent's helper plist (0600) so the controller CLI it records is a removed checkout ${join(home, "removed-checkout", "packages", "app", "dist", "cli.js")} (never created); (2) occupy the managed clone's location: mkdir ${join(updates, "source")} and ${join(updates, "source", "leftover")} (0700). POST /api/v1/host/update/check must then report apply.available false with BOTH reasons (evaluateConsoleBlockers): inventory_incomplete naming the stopped agent's opaque service id as an orphaned controller with a next step, and move_location_occupied; no fixture path or launchd label anywhere in the status`,
+        },
+        consoleBlockersFixed: {
+          kind: "remove", path: join(updates, "source", "leftover"), paths: [join(updates, "source", "leftover"), join(updates, "source"), plist(allow.stoppedAgent.helperLabel)],
+          detail: "fix both: restore the helper plist's exact original bytes (0600), then remove source/leftover and source/ (non-recursive rmdir); GET /api/v1/host/update every 2 s for at most 120 s (the console refreshes its cached status after 15 s) until it offers the first move again",
+        },
         consoleMove: {
           kind: "http", port: allow.ports.console,
-          detail: `the move through the console's API, as the browser sends it (Origin and x-mono-agent-web-origin http://127.0.0.1:${String(allow.ports.console)}, redirects refused): POST /api/v1/host/update/check {} must offer the first move to the candidate; POST /api/v1/host/update/apply {confirmed, selection: {all}, expectedTarget: {nightly, candidate, checkedAt}} must answer 202; GET /api/v1/host/update/operation every ~500 ms until the same operation is terminal (transport errors during the console's replacement are recorded, not retried as a new apply); then GET /api/v1/host/update (its retryable 503 while the replacement console builds its first status is retried each second for at most 60 s) must report the managed clone`,
+          detail: `the move through the console's API, as the browser sends it (Origin and x-mono-agent-web-origin http://127.0.0.1:${String(allow.ports.console)}, redirects refused): after the readiness blockers above are fixed, GET /api/v1/host/update (the console's refreshed status for the same check) must offer the first move to the candidate; POST /api/v1/host/update/apply {confirmed, selection: {all}, expectedTarget: {nightly, candidate, checkedAt}} must answer 202; GET /api/v1/host/update/operation every ~500 ms until the same operation is terminal (transport errors during the console's replacement are recorded, not retried as a new apply); then GET /api/v1/host/update (its retryable 503 while the replacement console builds its first status is retried each second for at most 60 s) must report the managed clone`,
           childEffects: [],
         },
       } : {
@@ -1140,16 +1154,72 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     req.on("error", (error) => resolvePromise({ error: error.code ?? "error" }));
     req.end(payload);
   });
-  /** npm-handoff-console: check, confirm, then follow the same operation through the console's replacement. */
+  /**
+   * npm-handoff-console, readiness: an orphaned controller (the stopped
+   * agent's helper records a removed CLI) plus an occupied clone location.
+   * Returns how to undo both exactly.
+   */
+  const createConsoleBlockers = () => {
+    assertAllowed(allow, steps.consoleBlockers);
+    const helperPlist = steps.consoleBlockers.path;
+    const original = readFileSync(helperPlist);
+    const removedCli = join(home, "removed-checkout", "packages", "app", "dist", "cli.js");
+    if (existsSync(removedCli)) throw new Error(`${removedCli} exists; the orphaned controller must name a removed checkout`);
+    const rewritten = original.toString("utf8").replace(/(<string>--controller-cli<\/string>\s*<string>)[^<]*(<\/string>)/u, `$1${removedCli}$2`);
+    if (rewritten === original.toString("utf8")) throw new Error("the stopped agent's helper plist records no --controller-cli to orphan");
+    writeFileSync(helperPlist, rewritten, { mode: 0o600 });
+    chmodSync(helperPlist, 0o600);
+    const source = join(paths.directory, "source");
+    if (existsSync(source)) throw new Error(`${source} already exists before the console move`);
+    mkdirSync(source, { mode: 0o700 });
+    mkdirSync(join(source, "leftover"), { mode: 0o700 });
+    return () => {
+      assertAllowed(allow, steps.consoleBlockersFixed);
+      writeFileSync(helperPlist, original, { mode: 0o600 });
+      chmodSync(helperPlist, 0o600);
+      rmdirSync(join(source, "leftover"));
+      rmdirSync(source);
+    };
+  };
+  /** npm-handoff-console: blockers first, fixed, then check, confirm and follow the same operation through the console's replacement. */
   const consoleMove = async (candidate) => {
     assertAllowed(allow, steps.consoleMove);
     const result = { polls: [] };
-    const check = await consoleCall("POST", "/api/v1/host/update/check", {});
-    const view = parseConsoleUpdateView(check);
+    // Readiness: both blockers are listed (typed, path-free) and Move is not offered.
+    const fix = createConsoleBlockers();
+    let fixed = false;
+    try {
+      const blockedCheck = await consoleCall("POST", "/api/v1/host/update/check", {});
+      const blockedView = parseConsoleUpdateView(blockedCheck);
+      result.blocked = {
+        status: blockedCheck.status, error: blockedCheck.error, view: { state: blockedView.state, reason: blockedView.reason, detail: blockedView.detail },
+        apply: blockedView.status?.apply, checkError: blockedView.checkError ?? null,
+      };
+      result.blockerProblems = evaluateConsoleBlockers({
+        view: blockedView, orphanServiceId: serviceId(allow.stoppedAgent.label), forbidden: [home, allow.stoppedAgent.label, allow.stoppedAgent.helperLabel, allow.root],
+      });
+      fix();
+      fixed = true;
+    } finally {
+      if (!fixed) { try { fix(); } catch { /* reported by the blocked evidence */ } }
+    }
+    if (result.blockerProblems.length > 0) return result;
+    // Fixed: the console's next status refresh offers the move (the check result itself is reused, not refetched).
+    let view;
+    result.offerReads = [];
+    const offerUntil = Date.now() + 120_000;
+    for (;;) {
+      const read = await consoleCall("GET", "/api/v1/host/update");
+      view = parseConsoleUpdateView(read);
+      result.offerReads.push({ at: new Date().toISOString(), ...(read.error === undefined ? { status: read.status } : { error: read.error }),
+        available: view.status?.apply?.available, codes: (view.status?.apply?.reasons ?? []).map((reason) => reason?.code) });
+      if (view.status?.apply?.available === true || Date.now() >= offerUntil || stopping) break;
+      await new Promise((resolvePromise) => { setTimeout(resolvePromise, 2_000); });
+    }
     const status = view.status;
     const offer = { view, checkError: view.state === "http" ? { code: view.detail } : view.checkError ?? null, status };
     result.check = {
-      status: check.status, error: check.error, view: { state: view.state, reason: view.reason, detail: view.detail, checking: view.checking },
+      view: { state: view.state, reason: view.reason, detail: view.detail, checking: view.checking },
       checkError: offer.checkError, install: status?.install?.sourceKind, apply: status?.apply, target: status?.target, lastCheckedAt: status?.lastCheckedAt,
     };
     result.offerProblems = evaluateMoveOffer({ offer, candidate });
@@ -1916,6 +1986,7 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     transcript.runs.first.evidence = { ...evidence1, journal: undefined };
     const problems1 = evaluateFirstUpdate(evidence1);
     if (viaConsole) {
+      if (viaApi.blockerProblems?.length > 0) problems1.push(...viaApi.blockerProblems.map((problem) => `readiness: ${problem}`));
       if (viaApi.offerProblems?.length > 0) problems1.push(...viaApi.offerProblems.map((problem) => `offer: ${problem}`));
       problems1.push(...evaluateConsoleMove({
         apply: viaApi.apply, polls: viaApi.polls, journal: journal1, sourceKindAfter: viaApi.sourceKindAfter,

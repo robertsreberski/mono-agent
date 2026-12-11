@@ -27,6 +27,7 @@ interface EvidenceModule {
   evaluateManagedCloneBranch(input: Record<string, unknown>): Problems;
   evaluateCloneLifecycleRefusal(input: Record<string, unknown>): Problems;
   evaluateMoveOffer(input: Record<string, unknown>): Problems;
+  evaluateConsoleBlockers(input: Record<string, unknown>): Problems;
   parseConsoleUpdateView(reply: { status?: number; error?: string; body?: unknown }): {
     state: "ready" | "unsupported" | "http" | "malformed"; status?: Record<string, unknown>; reason?: string; detail?: string; checking?: boolean; checkError?: unknown;
   };
@@ -256,6 +257,36 @@ describe("phase-5 update proofs", () => {
     expect(parseConsoleUpdateView({ status: 503, body: { code: "host_update_not_ready" } })).toEqual({ state: "http", detail: "HTTP 503 host_update_not_ready" });
     expect(parseConsoleUpdateView({ error: "ECONNRESET" })).toEqual({ state: "http", detail: "HTTP ECONNRESET" });
     expect(parseConsoleUpdateView({ status: 200, body: { status: ready.update } })).toMatchObject({ state: "malformed", detail: expect.stringContaining('["status"]') });
+  });
+
+  it("requires the console to list an orphaned controller and an occupied location, both typed and path-free, before Move", async () => {
+    const { evaluateConsoleBlockers, parseConsoleUpdateView } = await evidence();
+    const orphan = "svc_0000000000000007";
+    const status: WebHostUpdateView["update"] = { state: "ready", status: {
+      channel: "nightly", channelSource: "policy", enrollment: "enrolled",
+      install: { sourceKind: "npm-install", packageVersion: "0.29.1", build: { state: "not-applicable" } },
+      target: { channel: "nightly", ref: "main", commit: CANDIDATE.commit },
+      relation: null, availability: { state: "unknown", reason: "handoff_candidate", message: "Verified when the move runs." }, changes: null,
+      rollout: { targetBuilt: null, restart: { state: "unknown", ownedRunning: 2, onTarget: 0, needsRestart: 0, unknown: 2 } },
+      inventory: "launchd", services: [], lastCheckedAt: "2026-01-01T00:00:00.000Z", lastAttemptAt: "2026-01-01T00:00:00.000Z",
+      stale: false, staleReason: null, error: null, autoCheck: true, allowConsoleApply: true,
+      apply: { available: false, mode: "first-move", reasons: [
+        { code: "move_location_occupied", message: "The managed clone's checkout location on the host is occupied, so a move cannot start." },
+        { code: "inventory_incomplete", message: "The host could not verify the full service roster.", remedy: "Adopt or stop it, then check again.",
+          services: [{ id: orphan, displayName: "fixture-agent-stopped", reason: "orphaned controller: the controller CLI it records no longer exists (its install or checkout was removed)" }] },
+      ] },
+    } };
+    const view = parseConsoleUpdateView({ status: 200, body: { update: status, checking: false, checkError: null } });
+    expect(evaluateConsoleBlockers({ view, orphanServiceId: orphan, forbidden: ["/private/tmp/mono-agent-fixture-", "com.mono-agent."] })).toEqual([]);
+    const only = (reasons: unknown[]) => parseConsoleUpdateView({ status: 200, body: { update: { ...status, status: { ...status.status, apply: { available: false, reasons } } }, checking: false } });
+    expect(evaluateConsoleBlockers({ view: only([]), orphanServiceId: orphan })).toEqual([
+      "the console does not list the incomplete roster (inventory_incomplete)", "the console does not list the occupied clone location (move_location_occupied)",
+    ]);
+    expect(evaluateConsoleBlockers({ view: only([{ code: "inventory_incomplete", message: "m", services: [{ id: orphan, displayName: "x", reason: "unknown" }] }]), orphanServiceId: orphan }))
+      .toEqual(expect.arrayContaining([expect.stringMatching(/not an orphaned controller/u), expect.stringMatching(/no next step/u)]));
+    expect(evaluateConsoleBlockers({ view, orphanServiceId: orphan, forbidden: ["fixture-agent-stopped"] })).toEqual(["the HTTP status contains fixture-agent-stopped"]);
+    const offered = parseConsoleUpdateView({ status: 200, body: { update: { ...status, status: { ...status.status, apply: { ...status.status.apply, available: true } } }, checking: false } });
+    expect(evaluateConsoleBlockers({ view: offered, orphanServiceId: orphan })).toContain("the console offers the move although two blockers exist");
   });
 
   it("checks what the move proved beyond the first update", async () => {
