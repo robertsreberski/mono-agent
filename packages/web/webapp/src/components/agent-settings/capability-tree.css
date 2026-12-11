@@ -594,3 +594,11 @@
   .cap-cron-list .cap-item-row.is-locked { min-height: var(--settings-hit-height); }
   .cap-cron-list > .cap-add-trigger { min-height: var(--settings-hit-height); }
 }
+
+.cap-trigger-folder { border-top: 1px solid var(--line); }
+.cap-editor .cap-trigger-folder .cap-input { box-sizing: border-box; inline-size: min(100%, 16rem); min-height: var(--cap-control-row); }
+.cap-trigger-folder input[data-overridden] { text-decoration: line-through; }
+.cap-trigger-folder p { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .cap-editor .cap-trigger-folder .cap-input, .cap-trigger-folder .cap-revert { min-height: 44px; }
+}

@@ -94,7 +94,9 @@ function withDraft(drafts: ReadonlyMap<string, Draft>, source: string, next: Dra
 /** One workspace draft per source; uncertainty is separately retained by source, not a replay queue. */
 export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, active: boolean, source = agent?.sourceId) {
   const generation = agent?.generation;
-  const groupKey = groupSet(settingsGroups(agent));
+  const advertised = settingsGroups(agent);
+  const groupKey = groupSet(advertised === undefined || !agent?.agentSettingsV2Cron && !agent?.agentSettingsV2WebhookEndpoints ? advertised
+    : [...advertised, "trigger-folders"]);
   const hasBasic = agent?.agentSettingsVersion === 1;
   const canSubmit = agent?.status === "online" && (agent.agentSettingsVersion === 1 || groupKey.length > 0);
   const owner = useRef({ source, generation, canSubmit, active, groupKey, hasBasic });
@@ -145,6 +147,8 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       const groupFailures: Snapshot["groupFailures"] = {};
       for (const [i, result] of settledGroups.entries()) {
         const id = groups[i]!;
+        // This is an optional negotiated read, not part of legacy discovery.
+        if (id === "trigger-folders" && (result.status === "rejected" || result.value.fields.some((field) => field.folderBinding === undefined))) continue;
         if (result.status === "rejected") {
           groupFailures[id] = result.reason instanceof ApiError && result.reason.code === "agent_settings_response_too_large" ? "too-large" : "unavailable";
         } else {
@@ -277,8 +281,10 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       const basic = draft === undefined ? [] : settingsEdits(draft.base.snapshot, draft.values);
       const useV2 = !hasBasic || (rawIntent !== "edit" ? Boolean(current.groups?.length)
         : draftKeys(draft).length > 0 || (Boolean(current.groups?.length) && Object.keys(current.groupFailures).length === 0));
-      // Advertised groups negotiate the wire format even if a snapshot read failed.
-      const groups = settingsGroups(agent);
+      // Keep older scopes unchanged. Folders are negotiated by a successful
+      // optional read, not advertised in legacy console discovery.
+      const groups = advertised !== undefined && current.groups?.some(({ group }) => group === "trigger-folders")
+        ? [...advertised, "trigger-folders" as const] : advertised;
       const extended = useV2 ? await api.previewAgentSettingsV2(source, { version: 2, revision, process,
         ...(groups === undefined ? {} : { groups }),
         intent: rawIntent === "edit" ? { kind: "edit", edits: draftKeys(draft), basic } : typeof rawIntent === "string" ? { kind: rawIntent } : rawIntent }) : undefined;
@@ -354,7 +360,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     // config file), but never rebase edits onto a different config revision
     // or a different process generation.
     const group = current?.groups?.find(({ group, revision }) => group === baseline.group && revision === baseline.revision);
-    return (isSettingsV2Listener(baseline.group) || baseline.group === "cron" || baseline.group === "webhook-endpoints") && !drift && group !== undefined ? group : baseline;
+    return (isSettingsV2Listener(baseline.group) || baseline.group === "cron" || baseline.group === "webhook-endpoints" || baseline.group === "trigger-folders") && !drift && group !== undefined ? group : baseline;
   });
   return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, groups,
     groupFailures: current?.groupFailures ?? {}, expandedUnavailable, undo: current?.groups?.[0]?.undo ?? current?.snapshot.undo, expanded, expandedIssues, changeExpanded, changes, count, discardableCount, reloadLossRisk, drift, issues, review: ownReview,

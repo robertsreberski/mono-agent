@@ -4,7 +4,7 @@ import type { NotifyDestination, SettingsJson } from "@mono-agent/contracts";
 import { SETTINGS_V2_CRON_DESTINATIONS, SETTINGS_V2_CRON_EFFECT_JOBS, type SettingsV2CronChange, type SettingsV2CronControl, type SettingsV2CronProjection,
   type SettingsV2CronRoute, type SettingsV2CronRow, type SettingsV2CronSchedule, type SettingsV2CronTarget, type SettingsV2Effect, type SettingsV2Field,
   type SettingsV2Issue } from "@mono-agent/channel-operator";
-import { checkCronJobDefinition, cronJobListSource, loadCronJobSources, MAX_CRON_JOBS, normalizeCronJobConfig, type CronJobConfig, type CronJobListSource } from "@mono-agent/trigger-cron";
+import { checkCronJobDefinition, cronJobListSource, loadCronAdapterConfig, loadCronJobSources, validateCronExpression, MAX_CRON_JOBS, normalizeCronJobConfig, type CronJobConfig, type CronJobListSource } from "@mono-agent/trigger-cron";
 import { inspectCronControlStore, type CronControlInspection } from "../cron/cron-control-store.js";
 import { channelIdForConversation } from "../delivery/proactive-notify.js";
 import { notifyAudienceAllows, type NotifyAudience } from "../delivery/notify-destinations.js";
@@ -14,6 +14,8 @@ import { record } from "./agent-settings-registry.js";
 import { readCronTriggerFolder } from "./settings-trigger-inputs.js";
 import { captureCandidateTriggerInputs } from "./config-candidate-validation.js";
 import { CRON_START_KEYS, managedStartEnvironment, startEnvironments } from "./settings-trigger-starts.js";
+
+import { folderIssue, folderReviewEvidence, reviewTriggerFolders, type ReviewedTriggerFolder } from "./settings-trigger-folders.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
 export type CronControlInspector = (cwd: string) => Promise<CronControlInspection>;
@@ -88,7 +90,7 @@ interface Sources {
   readonly binding?: string;
 }
 const section = (json: SettingsJson) => record(json.cron) ?? {};
-async function sources(json: SettingsJson, env: Env, cwd: string): Promise<Sources> {
+async function sources(json: SettingsJson, env: Env, cwd: string, manifest?: ReviewedTriggerFolder): Promise<Sources> {
   const list = cronJobListSource(json, env);
   const attempt = async <T>(run: () => Promise<T>) => { try { return await run(); } catch { return undefined; } };
   const { jobs: _jobs, ...legacyFields } = section(json);
@@ -101,7 +103,7 @@ async function sources(json: SettingsJson, env: Env, cwd: string): Promise<Sourc
     // The folder is read only through the verified, bounded manifest reader,
     // at the path the loader itself resolves from the shell and saved values.
     attempt(async () => (await loadCronJobSources({ cwd, env: { MONO_AGENT_CRON_DIR: env.MONO_AGENT_CRON_DIR }, json: { cron: { ...(legacyFields.dir === undefined ? {} : { dir: legacyFields.dir }) } } as SettingsJson,
-      readFolder: (folder) => { binding = folder.path; return readCronTriggerFolder(folder); } })).folder),
+      readFolder: (folder) => { binding = folder.path; return manifest === undefined ? readCronTriggerFolder(folder) : manifest.readFolder(folder); } })).folder),
   ]);
   return { list, ...(inline === undefined ? {} : { inline }), ...(environment === undefined ? {} : { environment }),
     ...(legacy === undefined ? {} : { legacy }), ...(folder === undefined ? {} : { folder }), ...(binding === undefined ? {} : { binding }) };
@@ -225,7 +227,24 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
   if (edit && present(starts[0][CRON_JOBS_ENV])) issue("environment");
   // The next managed start and, when its Cron values differ, a start from
   // this shell: a collision or a reveal in either refuses the edit.
-  const reviews = await Promise.all(starts.map(async (env) => ({ before: await sources(old, env, input.cwd), after: await sources(next, env, input.cwd) })));
+  const binding = await reviewTriggerFolders("cron", old, next, input, starts);
+  const folderProof = folderReviewEvidence(binding.reviews);
+  if (binding.issues.length) return { issues: [...issues, ...binding.issues], effects, evidence: folderProof.evidence, folderProof };
+  const reviews = await Promise.all(starts.map(async (env, i) => ({ before: await sources(old, env, input.cwd, binding.reviews[i]?.prior),
+    after: await sources(next, env, input.cwd, binding.reviews[i]?.proposed) })));
+  for (const [i, review] of binding.reviews.entries()) {
+    if (review === undefined) continue;
+    const env = starts[i]!, { after } = reviews[i]!;
+    const ids = [...(after.list === "config" ? (after.inline ?? []) : after.list === "environment" ? (after.environment ?? []) : after.legacy === undefined ? [] : [after.legacy]).map(({ id }) => id),
+      ...(after.folder ?? []).map(({ job }) => job.id)];
+    if (new Set(ids).size < ids.length || ids.length > MAX_CRON_JOBS) {
+      issues.push(folderIssue("cron", i, new Set(ids).size < ids.length ? "duplicate-job" : "too-many-jobs")); continue;
+    }
+    try {
+      const config = await loadCronAdapterConfig({ cwd: input.cwd, env: { ...env }, json: next, readFolder: review.proposed.readFolder });
+      if (config.jobs.some(({ id, expression, timezone }) => !validateCronExpression(expression, { hashSeed: id, timezone }).ok)) throw new Error("Invalid schedule");
+    } catch { issues.push(folderIssue("cron", i, "invalid")); }
+  }
   const rejected = reviews.map(({ after }) => {
     // Duplicates are refused even on disabled rows, and across sources that merge.
     const ids = [...(after.list === "config" ? rawRows(next).map((row) => record(row)?.id) : []), ...(after.folder ?? []).map(({ job }) => job.id)]
@@ -264,15 +283,29 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
       else if (problem !== undefined) issue("invalid-value");
     }
   }
-  const was = effective(before), now = effective(after);
-  const relevant = [...new Set([...(was?.keys() ?? []), ...(now?.keys() ?? []), ...rawRows(next).flatMap((row) => typeof record(row)?.id === "string" ? [record(row)!.id as string] : [])])].sort();
+  const controlStarts = binding.reviews.length ? reviews : [reviews[0]!];
+  const relevant = [...new Set([...controlStarts.flatMap(({ before, after }) => [...(effective(before)?.keys() ?? []), ...(effective(after)?.keys() ?? [])]), ...rawRows(next).flatMap((row) => typeof record(row)?.id === "string" ? [record(row)!.id as string] : [])])].sort();
   const control = cronControl(await inspect(input.cwd, input.inspect), relevant);
   // Bound into the review and rechecked immediately before publication.
   const cronControlEvidence = JSON.stringify(control);
   const recheck = async () => JSON.stringify(cronControl(await inspect(input.cwd, input.inspect), relevant));
   const evidence = JSON.stringify([control, before.folder === undefined, after.folder === undefined]);
-  const result = { issues, effects, evidence, control: { evidence: cronControlEvidence, recheck } };
-  if (issues.length || was === undefined || now === undefined) return result;
+  const result = { issues, effects, evidence, control: { evidence: cronControlEvidence, recheck }, folderProof };
+  if (issues.length) return result;
+  for (const [index, pair] of reviews.entries()) {
+    const review = binding.reviews[index];
+    if (review === undefined ? index !== 0 : !review.applies && !listChanged) continue;
+    const was = effective(pair.before), now = effective(pair.after);
+    if (was === undefined || now === undefined) continue;
+    const folderIds = new Set((pair.after.folder ?? []).map(({ job }) => job.id));
+    effects.push(...cronEffects(was, now, control, review === undefined ? undefined : START_NAMES[index], folderIds, review?.prior.refusal !== undefined, pair.before.binding !== pair.after.binding));
+  }
+  return result;
+}
+
+function cronEffects(was: ReadonlyMap<string, CronJobConfig>, now: ReadonlyMap<string, CronJobConfig>, control: SettingsV2CronControl,
+  start: SettingsV2Effect["start"], folderIds: ReadonlySet<string>, unverifiedPrior: boolean, reloadedFolder: boolean): SettingsV2Effect[] {
+  const effects: SettingsV2Effect[] = [];
   const known = control.state === "known";
   const override = (id: string) => control.state === "known" ? control.paused.includes(id) ? false : control.resumed.includes(id) ? true : undefined : undefined;
   // Configured intent and effective state stay apart. Without Automations'
@@ -281,9 +314,9 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
   const intent = (job: CronJobConfig | undefined) => job !== undefined && job.enabled;
   const runs = (job: CronJobConfig | undefined) => job !== undefined && (known ? override(job.id) ?? job.enabled : intent(job));
   const uncertain = known ? {} : { pauseUnknown: true as const };
-  const emit = (code: SettingsV2Effect["code"], details: Omit<SettingsV2Effect, "code" | "channel"> = {}) => effects.push({ code, channel: "cron", ...details });
+  const emit = (code: SettingsV2Effect["code"], details: Omit<SettingsV2Effect, "code" | "channel"> = {}) => effects.push({ code, channel: "cron", ...(start === undefined ? {} : { start }), ...details });
   const ordered = [...now.keys()].sort();
-  const schedule = ordered.filter((id) => was.has(id) && runs(now.get(id)) && (was.get(id)!.expression !== now.get(id)!.expression || was.get(id)!.timezone !== now.get(id)!.timezone));
+  const schedule = ordered.filter((id) => was.has(id) && (start !== undefined || runs(now.get(id))) && (was.get(id)!.expression !== now.get(id)!.expression || was.get(id)!.timezone !== now.get(id)!.timezone));
   if (schedule.length) {
     const { count, list } = transitions<SettingsV2CronSchedule>(schedule, (id) => {
       const a = was.get(id)!, b = now.get(id)!;
@@ -300,14 +333,21 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
   retained([...was.keys()].sort().filter((id) => !now.has(id) && override(id) !== undefined), true);
   const started = ordered.filter((id) => runs(now.get(id)) && !runs(was.get(id)));
   if (started.length) emit("interaction-starts-run", { ...named(started), ...uncertain });
-  const armed = ordered.filter((id) => runs(now.get(id)) && now.get(id)!.preflight !== undefined && (!runs(was.get(id)) || was.get(id)!.preflight === undefined));
+  if (start !== undefined) {
+    const added = ordered.filter((id) => !was.has(id));
+    const removed = [...was.keys()].filter((id) => !now.has(id)).sort();
+    if (added.length) emit("folder-jobs-added", named(added));
+    if (removed.length) emit("folder-jobs-removed", named(removed));
+  }
+  const armed = ordered.filter((id) => now.get(id)!.preflight !== undefined && (start !== undefined && folderIds.has(id) &&
+    (reloadedFolder || !was.has(id) || !equal(was.get(id)!.preflight, now.get(id)!.preflight)) || runs(now.get(id)) && (!runs(was.get(id)) || was.get(id)!.preflight === undefined)));
   if (armed.length) emit("preflight-armed", { ...named(armed), ...uncertain });
-  const delivery = ordered.filter((id) => runs(now.get(id)) && (was.has(id) ? !equal(target(was.get(id)!), target(now.get(id)!)) : now.get(id)!.notify === true));
+  const delivery = ordered.filter((id) => (start !== undefined || runs(now.get(id))) && (was.has(id) ? !equal(target(was.get(id)!), target(now.get(id)!)) : now.get(id)!.notify === true));
   if (delivery.length) {
     const { count, list } = transitions<SettingsV2CronTarget>(delivery, (id) => ({ ...(was.has(id) ? { before: target(was.get(id)!) } : {}), after: target(now.get(id)!) }));
     emit("notification-destination-changed", { count, ...(list === undefined ? {} : { targets: list }), ...uncertain });
   }
-  const routes = ordered.filter((id) => runs(now.get(id)) && (was.has(id) ? !equal(route(was.get(id)!), route(now.get(id)!)) : now.get(id)!.model !== undefined || now.get(id)!.effort !== undefined));
+  const routes = ordered.filter((id) => (start !== undefined || runs(now.get(id))) && (was.has(id) ? !equal(route(was.get(id)!), route(now.get(id)!)) : now.get(id)!.model !== undefined || now.get(id)!.effort !== undefined));
   if (routes.length) {
     const { count, list } = transitions<SettingsV2CronRoute>(routes, (id) => {
       const value = { ...(was.has(id) ? { before: route(was.get(id)!) } : {}), after: route(now.get(id)!) };
@@ -316,8 +356,8 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
     emit("trigger-route-changed", { count, ...(list === undefined ? {} : { routes: list }), ...uncertain });
   }
   const volume = { before: [...was.values()].filter(runs).length, after: [...now.values()].filter(runs).length };
-  if (volume.before !== volume.after) emit("trigger-volume-changed", { volume, ...uncertain });
-  return result;
+  if (!unverifiedPrior && volume.before !== volume.after) emit("trigger-volume-changed", { volume, ...uncertain });
+  return effects;
 }
 
 const pairOf = (value: Record<string, unknown> | undefined) => [value?.notify, value?.notifyConversationId];

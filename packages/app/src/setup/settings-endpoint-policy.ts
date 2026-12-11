@@ -3,13 +3,15 @@ import { isDeepStrictEqual as equal } from "node:util";
 import type { NotifyDestination, SettingsJson } from "@mono-agent/contracts";
 import { SETTINGS_V2_CRON_EFFECT_JOBS, type SettingsV2CronChange, type SettingsV2CronRoute, type SettingsV2CronTarget, type SettingsV2Effect,
   type SettingsV2EndpointProjection, type SettingsV2EndpointRow, type SettingsV2Issue } from "@mono-agent/channel-operator";
-import { DEFAULT_WEBHOOK_ENDPOINT, isLiteralWebhookPath, isWebhookPathPattern, isWebhookStatusRoute, loadWebhookEndpointSources,
-  normalizeWebhookEndpointConfig, parseWebhookListenerConfig, webhookEndpointListSource, webhookEndpointPathsMayOverlap, webhookEndpointRouteKey,
+import { DEFAULT_WEBHOOK_ENDPOINT, isLiteralWebhookPath, isRoutableWebhookEndpointPath, isWebhookPathPattern, isWebhookStatusRoute, loadWebhookAdapterConfig, loadWebhookEndpointSources,
+  normalizeWebhookEndpointConfig, parseWebhookListenerConfig, webhookEndpointListSource, webhookEndpointPathsMayOverlap, webhookEndpointRouteKey, webhookStatusBasePath,
   type WebhookEndpointConfig, type WebhookEndpointListSource, type WebhookInvocationMode } from "@mono-agent/trigger-webhook";
 import { record } from "./agent-settings-registry.js";
 import { cronDestinationLabel, cronDestinations, triggerDestinationIssues, type TriggerRowList } from "./settings-cron-policy.js";
 import { captureWebhookStartupInput, readWebhookTriggerFolder } from "./settings-trigger-inputs.js";
-import { ENDPOINT_START_KEYS, startEnvironments } from "./settings-trigger-starts.js";
+import { ENDPOINT_START_KEYS, WEBHOOK_FOLDER_START_KEYS, startEnvironments } from "./settings-trigger-starts.js";
+
+import { folderIssue, folderReviewEvidence, reviewTriggerFolders, type ReviewedTriggerFolder, triggerFolderChanged } from "./settings-trigger-folders.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
 export const ENDPOINTS_ENV = "MONO_AGENT_WEBHOOK_ENDPOINTS_JSON";
@@ -54,7 +56,7 @@ interface Sources {
   /** The folder this start's loader resolved, as it passes it to the reader. */
   readonly binding?: string;
 }
-async function sources(json: SettingsJson, env: Env, cwd: string): Promise<Sources> {
+async function sources(json: SettingsJson, env: Env, cwd: string, manifest?: ReviewedTriggerFolder): Promise<Sources> {
   const attempt = async <T>(run: () => Promise<T> | T) => { try { return await run(); } catch { return undefined; } };
   const list = webhookEndpointListSource(json, env);
   const listener = await attempt(() => parseWebhookListenerConfig(json, { ...env }));
@@ -71,7 +73,7 @@ async function sources(json: SettingsJson, env: Env, cwd: string): Promise<Sourc
     // at the path the loader itself resolves from the shell and saved values.
     attempt(async () => (await loadWebhookEndpointSources({ cwd, env: { ...mode, MONO_AGENT_WEBHOOK_DIR: env.MONO_AGENT_WEBHOOK_DIR },
       json: { webhook: { ...(legacyFields.dir === undefined ? {} : { dir: legacyFields.dir }) } } as SettingsJson,
-      readFolder: (folder) => { binding = folder.path; return readWebhookTriggerFolder(folder); } })).folder),
+      readFolder: (folder) => { binding = folder.path; return manifest === undefined ? readWebhookTriggerFolder(folder) : manifest.readFolder(folder); } })).folder),
   ]);
   return { list, defaultMode, ...(listener === undefined ? {} : { listener: listener.enabled }), ...(inline === undefined ? {} : { inline }),
     ...(environment === undefined ? {} : { environment }), ...(legacy === undefined ? {} : { legacy }), ...(folder === undefined ? {} : { folder }),
@@ -191,10 +193,43 @@ export async function endpointSettingsPolicy(old: SettingsJson, next: SettingsJs
   const listChanged = !equal(section(old).endpoints, section(next).endpoints);
   const edit = !input.undo && listChanged;
   if (edit && input.env === null) issue("durable-env-unavailable");
-  const starts = environments(input.env, input.live);
+  const starts = startEnvironments(input.env, input.live, triggerFolderChanged("webhook", old, next) ? WEBHOOK_FOLDER_START_KEYS : ENDPOINT_START_KEYS);
   // Only the managed start's own environment list makes config edits ineffective.
   if (edit && present(starts[0][ENDPOINTS_ENV])) issue("environment");
-  const reviews = await Promise.all(starts.map(async (env) => ({ before: await sources(old, env, input.cwd), after: await sources(next, env, input.cwd) })));
+  const binding = await reviewTriggerFolders("webhook", old, next, input, starts);
+  const folderProof = folderReviewEvidence(binding.reviews);
+  if (binding.issues.length) return { issues: [...issues, ...binding.issues], effects, folderProof };
+  const reviews = await Promise.all(starts.map(async (env, i) => ({ before: await sources(old, env, input.cwd, binding.reviews[i]?.prior),
+    after: await sources(next, env, input.cwd, binding.reviews[i]?.proposed) })));
+  for (const [i, review] of binding.reviews.entries()) {
+    if (review === undefined) continue;
+    const env = starts[i]!, { before, after } = reviews[i]!;
+    const folder = (after.folder ?? []).map(({ endpoint }) => endpoint);
+    const all = [...(listed(after) ?? []), ...folder];
+    // The full loader checks adapter identity and syntax. In addition, compare
+    // newly bound rows with the listener matcher, even if disabled, without
+    // retroactively policing overlaps among retained rows.
+    let reason: SettingsV2Issue["reason"];
+    if (review.applies) {
+      const builtin = review.prior.refusal === undefined && effective(before)?.some(({ builtin }) => builtin) === true;
+      const reserved = [...all.map(({ path }) => path), ...(builtin ? [DEFAULT_WEBHOOK_ENDPOINT.path] : [])];
+      for (const endpoint of folder) {
+        if (!isRoutableWebhookEndpointPath(endpoint.path)) { reason = "invalid"; break; }
+        const others = all.filter((row) => row !== endpoint);
+        if (others.some(({ name, path }) => name === endpoint.name || webhookEndpointRouteKey(path) === webhookEndpointRouteKey(endpoint.path))) {
+          reason = "duplicate-endpoint"; break;
+        }
+        if (others.some(({ path }) => webhookEndpointPathsMayOverlap(endpoint.path, path))
+          || builtin && webhookEndpointPathsMayOverlap(endpoint.path, DEFAULT_WEBHOOK_ENDPOINT.path)
+          || reserved.some((path) => webhookEndpointPathsMayOverlap(endpoint.path, `${webhookStatusBasePath(path)}/:requestId`))) reason = "path-overlap";
+      }
+    }
+    if (reason === undefined) {
+      try { await loadWebhookAdapterConfig({ cwd: input.cwd, env: { ...env }, json: next, readFolder: review.proposed.readFolder }); }
+      catch { reason = "invalid"; }
+    }
+    if (reason !== undefined) issues.push(folderIssue("webhook", i, reason));
+  }
   for (const { before, after } of reviews) {
     if (edit && before.list === "legacy" && after.list === "config") issue("endpoint-legacy");
     if (edit && before.list === "config" && after.list === "legacy") issue("endpoint-legacy-revealed");
@@ -252,49 +287,68 @@ export async function endpointSettingsPolicy(old: SettingsJson, next: SettingsJs
     const index = duplicates.findIndex((reason) => reason !== undefined);
     if (index >= 0) issues.push({ code: "endpoint-start-rejected", field: FIELD, start: START_NAMES[index]!, reason: "duplicate-endpoint" });
   }
-  const { before, after } = reviews[0]!;
-  const result = { issues, effects };
+  const result = { issues, effects, folderProof };
+  if (issues.length) return result;
+  for (const [index, pair] of reviews.entries()) {
+    const review = binding.reviews[index];
+    if (review === undefined ? index !== 0 : !review.applies && !listChanged && section(old).defaultMode === section(next).defaultMode) continue;
+    effects.push(...endpointEffects(pair.before, pair.after, review === undefined ? undefined : START_NAMES[index], review?.prior.refusal !== undefined));
+  }
+  return result;
+}
+
+function endpointEffects(before: Sources, after: Sources, start: SettingsV2Effect["start"], unverifiedPrior: boolean): SettingsV2Effect[] {
+  const effects: SettingsV2Effect[] = [];
   const was = effective(before), now = effective(after);
-  if (issues.length || was === undefined || now === undefined) return result;
+  if (was === undefined || now === undefined) return effects;
   // Effects describe what accepts requests: an enabled endpoint on a listener that is on.
   const accepting = (list: readonly Loaded[], listener: boolean | undefined) => new Map(list.filter((endpoint) => endpoint.enabled && listener === true).map((endpoint) => [endpoint.name, endpoint]));
   const a = accepting(was, before.listener), b = accepting(now, after.listener);
-  const emit = (code: SettingsV2Effect["code"], details: Omit<SettingsV2Effect, "code" | "channel"> = {}) => effects.push({ code, channel: "webhook-endpoints", ...details });
+  const emit = (code: SettingsV2Effect["code"], details: Omit<SettingsV2Effect, "code" | "channel"> = {}) => effects.push({ code, channel: "webhook-endpoints", ...(start === undefined ? {} : { start }), ...details });
   const builtinBefore = [...a.values()].some(({ builtin }) => builtin), builtinAfter = [...b.values()].some(({ builtin }) => builtin);
   const atDefault = (map: ReadonlyMap<string, Loaded>) => [...map.values()].some(({ path, builtin }) => !builtin && webhookEndpointRouteKey(path) === DEFAULT_WEBHOOK_ENDPOINT.path);
-  if (builtinBefore && !builtinAfter && !atDefault(b)) emit("builtin-endpoint-changed", { builtin: "replaced" });
-  if (builtinAfter && !builtinBefore && !atDefault(a)) emit("builtin-endpoint-changed", { builtin: "returns" });
+  if (!unverifiedPrior && builtinBefore && !builtinAfter && (start !== undefined || !atDefault(b))) emit("builtin-endpoint-changed", { builtin: "replaced" });
+  if (!unverifiedPrior && builtinAfter && !builtinBefore && (start !== undefined || !atDefault(a))) emit("builtin-endpoint-changed", { builtin: "returns" });
   const ordered = [...b.keys()].filter((name) => !b.get(name)!.builtin).sort();
-  const kept = ordered.filter((name) => a.has(name) && !a.get(name)!.builtin);
+  // Binding changes also disclose configuration differences for loaded rows
+  // that are disabled. Accepting/stopping and volume remain effective only.
+  const oldRows = start === undefined ? a : new Map(was.map((row) => [row.name, row]));
+  const nextRows = start === undefined ? b : new Map(now.map((row) => [row.name, row]));
+  const loaded = [...nextRows.keys()].filter((name) => !nextRows.get(name)!.builtin).sort();
+  const kept = loaded.filter((name) => oldRows.has(name) && !oldRows.get(name)!.builtin);
   const started = ordered.filter((name) => !a.has(name) || a.get(name)!.builtin);
   if (started.length) emit("interaction-starts-run", named(started));
-  const moved = kept.filter((name) => webhookEndpointRouteKey(a.get(name)!.path) !== webhookEndpointRouteKey(b.get(name)!.path));
+  if (start !== undefined && !unverifiedPrior) {
+    const stopped = [...a].filter(([name, row]) => !row.builtin && (!b.has(name) || b.get(name)!.builtin)).map(([name]) => name).sort();
+    if (stopped.length) emit("folder-endpoints-stopped", named(stopped));
+  }
+  const moved = kept.filter((name) => webhookEndpointRouteKey(oldRows.get(name)!.path) !== webhookEndpointRouteKey(nextRows.get(name)!.path));
   if (moved.length) {
-    const { count, list } = transitions<string>(moved, (name) => { const value = { before: a.get(name)!.path, after: b.get(name)!.path };
+    const { count, list } = transitions<string>(moved, (name) => { const value = { before: oldRows.get(name)!.path, after: nextRows.get(name)!.path };
       return safeValue(value.before) && safeValue(value.after) ? value : undefined; });
     emit("endpoint-path-changed", { count, ...(list === undefined ? {} : { paths: list }) });
   }
   // The built-in endpoint inherits the listener default too.
-  const answered = [...kept, ...(builtinBefore && builtinAfter ? [DEFAULT_WEBHOOK_ENDPOINT.name] : [])].filter((name) => a.get(name)!.mode !== b.get(name)!.mode);
+  const answered = [...kept, ...(builtinBefore && builtinAfter ? [DEFAULT_WEBHOOK_ENDPOINT.name] : [])].filter((name) => oldRows.get(name)!.mode !== nextRows.get(name)!.mode);
   if (answered.length) {
-    const { count, list } = transitions<"sync" | "async">(answered, (name) => ({ before: a.get(name)!.mode, after: b.get(name)!.mode }));
+    const { count, list } = transitions<"sync" | "async">(answered, (name) => ({ before: oldRows.get(name)!.mode, after: nextRows.get(name)!.mode }));
     emit("endpoint-mode-changed", { count, ...(list === undefined ? {} : { modes: list }) });
   }
-  const delivery = ordered.filter((name) => kept.includes(name) ? !equal(target(a.get(name)!), target(b.get(name)!)) : b.get(name)!.notify === true);
+  const delivery = loaded.filter((name) => kept.includes(name) ? !equal(target(oldRows.get(name)!), target(nextRows.get(name)!)) : nextRows.get(name)!.notify === true);
   if (delivery.length) {
-    const { count, list } = transitions<SettingsV2CronTarget>(delivery, (name) => ({ ...(kept.includes(name) ? { before: target(a.get(name)!) } : {}), after: target(b.get(name)!) }));
+    const { count, list } = transitions<SettingsV2CronTarget>(delivery, (name) => ({ ...(kept.includes(name) ? { before: target(oldRows.get(name)!) } : {}), after: target(nextRows.get(name)!) }));
     emit("notification-destination-changed", { count, ...(list === undefined ? {} : { targets: list }) });
   }
-  const routes = ordered.filter((name) => kept.includes(name) ? !equal(route(a.get(name)!), route(b.get(name)!)) : b.get(name)!.model !== undefined || b.get(name)!.effort !== undefined);
+  const routes = loaded.filter((name) => kept.includes(name) ? !equal(route(oldRows.get(name)!), route(nextRows.get(name)!)) : nextRows.get(name)!.model !== undefined || nextRows.get(name)!.effort !== undefined);
   if (routes.length) {
     const { count, list } = transitions<SettingsV2CronRoute>(routes, (name) => {
-      const value = { ...(kept.includes(name) ? { before: route(a.get(name)!) } : {}), after: route(b.get(name)!) };
+      const value = { ...(kept.includes(name) ? { before: route(oldRows.get(name)!) } : {}), after: route(nextRows.get(name)!) };
       return fitsRoute(value.after) && (value.before === undefined || fitsRoute(value.before)) ? value : undefined;
     });
     emit("trigger-route-changed", { count, ...(list === undefined ? {} : { routes: list }) });
   }
-  if (a.size !== b.size) emit("trigger-volume-changed", { volume: { before: a.size, after: b.size } });
-  return result;
+  if (!unverifiedPrior && a.size !== b.size) emit("trigger-volume-changed", { volume: { before: a.size, after: b.size } });
+  return effects;
 }
 
 /** Refuse new result destinations the running agent cannot message, as for Scheduled jobs. */

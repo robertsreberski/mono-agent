@@ -285,8 +285,10 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
     if (!equal(retainedProviderMetadata(oldProviders), retainedProviderMetadata(nextProviders)) || !explains(pi(oldProviders), pi(nextProviders), expanded)
         || !explains(oldRest, nextRest, expanded)) emit("other-config-restored");
   }
-  const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox, issues, durable === null ? "env-unknown" : durable?.fingerprint, cronReview.evidence])).digest("hex");
-  return { before, after, issues, effects: [...effects.values(), ...webProviders.effects, ...channelReview.effects, ...listenerReview.effects, ...cronReview.effects, ...endpointReview.effects], listenerStartupProofRequired: listenerReview.startupProofRequired, retainedListenerEnvironment: listenerReview.retainedListenerEnvironment, dependencies,
+  const folderProofs = [cronReview, endpointReview].flatMap((review) => "folderProof" in review && review.folderProof !== undefined ? [review.folderProof] : []);
+  const assertTriggerFoldersCurrent = () => { for (const proof of folderProofs) proof.assertCurrent(); };
+  const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox, issues, durable === null ? "env-unknown" : durable?.fingerprint, cronReview.evidence, folderProofs.map(({ evidence }) => evidence)])).digest("hex");
+  return { before, after, issues, assertTriggerFoldersCurrent, effects: [...effects.values(), ...webProviders.effects, ...channelReview.effects, ...listenerReview.effects, ...cronReview.effects, ...endpointReview.effects], listenerStartupProofRequired: listenerReview.startupProofRequired, retainedListenerEnvironment: listenerReview.retainedListenerEnvironment, dependencies,
     ...("control" in cronReview ? { cronControl: cronReview.control } : {}), ...(sandbox === undefined ? {} : { sandbox }), ...trust };
 }
 

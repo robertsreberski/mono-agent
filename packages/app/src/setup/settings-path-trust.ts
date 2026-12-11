@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants, lstatSync, opendirSync, readlinkSync, realpathSync, type BigIntStats, type Stats } from "node:fs";
 import { access, lstat, mkdtemp, open, opendir, readFile, readlink, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ensureOwnerPrivateLaunchdDirectory } from "../service/launchd/launchd-private-files.js";
 import { accountHomeDirectory } from "../host/account-home.js";
 
@@ -26,6 +26,8 @@ const preciseIdentity = (stat: BigIntStats) =>
 export interface SettingsFolderManifest {
   readonly evidence: string;
   readonly files: readonly { readonly name: string; readonly bytes: Buffer }[];
+  readonly missing?: true;
+  readonly refusal?: UnsafeSettingsFolder;
   assertCurrent(): void;
 }
 
@@ -106,7 +108,7 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
   // bits are not meaningful on POSIX; its owner, enclosing trusted directory,
   // link identity and target all are. No world-writable ordinary components,
   // even when a directory is sticky.
-  async function walk(path: string, mode: "attest" | "path-search" = "attest", observe?: (path: string, version: string, target?: string) => void) {
+  async function walk(path: string, mode: "attest" | "path-search" = "attest", observe?: (path: string, version: string, target?: string) => void, check?: (path: string, entry: Stats | undefined) => void) {
     const pathSearch = mode === "path-search";
     if (!isAbsolute(path)) return refuse();
     let next = path.split("/");
@@ -128,10 +130,12 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
       const at = resolve(current, part);
       if (missing) { current = at; continue; }
       const entry = await stat(at).catch((error: unknown) => {
+        if (isMissing(error)) check?.(at, undefined);
         if (pathSearch && isMissing(error)) return undefined;
         throw error;
       });
       if (entry === undefined) { proof.push(`missing:${at}`); current = at; missing = true; continue; }
+      check?.(at, entry);
       if (!safeOwner(entry)) return refuse();
       if (entry.isSymbolicLink()) {
         if (++links > 40) return refuse();
@@ -194,8 +198,23 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
     } catch { return refuse(); }
   }
 
-  async function markdownFolder(path: string, explicit: boolean, maxMembers: number): Promise<SettingsFolderManifest> {
+  async function markdownFolder(path: string, explicit: boolean, maxMembers: number, options?: {
+    readonly within?: string;
+    /** Keep a non-reading fence on a previously refused binding when replacing it. */
+    readonly retainRefusal?: true;
+  }): Promise<SettingsFolderManifest> {
     let checkingBinding = true;
+    const sameAccess: (() => void)[] = [], refusalEvidence: unknown[] = [];
+    const retain = (at: string, version: string | undefined, read: () => string) => {
+      if (!options?.retainRefusal) return;
+      refusalEvidence.push([at, version?.slice(version.indexOf(":") + 1)]);
+      sameAccess.push(() => {
+        let current: string | undefined;
+        try { current = read(); } catch (error) { if (!isMissing(error)) throw new UnsafeSettingsFolder(); }
+        if (current !== version) throw new UnsafeSettingsFolder();
+      });
+    };
+    const entryVersion = (entry: Stats) => entry.isDirectory() ? directoryIdentity(entry) : identity(entry);
     try {
       // A nonexistent implicit folder is not a filesystem capability. Do not
       // grant the same exception to a dangling link or an explicit binding.
@@ -208,17 +227,23 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
           throw new UnsafeSettingsFolder();
         };
         assertCurrent();
-        return { evidence: JSON.stringify([path, "missing-default"]), files: [], assertCurrent };
+        return { evidence: JSON.stringify([path, "missing-default"]), files: [], missing: true, assertCurrent };
       }
       const chain: { path: string; version: string; target?: string }[] = [];
       const first = await walk(path, "attest", (path, version, target) =>
-        chain.push({ path, version, ...(target === undefined ? {} : { target }) }));
+        chain.push({ path, version, ...(target === undefined ? {} : { target }) }), (path, entry) =>
+        retain(path, entry === undefined ? undefined : entryVersion(entry), () => entryVersion(lstatSync(path))));
+      if (options?.within !== undefined) {
+        const within = relative((await walk(options.within)).current, first.current);
+        if (isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`)) throw new UnavailableSettingsFolderBinding();
+      }
       if (!first.leaf?.isDirectory()) throw new UnavailableSettingsFolderBinding("The Markdown folder path is not a directory. Move the existing file or use a directory binding.");
       const directory = await lstat(first.current, { bigint: true });
       if (!directory.isDirectory() || directoryIdentity(first.leaf) !==
         [directory.dev, directory.ino, directory.uid, directory.gid, directory.mode].join(":")) throw new UnsafeSettingsFolder();
       checkingBinding = false;
       const directoryVersion = preciseIdentity(directory);
+      retain(first.current, directoryVersion, () => preciseIdentity(lstatSync(first.current, { bigint: true })));
       const stableVersion = (version: string) => version.slice(version.indexOf(":") + 1);
       function inventoryBuilder() {
         const members: string[] = [];
@@ -260,6 +285,7 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
         const member = await lstat(at, { bigint: true });
         if (!member.isFile()) throw new UnsafeSettingsFolder();
         const version = preciseIdentity(member);
+        retain(at, version, () => preciseIdentity(lstatSync(at, { bigint: true })));
         const label = JSON.stringify(name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?").slice(0, 100));
         if (member.nlink !== 1n || Number(member.uid) !== uid) {
           throw new UnsafeSettingsFolder(`${label} must be a regular file owned by the agent owner with no hard links. Replace it with an owned copy.`);
@@ -326,12 +352,16 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
         listed.skipped, listed.skippedDigest, members.map(({ name, version }) => [name, stableVersion(version), digests.get(name)])]);
       return { evidence, files, assertCurrent };
     } catch (error) {
-      if (error instanceof UnsafeSettingsFolder) throw error;
-      if (checkingBinding) {
-        if (isMissing(error)) throw new UnavailableSettingsFolderBinding("The explicitly bound Markdown folder is missing. Create it or remove the dir binding.");
-        throw new UnavailableSettingsFolderBinding();
-      }
-      throw new UnsafeSettingsFolder();
+      const refusal = error instanceof UnsafeSettingsFolder ? error : !checkingBinding ? new UnsafeSettingsFolder()
+        : isMissing(error) ? new UnavailableSettingsFolderBinding("The explicitly bound Markdown folder is missing. Create it or remove the dir binding.")
+        : new UnavailableSettingsFolderBinding();
+      // A refused binding has no approved bytes. Keep observation of the
+      // components checked up to refusal, including missing or untrusted ones.
+      // Do not turn a race while reading into a repairable snapshot.
+      if (!options?.retainRefusal || !sameAccess.length) throw refusal;
+      const assertCurrent = () => { for (const check of sameAccess) check(); };
+      assertCurrent();
+      return { evidence: JSON.stringify([path, "refused", refusal.constructor.name, refusalEvidence]), files: [], refusal, assertCurrent };
     }
   }
 

@@ -7,6 +7,7 @@ export {
 } from "./server.js";
 export {
   isLiteralWebhookPath,
+  isRoutableWebhookEndpointPath,
   isWebhookPathPattern,
   isWebhookStatusRoute,
   webhookEndpointPathsMayOverlap,

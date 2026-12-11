@@ -1,7 +1,7 @@
-import { render, screen, within } from "@testing-library/react";
-import { expect, it } from "vitest";
-import { SETTINGS_V2_EFFECTS, type SettingsV2EffectCode, type SettingsV2Row } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import { ExpandedDiff, ListenerInEffect, SettingsEffects, TelegramWatchdogInEffect } from "./ExpandedSettings";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { expect, it, vi } from "vitest";
+import { SETTINGS_V2_EFFECTS, type SettingsV2EffectCode, type SettingsV2Projection, type SettingsV2Row } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { ExpandedDiff, ListenerInEffect, SettingsEffects, TelegramWatchdogInEffect, TriggerFolder } from "./ExpandedSettings";
 import type { SettingsCatalog } from "./AgentSettingsField";
 
 const catalog: SettingsCatalog = { options: [], providers: [], labels: new Map(), providerLabels: new Map(), status: "current" };
@@ -256,4 +256,38 @@ it("names the inherited answer of an added endpoint, a missing prompt, and an an
   expect(screen.getByText("seed-relay answers while the caller waits.").parentElement).toHaveTextContent("The caller gets the answer in the same request, instead of a request ID.");
   expect(screen.getByText("seed-relay accepts requests at a different path.").parentElement).toHaveTextContent("/hooks/seed-v2 instead of /hooks/seed. This endpoint no longer answers at the old path.");
   expect(document.body.textContent).not.toMatch(/Instead of later|Not set/u);
+});
+
+
+it("discloses missing defaults, unsafe, oversized and shell-only folder states", () => {
+  const id = "cron.dir";
+  const editor = { expanded: {}, expandedIssues: [], changeExpanded: vi.fn() };
+  const draw = (field: SettingsV2Projection) => <TriggerFolder id={id} field={field} label="Atlas" editor={editor} locked={false} />;
+  const renderResult = render(draw({ id, saved: { state: "unset" }, folderBinding: { managed: { source: "default", state: "missing" } } }));
+  const input = screen.getByRole("textbox", { name: "Jobs folder" });
+  expect(screen.getByText(/^No .*folder yet/)).toHaveTextContent("No cron/ folder yet, so there are no folder jobs.");
+  renderResult.rerender(draw({ id, saved: { state: "value", value: "harbor" }, folderBinding: { managed: { source: "config", state: "unsafe" }, kept: true } }));
+  expect(input).toHaveAttribute("readonly");
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByText(/^Folder not found/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+  expect(input).toHaveValue("");
+  expect(input).not.toHaveAttribute("readonly");
+  fireEvent.change(input, { target: { value: "grove" } });
+  expect(editor.changeExpanded).toHaveBeenLastCalledWith(id, { field: id, kind: "set", value: "grove" });
+  fireEvent.click(screen.getByRole("button", { name: "Use default" }));
+  expect(editor.changeExpanded).toHaveBeenLastCalledWith(id, { field: id, kind: "unset" });
+  renderResult.rerender(draw({ id, saved: { state: "unset" }, unavailable: { code: "collection-too-large" }, folderBinding: { managed: { source: "default", state: "oversized" } } }));
+  expect(screen.getByText(/^Folder is too large to review/)).toBeVisible();
+  expect(input).toHaveAttribute("readonly");
+  renderResult.rerender(draw({ id, saved: { state: "value", value: "harbor" }, folderBinding: {
+    managed: { source: "config", state: "found", count: 2 }, shell: { source: "environment", state: "found", count: 1 },
+  } }));
+  expect(screen.getByText(/Inside Atlas's agent folder/)).toBeVisible();
+  expect(screen.getByText("This run only · Environment.")).toBeVisible();
+  expect(screen.getByText("harbor", { selector: "s" })).toBeVisible();
+  expect(input).not.toHaveAttribute("readonly");
+  renderResult.rerender(draw({ id, saved: { state: "value", value: "harbor" }, unavailable: { code: "environment" }, folderBinding: { managed: { source: "environment", state: "found", count: 2 } } }));
+  expect(input).toHaveAttribute("data-overridden", "true");
+  expect(input).toHaveAttribute("readonly");
 });

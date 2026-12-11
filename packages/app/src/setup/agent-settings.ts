@@ -44,8 +44,9 @@ import { listenerEnabledField, listenerEnvNames, listenerGroups, listenerProject
 import type { SettingsDurableEnvironment } from "./settings-durable-environment.js";
 import { UnsafeSettingsFolder, UnsafeSettingsPath } from "./settings-path-trust.js";
 import { CRON_JOBS_ENV, cronDestinationIssues, cronProjection, cronStartEnvironment } from "./settings-cron-policy.js";
+import { triggerFolderChanged, triggerFolderProjection } from "./settings-trigger-folders.js";
 import { ENDPOINTS_ENV, endpointDestinationIssues, endpointInputsChanged, endpointProjection, endpointRows } from "./settings-endpoint-policy.js";
-import { CRON_START_KEYS, ENDPOINT_START_KEYS, shellStartEnvironment, startInputs } from "./settings-trigger-starts.js";
+import { CRON_START_KEYS, ENDPOINT_START_KEYS, WEBHOOK_FOLDER_START_KEYS, shellStartEnvironment, startInputs } from "./settings-trigger-starts.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { isAgentToolAllowed, isAgentToolDenied } from "../tools/known-tools.js";
 import { persistentSubagentsEnabled } from "../subagents/subagent-instances.js";
@@ -139,7 +140,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     await input.readDurableEnvironment?.().catch(() => null);
   const validate = async (json: SettingsJson, candidatePath: string, routes: ReturnType<typeof catalogScope>["hasDiscoveredRoute"],
     files?: Awaited<ReturnType<typeof v2Policy>>["files"], retained?: Awaited<ReturnType<typeof v2Policy>>["retained"],
-    channelInputs?: { readonly durableEnvironment: SettingsDurableEnvironment | null | undefined; readonly touchesChannels: boolean; readonly cronStarts?: boolean; readonly endpointStarts?: boolean; readonly retainedListenerEnvironment?: Record<string, string | undefined> }) => {
+    channelInputs?: { readonly durableEnvironment: SettingsDurableEnvironment | null | undefined; readonly touchesChannels: boolean; readonly cronStarts?: boolean; readonly endpointStarts?: boolean; readonly webhookFolder?: boolean; readonly retainedListenerEnvironment?: Record<string, string | undefined> }) => {
     const pending = channelInputs === undefined ? await input.readCredentialPending?.() : undefined;
     const durable = channelInputs === undefined ? pending === undefined ? undefined : await readDurable() : channelInputs.durableEnvironment;
     const env = channelInputs?.touchesChannels ? { ...(durable?.env ?? input.env), ...channelInputs.retainedListenerEnvironment } : input.env;
@@ -158,9 +159,10 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     // values over the dotenv's. When they differ, that start validates the
     // candidate too, and a refusal names the start that would reject the list.
     // The two lists load independently, so each family is its own start.
+    const keys = { ...startFamilies, ...(channelInputs?.webhookFolder ? { endpoints: WEBHOOK_FOLDER_START_KEYS } : {}) };
     const shells = durable?.env === undefined ? [] : families.flatMap((family) => {
-      const shell = shellStartEnvironment(triggerEnvironment, input.env, startFamilies[family]);
-      return startInputs(shell, startFamilies[family]) === startInputs(triggerEnvironment, startFamilies[family]) ? [] : [{ family, env: shell }];
+      const shell = shellStartEnvironment(triggerEnvironment, input.env, keys[family]);
+      return startInputs(shell, keys[family]) === startInputs(triggerEnvironment, keys[family]) ? [] : [{ family, env: shell }];
     });
     // Both starts are validated before either failure surfaces, a folder trust failure included.
     const attempt = <T>(run: () => Promise<T>) => run().then((value) => ({ value }), (error: unknown) => ({ error }));
@@ -181,8 +183,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     return {
       // Both starts' job and endpoint inputs and sources are bound into the review.
       evidence: hash(JSON.stringify([dependency.evidence, durable === null ? "env-unknown" : durable?.fingerprint, startup?.fingerprint,
-        ...families.map((family) => [family, startInputs(triggerEnvironment, startFamilies[family]), shells.find((shell) => shell.family === family) === undefined ? null
-          : startInputs(shells.find((shell) => shell.family === family)!.env, startFamilies[family])]),
+        ...families.map((family) => [family, startInputs(triggerEnvironment, keys[family]), shells.find((shell) => shell.family === family) === undefined ? null
+          : startInputs(shells.find((shell) => shell.family === family)!.env, keys[family])]),
         ...shellDependencies.map(({ family, value }) => [family, value.evidence])])),
       assertCurrent: () => { durable?.assertCurrent?.(); startup?.assertCurrent?.(); dependency.triggers.assertCurrent(); for (const { value } of shellDependencies) value.triggers.assertCurrent(); },
       triggers: dependency.triggers,
@@ -497,8 +499,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     const endpointStarts = touchesEndpoints || primaryDrafted;
     const channelPending = await input.readCredentialPending?.();
     const durableEnvironment = touchesChannels || channelPending !== undefined || cronStarts || endpointStarts ? await readDurable() : undefined;
-    const channelInputs = { durableEnvironment, touchesChannels, cronStarts, endpointStarts };
-    const policyDurable = touchesChannels || channelPending !== undefined ? durableEnvironment : undefined;
+    const channelInputs = { durableEnvironment, touchesChannels, cronStarts, endpointStarts, webhookFolder: triggerFolderChanged("webhook", base.json, candidate) };
+    const policyDurable = touchesChannels || endpointStarts || channelPending !== undefined ? durableEnvironment : undefined;
     const context: SettingsPolicyInput = { ...policyInput, ...(policyDurable === undefined ? {} : { durableEnvironment: policyDurable }),
       ...(channelPending === undefined ? {} : { channelPending }) };
     if (undo) {
@@ -603,12 +605,22 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const endpointsDurable = group === "webhook-endpoints" ? await readDurable() : undefined;
       const endpoints = group === "webhook-endpoints" ? await endpointProjection(base.json, { durable: endpointsDurable === null ? null : endpointsDurable?.env, live: input.env }, input.cwd,
         { destinations: await loadedDestinations() }) : undefined;
+      const folderEnv = group === "trigger-folders" ? await readDurable() : undefined;
+      const folders = group !== "trigger-folders" ? undefined : await Promise.all((["cron", "webhook"] as const).map((kind) =>
+        triggerFolderProjection(kind, base.json, input.cwd, folderEnv === null ? null : folderEnv?.env, input.env)));
       const backup = await undoBase(base, 2);
       const mcpPath = lookup(base.json, "tools.mcpConfigPath");
       const mcp = typeof mcpPath === "string" && group !== "sandbox" ? input.policy?.loadedMcp?.(resolve(input.cwd, mcpPath.trim())) : undefined;
       const fields = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group)
         .map((id) => {
           const field = expanded.project(id, base.json, base.digest, input.loaded, desktopSupported, platform);
+          if (folders !== undefined && (id === "cron.dir" || id === "webhook.dir")) {
+            const folderBinding = folders[id === "cron.dir" ? 0 : 1]!;
+            const { source, state } = folderBinding.managed;
+            const code = folderEnv === null ? "durable-env-unavailable" as const : source === "environment" || source === "host" ? "environment" as const
+              : state === "oversized" ? "collection-too-large" as const : undefined;
+            return { id, saved: field.saved, folderBinding, ...(code === undefined ? {} : { unavailable: { code } }) };
+          }
           const name = channelEnvNames.get(id) ?? listenerEnvNames.get(id);
           if (name !== undefined && (effectiveEnv[name]?.trim() || listenerGroup !== undefined && input.env[name]?.trim())) {
             const saved = channelEnvironmentValue(id, effectiveEnv[name]?.trim() ? effectiveEnv[name]! : input.env[name]!);
@@ -684,7 +696,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         if (undo !== undefined && undo.reason !== "eligible") return refuse(undo.reason === "plugin-declarations-changed" ? undo.reason : "undo-unavailable");
         const groups = request.groups ?? [];
         // Channel, Scheduled jobs and Webhook endpoints data reach only callers whose review scope names them.
-        const canShow = (group: SettingsV2Group) => !(SETTINGS_V2_CREDENTIAL_CHANNELS as readonly SettingsV2Group[]).includes(group) && group !== "cron" && group !== "webhook-endpoints" || groups.includes(group);
+        const canShow = (group: SettingsV2Group) => !(SETTINGS_V2_CREDENTIAL_CHANNELS as readonly SettingsV2Group[]).includes(group) && group !== "cron" && group !== "webhook-endpoints" && group !== "trigger-folders" || groups.includes(group);
         if (request.intent.kind === "edit" && request.intent.edits.some(({ field }) => !canShow(SETTINGS_V2_FIELDS[field][0]))) return fail("agent_settings_unsupported");
         if (request.intent.kind === "credential-reconcile") {
           const { card, choice } = request.intent;
@@ -733,6 +745,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           if (retainedEndpointEffort !== undefined) return { ...header, kind: "blocked", issues: [canShow("webhook-endpoints") ? retainedEndpointEffort : { code: "candidate-invalid" }] };
           const checked = await v2Policy(base, candidate, undo !== undefined);
           if (checked.dependencies !== policy.dependencies || !equal(checked.effects, policy.effects)) return conflict();
+          try { policy.assertTriggerFoldersCurrent(); validated.assertCurrent(); } catch { return conflict(); }
         } catch (error) {
           if (error instanceof AgentSettingsError && error.code === "agent_settings_conflict") throw error;
           if (error instanceof MonoAgentConfigError && error.code === "invalid_model_reference" && typeof error.details.providerId === "string"
@@ -760,7 +773,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           return equalValue ? [] : [{ field: id, before: prior, after } as AgentSettingsChange];
         }) : summary.basicChanges;
         if (basicChanges.length + changes.length > AGENT_SETTINGS_MAX_EDITS) return refuse("collection-too-large");
-        const visibleEffects = policy.effects.filter(({ channel }) => channel === undefined || canShow(channel));
+        const visibleEffects = policy.effects.filter(({ channel, start }) => start !== undefined ? canShow("trigger-folders") : channel === undefined || canShow(channel));
         // An edit from a console without Webhook endpoints may still change how inheriting
         // endpoints answer (the listener default): that is not a restored setting, so it is
         // left out rather than disclosed as one. Undo discloses every hidden change.
@@ -768,7 +781,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         const other = hidden.some(({ channel }) => undo || channel !== "webhook-endpoints") || undo && (SETTINGS_V2_CREDENTIAL_CHANNELS.some((channel) => !canShow(channel) && (isSettingsV2Listener(channel)
           ? listenerSectionChanged(channel, base.json, candidate) : !equal(candidate[channel], base.json[channel])))
           || !canShow("cron") && !equal(lookup(candidate, "cron.jobs"), lookup(base.json, "cron.jobs"))
-          || !canShow("webhook-endpoints") && !equal(lookup(candidate, "webhook.endpoints"), lookup(base.json, "webhook.endpoints")));
+          || !canShow("webhook-endpoints") && !equal(lookup(candidate, "webhook.endpoints"), lookup(base.json, "webhook.endpoints"))
+          || !canShow("trigger-folders") && (["cron", "webhook"] as const).some((kind) => triggerFolderChanged(kind, base.json, candidate)));;
         if (other && !visibleEffects.some(({ code }) => code === "other-config-restored")) visibleEffects.push({ code: "other-config-restored" });
         const pending = (await input.readCredentialPending?.());
         const pendingChannels = SETTINGS_V2_CREDENTIAL_CHANNELS.filter((channel) => pending?.(channel) !== undefined);
@@ -835,7 +849,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     const assertBeforePublish = () => { try { checkInputs?.(); } catch { conflict(); } };
     // Automations owns its pause state. Name that change, to a console that
     // reviewed Scheduled jobs; any other caller sees the generic conflict.
-    const automationsChanged = () => reviewed.groups.includes("cron") ? fail("agent_settings_automations_changed") : conflict();
+    const automationsChanged = () => (reviewed.groups.includes("cron") || reviewed.groups.includes("trigger-folders")) ? fail("agent_settings_automations_changed") : conflict();
     const verifyBeforePublish = async () => {
       if (checkControl === undefined || reviewed.cronControl === undefined) return;
       if (await checkControl().catch(() => undefined) !== reviewed.cronControl) automationsChanged();
@@ -859,6 +873,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       if (evidence.evidence !== reviewed.dependencies || input.current?.() === false || now() >= reviewed.expires) return conflict();
       checkInputs = () => {
         evidence.assertCurrent();
+        policy.assertTriggerFoldersCurrent();
         if (listenerGroups.some((group) => listenerSectionChanged(group, current.json, candidate))
           && policy.listenerStartupProofRequired && hasCredentialFence(input.configPath)) return conflict();
       };

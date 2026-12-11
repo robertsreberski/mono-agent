@@ -212,6 +212,15 @@ export const FIXTURES = [
       { code: "trigger-route-changed", channel: "webhook-endpoints", count: 1, routes: [{ name: "harbor-intake", after: { model: "openai-codex:gpt-6.1-terra", effort: "high" } }] },
       { code: "trigger-volume-changed", channel: "webhook-endpoints", volume: { before: 1, after: 2 } },
     ], issues: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
+  fixture("settings-v2-trigger-folders", "ApiSettingsV2Snapshot", {
+    version: 2, process: settingsProcess, group: "trigger-folders", revision: settingsRevision,
+    fields: [
+      { id: "cron.dir", saved: { state: "value", value: "automation/grove" }, folderBinding: {
+        managed: { source: "config", state: "found", count: 2 }, shell: { source: "environment", state: "found", count: 1 },
+      } },
+      { id: "webhook.dir", saved: { state: "unset" }, folderBinding: { managed: { source: "default", state: "missing" } } },
+    ], undo: "requires-v2-review", knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [],
+  }),
   fixture("settings-v2-telegram-watchdog-effect", "ApiSettingsV2Preview", { version: 2, process: settingsProcess, revision: settingsRevision,
     intent: "edit", kind: "ready", changes: [{ field: "telegram.pollWatchdogMs", before: { state: "unset" }, after: { state: "value", value: 0 } }],
     basicChanges: [], basicIssues: [], warnings: [], effects: [{ code: "telegram-poll-watchdog-changed", channel: "telegram",

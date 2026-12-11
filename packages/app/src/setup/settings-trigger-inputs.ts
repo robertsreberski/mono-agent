@@ -35,7 +35,7 @@ export function captureTriggerInputFingerprint(inputs: Pick<SettingsTriggerInput
   return (["cron", "webhook"] as const).map((kind) => createHmac("sha256", proofKey)
     .update(`mono-agent.trigger-inputs.v2\0${kind}\0`).update(inputs.fingerprints[kind]).digest("hex")).join(":");
 }
-const WEBHOOK_MAX_FOLDER_MEMBERS = 64;
+export const WEBHOOK_MAX_FOLDER_MEMBERS = 64;
 
 export const readCronTriggerFolder: CronFolderReader = async ({ path, explicit }) =>
   (await settingsPathTrust().markdownFolder(path, explicit, (await import("@mono-agent/trigger-cron")).MAX_CRON_JOBS)).files;

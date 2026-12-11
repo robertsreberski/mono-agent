@@ -1611,3 +1611,98 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Webhook end
     await shot(`b3b2b-${next}`, width, color, list(), next === "builtin");
   }
 }, SCRIPTED_SCENARIO_TIMEOUT_MS);
+
+it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("B3c1 trigger folder bindings and Review at %ipx %s", async (width, color) => {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(width, 900);
+  await commands.emulateColorScheme(color);
+  await commands.emulateReducedMotion("reduce");
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  let mode: "default" | "named" | "unsafe" | "env" | "shell" = "default";
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => {
+    const base = fixture(group);
+    if (group === "cron") return { ...base, cron: { list: "none", rows: [], destinations: "unknown", control: { state: "known", paused: [], resumed: [] } } };
+    if (group === "webhook-endpoints") return { ...base, endpoints: { list: "none", defaultMode: "sync", rows: [], destinations: "unknown" } };
+    if (group !== "trigger-folders") return base;
+    const saved = mode === "default" ? { state: "unset" as const } : { state: "value" as const, value: "automation/harbor-jobs" };
+    return { ...base, fields: [
+      { id: "cron.dir", saved, folderBinding: mode === "unsafe" ? { managed: { source: "config", state: "unsafe" }, kept: true }
+        : { managed: { source: mode === "default" ? "default" : mode === "env" ? "environment" : "config", state: "found", count: 2 },
+          ...(mode === "shell" ? { shell: { source: "environment" as const, state: "found" as const, count: 1 } } : {}) },
+        ...(mode === "env" ? { unavailable: { code: "environment" as const } } : {}) },
+      { id: "webhook.dir", saved: { state: "unset" }, folderBinding: { managed: { source: "default", state: "missing" } } },
+    ] };
+  });
+  const preview = vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    const request = parseSettingsV2PreviewInput(raw);
+    expect(request.groups).toContain("trigger-folders");
+    if (request.intent.kind === "edit" && request.intent.edits.some((edit) => edit.kind === "set" && edit.value === "missing")) {
+      return { ...baseline, version: 2, intent: "edit", kind: "blocked", changes: [], basicChanges: [], basicIssues: [], warnings: [], effects: [],
+        issues: [{ code: "trigger-folder-rejected", field: "cron.dir", start: "managed", reason: "unsafe-folder" }] };
+    }
+    expect(request.intent).toMatchObject({ kind: "edit", edits: [{ field: "cron.dir", kind: "set", value: "automation/grove-jobs" },
+      { field: "webhook.dir", kind: "set", value: "automation/grove-endpoints" }] });
+    return { ...baseline, version: 2, intent: "edit", kind: "ready", changes: [
+      { field: "cron.dir", before: { state: "value", value: "automation/harbor-jobs" }, after: { state: "value", value: "automation/grove-jobs" } },
+      { field: "webhook.dir", before: { state: "unset" }, after: { state: "value", value: "automation/grove-endpoints" } },
+    ], basicChanges: [], basicIssues: [], issues: [], warnings: [], effects: [
+      { code: "preflight-armed", channel: "cron", start: "managed", count: 1, names: ["grove"] },
+      { code: "builtin-endpoint-changed", channel: "webhook-endpoints", start: "managed", builtin: "replaced" },
+    ], receipt: "b".repeat(64), expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  });
+  render(<CapabilityBrowserPreview width={width} editable settingsGroups={["cron", "webhook", "webhook-endpoints"]} synthetic />);
+  await screen.findByText("What Atlas can do and how it is configured.");
+  await waitFor(() => expect(document.getElementById("capability-cron")).not.toBeNull());
+  const cron = show("cron", "channels-automation");
+  const input = await cron.findByRole("textbox", { name: "Jobs folder" });
+  const row = input.closest(".cap-trigger-folder")!;
+  const endpoint = show("webhook", "channels-automation");
+  const endpointInput = await endpoint.findByRole("textbox", { name: "Endpoints folder" });
+  const endpointRow = endpointInput.closest(".cap-trigger-folder")!;
+  expect(row).toHaveTextContent("Inside Atlas's agent folder. 2 job files found. The files are written and edited there.");
+  expect(endpointRow).toHaveTextContent("No webhook/ folder yet, so there are no folder endpoints.");
+  const capture = async (label: string, anchor: Element) => {
+    for (const cell of [row, endpointRow]) expect(cell.scrollWidth).toBeLessThanOrEqual(cell.clientWidth);
+    if (width === 390) expect(input.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    await shot(`b3c1-${label}`, width, color, anchor, false);
+  };
+  await capture("default-found", row);
+  await capture("default-missing", endpointRow);
+  const refresh = (next: typeof mode) => {
+    mode = next;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  };
+  refresh("named");
+  await waitFor(() => expect(input).toHaveValue("automation/harbor-jobs"));
+  expect(input).not.toHaveAttribute("readonly");
+  await capture("named", row);
+  refresh("unsafe");
+  await waitFor(() => expect(input).toHaveAttribute("aria-invalid", "true"));
+  expect(row).toHaveTextContent("Folder not found, or not safe to read. Create it in the agent folder first; nothing is created from here.");
+  expect(input).toHaveAttribute("readonly");
+  await capture("unsafe", row);
+  refresh("env");
+  await waitFor(() => expect(input).toHaveAttribute("data-overridden", "true"));
+  expect(input).toHaveAttribute("readonly");
+  await capture("environment", row);
+  refresh("shell");
+  await waitFor(() => expect(row).toHaveTextContent("This run only · Environment."));
+  expect(input).not.toHaveAttribute("readonly");
+  expect(row.querySelector("s")).toHaveTextContent("automation/harbor-jobs");
+  await capture("this-run-only", row);
+  fireEvent.change(input, { target: { value: "missing" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(input).toHaveAttribute("aria-invalid", "true"));
+  expect(screen.queryByRole("button", { name: "Save only" })).toBeNull();
+  fireEvent.change(input, { target: { value: "automation/grove-jobs" } });
+  fireEvent.change(endpointInput, { target: { value: "automation/grove-endpoints" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("A folder job has a check before running.")).toBeVisible();
+  expect(within(dialog).getByText("The built-in endpoint stops accepting requests.")).toBeVisible();
+  expect(preview).toHaveBeenCalledTimes(2);
+  await shot("b3c1-review", width, color);
+}, SCRIPTED_SCENARIO_TIMEOUT_MS);

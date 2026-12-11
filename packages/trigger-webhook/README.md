@@ -246,6 +246,9 @@ The request lifecycle is:
 
 ## Public API
 
+`isRoutableWebhookEndpointPath` checks whether the listener can register an
+endpoint path. It compiles the route without creating a listener.
+
 ### Start here
 
 Hosts that verify Markdown sources can pass `readFolder` to
@@ -302,6 +305,7 @@ WebhookListenerConfig
 WebhookRequestMetadata
 checkWebhookEndpointIdentity
 isLiteralWebhookPath
+isRoutableWebhookEndpointPath
 isWebhookPathPattern
 isWebhookStatusRoute
 loadWebhookAdapterConfig

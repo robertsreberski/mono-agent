@@ -3,8 +3,8 @@ import { findDuplicateJsonKeyPaths } from "@mono-agent/contracts";
 import {
   AgentSettingsError, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES, parseSettingsV2Group, parseSettingsV2Groups, parseSettingsV2PreviewInput, parseSettingsV2SaveInput,
   AGENT_SETTINGS_ERRORS, AGENT_SETTINGS_REQUEST_BYTES, AGENT_SETTINGS_RESPONSE_BYTES,
-  SETTINGS_V2_CRON_HEADER, settingsV2CronNegotiated, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2CronScope, settingsV2WatchdogView, type SettingsV2Group,
-  SETTINGS_V2_ENDPOINTS_HEADER, settingsV2EndpointsNegotiated, settingsV2EndpointsScope,
+  SETTINGS_V2_CRON_HEADER, settingsV2CronNegotiated, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2WatchdogView, type SettingsV2Group,
+  SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_ENDPOINTS_HEADER, settingsV2EndpointsNegotiated,
   isAgentSettingsOperationId, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsErrorCode,
 } from "@mono-agent/channel-operator/client";
 import type { WebService } from "./service.js";
@@ -124,7 +124,7 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
     fail(res, (error as { status?: number })?.status === 413 ? "agent_settings_request_too_large" : "agent_settings_invalid");
   };
   const watchdogClaim = (req: Request, res: Response, next: NextFunction) => {
-    res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); res.vary(SETTINGS_V2_ENDPOINTS_HEADER); next();
+    res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); res.vary(SETTINGS_V2_ENDPOINTS_HEADER); res.vary(SETTINGS_V2_TRIGGER_FOLDERS_HEADER); next();
   };
   const wantsWatchdog = (req: Request) => req.get(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER) === "1";
   // Scheduled jobs reach only consoles that opted in. Older consoles keep the
@@ -133,20 +133,21 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
   const unsupported = () => { throw new WebConsoleError("agent_settings_unsupported", AGENT_SETTINGS_ERRORS.agent_settings_unsupported[1], AGENT_SETTINGS_ERRORS.agent_settings_unsupported[0]); };
   // Webhook endpoints likewise, under their own header.
   const wantsEndpoints = (req: Request) => settingsV2EndpointsNegotiated(req.get(SETTINGS_V2_ENDPOINTS_HEADER));
-  const hidden = (req: Request, group: SettingsV2Group) => group === "cron" && !wantsCron(req) || group === "webhook-endpoints" && !wantsEndpoints(req);
-  const cronScope = <T extends readonly SettingsV2Group[] | undefined>(req: Request, groups: T): T => settingsV2EndpointsScope(settingsV2CronScope(groups, wantsCron(req)), wantsEndpoints(req));
+  const wantsFolders = (req: Request) => req.get(SETTINGS_V2_TRIGGER_FOLDERS_HEADER) === "1";
+  const hidden = (req: Request, group: SettingsV2Group) => group === "cron" && !wantsCron(req) || group === "webhook-endpoints" && !wantsEndpoints(req) || group === "trigger-folders" && !wantsFolders(req);
+  const scope = (req: Request, groups: readonly SettingsV2Group[]) => groups.filter((group) => !hidden(req, group));
   app.get("/api/v1/agents/:id/agent-settings/v2/:group", exact((req) => exactRequestOrigin(req)), watchdogClaim, compound(async (source, req) => {
     const group = parseSettingsV2Group(req.params.group);
     if (hidden(req, group)) return unsupported();
-    const view = await service.settingsV2(source, "read", group);
+    const view = await (wantsFolders(req) ? service.settingsV2(source, "read", group, true) : service.settingsV2(source, "read", group));
     return "group" in view ? settingsV2WatchdogView(view, wantsWatchdog(req)) : view;
   }, true));
   app.post("/api/v1/agents/:id/agent-settings/v2/preview", exact((req) => exactRequestOrigin(req)), encoding, parserV2, watchdogClaim, compound(async (source, req) => {
     const parsed = parseSettingsV2PreviewInput(req.body);
     req.body = undefined;
     if (parsed.intent.kind === "edit" && parsed.intent.edits.some(({ field }) => hidden(req, SETTINGS_V2_FIELDS[field][0]))) return unsupported();
-    const input = parsed.groups === undefined ? parsed : { ...parsed, groups: cronScope(req, parsed.groups) };
-    const view = await service.settingsV2(source, "preview", input);
+    const input = parsed.groups === undefined ? parsed : { ...parsed, groups: scope(req, parsed.groups) };
+    const view = await (wantsFolders(req) ? service.settingsV2(source, "preview", input, true) : service.settingsV2(source, "preview", input));
     return "effects" in view ? settingsV2WatchdogView(view, wantsWatchdog(req)) : view;
   }, true), parseErrorV2);
   app.post("/api/v1/agents/:id/agent-settings/v2/save", exact((req) => exactRequestOrigin(req)), encoding, parserV2, compound(async (source, req) => {
@@ -163,14 +164,14 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
   }, true), parseErrorV2);
   app.post("/api/v1/agents/:id/agent-settings/v2/operations/:operationId/restore-preview", exact((req) => exactRequestOrigin(req)), encoding, parserV2, watchdogClaim, compound(async (source, req) => {
     const { groups } = strictBody(req.body, ["groups"]);
-    const view = await service.managedSettingsRestoreReviewV2(source, requireId(req.params.operationId), groups === undefined ? undefined : cronScope(req, parseSettingsV2Groups(groups)));
+    const view = await service.managedSettingsRestoreReviewV2(source, requireId(req.params.operationId), groups === undefined ? undefined : scope(req, parseSettingsV2Groups(groups)));
     return view.status === "ready" ? settingsV2WatchdogView(view, wantsWatchdog(req)) : view;
   }, true), parseErrorV2);
   app.post("/api/v1/agents/:id/agent-settings/v2/operations/:operationId/restore", exact((req) => exactRequestOrigin(req)), encoding, parserV2, compound(async (source, req) => {
     const { receipt, confirmed, groups } = strictBody(req.body, ["receipt", "confirmed", "groups"]);
     if (confirmed !== true || typeof receipt !== "string" || !/^\d{13}\.[a-f0-9]{64}$/u.test(receipt)) return invalid();
     req.body = undefined;
-    return await service.managedSettingsRestore(source, requireId(req.params.operationId), receipt, 2, groups === undefined ? undefined : cronScope(req, parseSettingsV2Groups(groups)));
+    return await service.managedSettingsRestore(source, requireId(req.params.operationId), receipt, 2, groups === undefined ? undefined : scope(req, parseSettingsV2Groups(groups)));
   }, true), parseErrorV2);
   app.use(path, (_req, res) => fail(res, "agent_settings_invalid", 404));
 }

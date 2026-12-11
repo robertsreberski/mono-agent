@@ -1,5 +1,5 @@
 import { parseSettingsV2Groups, parseSettingsV2Preview, parseSettingsV2RestartResult, parseSettingsV2Saved, parseSettingsV2Snapshot,
-  SETTINGS_V2_RESPONSE_BYTES, SETTINGS_V2_CRON_HEADER, SETTINGS_V2_CRON_HEADER_VALUE, SETTINGS_V2_ENDPOINTS_HEADER, SETTINGS_V2_ENDPOINTS_HEADER_VALUE, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2RestartInput, type SettingsV2SaveInput,
+  SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_RESPONSE_BYTES, SETTINGS_V2_CRON_HEADER, SETTINGS_V2_CRON_HEADER_VALUE, SETTINGS_V2_ENDPOINTS_HEADER, SETTINGS_V2_ENDPOINTS_HEADER_VALUE, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2RestartInput, type SettingsV2SaveInput,
 } from "@mono-agent/channel-operator/client";
 import { parseAgentSettingsSaveAndRestartResult, type AgentSettingsSaveAndRestartInput } from "@mono-agent/channel-operator/client";
 import {
@@ -257,7 +257,7 @@ export interface OperatorClientOptions extends OperatorConnection {
  * and an incomplete stream must remain distinguishable from provider errors. */
 export class OperatorTurnFrameError extends WebConsoleError {}
 
-export type SettingsV2Call = ["read", SettingsV2Group] | ["preview", SettingsV2PreviewInput] | ["save", SettingsV2SaveInput];
+export type SettingsV2Call = ["read", SettingsV2Group, (boolean | undefined)?] | ["preview", SettingsV2PreviewInput, (boolean | undefined)?] | ["save", SettingsV2SaveInput];
 export type AgentSettingsCall = [operation: "read"] | [operation: "preview", input: AgentSettingsPreviewInput] | [operation: "save", input: AgentSettingsSaveInput];
 
 export class OperatorClient {
@@ -448,13 +448,14 @@ export class OperatorClient {
     }
   }
 
-  async settingsV2(...[operation, input]: SettingsV2Call) {
+  async settingsV2(...[operation, input, folders]: SettingsV2Call) {
     const codes = new Map(Object.entries(AGENT_SETTINGS_ERRORS).map(([code, [status]]) => [code, status]));
     try {
       const read = operation === "read";
       const response = await this.request(`${this.baseUrl}/v2/agent-settings/${read ? input : operation}`, {
         method: read ? "GET" : "POST", headers: {
-          ...this.headers(!read), ...(operation !== "save" ? { [SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER]: "1", [SETTINGS_V2_CRON_HEADER]: SETTINGS_V2_CRON_HEADER_VALUE, [SETTINGS_V2_ENDPOINTS_HEADER]: SETTINGS_V2_ENDPOINTS_HEADER_VALUE } : {}),
+          ...this.headers(!read), ...(operation !== "save" ? { [SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER]: "1", [SETTINGS_V2_CRON_HEADER]: SETTINGS_V2_CRON_HEADER_VALUE, [SETTINGS_V2_ENDPOINTS_HEADER]: SETTINGS_V2_ENDPOINTS_HEADER_VALUE,
+            ...(folders === true ? { [SETTINGS_V2_TRIGGER_FOLDERS_HEADER]: "1" } : {}) } : {}),
         }, signal: AbortSignal.timeout(35_000),
         ...(read ? {} : { body: JSON.stringify(input) }),
       }, codes);

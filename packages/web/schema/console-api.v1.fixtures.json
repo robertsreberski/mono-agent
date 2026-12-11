@@ -2011,6 +2011,62 @@
       }
     },
     {
+      "name": "settings-v2-trigger-folders",
+      "type": "ApiSettingsV2Snapshot",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "group": "trigger-folders",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "fields": [
+          {
+            "id": "cron.dir",
+            "saved": {
+              "state": "value",
+              "value": "automation/grove"
+            },
+            "folderBinding": {
+              "managed": {
+                "source": "config",
+                "state": "found",
+                "count": 2
+              },
+              "shell": {
+                "source": "environment",
+                "state": "found",
+                "count": 1
+              }
+            }
+          },
+          {
+            "id": "webhook.dir",
+            "saved": {
+              "state": "unset"
+            },
+            "folderBinding": {
+              "managed": {
+                "source": "default",
+                "state": "missing"
+              }
+            }
+          }
+        ],
+        "undo": "requires-v2-review",
+        "knownTools": [
+          "Read"
+        ],
+        "callableTools": [
+          "Read"
+        ],
+        "toolEvidence": "policy",
+        "mcpServers": [],
+        "peers": []
+      }
+    },
+    {
       "name": "settings-v2-telegram-watchdog-effect",
       "type": "ApiSettingsV2Preview",
       "value": {

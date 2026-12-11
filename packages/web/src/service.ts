@@ -904,7 +904,7 @@ export class WebService {
         && agent.generation === connection.processGeneration && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
         // Scheduled jobs is advertised separately: a console that predates it never
         // reads the group or includes it in a review scope.
-        ? { agentSettingsV2Groups: connection.info.agentSettingsV2Groups.filter((group) => group !== "cron" && group !== "webhook-endpoints"),
+        ? { agentSettingsV2Groups: connection.info.agentSettingsV2Groups.filter((group) => group !== "cron" && group !== "webhook-endpoints" && group !== "trigger-folders"),
           ...(connection.info.agentSettingsV2Groups.includes("cron") ? { agentSettingsV2Cron: true as const } : {}),
           ...(connection.info.agentSettingsV2Groups.includes("webhook-endpoints") ? { agentSettingsV2WebhookEndpoints: true as const } : {}) } : {}),
       ...(connection?.info.supportsCapabilityActions === true ? { supportsCapabilityActions: true as const } : {}),
@@ -2246,7 +2246,7 @@ export class WebService {
   }
 
   async settingsV2(sourceId: string, ...call: SettingsV2Call) {
-    const [operation, input] = call;
+    const [operation, input, folders] = call;
     const agent = this.store.getAgent(sourceId), connection = this.connections.get(sourceId);
     if (agent === undefined) throw new WebConsoleError("agent_settings_unavailable", "Agent not found.", 404);
     const error = (code: keyof typeof AGENT_SETTINGS_ERRORS): never => { const [status, message] = AGENT_SETTINGS_ERRORS[code]; throw new WebConsoleError(code, message, status); };
@@ -2272,7 +2272,7 @@ export class WebService {
     };
     const forwarded: SettingsV2Call = operation === "preview" && input.groups !== undefined
       ? [operation, { ...input, ...(groups.some((group) => group === "telegram" || group === "slack")
-        ? { groups: input.groups.filter((group) => groups.includes(group)) } : {}) }]
+        ? { groups: input.groups.filter((group) => groups.includes(group)) } : {}) }, ...(folders ? [true] as const : [] as const)]
       : call;
     if (forwarded[0] === "preview" && !groups.some((group) => group === "telegram" || group === "slack")) {
       const { groups: _scope, ...legacy } = forwarded[1];

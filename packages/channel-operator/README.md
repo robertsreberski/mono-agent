@@ -402,6 +402,14 @@ carries that `start`. Effects add `endpoint-path-changed` (`paths`),
 `trigger-volume-changed` with `channel: "webhook-endpoints"`.
 
 
+The `trigger-folders` group requires `X-Mono-Agent-Settings-Trigger-Folders: 1`
+(`SETTINGS_V2_TRIGGER_FOLDERS_HEADER`). It carries only bounded folder source,
+status and count for `cron.dir` and `webhook.dir`. Binding effects carry `start`
+(`managed` or `shell`); `trigger-folder-rejected` identifies the field, start
+and reason without emitting raw filesystem or adapter errors. Older consoles
+retain the separate job and endpoint groups and receive `other-config-restored`
+when Undo also restores a folder binding.
+
 ### Start here
 
 | API | Use it for |
@@ -532,6 +540,7 @@ SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
 SETTINGS_V2_RESPONSE_BYTES
 SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
+SETTINGS_V2_TRIGGER_FOLDERS_HEADER
 SettingsV2ActivationCode
 SettingsV2Capability
 SettingsV2Change
@@ -555,6 +564,8 @@ SettingsV2EndpointProjection
 SettingsV2EndpointRow
 SettingsV2EndpointSource
 SettingsV2Field
+SettingsV2FolderBinding
+SettingsV2FolderStart
 SettingsV2Group
 SettingsV2Intent
 SettingsV2IntentKind
@@ -741,6 +752,7 @@ SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
 SETTINGS_V2_RESPONSE_BYTES
 SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
+SETTINGS_V2_TRIGGER_FOLDERS_HEADER
 SettingsV2ActivationCode
 SettingsV2Capability
 SettingsV2Change
@@ -764,6 +776,8 @@ SettingsV2EndpointProjection
 SettingsV2EndpointRow
 SettingsV2EndpointSource
 SettingsV2Field
+SettingsV2FolderBinding
+SettingsV2FolderStart
 SettingsV2Group
 SettingsV2Intent
 SettingsV2IntentKind

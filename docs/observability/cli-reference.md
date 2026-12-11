@@ -1104,6 +1104,11 @@ destinations, model routes and the number of accepting endpoints, and say when
 the built-in `/webhook/invoke` stops or starts accepting requests. Prompts and
 check-before-running commands are never printed.
 
+When restoring a folder binding, the review also lists jobs and endpoints
+that load or stop loading and whether the built-in endpoint returns. It
+checks the Markdown proofs for both bindings again before replacing the config;
+it does not run job checks, start a listener, or write any Markdown.
+
 ## `reconcile-credentials`
 
 ```bash

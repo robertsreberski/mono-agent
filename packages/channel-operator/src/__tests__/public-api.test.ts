@@ -33,7 +33,7 @@ describe("operator-adapter public API", () => {
   it("exposes the same B2b claim and provider model row contracts from root and client", () => {
     const model: SettingsV2ModelRow = { handle: "1".repeat(64), cells: { name: "small" } };
     const edit: SettingsV2ModelRowEdit = { handle: model.handle, cells: { "pricing.input_per_million": 0.1 } };
-    expect(operatorAdapter.SETTINGS_V2_CLAIM).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api", "cron", "webhook-endpoints"] });
+    expect(operatorAdapter.SETTINGS_V2_CLAIM).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api", "cron", "webhook-endpoints", "trigger-folders"] });
     expect(client.SETTINGS_V2_CLAIM).toBe(operatorAdapter.SETTINGS_V2_CLAIM);
     expect(client.CREDENTIAL_LISTENERS_HEADER).toBe(operatorAdapter.CREDENTIAL_LISTENERS_HEADER);
     expect(client.isSettingsV2Listener).toBe(operatorAdapter.isSettingsV2Listener);
@@ -44,6 +44,8 @@ describe("operator-adapter public API", () => {
     expect(client.SETTINGS_V2_ENDPOINTS_HEADER).toBe("X-Mono-Agent-Settings-Webhook-Endpoints");
     expect(client.SETTINGS_V2_ENDPOINTS_HEADER).toBe(operatorAdapter.SETTINGS_V2_ENDPOINTS_HEADER);
     expect(client.SETTINGS_V2_ENDPOINTS_HEADER_VALUE).toBe("1");
+    expect(client.SETTINGS_V2_TRIGGER_FOLDERS_HEADER).toBe("X-Mono-Agent-Settings-Trigger-Folders");
+    expect(client.SETTINGS_V2_TRIGGER_FOLDERS_HEADER).toBe(operatorAdapter.SETTINGS_V2_TRIGGER_FOLDERS_HEADER);
     expect(client.settingsV2EndpointsScope).toBe(operatorAdapter.settingsV2EndpointsScope);
     expect(client.settingsV2EndpointsNegotiated).toBe(operatorAdapter.settingsV2EndpointsNegotiated);
     expect(client.SETTINGS_V2_CREDENTIAL_CHANNELS).toBe(operatorAdapter.SETTINGS_V2_CREDENTIAL_CHANNELS);

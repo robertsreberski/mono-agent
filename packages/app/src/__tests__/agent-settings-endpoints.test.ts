@@ -417,8 +417,8 @@ describe("Webhook endpoints in Capabilities", () => {
       folder: { "seed-relay.md": folderEndpoint("/hooks/seed") } });
     const base = { runtime: { model }, context: { identityPath: "IDENTITY.md" } };
     const restored = await evaluateSettingsInverse({ ...base, webhook: { enabled: true } }, { ...base, webhook: { enabled: true, dir: "relay-hooks" } }, { cwd: f.cwd, configPath: f.configPath, env: f.env });
-    expect(restored).toMatchObject({ kind: "reviewed", effects: expect.arrayContaining([{ code: "builtin-endpoint-changed", channel: "webhook-endpoints", builtin: "replaced" },
-      { code: "interaction-starts-run", channel: "webhook-endpoints", count: 1, names: ["seed-relay"] }]) });
+    expect(restored).toMatchObject({ kind: "reviewed", effects: expect.arrayContaining([{ code: "builtin-endpoint-changed", channel: "webhook-endpoints", builtin: "replaced", start: "managed" },
+      { code: "interaction-starts-run", channel: "webhook-endpoints", count: 1, names: ["seed-relay"], start: "managed" }]) });
     const [a, b, c] = await f.saved();
     await f.save(await f.endpoints([{ handle: c!.handle, cells: { mode: "async" } }, keep([b!])[0]!, keep([a!])[0]!]));
     expect((await f.file()).webhook).toMatchObject({ endpoints: [harbor, grove, { name: "atlas-relay", path: "/hooks/atlas", mode: "async" }] });
