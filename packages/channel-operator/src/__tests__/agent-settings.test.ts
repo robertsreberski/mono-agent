@@ -203,7 +203,9 @@ it("parses Scheduled jobs rows, projection and effects strictly", async () => {
   // Shell-only sources: the list flag needs a list the environment owns.
   const runOnly = { ...snapshot, cron: { ...snapshot.cron, runOnly: ["list", "folder"] } };
   expect(parseSettingsV2Snapshot(runOnly)).toEqual(runOnly);
-  expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, list: "config", runOnly: ["list"] } })).toThrow();
+  // Only this shell has an environment list: the group keeps the managed start's config list.
+  const shellOnlyList = { ...snapshot, cron: { ...snapshot.cron, list: "config", runOnly: ["list"] } };
+  expect(parseSettingsV2Snapshot(shellOnlyList)).toEqual(shellOnlyList);
   expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, runOnly: [] } })).toThrow();
   expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, runOnly: ["folder", "folder"] } })).toThrow();
   expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, runOnly: ["shell"] } })).toThrow();

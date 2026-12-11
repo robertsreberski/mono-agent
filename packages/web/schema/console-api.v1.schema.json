@@ -9749,7 +9749,7 @@
             "legacy",
             "none"
           ],
-          "description": "Which inline source the next start uses; folder jobs merge in either way."
+          "description": "Which inline source the next managed start uses; folder jobs merge in either way."
         },
         "rows": {
           "type": "array",

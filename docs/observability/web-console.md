@@ -598,8 +598,10 @@ model route.
 **Scheduled jobs** edits the `cron.jobs` list. Every row carries its source:
 **CONFIG** rows open and are edited here; **FOLDER**, **ENVIRONMENT** and
 **LEGACY** rows are locked and show only the job ID, file and schedule, never a
-prompt or a command. When `MONO_AGENT_CRON_JOBS_JSON` sets the list, config rows
-are kept but marked not used and are read-only. Sources are read for two
+prompt or a command. When `MONO_AGENT_CRON_JOBS_JSON` sets the next managed
+start's list, config rows are kept but marked not used and are read-only. When
+only a start from this shell has that list, the config rows stay normal and
+editable, and the shell's list is shown **This run only**. Sources are read for two
 starts: the next managed start, which reads only the saved dotenv and the
 operational allowlist (never values this process inherited), and, when its
 Cron values differ, a start from this shell, where this process's own values

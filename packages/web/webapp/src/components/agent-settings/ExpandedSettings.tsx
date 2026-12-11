@@ -496,8 +496,9 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
   const runOnly = new Set(cron?.runOnly ?? []);
   // The Add refusal points at the first older single-job row; a second one (another start's) keeps its own ID.
   const firstLegacy = external.findIndex(({ source }) => source === "legacy");
-  // This shell's own list names its kind, whichever start's list labels the group.
-  const shellList = external.find((row) => row.runOnly)?.source ?? (environment ? "environment" : "legacy");
+  // This shell's own list names its kind; the managed start's list labels the group.
+  // A run-only list with no rows is an empty environment list (older settings always show one).
+  const shellList = external.find((row) => row.runOnly)?.source ?? "environment";
   // The jobs the next managed start loads; a start from this shell's own differ, and struck-through config rows load in neither.
   const count = [...external, ...folder].filter((row) => !row.runOnly).length + (environment ? 0 : rows.length);
   const shellOnly = [...external, ...folder].filter((row) => row.runOnly).length;
@@ -625,7 +626,9 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
       {folder.map((row) => <LockedCronRow key={`folder:${row.runOnly ? "run" : "managed"}:${row.file ?? row.id}`} row={row} control={control} runOnly={row.runOnly === true} />)}
     </ul>
     {environment && <p className="settings-row-note cap-v2-reason"><strong>The job list is set by the environment.</strong> <code>MONO_AGENT_CRON_JOBS_JSON</code> replaces the jobs in the config file.{stored.length === 1 ? " The job written there is kept but not used." : stored.length > 1 ? ` The ${stored.length} jobs written there are kept but not used.` : ""} Folder jobs still run.</p>}
-    {runOnly.has("list") && <p className="settings-row-note cap-v2-reason"><strong>{shellList === "legacy" ? "Older single-job settings" : "Job list"}: this run only.</strong> {RUN_ONLY}</p>}
+    {runOnly.has("list") && <p className="settings-row-note cap-v2-reason"><strong>{shellList === "legacy" ? "Older single-job settings" : "Job list"}: this run only.</strong> {shellList === "environment" && !environment
+      // The managed start loads the config rows; only this shell's start replaces them.
+      ? <>A start from this shell uses the job list from <code>MONO_AGENT_CRON_JOBS_JSON</code> instead.</> : RUN_ONLY}</p>}
     {runOnly.has("folder") && <p className="settings-row-note cap-v2-reason"><strong>Folder binding: this run only.</strong> {RUN_ONLY}</p>}
     {runOnly.size > 0 && <p className="settings-row-note cap-v2-reason"><strong>Two starts read different jobs.</strong> Rows marked This run only are what a start from this shell uses; the other rows are what the next managed start uses. Both are checked.</p>}
     {cron?.folder === "unavailable" && <p className="settings-row-note cap-v2-reason"><strong>Folder jobs could not be read.</strong> Run <code>mono-agent validate</code> in the agent folder.</p>}

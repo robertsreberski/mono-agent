@@ -170,9 +170,9 @@ export async function cronProjection(json: SettingsJson, env: CronEnvironmentInp
   const ids = [...rows.map(({ id }) => id), ...(s.inline ?? []).map(({ id }) => id),
     ...(Array.isArray(section(json).jobs) ? (section(json).jobs as unknown[]).flatMap((row) => typeof record(row)?.id === "string" ? [record(row)!.id as string] : []) : [])];
   const marked = [...(shellList ? ["list" as const] : []), ...(shellFolder ? ["folder" as const] : [])];
-  // A list either start owns locks the config list; the managed start's wins the label.
-  const list = ownsList(s.list) || !shellList ? s.list : h!.list;
-  return { list, rows, ...(s.folder === undefined || shellFolder && h!.folder === undefined ? { folder: "unavailable" as const } : {}),
+  // The managed start's list is the group's: only its own environment or older
+  // list locks the config list. A list only this shell uses is shown This run only.
+  return { list: s.list, rows, ...(s.folder === undefined || shellFolder && h!.folder === undefined ? { folder: "unavailable" as const } : {}),
     control: cronControl(await inspect(cwd, options.inspect), ids), ...cronDestinations(options.destinations), ...(marked.length ? { runOnly: marked } : {}) };
 }
 
@@ -213,7 +213,9 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
   const edit = !input.undo && listChanged;
   if (edit && input.env === null) issue("durable-env-unavailable");
   const starts = environments(input.env, input.live);
-  if (edit && starts.some((env) => present(env[CRON_JOBS_ENV]))) issue("environment");
+  // Only the managed start's own environment list makes config edits ineffective;
+  // one only this shell uses leaves them in force, checked under both starts below.
+  if (edit && present(starts[0][CRON_JOBS_ENV])) issue("environment");
   // The next managed start and, when its Cron values differ, a start from
   // this shell: a collision or a reveal in either refuses the edit.
   const reviews = await Promise.all(starts.map(async (env) => ({ before: await sources(old, env, input.cwd), after: await sources(next, env, input.cwd) })));

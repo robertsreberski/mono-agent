@@ -427,17 +427,26 @@ describe("Scheduled jobs in Capabilities", () => {
     expect(await f.jobs([])).toMatchObject({ kind: "blocked", issues: [{ code: "cron-legacy-revealed", field: "cron.jobs" }] });
   });
 
-  it("locks a list set only in this process at Read already, marked This run only", async () => {
-    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: "[]" }, durable: {} });
+  it("keeps the config list in force when only this shell has an environment list, marked This run only", async () => {
+    // The next managed start loads the config rows; only a start from this shell replaces them.
+    const listed = JSON.stringify([{ id: "harbor-sweep", expression: "45 3 * * *", prompt: "Sweep the Harbor logs." }]);
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: listed }, durable: {} });
     const snapshot = await f.read();
-    expect(snapshot.cron).toMatchObject({ list: "environment", rows: [], runOnly: ["list"] });
-    expect(snapshot.fields.find(({ id }) => id === "cron.jobs")).toMatchObject({ environment: "MONO_AGENT_CRON_JOBS_JSON", unavailable: { code: "environment" } });
-    expect(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "environment" }] });
-    // A list the saved environment sets is not run-only, and the shell's own list still refuses edits.
+    expect(snapshot.cron).toMatchObject({ list: "config", runOnly: ["list"], rows: [{ source: "environment", id: "harbor-sweep", runOnly: true }] });
+    const field = snapshot.fields.find(({ id }) => id === "cron.jobs")!;
+    expect(field.unavailable).toBeUndefined();
+    expect(field.saved).toMatchObject({ state: "value", value: [{ cells: { id: "morning-brief" } }] });
+    // Its config rows stay editable, checked under both starts.
+    expect(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject(ready);
+    expect(await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "harbor-sweep" } }])).toMatchObject(ready);
+    // An empty list only this shell sets is marked too.
+    const empty = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: "[]" }, durable: { MONO_AGENT_CRON_DIR: "cron" } });
+    expect((await empty.read()).cron).toMatchObject({ list: "config", rows: [], runOnly: ["list"] });
+    // The managed start's own environment list still locks the config list, and is not run-only.
     const saved = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: "[]" }, durable: { MONO_AGENT_CRON_JOBS_JSON: "[]" } });
     expect((await saved.read()).cron?.runOnly).toBeUndefined();
-    const shell = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: "[]" }, durable: { MONO_AGENT_CRON_DIR: "cron" } });
-    expect(await shell.jobs([{ handle: (await shell.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "environment" }] });
+    expect((await saved.read()).fields.find(({ id }) => id === "cron.jobs")).toMatchObject({ environment: "MONO_AGENT_CRON_JOBS_JSON", unavailable: { code: "environment" } });
+    expect(await saved.jobs([{ handle: (await saved.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "environment" }] });
   });
 
   it("checks the next start from this shell too when its Cron values differ from the saved ones", async () => {

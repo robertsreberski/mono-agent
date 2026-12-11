@@ -392,7 +392,7 @@ export interface SettingsV2CronDestination { readonly value: string; readonly la
 /** Read-only Automations state for job IDs: paused or resumed there. Unknown is never proof of either. */
 export type SettingsV2CronControl = { readonly state: "known"; readonly paused: readonly string[]; readonly resumed: readonly string[] } | { readonly state: "unknown" };
 export interface SettingsV2CronProjection {
-  /** Which inline source the next start uses; folder jobs merge in either way. */
+  /** Which inline source the next managed start uses; folder jobs merge in either way. */
   readonly list: "config" | "environment" | "legacy" | "none";
   readonly rows: readonly SettingsV2CronRow[];
   readonly folder?: "unavailable";
@@ -729,7 +729,8 @@ function cronProjection(raw: unknown): SettingsV2CronProjection {
   const runOnly = r.runOnly === undefined ? undefined : entries(r.runOnly, 2).map((value) => choice(value, ["list", "folder"] as const));
   if (runOnly !== undefined) {
     distinct(runOnly);
-    if (!runOnly.length || runOnly.includes("list") && list !== "environment" && list !== "legacy") return invalid();
+    // The managed start's list labels the group; this shell's own list may be any other.
+    if (!runOnly.length) return invalid();
   }
   // A row is This run only under a list or folder binding that is.
   if (rows.some((row) => row.runOnly && !runOnly?.includes(row.source === "folder" ? "folder" : "list"))) return invalid();

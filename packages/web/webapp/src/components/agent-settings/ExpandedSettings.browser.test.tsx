@@ -1032,7 +1032,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
     { source: "folder" as const, id: "tool-check", file: "cron/tool-check.md", expression: "*/30 * * * *", timezone: "UTC", enabled: false }];
   // A long path in this shell's folder: the row stays one line, the path ends in an ellipsis.
   const longShellFile = "shell-jobs/nightly-greenhouse-irrigation-and-seed-inventory-check-for-every-bed.md";
-  let mode: "mixed" | "unknown" | "environment" | "legacy" | "run-only" | "shell-environment" | "shell-legacy" = "mixed";
+  let mode: "mixed" | "unknown" | "environment" | "legacy" | "run-only" | "shell-environment" | "shell-legacy" | "shell-list" = "mixed";
   vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => {
     if (group !== "cron") throw new Error("Unnegotiated group");
     const base = fixture(group);
@@ -1052,13 +1052,15 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
         // The next managed start keeps the older single-job settings; this shell's own list differs.
         ...(mode === "shell-environment" ? [{ source: "environment" as const, id: "harbor-sweep", expression: "45 3 * * *", timezone: "UTC", enabled: true, runOnly: true as const }] : []),
         ...(mode === "shell-legacy" ? [{ source: "legacy" as const, id: "default", expression: "0 8 * * *", timezone: "UTC", enabled: true, runOnly: true as const }] : []),
-        ...folder.slice(0, mode === "mixed" || mode === "unknown" || mode === "run-only" ? 2 : 1),
+        // Only this shell has an environment list: the next managed start keeps the config list.
+        ...(mode === "shell-list" ? [{ source: "environment" as const, id: "harbor-sweep", expression: "45 3 * * *", timezone: "UTC", enabled: true, runOnly: true as const }] : []),
+        ...folder.slice(0, mode === "mixed" || mode === "unknown" || mode === "run-only" || mode === "shell-list" ? 2 : 1),
         // This shell binds another folder: each start's jobs are shown, the shell's This run only.
         ...(mode === "run-only" ? folder.map((row, i) => ({ ...row, file: i === 0 ? row.file.replace("cron/", "shell-jobs/") : longShellFile, runOnly: true as const })) : [])],
       control: mode === "unknown" ? { state: "unknown" } : { state: "known", paused: ["seed-order"], resumed: [] },
       destinations: [{ value: chat, label: "Telegram · -1001234500011" }, { value: "slack:C0HARBOR01", label: "Slack · C0HARBOR01" }, { value: "web:new", label: "New web conversation" }],
       inherited: { value: chat, label: "Telegram · -1001234500011" },
-      ...(mode === "run-only" ? { runOnly: ["list", "folder"] as const } : mode === "shell-environment" || mode === "shell-legacy" ? { runOnly: ["list"] as const } : {}),
+      ...(mode === "run-only" ? { runOnly: ["list", "folder"] as const } : mode === "shell-environment" || mode === "shell-legacy" || mode === "shell-list" ? { runOnly: ["list"] as const } : {}),
     } };
   });
   const preview = vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
@@ -1188,7 +1190,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
   fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  for (const [next, label] of [["unknown", "b3b2a-pause-unknown"], ["environment", "b3b2a-environment"], ["run-only", "b3b2a-run-only"], ["legacy", "b3b2a-legacy"]] as const) {
+  for (const [next, label] of [["unknown", "b3b2a-pause-unknown"], ["environment", "b3b2a-environment"], ["run-only", "b3b2a-run-only"], ["shell-list", "b3b2a-shell-list"], ["legacy", "b3b2a-legacy"]] as const) {
     mode = next;
     fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
     if (next === "unknown") {
@@ -1244,6 +1246,22 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
       }
       expect(scope.getByRole("button", { name: "Add job" })).toBeDisabled();
     }
+    if (next === "shell-list") {
+      // The next managed start loads the config rows: shown as normal CONFIG rows, counted and editable.
+      await waitFor(() => expect(scope.getByText("Job list: this run only.")).toBeVisible());
+      expect(scope.getByText("Job list: this run only.").parentElement).toHaveTextContent("A start from this shell uses the job list from MONO_AGENT_CRON_JOBS_JSON instead.");
+      expect(scope.queryByText("The job list is set by the environment.")).toBeNull();
+      const jobs = scope.getByRole("region", { name: "Jobs" });
+      expect(jobs.querySelectorAll("s")).toHaveLength(0);
+      expect(jobs.textContent).not.toMatch(/not used/u);
+      expect(within(jobs).getAllByText("CONFIG")).toHaveLength(3);
+      expect(jobs.querySelector(":scope > header strong")).toHaveTextContent(/^Jobs 5 · 1 more in this run only$/u);
+      expect(scope.getAllByText("THIS RUN ONLY")).toHaveLength(1);
+      expect(scope.getByText("harbor-sweep").closest(".cap-item-row")).toHaveTextContent("ENVIRONMENT");
+      expect(scope.getByText("harbor-sweep").closest(".cap-item-row")).toHaveTextContent("THIS RUN ONLY");
+      expect(scope.getByRole("button", { name: "Add job" })).toBeEnabled();
+      expect(scope.getByRole("button", { name: "morning-brief" })).toBeEnabled();
+    }
     if (next === "legacy") {
       await waitFor(() => expect(scope.getByText("LEGACY")).toBeVisible());
       expect(scope.getByRole("button", { name: "Add job" })).toBeDisabled();
@@ -1252,7 +1270,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
       expect(scope.getAllByText("A check runs before this job.")[0]!.tagName).toBe("STRONG");
     }
     // The environment, run-only and older-fields frames lock every editor control: nothing to measure there.
-    await shot(label, width, color, anchor, next === "unknown");
+    await shot(label, width, color, anchor, next === "unknown" || next === "shell-list");
     if (next === "unknown") {
       fireEvent.click(scope.getByRole("button", { name: "seed-order" }));
       fireEvent.click(scope.getByRole("button", { name: "harbor-digest" }));
