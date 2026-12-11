@@ -1,7 +1,7 @@
 import { historyCallScope } from "./continuity-e2-history.mjs";
 import { createHash } from "node:crypto";
 import { parseConversationHistoryText } from "./continuity-observation-retrieval.mjs";
-import { previewWebToolPayloadPart } from "./continuity-observation-tool-payload.mjs";
+import { previewWebToolPayloadPart, webToolPayloadTrust } from "./continuity-observation-tool-payload.mjs";
 import { MAX_ROW_BYTES, fail, object, time, jsonLines } from "./continuity-observation-input.mjs";
 
 export const REASONS = ["model_change", "legacy_unbound_model", "detached_context", "idle_timeout", "rollover", "cancelled", "resume", "continuation", "proactive", "cancelled_turn_reseed", "failed_turn_reseed", "cancelled_turn_resume", "failed_turn_resume", "unknown"];
@@ -17,17 +17,18 @@ const TOOL_NAMES = ["ConversationHistory", "conversation_history", "mcp__mono-ag
 const MAX_TURN_EVENTS = 8192;
 export const stratumAt = (snapshot, timestamp) => snapshot.strata.find(p => timestamp >= p.start && timestamp < p.end);
 export const sameStratum = (a, b) => a && b && a.closure === b.closure && a.soul === b.soul;
-export function parseParts(row) {
+export function parseParts(row, isRef) {
   if (row?.oversized === 1) return { parts: [], invalid: 1, oversized: 1 };
   if (typeof row?.parts_json !== "string") return { parts: [], invalid: 1, oversized: 0 };
   try {
     const parts = JSON.parse(row.parts_json);
     if (!Array.isArray(parts) || parts.length > MAX_TURN_EVENTS) return { parts: [], invalid: 1, oversized: 0 };
-    return { parts: parts.map(previewWebToolPayloadPart), invalid: 0, oversized: 0 };
+    return { parts: parts.map((part) => previewWebToolPayloadPart(part, isRef)), invalid: 0, oversized: 0 };
   } catch { return { parts: [], invalid: 1, oversized: 0 }; }
 }
 export function statements(db) {
   return {
+    trustFor: webToolPayloadTrust(db),
     threads: db.prepare("SELECT id,source_id,conversation_id,trigger_kind FROM threads ORDER BY id"),
     turns: db.prepare("SELECT id,status,started_at,finished_at FROM turns WHERE thread_id=? AND started_at>=? AND started_at<? ORDER BY started_at,id"),
     messages: db.prepare("SELECT id,role,status,seq,cron_suppressed FROM messages WHERE turn_id=? ORDER BY created_at,rowid"),
@@ -48,7 +49,7 @@ export function scanRows(sql, rows, expectRows = false) {
   for (const row of rows) {
     stats.messages++;
     stats[({ user: "userMessages", assistant: "assistantMessages", system: "systemMessages" })[row.role] ?? "otherMessages"]++;
-    const parsed = parseParts(sql.parts.get(row.id)); stats.invalidRecords += parsed.invalid; stats.oversizedRecords += parsed.oversized;
+    const parsed = parseParts(sql.parts.get(row.id), sql.trustFor(row.id)); stats.invalidRecords += parsed.invalid; stats.oversizedRecords += parsed.oversized;
     for (let partIndex = 0; partIndex < parsed.parts.length; partIndex++) {
       const p = parsed.parts[partIndex]; position++;
       if (!object(p)) { stats.invalidRecords++; continue; }

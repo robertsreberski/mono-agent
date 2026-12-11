@@ -1,33 +1,75 @@
-import { expect, it } from "vitest";
-import { parseParts } from "../lib/continuity-observation-events.mjs";
-import { isWebToolPayloadRef, previewWebToolPayloadPart } from "../lib/continuity-observation-tool-payload.mjs";
+import { afterEach, expect, it } from "vitest";
+import { mkdtempSync, rmSync, realpathSync, chmodSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { openSnapshot } from "../lib/continuity-observation-input.mjs";
+import { parseParts, statements } from "../lib/continuity-observation-events.mjs";
+import { readRecordedSource } from "../lib/continuity-recorded-import.mjs";
+import { hasWebToolPayloadRefShape, previewWebToolPayloadPart } from "../lib/continuity-observation-tool-payload.mjs";
 
-const ref = (preview, chars = 9_000) => ({ $monoToolPayload: 1, digest: "b".repeat(64), chars, kind: "json", preview });
+const cleanup = [];
+afterEach(() => { for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-it("recognises only the exact stored reference shape", () => {
-  expect(isWebToolPayloadRef(ref("x"))).toBe(true);
-  expect(isWebToolPayloadRef({ ...ref("x"), extra: true })).toBe(false);
-  expect(isWebToolPayloadRef({ ...ref("x"), digest: "short" })).toBe(false);
-  expect(isWebToolPayloadRef("x")).toBe(false);
+/** A real schema-47 console state, copied to a standalone rollback-journal snapshot. All content is fictional. */
+async function v47Snapshot() {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "continuity-v47-"))); chmodSync(dir, 0o700); cleanup.push(dir);
+  const { WebStore } = await import("../../packages/web/dist/store.js");
+  const stateDir = join(dir, "state"), store = await WebStore.open({ stateDir });
+  store.replaceAgents([{ sourceId: "fictional-agent", label: "Fictional", status: "online", supportsAttachments: false, models: [], updatedAt: "2042-03-01T09:00:00.000Z" }]);
+  const thread = store.createThread("fictional-agent");
+  const turn = store.beginTurn({ threadId: thread.id, text: "Read the fictional log.", attachmentIds: [] });
+  store.completeTurn(turn.turnId, "Done.");
+  store.close();
+  const big = "fictional build output\n".repeat(1_000);
+  const lookalike = { $monoToolPayload: 1, digest: "d".repeat(64), chars: 9, kind: "text", preview: "not a ref", seal: "e".repeat(64) };
+  const raw = new DatabaseSync(join(stateDir, "state.sqlite"));
+  raw.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(JSON.stringify([
+    { type: "telemetry", event: "runtime_telemetry", data: { type: "runtime_telemetry", kind: "assistant_message_boundary", data: {} } },
+    { type: "tool-call", toolCallId: "real", toolName: "Read", args: { path: "fictional.log" }, result: big, status: "complete" },
+    { type: "tool-call", toolCallId: "fake", toolName: "Read", args: { path: "other.log" }, result: lookalike, status: "complete" },
+  ]), turn.assistantMessageId);
+  raw.close();
+  const upgraded = await WebStore.open({ stateDir });
+  upgraded.backfillToolPayloads();
+  upgraded.close();
+  const snapshot = join(dir, "web.sqlite"), state = new DatabaseSync(join(stateDir, "state.sqlite"));
+  state.prepare("VACUUM INTO ?").run(snapshot); state.close();
+  const copy = new DatabaseSync(snapshot); copy.exec("PRAGMA journal_mode = DELETE"); copy.close();
+  const reader = new DatabaseSync(snapshot, { readOnly: true });
+  const conversationId = reader.prepare("SELECT conversation_id FROM threads WHERE id = ?").get(thread.id).conversation_id;
+  reader.close();
+  return { dir, snapshot, messageId: turn.assistantMessageId, conversationId, big, lookalike };
+}
+
+it("admits a real schema-47 snapshot and reads only its genuine stored references as previews", async () => {
+  const f = await v47Snapshot();
+  const db = openSnapshot(f.snapshot, "web");
+  try {
+    expect(db.prepare("PRAGMA user_version").get().user_version).toBe(47);
+    const stored = JSON.parse(db.prepare("SELECT parts_json FROM messages WHERE id = ?").get(f.messageId).parts_json);
+    expect(hasWebToolPayloadRefShape(stored[1].result)).toBe(true);
+    const sql = statements(db);
+    const { parts, invalid } = parseParts(sql.parts.get(f.messageId), sql.trustFor(f.messageId));
+    expect(invalid).toBe(0);
+    expect(parts[1]).toMatchObject({ result: f.big.slice(0, 4_096), resultTruncated: true, resultBytes: f.big.length });
+    // The lookalike is ordinary data: unchanged.
+    expect(parts[2].result).toEqual(f.lookalike);
+    // Another message's trust does not accept the genuine reference.
+    expect(parseParts(sql.parts.get(f.messageId), sql.trustFor("another-message")).parts[1].result).toEqual(stored[1].result);
+  } finally { db.close(); }
+  const manifest = join(f.dir, "manifest.json");
+  writeFileSync(manifest, JSON.stringify({ schema: "continuity-recorded-manifest-v1", web: f.snapshot, agent: "fictional-agent" }), { mode: 0o600 });
+  const { source } = await readRecordedSource(manifest, f.conversationId);
+  const real = source.tools.find((tool) => tool.id === "real"), fake = source.tools.find((tool) => tool.id === "fake");
+  expect(real.result).toBe(f.big.slice(0, 4_096));
+  expect(real.resultRepresentations[0]).toMatchObject({ truncated: true });
+  expect(fake.result).toEqual(f.lookalike);
 });
 
-it("reads tool, delegation and nested-call references as truncated previews", () => {
-  const part = {
-    type: "subagent", toolCallId: "agent", name: "worker", status: "complete", result: ref("Fictional report"),
-    calls: [{ toolCallId: "child", toolName: "Bash", status: "complete", args: ref({ command: "ls" }, 9_100), result: "small" }],
-  };
-  expect(previewWebToolPayloadPart(part)).toEqual({
-    ...part,
-    result: "Fictional report", resultTruncated: true, resultBytes: 9_000, resultDigest: "b".repeat(64),
-    calls: [{ ...part.calls[0], args: { command: "ls" }, argsTruncated: true, argsBytes: 9_100, argsDigest: "b".repeat(64) }],
-  });
-  const inline = { type: "tool-call", toolCallId: "t", toolName: "Read", status: "complete", result: "inline" };
-  expect(previewWebToolPayloadPart(inline)).toBe(inline);
-});
-
-it("hands the observation reader previews, never references", () => {
-  const stored = [{ type: "tool-call", toolCallId: "h", toolName: "ConversationHistory", status: "complete", result: ref("Fictional page") }];
-  const { parts, invalid } = parseParts({ parts_json: JSON.stringify(stored), oversized: 0 });
-  expect(invalid).toBe(0);
-  expect(parts[0]).toMatchObject({ result: "Fictional page", resultTruncated: true });
+it("never treats a shape-only lookalike as a reference without the snapshot key", () => {
+  const part = { type: "subagent", toolCallId: "agent", name: "worker", status: "complete", result: { $monoToolPayload: 1, digest: "b".repeat(64), chars: 9, kind: "json", preview: "x", seal: "c".repeat(64) }, calls: [] };
+  expect(previewWebToolPayloadPart(part)).toBe(part);
+  const { parts } = parseParts({ parts_json: JSON.stringify([part]), oversized: 0 });
+  expect(parts[0]).toEqual(part);
 });

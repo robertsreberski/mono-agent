@@ -80,12 +80,11 @@ it("reconciles matching, conflicting, web-only, sidecar-only and representation-
   expect(gaps(source)).toContain("sidecar_only_tool"); expect(readFileSync(f.value.sidecar)).toEqual(before);
 });
 
-it("reads a stored tool payload reference as a truncated preview", async () => {
-  const ref = { $monoToolPayload: 1, digest: "a".repeat(64), chars: 9_000, kind: "text", preview: "Fictional preview" };
-  const { source, inventory } = await read(snapshots(scratch(), { parts: [tool("stored", ref)] }));
-  expect(inventory.truncated).toBe(1);
-  expect(source.tools[0].result).toBe("Fictional preview");
-  expect(JSON.stringify(source.tools)).not.toContain("$monoToolPayload");
+it("keeps a reference-shaped tool value literal when the snapshot cannot vouch for it", async () => {
+  const lookalike = { $monoToolPayload: 1, digest: "a".repeat(64), chars: 9_000, kind: "text", preview: "Fictional preview", seal: "b".repeat(64) };
+  const { source, inventory } = await read(snapshots(scratch(), { parts: [tool("stored", lookalike)] }));
+  expect(inventory.truncated).toBe(0);
+  expect(source.tools[0].result).toEqual(lookalike);
 });
 
 it("retains clipping, malformed records and missing tool results as explicit blocking gaps", async () => {

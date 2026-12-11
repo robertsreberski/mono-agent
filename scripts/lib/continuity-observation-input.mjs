@@ -73,8 +73,14 @@ export function openSnapshot(path, role) {
     const version = db.prepare("PRAGMA user_version").get().user_version;
     const application = db.prepare("PRAGMA application_id").get().application_id;
     if (role === "web") {
-      if (version !== 43) fail("UNSUPPORTED_WEB_SCHEMA");
+      // 43 is the last layout these readers were built against; 47 adds only
+      // tool payload references (bodies stay in a file never opened here).
+      if (version !== 43 && version !== 47) fail("UNSUPPORTED_WEB_SCHEMA");
       assertColumns(db, "messages", { id: "TEXT", thread_id: "TEXT", turn_id: "TEXT", role: "TEXT", parts_json: "TEXT", created_at: "TEXT", updated_at: "TEXT", status: "TEXT", seq: "INTEGER", cron_suppressed: "INTEGER" }, true);
+      if (version === 47) {
+        assertColumns(db, "tool_payload_refs", { message_id: "TEXT", digest: "TEXT" }, true);
+        assertColumns(db, "settings", { key: "TEXT", value: "TEXT" }, true);
+      }
       assertColumns(db, "turns", { id: "TEXT", thread_id: "TEXT", status: "TEXT", started_at: "TEXT", finished_at: "TEXT" });
       assertColumns(db, "threads", { id: "TEXT", source_id: "TEXT", conversation_id: "TEXT", trigger_kind: "TEXT" });
     } else {
