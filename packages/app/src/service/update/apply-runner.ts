@@ -10,6 +10,7 @@ import { managedWebPaths } from "../web/web-maintenance-paths.js";
 import { decodeLaunchdWebWorker } from "../web/web-service-definition.js";
 import { boundedDetail, withApplyPhase, withApplyService } from "./apply-journal.js";
 import type { ApplyJournal, ApplyServiceEntry } from "./apply-journal.js";
+import type { ApplyServiceStep } from "./apply-progress.js";
 import { mutateApplyJournalLocked, probeLaunchdLabelStrict } from "./apply-updater.js";
 import type { UpdatePaths } from "./policy.js";
 
@@ -75,7 +76,24 @@ export interface WebReplacementDeps {
   readonly verifyUnchanged?: () => Promise<string | undefined | { readonly unprovable: string }>;
   /** Wait for the web lifecycle lock (a helper pass) instead of refusing at once. */
   readonly lifecycleLockWaitMs?: number;
+  /** Advisory: what the replacement is doing now, for the console's progress view. Never throws into it. */
+  readonly progress?: (step: ApplyServiceStep) => void;
 }
+
+/**
+ * The lifecycle milestone just passed → what the replacement does next. Keyed
+ * by name so a milestone this build does not know (or one an older lifecycle
+ * never emits) is simply not shown.
+ */
+const CONSOLE_STEP_AFTER: Readonly<Record<string, ApplyServiceStep>> = {
+  "runtime-ready": "stopping",
+  "previous-stopped": "publishing",
+  published: "launching",
+  "helper-bootstrapped": "launching",
+  "main-bootstrapped": "waiting-ready",
+  "waiting-ready": "waiting-ready",
+  ready: "verifying",
+};
 
 /** `step <name> +<ms since previous step>ms (<ms since start>ms)`; path-free by construction. */
 export function stepTimer(note: ((message: string) => void) | undefined, clock: () => number = () => performance.now()): (step: string) => void {
@@ -136,6 +154,10 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
   };
 
   const mark = stepTimer(deps.note, deps.clock);
+  const report = (step: ApplyServiceStep | undefined): void => {
+    if (step === undefined) return;
+    try { deps.progress?.(step); } catch { /* advisory */ }
+  };
   const stopped = options.stopped === true;
   const before = await probeLaunchdLabelStrict(deps.runner, WEB_LAUNCHD_LABEL, deps.uid);
   const binding = await deps.readWebBinding();
@@ -169,6 +191,7 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
     "web:restarting",
     startedAt,
   ));
+  report("staging");
 
   let launchBoundary = false;
   let superseded: string | undefined;
@@ -216,7 +239,7 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
         throw error;
       }
     },
-    onStep: (step: WebReplacementStep) => { mark(`web-lifecycle:${step}`); },
+    onStep: (step: WebReplacementStep) => { mark(`web-lifecycle:${step}`); report(CONSOLE_STEP_AFTER[step]); },
     onMainLaunchBoundary: async () => {
       const at = deps.now().toISOString();
       // The replacement just published (record and definition): kept if its launch fails, so a retry accepts it.
@@ -269,6 +292,7 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
     if (now.state !== "loaded" || now.pid !== launchedPid) return false;
     return deps.processStartedAt === undefined || (launchedStart !== undefined && await deps.processStartedAt(launchedPid) === launchedStart);
   };
+  report("verifying");
   const deadline = Date.now() + (deps.readinessTimeoutMs ?? 20_000);
   let served: ServedConsoleBuild | undefined;
   while (served === undefined && Date.now() < deadline) {

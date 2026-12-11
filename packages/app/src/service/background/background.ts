@@ -83,6 +83,7 @@ import {
   runtimeVerificationLabel,
 } from "./presentation.js";
 import type {
+  BackgroundApplyStep,
   BackgroundDeps,
   BackgroundLaunchResult,
   BackgroundReadyInternalOptions,
@@ -476,6 +477,11 @@ async function ensureBackgroundReadyWithPublicationBarrier(
   }
 }
 
+/** Update apply's progress observer; it never affects the lifecycle. */
+function applyStep(options: BackgroundReadyInternalOptions, step: BackgroundApplyStep): void {
+  try { options.onApplyStep?.(step); } catch { /* advisory only */ }
+}
+
 async function ensureBackgroundReadyAfterPublicationBarrier(
   target: InstanceTarget,
   deps: BackgroundDeps,
@@ -487,6 +493,7 @@ async function ensureBackgroundReadyAfterPublicationBarrier(
   const uid = deps.getuid();
   let launchTarget: InstanceTarget;
   const runtimeStartedAt = deps.now();
+  applyStep(options, "verifying-runtime");
   deps.stdout(ui.hint("Verifying the durable managed runtime…"));
   try {
     const stage = async (sourceTarget: InstanceTarget) => await deps.ensureManagedRuntime({
@@ -708,6 +715,7 @@ async function publishBackgroundWorker(
   let sinceMs = deps.now();
   let outcome: LaunchOutcome;
   let prepared = false;
+  applyStep(options, "replacing");
   deps.stdout(ui.hint("Replacing the managed worker…"));
   try {
     const priorInspection = options.unattendedMaintenance === undefined ? undefined : await deps.inspectLaunchdLogs(launchTarget.paths);
@@ -844,6 +852,7 @@ async function publishBackgroundWorker(
     reportLaunchFailure(launchTarget, deps, action, outcome.failure);
     return { ok: false, action, reason: "launchctl" };
   }
+  applyStep(options, "waiting-ready");
   deps.stdout(ui.hint("Waiting for the worker to report ready…"));
   let ready: TraceSourceListItem | undefined;
   try {

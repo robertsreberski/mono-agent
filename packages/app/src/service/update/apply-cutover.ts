@@ -2,6 +2,8 @@ import { boundedDetail, withApplyPhase, withApplyService } from "./apply-journal
 import type { ApplyJournal, ApplyServiceEntry } from "./apply-journal.js";
 import { selectedApplyRetryLabels, selectedCutoverServices } from "./apply-plan.js";
 import type { ApplyPlan, ApplyPlanService } from "./apply-plan.js";
+import { NO_APPLY_PROGRESS } from "./apply-progress.js";
+import type { ApplyProgressSink, ApplyServiceStep } from "./apply-progress.js";
 import type { WebReplacementOutcome } from "./apply-runner.js";
 
 /**
@@ -132,8 +134,11 @@ export interface ApplyCutoverDeps {
   }) => Promise<PreparedAgentRestart | ChangedAgent | RepairAgent | string>;
   /** Appended to a `needs-repair` detail: how to repair it (a move names the managed clone's CLI). */
   readonly repairHint?: string;
-  /** Stage the candidate closure once for every prepared agent and the console. Returns a reason on failure. */
-  readonly stageCandidate: (agents: readonly PreparedAgentRestart[]) => Promise<string | undefined>;
+  /**
+   * Stage the candidate closure once for every prepared agent and the console.
+   * Returns a reason on failure. `progress` is advisory and never throws.
+   */
+  readonly stageCandidate: (agents: readonly PreparedAgentRestart[], progress?: StageProgress) => Promise<string | undefined>;
   /**
    * The existing `mono-agent restart` lifecycle with the candidate CLI
    * (graceful stop, rewrite, start, wait ready). `beforeStop` runs under the
@@ -145,6 +150,8 @@ export interface ApplyCutoverDeps {
   readonly restartAgent: (agent: PreparedAgentRestart, hooks?: {
     readonly beforeStop?: (definition: string) => Promise<void>;
     readonly replaced?: (definition: string) => Promise<void>;
+    /** Advisory sub-steps of the restart (staging or verifying the runtime, replacing, waiting for ready). */
+    readonly onStep?: (step: Extract<ApplyServiceStep, "verifying-runtime" | "replacing" | "waiting-ready">) => void;
   }) => Promise<AgentRestartResult>;
   /** Current launchd worker PID of a label (after the restart). */
   readonly workerPid: (label: string) => Promise<number | undefined>;
@@ -167,6 +174,20 @@ export interface ApplyCutoverDeps {
    * still-owned replacement definition (no previous worker to stop).
    */
   readonly replaceConsole: (options: { readonly stopped: boolean }) => Promise<WebReplacementOutcome>;
+  /**
+   * Advisory progress for the console (what the runner is doing now). It is
+   * never the record of what happened: the journal is, and a sink that fails
+   * changes nothing.
+   */
+  readonly progress?: ApplyProgressSink;
+  /** Monotonic milliseconds for the preflight timing notes. */
+  readonly clock?: () => number;
+}
+
+/** Advisory staging progress: which closure of how many, and its runtime phase. */
+export interface StageProgress {
+  readonly closure: (index: number, total: number) => void;
+  readonly runtime: (phase: string, completed: number, total?: number) => void;
 }
 
 export type CutoverResult =
@@ -188,6 +209,26 @@ export function isTargetBuild(build: { readonly version?: string; readonly commi
 
 export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverResult> {
   const note = (message: string): void => deps.note?.(message);
+  const progress = guardedProgress(deps.progress ?? NO_APPLY_PROGRESS);
+  const clock = deps.clock ?? (() => performance.now());
+  /** Advisory: a clock that throws or returns nonsense only drops a timing note. */
+  const readClock = (): number | undefined => {
+    try { const value = clock(); return Number.isFinite(value) ? value : undefined; } catch { return undefined; }
+  };
+  /**
+   * `timing <what> <ms>ms`: which part of the preflight is slow, in the runner
+   * log. Observation only: the clock reads and the note are guarded apart from
+   * the measured work, so they can neither fail it nor replace its error.
+   */
+  const timed = async <T>(what: string, body: () => Promise<T>): Promise<T> => {
+    const started = readClock();
+    try { return await body(); } finally {
+      const ended = started === undefined ? undefined : readClock();
+      if (started !== undefined && ended !== undefined) {
+        try { note(`timing ${what} ${String(Math.round(ended - started))}ms`); } catch { /* advisory */ }
+      }
+    }
+  };
   const notRunningDetail = deps.notRunningDetail ?? "not loaded; it uses the new build when it is next started";
   const at = (): string => deps.now().toISOString();
   const selected = (label: string): boolean => deps.plan.selection.agents === "all" || deps.plan.selection.agents.includes(label);
@@ -233,9 +274,13 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
   let notRunning = selectedNotRunning.length;
   let onTarget = 0;
   let skipped = 0;
+  progress.step("inspecting", 0, services.length);
+  let inspected = 0;
   for (const service of services) {
+    if (inspected > 0) progress.count(inspected, services.length);
+    inspected += 1;
     if (service.kind === "web-console") {
-      const consoleState = await deps.inspectConsole();
+      const consoleState = await timed("inspect console", async () => await deps.inspectConsole());
       if (consoleState.state === "unknown") return await preflightFailure(deps, service, wasRunning(service.label), `the console could not be inspected: ${consoleState.detail}`);
       if (consoleState.state === "changed") {
         skipped += 1;
@@ -254,7 +299,7 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
       }
       continue;
     }
-    const agent = await deps.inspectAgent(service.label);
+    const agent = await timed(`inspect ${service.label}`, async () => await deps.inspectAgent(service.label));
     if (agent.state === "unknown") return await preflightFailure(deps, service, wasRunning(service.label), `its launchd state could not be read: ${agent.detail}`);
     if (agent.state === "not-running" && retry.has(service.label)) {
       toRestart.push({ service, stopped: true });
@@ -274,12 +319,18 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
   //    another install took over during the build is skipped, untouched.
   const prepared = new Map<string, PreparedAgentRestart>();
   const changed = new Set<string>();
+  const toPrepare = toRestart.filter(({ service }) => service.kind === "agent").length;
+  progress.step("validating", 0, toPrepare);
+  let validated = 0;
   for (const { service, stopped, previousPid } of toRestart) {
     if (service.kind !== "agent") continue;
+    if (validated > 0) progress.count(validated, toPrepare);
+    validated += 1;
     let result: PreparedAgentRestart | ChangedAgent | RepairAgent | string;
     try {
       const evidence = stopped === true ? stoppedDefinitions.get(service.label) : undefined;
-      result = await deps.prepareAgent(service.label, { stopped: stopped === true, ...(evidence === undefined ? {} : { definitions: evidence }) });
+      result = await timed(`prepare ${service.label}`, async () =>
+        await deps.prepareAgent(service.label, { stopped: stopped === true, ...(evidence === undefined ? {} : { definitions: evidence }) }));
     } catch (error) {
       result = errorText(error);
     }
@@ -304,8 +355,12 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
   const restartable = toRestart.filter(({ service }) => !changed.has(service.label));
   if (restartable.length > 0 || deps.alwaysStage === true) {
     let staged: string | undefined;
+    progress.step("staging");
     try {
-      staged = await deps.stageCandidate([...prepared.values()]);
+      staged = await timed("stage", async () => await deps.stageCandidate([...prepared.values()], {
+        closure: (index, total) => { progress.count(index, total); },
+        runtime: (phase, completed, total) => { progress.runtime(phase, completed, total); },
+      }));
     } catch (error) {
       staged = errorText(error);
     }
@@ -315,13 +370,18 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
 
   // 3. One service at a time; the first failure stops the sequence.
   let restarted = 0;
+  const agentTotal = restartable.filter(({ service }) => service.kind === "agent").length;
+  let agentsDone = 0;
+  if (agentTotal > 0) progress.step("restarting-agents", 0, agentTotal);
   for (const { service, previousPid, previousStartId, stopped } of restartable) {
     if (deps.signal?.aborted === true) {
       return await sequenceFailure(deps, undefined, "the updater was told to stop; the remaining services were not restarted", restarted);
     }
     if (service.kind === "web-console") {
       note(stopped === true ? "console: starting the replacement an earlier update left down" : "console: replacing");
+      progress.step("replacing-console");
       const outcome = await deps.replaceConsole({ stopped: stopped === true });
+      progress.service(service.label, undefined);
       if (outcome.skipped === true) { skipped += 1; continue; }
       if (!outcome.ok) return await sequenceFailure(deps, service, `the console: ${outcome.detail}`, restarted, false);
       restarted += 1;
@@ -338,12 +398,17 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
         // Under the agent's lifecycle lock, immediately before the stop: the durable stop evidence.
         beforeStop: async (definition) => { await setState(deps, service, "restarting", { ...before, stoppedDefinition: definition }); },
         replaced: async (definition) => { await setState(deps, service, "restarting", { ...before, replacementDefinition: definition }); },
+        onStep: (step) => { progress.service(service.label, step); },
       });
     } catch (error) {
       result = { ok: false, detail: errorText(error) };
     }
+    if (result.ok) progress.service(service.label, "verifying");
     if (!result.ok && result.skipped === true) {
       // Re-proved under its lifecycle lock: it changed owner, state or definition. Never touched.
+      progress.service(service.label, undefined);
+      agentsDone += 1;
+      progress.count(agentsDone, agentTotal);
       skipped += 1;
       await setState(deps, service, "skipped-changed", { ...(previousPid === undefined ? {} : { previousPid }),
         ...(stopped === true ? { wasRunning: true as const } : {}), detail: boundedDetail(`left untouched: ${result.detail}`) });
@@ -353,6 +418,9 @@ export async function runApplyCutover(deps: ApplyCutoverDeps): Promise<CutoverRe
     const verified = result.ok
       ? await verifyAgent(deps, service.label, result.source, stopStartedMs, previousPid, previousStartId)
       : { ok: false as const, detail: `the restart failed: ${result.detail}` };
+    progress.service(service.label, undefined);
+    agentsDone += 1;
+    progress.count(agentsDone, agentTotal);
     if (!verified.ok) {
       await setState(deps, service, "failed", {
         ...before,
@@ -414,6 +482,17 @@ async function verifyAgent(
     return { ok: false, detail: "the worker was replaced again during verification", newPid: pid };
   }
   return { ok: true, newPid: pid, ...(startId === undefined ? {} : { startId }) };
+}
+
+/** Advisory progress never reaches the decision: a sink that throws is ignored. */
+function guardedProgress(sink: ApplyProgressSink): ApplyProgressSink {
+  const quiet = (body: () => void): void => { try { body(); } catch { /* advisory */ } };
+  return {
+    step: (...args) => { quiet(() => { sink.step(...args); }); },
+    count: (...args) => { quiet(() => { sink.count(...args); }); },
+    runtime: (...args) => { quiet(() => { sink.runtime(...args); }); },
+    service: (...args) => { quiet(() => { sink.service(...args); }); },
+  };
 }
 
 async function setState(deps: ApplyCutoverDeps, service: ApplyPlanService, state: ApplyServiceEntry["state"], extra: Partial<ApplyServiceEntry> = {}): Promise<void> {

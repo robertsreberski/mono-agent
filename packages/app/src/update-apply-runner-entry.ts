@@ -95,11 +95,14 @@ async function authenticatedRun(
     throw error;
   }
   note("authenticated; journal running");
+  // The advisory progress file names this runner attempt (its `running` phase), so a resumed move never shows the last attempt's sub-steps.
+  const attempt = running.phases.length - 1;
+  const progressAttempt = { phase: attempt, at: running.phases[attempt]!.at };
   if (running.handoff !== undefined) {
-    return await moveRun(running.handoff, paths, homeDir, uid, note, async (change) => await mutateApplyJournalLocked(paths, args.operationId, change));
+    return await moveRun(running.handoff, paths, homeDir, uid, note, async (change) => await mutateApplyJournalLocked(paths, args.operationId, change), progressAttempt);
   }
   if (running.plan !== undefined) {
-    return await planRun(running.plan, paths, homeDir, uid, note, async (change) => await mutateApplyJournalLocked(paths, args.operationId, change));
+    return await planRun(running.plan, paths, homeDir, uid, note, async (change) => await mutateApplyJournalLocked(paths, args.operationId, change), progressAttempt);
   }
   // Every operation an admission writes carries its plan; one without (written
   // by an older build) ends deliberately without touching anything.
@@ -134,10 +137,12 @@ async function planRun(
   uid: number,
   note: (message: string) => void,
   mutate: (change: (journal: import("./service/update/apply-journal.js").ApplyJournal) => import("./service/update/apply-journal.js").ApplyJournal) => Promise<import("./service/update/apply-journal.js").ApplyJournal>,
+  progressAttempt: import("./service/update/apply-progress.js").ApplyProgressAttempt,
 ): Promise<number> {
   const [
     { runPlannedApply }, { applyRosterFromInventory }, { createGitRunner, gitChildEnvironment }, { runBoundedProcess },
     { acquireFilesystemLifecycleLock }, { launchdPathsFor }, { collectUpdateInventory, createLaunchctlPrinter }, { defaultInventorySources },
+    { createApplyProgressReporter },
   ] = await Promise.all([
     import("./service/update/apply-build.js"),
     import("./service/update/apply-preflight.js"),
@@ -147,6 +152,7 @@ async function planRun(
     import("./service/launchd/launchd.js"),
     import("./service/update/inventory.js"),
     import("./service/update/host-update.js"),
+    import("./service/update/apply-progress.js"),
   ]);
   const stop = new AbortController();
   const onSignal = (signal: NodeJS.Signals): void => {
@@ -156,6 +162,8 @@ async function planRun(
   const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
   for (const signal of signals) process.on(signal, onSignal);
   const git = createGitRunner(plan.tools.git, gitChildEnvironment({}, homeDir), stop.signal);
+  // Advisory sub-steps beside the journal (the console's progress view); best-effort, never authority.
+  const progress = createApplyProgressReporter(paths, plan.operationId, progressAttempt);
   try {
     const logged = async (change: Parameters<typeof mutate>[0]) => {
       const next = await mutate(change);
@@ -185,7 +193,7 @@ async function planRun(
           return `the service roster could not be re-read completely: ${errorText(error)}`;
         }
       },
-      cutover: async () => await cutoverRun({ plan, paths, homeDir, uid, note, signal: stop.signal, git, mutate: logged }),
+      cutover: async () => await cutoverRun({ plan, paths, homeDir, uid, note, signal: stop.signal, git, mutate: logged, progress }),
       drain: async (label, timeoutMs) => {
         const release = await acquireFilesystemLifecycleLock({ label, paths: launchdPathsFor(label, homeDir) }, { purpose: "lifecycle", waitTimeoutMs: timeoutMs });
         if (release === undefined) return false;
@@ -196,6 +204,8 @@ async function planRun(
     note(`outcome ${final.outcome?.result ?? "none"}`);
     return final.outcome?.result === "succeeded" ? 0 : 1;
   } finally {
+    // Advisory: drop what is pending and never wait for a write in flight (the console stops reading it once the journal ends).
+    progress.close();
     for (const signal of signals) process.off(signal, onSignal);
   }
 }
@@ -212,14 +222,16 @@ async function moveRun(
   uid: number,
   note: (message: string) => void,
   mutate: (change: (journal: import("./service/update/apply-journal.js").ApplyJournal) => import("./service/update/apply-journal.js").ApplyJournal) => Promise<import("./service/update/apply-journal.js").ApplyJournal>,
+  progressAttempt: import("./service/update/apply-progress.js").ApplyProgressAttempt,
 ): Promise<number> {
-  const [{ runHandoff }, { commitHandoff }, { createGitRunner, gitChildEnvironment }, { runBoundedProcess }, { handoffTransferOrder }, { readUpdatePolicy }] = await Promise.all([
+  const [{ runHandoff }, { commitHandoff }, { createGitRunner, gitChildEnvironment }, { runBoundedProcess }, { handoffTransferOrder }, { readUpdatePolicy }, { createApplyProgressReporter }] = await Promise.all([
     import("./service/update/handoff-run.js"),
     import("./service/update/handoff-commit.js"),
     import("./service/update/git.js"),
     import("./service/update/bounded-process.js"),
     import("./service/update/handoff-plan.js"),
     import("./service/update/policy.js"),
+    import("./service/update/apply-progress.js"),
   ]);
   const stop = new AbortController();
   const onSignal = (signal: NodeJS.Signals): void => {
@@ -236,6 +248,7 @@ async function moveRun(
     return next;
   };
   const policy = await readUpdatePolicy(paths);
+  const progress = createApplyProgressReporter(paths, plan.operationId, progressAttempt);
   try {
     const final = await runHandoff({
       paths, record, git, now: () => new Date(), note, signal: stop.signal, mutate: logged,
@@ -256,7 +269,7 @@ async function moveRun(
             incumbentCli: plan.npm.cliPath,
             expectedBuild: { version: build.targetVersion, commit: plan.pins.mainCommit },
           },
-          paths, homeDir, uid, note, signal: stop.signal, git, mutate: logged,
+          paths, homeDir, uid, note, signal: stop.signal, git, mutate: logged, progress,
         });
       },
       commit: async () => await commitHandoff({ paths, operationId: plan.operationId, now: () => new Date(), mode: "runner" }),
@@ -264,6 +277,8 @@ async function moveRun(
     note(`outcome ${final.outcome?.result ?? final.state}`);
     return final.outcome?.result === "succeeded" ? 0 : 1;
   } finally {
+    // Advisory: drop what is pending and never wait for a write in flight (the console stops reading it once the journal ends).
+    progress.close();
     for (const signal of signals) process.off(signal, onSignal);
   }
 }
@@ -298,6 +313,7 @@ async function consoleReplacementDeps(input: {
   readonly ensureManagedRuntime?: import("./service/web/service.js").WebReplacementApplyPolicy["ensureManagedRuntime"];
   readonly verifyUnchanged?: import("./service/update/apply-runner.js").WebReplacementDeps["verifyUnchanged"];
   readonly lifecycleLockWaitMs?: number;
+  readonly progress?: import("./service/update/apply-runner.js").WebReplacementDeps["progress"];
 }): Promise<import("./service/update/apply-runner.js").WebReplacementDeps> {
   const [
     { readProcessIncarnation }, { WEB_LAUNCHD_LABEL, readLaunchdPlistArguments }, { mutateApplyJournalLocked }, { fetchConsoleServedBuild, loadedDefinitionEnvironment, definitionEnvironment },
@@ -351,6 +367,7 @@ async function consoleReplacementDeps(input: {
     ...(input.ensureManagedRuntime === undefined ? {} : { ensureManagedRuntime: input.ensureManagedRuntime }),
     ...(input.verifyUnchanged === undefined ? {} : { verifyUnchanged: input.verifyUnchanged }),
     ...(input.lifecycleLockWaitMs === undefined ? {} : { lifecycleLockWaitMs: input.lifecycleLockWaitMs }),
+    ...(input.progress === undefined ? {} : { progress: input.progress }),
   };
 }
 
@@ -377,6 +394,7 @@ async function cutoverRun(input: {
   readonly signal: AbortSignal;
   readonly git: import("./service/update/git.js").GitRunner;
   readonly mutate: (change: (journal: import("./service/update/apply-journal.js").ApplyJournal) => import("./service/update/apply-journal.js").ApplyJournal) => Promise<import("./service/update/apply-journal.js").ApplyJournal>;
+  readonly progress?: import("./service/update/apply-progress.js").ApplyProgressSink;
 }): Promise<import("./service/update/apply-cutover.js").CutoverResult> {
   const [
     { readProcessIncarnation }, { makeLaunchctlRunner, WEB_LAUNCHD_LABEL }, { probeLaunchdLabelStrict }, { fetchConsoleServedBuild, replaceWebConsole },
@@ -485,9 +503,11 @@ async function cutoverRun(input: {
         ? undefined : "its loaded definition or service record changed since the update planned it");
     },
     lifecycleLockWaitMs: CUTOVER_LIFECYCLE_LOCK_WAIT_MS,
+    ...(input.progress === undefined ? {} : { progress: (step) => { input.progress!.service(WEB_LAUNCHD_LABEL, step); } }),
   });
   return await runApplyCutover({
     plan: move?.plan ?? plan!, expectedBuild, now: () => new Date(), mutate: input.mutate, note, signal: input.signal,
+    ...(input.progress === undefined ? {} : { progress: input.progress }),
     ...(move === undefined ? {} : { notRunningDetail: MOVE_NOT_RUNNING_DETAIL, alwaysStage: true, repairHint: MOVE_REPAIR_HINT }),
     ...lifecycle,
     processStartedAt,
