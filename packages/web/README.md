@@ -2116,4 +2116,7 @@ cost, stored as received. Message, running-card, conversation, project and
 analytics rollups (`message-cost.ts`, read with the message status) count its
 amount while the message is `running`; once the message is terminal and that
 receipt is still its latest, it counts as unknown with the amount known.
-Unmarked rows, including earlier mid-run unknown ones, read as stored.
+Unmarked rows, including earlier mid-run unknown ones, read as stored. Cron
+run detail from the operator `/v1` API never carries the marker: cron records
+a so-far receipt as an unknown total with its amount known, so an older web
+build still decodes that detail.

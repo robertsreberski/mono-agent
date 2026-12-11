@@ -359,9 +359,8 @@ function parseCronOperatorEvent(
         || (event.name !== undefined && typeof event.name !== "string")) fail();
       break;
     case "usage_update": {
-      if (!hasOnlyKeys(event, ["type", "model", "provisional", "cumulativeUsd", "knownCostUsd", "tokens", "metadata"])
+      if (!hasOnlyKeys(event, ["type", "model", "cumulativeUsd", "knownCostUsd", "tokens", "metadata"])
         || (event.model !== undefined && typeof event.model !== "string")
-        || (event.provisional !== undefined && event.provisional !== true)
         || (event.cumulativeUsd !== null && !optionalFiniteNumber(event.cumulativeUsd, true))
         || !optionalFiniteNumber(event.knownCostUsd, true)
         || (typeof event.cumulativeUsd === "number" && event.knownCostUsd !== undefined && event.knownCostUsd !== event.cumulativeUsd)) fail();

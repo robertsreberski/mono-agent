@@ -89,7 +89,9 @@ input counters available. Incomplete pairs are not silently treated as zero;
 all-unknown aggregates remain null. First-request costs and their coverage are
 separate from run costs. Only the last `cost_accumulated.cumulativeUsd` snapshot
 is used for cumulative run accounting; it is never substituted for a missing
-first-request cost. The existing all-request and compaction outputs remain.
+first-request cost. When that last snapshot is a `provisional` "so far"
+receipt (the run ended without a final one), the run cost is unknown and does
+not count toward priced coverage. The existing all-request and compaction outputs remain.
 
 ## Measurement gates
 

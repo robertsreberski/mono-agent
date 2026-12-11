@@ -502,7 +502,7 @@ export async function openCronControlStore(
         // Ignore any later stream activity without even serializing it, so a
         // responder that settles late cannot mutate or leak into that record.
         if (!MUTABLE_RUN_STATUSES.has(row.status)) return;
-        const encoded = JSON.stringify(event);
+        const encoded = JSON.stringify(cronRecordedEvent(event));
         const bytes = Buffer.byteLength(encoded, "utf8");
         if (
           bytes > MAX_EVENT_BYTES
@@ -1141,6 +1141,22 @@ function operatorRunPage(rows: readonly RunRow[], limit: number): CronOperatorRu
 
 function encodeRunCursor(row: RunRow): string {
   return encodeCursor({ orderedAt: row.ordered_at, sequence: row.sequence, runId: row.run_id });
+}
+
+/**
+ * The cron run record is a diagnostic `/v1` projection whose strict wire
+ * allowlist predates the `provisional` "so far" marker. Record a so-far
+ * receipt in that older shape: an explicit unknown total with its amount kept
+ * as the known floor. A running run's detail then shows the floor, and a run
+ * that settles without a final receipt already reads correctly; a later final
+ * receipt is recorded unchanged.
+ */
+function cronRecordedEvent(event: AgentStreamEvent): AgentStreamEvent {
+  if (event.type !== "usage_update" || event.provisional !== true) return event;
+  const { provisional: _provisional, cumulativeUsd, knownCostUsd, ...rest } = event;
+  const known = typeof cumulativeUsd === "number" ? cumulativeUsd : knownCostUsd;
+  if (cumulativeUsd === undefined) return { ...rest, ...(known === undefined ? {} : { knownCostUsd: known }) };
+  return { ...rest, cumulativeUsd: null, ...(known === undefined ? {} : { knownCostUsd: known }) };
 }
 
 function operatorRunDetail(database: DatabaseSync, row: RunRow): CronOperatorRunDetail {

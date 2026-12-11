@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MAX_AGENT_REPLY_PARTS,
   MAX_CRON_OPERATOR_SUMMARY_REPLY_PART_OUTCOMES,
+  parseCronOperatorRunDetail,
   parseCronOperatorRunPage,
   type AgentStreamEvent,
 } from "@mono-agent/contracts";
@@ -772,6 +773,64 @@ describe("cron control store", () => {
     expect(projected).not.toHaveProperty("text");
     expect(JSON.stringify(projected)).not.toContain(lateSensitive);
     expect(lateEventSerialized).toBe(false);
+  });
+
+  it("records so-far cost receipts in the previous cron wire shape, never with the provisional marker", async () => {
+    const { store } = await fixture();
+    const firing = store.allocateFiring({
+      jobId: "priced-digest",
+      scheduledAt: "2026-08-14T10:00:00.000Z",
+      observedAt: "2026-08-14T10:00:00.000Z",
+      trigger: "scheduled",
+    });
+    store.markStarted(firing, firing.orderedAt);
+    store.appendEvent(firing, { type: "usage_update", model: "provider:model", provisional: true, cumulativeUsd: 0.4 });
+    store.appendEvent(firing, { type: "usage_update", provisional: true, cumulativeUsd: null, knownCostUsd: 0.5 });
+    store.appendEvent(firing, { type: "usage_update", provisional: true, cumulativeUsd: 0.6, knownCostUsd: 0.6 });
+    const running = store.getRun(firing.runId)!;
+    store.recordResult({
+      kind: "cancelled",
+      cronRunId: firing.runId,
+      jobId: firing.jobId,
+      scheduledAt: firing.scheduledAt,
+      orderedAt: firing.orderedAt,
+      sequence: firing.sequence,
+      trigger: firing.trigger,
+      startedAt: firing.orderedAt,
+      completedAt: firing.orderedAt,
+      error: "cancelled before the final receipt",
+    });
+    const settled = store.getRun(firing.runId)!;
+
+    const expected = [
+      { type: "usage_update", model: "provider:model", cumulativeUsd: null, knownCostUsd: 0.4 },
+      { type: "usage_update", cumulativeUsd: null, knownCostUsd: 0.5 },
+      { type: "usage_update", cumulativeUsd: null, knownCostUsd: 0.6 },
+    ];
+    for (const detail of [running, settled]) {
+      expect(detail.events).toEqual(expected);
+      expect(JSON.stringify(detail)).not.toContain("provisional");
+      // The previous build's strict `/v1` usage_update allowlist.
+      for (const event of detail.events as unknown as Array<Record<string, unknown>>) {
+        expect(Object.keys(event).every((key) =>
+          ["type", "model", "cumulativeUsd", "knownCostUsd", "tokens", "metadata"].includes(key))).toBe(true);
+      }
+      expect(parseCronOperatorRunDetail(detail).events).toEqual(expected);
+    }
+  });
+
+  it("records a final cost receipt unchanged", async () => {
+    const { store } = await fixture();
+    const firing = store.allocateFiring({
+      jobId: "final-receipt",
+      scheduledAt: "2026-08-14T10:00:00.000Z",
+      observedAt: "2026-08-14T10:00:00.000Z",
+      trigger: "scheduled",
+    });
+    store.markStarted(firing, firing.orderedAt);
+    const final = { type: "usage_update", model: "provider:model", cumulativeUsd: 0.7, tokens: { input: 10, output: 2, cacheRead: 0, cacheCreation: 0 } } as const;
+    store.appendEvent(firing, final);
+    expect(parseCronOperatorRunDetail(store.getRun(firing.runId)!).events).toEqual([final]);
   });
 
   it("allocates one durable sequence and immutable orderedAt for every visible firing state", async () => {

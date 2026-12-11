@@ -152,7 +152,10 @@ field does not introduce a new capability or change conversation history.
 from inclusive billed token totals. `usage_update.provisional: true` marks a
 running turn's "so far" receipt: its cost is current while the turn runs, and
 a turn that ends with it as its latest receipt reads it as an explicit unknown
-with the amount known. A receipt without the marker reads as before. Manual accounting may retain a bounded
+with the amount known. A receipt without the marker reads as before. The cron
+operator run detail wire never carries the marker: cron records a so-far
+receipt as `cumulativeUsd: null` with the amount as `knownCostUsd`, so the
+`/v1` cron allowlist stays unchanged for older consoles. Manual accounting may retain a bounded
 `providerInvoked` boolean so clients distinguish local non-dispatch from a
 measured free provider response.
 
