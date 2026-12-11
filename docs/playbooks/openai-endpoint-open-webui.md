@@ -46,7 +46,10 @@ All three are `config` coverage — no code required.
 ```
 
 :::caution
-Binding to a non-loopback host (`0.0.0.0`) requires both `allowNonLoopback: true` and `MONO_AGENT_OPENAI_API_KEY` — validation and startup refuse the configuration if either guard is missing. Clients send the key as an `Authorization: Bearer ...` header.
+Binding to a non-loopback host (`0.0.0.0`) requires both `allowNonLoopback: true` and `MONO_AGENT_OPENAI_API_KEY` — validation and startup refuse the configuration if either guard is missing. Clients send the key as an `Authorization: Bearer ...` header. You can provide
+it in the effective start environment or in the selected owner-only `.env`.
+The Console needs a verifiable durable bearer before it opens access to other
+machines.
 :::
 
 Create an owner-only `.env` in the invocation folder (`chmod 600 .env`) and add:

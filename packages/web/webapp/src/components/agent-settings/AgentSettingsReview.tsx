@@ -1,4 +1,4 @@
-import { SETTINGS_V2_FIELDS, type SettingsV2Issue, type SettingsV2Value } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { SETTINGS_V2_FIELDS, isSettingsV2Listener, type SettingsV2Issue, type SettingsV2Value } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { ChannelTokenStartWarning, ExpandedDiff, SandboxSummary, SettingsEffects, expandedLabels, expandedTitles, expandedIssueText } from "./ExpandedSettings";
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
@@ -127,10 +127,11 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
   const clearsHoldOnly = reconciliation?.choice === "keep-disabled" && extended?.clearWithoutConfig === true;
   const channelSnapshot = reconciliation === undefined ? undefined : editor.groups.find(({ group }) => group === reconciliation.card);
   const setup = channelSnapshot?.channelSetup;
+  const listenerReconcile = reconciliation !== undefined && isSettingsV2Listener(reconciliation.card);
   const storedToken = setup?.bot === "stored" || setup?.app === "stored";
   const activation = channelSnapshot?.fields.find(({ id }) => id === `${reconciliation?.card}.enabled`);
   const staysOnWithoutTokens = clearsHoldOnly && setup?.confirmStoredTokens === false && activation?.saved.state === "value" && activation.saved.value === true;
-  const title = reconcileSetup ? confirmsStored ? "Confirm stored tokens" : clearsHoldOnly ? "Clear token setup hold" : "Finish token setup" : undo ? "Undo the last console save" : result?.kind === "no-op" ? "Nothing to save" : `Review ${changeCount} ${changeCount === 1 ? "change" : "changes"}`;
+  const title = reconcileSetup ? listenerReconcile ? confirmsStored ? "Confirm stored bearer" : "Keep listener disabled" : confirmsStored ? "Confirm stored tokens" : clearsHoldOnly ? "Clear token setup hold" : "Finish token setup" : undo ? "Undo the last console save" : result?.kind === "no-op" ? "Nothing to save" : `Review ${changeCount} ${changeCount === 1 ? "change" : "changes"}`;
   const back = () => {
     editor.closeReview();
     const first = result?.issues.find((issue) => issue.field !== undefined);
@@ -154,7 +155,11 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
           {result?.kind === "no-op" && <p>Your edits match the saved configuration. The last save and its Undo are unchanged.</p>}
           {result?.kind === "blocked" && <div role="alert" className="cap-blocked"><strong className="cap-error">{issueCount} {issueCount === 1 ? "issue" : "issues"} to fix. Nothing was saved.</strong>
             <ul>{result.issues.map((issue, i) => <li key={i}>{issue.field && <button className="cap-revert" type="button" onClick={() => { editor.closeReview(); onIssue(issue); }}>
-              {issueLabel(issue.field, issue.row)}</button>} <span>{issueText(issue, issue.field === undefined ? undefined : ref(issue.field))}</span></li>)}{editor.expandedIssues.map((issue, i) => <li key={`expanded-${i}`}>{issue.field && <button className="cap-revert" type="button" onClick={() => { editor.closeReview(); onExpandedIssue?.(issue); }}>{expandedLabels[issue.field]}</button>} {expandedIssueText[issue.code]}</li>)}</ul></div>}
+              {issueLabel(issue.field, issue.row)}</button>} <span>{issueText(issue, issue.field === undefined ? undefined : ref(issue.field))}</span></li>)}{editor.expandedIssues.map((issue, i) => <li key={`expanded-${i}`}>{issue.field && <button className="cap-revert" type="button" onClick={() => { editor.closeReview(); onExpandedIssue?.(issue); }}>{expandedLabels[issue.field]}</button>} {issue.code === "invalid-value" && issue.field !== undefined && isSettingsV2Listener(SETTINGS_V2_FIELDS[issue.field][0]) && issue.field.endsWith(".host")
+                ? undo ? "Legacy hostnames can’t be restored from the console. Set the hostname in the agent folder." : "Enter a numeric IPv4 or IPv6 address."
+                : issue.code === "invalid-value" && issue.field !== undefined && isSettingsV2Listener(SETTINGS_V2_FIELDS[issue.field][0]) && issue.field.endsWith(".allowNonLoopback")
+                  ? "An enabled listener at another address needs permission to connect. Choose This machine only or turn the listener off to keep other machines out."
+                  : expandedIssueText[issue.code]}</li>)}</ul></div>}
           {result?.kind === "ready" && <p className="sr-only" role="status">Review ready{result.warnings.length ? `, ${result.warnings.length} warnings` : ""}. {undo ? "" : canRestart ? "Save only or Save and restart." : "Save only. Applies on next start."}</p>}
           {result?.kind === "ready" && extended && <>
             <SettingsEffects label={label} effects={extended.effects} changes={extended.changes} undo={undo} basic={{ model: result.warnings.map((warning) => {
@@ -187,12 +192,13 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
             <dl className="cap-undo-facts"><dt>Restored</dt><dd>Every setting that save changed</dd><dt>Not changed</dt><dd>Credentials and environment files</dd><dt>Afterwards</dt><dd>Undo is used up until the next console save</dd></dl>
             <p className="sheet-footnote">Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. If the file has changed since that save, Undo is refused and nothing is written.</p>
           </> : reconcileSetup ? <>
-            <p className="sheet-footnote">{clearsHoldOnly
+            <p className="sheet-footnote">{listenerReconcile ? "This clears the bearer setup hold without writing a bearer. Check in the agent folder that the stored value is the one you intend to use."
+              : clearsHoldOnly
               ? "This clears the setup hold only. Activation is set by the environment and will not change. No tokens are saved."
               : confirmsStored ? "Activation is set by the environment. Confirming clears the setup hold without changing config or tokens."
                 : "Confirming saves the activation shown above and clears the setup hold. It never writes tokens."}
-              {(!clearsHoldOnly || storedToken) && " Check in the agent folder that the stored tokens are the ones you intend to use. Presence alone can’t confirm which values were saved."} Nothing is sent or started.</p>
-            {staysOnWithoutTokens && activation?.environment && <p className="sheet-footnote"><ChannelTokenStartWarning channel={reconciliation.card} environment={activation.environment} canClear /></p>}
+              {!listenerReconcile && (!clearsHoldOnly || storedToken) && " Check in the agent folder that the stored tokens are the ones you intend to use. Presence alone can’t confirm which values were saved."} Nothing is sent or started.</p>
+            {staysOnWithoutTokens && activation?.environment && (reconciliation.card === "slack" || reconciliation.card === "telegram") && <p className="sheet-footnote"><ChannelTokenStartWarning channel={reconciliation.card} environment={activation.environment} canClear /></p>}
           </> : <>
             {editorGroups.map((group) => {
               const ids: readonly FieldIdV1[] = [...group.fields, ...("advanced" in group ? group.advanced.fields : [])];
@@ -206,12 +212,12 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
                 </div>
               </div>)}</section>;
             })}
-            <p className="sheet-footnote">Saving writes these changes to {label}'s config file and keeps every other setting. Formatting may change, and required ignore entries may be added. Stored keys and sign-ins are not part of Save or Undo. Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. Undo restores the file exactly as it was before this save, until the next console save. {extended?.changes.some(({ field }) => field.startsWith("telegram.") || field.startsWith("slack.")) && "Nothing is sent, opened or run to check channel settings."}</p>
+            <p className="sheet-footnote">Saving writes these changes to {label}'s config file and keeps every other setting. Formatting may change, and required ignore entries may be added. Stored keys and sign-ins are not part of Save or Undo. Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. Undo restores the file exactly as it was before this save, until the next console save. {extended?.changes.some(({ field }) => field.startsWith("webhook.") || field.startsWith("openaiApi.")) ? "Nothing is sent, opened or run to check these settings: no test message, no listener, no job." : extended?.changes.some(({ field }) => field.startsWith("telegram.") || field.startsWith("slack.")) && "Nothing is sent, opened or run to check channel settings."}</p>
           </>)}
         </div>
         {receipt !== undefined && compound !== undefined && <p id="cap-restart-cost" className={`cap-restart-cost${canRestart ? " is-warning" : ""}`}>
           {canRestart ? <><strong>Save &amp; restart interrupts work in progress.</strong> {runningCount === undefined ? "Running conversations" : `About ${runningCount} running ${runningCount === 1 ? "conversation" : "conversations"}`}, and any jobs and monitors, will stop. Save only applies on next start. If {label} does not come back after Save &amp; restart, nothing is undone automatically; the console offers Undo &amp; restart.</>
-            : <><strong>Applies on next start.</strong> {extended?.restartUnavailable === "credential-setup-unfinished" ? extended.restartChannel ? `Restart isn’t offered while ${expandedTitles[extended.restartChannel]} token setup is unfinished.` : "Restart isn’t offered while token setup is unfinished. Check Capabilities or use the owner terminal." : extended?.restartUnavailable !== undefined ? `${extended.restartUnavailable === "mcp-binding-changed" ? "The MCP file" : extended.restartUnavailable === "prompt-binding-changed" ? "A prompt file" : "The browser executable"} binding changed. Use Save only; the console cannot verify a combined restart and recovery for this change.` : decision?.available === false ? eligibilityCopy(decision.reason, label) : "Checking restart availability…"}</>}
+            : <><strong>Applies on next start.</strong> {extended?.restartUnavailable === "credential-setup-unfinished" ? extended.restartChannel ? `Restart isn’t offered while ${expandedTitles[extended.restartChannel]} ${isSettingsV2Listener(extended.restartChannel) ? "bearer" : "token"} setup is unfinished.` : "Restart isn’t offered while token setup is unfinished. Check Capabilities or use the owner terminal." : extended?.restartUnavailable !== undefined ? `${extended.restartUnavailable === "mcp-binding-changed" ? "The MCP file" : extended.restartUnavailable === "prompt-binding-changed" ? "A prompt file" : "The browser executable"} binding changed. Use Save only; the console cannot verify a combined restart and recovery for this change.` : decision?.available === false ? eligibilityCopy(decision.reason, label) : "Checking restart availability…"}</>}
         </p>}
         <footer className={`cap-review-actions${canRestart ? " has-restart" : ""}`}><button className={`settings-button${result?.kind === "blocked" || result?.kind === "no-op" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
           {result?.kind === "blocked" ? null : review.mode === "stale" ? <button className="settings-button is-primary" type="button" onClick={editor.refresh}>Refresh settings</button>

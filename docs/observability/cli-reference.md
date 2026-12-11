@@ -927,6 +927,15 @@ automatic migration; never use it merely to make a RED audit green. See the
 
 Starts the agent. Without `--foreground`, it registers a launchd service on macOS or a systemd user service on Linux, prints the instance info, and returns. A healthy Linux service is preserved by another `start`; use `restart` to apply changed inputs. Both foreground and background modes refuse to start unless a valid `mono-agent.config.json` is present in the folder.
 
+An unconfirmed Webhook or OpenAI-compatible API bearer write holds `restart`.
+While that write is unconfirmed, managed `start` only proceeds if launchd or
+systemd confirms a cold service: not loaded and not running. A loaded service with no running worker, or a
+service whose state cannot be confirmed, is held with exit code `1`. Reconcile
+with [`mono-agent reconcile-credentials`](#reconcile-credentials) or run
+`mono-agent stop` first to unload the service. On a cold start, or when starting
+in the foreground, the pending bearer write refuses only that listener’s
+non-loopback bind; the other channels can still start.
+
 Managed start also installs a no-`KeepAlive` recovery helper with `RunAtLoad`
 for login recovery and a recurring hourly `StartCalendarInterval`. Its minute is
 the unsigned big-endian first four SHA-256 bytes of the canonical main label,
@@ -1010,6 +1019,12 @@ When config owns activation, **Finish setup** enables the channel only when the
 stored tokens and explicit audience are valid; **Keep disabled** saves the channel
 off. Neither option rewrites tokens or starts the agent. Run this command from
 the same directory used to start the agent, even when `--config` points elsewhere.
+
+Use `--card webhook` or `--card openai-api` for an unconfirmed listener bearer.
+**Confirm stored bearer** clears the hold without changing activation. **Keep
+disabled** saves the listener off if the config owns activation; if the
+environment owns activation, turn it off there first. Reconciliation never
+writes a bearer or requests a restart.
 
 When the selected dotenv owns activation:
 

@@ -1,3 +1,5 @@
+import { CREDENTIAL_CARDS, CREDENTIAL_LISTENERS_HEADER } from "@mono-agent/channel-operator/client";
+import type { Express, Request as ExpressRequest, Response as ExpressResponse } from "express";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { WebService } from "../service.js";
@@ -63,4 +65,33 @@ it("checks full identity before dispatch and treats a generation change during s
     release(Response.json({ card: input.card, process: identity, outcome: "saved" }));
     await expect(work).rejects.toMatchObject({ code: "credential_outcome_unknown" });
   } finally { await service.stop(); await rm(root, { recursive: true, force: true }); }
+});
+
+it("scopes the Web proxy’s new bearer card on both read and save without any socket", async () => {
+  const process = { pid: 42, startedAt: "2030-01-02T00:00:00.000Z" }, fence = "12345678-1234-1234-1234-123456789012";
+  const snapshot = { version: 1, process, fence, cards: CREDENTIAL_CARDS.map((id) => ({ id, available: true, configReady: false, configPending: false, reason: "ready",
+    fields: (id === "telegram" ? ["bot"] : id === "slack" ? ["bot", "app"] : ["webhook", "openai-api", "a2a"].includes(id) ? ["bearer"] : ["credential"]).map((id) => ({ id, state: "not-set" })),
+  })) };
+  const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => Response.json(snapshot));
+  const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", fetchImpl });
+  const credentials = vi.fn(async (_source: string, operation: string, _input: unknown, listeners: boolean) => operation === "read"
+    ? client.credentials("read", undefined, listeners) : { card: "webhook", process, outcome: "saved" });
+  let get: (req: ExpressRequest, res: ExpressResponse) => void = () => { throw new Error("Missing GET"); };
+  let save = get;
+  const app = { use: vi.fn(), get: (_path: string, handler: typeof get) => { get = handler; },
+    post: (path: string, _origin: unknown, _encoding: unknown, _parser: unknown, handler: typeof get) => { if (path.endsWith("/save")) save = handler; },
+  } as unknown as Express;
+  registerCredentialRoutes(app, { credentials } as unknown as WebService, new Set(), () => undefined);
+  const req = (listeners: boolean) => ({ params: { id: "atlas" }, get: (header: string) => header === CREDENTIAL_LISTENERS_HEADER && listeners ? "1" : undefined,
+    body: { card: "webhook", process, fence, mode: "tokens-only", confirmed: true, fields: { bearer: "fictional-webhook-bearer" } },
+  }) as unknown as ExpressRequest;
+  for (const listeners of [false, true]) {
+    const result = await new Promise<typeof snapshot>((resolve) => get(req(listeners), { json: resolve, vary: vi.fn() } as unknown as ExpressResponse));
+    expect(result.cards.some(({ id }) => id === "webhook")).toBe(listeners);
+    expect(new Headers(fetchImpl.mock.calls.at(-1)?.[1]?.headers).get(CREDENTIAL_LISTENERS_HEADER)).toBe(listeners ? "1" : null);
+  }
+  const status = vi.fn(() => ({ json: vi.fn() }));
+  save(req(false), { status, vary: vi.fn(), json: vi.fn() } as unknown as ExpressResponse);
+  expect(status).toHaveBeenCalledWith(400);
+  expect(credentials).toHaveBeenCalledTimes(2);
 });

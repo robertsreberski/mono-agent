@@ -29,7 +29,7 @@ const reasonCopy: Record<Extract<SettingsRecovery, { status: "unavailable" }>["r
   backup_invalid: "The backup could not be verified.",
   backup_changed: "The backup changed after the save.",
   credential_setup_unfinished: "Token setup is unfinished. Use mono-agent reconcile-credentials in the owner terminal before restoring settings.",
-  prior_invalid: "The previous settings did not pass the guarded restore checks.",
+  prior_invalid: "The previous settings did not pass the guarded restore checks. A legacy listener hostname must be set in the agent folder, not restored here.",
   hold_expired: "The Console recovery window has expired.",
   review_expired: "The restore review expired. Review it again before confirming.",
   already_used: "The recovery slot was already used, or the agent loaded the saved settings.",
@@ -71,7 +71,17 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
     for (const effect of review.effects) {
       const message = effect.code === "ollama-credential-required" && effect.strict === true
         ? "Web search is unavailable until a key is bound." : SETTINGS_V2_EFFECT_TEXT[effect.code];
-      const detail = effect.channel === undefined ? "" : ` ${effect.channel === "slack" ? "Slack" : "Telegram"}.${effect.label && effect.before && effect.after ? ` Default channel: ${effect.before} → ${effect.after}.` : ""}`;
+      const channels = { telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API" } as const;
+      const address = effect.address === undefined ? "" : ` Address: ${effect.address}.`;
+      const port = effect.port === undefined ? "" : ` Port: ${effect.port === 0 ? "Automatic" : effect.port}.`;
+      const transition = effect.before && effect.after ? ` ${effect.label ? "Default channel: " : ""}${effect.before} → ${effect.after}.` : "";
+      const retention = effect.retention;
+      const units = (ms: number) => ms % 60_000 === 0 ? `${ms / 60_000} min` : ms % 1000 === 0 ? `${ms / 1000} sec` : `${ms} ms`;
+      const limits = retention === undefined ? "" : ` ${units(retention.afterMs)} · ${retention.afterCount} requests instead of ${units(retention.beforeMs)} · ${retention.beforeCount} requests.`;
+      const watchdog = effect.pollWatchdog ?? effect.runLimit;
+      const watchdogDuration = (ms: number) => ms === 0 ? (effect.pollWatchdog === undefined ? "No limit" : "Off") : units(ms);
+      const watchdogTransition = watchdog === undefined ? "" : ` ${watchdogDuration(watchdog.beforeMs)} → ${watchdogDuration(watchdog.afterMs)}.`;
+      const detail = effect.channel === undefined ? "" : ` ${channels[effect.channel]}.${address}${port}${transition}${limits}${watchdogTransition}`;
       terminal.output(`- ${message}${detail}${effect.order ? ` Order: ${effect.order.map(settingsV2WebBackendLabel).join(" → ")}.` : ""}${effect.count === undefined ? "" : ` (${effect.count} ${effect.count === 1 ? "folder" : "folders"})`}\n`);
     }
   }

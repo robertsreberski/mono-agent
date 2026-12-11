@@ -9,7 +9,7 @@ import {
 
 import { parseSettingsV2Group, parseSettingsV2PreviewInput, parseSettingsV2Preview, parseSettingsV2SaveInput, parseSettingsV2Saved,
   parseSettingsV2RestartInput, parseSettingsV2RestartResult, parseSettingsV2Snapshot, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES,
-  SETTINGS_V2_FIELDS, type SettingsV2Service,
+  SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2WatchdogView, type SettingsV2Service,
 } from "../agent-settings-v2.js";
 
 export function registerAgentSettingsRoutes(app: Express, basePath: string, service?: AgentSettingsService): void {
@@ -98,6 +98,8 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
     if (service === undefined || !service.groups.length || (operation === "save-and-restart" && !service.saveAndRestart)) {
       fail(res, new AgentSettingsError("agent_settings_unsupported")); return;
     }
+    const reportWatchdog = req.get(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER) === "1";
+    if (operation === "read" || operation === "preview") res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER);
     const abort = new AbortController();
     const closed = () => abort.abort();
     let run;
@@ -105,15 +107,16 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
       if (operation === "read") {
         const group = parseSettingsV2Group(req.params.group);
         if (!service.groups.includes(group)) { fail(res, new AgentSettingsError("agent_settings_unsupported")); return; }
-        run = () => service.read(group).then(parseSettingsV2Snapshot);
+        run = () => service.read(group).then(parseSettingsV2Snapshot).then((view) => settingsV2WatchdogView(view, reportWatchdog));
       } else if (operation === "preview") {
         const input = parseSettingsV2PreviewInput(req.body);
         const intent = input.intent;
         if (intent.kind === "edit" && intent.edits.some(({ field }) => !service.groups.includes(SETTINGS_V2_FIELDS[field][0]))
+            || intent.kind === "credential-reconcile" && !service.groups.includes(intent.card)
             || intent.kind === "subagents-enable" && !(service.groups.includes("delegation") && service.groups.includes("tools"))) {
           fail(res, new AgentSettingsError("agent_settings_unsupported")); return;
         }
-        run = () => service.preview(input).then(parseSettingsV2Preview);
+        run = () => service.preview(input).then(parseSettingsV2Preview).then((view) => settingsV2WatchdogView(view, reportWatchdog));
       } else if (operation === "save") {
         const input = parseSettingsV2SaveInput(req.body);
         run = () => service.save(input).then(parseSettingsV2Saved);

@@ -49,17 +49,24 @@ export async function loadOpenAIApiAdapterConfig(
   input: LoadOpenAIApiAdapterConfigInput,
 ): Promise<OpenAIApiAdapterConfig> {
   const json = input.json ?? (input.jsonPath === undefined ? {} : (await readSettingsJson(input.jsonPath)).json);
-  const env = layerOpenAIApiJsonOntoEnv(json, input.env);
+  const config = parseOpenAIApiListenerConfig(json, input.env);
+  const { enabled, host, allowNonLoopback, apiKey } = config;
+  if (enabled && !isLoopbackHost(host) && !allowNonLoopback) {
+    throw invalidConfig("MONO_AGENT_OPENAI_API_ALLOW_NON_LOOPBACK must be true when the enabled OpenAI API binds a non-loopback host.", { listenerBind: "non-loopback-disabled" });
+  }
+  if (enabled && !isLoopbackHost(host) && apiKey === undefined) {
+    throw invalidConfig("MONO_AGENT_OPENAI_API_KEY is required when the enabled OpenAI API binds a non-loopback host.", { listenerBind: "bearer-required" });
+  }
+  return config;
+}
+
+/** Parse exactly the adapter’s listener settings without binding. */
+export function parseOpenAIApiListenerConfig(json: SettingsJson, source: Record<string, string | undefined>): OpenAIApiAdapterConfig {
+  const env = layerOpenAIApiJsonOntoEnv(json, source);
   const apiKey = normalizeOptionalString(env.MONO_AGENT_OPENAI_API_KEY);
   const enabled = readBoolean(env.MONO_AGENT_OPENAI_API_ENABLED, "MONO_AGENT_OPENAI_API_ENABLED", DEFAULT_ENABLED, invalidConfig);
   const host = readString(env.MONO_AGENT_OPENAI_API_HOST, DEFAULT_HOST);
   const allowNonLoopback = readBoolean(env.MONO_AGENT_OPENAI_API_ALLOW_NON_LOOPBACK, "MONO_AGENT_OPENAI_API_ALLOW_NON_LOOPBACK", false, invalidConfig);
-  if (enabled && !isLoopbackHost(host) && !allowNonLoopback) {
-    throw invalidConfig("MONO_AGENT_OPENAI_API_ALLOW_NON_LOOPBACK must be true when the enabled OpenAI API binds a non-loopback host.", { host });
-  }
-  if (enabled && !isLoopbackHost(host) && apiKey === undefined) {
-    throw invalidConfig("MONO_AGENT_OPENAI_API_KEY is required when the enabled OpenAI API binds a non-loopback host.", { host });
-  }
   return {
     enabled,
     host,

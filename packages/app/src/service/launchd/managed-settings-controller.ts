@@ -1,3 +1,4 @@
+import { listenerGroups, listenerSectionChanged } from "../../setup/settings-listener-policy.js";
 import { readLoadedTriggerProof } from "../background/loaded-trigger-proof.js";
 import { captureSettingsTriggerInputs, captureTriggerInputFingerprint } from "../../setup/settings-trigger-inputs.js";
 import { hasCredentialFence } from "../../setup/channel-credential-fence.js";
@@ -396,7 +397,8 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         assertBackgroundInputVersionsUnchanged(durable.inputVersions);
         const full = assessment.inverse.kind === "reviewed" ? assessment.inverse.effects : [];
         const effects = full.filter(({ channel }) => channel === undefined || groups.includes(channel));
-        if (effects.length !== full.length && !effects.some(({ code }) => code === "other-config-restored")) effects.push({ code: "other-config-restored" });
+        if ((effects.length !== full.length || version === 2 && listenerGroups.some((group) => !groups.includes(group)
+          && listenerSectionChanged(group, inputs.active, inputs.priorJson))) && !effects.some(({ code }) => code === "other-config-restored")) effects.push({ code: "other-config-restored" });
         const expires = now() + REVIEW_MS;
         return { status: "ready", receipt: `${expires}.${token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups])}`,
           expiresAt: new Date(expires).toISOString(), savedAt: current.save.savedAt,

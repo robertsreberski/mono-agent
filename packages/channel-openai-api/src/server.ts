@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 
 import {
@@ -131,6 +132,8 @@ export interface OpenAIApiAdapterStartResult {
   readonly chatCompletionsUrl: string;
   readonly host: string;
   readonly port: number;
+  /** Verified socket evidence, distinct from the intended host and advertised URLs. */
+  readonly binding?: { readonly address: string; readonly port: number; readonly bearerRequired: boolean };
   stop(): Promise<void>;
 }
 
@@ -191,6 +194,7 @@ const UNSUPPORTED_SAMPLING_WARNING_KIND = "openai_api_sampling_parameters_ignore
 
 export async function startOpenAIApiAdapter(
   options: OpenAIApiAdapterOptions,
+  createHttpServer: typeof createServer = createServer,
 ): Promise<OpenAIApiAdapterStartResult> {
   validateOptions(options);
   const host = normalizeHostForBind(options.host ?? DEFAULT_HOST);
@@ -203,18 +207,23 @@ export async function startOpenAIApiAdapter(
     new OpenAIApiAdapterError(
       "unsafe_host",
       "OpenAI API adapter refuses to bind a non-loopback host unless allowNonLoopback is true.",
-      { host: boundHost },
+      { host: boundHost, listenerBind: "non-loopback-disabled" },
     ));
   if (!isLoopbackHost(host) && apiKey === undefined) {
     throw new OpenAIApiAdapterError(
       "missing_required_config",
       "OpenAI API adapter requires an API key for every non-loopback bind.",
-      { host },
+      { host, listenerBind: "bearer-required" },
     );
   }
 
   const app = express();
-  const server = createServer(app);
+  // No Express parser, route or responder may run before the actual socket is vetted.
+  let admitted = false;
+  const server = createHttpServer((req, res) => {
+    if (admitted) app(req, res);
+    else { res.writeHead(503, { Connection: "close" }); res.end(); }
+  });
   const activeRequests = new Set<AbortController>();
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
@@ -273,6 +282,9 @@ export async function startOpenAIApiAdapter(
       new OpenAIApiAdapterError("start_failed", "OpenAI API adapter failed to listen.", { reason }),
     noAddress: () =>
       new OpenAIApiAdapterError("start_failed", "OpenAI API adapter did not receive a TCP address."),
+  }).catch(async (error: unknown) => {
+    if (server.listening) await closeServerBounded(server);
+    throw error;
   });
   const boundPort = address.port;
 
@@ -347,13 +359,17 @@ export async function startOpenAIApiAdapter(
     activeRequests.clear();
   }
 
+  if (isIP(address.address) === 0 || !Number.isInteger(boundPort) || boundPort < 1 || boundPort > 65535 || port !== 0 && port !== boundPort) {
+    await closeRejectedServer();
+    throw new OpenAIApiAdapterError("start_failed", "Listener did not report the expected TCP socket.");
+  }
   const boundNonLoopback = !isLoopbackHost(address.address);
   if (boundNonLoopback && options.allowNonLoopback !== true) {
     await closeRejectedServer();
     throw new OpenAIApiAdapterError(
       "unsafe_host",
       "OpenAI API adapter resolved a loopback host to a non-loopback bind address.",
-      { host, boundAddress: address.address },
+      { host, boundAddress: address.address, listenerBind: "non-loopback-disabled" },
     );
   }
   if (boundNonLoopback && apiKey === undefined) {
@@ -361,7 +377,7 @@ export async function startOpenAIApiAdapter(
     throw new OpenAIApiAdapterError(
       "missing_required_config",
       "OpenAI API adapter requires an API key when the actual bound address is non-loopback.",
-      { host, boundAddress: address.address },
+      { host, boundAddress: address.address, listenerBind: "bearer-required" },
     );
   }
 
@@ -369,6 +385,7 @@ export async function startOpenAIApiAdapter(
   const url = origins[0] ?? `http://${hostForUrl(host)}:${boundPort}`;
   const baseUrls = origins.map((origin) => `${origin}${basePath}`);
 
+  admitted = true;
   return {
     url,
     baseUrl: `${url}${basePath}`,
@@ -377,6 +394,7 @@ export async function startOpenAIApiAdapter(
     chatCompletionsUrl: `${url}${chatCompletionsPath}`,
     host,
     port: boundPort,
+    binding: { address: address.address, port: boundPort, bearerRequired: apiKey !== undefined },
     stop() {
       stopPromise ??= (async () => {
         stopping = true;

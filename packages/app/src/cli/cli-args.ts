@@ -72,7 +72,7 @@ type CliCommand =
 export interface ParsedCliArgs {
   readonly command: CliCommand;
   readonly configPath?: string;
-  readonly credentialCard?: "telegram" | "slack";
+  readonly credentialCard?: "telegram" | "slack" | "webhook" | "openai-api";
   /** init: public agent name; web: console display label. */
   readonly name?: string;
   readonly model?: string;
@@ -496,7 +496,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     switch (flag) {
       case "--card": {
         const value = requireValue(rest, ++i, flag);
-        if (value !== "telegram" && value !== "slack") throw new Error("Choose telegram or slack for --card.");
+        if (value !== "telegram" && value !== "slack" && value !== "webhook" && value !== "openai-api") throw new Error("Choose telegram, slack, webhook or openai-api for --card.");
         credentialCard = value;
         break;
       }

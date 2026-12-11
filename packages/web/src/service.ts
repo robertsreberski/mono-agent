@@ -2271,7 +2271,7 @@ export class WebService {
     return page;
   }
 
-  async credentials(sourceId: string, operation: "read" | "save" | "retry", raw?: CredentialSaveRequest | CredentialRequest) {
+  async credentials(sourceId: string, operation: "read" | "save" | "retry", raw?: CredentialSaveRequest | CredentialRequest, listeners = false) {
     if (this.store.getAgent(sourceId) === undefined) throw new WebConsoleError("agent_not_found", "Agent not found.", 404);
     const connection = this.connections.get(sourceId);
     if (connection === undefined || connection.info.supportsCredentialSetup !== true) throw new WebConsoleError("credential_unavailable", "Credential entry is unavailable.", 409);
@@ -2279,7 +2279,7 @@ export class WebService {
     if (connection.pid === undefined || connection.info.pid !== connection.pid || (input !== undefined && (input.process.pid !== connection.pid || input.process.startedAt !== connection.startedAt))) throw new WebConsoleError("credential_conflict", "Agent process changed; reopen settings.", 409);
     if (input !== undefined && "mode" in input && input.mode === "tokens-only"
       && !connection.info.agentSettingsV2Groups?.some((group) => group === input.card)) throw new WebConsoleError("credential_unavailable", "Update the agent for token-only setup.", 409);
-    const result = await connection.client.credentials(operation, input);
+    const result = await connection.client.credentials(operation, input, listeners);
     if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt || (input !== undefined && (!("card" in result) || result.card !== input.card)) || this.connections.get(sourceId)?.generation !== connection.generation || this.store.getAgent(sourceId)?.generation !== connection.processGeneration) throw new WebConsoleError("credential_outcome_unknown", "Agent process changed; the save outcome is unknown. Do not automatically replay it.", 502);
     return result;
   }

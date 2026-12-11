@@ -21,12 +21,14 @@ export type {
 
 export {
   loadWebhookAdapterConfig,
+  parseWebhookListenerConfig,
   redactWebhookAdapterConfig,
   WEBHOOK_CONFIG_FIELDS,
 } from "./config.js";
 export type {
   LoadWebhookAdapterConfigInput,
   WebhookFolderReader,
+  WebhookListenerConfig,
   RedactedWebhookAdapterConfig,
   WebhookAdapterConfig,
   WebhookEndpointConfig,

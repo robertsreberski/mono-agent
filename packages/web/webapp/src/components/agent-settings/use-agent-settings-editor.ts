@@ -1,4 +1,4 @@
-import { SETTINGS_V2_FIELDS } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { SETTINGS_V2_FIELDS, isSettingsV2Listener } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import type { SettingsV2Edit, SettingsV2Group, SettingsV2Intent, SettingsV2Issue, SettingsV2Preview, SettingsV2Snapshot } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import type { ManagedSettingsStatus, SettingsSaveRequest, SettingsV2SaveRequest } from "../../../../src/managed-settings.js";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -340,7 +340,14 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   };
   const reconcilePossible = draft === undefined || current === undefined || (!drift || !draftKeys(draft).length) && reconcileDraft(draft, current) !== null;
   const ownReview = review?.mode === "saving" && savingSource !== source ? undefined : review;
-  return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, groups: (draft?.base.groups ?? view?.groups ?? []).filter(({ group }) => current?.groupFailures[group] === undefined),
+  const groups = (draft?.base.groups ?? view?.groups ?? []).filter(({ group }) => current?.groupFailures[group] === undefined).map((baseline) => {
+    // A bearer write does not touch the draft's config revision. Refresh live
+    // listener evidence and dotenv ownership in place, but never rebase edits
+    // onto a different config revision or a different process generation.
+    const group = current?.groups?.find(({ group, revision }) => group === baseline.group && revision === baseline.revision);
+    return isSettingsV2Listener(baseline.group) && !drift && group !== undefined ? group : baseline;
+  });
+  return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, groups,
     groupFailures: current?.groupFailures ?? {}, expandedUnavailable, undo: current?.groups?.[0]?.undo ?? current?.snapshot.undo, expanded, expandedIssues, changeExpanded, changes, count, discardableCount, reloadLossRisk, drift, issues, review: ownReview,
     saving: savingSource === source && savingSource !== undefined, flight, complete, settled, error, loading: pending === source && pending !== undefined,
     canSubmit, reconcilePossible, change, discard, closeReview, refresh, acceptReconciliation, reviewChanges, save,

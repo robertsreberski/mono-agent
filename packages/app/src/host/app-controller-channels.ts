@@ -1,3 +1,10 @@
+import { OpenAIApiAdapterError } from "@mono-agent/channel-openai-api";
+import { WebhookAdapterError } from "@mono-agent/trigger-webhook";
+import { isIP } from "node:net";
+import { hostForUrl, isLoopbackHost } from "@mono-agent/contracts";
+import { isSettingsV2Listener, type SettingsV2Listener, type SettingsV2ListenerProjection, type SettingsV2ListenerEffect } from "@mono-agent/channel-operator";
+import { DEFAULT_TELEGRAM_POLL_WATCHDOG_MS } from "../setup/settings-channel-policy.js";
+import { listenerIntent, type ListenerConfig } from "../setup/settings-listener-policy.js";
 import { WaitingTriggerInputs, type SettingsTriggerConfigs } from "../setup/settings-trigger-inputs.js";
 import { credentialPendingByChannel } from "../setup/channel-credential-fence.js";
 import { settingsDurableEnvironment } from "../setup/settings-durable-environment.js";
@@ -96,6 +103,54 @@ export interface ChannelsControllerPort {
   activeTransports(): readonly string[];
 }
 
+function listenerDriverConfig(id: SettingsV2Listener, config: unknown): config is ListenerConfig {
+  // Embedders may supply a custom driver with a built-in ID but an opaque
+  // config. Its URL or private config is not built-in listener evidence.
+  if (config === null || typeof config !== "object") return false;
+  const value = config as Record<string, unknown>;
+  return typeof value.enabled === "boolean" && typeof value.host === "string" && typeof value.port === "number"
+    && typeof value.allowNonLoopback === "boolean" && (id === "webhook"
+      ? typeof value.retentionMs === "number" && typeof value.maxStoredRequests === "number" && (value.defaultMode === "sync" || value.defaultMode === "async")
+      : typeof value.basePath === "string" && typeof value.modelId === "string");
+}
+
+// Keep the generation and failure classification off the public status/log/trace
+// summary. Those surfaces only need the bounded socket and its auth posture.
+const listenerEvidence = new WeakMap<ChannelStatus, SettingsV2ListenerEffect>();
+const withListenerEvidence = (status: ChannelStatus, state: SettingsV2ListenerEffect): ChannelStatus => {
+  listenerEvidence.set(status, state);
+  return status;
+};
+function listenerBindRefusal(error: unknown): "bearer-required" | "non-loopback-disabled" | undefined {
+  const cause = error instanceof WaitingTriggerInputs ? error.cause : error;
+  if (!(cause instanceof OpenAIApiAdapterError || cause instanceof WebhookAdapterError)) return undefined;
+  const reason = cause.details.listenerBind;
+  return reason === "bearer-required" ? reason : reason === "non-loopback-disabled" || cause.code === "unsafe_host" ? "non-loopback-disabled" : undefined;
+}
+function classifyRunningListener(value: unknown): Extract<SettingsV2ListenerEffect, { state: "listening" }> | undefined {
+  const b = value as { start?: unknown; address?: unknown; port?: unknown; bearerRequired?: unknown } | undefined;
+  if (!b || typeof b.start !== "string" || !/^[a-f0-9-]{36}$/u.test(b.start) || typeof b.address !== "string" || b.address.includes("%") || !isIP(b.address)
+    || typeof b.port !== "number" || !Number.isInteger(b.port) || b.port < 1 || b.port > 65535 || typeof b.bearerRequired !== "boolean") return undefined;
+  const loopback = isLoopbackHost(b.address);
+  return loopback || b.bearerRequired ? { state: "listening", start: b.start, address: b.address, port: b.port, loopback, bearerRequired: b.bearerRequired } : undefined;
+}
+export function loadedListener(controller: ChannelsControllerPort, id: SettingsV2Listener): Pick<SettingsV2ListenerProjection, "loaded" | "inEffect"> {
+  const status = controller.statuses.get(id);
+  if (controller.startsInFlight.has(id) || status === undefined) return { inEffect: { state: "unknown" } };
+  const loaded = controller.loadedChannelConfigs?.get(id) as SettingsV2ListenerProjection["loaded"];
+  const inEffect = listenerEvidence.get(status) ?? (status.kind === "failed" ? { state: "not-bound", reason: "bind-failed" }
+    : status.kind === "waiting_for_config" ? { state: "not-bound" }
+      : status.kind === "disabled" ? { state: "not-bound", reason: "off" } : { state: "unknown" });
+  return { ...(loaded === undefined ? {} : { loaded }), inEffect };
+}
+
+export function loadedTelegramPollWatchdog(controller: ChannelsControllerPort): number | undefined {
+  const kind = controller.statuses.get("telegram")?.kind;
+  if (controller.startsInFlight.has("telegram") || kind !== "running" && kind !== "degraded") return undefined;
+  const config = controller.loadedChannelConfigs?.get("telegram") as Pick<import("@mono-agent/channel-telegram").TelegramAdapterConfig, "pollWatchdogMs"> | undefined;
+  return config === undefined ? undefined : config.pollWatchdogMs ?? DEFAULT_TELEGRAM_POLL_WATCHDOG_MS;
+}
+
 export async function startChannel(controller: ChannelsControllerPort, driver: ChannelDriver, reason: string): Promise<ChannelStatus> {
   const generation = Symbol(driver.id);
   controller.channelStartGenerations.set(driver.id, generation);
@@ -108,6 +163,11 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
     ...(controller.privateRuntimePaths === undefined ? {} : { privateRuntimePaths: controller.privateRuntimePaths }),
     ...(controller.triggerConfigs === undefined ? {} : { triggerConfigs: controller.triggerConfigs }) };
 
+  const listenerId = isSettingsV2Listener(driver.id) ? driver.id : undefined;
+  const report = (status: ChannelStatus, evidence: SettingsV2ListenerEffect) => {
+    const result = controller.setStatus(driver.id, status);
+    return listenerId === undefined ? result : withListenerEvidence(result, evidence);
+  };
   let config: unknown;
   try {
     config = await driver.loadConfig(input);
@@ -115,24 +175,32 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
     if (!isCurrentGeneration()) return currentStatus();
     if (error instanceof WaitingTriggerInputs && error.fromFolder) {
       controller.logger?.warn?.(error.message);
-      return controller.setStatus(driver.id, { kind: "waiting_for_config", reason: "Trigger inputs need attention. Run mono-agent validate in the agent folder." });
+      return report({ kind: "waiting_for_config", reason: "Trigger inputs need attention. Run mono-agent validate in the agent folder." }, { state: "not-bound", reason: "trigger-inputs" });
     }
     if (driver.isConfigError(error)) {
-      return controller.setStatus(driver.id, { kind: "waiting_for_config", reason: reasonOf(error) });
+      const refusal = listenerId === undefined ? undefined : listenerBindRefusal(error);
+      return report({ kind: "waiting_for_config", reason: reasonOf(error) }, refusal === undefined ? { state: "not-bound", reason: "config-invalid" } : { state: "refused", reason: refusal });
     }
     throw error;
   }
   if (!isCurrentGeneration()) return currentStatus();
 
+  const listener = listenerId !== undefined && listenerDriverConfig(listenerId, config) ? listenerId : undefined;
+  if (listener !== undefined) {
+    // Retain only the redacted intent, not the credential-bearing driver config.
+    controller.loadedChannelConfigs?.set(listener, listenerIntent(config as ListenerConfig));
+  }
   const disabledReason = driver.disabledReason?.(config);
   if (disabledReason !== undefined) {
-    return controller.setStatus(driver.id, { kind: "disabled", reason: disabledReason });
+    return report({ kind: "disabled", reason: disabledReason }, { state: "not-bound", reason: "off" });
   }
 
   const waitingReason = driver.waitingReason?.(config);
   if (waitingReason !== undefined) {
-    return controller.setStatus(driver.id, { kind: "waiting_for_config", reason: waitingReason });
+    return report({ kind: "waiting_for_config", reason: waitingReason }, { state: "not-bound", reason: "no-endpoints" });
   }
+
+  const listenerFenceRefusal = "Bearer setup is unfinished. Only this listener’s non-loopback bind is refused. Reconcile its bearer in Capabilities or the owner terminal.";
 
   // Structural issues (e.g. an invalid per-trigger model override) fail
   // `validate` but only WARN here: the run-time override path ignores the
@@ -346,6 +414,8 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         ...(controller.triggerConfigs === undefined ? {} : { managedTriggerInputs: true }),
         ...(credentialSetup === undefined ? {} : { readCredentialShadow: credentialSetup.readStartupShadow }),
         readCredentialPending: () => credentialPendingByChannel(controller.configPath),
+        readTelegramPollWatchdog: () => loadedTelegramPollWatchdog(controller),
+        readListener: (group) => loadedListener(controller, group),
         provenance: runtimeProvenanceDetail, current: isCurrentGeneration, routeInputsKnown: controller.runtime === undefined,
         policy: {
           loadedSandbox: () => controller.sandboxStatusValue,
@@ -364,7 +434,28 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         },
       }) : undefined,
     );
-    const runningChannel = await (appOwnedTuiStart ?? driver.start(channelStartInput));
+    if (listener !== undefined) {
+      const intended = config as ListenerConfig;
+      // Startup accepts the adapter's effective bearer. Only a hold for this
+      // listener can prevent its otherwise approved exposure. Consult it at
+      // the last transport boundary; a legacy loopback name must not resolve
+      // outside loopback while that hold is pending.
+      if (intended.allowNonLoopback && (await credentialPendingByChannel(controller.configPath))?.(listener) !== undefined) {
+        if (!isCurrentGeneration()) return currentStatus();
+        if (!isLoopbackHost(intended.host)) {
+          await disposeChannelResponder(controller, driver, disposeResponder, `${reason}:listener-bearer-pending`);
+          if (!isCurrentGeneration()) return currentStatus();
+          controller.logger?.warn?.(listenerFenceRefusal);
+          // A listener-local policy hold must not fail the whole managed
+          // worker's readiness check and make its supervisor roll it back.
+          return report({ kind: "waiting_for_config", reason: listenerFenceRefusal }, { state: "refused", reason: "bearer-setup-unfinished" });
+        }
+        config = { ...intended, allowNonLoopback: false };
+      }
+      if (!isCurrentGeneration()) return currentStatus();
+      controller.loadedChannelConfigs?.set(listener, listenerIntent(config as ListenerConfig));
+    }
+    const runningChannel = await (appOwnedTuiStart ?? driver.start(config === channelStartInput.config ? channelStartInput : { ...channelStartInput, config }));
     if (!isCurrentGeneration()) {
       await stopStartedChannel(
         controller,
@@ -379,8 +470,12 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
     const protectionSummary = protectionStatus === undefined
       ? {}
       : { processJobsProtection: protectionStatus };
+    const { listenerBinding, ...nonListenerSummary } = runningChannel.summary;
+    const binding = listener === undefined ? undefined : classifyRunningListener(listenerBinding);
     const summary = driver.id !== "tui"
-      ? runningChannel.summary
+      ? listenerId === undefined ? runningChannel.summary : { ...nonListenerSummary, ...(binding === undefined ? {} : {
+        listenerAddress: `${hostForUrl(binding.address)}:${binding.port}`, listenerAuth: binding.bearerRequired ? "bearer-required" : "keyless",
+      }) }
       : controller.processJobsService !== undefined
         ? {
             ...runningChannel.summary,
@@ -410,7 +505,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
     const degraded = controller.statuses.get(driver.id);
     const status = degraded?.kind === "degraded"
       ? degraded
-      : controller.setStatus(driver.id, { kind: "running", summary });
+      : report({ kind: "running", summary }, binding ?? { state: "unknown" });
     controller.logger?.info?.(
       degraded?.kind === "degraded" ? `${driver.label} channel started in degraded mode.` : `${driver.label} channel is running.`,
       { reason, ...summary },
@@ -421,10 +516,11 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
       await disposeChannelResponder(controller, driver, disposeResponder, `${reason}:start-failure`);
     }
     if (!isCurrentGeneration()) return currentStatus();
-    controller.loadedChannelConfigs?.delete(driver.id);
+    if (listener === undefined) controller.loadedChannelConfigs?.delete(driver.id);
     const failure = reasonOf(error);
     controller.logger?.error?.(`${driver.label} channel failed to start.`, { reason: failure });
-    return controller.setStatus(driver.id, { kind: "failed", reason: failure });
+    const refusal = listenerId === undefined ? undefined : listenerBindRefusal(error);
+    return report({ kind: "failed", reason: failure }, refusal === undefined ? { state: "not-bound", reason: "bind-failed" } : { state: "refused", reason: refusal });
   }
 }
 

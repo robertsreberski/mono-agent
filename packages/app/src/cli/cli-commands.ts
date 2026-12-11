@@ -245,7 +245,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return await runStart(args, undefined, managedBackgroundWorker, systemdBackgroundWorker);
     case "reconcile-credentials": {
       if (argv.length !== 5 || argv[1] !== "--config" || argv[3] !== "--card" || args.configPath === undefined || args.credentialCard === undefined) {
-        process.stderr.write("Usage: mono-agent reconcile-credentials --config <path> --card <telegram|slack>\n");
+        process.stderr.write("Usage: mono-agent reconcile-credentials --config <path> --card <telegram|slack|webhook|openai-api>\n");
         return 2;
       }
       const { runReconcileCredentials } = await import("./commands/cli-reconcile-credentials-command.js");

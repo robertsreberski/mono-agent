@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { UnsafeSettingsFolder } from "../../setup/settings-path-trust.js";
 import { captureWebhookStartupInput, WaitingTriggerInputs } from "../../setup/settings-trigger-inputs.js";
 import type { MonoAgentAppConfigInput } from "../../composition/app-config.js";
@@ -31,6 +32,7 @@ const UNCONFIGURED_WEBHOOK_CONFIG: WebhookAdapterConfig = {
   endpoints: [{ name: "default", path: "/webhook/invoke", mode: "sync", enabled: true }],
   path: "/webhook/invoke",
   defaultMode: "sync",
+  listenerDefaultMode: "sync",
 };
 
 const DEFAULT_WEBHOOK_MAX_RUN_MS = 20 * 60 * 1000;
@@ -127,6 +129,7 @@ export function createWebhookChannelDriver(
       });
       return {
         summary: {
+          ...(adapter.binding === undefined ? {} : { listenerBinding: { ...adapter.binding, start: randomUUID() } }),
           invokeUrl: adapter.invokeUrl,
           port: adapter.port,
           invokeUrls: Object.fromEntries((adapter.endpoints ?? []).map((endpoint) => [endpoint.name, endpoint.invokeUrl])),

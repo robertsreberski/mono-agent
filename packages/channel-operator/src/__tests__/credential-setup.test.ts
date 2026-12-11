@@ -1,7 +1,13 @@
 import { request } from "node:http";
+import type { Express, Request, Response } from "express";
+import { registerCredentialRoutes } from "../tui/credential-routes.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { startTuiAdapter } from "../index.js";
-import { CREDENTIAL_CARDS, parseCredentialSaveRequest, parseCredentialSnapshot, type CredentialSetupService, type CredentialSnapshot } from "../credential-setup.js";
+import { CREDENTIAL_CARDS, CREDENTIAL_LISTENERS_HEADER, parseCredentialSaveRequest, parseCredentialSnapshot, type CredentialSetupService, type CredentialSnapshot } from "../credential-setup.js";
+const snapshot: CredentialSnapshot = { version: 1, process: { pid: 42, startedAt: "2030-01-02T00:00:00.000Z" }, fence: "12345678-1234-1234-1234-123456789012", cards: CREDENTIAL_CARDS.map((id) => ({
+  id, available: true, reason: "ready", configReady: false, configPending: false,
+  fields: (id === "slack" ? ["bot", "app"] as const : id === "telegram" ? ["bot"] as const : ["openai-api", "webhook", "a2a"].includes(id) ? ["bearer"] as const : ["credential"] as const).map((id) => ({ id, state: "not-set" as const })),
+})) };
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const stop of cleanup.splice(0)) await stop(); });
 const identity = { pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
@@ -47,13 +53,13 @@ it.each(["save", "retry"] as const)("isolates %s parser/service failures with no
 });
 
 it("accepts only the fixed non-blocking override flag, never an override value or diagnostic", () => {
-  const snapshot = { version: 1, process: identity, fence, cards: CREDENTIAL_CARDS.map((id) => ({ id, available: true, reason: "ready", configReady: false, configPending: false, environmentOverrides: true, fields: (id === "slack" ? ["bot", "app"] : id === "telegram" ? ["bot"] : ["openai-api", "a2a"].includes(id) ? ["bearer"] : ["credential"]).map((id) => ({ id, state: "not-set" })) })) };
+  const snapshot = { version: 1, process: identity, fence, cards: CREDENTIAL_CARDS.map((id) => ({ id, available: true, reason: "ready", configReady: false, configPending: false, environmentOverrides: true, fields: (id === "slack" ? ["bot", "app"] : id === "telegram" ? ["bot"] : ["openai-api", "webhook", "a2a"].includes(id) ? ["bearer"] : ["credential"]).map((id) => ({ id, state: "not-set" })) })) };
   expect(parseCredentialSnapshot(snapshot).cards.every((card) => card.environmentOverrides === true)).toBe(true);
   for (const value of [false, plantedValue, { value: plantedValue }]) expect(() => parseCredentialSnapshot({ ...snapshot, cards: snapshot.cards.map((card) => ({ ...card, environmentOverrides: value })) })).toThrow();
 });
 
 it("negotiates extended inventory while preserving the strict three-card legacy response", async () => {
-  const snapshot: CredentialSnapshot = { version: 1, process: identity, fence, cards: CREDENTIAL_CARDS.map((id) => ({ id, available: true, reason: "ready", configReady: false, configPending: false, fields: (id === "slack" ? ["bot", "app"] as const : id === "telegram" ? ["bot"] as const : ["openai-api", "a2a"].includes(id) ? ["bearer"] as const : ["credential"] as const).map((id) => ({ id, state: "not-set" as const })) })) };
+  const snapshot: CredentialSnapshot = { version: 1, process: identity, fence, cards: CREDENTIAL_CARDS.map((id) => ({ id, available: true, reason: "ready", configReady: false, configPending: false, fields: (id === "slack" ? ["bot", "app"] as const : id === "telegram" ? ["bot"] as const : ["openai-api", "webhook", "a2a"].includes(id) ? ["bearer"] as const : ["credential"] as const).map((id) => ({ id, state: "not-set" as const })) })) };
   const service: CredentialSetupService = { read: async () => snapshot, save: async () => { throw new Error("No save"); }, retry: async () => { throw new Error("No retry"); } };
   const adapter = await startTuiAdapter({ port: 0, responder: { respond: async () => ({ text: "No calls" }) }, credentialSetup: service }); cleanup.push(() => adapter.stop());
   for (const extended of [false, true]) {
@@ -63,4 +69,25 @@ it("negotiates extended inventory while preserving the strict three-card legacy 
   }
   expect(() => parseCredentialSnapshot({ ...snapshot, cards: snapshot.cards.slice(0, 4) })).toThrow();
   expect(() => parseCredentialSnapshot({ ...snapshot, cards: snapshot.cards.slice(3, 6) })).toThrow();
+});
+
+it("offers Webhook only with the listener claim and refuses an unnegotiated credential write without opening a socket", async () => {
+  let get: (req: Request, res: Response) => void = () => { throw new Error("Missing GET"); };
+  let saveHandler = get;
+  const app = { use: vi.fn(), get: (_path: string, handler: typeof get) => { get = handler; },
+    post: (path: string, _encoding: unknown, _parser: unknown, handler: typeof get) => { if (path.endsWith("/save")) saveHandler = handler; },
+  } as unknown as Express;
+  const save = vi.fn(async () => ({ card: "webhook" as const, process: snapshot.process, outcome: "saved" as const }));
+  registerCredentialRoutes(app, "", { read: async () => snapshot, save, retry: save });
+  const req = (listeners: boolean) => ({ get: (header: string) => header === CREDENTIAL_LISTENERS_HEADER ? listeners ? "1" : undefined : "extended",
+    body: { ...input, card: "webhook", mode: "tokens-only" },
+  }) as Request;
+  for (const listeners of [false, true]) {
+    const result = await new Promise<CredentialSnapshot>((resolve) => get(req(listeners), { json: resolve, vary: vi.fn() } as unknown as Response));
+    expect(result.cards.some(({ id }) => id === "webhook")).toBe(listeners);
+  }
+  const status = vi.fn(() => ({ json: vi.fn() }));
+  saveHandler(req(false), { status } as unknown as Response);
+  expect(status).toHaveBeenCalledWith(400);
+  expect(save).not.toHaveBeenCalled();
 });

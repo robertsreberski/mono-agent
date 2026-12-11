@@ -1,3 +1,4 @@
+import { inspectCredentialReconciliation } from "../setup/channel-credential-reconciliation.js";
 import "./settings-probe-recorder.js";
 import { resolveCredentialEnvironmentName } from "../setup/credential-names.js";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -18,25 +19,25 @@ async function fixture(extra = {}) {
   await writeFile(join(cwd, "IDENTITY.md"), "# Fictional agent\n");
   return { cwd, configPath, dotenvPath, env: {} };
 }
-it.each(["telegram", "slack", "openai-api"] as const)("saves %s write-only credentials, owner-only dotenv and guarded config without mutating running env", async (card) => {
-  const f = await fixture(card === "openai-api" ? {} : { [card]: { enabled: true } }); const log = vi.spyOn(console, "info");
+it.each(["telegram", "slack", "openai-api", "webhook"] as const)("saves %s write-only credentials, owner-only dotenv and guarded config without mutating running env", async (card) => {
+  const f = await fixture(card === "openai-api" || card === "webhook" ? {} : { [card]: { enabled: true } }); const log = vi.spyOn(console, "info");
   const service = createCredentialSetupService(f); const before = await service.read();
   const fields = card === "telegram" ? { bot: plantedValue, allowedIds: "123,-456" } : card === "slack" ? { bot: plantedValue, app: `${plantedValue}-app`, allowedIds: "C123" } : { bearer: plantedValue };
-  const result = await service.save({ card, process: before.process, fence: before.fence, confirmed: true, fields });
+  const result = await service.save({ card, process: before.process, fence: before.fence, confirmed: true, fields, ...(card === "openai-api" || card === "webhook" ? { mode: "tokens-only" as const } : {}) });
   expect(result.outcome).toBe("saved");
   expect((await stat(f.dotenvPath)).mode & 0o777).toBe(0o600);
   expect(await readFile(f.dotenvPath, "utf8")).toContain(plantedValue);
   const json = await readFile(f.configPath, "utf8");
   expect(json).not.toContain(plantedValue); expect(json).toContain('"Read"'); expect(f.env).toEqual({});
   const after = await service.read(); expect(JSON.stringify([result, after, log.mock.calls])).not.toContain(plantedValue);
-  expect(after.cards.find((c) => c.id === card)).toMatchObject({ configReady: true, configPending: false, fields: card === "slack" ? [{ state: "set" }, { state: "set" }] : [{ state: "set" }] });
+  expect(after.cards.find((c) => c.id === card)).toMatchObject({ configReady: card === "telegram" || card === "slack", configPending: false, fields: card === "slack" ? [{ state: "set" }, { state: "set" }] : [{ state: "set" }] });
   expect(after.fence).not.toBe(before.fence);
   log.mockRestore();
 });
 it("rejects stale fences/process identity and racing replacements without overwriting the other writer", async () => {
   const f = await fixture(); const service = createCredentialSetupService(f); const before = await service.read();
   await writeFile(f.dotenvPath, "# external editor\n", { mode: 0o600 });
-  const request = { card: "openai-api" as const, process: before.process, fence: before.fence, confirmed: true as const, fields: { bearer: plantedValue } };
+  const request = { card: "openai-api" as const, mode: "tokens-only" as const, process: before.process, fence: before.fence, confirmed: true as const, fields: { bearer: plantedValue } };
   await expect(service.save(request)).rejects.toMatchObject({ code: "credential_conflict" });
   const now = await service.read();
   await expect(service.save({ ...request, fence: now.fence, process: { ...now.process, startedAt: "2020-01-01T00:00:00.000Z" } })).rejects.toMatchObject({ code: "credential_conflict" });
@@ -64,10 +65,11 @@ it("retains only nonsecret pending intent and retries config from fresh durable 
 });
 it("unknown dotenv outcomes are distinct, sanitized and never create replayable config intent", async () => {
   const f = await fixture(); const service = createCredentialSetupService(f, { merge: async (path, values, options) => { const result = await mergeSecretEnvFile(path, values, options); if (!options?.dryRun) throw new Error(plantedValue); return result; } });
-  const view = await service.read(), base = { card: "openai-api" as const, process: view.process, fence: view.fence, confirmed: true as const };
+  const view = await service.read(), base = { card: "openai-api" as const, mode: "tokens-only" as const, process: view.process, fence: view.fence, confirmed: true as const };
   await expect(service.save({ ...base, fields: { bearer: plantedValue } })).rejects.toMatchObject({ code: "credential_outcome_unknown", message: "credential_outcome_unknown" });
-  const after = await service.read(); expect(after.cards[2]).toMatchObject({ configReady: false, configPending: false, fields: [{ state: "set" }] });
-  await expect(service.retry({ ...base, fence: after.fence })).rejects.toMatchObject({ code: "credential_unavailable" });
+  const after = await service.read(); expect(after.cards[2]).toMatchObject({ configReady: false, configPending: true, fields: [{ state: "set" }] });
+  const { mode: _mode, ...retry } = base;
+  await expect(service.retry({ ...retry, fence: after.fence })).rejects.toMatchObject({ code: "credential_unavailable" });
 });
 it("prevalidates allowlists, missing fields and inline/shadowed settings before dotenv saving", async () => {
   const f = await fixture(); const service = createCredentialSetupService(f); const view = await service.read();
@@ -90,7 +92,7 @@ it("replaces only the submitted credential, preserves comments/unrelated values,
   const f = await fixture({ slack: { enabled: true, allowedChannelIds: ["C123"], botToken: undefined } });
   await writeFile(f.dotenvPath, "# Preserve comment\nUNRELATED_SETTING=fictional\nMONO_AGENT_OPENAI_API_KEY=old-fictional-value\n", { mode: 0o600 });
   const service = createCredentialSetupService(f), before = await service.read();
-  const request = { card: "openai-api" as const, process: before.process, fence: before.fence, confirmed: true as const, fields: { bearer: plantedValue } };
+  const request = { card: "openai-api" as const, mode: "tokens-only" as const, process: before.process, fence: before.fence, confirmed: true as const, fields: { bearer: plantedValue } };
   expect(await service.save(request)).toMatchObject({ outcome: "saved" });
   const saved = await readFile(f.dotenvPath, "utf8"); expect(saved).toContain("# Preserve comment\nUNRELATED_SETTING=fictional\n"); expect(saved).not.toContain("old-fictional-value");
   await expect(service.save(request)).rejects.toMatchObject({ code: "credential_conflict" });
@@ -123,11 +125,11 @@ it.each([
   const f = await fixture(card === "openai-api" ? {} : { [card]: { enabled: true } }); const service = createCredentialSetupService({ ...f, env }); const view = await service.read();
   expect(view.cards.find((item) => item.id === card)).toMatchObject({ available: true, reason: "ready", environmentOverrides: true });
   const fields = card === "telegram" ? { bot: plantedValue, allowedIds: "456" } : card === "slack" ? { bot: plantedValue, app: `${plantedValue}-app` } : { bearer: plantedValue };
-  expect(await service.save({ card, process: view.process, fence: view.fence, confirmed: true, fields })).toMatchObject({ outcome: "saved" });
+  expect(await service.save({ card, process: view.process, fence: view.fence, confirmed: true, fields, ...(card === "openai-api" ? { mode: "tokens-only" as const } : {}) })).toMatchObject({ outcome: "saved" });
   const json = JSON.parse(await readFile(f.configPath, "utf8"));
   if (card === "telegram") expect(json.telegram).toEqual({ enabled: true });
   if (card === "slack") expect(json.slack).toEqual({ enabled: true });
-  if (card === "openai-api") expect(json.openaiApi).toEqual({});
+  if (card === "openai-api") expect(json.openaiApi).toBeUndefined();
   expect(await readFile(f.dotenvPath, "utf8")).toContain(plantedValue);
 });
 it.each(["telegram", "slack"] as const)("checks %s allowlist syntax/count boundaries and never synthesizes allow-all", async (card) => {
@@ -150,24 +152,33 @@ it("refuses config-only retry without a pending intent", async () => {
   const f = await fixture(), merge = vi.fn(mergeSecretEnvFile), service = createCredentialSetupService(f, { merge }); const view = await service.read();
   await expect(service.retry({ card: "telegram", process: view.process, fence: view.fence, confirmed: true })).rejects.toMatchObject({ code: "credential_unavailable" }); expect(merge).not.toHaveBeenCalled();
 });
-it.each(["validation", "writer-conflict"] as const)("keeps confirmed dotenv saves pending after %s and retries only config", async (failure) => {
-  const f = await fixture(), original = await readFile(f.configPath, "utf8"); let inject = true;
-  const { writeSettingsJson } = await import("@mono-agent/contracts");
+it.each(["webhook", "openai-api"] as const)("fences an interrupted %s bearer write and reconciles without changing config or replaying secrets", async (card) => {
+  const f = await fixture(), original = await readFile(f.configPath, "utf8");
   const merge = vi.fn(async (...args: Parameters<typeof mergeSecretEnvFile>) => {
+    if (!args[2]?.dryRun) expect(fences.hasCredentialFence(f.configPath)).toBe(true);
     const result = await mergeSecretEnvFile(...args);
-    if (!args[2]?.dryRun && failure === "validation" && inject) await writeFile(f.configPath, JSON.stringify({ ...JSON.parse(original), runtime: { model: "" } }));
+    if (!args[2]?.dryRun) throw new Error(plantedValue);
     return result;
   });
-  const service = createCredentialSetupService(f, { merge, writeConfig: async (input) => {
-    if (failure === "writer-conflict" && inject) { inject = false; await writeFile(f.configPath, original + "\n"); }
-    return writeSettingsJson(input);
-  } }); const view = await service.read();
-  const base = { card: "openai-api" as const, process: view.process, fence: view.fence, confirmed: true as const };
-  expect(await service.save({ ...base, fields: { bearer: plantedValue } })).toMatchObject({ outcome: "saved-config-pending" });
-  expect(merge).toHaveBeenCalledTimes(2); expect(await readFile(f.dotenvPath, "utf8")).toContain(plantedValue);
-  if (failure === "validation") { inject = false; await writeFile(f.configPath, original); }
-  const after = await service.read(); expect(after.cards[2]?.configPending).toBe(true);
-  expect(await service.retry({ ...base, fence: after.fence })).toMatchObject({ outcome: "saved" }); expect(merge).toHaveBeenCalledTimes(2);
+  const writeConfig = vi.fn(() => { throw new Error("Credential-only writes never write config"); });
+  const service = createCredentialSetupService(f, { merge, writeConfig });
+  const { process, fence } = await service.read();
+  const base = { card, process, fence, confirmed: true as const };
+  await expect(service.save({ ...base, fields: { bearer: plantedValue } })).rejects.toMatchObject({ code: "credential_unavailable" });
+  expect(merge).not.toHaveBeenCalled();
+  await expect(service.save({ ...base, mode: "tokens-only", fields: { bearer: plantedValue } })).rejects.toMatchObject({ code: "credential_outcome_unknown" });
+  const fresh = createCredentialSetupService(f);
+  expect((await fresh.read()).cards.find((item) => item.id === card)).toMatchObject({ configPending: true });
+  expect(await readFile(fences.credentialFencePath(f.configPath), "utf8")).not.toContain(plantedValue);
+  const before = await readFile(f.dotenvPath, "utf8");
+  const output: string[] = [];
+  expect(await runReconcileCredentials(f.configPath, card, { interactive: true, print: (line) => output.push(line), ask: async () => "confirm-stored-tokens" }, f.cwd)).toBe(0);
+  expect(fences.hasCredentialFence(f.configPath)).toBe(false);
+  expect(await readFile(f.dotenvPath, "utf8")).toBe(before);
+  expect(await readFile(f.configPath, "utf8")).toBe(original);
+  expect(output.join(" ")).not.toContain(plantedValue);
+  expect(writeConfig).not.toHaveBeenCalled();
+  expect(merge).toHaveBeenCalledTimes(2);
 });
 
 it("stores the missing Slack token separately, refuses legacy Enable, and keeps both keys out of config", async () => {
@@ -291,6 +302,38 @@ it("prints terminal recovery before foreground or background start/restart dispa
   } finally { output.mockRestore(); }
 });
 
+it("fails closed on a corrupt fence before foreground and managed startup, with exact repair guidance", async () => {
+  const { runBackgroundCommand, runStart } = await import("../cli/commands/cli-background-command.js");
+  const { parseCliArgs } = await import("../cli/cli-args.js");
+  const preflight = vi.spyOn(await import("../service/start-preflight.js"), "ensureStartable").mockResolvedValue({ ok: false, code: 2, kind: "missing-config", configPath: "unused" });
+  const workerLease = vi.spyOn(await import("../service/background/background-worker-lease.js"), "acquireBackgroundWorkerLease").mockResolvedValue(undefined);
+  const publication = vi.spyOn(await import("../service/managed-runtime/managed-runtime-publication.js"), "waitForManagedRuntimePublication").mockResolvedValue(undefined);
+  const f = await fixture();
+  const path = fences.credentialFencePath(f.configPath);
+  await fences.withCredentialPublication(f.configPath, () => fences.beginCredentialPublication(f.configPath, f.dotenvPath, "webhook"));
+  await writeFile(path, "{");
+  const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const args = parseCliArgs(["start", "--config", f.configPath]);
+  const cases = [
+    { start: () => runStart({ ...args, foreground: true }, {}, false, false, "darwin"), code: 1 },
+    { start: () => runStart({ ...args, foreground: true }, {}, true, false, "darwin"), code: 0 },
+    { start: () => runStart({ ...args, foreground: true }, {}, false, true, "linux"), code: 0 },
+    { start: () => runBackgroundCommand(args, "start", {}, "darwin"), code: 1 },
+    { start: () => runBackgroundCommand(args, "start", {}, "linux"), code: 1 },
+  ];
+  // Every entry point must report the repair path without reaching lifecycle setup.
+  for (const { start, code } of cases) {
+    log.mockClear();
+    expect(await start()).toBe(code);
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`Token setup could not be verified. Token setup fence: ${path}`));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Back up the unreadable fence and remove only that file."));
+  }
+  expect(preflight).not.toHaveBeenCalled();
+  expect(workerLease).not.toHaveBeenCalled();
+  expect(publication).not.toHaveBeenCalled();
+  expect(await readFile(path, "utf8")).toBe("{");
+});
+
 it("attests relative files from the original start directory when config lives elsewhere", async () => {
   const { beginCredentialPublication, hasCredentialFence, withCredentialPublication } = await import("../setup/channel-credential-fence.js");
   const { runReconcileCredentials } = await import("../cli/commands/cli-reconcile-credentials-command.js");
@@ -374,4 +417,104 @@ it("keeps the fence when dotenv changes after CLI re-attestation and before clea
     expect(await readFile(f.dotenvPath, "utf8")).toBe(changed);
     expect(await readFile(f.configPath, "utf8")).toBe(config);
   } finally { inject.mockRestore(); }
+});
+
+it.each([["webhook", "MONO_AGENT_WEBHOOK"], ["openai-api", "MONO_AGENT_OPENAI_API"]] as const)("holds %s restart, refuses unsafe reconciliation choices and prints the actual bearer variable", async (card, prefix) => {
+  const f = await fixture();
+  await writeFile(f.dotenvPath, `${prefix}_ENABLED=true\n`, { mode: 0o600 });
+  await fences.withCredentialPublication(f.configPath, () => fences.beginCredentialPublication(f.configPath, f.dotenvPath, card));
+  const common = { ...f, card };
+  await expect(inspectCredentialReconciliation({ ...common, choice: "confirm-stored-tokens" })).rejects.toThrow("A stored bearer could not be confirmed.");
+  await expect(inspectCredentialReconciliation({ ...common, choice: "keep-disabled" })).rejects.toThrow("Disable the listener in the environment first.");
+  await expect(inspectCredentialReconciliation({ ...common, choice: "finish" })).rejects.toThrow("Confirm the bearer separately");
+  const print = vi.fn(), ask = vi.fn();
+  expect(await runReconcileCredentials(f.configPath, card, { interactive: true, print, ask }, f.cwd)).toBe(1);
+  expect(print.mock.calls.flat().join("\n")).toContain(`store the intended ${card === "webhook" ? "MONO_AGENT_WEBHOOK_API_KEY" : "MONO_AGENT_OPENAI_API_KEY"} `);
+  expect(print.mock.calls.flat().join("\n")).not.toContain(`${prefix}_ENABLED=true`);
+  expect(ask).not.toHaveBeenCalled();
+  const { parseCliArgs } = await import("../cli/cli-args.js");
+  const { runBackgroundCommand } = await import("../cli/commands/cli-background-command.js");
+  const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    expect(await runBackgroundCommand(parseCliArgs(["restart", "--config", f.configPath]), "restart", {}, "darwin")).toBe(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Bearer setup is unfinished"));
+  } finally { log.mockRestore(); }
+  expect(fences.hasCredentialFence(f.configPath)).toBe(true);
+});
+
+const managedFenceCases = (["darwin", "linux"] as const).flatMap((platform) =>
+  (["loaded", "running", "cold", "became-loaded", "unverified"] as const).map((state) => ({ platform, state })));
+
+it.each(managedFenceCases)("$platform managed start with a listener fence and $state state", async ({ platform, state }) => {
+  const { parseCliArgs } = await import("../cli/cli-args.js");
+  const { runBackgroundCommand } = await import("../cli/commands/cli-background-command.js");
+  const f = await fixture();
+  await writeFile(f.dotenvPath, "", { mode: 0o600 });
+  await fences.withCredentialPublication(f.configPath, () => fences.beginCredentialPublication(f.configPath, f.dotenvPath, "webhook"));
+  const args = parseCliArgs(["start", "--config", f.configPath, "--env-file", f.dotenvPath]);
+  const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const preflight = vi.spyOn(await import("../service/start-preflight.js"), "ensureStartable").mockResolvedValue({ ok: true });
+  const snapshots = await import("../service/background/background-snapshot.js");
+  vi.spyOn(snapshots, "captureBackgroundSnapshot").mockResolvedValue({ schema: snapshots.BACKGROUND_SNAPSHOT_SCHEMA,
+    configPath: f.configPath, configFingerprint: "a", dotenvPath: f.dotenvPath, dotenvFingerprint: "b",
+    identityPath: join(f.cwd, "IDENTITY.md"), identityFingerprint: "c", operationalEnvironmentFingerprint: "d" });
+  let locked = false;
+  const release = async () => { locked = false; };
+  const launch = vi.fn(async () => { expect(locked).toBe(true); });
+  const occupied = () => state === "loaded" || state === "running" || locked && state === "became-loaded";
+  const states: boolean[] = [];
+  if (platform === "darwin") {
+    vi.spyOn(await import("../service/launchd/launchd-lifecycle-lock.js"), "acquireFilesystemLifecycleLock").mockImplementation(async () => { locked = true; return release; });
+    vi.spyOn(await import("../service/launchd/managed-settings-operation.js"), "readManagedSettingsOperation").mockResolvedValue(undefined);
+    vi.spyOn(await import("../service/update/managed-clone-guard.js"), "managedCloneLifecycleGuard").mockResolvedValue({ kind: "not-applicable" });
+    const { defaultBackgroundDeps } = await import("../service/background/deps.js");
+    const deps = defaultBackgroundDeps();
+    vi.spyOn(await import("../service/background/deps.js"), "defaultBackgroundDeps").mockReturnValue({ ...deps, runner: async ([cmd, label]) => {
+      expect(cmd).toBe("print"); expect(label).toMatch(/^gui\//u);
+      states.push(locked);
+      if (state === "unverified") return { code: 127, stdout: "", stderr: "unavailable" };
+      if (!occupied()) return { code: 113, stdout: "", stderr: "not loaded" };
+      return { code: 0, stdout: state === "running" ? "worker = {\n\tpid = 1234\n}" : "worker = {\n\tstate = waiting\n}", stderr: "" };
+    } });
+    vi.spyOn(await import("../service/background/background.js"), "startBackground").mockImplementation(async () => { await launch(); return 0; });
+  } else {
+    const systemd = await import("../service/systemd/systemd.js");
+    vi.spyOn(systemd, "withSystemdLock").mockImplementation(async (_id, _deps, start) => {
+      locked = true;
+      try { return await start(); } finally { await release(); }
+    });
+    vi.spyOn(systemd, "readSystemdDefinition").mockResolvedValue(undefined);
+    vi.spyOn(systemd, "startSystemd").mockImplementation(launch);
+    vi.spyOn(await import("@mono-agent/observability"), "listTraceSources").mockResolvedValue({ registryDir: f.cwd, sources: [], warnings: [] });
+    vi.spyOn(systemd, "inspectSystemd").mockImplementation(async () => {
+      states.push(locked);
+      if (state === "unverified") throw new Error("unavailable");
+      return { loadState: occupied() ? "loaded" : "not-found", activeState: state === "running" ? "active" : "inactive",
+        subState: state === "running" ? "running" : "dead", pid: state === "running" ? 1234 : 0,
+        startedAt: "", enabled: false, fragmentPath: "", restart: "", execStart: "", restartPreventExitStatus: "", successExitStatus: "" };
+    });
+  }
+  expect(await runBackgroundCommand(args, "restart", {}, platform)).toBe(1);
+  const restartMessage = log.mock.calls[0]?.[0];
+  expect(restartMessage).toEqual(expect.stringContaining("Bearer setup is unfinished"));
+  expect(states).toEqual([]);
+  log.mockClear();
+  if (state === "cold") {
+    expect(await runBackgroundCommand(args, "start", {}, platform)).toBe(0);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(states.slice(0, 2)).toEqual([false, true]);
+    expect(log).not.toHaveBeenCalled();
+  } else {
+    expect(await runBackgroundCommand(args, "start", {}, platform)).toBe(1);
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Bearer setup is unfinished"));
+    const message = String(log.mock.calls[0]?.[0]);
+    expect(message).toMatch(/loaded even without a running worker, or its state cannot be confirmed/u);
+    expect(message).toMatch(/mono-agent reconcile-credentials .* --card webhook/u);
+    expect(message).toContain("run mono-agent stop first");
+    expect(launch).not.toHaveBeenCalled();
+    expect(states).toEqual(state === "became-loaded" ? [false, true] : [false]);
+    expect(preflight).toHaveBeenCalledTimes(state === "became-loaded" ? 1 : 0);
+  }
+  expect(fences.hasCredentialFence(f.configPath)).toBe(true);
 });

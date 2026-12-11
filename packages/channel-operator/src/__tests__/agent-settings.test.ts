@@ -104,3 +104,35 @@ it("accepts strict Ollama and unavailable price-probe effects without expanding 
   expect(() => parseSettingsV2Effects([{ code: "ollama-credential-required", strict: "true" }])).toThrow();
   expect(() => parseSettingsV2Effects([{ code: "pricing-probe-unavailable", strict: false }])).toThrow();
 });
+
+it("reports Telegram watchdog fields on opt-in without breaking legacy v2 snapshots or receipts", async () => {
+  const { registerAgentSettingsRoutes } = await import("../tui/agent-settings-routes.js");
+  const { SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER: header, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = await import("../agent-settings-v2.js");
+  const handlers = new Map<string, Function>();
+  const transport = { use: vi.fn(), get: (path: string, handler: Function) => handlers.set(path, handler),
+    post: (path: string, ...steps: Function[]) => handlers.set(path, steps.at(-2)!) };
+  const common = { process: processIdentity, version: 2, revision };
+  const receipt = "b".repeat(64);
+  const oldEffect = { code: "channel-activation", channel: "telegram", before: "Off", after: "On" };
+  const watchdog = { code: "telegram-poll-watchdog-changed", channel: "telegram", pollWatchdog: { beforeMs: 120000, afterMs: 0 } };
+  registerAgentSettingsRoutes(transport as unknown as import("express").Express, "", { v2: { groups: ["telegram"],
+    read: async () => ({ ...common, group: "telegram", loadedTelegramPollWatchdogMs: 0,
+      fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "telegram").map((id) => ({ id, saved: { state: "unset" } })),
+      undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy" }),
+    preview: async () => ({ ...common, kind: "ready", intent: "edit", receipt, expiresAt: "2030-01-02T12:05:00.000Z",
+      changes: [{ field: "telegram.pollWatchdogMs", before: { state: "unset" }, after: { state: "value", value: 0 } }], basicChanges: [], basicIssues: [], warnings: [], issues: [], effects: [oldEffect, watchdog] }),
+  } } as unknown as import("../agent-settings.js").AgentSettingsService);
+  async function request(route: string, claim: boolean) {
+    const req = { params: { group: "telegram" }, body: { ...common, intent: { kind: "edit", edits: [{ kind: "set", field: "telegram.pollWatchdogMs", value: 0 }], basic: [] } },
+      get: (name: string) => claim && name === header ? "1" : undefined };
+    const res = { type: vi.fn().mockReturnThis(), send: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn(), vary: vi.fn(), off: vi.fn() };
+    await handlers.get(`/v2/agent-settings/${route}`)!(req, res);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.vary).toHaveBeenCalledWith(header);
+    return JSON.parse(res.send.mock.calls[0]![0]);
+  }
+  expect(await request(":group", false)).not.toHaveProperty("loadedTelegramPollWatchdogMs");
+  expect(await request(":group", true)).toHaveProperty("loadedTelegramPollWatchdogMs", 0);
+  expect(await request("preview", false)).toMatchObject({ receipt, effects: [oldEffect] });
+  expect(await request("preview", true)).toMatchObject({ receipt, effects: [oldEffect, watchdog] });
+});

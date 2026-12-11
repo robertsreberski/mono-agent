@@ -1,5 +1,5 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
-import { parseCredentialSaveRequest, parseCredentialRequest, parseCredentialSnapshot, parseCredentialSaved } from "@mono-agent/channel-operator/client";
+import { CREDENTIAL_LISTENERS_HEADER, parseCredentialSaveRequest, parseCredentialRequest, parseCredentialSnapshot, parseCredentialSaved } from "@mono-agent/channel-operator/client";
 import type { WebService } from "./service.js";
 import { WebConsoleError } from "./errors.js";
 
@@ -17,9 +17,16 @@ export function registerCredentialRoutes(app: Express, service: WebService, acti
     try { input = operation === "read" ? undefined : operation === "save" ? parseCredentialSaveRequest(req.body) : parseCredentialRequest(req.body); }
     catch { req.body = undefined; error(res, "credential_invalid", 400); return; }
     req.body = undefined;
-    const work = service.credentials(req.params.id as string, operation, input);
+    const listeners = req.get(CREDENTIAL_LISTENERS_HEADER) === "1";
+    if (input?.card === "webhook" && !listeners) { error(res, "credential_invalid", 400); return; }
+    res.vary(CREDENTIAL_LISTENERS_HEADER);
+    const work = service.credentials(req.params.id as string, operation, input, listeners);
     active.add(work);
-    void work.then((result) => res.json(operation === "read" ? parseCredentialSnapshot(result) : parseCredentialSaved(result))).catch((cause: unknown) => {
+    void work.then((result) => {
+      if (operation !== "read") { res.json(parseCredentialSaved(result)); return; }
+      const snapshot = parseCredentialSnapshot(result);
+      res.json(listeners ? snapshot : { ...snapshot, cards: snapshot.cards.filter(({ id }) => id !== "webhook") });
+    }).catch((cause: unknown) => {
       const known = cause instanceof WebConsoleError && ["credential_invalid", "credential_conflict", "credential_unavailable", "credential_outcome_unknown", "agent_not_found"].includes(cause.code);
       error(res, known ? cause.code : "credential_outcome_unknown", known ? cause.status : 502);
     }).finally(() => active.delete(work));

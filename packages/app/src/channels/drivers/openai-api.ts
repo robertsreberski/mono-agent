@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { OpenAIApiChannelOverrides } from "../types.js";
 import type {
   OpenAIApiAdapterConfig
@@ -67,6 +68,7 @@ export function createOpenAIApiChannelDriver(
       const baseUrls = adapter.baseUrls ?? [adapter.baseUrl];
       return {
         summary: {
+          ...(adapter.binding === undefined ? {} : { listenerBinding: { ...adapter.binding, start: randomUUID() } }),
           baseUrl: adapter.baseUrl,
           ...(baseUrls.length > 1 ? { baseUrls } : {}),
         },

@@ -11,7 +11,7 @@ interface TriggerConfigs {
 
 /** Folder diagnostics stay local. Keep ordinary adapter config diagnostics visible. */
 export class WaitingTriggerInputs extends Error {
-  constructor(message: string, readonly fromFolder = true) { super(message); }
+  constructor(message: string, readonly fromFolder = true, cause?: Error) { super(message, { cause }); }
 }
 
 export type SettingsTriggerConfigs = { readonly [K in keyof TriggerConfigs]: TriggerConfigs[K] | WaitingTriggerInputs };
@@ -60,7 +60,7 @@ async function captureTrigger<C>(
   const refused = (error: Error, config?: C): TriggerCapture<C> => {
     const fromFolder = error instanceof UnsafeSettingsFolder || adapterFolderError(error);
     return {
-      config: config ?? new WaitingTriggerInputs(fromFolder ? `${label}: ${error.message}` : error.message, fromFolder),
+      config: config ?? new WaitingTriggerInputs(fromFolder ? `${label}: ${error.message}` : error.message, fromFolder, error),
       refusal: error,
       evidence: JSON.stringify(["trigger inputs refused", manifest?.evidence, error.message]),
       assertCurrent: () => { manifest?.assertCurrent(); },

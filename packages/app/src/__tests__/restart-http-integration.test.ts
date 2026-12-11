@@ -223,7 +223,7 @@ it("advertises settings groups independently of the managed restart port and no-
       const info = await (await fetch(f.adapter.infoUrl)).json() as { capabilities: Record<string, unknown> };
       expect(Object.keys(info.capabilities).filter((key) => key.startsWith("agentSettings")).sort()).toEqual(["agentSettings", "agentSettingsV2"]);
       expect(info.capabilities.agentSettings).toEqual({ version: 1, preview: true, save: true, undo: true });
-      expect(info.capabilities.agentSettingsV2).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack"] });
+      expect(info.capabilities.agentSettingsV2).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api"] });
       const negotiation = await fetch(`${f.url}/save-and-restart`);
       expect(negotiation.status).toBe(dark ? 404 : 200);
       expect(negotiation.headers.get("cache-control")).toContain("no-store");

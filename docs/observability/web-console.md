@@ -505,6 +505,29 @@ without deleting its keys. An interrupted token write blocks restart and offers
 **Finish setup** or **Keep disabled** without writing tokens again. The owner
 terminal can also reconcile the change with `mono-agent reconcile-credentials`.
 
+**Webhook** and **OpenAI-compatible API** have separate listener settings. New
+addresses must be numeric. Use **This machine only** for loopback (a bearer is
+optional), or choose **Other address**. Connections from other machines require
+explicit permission and a bearer. Enabling or widening access from the Console
+requires a verified durable bearer. Startup still accepts a bearer from the
+process environment; **This run only** warns that the next start needs it again.
+Port **Automatic**
+chooses a port on each start; only **In effect** shows the actual address, port
+and bearer requirement for the running listener, not a Preview or draft.
+Review, Save and Undo do not look up names or try ports. Settings apply on next
+start; a refused listener does not stop the rest of the agent. Webhook endpoint
+rows stay in the agent folder. The API model name is what clients see, not a
+model route.
+
+The Webhook and OpenAI-compatible **Client bearer** rows only store or rotate
+the bearer; they never enable a listener. Restart is held while a bearer write
+is unconfirmed. Managed `mono-agent start` is also held if the service is running,
+is loaded even without a running worker, or its state cannot be confirmed.
+Reconcile the bearer or run `mono-agent stop` first to unload the service. On a
+cold start, only that listener’s non-loopback bind is refused; the rest of the
+agent can start. Verify the selected dotenv before
+reconciling; do not resend an unconfirmed credential automatically.
+
 The OpenAI-compatible channel’s write-only **client bearer** remains separate
 from model-provider sign-in. Embedded hosts without a reloadable `dotenvPath`
 report credential entry unavailable. Shell-shadowed values are terminal-managed.

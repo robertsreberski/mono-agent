@@ -173,7 +173,7 @@ describe("console-originated validation", () => {
       const credentials = captured!.credentialSetup!;
       const view = await credentials.read();
       await expect(credentials.save({
-        card: "openai-api", process: view.process, fence: view.fence, confirmed: true,
+        card: "openai-api", mode: "tokens-only", process: view.process, fence: view.fence, confirmed: true,
         fields: { bearer: ["fictional", "bearer", "value"].join("-") },
       })).resolves.toMatchObject({ outcome: "saved" });
       expect(verifyClosure).not.toHaveBeenCalled();

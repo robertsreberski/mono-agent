@@ -9,8 +9,7 @@ import { readSettingsJson, writeSettingsJson, type SettingsJson, type SettingsJs
 import { loadMonoAgentConfig } from "@mono-agent/config";
 import { loadTelegramAdapterConfig, parseTelegramAdapterStructure } from "@mono-agent/channel-telegram";
 import { loadSlackAdapterConfig, parseSlackAdapterStructure } from "@mono-agent/channel-slack";
-import { loadOpenAIApiAdapterConfig } from "@mono-agent/channel-openai-api";
-import { CREDENTIAL_CARDS, CredentialSetupError, parseCredentialRequest, parseCredentialSaveRequest, type CredentialCardId, type CredentialRequest, type CredentialSaveRequest, type CredentialSetupService, type CredentialSaved } from "@mono-agent/channel-operator";
+import { CREDENTIAL_CARDS, isSettingsV2Listener, CredentialSetupError, parseCredentialRequest, parseCredentialSaveRequest, type CredentialCardId, type CredentialRequest, type CredentialSaveRequest, type CredentialSetupService, type CredentialSaved } from "@mono-agent/channel-operator";
 import { readVerifiedFile } from "../durable-state/secure-file-replace.js";
 import { mergeSecretEnvFile } from "./secret-env.js";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
@@ -19,6 +18,7 @@ import { processRuntimeProvenanceDetail, type RuntimeProvenanceSource } from "..
 const channelDefinitions = {
   telegram: { section: "telegram", prefix: "MONO_AGENT_TELEGRAM_", keys: { bot: resolveCredentialEnvironmentName("telegram-bot") }, allow: "allowedChatIds", allowEnv: "MONO_AGENT_TELEGRAM_ALLOWED_CHAT_IDS", allowAll: "allowAllChats", allowAllEnv: "MONO_AGENT_TELEGRAM_ALLOW_ALL_CHATS" },
   slack: { section: "slack", prefix: "MONO_AGENT_SLACK_", keys: { bot: resolveCredentialEnvironmentName("slack-bot"), app: resolveCredentialEnvironmentName("slack-app") }, allow: "allowedChannelIds", allowEnv: "MONO_AGENT_SLACK_ALLOWED_CHANNEL_IDS", allowAll: "allowAllChannels", allowAllEnv: "MONO_AGENT_SLACK_ALLOW_ALL_CHANNELS" },
+  webhook: { section: "webhook", prefix: "MONO_AGENT_WEBHOOK_", keys: { bearer: resolveCredentialEnvironmentName("webhook-client") }, allow: undefined, allowEnv: undefined, allowAll: undefined, allowAllEnv: undefined },
   "openai-api": { section: "openaiApi", prefix: "MONO_AGENT_OPENAI_API_", keys: { bearer: resolveCredentialEnvironmentName("openai-client") }, allow: undefined, allowEnv: undefined, allowAll: undefined, allowAllEnv: undefined },
 } as const;
 const definition = (id: CredentialCardId, json: SettingsJson) => isExtraCredentialCard(id) ? extraCredentialDefinition(id, json) : channelDefinitions[id];
@@ -116,7 +116,8 @@ export function createCredentialSetupService(input: {
   const validate = async (id: CredentialCardId, json: SettingsJson, env: Record<string, string | undefined>, configPath = input.configPath) => {
     if (isExtraCredentialCard(id)) { await validateExtraCredential(id, json, { ...input, configPath, env }); if (Object.values(definition(id, json).keys).some((name) => !env[name]?.trim())) fail("credential_invalid"); return; }
     const options = { json, env: { ...env, [`${channelDefinitions[id].prefix}ENABLED`]: "true" } };
-    const result = id === "telegram" ? await loadTelegramAdapterConfig(options) : id === "slack" ? await loadSlackAdapterConfig(options) : await loadOpenAIApiAdapterConfig(options);
+    if (id !== "telegram" && id !== "slack") fail(); // Listener credentials never use the config writer.
+    const result = id === "telegram" ? await loadTelegramAdapterConfig(options) : await loadSlackAdapterConfig(options);
     if (!result.enabled) fail();
     if (Object.values(channelDefinitions[id].keys).some((name) => !env[name]?.trim())) fail("credential_invalid");
   };
@@ -182,7 +183,7 @@ export function createCredentialSetupService(input: {
       const outstanding = await credentialPendingByChannel(input.configPath);
       return { version: 1, process: identity, fence: source.fence, cards: await Promise.all(CREDENTIAL_CARDS.map(async (id) => {
         const why = await reason(id, source.config.json, effectiveEnv(source.env));
-        return { id, available: why === "ready", reason: why, fields: Object.entries(definition(id, source.config.json).keys).map(([field, name]) => ({ id: field as "bot" | "app" | "bearer" | "credential", state: source.env[name]?.trim() ? "set" as const : "not-set" as const })), ...(environmentOverrides(id, source.config.json, effectiveEnv(source.env)) ? { environmentOverrides: true as const } : {}), configReady: (!isExtraCredentialCard(id) || why === "ready") && configReady(id, source.config.json, effectiveEnv(source.env)), configPending: pending.has(id) || ((id === "telegram" || id === "slack") && outstanding?.(id) !== undefined) };
+        return { id, available: why === "ready", reason: why, fields: Object.entries(definition(id, source.config.json).keys).map(([field, name]) => ({ id: field as "bot" | "app" | "bearer" | "credential", state: source.env[name]?.trim() ? "set" as const : "not-set" as const })), ...(environmentOverrides(id, source.config.json, effectiveEnv(source.env)) ? { environmentOverrides: true as const } : {}), configReady: (!isExtraCredentialCard(id) || why === "ready") && configReady(id, source.config.json, effectiveEnv(source.env)), configPending: pending.has(id) || (!isExtraCredentialCard(id) && outstanding?.(id) !== undefined) };
       })) };
     }),
     save: (raw) => exclusive(async () => {
@@ -192,20 +193,29 @@ export function createCredentialSetupService(input: {
       if (hasCredentialFence(input.configPath) || input.canWrite?.() === false) fail("credential_conflict");
       const intent: Pending = { card: request.card, ...(isExtraCredentialCard(request.card) ? { destination: Object.values(definition(request.card, source.config.json).keys)[0]! } : {}), ...(request.fields.allowedIds === undefined ? {} : { allowedIds: request.fields.allowedIds }) };
       const d = definition(request.card, source.config.json);
-      const channel = request.card === "slack" || request.card === "telegram";
-      if (request.mode === "tokens-only" && !channel) fail("credential_invalid");
+      const card = request.card;
+      const listener = !isExtraCredentialCard(card) && isSettingsV2Listener(card);
+      const channel = card === "slack" || card === "telegram";
+      const tokensOnly = request.mode === "tokens-only" || listener;
+      // A legacy OpenAI card may rotate an enabled listener but must not
+      // implicitly turn on a listener, even if its old copy says it can.
+      if (listener && request.mode !== "tokens-only" && (card !== "openai-api" || !configReady(card, source.config.json, effectiveEnv(source.env)))) fail();
+      if (request.mode === "tokens-only" && !channel && !listener) fail("credential_invalid");
       if (channel && request.mode !== "tokens-only") {
         const def = channelDefinitions[request.card as "telegram" | "slack"];
         if (!overridden(effectiveEnv(source.env), `${def.prefix}ENABLED`) && object(source.config.json[def.section]).enabled !== true) fail();
       }
-      const changes = request.mode === "tokens-only" ? {} : patch(intent, source.config.json, effectiveEnv(source.env));
+      const changes = tokensOnly ? {} : patch(intent, source.config.json, effectiveEnv(source.env));
       const values: Record<string, string> = {};
       for (const [field, name] of Object.entries(d.keys)) { const value = request.fields[field as keyof typeof request.fields]; if (value !== undefined) values[name] = value; }
       if (Object.keys(values).length === 0) fail("credential_invalid");
       if (intent.destination !== undefined && Object.values(values).some((value) => value.trim() === intent.destination)) fail("credential_invalid");
       if (intent.allowedIds !== undefined && [...Object.values(values), ...Object.values(d.keys).map((name) => source.env[name])].some((value) => value && intent.allowedIds!.split(",").some((id) => id.trim() === value))) fail("credential_invalid");
       const candidate = { ...source.config.json, [d.section]: { ...object(source.config.json[d.section]), ...object(changes[d.section]) } };
-      if (request.mode === "tokens-only") {
+      if (listener) {
+        // A bearer can be stored before configuring or repairing the bind.
+        // This transaction does not validate via a listener or write config.
+      } else if (tokensOnly) {
         // Both candidate loaders are strictly structural; storing the first
         // Slack token is intentionally allowed without activating anything.
         const structure = request.card === "slack" ? parseSlackAdapterStructure(candidate, effectiveEnv(source.env)) : parseTelegramAdapterStructure(candidate, effectiveEnv(source.env));
@@ -219,8 +229,8 @@ export function createCredentialSetupService(input: {
       await merge(dotenvPath!, values, { ...options, dryRun: true });
       const publish = async () => {
         if ((await readSource()).fence !== source.fence) fail("credential_conflict");
-        const fence = request.card === "slack" || request.card === "telegram"
-          ? await beginCredentialPublication(input.configPath, dotenvPath!, request.card, input.canWrite) : undefined;
+        const fence = !isExtraCredentialCard(card)
+          ? await beginCredentialPublication(input.configPath, dotenvPath!, card, input.canWrite) : undefined;
         pending.delete(request.card);
         try {
           await merge(dotenvPath!, values, options);
@@ -230,7 +240,7 @@ export function createCredentialSetupService(input: {
             await verifyCredentialPublication(fence);
           }
         } catch { throw new CredentialSetupError("credential_outcome_unknown", 503); }
-        if (request.mode === "tokens-only") {
+        if (tokensOnly) {
           if (fence !== undefined) await clearCredentialPublication(fence).catch(() => { throw new CredentialSetupError("credential_outcome_unknown", 503); });
           return { card: request.card, process: identity, outcome: "saved" as const };
         }
@@ -239,7 +249,7 @@ export function createCredentialSetupService(input: {
         if (result.outcome === "saved" && fence !== undefined) await clearCredentialPublication(fence).catch(() => { throw new CredentialSetupError("credential_outcome_unknown", 503); });
         return result;
       };
-      return await (channel ? withCredentialPublication(input.configPath, publish) : publish());
+      return await (channel || listener ? withCredentialPublication(input.configPath, publish) : publish());
     }),
     retry: (raw) => exclusive(async () => {
       let request: CredentialRequest;

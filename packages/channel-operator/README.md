@@ -350,6 +350,12 @@ only the same live fallback, never restart replay. Non-process-job delivery keys
 expand the adapter-neutral responder contract or add a proof-lookup endpoint.
 
 
+Settings v2 callers can send `X-Mono-Agent-Settings-Telegram-Watchdog: 1` to
+opt into a Telegram snapshot’s loaded polling watchdog and polling-watchdog
+review effects. Without the header, responses omit those additions so strict
+older readers can still edit Telegram settings.
+
+
 ### Start here
 
 | API | Use it for |
@@ -405,6 +411,7 @@ AgentSettingsSnapshot
 AgentSettingsUndoReason
 AgentSettingsValue
 CREDENTIAL_CARDS
+CREDENTIAL_LISTENERS_HEADER
 CapabilityActionError
 CapabilityActionId
 CapabilityActionInput
@@ -462,6 +469,7 @@ MAX_FRAME_BYTES
 RedactedTuiAdapterConfig
 RequestToolEnvironmentConfig
 SETTINGS_V2_CLAIM
+SETTINGS_V2_CREDENTIAL_CHANNELS
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
 SETTINGS_V2_FIELDS
@@ -471,11 +479,13 @@ SETTINGS_V2_MAX_ROWS
 SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
 SETTINGS_V2_RESPONSE_BYTES
+SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
 SettingsV2ActivationCode
 SettingsV2Capability
 SettingsV2Change
 SettingsV2Channel
 SettingsV2ChannelSetup
+SettingsV2CredentialChannel
 SettingsV2Edit
 SettingsV2Effect
 SettingsV2EffectCode
@@ -486,6 +496,10 @@ SettingsV2IntentKind
 SettingsV2Inventory
 SettingsV2Issue
 SettingsV2KeyState
+SettingsV2Listener
+SettingsV2ListenerEffect
+SettingsV2ListenerIntent
+SettingsV2ListenerProjection
 SettingsV2ModelRow
 SettingsV2ModelRowEdit
 SettingsV2Preview
@@ -531,6 +545,7 @@ TuiSkillRegistry
 TuiSkillUnavailableReason
 ValueByFieldV1
 isAgentSettingsOperationId
+isSettingsV2Listener
 loadTuiAdapterConfig
 parseAgentSettingsPreview
 parseAgentSettingsPreviewInput
@@ -563,6 +578,7 @@ parseSettingsV2Snapshot
 parseSettingsV2Value
 redactTuiAdapterConfig
 settingsV2Rows
+settingsV2WatchdogView
 settingsV2WebBackendLabel
 startTuiAdapter
 ```
@@ -607,6 +623,7 @@ AgentSettingsSnapshot
 AgentSettingsUndoReason
 AgentSettingsValue
 CREDENTIAL_CARDS
+CREDENTIAL_LISTENERS_HEADER
 CapabilityActionError
 CapabilityActionId
 CapabilityActionInput
@@ -638,6 +655,7 @@ MAX_CAPABILITY_ACTION_BYTES
 MAX_CAPABILITY_SETUP_BYTES
 OperatorStreamFrameTooLargeError
 SETTINGS_V2_CLAIM
+SETTINGS_V2_CREDENTIAL_CHANNELS
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
 SETTINGS_V2_FIELDS
@@ -647,11 +665,13 @@ SETTINGS_V2_MAX_ROWS
 SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
 SETTINGS_V2_RESPONSE_BYTES
+SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
 SettingsV2ActivationCode
 SettingsV2Capability
 SettingsV2Change
 SettingsV2Channel
 SettingsV2ChannelSetup
+SettingsV2CredentialChannel
 SettingsV2Edit
 SettingsV2Effect
 SettingsV2EffectCode
@@ -662,6 +682,10 @@ SettingsV2IntentKind
 SettingsV2Inventory
 SettingsV2Issue
 SettingsV2KeyState
+SettingsV2Listener
+SettingsV2ListenerEffect
+SettingsV2ListenerIntent
+SettingsV2ListenerProjection
 SettingsV2ModelRow
 SettingsV2ModelRowEdit
 SettingsV2Preview
@@ -685,6 +709,7 @@ ValueByFieldV1
 fetchLongLivedHostWake
 fetchLongLivedTurn
 isAgentSettingsOperationId
+isSettingsV2Listener
 operatorResponseFromFinishFrame
 parseAgentSettingsPreview
 parseAgentSettingsPreviewInput
@@ -717,6 +742,7 @@ parseSettingsV2Snapshot
 parseSettingsV2Value
 readOperatorStreamFrames
 settingsV2Rows
+settingsV2WatchdogView
 settingsV2WebBackendLabel
 ```
 

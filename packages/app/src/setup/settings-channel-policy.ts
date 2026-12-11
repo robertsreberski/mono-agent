@@ -6,6 +6,7 @@ import { readBoolean, type SettingsJson } from "@mono-agent/contracts";
 import { lookup, record } from "./agent-settings-registry.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
+export const DEFAULT_TELEGRAM_POLL_WATCHDOG_MS = 120_000;
 const settingsChannels = ["telegram", "slack"] as const;
 export const channelEnvNames = new Map([
   ...[...TELEGRAM_CONFIG_FIELDS, ...SLACK_CONFIG_FIELDS].filter(({ secret }) => !secret).map(({ id, env }) => [id, env] as const),
@@ -63,7 +64,7 @@ export function channelEnvironmentValue(field: SettingsV2Field, raw: string): Se
     const value = kind === "reactions" ? truth(raw, false) ? ["working", "done", "error"] : []
       : kind === "boolean" ? truth(raw, false)
       : kind === "chat-ids" || kind === "channel-ids" || kind === "tokens" ? raw.split(",").map((id) => id.trim()).filter(Boolean)
-      : kind === "integer" || kind === "positive" || kind === "bytes" || kind === "duration" || kind === "ip-family" ? Number(raw.trim()) : raw.trim();
+      : kind === "integer" || kind === "port" || kind === "positive" || kind === "bytes" || kind === "duration" || kind === "ip-family" ? Number(raw.trim()) : raw.trim();
     if (Array.isArray(value) && value.length > SETTINGS_V2_MAX_ROWS) return { state: "oversized", count: value.length };
     return parseSettingsV2Value(field, { state: "value", value });
   } catch { return { state: "invalid" }; }
@@ -144,6 +145,11 @@ export function channelSettingsPolicy(old: SettingsJson, next: SettingsJson, dur
     });
     if ("allowedChatIds" in candidate) {
       const before = prior && "allowedChatIds" in prior ? prior : undefined;
+      if (changed.includes("telegram.pollWatchdogMs")) {
+        const beforeMs = before?.pollWatchdogMs ?? DEFAULT_TELEGRAM_POLL_WATCHDOG_MS;
+        const afterMs = candidate.pollWatchdogMs ?? DEFAULT_TELEGRAM_POLL_WATCHDOG_MS;
+        if (beforeMs !== afterMs) emit("telegram-poll-watchdog-changed", { pollWatchdog: { beforeMs, afterMs } });
+      }
       if (changed.includes("telegram.groupMode") && candidate.groupMode !== (before?.groupMode ?? "any") || !equal(candidate.topics ?? [], before?.topics ?? [])) emit("group-trigger-changed");
       const oldCommands = new Map(before?.commands?.map((row) => [row.command, row]));
       const commands = (candidate.commands ?? []).filter((row) => oldCommands.get(row.command)?.prompt !== row.prompt || !oldCommands.has(row.command));
