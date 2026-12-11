@@ -64,7 +64,7 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-ai": "1.10.0",
     "@mono-agent/channel-a2a": "workspace:0.30.1",
     "@mono-agent/channel-whatsapp": "workspace:0.30.1"
   },
