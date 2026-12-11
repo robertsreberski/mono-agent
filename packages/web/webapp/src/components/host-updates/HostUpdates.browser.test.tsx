@@ -398,9 +398,11 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
       status.mockResolvedValue(view(state));
       render(<UpdatesPreview layout={layout} productionSettings={productionSettings} />);
     };
-    const capture = async (name: string, focus: Element) => {
-      // The summary panel heads the pane: show it from the top, with what follows it.
+    const capture = async (name: string, focus: Element, end?: Element) => {
+      // The summary panel heads the pane: show it from the top, with what follows it
+      // (or, for a long list, scrolled so its end is in view).
       for (let element: Element | null = focus; element !== null; element = element.parentElement) element.scrollTop = 0;
+      end?.scrollIntoView({ block: "end" });
       const pane = document.querySelector<HTMLElement>(".host-update-pane")!;
       expect(pane.scrollWidth).toBeLessThanOrEqual(pane.clientWidth);
       for (const element of document.querySelectorAll<HTMLElement>(".host-update-blocker, .host-update-summary")) {
@@ -448,9 +450,10 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
       expect(await screen.findByRole("heading", { name: "Update blocked" })).toBeVisible();
       const services = screen.getByRole("list", { name: "Affected services" });
       expect(within(services).getAllByRole("listitem")).toHaveLength(13);
-      expect(within(services).getByText(/^and 28 more;/u)).toBeVisible();
+      const more = within(services).getByText(/^and 28 more;/u);
+      expect(more).toBeVisible();
       expect(screen.getByText(/Found by the host's checks/u)).toBeVisible();
-      if (productionSettings) await capture("long-list-blocked", screen.getByRole("heading", { name: "Update blocked" }));
+      if (productionSettings) await capture("long-list-blocked", screen.getByRole("heading", { name: "Update blocked" }), screen.getByText(/Found by the host's checks/u));
 
       // 6. A contradictory payload (available, but with reasons) never enables Update all.
       await show({ ...readinessBlocked, apply: { ...readinessBlocked.apply, available: true } }, productionSettings);
