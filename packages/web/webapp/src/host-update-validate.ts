@@ -214,7 +214,42 @@ function status(value: unknown): DisplayUpdateStatus | undefined {
     autoCheck: bool(value.autoCheck, false),
     allowConsoleApply: bool(value.allowConsoleApply, false),
     apply: applyState(value),
+    ...behindOf(value.behind),
+    ...highlightsOf(value.highlights),
   };
+}
+
+const MAX_HIGHLIGHT_RELEASES = 64;
+const MAX_HIGHLIGHT_ENTRIES = 100;
+const MAX_HIGHLIGHT_TEXT = 1_300;
+const RELEASE_VERSION = /^(?:unreleased|\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]{1,40})?)$/u;
+
+/** How far the install is behind; a malformed part is simply not shown. */
+function behindOf(value: unknown): Pick<DisplayUpdateStatus, "behind"> {
+  if (!isObject(value)) return {};
+  const commits = isCount(value.commits) && value.commits <= 1_000_000 ? value.commits : undefined;
+  const releases = isCount(value.releases) && value.releases <= 10_000 ? value.releases : undefined;
+  if (commits === undefined && releases === undefined) return {};
+  return { behind: { ...(commits === undefined ? {} : { commits }), ...(releases === undefined ? {} : { releases }) } };
+}
+
+/** What the target brings: bounded, untrusted plain text; anything malformed drops the section (the commit list remains). */
+function highlightsOf(value: unknown): Pick<DisplayUpdateStatus, "highlights"> {
+  if (!isObject(value) || !Array.isArray(value.releases)) return {};
+  const releases: { version: string; entries: string[] }[] = [];
+  let count = 0;
+  let truncated = bool(value.truncated, false);
+  for (const release of (value.releases as readonly unknown[]).slice(0, MAX_HIGHLIGHT_RELEASES)) {
+    if (!isObject(release) || !isString(release.version) || !RELEASE_VERSION.test(release.version) || !Array.isArray(release.entries)) return {};
+    const entries = (release.entries as readonly unknown[]).filter(isString).map((entry) => bounded(entry.trim(), MAX_HIGHLIGHT_TEXT)).filter((entry) => entry.length > 0);
+    const room = Math.max(0, MAX_HIGHLIGHT_ENTRIES - count);
+    if (entries.length > room) truncated = true;
+    const kept = entries.slice(0, room);
+    count += kept.length;
+    if (kept.length > 0) releases.push({ version: release.version, entries: kept });
+  }
+  if ((value.releases as readonly unknown[]).length > MAX_HIGHLIGHT_RELEASES) truncated = true;
+  return { highlights: { releases, truncated } };
 }
 
 const MAX_REASONS = 32;
@@ -227,6 +262,8 @@ const bounded = (text: string, max: number): string => (text.length <= max ? tex
 const reasonCode = (value: unknown): value is string => isString(value) && /^[a-z][a-z0-9_]{0,63}$/u.test(value);
 const exactVersion = (value: unknown): value is string => isString(value) && value.length <= 32 && /^\d{1,9}\.\d{1,9}\.\d{1,9}$/u.test(value);
 const timestamp = (value: unknown): value is string => isString(value) && value.length <= 64 && Number.isFinite(Date.parse(value));
+/** A host time this console can format; anything else renders as an unknown time, never throws. */
+export const isHostTimestamp = timestamp;
 
 function applyReason(reason: unknown): DisplayApplyReason[] {
   if (!isObject(reason) || !reasonCode(reason.code) || !isString(reason.message)) return [];
@@ -330,13 +367,59 @@ export function parseApplyReply(value: unknown): { readonly result: "nothing-to-
 }
 
 const PROGRESS_STATES = ["pending", "restarting", "new", "failed", "not-running", "on-target", "skipped-managed-elsewhere", "skipped-changed", "needs-repair"] as const;
+const SERVICE_STEPS = ["verifying-runtime", "replacing", "staging", "stopping", "publishing", "launching", "waiting-ready", "verifying"] as const;
+const SEGMENT_IDS = ["prepare", "clone", "build", "preflight", "agents", "console"] as const;
+const SEGMENT_STATES = ["pending", "active", "done", "skipped", "failed"] as const;
+const STEP_CODES = ["preparing", "creating-clone", "verifying-plan", "holding", "checking-out", "installing", "building", "attesting",
+  "checking-services", "inspecting", "validating", "staging", "restarting-agents", "replacing-console", "finishing"] as const;
 
 type ProgressService = HostUpdateOperation["services"][number];
-export type DisplayUpdateOperation = Omit<HostUpdateOperation, "stage" | "result" | "services"> & {
+type WireProgress = NonNullable<HostUpdateOperation["progress"]>;
+export type DisplayServiceProgress = Omit<ProgressService, "state" | "step"> & {
+  readonly state: ProgressService["state"] | "unknown";
+  readonly step?: NonNullable<ProgressService["step"]> | "unknown";
+};
+export type DisplaySegment = WireProgress["segments"][number];
+export interface DisplayProgress {
+  readonly phase: WireProgress["phase"] | "unknown";
+  readonly segments: readonly DisplaySegment[];
+  readonly step?: Omit<NonNullable<WireProgress["step"]>, "code"> & { readonly code: NonNullable<WireProgress["step"]>["code"] | "unknown" };
+  readonly detailed: boolean;
+}
+export type DisplayUpdateOperation = Omit<HostUpdateOperation, "stage" | "result" | "services" | "progress"> & {
   readonly stage: HostUpdateOperation["stage"] | "unknown";
   readonly result: HostUpdateOperation["result"] | "unknown";
-  readonly services: readonly WithUnknown<ProgressService, "state">[];
+  readonly services: readonly DisplayServiceProgress[];
+  readonly progress?: DisplayProgress;
 };
+
+/** Segmented progress from a newer host; a malformed or unusable shape is dropped so the coarse stage view remains. */
+function progressOf(value: unknown): DisplayProgress | undefined {
+  if (!isObject(value) || !Array.isArray(value.segments) || value.segments.length > 12 || !isString(value.phase)) return undefined;
+  const segments: DisplaySegment[] = [];
+  for (const raw of value.segments as readonly unknown[]) {
+    if (!isObject(raw) || !isCount(raw.completed) || !(raw.total === null || isCount(raw.total))) return undefined;
+    // A segment this console does not know is left out of the bar; the others still add up.
+    if (!(SEGMENT_IDS as readonly unknown[]).includes(raw.id) || segments.some((entry) => entry.id === raw.id)) continue;
+    segments.push({
+      id: raw.id as DisplaySegment["id"], state: pick(SEGMENT_STATES, raw.state, "pending"),
+      completed: raw.completed, total: raw.total as number | null,
+      ...(timestamp(raw.startedAt) ? { startedAt: raw.startedAt } : {}),
+      ...(timestamp(raw.endedAt) ? { endedAt: raw.endedAt } : {}),
+    });
+  }
+  // Nothing this console can draw (empty, or only future segments): the coarse stage view, never an empty bar.
+  if (segments.length === 0) return undefined;
+  const step = isObject(value.step) && timestamp(value.step.since) && isString(value.step.code) ? {
+    code: pick(STEP_CODES, value.step.code, "unknown"), since: value.step.since,
+    ...(isCount(value.step.completed) ? { completed: value.step.completed } : {}),
+    ...(isCount(value.step.total) ? { total: value.step.total } : {}),
+  } : undefined;
+  return {
+    phase: pick([...SEGMENT_IDS, "finishing", "done"], value.phase, "unknown"), segments,
+    ...(step === undefined ? {} : { step }), detailed: value.detailed === true,
+  };
+}
 
 /** Unknown enum values degrade locally; malformed structure is not an observation. */
 export function parseHostUpdateOperation(value: unknown): DisplayUpdateOperation | null | undefined {
@@ -353,12 +436,19 @@ export function parseHostUpdateOperation(value: unknown): DisplayUpdateOperation
   for (const row of op.services as readonly unknown[]) {
     if (!isObject(row) || !isString(row.id) || !isString(row.displayName) || !isString(row.state)
       || (row.kind !== "agent" && row.kind !== "web-console")) return undefined;
-    services.push({ id: row.id, displayName: row.displayName, kind: row.kind, state: pick([...PROGRESS_STATES, "unknown"], row.state, "unknown") } as const);
+    services.push({
+      id: row.id, displayName: row.displayName, kind: row.kind, state: pick([...PROGRESS_STATES, "unknown"], row.state, "unknown"),
+      ...(timestamp(row.since) ? { since: row.since } : {}),
+      ...(isString(row.step) ? { step: pick([...SERVICE_STEPS, "unknown"], row.step, "unknown") } : {}),
+    } as const);
   }
+  const progress = progressOf(op.progress);
   const retries = Array.isArray(op.retryServiceIds) ? (op.retryServiceIds as unknown[]).slice(0, 257)
     .filter((id): id is string => isString(id) && /^svc_[0-9a-f]{16}$/u.test(id)) : [];
   return {
     operationId: op.operationId, result, stage, updatedAt: op.updatedAt, services,
+    ...(timestamp(op.startedAt) ? { startedAt: op.startedAt } : {}),
+    ...(progress === undefined ? {} : { progress }),
     ...(op.kind === "move" ? { kind: "move" as const } : {}),
     ...(isString(op.revision) && op.revision.length <= 128 ? { revision: op.revision } : {}),
     ...(retries.length === 0 ? {} : { retryServiceIds: retries }),

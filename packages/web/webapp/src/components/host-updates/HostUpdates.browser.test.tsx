@@ -1,14 +1,15 @@
 import { AssistantRuntimeProvider, useLocalRuntime } from "@assistant-ui/react";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page } from "@vitest/browser/context";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError } from "../../api";
 import { resetHostUpdateState } from "../../host-update";
 import { NotificationsProvider } from "../../notifications";
 import {
   applyAvailable, applyCurrent, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, firstMove, firstMoveBlocked, firstMoveCandidate,
-  moveInterrupted, moveSucceeded, npmStable, readinessBlocked, readinessManyServices, resumeMove, stableNotes, upToDate, view,
+  fleetNightly, fleetOperation, fleetUpToDate, moveInterrupted, moveSucceeded, npmStable, readinessBlocked, readinessManyServices, resumeMove, stableNotes, stableReleases,
+  upToDate, view,
 } from "../../test/host-update-fixtures";
 import type { HostUpdateOperation, HostUpdateStatus } from "../../types";
 import { AgentSettingsScreen } from "../agent-settings/AgentSettingsScreen";
@@ -189,7 +190,8 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
     await update.click();
     const dialog = await screen.findByRole("alertdialog", { name: "Update all services?" });
     expect(within(dialog).getByText(/Busy agents being restarted will be interrupted/u)).toBeVisible();
-    expect(within(dialog).getByText(/disconnect for about 10 seconds/u)).toBeVisible();
+    expect(within(dialog).getByText(/disconnect briefly while the console restarts/u)).toBeVisible();
+    expect(within(dialog).queryByText(/10 seconds/u)).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
     expect(apply).not.toHaveBeenCalled();
     await capture("confirm");
@@ -440,6 +442,10 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
       // 4. Ready: no blocker, the build tool known, Update all enabled.
       await show({ ...applyAvailable, apply: { ...applyAvailable.apply, mode: "update", buildTool: { source: "private", version: "11.18.0" } } }, productionSettings);
       expect(await screen.findByRole("heading", { name: "Update available" })).toBeVisible();
+      // The build tool is one of the install's facts, one disclosure away.
+      const details = document.querySelector<HTMLDetailsElement>("details.host-update-install")!;
+      expect(details.open).toBe(false);
+      details.querySelector("summary")!.click();
       expect(screen.getByText("pnpm 11.18.0 (the updater's verified copy)")).toBeVisible();
       expect(screen.queryByRole("region", { name: "Before updating" })).toBeNull();
       await expect.element(page.getByRole("button", { name: "Update all", exact: true })).toBeEnabled();
@@ -462,3 +468,237 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
     }
   }, 30_000,
 );
+
+declare module "@vitest/browser/context" { interface BrowserCommands { prepareHostUpdateScreenshots(): Promise<void> } }
+
+/**
+ * The overview and every progress state of a fictional 17-agent host, at
+ * phone and desktop widths, light and (for the overview and one running
+ * state) dark. Opt-in screenshots: VITE_HOST_UPDATE_SHOTS (overview) and
+ * VITE_HOST_APPLY_SHOTS (progress).
+ */
+describe("premium overview and progress", () => {
+  const capturing = screenshots !== undefined || applyScreenshots !== undefined;
+  /** A tall frame when capturing whole pages; the ordinary viewports otherwise. */
+  const frame = async (width: number) => {
+    if (capturing) {
+      await commands.prepareHostUpdateScreenshots();
+      await page.viewport(width, width === 390 ? 1700 : 1500);
+    } else await page.viewport(width, width === 390 ? 844 : 900);
+  };
+  const layoutFor = (width: number): "stacked" | "split" => (width === 390 ? "stacked" : "split");
+  /** No horizontal overflow, every control at least 44px tall on a phone. */
+  const checkGeometry = (width: number) => {
+    const content = document.querySelector<HTMLElement>('.settings-page[data-leaf="updates"] .settings-content') ?? document.querySelector<HTMLElement>(".host-update-pane")!;
+    expect(content.scrollWidth).toBeLessThanOrEqual(content.clientWidth);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    for (const element of document.querySelectorAll<HTMLElement>(".host-update-pane > *, .host-update-service, .host-update-progress li, .host-update-stat")) {
+      expect(element.getBoundingClientRect().right).toBeLessThanOrEqual(width + 0.5);
+    }
+    // Rows stay compact: name, state and build on one or two lines.
+    for (const row of document.querySelectorAll<HTMLElement>(".host-update-service")) {
+      expect(row.getBoundingClientRect().height, row.textContent ?? "").toBeLessThanOrEqual(width === 390 ? 96 : 72);
+    }
+    if (width === 390) {
+      for (const control of document.querySelectorAll<HTMLElement>(".host-update-pane button, .host-update-pane summary")) {
+        if (control.getClientRects().length === 0) continue;
+        expect(control.getBoundingClientRect().height, control.textContent ?? "").toBeGreaterThanOrEqual(44);
+      }
+    }
+  };
+  const shoot = async (directory: string | undefined, name: string) => {
+    if (directory === undefined) return;
+    const content = document.querySelector<HTMLElement>('.settings-page[data-leaf="updates"] .settings-content');
+    if (content !== null) content.scrollTop = 0;
+    await page.screenshot({ path: `${directory}/${name}.png` });
+  };
+  const mount = (status: HostUpdateStatus, operation: HostUpdateOperation | null) => {
+    vi.spyOn(api, "managedSettingsStatus").mockResolvedValue(null);
+    const hostUpdate = vi.spyOn(api, "hostUpdate").mockResolvedValue(view(status));
+    const progress = vi.spyOn(api, "hostUpdateOperation").mockResolvedValue({ operation });
+    return { hostUpdate, progress };
+  };
+
+  it.each([
+    ["available-nightly", fleetNightly, "Update available"], ["available-stable", stableReleases, "Update available"], ["up-to-date", fleetUpToDate, "Up to date"],
+  ] as const)("shows the %s overview at a glance at 390 and 1280px", async (name, status, title) => {
+    for (const width of [390, 1280]) {
+      for (const scheme of name === "available-nightly" ? ["light", "dark"] as const : ["light"] as const) {
+        cleanup(); resetHostUpdateState();
+        await frame(width);
+        await commands.emulateColorScheme(scheme);
+        await commands.emulateReducedMotion("reduce");
+        mount(status, null);
+        render(<UpdatesPreview layout={layoutFor(width)} productionSettings />);
+        expect(await screen.findByRole("heading", { name: title })).toBeVisible();
+        const stats = screen.getByRole("region", { name: "Update statistics" });
+        // Agents only: 16 running owned agents, the console never counted.
+        expect(within(stats).getByText(status === fleetUpToDate ? "16 / 16" : "2 / 16")).toBeVisible();
+        const agents = screen.getByRole("region", { name: "Agents" });
+        expect(within(agents).queryByText("Web console")).toBeNull();
+        expect(within(agents).getByText("juniper")).toBeVisible();
+        const consoleCard = screen.getByRole("region", { name: "Web console" });
+        expect(within(consoleCard).getAllByText("Web console").length).toBeGreaterThan(0);
+        if (status !== fleetUpToDate) expect(within(consoleCard).getByRole("button", { name: "Update Web console" })).toBeVisible();
+        else expect(within(consoleCard).getByText("On target")).toBeVisible();
+        if (status !== fleetUpToDate) {
+          const whatsNew = screen.getByRole("region", { name: "What’s new" });
+          expect(within(whatsNew).getAllByRole("listitem").length).toBeGreaterThan(1);
+          expect(screen.getByText(status === stableReleases ? "142 commits · 4 releases behind" : "23 commits · 1 release behind")).toBeVisible();
+          await waitFor(() => expect(screen.getByRole("button", { name: "Update all" })).toBeEnabled());
+        } else {
+          expect(screen.getByText("Everything is up to date.")).toBeVisible();
+          expect(screen.queryByRole("region", { name: "What’s new" })).toBeNull();
+        }
+        checkGeometry(width);
+        await shoot(screenshots, `overview-${name}-${String(width)}-${scheme}`);
+      }
+    }
+  }, 30_000);
+
+  it.each(["building", "preflight-detail", "preflight", "agents", "console", "older-host"] as const)(
+    "shows the %s moment of a running update with real progress at 390 and 1280px", async (moment) => {
+      for (const width of [390, 1280]) {
+        for (const scheme of moment === "agents" ? ["light", "dark"] as const : ["light"] as const) {
+          cleanup(); resetHostUpdateState();
+          await frame(width);
+          await commands.emulateColorScheme(scheme);
+          await commands.emulateReducedMotion("reduce");
+          const operation = fleetOperation(moment);
+          const { hostUpdate, progress } = mount(fleetNightly, operation);
+          render(<UpdatesPreview layout={layoutFor(width)} productionSettings />);
+          const region = await screen.findByRole("region", { name: "Update progress" });
+          if (moment === "older-host") {
+            // An older host sends no segments: today's coarse view, no bar.
+            expect(within(region).getByRole("heading", { name: "Restarting services…" })).toBeVisible();
+            expect(within(region).queryByRole("progressbar")).toBeNull();
+          } else {
+            const bar = within(region).getByRole("progressbar", { name: "Overall progress" });
+            const value = Number(bar.getAttribute("aria-valuenow"));
+            expect(value).toBeGreaterThan(0);
+            expect(value).toBeLessThan(100);
+            // Indeterminate checks: the value is the work already done, and the text says the services are being checked.
+            expect(bar.getAttribute("aria-valuetext")).toEqual(moment === "preflight" ? `Checking services — ${String(value)}% of the update done` : expect.stringMatching(/^\d+% · /u));
+          }
+          if (moment === "building") expect(within(region).getByText("Installing dependencies · step 4 of 6")).toBeVisible();
+          if (moment === "preflight-detail") expect(within(region).getByText("Validating agent folders · 8 of 14")).toBeVisible();
+          if (moment === "preflight") {
+            expect(within(region).getByRole("heading", { name: "Checking services before restarting…" })).toBeVisible();
+            expect(within(region).getByText(/checks every service and prepares the new runtime before anything stops/u)).toBeVisible();
+            // Indeterminate without detail, and still under reduced motion.
+            const indeterminate = region.querySelector<HTMLElement>(".host-update-bar-segment[data-indeterminate]")!;
+            expect(getComputedStyle(indeterminate, "::after").animationName).toBe("none");
+          }
+          if (moment === "agents") {
+            expect(within(region).getByText("7 of 14 updated")).toBeVisible();
+            const current = region.querySelector<HTMLElement>('.host-update-run-list li[aria-current="step"]')!;
+            expect(current).toHaveTextContent("kestrel");
+            expect(within(current).getByText("Waiting for it to report ready")).toBeVisible();
+            expect(region.querySelectorAll('.host-update-run-list li[aria-current="step"]')).toHaveLength(1);
+            // The live region names the phase once; elapsed ticks never reach it.
+            const live = document.querySelector<HTMLElement>('[aria-live="polite"]')!;
+            await waitFor(() => expect(live).toHaveTextContent("Update: restarting agents."));
+            if (width === 1280 && scheme === "light") {
+              await new Promise((resolve) => { setTimeout(resolve, 2_200); });
+              expect(live).toHaveTextContent(/^Update: restarting agents\.$/u);
+            }
+            expect(live.closest('[role="status"]')).toBeNull();
+          }
+          if (moment === "console") {
+            expect(within(region).getByText("Starting the new console")).toBeVisible();
+            hostUpdate.mockRejectedValue(new ApiError("Temporary outage", 503));
+            progress.mockRejectedValue(new TypeError("Failed to fetch"));
+            await waitFor(() => expect(within(region).getByText(/lost its connection while the console restarts/u)).toBeVisible(), { timeout: 4_000 });
+            expect(within(region).getByRole("heading", { name: "Console restarting — reconnecting…" })).toBeVisible();
+          }
+          // The console is shown on its own, never in the agent list.
+          const agentList = region.querySelector(".host-update-run-list")!;
+          expect(within(agentList as HTMLElement).queryByText("Web console")).toBeNull();
+          checkGeometry(width);
+          await shoot(applyScreenshots, `progress-${moment}-${String(width)}-${scheme}`);
+        }
+      }
+    }, 30_000,
+  );
+
+  it("ends an interrupted update with nothing still current or moving at 390 and 1280px", async () => {
+    for (const width of [390, 1280]) {
+      cleanup(); resetHostUpdateState();
+      await frame(width);
+      await commands.emulateColorScheme("light");
+      // Motion allowed: an ended operation still has nothing animating.
+      await commands.emulateReducedMotion("no-preference");
+      const { progress } = mount(fleetNightly, fleetOperation("agents"));
+      render(<UpdatesPreview layout={layoutFor(width)} productionSettings />);
+      await screen.findByRole("heading", { name: "Restarting agents…" });
+      progress.mockResolvedValue({ operation: fleetOperation("interrupted") });
+      const region = screen.getByRole("region", { name: "Update progress" });
+      expect(await within(region).findByRole("heading", { name: "Update interrupted" }, { timeout: 4_000 })).toBeVisible();
+      expect(region.querySelectorAll("[aria-current]")).toHaveLength(0);
+      expect(region.querySelector(".is-current")).toBeNull();
+      expect(region.querySelector(".host-update-bar-segment[data-indeterminate]")).toBeNull();
+      const agents = region.querySelector<HTMLElement>('.host-update-phases li[data-state="failed"]')!;
+      expect(agents).toHaveTextContent(/Agents, stopped|Agents, failed/u);
+      // The agent it was restarting: stopped there, with no spinner.
+      const stopped = region.querySelector<HTMLElement>('.host-update-run-list li[data-state="interrupted"]')!;
+      expect(stopped).toHaveTextContent("kestrel");
+      expect(within(stopped).getByText("Stopped while restarting")).toBeVisible();
+      expect(getComputedStyle(stopped.querySelector(".host-update-run-icon")!).animationName).toBe("none");
+      expect(within(region).getByText("7 of 14 updated")).toBeVisible();
+      await waitFor(() => expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent("Update interrupted."));
+      checkGeometry(width);
+      await shoot(applyScreenshots, `progress-interrupted-${String(width)}-light`);
+    }
+    // An older host may still call the part it stopped in active: shown stopped, never current.
+    cleanup(); resetHostUpdateState();
+    const older = fleetOperation("interrupted");
+    const { progress } = mount(fleetNightly, fleetOperation("agents"));
+    render(<UpdatesPreview layout="split" productionSettings />);
+    await screen.findByRole("heading", { name: "Restarting agents…" });
+    progress.mockResolvedValue({ operation: { ...older, progress: { ...older.progress!, segments: older.progress!.segments.map((segment) => (segment.id === "agents" ? { ...segment, state: "active" as const } : segment)) } } });
+    const region = screen.getByRole("region", { name: "Update progress" });
+    await within(region).findByRole("heading", { name: "Update interrupted" }, { timeout: 4_000 });
+    expect(region.querySelectorAll("[aria-current]")).toHaveLength(0);
+    expect(region.querySelector('.host-update-phases li[data-state="active"]')).toBeNull();
+    expect(within(region).getByText(", stopped")).toBeInTheDocument();
+  }, 30_000);
+
+  it.each([[[]], [[{ id: "teleport", state: "active", completed: 1, total: 2 }]]] as const)(
+    "falls back to the coarse stage when no segment is usable: %j", async (segments) => {
+      cleanup(); resetHostUpdateState();
+      await page.viewport(1280, 900);
+      const building = fleetOperation("building");
+      mount(fleetNightly, { ...building, progress: { ...building.progress!, phase: "agents", segments: segments as never } });
+      render(<UpdatesPreview layout="split" productionSettings />);
+      const region = await screen.findByRole("region", { name: "Update progress" });
+      expect(await within(region).findByRole("heading", { name: "Building the target…" })).toBeVisible();
+      expect(within(region).queryByRole("progressbar")).toBeNull();
+    },
+  );
+
+  it.each(["succeeded", "console-failed"] as const)("ends the followed update with its %s result at 390 and 1280px", async (moment) => {
+    for (const width of [390, 1280]) {
+      cleanup(); resetHostUpdateState();
+      await frame(width);
+      await commands.emulateColorScheme("light");
+      await commands.emulateReducedMotion("reduce");
+      const { progress } = mount(fleetNightly, fleetOperation("console"));
+      render(<UpdatesPreview layout={layoutFor(width)} productionSettings />);
+      await screen.findByRole("heading", { name: "Console restarting — reconnecting…" });
+      progress.mockResolvedValue({ operation: fleetOperation(moment) });
+      const region = screen.getByRole("region", { name: "Update progress" });
+      if (moment === "succeeded") {
+        expect(await within(region).findByRole("heading", { name: "Update succeeded" }, { timeout: 4_000 })).toBeVisible();
+        expect(within(region).getByText("14 agents and the console now run the new build.")).toBeVisible();
+        expect(within(region).getByText(/took 6m 3\ds/u)).toBeVisible();
+      } else {
+        expect(await within(region).findByRole("heading", { name: "Update failed" }, { timeout: 4_000 })).toBeVisible();
+        expect(within(region).getByText("The web console did not come back on the new build.")).toBeVisible();
+        expect(within(region.querySelector(".host-update-run-console") as HTMLElement).getByText("Failed")).toBeVisible();
+      }
+      await waitFor(() => expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent(moment === "succeeded" ? "Update succeeded." : "Update failed."));
+      checkGeometry(width);
+      await shoot(applyScreenshots, `progress-${moment}-${String(width)}-light`);
+    }
+  }, 30_000);
+});
