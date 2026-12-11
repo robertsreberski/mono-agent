@@ -11,6 +11,7 @@ import {
   mergeRunningThreads,
   runningCardPending,
   runningCardStatus,
+  runningCardStatusParts,
   runningThreadCount,
   threadProjectLabel,
 } from "./dashboard-model";
@@ -217,9 +218,19 @@ describe("runningCardStatus", () => {
       .toBe("Working · 2 tool calls · $0.0042");
   });
 
-  it("labels a running turn's incomplete price as so far", () => {
-    expect(runningCardStatus(working({ toolCallCount: 2, phase: "working", cumulativeUsd: null, knownCostUsd: 0.5 })))
+  it("labels a running turn's incomplete price as a floor so far", () => {
+    // Priced part of an unknown total: one compact figure, spoken as "at least".
+    const partial = working({ toolCallCount: 9, phase: "working", cumulativeUsd: null, knownCostUsd: 2.48 });
+    expect(runningCardStatus(partial)).toBe("Working · 9 tool calls · $2.48+ so far");
+    expect(runningCardStatusParts(partial).cost?.spoken).toBe("at least $2.48 so far, some cost unknown");
+    // Nothing priced, or a zero priced part, stays unknown.
+    expect(runningCardStatus(working({ toolCallCount: 2, phase: "working", cumulativeUsd: null })))
       .toBe("Working · 2 tool calls · cost unknown so far");
+    expect(runningCardStatus(working({ toolCallCount: 2, phase: "working", cumulativeUsd: null, knownCostUsd: 0 })))
+      .toBe("Working · 2 tool calls · cost unknown so far");
+    // The browser wire's explicit marker reads the same as an internal null.
+    expect(runningCardStatus(working({ toolCallCount: 2, phase: "working", costUnknown: true, knownCostUsd: 0.5 })))
+      .toBe("Working · 2 tool calls · $0.50+ so far");
   });
 
   it("keeps the shared wording while a turn has reported nothing", () => {

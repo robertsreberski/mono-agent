@@ -1,7 +1,5 @@
 "use client";
 
-import { formatUsageCost } from "../../usage";
-
 import { isProviderUsageId, PROVIDER_USAGE_LABELS } from "@mono-agent/contracts/provider-usage";
 import type { AgentManualCompactionResult } from "@mono-agent/contracts";
 import { Popover } from "@base-ui/react/popover";
@@ -10,7 +8,8 @@ import type { WebThreadUsage, WebUsageSlice } from "../../../../src/contracts.js
 import { sumUsageSlices } from "../../../../src/thread-usage.js";
 import { api, ApiError } from "../../api";
 import type { AgentSummary, ProviderUsageId, ThreadDetail } from "../../types";
-import { contextLevel, conversationCacheHitPercent, formatTokenCount, formatUsd, type ConsoleContextProjection } from "../../usage";
+import { contextLevel, conversationCacheHitPercent, formatTokenCount, usageCostText, type ConsoleContextProjection } from "../../usage";
+import { CostFigure } from "../CostFigure";
 import { useThreadUsage } from "../../use-thread-usage";
 import { ProviderUsageMeters, useProviderUsage } from "../ProviderUsageMeters";
 import { shortModelName } from "../route-label";
@@ -146,9 +145,10 @@ function CostSection({ totals, loading, id }: { readonly totals?: WebThreadUsage
   const models = totals?.byModel ?? [];
   const duplicates = new Map<string, number>();
   for (const row of models) duplicates.set(modelName(row.model), (duplicates.get(modelName(row.model)) ?? 0) + 1);
-  const cost = (slice: WebUsageSlice) => totals?.upkeep ? formatUsageCost(slice) : slice.costUsd === null ? "unknown" : slice.costUsd === undefined ? "—" : `${slice.costPartial ? "≥" : ""}${formatUsd(slice.costUsd)}`;
+  // One figure per row: an unknown total with a priced part, or a partial-coverage floor, reads "$X+".
+  const cost = (slice: WebUsageSlice) => <CostFigure cost={usageCostText(slice)} />;
   const moreRows = models.slice(4);
-  // The folded rows keep the shared rules: unknown stays unknown with its known subtotal, a floor stays a floor.
+  // The folded rows keep the shared rules: unknown keeps its known subtotal as a floor, a floor stays a floor.
   // A known subtotal without a total is an unknown total, so it is never dropped from the fold.
   const more = sumUsageSlices(moreRows.map(({ costUsd, knownCostUsd, costPartial }) => ({
     ...(costUsd !== undefined ? { costUsd } : knownCostUsd !== undefined ? { costUsd: null } : {}),
@@ -164,16 +164,12 @@ function CostSection({ totals, loading, id }: { readonly totals?: WebThreadUsage
         {totals?.compaction && <div className="context-display-cost-row is-sub" title="Context summary requests, included in the total"><dt>Compaction<span className="sr-only"> (included in total)</span></dt><dd>{cost(totals.compaction)}</dd></div>}
         {totals?.subagents?.costUsd !== undefined && (totals.subagents.costUsd === null || totals.subagents.costUsd > 0) &&
           <div className="context-display-cost-row is-sub"><dt>incl. subagents</dt><dd>{cost(totals.subagents)}</dd></div>}
-        {total?.knownCostUsd !== undefined && !(totals?.upkeep && total.costUsd === null) && <>
-          <div className="context-display-cost-divider" aria-hidden="true" />
-          <div className="context-display-cost-row" title="Known spend across this conversation"><dt>Known cost</dt><dd>{formatUsd(total.knownCostUsd)}</dd></div>
-        </>}
         {models.length >= 2 && <><div className="context-display-cost-divider" aria-hidden="true" />
           {models.slice(0, 4).map((row, index) => <div className="context-display-cost-row is-model" key={`${row.model ?? "unknown"}-${index}`}>
             <dt title={row.model}>{modelName(row.model)}{(duplicates.get(modelName(row.model)) ?? 0) > 1 && row.model?.includes(":") ? ` · ${row.model.split(":", 1)[0]}` : ""}</dt>
-            <dd>{cost(row)}{row.knownCostUsd === undefined || totals?.upkeep ? null : <span> · Known cost {formatUsd(row.knownCostUsd)}</span>}</dd>
+            <dd>{cost(row)}</dd>
           </div>)}
-          {models.length > 4 && <div className="context-display-cost-row is-model"><dt>{models.length - 4} more models</dt><dd>{cost(more)}{more.knownCostUsd === undefined || totals?.upkeep ? null : <span> · Known cost {formatUsd(more.knownCostUsd)}</span>}</dd></div>}
+          {models.length > 4 && <div className="context-display-cost-row is-model"><dt>{models.length - 4} more models</dt><dd>{cost(more)}</dd></div>}
         </>}
       </dl>}
   </section>;
@@ -246,7 +242,7 @@ export function ContextDisplay({ threadId, detail, compactThreadId, compactBlock
   const label = contextLoading ? "loading" : used === undefined ? "context size not reported"
     : size === undefined ? `${exact(used)} tokens; context window size not reported`
       : `${estimate ? "about " : last ? "last measured " : ""}${exact(used)} of ${exact(size)} tokens (${estimate ? "about " : ""}${percentText(percent!)}${estimate ? ") after compaction" : ")"}${context.status === "updating" || running ? ", updating" : ""}`;
-  const ariaLabel = `Context usage: ${label}${busy ? ", compacting" : ""}.${totals?.total.costUsd === undefined ? "" : ` Estimated cost ${totals.total.costUsd === null ? "unknown" : `${totals.total.costPartial ? "at least " : ""}${formatUsd(totals.total.costUsd)}`}.${totals.total.knownCostUsd === undefined ? "" : ` Known cost ${formatUsd(totals.total.knownCostUsd)}.`}`}`;
+  const ariaLabel = `Context usage: ${label}${busy ? ", compacting" : ""}.${totals?.total.costUsd === undefined ? "" : ` Estimated cost ${usageCostText(totals.total).spoken}.`}`;
   const availableProviderUsage = providerUsage !== undefined && providerUsage.agent.supportsProviderUsage === true
     && providerUsage.agent.status !== "offline" && isProviderUsageId(providerUsage.providerId)
     ? { agent: providerUsage.agent, providerId: providerUsage.providerId } : undefined;

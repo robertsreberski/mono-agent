@@ -44,13 +44,15 @@ it.each([[1440, 900, "desktop"], [390, 844, "mobile"]] as const)("shows once-onl
     expect(await screen.findByText("Morgan's fictional garden plan.")).toBeVisible();
     if (mode !== "legacy") {
       const summary = screen.getByText(/^Message cost/u);
-      expect(summary).toHaveTextContent(mode === "known" ? "$0.03" : "partial");
+      expect(summary).toHaveTextContent(mode === "known" ? "$0.03" : "$0.01+");
+      expect(summary).not.toHaveTextContent(/≥|\(partial\)/u);
       fireEvent.click(summary);
       expect(screen.getByText(/extractor-b:/u)).toBeVisible();
     } else expect(screen.queryByText(/^Message cost/u)).not.toBeInTheDocument();
     if (mode === "running") {
       const card = screen.getByRole("button", { name: /Open Morgan's fictional garden/u });
-      expect(card).toHaveTextContent(/Working… · ≥\$0.01 \(partial\)/u);
+      expect(card).toHaveTextContent(/Working… · \$0\.01\+ so far/u);
+      expect(card).toHaveAccessibleDescription(/Working… · at least \$0\.01 so far, some cost unknown/u);
       expect(card).toHaveTextContent(/Continuity upkeep.*extractor-b.*cost pending/u);
       expect(card).not.toHaveTextContent("Known cost");
       expect(card).toHaveAccessibleDescription(/Working.*Continuity upkeep.*cost pending/u);
@@ -59,7 +61,7 @@ it.each([[1440, 900, "desktop"], [390, 844, "mobile"]] as const)("shows once-onl
       const dialog = await screen.findByRole("dialog", { name: "Context usage" });
       if (mode === "legacy") expect(dialog).not.toHaveTextContent("Continuity upkeep");
       else { expect(dialog).toHaveTextContent("Continuity upkeep"); expect(dialog).toHaveTextContent("extractor-b"); expect(dialog).toHaveTextContent("answer-a"); }
-      if (mode === "partial") expect(dialog).toHaveTextContent("partial");
+      if (mode === "partial") { expect(dialog).toHaveTextContent("$0.01+"); expect(dialog).toHaveTextContent("at least $0.01, some cost unknown"); }
     }
     await waitFor(() => expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width));
     if (shots) await page.screenshot({ path: `${shots}/${mode}-${label}.png` });

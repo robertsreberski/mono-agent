@@ -1,7 +1,7 @@
 import { AgentMark } from "./AgentMark";
 import { shortModelName } from "../route-label";
-import { costAmount, knownCostAmount } from "../../../../src/cost-wire.js";
-import { formatUsageCost, formatUsd } from "../../usage";
+import { usageCostText } from "../../usage";
+import { CostFigure } from "../CostFigure";
 import { Fragment, useId } from "react";
 import { Icon } from "../Icon";
 import { INPUT_REQUIRED, threadAwaitingInput } from "../../thread-presentation";
@@ -12,7 +12,7 @@ import { RouteBadge } from "../RouteBadge";
 import { relativeTime } from "../time";
 import {
   runningCardPending,
-  runningCardStatus,
+  runningCardStatusParts,
   RUNNING_CARDS_PER_AGENT,
   runningThreadCount,
   threadProjectLabel,
@@ -36,7 +36,7 @@ function RunningCard({
   const pending = runningCardPending(thread);
   const awaitingInput = threadAwaitingInput(thread);
   const activity = thread.runState.status === "running" ? thread.runState.activity : undefined;
-  const knownCost = costAmount(activity, "cumulativeUsd") === null ? knownCostAmount(activity) : undefined;
+  const status = runningCardStatusParts(thread);
   // The card's OWN agent, never the selected one: fleet rows span agents.
   const route = resolveThreadRoute(thread, agent, catalogModels);
   // A project's conversations are not in the agent's list any more, so a card
@@ -60,7 +60,8 @@ function RunningCard({
           )}
           <span className={`running-card-status${pending ? " is-pending" : ""}`}>
             {awaitingInput && <Icon className="input-required-icon" name="alert" size={12} />}
-            {runningCardStatus(thread)}
+            {status.text}
+            {status.cost !== undefined && <> · <CostFigure cost={status.cost} /></>}
           </span>
           <RouteBadge
             modelShort={route.modelShort}
@@ -70,8 +71,7 @@ function RunningCard({
             title={route.title}
           />
         </span>
-        {activity?.upkeep && <span className="running-card-known-cost" id={`${activityId}-upkeep`}>Continuity upkeep · {Array.isArray(activity.upkeep.models) && activity.upkeep.models.length ? activity.upkeep.models.map(model => shortModelName(model)).join(", ") : "model not reported"} · {activity.upkeep.pending ? "cost pending" : formatUsageCost(activity.upkeep)}</span>}
-        {knownCost !== undefined && !activity?.upkeep && <span className="running-card-known-cost">Known cost {formatUsd(knownCost)}</span>}
+        {activity?.upkeep && <span className="running-card-upkeep" id={`${activityId}-upkeep`}>Continuity upkeep · {Array.isArray(activity.upkeep.models) && activity.upkeep.models.length ? activity.upkeep.models.map(model => shortModelName(model)).join(", ") : "model not reported"} · {activity.upkeep.pending ? "cost pending" : <CostFigure cost={usageCostText(activity.upkeep)} />}</span>}
       </span>
       <time className="running-card-time" dateTime={thread.updatedAt}>
         {relativeTime(thread.updatedAt)}

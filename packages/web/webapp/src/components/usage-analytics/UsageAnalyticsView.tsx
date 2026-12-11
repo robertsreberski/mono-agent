@@ -4,7 +4,8 @@ import type { ProviderUsageHistory } from "@mono-agent/contracts/provider-usage"
 import type { WebUsageAnalytics } from "../../../../src/contracts";
 import { formatTokenCount } from "../../usage";
 import { QuotaHistoryChart, UsageBucketChart } from "./UsageCharts";
-import { formatAnalyticsCost, knownSpend, partialSpend, tokenTotal } from "./usage-chart-geometry";
+import { analyticsCostText, tokenTotal } from "./usage-chart-geometry";
+import { CostFigure } from "../CostFigure";
 import "./usage-analytics.css";
 
 export type AnalyticsRange = "6h" | "24h" | "7d" | "30d" | "90d";
@@ -28,7 +29,8 @@ export interface UsageAnalyticsViewProps {
   readonly onClear?: () => Promise<void>;
 }
 
-const spend = formatAnalyticsCost;
+/** Every rendered amount follows the console's cost rule; a floor reads "$X+" and is spoken "at least". */
+const spend = (slice: WebUsageAnalytics["total"]) => <CostFigure cost={analyticsCostText(slice)} />;
 
 function RangeToolbar(props: Pick<
   UsageAnalyticsViewProps, "range" | "onRange" | "onRefresh" | "loading" | "busy"
@@ -66,7 +68,7 @@ function SummaryCards({ data }: { readonly data: WebUsageAnalytics }) {
   return (
     <div className="usage-summary">
       <article>
-        <h2>{partialSpend(data.total) && knownSpend(data.total) !== null ? "Known spend" : "Recorded spend"}</h2>
+        <h2>Recorded spend</h2>
         <strong className="settings-fact-value">{spend(data.total)}</strong>
         {data.coverage.costPartial && <p>Total cost is incomplete.</p>}
       </article>

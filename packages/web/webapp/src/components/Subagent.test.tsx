@@ -470,6 +470,20 @@ describe("SubagentPart", () => {
     expect(screen.getByText("2 tools · 12.4s · $0.0042")).toBeVisible();
   });
 
+  it("prices an unknown delegation with a priced part as one floor, spoken as at least", () => {
+    const { container } = render(part({ ...delegation, costUsd: null, knownCostUsd: 2.48 }));
+
+    expect(screen.getByText("$2.48+")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByText("at least $2.48, some cost unknown")).toHaveClass("sr-only");
+    expect(container).not.toHaveTextContent(/Known cost|≥/u);
+  });
+
+  it("keeps an unknown delegation with nothing priced as cost unknown", () => {
+    render(part({ ...delegation, costUsd: null }));
+
+    expect(screen.getByText("2 tools · 12.4s · cost unknown")).toBeVisible();
+  });
+
   it("omits the price, and its separator, when the runtime priced nothing", () => {
     render(part({ ...delegation, costUsd: 0 }));
 

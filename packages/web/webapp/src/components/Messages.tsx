@@ -28,7 +28,8 @@ import { api } from "../api";
 import { useConsoleStore } from "../console-store";
 import { currentDataMode, useDataMode } from "../data-mode";
 import { useDocumentVisible } from "../document-visibility";
-import { formatUsageCost, formatTokenCount } from "../usage";
+import { formatTokenCount, usageCostText } from "../usage";
+import { CostFigure } from "./CostFigure";
 import type {
   AskAnswer,
   AskSnapshot,
@@ -1414,8 +1415,8 @@ export function UserMessage() {
 function UpkeepMessageCost() {
   const usage = useAuiState(state => state.message.metadata.custom?.upkeepUsage) as import("../../../src/contracts.js").WebThreadUsage | undefined;
   if (!usage?.upkeep) return null;
-  return <details className="message-upkeep-cost"><summary>Message cost {formatUsageCost(usage.total)} · Continuity upkeep {formatUsageCost(usage.upkeep)}</summary>
-    {usage.byModel.map(row => <div key={row.model ?? "unknown"}>{row.model ? shortModelName(row.model) : "Unknown model"}: {formatUsageCost(row)}</div>)}
+  return <details className="message-upkeep-cost"><summary>Message cost <CostFigure cost={usageCostText(usage.total)} /> · Continuity upkeep <CostFigure cost={usageCostText(usage.upkeep)} /></summary>
+    {usage.byModel.map(row => <div key={row.model ?? "unknown"}>{row.model ? shortModelName(row.model) : "Unknown model"}: <CostFigure cost={usageCostText(row)} /></div>)}
   </details>;
 }
 

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Show a partly priced cost in the web console as one compact floor, such as
+  `$1.20+ so far` on a running card or `$1.20+ total` on a job group, instead
+  of **cost unknown** beside a separate **Known cost** figure. Project months,
+  job cards, delegations, the context popover and usage analytics follow the
+  same rule; partial-coverage totals use `$X+` instead of `≥$X`. Screen
+  readers hear "at least $X". Costs with nothing priced still read
+  **cost unknown**.
+
 - Edit Webhook and OpenAI-compatible API listeners in Capabilities, review
   access and limits, and see the actual running bind separately from saved
   settings. Widen access from the console only with a verified durable client

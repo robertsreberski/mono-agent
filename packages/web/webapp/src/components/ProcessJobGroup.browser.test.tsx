@@ -374,8 +374,12 @@ it.each([[390, 844], [1440, 1000]])("shows a synthetic unknown detached group at
   fireEvent.click(summary);
   await frames();
   expect(row).toBeVisible();
-  expect(row).toHaveTextContent("cost unknown");
-  expect(row).toHaveTextContent("Known cost $5.00");
+  // The group's unknown total reads as its priced floor, one figure spoken "at least".
+  const meta = summary.querySelector<HTMLElement>(".process-job-meta")!;
+  expect(within(meta).getByText("$5.00+ total")).toHaveAttribute("aria-hidden", "true");
+  expect(within(meta).getByText("at least $5.00 total, some cost unknown")).toHaveClass("sr-only");
+  expect(summary).toHaveAccessibleDescription(/at least \$5\.00 total, some cost unknown/u);
+  expect(row).not.toHaveTextContent(/Known cost|≥/u);
   expect(row).toHaveTextContent("$3.00");
   noOverflow(row);
   const shots = import.meta.env.VITE_UNKNOWN_COST_SHOTS;

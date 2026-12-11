@@ -40,6 +40,9 @@ export const LongPurpose: Story = { args: { part: part(J.longSummary) } };
 export const LongOutput: Story = { args: { part: part(J.longSummary) }, play: openCard };
 export const SubagentRunning: Story = { args: { part: part(J.subagentRunning) }, play: openCard };
 export const SubagentFinished: Story = { args: { part: part(J.subagentDone) }, play: openCard };
+/** An unknown total with a priced part reads as that part's floor: `$0.42+`, spoken "at least". */
+const partlyPriced = J.subagentDone as Extract<J.Job, { kind: "internal" }>;
+export const SubagentPartlyPriced: Story = { args: { part: part({ ...partlyPriced, subagentProgress: { ...partlyPriced.subagentProgress!, costUsd: null, knownCostUsd: 0.42 } }) }, play: openCard };
 export const SubagentChildStillBusy: Story = { args: { part: part(J.childBusy) } };
 export const SubagentQuestion: Story = { args: { part: part(J.subagentAsked) }, play: openCard };
 export const QuestionPending: Story = { args: { part: part(J.peerPending) }, play: openCard };

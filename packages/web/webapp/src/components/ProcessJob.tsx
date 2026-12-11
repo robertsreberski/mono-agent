@@ -14,7 +14,8 @@ import {
   type ProcessJobToolName,
 } from "../process-job-presentation";
 import { formatDataBytes } from "../data-usage";
-import { formatUsd } from "../usage";
+import { costText } from "../usage";
+import { CostFigure } from "./CostFigure";
 import { ActivityPayload, ActivityRow, truncationProps, type ActivityStatus } from "./ActivityRow";
 import { ActivityElapsed, type ActivityTiming } from "./assistant-ui/ActivityElapsed";
 import { Icon } from "./Icon";
@@ -650,9 +651,10 @@ export function ProcessJobCard({
   const supplements: ReactNode[] = [];
   const cost = costAmount(progress);
   const knownCost = knownCostAmount(progress);
-  if (terminal && cost === null) supplements.push(<span key="cost">cost unknown</span>);
-  else if (terminal && typeof cost === "number" && cost > 0) supplements.push(<span key="cost">{formatUsd(cost)}</span>);
-  if (terminal && cost === null && knownCost !== undefined) supplements.push(<span key="known-cost">Known cost {formatUsd(knownCost)}</span>);
+  // An unknown total with a priced part reads as that part's floor ("$2.48+").
+  if (terminal && (cost === null || typeof cost === "number" && cost > 0)) {
+    supplements.push(<span key="cost"><CostFigure cost={costText(cost, { knownCostUsd: knownCost })} /></span>);
+  }
   if (terminal && (live.wake.attempts > 1 || ["failed", "unknown", "suppressed"].includes(live.wake.state))) {
     supplements.push(<span key="wake">wake {wakeLabel(live.wake)}</span>);
   }

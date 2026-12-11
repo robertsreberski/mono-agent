@@ -60,7 +60,12 @@ const createStore = (overrides: Record<string, unknown> = {}) => ({
 });
 
 const store = () => storeMock.current as ReturnType<typeof createStore>;
-const metaLine = () => document.querySelector(".project-title-block .project-meta")?.textContent;
+/** What the meta line draws; screen-reader-only wording is checked separately. */
+const metaLine = () => {
+  const meta = document.querySelector(".project-title-block .project-meta")?.cloneNode(true) as HTMLElement | undefined;
+  meta?.querySelectorAll(".sr-only").forEach((node) => node.remove());
+  return meta?.textContent;
+};
 
 beforeEach(() => {
   storeMock.current = createStore();
@@ -90,12 +95,18 @@ describe("ProjectPage", () => {
     ["an exact total alone", { monthUsd: 3.12 }, "2 conversations · 1 running · $3.12 this month"],
     ["a measured zero", { monthUsd: 0 }, "2 conversations · 1 running · $0.00 this month"],
     ["an unknown total with nothing priced", { monthUsd: null }, "2 conversations · 1 running · cost unknown this month"],
-    ["an unknown total with its priced part", { monthUsd: null, monthKnownUsd: 3 }, "2 conversations · 1 running · cost unknown this month ($3.00 priced so far)"],
-    ["a zero priced part", { monthUsd: null, monthKnownUsd: 0 }, "2 conversations · 1 running · cost unknown this month ($0.00 priced so far)"],
-    ["the stale-browser unknown marker", { monthUsd: undefined, monthCostUnknown: true as const, monthKnownUsd: 0.5 }, "2 conversations · 1 running · cost unknown this month ($0.50 priced so far)"],
-  ])("states the month's cost as one statement: %s", (_label, cost, text) => {
+    ["an unknown total with its priced part", { monthUsd: null, monthKnownUsd: 3 }, "2 conversations · 1 running · $3.00+ this month", "at least $3.00 this month, some cost unknown"],
+    ["a zero priced part", { monthUsd: null, monthKnownUsd: 0 }, "2 conversations · 1 running · cost unknown this month"],
+    ["the stale-browser unknown marker", { monthUsd: undefined, monthCostUnknown: true as const, monthKnownUsd: 0.5 }, "2 conversations · 1 running · $0.50+ this month", "at least $0.50 this month, some cost unknown"],
+  ])("states the month's cost as one statement: %s", (_label, cost, text, spoken?: string) => {
     render(<ProjectPage project={{ ...web, ...cost }} />);
     expect(metaLine()).toBe(text);
+    // A floor's "+" is never announced bare: assistive technology hears "at least".
+    if (spoken === undefined) expect(document.querySelector(".project-month-cost .sr-only")).toBeNull();
+    else {
+      expect(screen.getByText(spoken)).toHaveClass("sr-only");
+      expect(screen.getByText(text.split(" · ").at(-1)!)).toHaveAttribute("aria-hidden", "true");
+    }
     // The priced part never appears as a second, competing line.
     expect(screen.queryByText(/Known cost/u)).toBeNull();
     const statement = document.querySelector(".project-month-cost");

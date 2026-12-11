@@ -376,8 +376,8 @@ describe.each([
     { state: "zero", cost: { monthUsd: 0 }, statement: "$0.00 this month" },
     { state: "all-absent", cost: { monthUsd: undefined }, statement: undefined },
     { state: "unknown", cost: { monthUsd: null }, statement: "cost unknown this month" },
-    { state: "partial", cost: { monthUsd: null, monthKnownUsd: 12.5 }, statement: "cost unknown this month ($12.50 priced so far)" },
-    { state: "mixed-marker", cost: { monthUsd: undefined, monthCostUnknown: true as const, monthKnownUsd: 3.25 }, statement: "cost unknown this month ($3.25 priced so far)" },
+    { state: "partial", cost: { monthUsd: null, monthKnownUsd: 12.5 }, statement: "$12.50+ this month" },
+    { state: "mixed-marker", cost: { monthUsd: undefined, monthCostUnknown: true as const, monthKnownUsd: 3.25 }, statement: "$3.25+ this month" },
   ])("states the synthetic $state project month cost as one statement", async ({ state, cost, statement }) => {
     await page.viewport(width, height);
     const atlas = project("project-atlas", "alpha", {
@@ -393,9 +393,15 @@ describe.each([
 
     expect(await screen.findByRole("heading", { name: "Atlas" })).toBeVisible();
     const meta = document.querySelector<HTMLElement>(".project-title-block .project-meta")!;
-    expect(meta.textContent).toBe(["2 conversations · 1 running", ...(statement === undefined ? [] : [statement])].join(" · "));
-    expect(screen.queryByText(/Known cost/u)).toBeNull();
+    // The rendered line, as drawn: a floor's spoken "at least" form is screen-reader-only.
+    const drawn = meta.cloneNode(true) as HTMLElement;
+    drawn.querySelectorAll(".sr-only").forEach(node => node.remove());
+    expect(drawn.textContent).toBe(["2 conversations · 1 running", ...(statement === undefined ? [] : [statement])].join(" · "));
+    expect(screen.queryByText(/Known cost|priced so far/u)).toBeNull();
     const span = document.querySelector<HTMLElement>(".project-month-cost");
+    const spoken = span?.querySelector(".sr-only");
+    if (statement?.includes("+")) expect(spoken?.textContent).toBe(`at least ${statement.replace("+", "")}, some cost unknown`);
+    else expect(spoken ?? null).toBeNull();
     if (statement === undefined) {
       expect(span).toBeNull();
       expect(screen.queryByText(/^Cost basis:/u)).toBeNull();
@@ -405,7 +411,7 @@ describe.each([
       // line. An inline-block keeps one element rect even when its contents
       // wrap, so measure the text's own line boxes.
       const statementRange = document.createRange();
-      statementRange.selectNodeContents(span!);
+      statementRange.selectNodeContents(span!.querySelector("[aria-hidden='true']") ?? span!);
       expect(statementRange.getClientRects()).toHaveLength(1);
       expect(span!.getBoundingClientRect().right).toBeLessThanOrEqual(width);
       expect(span!.title).toMatch(/background jobs.*UTC month.*Telegram topics are not included/u);

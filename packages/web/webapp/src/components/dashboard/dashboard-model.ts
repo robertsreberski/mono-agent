@@ -1,12 +1,11 @@
-import { formatUsageCost } from "../../usage";
-import { costAmount } from "../../../../src/cost-wire.js";
+import { costText, type CostText } from "../../usage";
+import { costAmount, knownCostAmount } from "../../../../src/cost-wire.js";
 import {
   INPUT_REQUIRED, threadAwaitingInput, threadJobSummaries,
   threadOutcomeError,
   threadPresentation,
 } from "../../thread-presentation";
 import type { AgentSummary, ProjectColor, ProjectSummary, ThreadSummary } from "../../types";
-import { formatUsd } from "../../usage";
 import type { IconName } from "../Icon";
 
 /**
@@ -186,23 +185,28 @@ export const runningThreadCount = (groups: readonly RunningAgentGroup[]): number
  * said "Working · 0 tool calls" would be reporting the absence of evidence as
  * evidence. Background jobs keep the words the sidebar gives them.
  */
-export const runningCardStatus = (thread: ThreadSummary): string => {
+export const runningCardStatusParts = (thread: ThreadSummary): { readonly text: string; readonly cost?: CostText } => {
   const { runState } = thread;
   const activity = runState.status === "running" ? runState.activity : undefined;
-  if (activity === undefined) return threadPresentation(thread).text;
+  if (activity === undefined) return { text: threadPresentation(thread).text };
   const calls = activity.toolCallCount;
   const head = threadAwaitingInput(thread) ? INPUT_REQUIRED
     : activity.phase === "asking" ? "Asking you a question"
     : calls > 0
       ? `Working · ${String(calls)} tool call${calls === 1 ? "" : "s"}`
       : "Working…";
+  const text = [head, ...threadJobSummaries(thread)].join(" · ");
   const cost = costAmount(activity, "cumulativeUsd");
-  return [
-    head,
-    ...threadJobSummaries(thread),
-    // A running turn's unknown + known price is its "so far" receipt, not a settled verdict.
-    ...(cost === undefined ? [] : [activity.upkeep ? formatUsageCost({ ...activity, costUsd: cost }) : cost === null ? "cost unknown so far" : formatUsd(cost)]),
-  ].join(" · ");
+  if (cost === undefined) return { text };
+  // A running turn's unknown total is its "so far" receipt, not a settled
+  // verdict; its priced part reads as the floor of that total ("$2.48+ so far").
+  return { text, cost: cost === null ? costText(null, { knownCostUsd: knownCostAmount(activity), suffix: "so far" }) : costText(cost) };
+};
+
+/** {@link runningCardStatusParts} as the one line a card draws. */
+export const runningCardStatus = (thread: ThreadSummary): string => {
+  const { text, cost } = runningCardStatusParts(thread);
+  return cost === undefined ? text : `${text} · ${cost.text}`;
 };
 
 /** Whether a card has been told anything yet about the turn it is drawing. */

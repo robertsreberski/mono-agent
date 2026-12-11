@@ -1310,6 +1310,28 @@ describe("the redesigned job row", () => {
     expect(view.container.querySelector(".process-job-live-meta")).toHaveTextContent("$0.01");
   });
 
+  it.each([
+    ["a priced part of an unknown total as its floor", { costUsd: null, knownCostUsd: 2.48 }, "$2.48+", "at least $2.48, some cost unknown"],
+    ["an unknown total with nothing priced", { costUsd: null }, "cost unknown", undefined],
+    ["a zero priced part as unknown", { costUsd: null, knownCostUsd: 0 }, "cost unknown", undefined],
+  ] as const)("shows a finished child's %s", (_label, price, visible, spoken) => {
+    const finished = backgroundSubagentJob(true);
+    const job = { ...finished, subagentProgress: { ...finished.subagentProgress!, ...price } };
+    const view = render(part({ job }));
+    fireEvent.click(view.container.querySelector("summary")!);
+    const meta = view.container.querySelector<HTMLElement>(".process-job-live-meta")!;
+    // One figure: never a separate "Known cost" token or a "≥" floor.
+    expect(meta).not.toHaveTextContent(/Known cost|≥/u);
+    if (spoken === undefined) {
+      expect(meta).toHaveTextContent(visible);
+      expect(meta.querySelector(".sr-only")).toBeNull();
+    } else {
+      expect(within(meta).getByText(visible)).toHaveAttribute("aria-hidden", "true");
+      expect(within(meta).getByText(spoken)).toHaveClass("sr-only");
+      expect(meta).not.toHaveTextContent(/cost unknown ·|· cost unknown/u);
+    }
+  });
+
   it("marks a running child's recent calls by shape, with the counts in words", () => {
     vi.spyOn(api, "threadJob").mockImplementation(() => new Promise(() => undefined));
     render(part({ job: backgroundSubagentJob() }));

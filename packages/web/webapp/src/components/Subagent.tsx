@@ -1,9 +1,10 @@
 import { costAmount, knownCostAmount } from "../../../src/cost-wire.js";
 import type { DataMessagePartProps } from "@assistant-ui/react";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import type { RunAttribution as RunAttributionValue } from "../types";
 
-import { formatUsd } from "../usage";
+import { costText, type CostText } from "../usage";
+import { CostFigure } from "./CostFigure";
 import {
   ActivityPayload,
   ActivityRow,
@@ -388,15 +389,18 @@ export function SubagentPart({ data }: DataMessagePartProps) {
   // cost. A delegation is the one part of a turn that can quietly cost more than
   // the turn itself, and the run total it folds into cannot say which one did.
   const task = view.label ?? view.prompt?.replace(/\s+/gu, " ").trim();
-  const meta = [
+  const metaParts: ReadonlyArray<string | CostText> = [
     `${String(view.calls.length)} tool${view.calls.length === 1 ? "" : "s"}`,
     ...(view.executionMs === undefined ? [] : [formatToolDuration(view.executionMs)]),
-    ...(view.costUsd === undefined ? [] : [view.costUsd === null ? "cost unknown" : formatUsd(view.costUsd)]),
-    ...(view.knownCostUsd === undefined ? [] : [`Known cost ${formatUsd(view.knownCostUsd)}`]),
+    // An unknown total with a priced part reads as that part's floor ("$2.48+").
+    ...(view.costUsd === undefined ? [] : [costText(view.costUsd, { knownCostUsd: view.knownCostUsd })]),
     // The folded row only flags that something is wrong; the note inside carries
     // the wording and the error code, so the two must not disagree.
     ...(historyFailure === undefined ? [] : ["history not saved"]),
-  ].join(" · ");
+  ];
+  const meta = metaParts.map((part, index) => <Fragment key={index}>
+    {index > 0 ? " · " : ""}{typeof part === "string" ? part : <CostFigure cost={part} />}
+  </Fragment>);
   // The delegation's OWN reported route, collapsed-visible: executed, then
   // attempted, then requested. Old attribution-free records get no badge --
   // inventing one would rewrite history. The badge already names the route

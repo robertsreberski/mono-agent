@@ -3,7 +3,7 @@ import { api, parseUsageAnalytics } from "../../api";
 import { jitteredQuotaHistoryFixture, usageAnalyticsFixture } from "../../test/usage-analytics-fixtures";
 import { browserCostWire } from "../../../../src/cost-wire";
 import { parseSettingsParam } from "../../settings-navigation";
-import { displayTimeZone, formatAnalyticsCost, knownSpend, MIN_LONG_GAP_MS, quotaPaths, xAt, yAt } from "./usage-chart-geometry";
+import { analyticsCostText, displayTimeZone, knownSpend, MIN_LONG_GAP_MS, quotaPaths, xAt, yAt } from "./usage-chart-geometry";
 
 afterEach(() => vi.unstubAllGlobals());
 describe("analytics client and geometry", () => {
@@ -149,9 +149,13 @@ describe("analytics client and geometry", () => {
   });
   it("never invents a known zero price and keeps fictional totals/rankings reconciled", () => {
     expect(knownSpend({ costUsd: null })).toBeNull();
-    expect(formatAnalyticsCost({ costUsd: null })).toBe("unknown");
+    expect(analyticsCostText({ costUsd: null }).text).toBe("unknown");
     expect(knownSpend({ costUsd: 0 })).toBe(0);
-    expect(formatAnalyticsCost({ costUsd: 0 })).toBe("$0.00");
+    expect(analyticsCostText({ costUsd: 0 }).text).toBe("$0.00");
+    // An unknown total keeps its priced part as a floor, announced as "at least".
+    expect(analyticsCostText({ costUsd: null, knownCostUsd: 2.48 })).toEqual({ text: "$2.48+", spoken: "at least $2.48, some cost unknown" });
+    expect(analyticsCostText({ costUnknown: true, knownCostUsd: 2.48 }).text).toBe("$2.48+");
+    expect(analyticsCostText({ costUsd: 2.48, costPartial: true })).toEqual({ text: "$2.48+", spoken: "at least $2.48" });
     for (const partial of [false, true]) {
       const { data } = usageAnalyticsFixture(partial);
       const known = (rows: Array<{ costUsd?: number | null; knownCostUsd?: number }>) => rows.reduce((n, row) => n + (knownSpend(row) ?? 0), 0);
