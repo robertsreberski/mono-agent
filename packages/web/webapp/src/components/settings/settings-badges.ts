@@ -1,4 +1,5 @@
 import type { HostUpdateState } from "../../host-update";
+import { hasReadinessBlockers } from "../../host-update-validate";
 import type { AgentSummary, ProviderAuthStatusSnapshot } from "../../types";
 
 export type SettingsBadge = { readonly text: string; readonly tone: "warning" | "accent" };
@@ -25,7 +26,10 @@ export function providerSettingsBadge(agent: AgentSummary | null, snapshot: Prov
 export function updateSettingsBadge({ view, loadError, starting, unavailable }: HostUpdateState): SettingsBadge | undefined {
   if (view?.update.state !== "ready" || loadError || starting || unavailable) return;
   const { availability, services, stale } = view.update.status;
-  if (!stale && availability?.state === "available") return { text: "Update available", tone: "accent" };
+  // An update admission would refuse is never "available": the Updates view lists what blocks it.
+  if (!stale && availability?.state === "available") {
+    return hasReadinessBlockers(view.update.status) ? settingsWarning("Update blocked") : { text: "Update available", tone: "accent" };
+  }
   if (services.some(service => service.ownership === "owned" && service.needsRestart)) return settingsWarning("Restart pending");
 }
 

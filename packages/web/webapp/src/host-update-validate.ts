@@ -40,6 +40,12 @@ const pick = <T extends string>(values: readonly T[], value: unknown, fallback: 
 const nullableString = (value: unknown): string | null => isString(value) ? value : null;
 const bool = (value: unknown, fallback: boolean): boolean => typeof value === "boolean" ? value : fallback;
 
+/** A typed readiness blocker from the host's admission checks (a next step or named services), not a plain status note. */
+export const isReadinessBlocker = (reason: HostUpdateStatus["apply"]["reasons"][number]): boolean => reason.remedy !== undefined || reason.services !== undefined;
+
+/** Admission would refuse: the host's readiness checks found at least one blocker. */
+export const hasReadinessBlockers = (status: Pick<HostUpdateStatus, "apply">): boolean => status.apply.reasons.some(isReadinessBlocker);
+
 /** The neutral availability shown when the server reports a state this console does not know. */
 const UNRECOGNISED_AVAILABILITY = {
   state: "unknown",

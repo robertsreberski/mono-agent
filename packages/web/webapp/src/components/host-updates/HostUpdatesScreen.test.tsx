@@ -436,6 +436,13 @@ describe("header update indicator", () => {
     window.removeEventListener("mono-agent:agent-settings", listener);
   });
 
+  it("says blocked, not available, when the host's readiness checks would refuse the update", async () => {
+    apiMock.hostUpdate.mockResolvedValue(view(readinessBlocked));
+    render(<HostUpdateIndicator />);
+    expect(await screen.findByRole("button", { name: "Update blocked. Open updates" })).toHaveAttribute("title", "Update blocked");
+    expect(screen.queryByRole("button", { name: "Update available. Open updates" })).toBeNull();
+  });
+
   it("shows for an owned service that needs a restart even when the rollout is neutral", async () => {
     apiMock.hostUpdate.mockResolvedValue(view({
       ...upToDate, rollout: { targetBuilt: null, restart: { state: "no_target", ownedRunning: 1, onTarget: 0, needsRestart: 0, unknown: 1 } },

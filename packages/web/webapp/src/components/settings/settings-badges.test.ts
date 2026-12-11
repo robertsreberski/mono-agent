@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { HostUpdateState } from "../../host-update";
 import { parseHostUpdateView } from "../../host-update-validate";
 import { agent } from "../../test/fixtures";
-import { availableNightly, checkFailed, neverChecked, restartPending, upToDate, view } from "../../test/host-update-fixtures";
+import { availableNightly, checkFailed, neverChecked, readinessBlocked, restartPending, upToDate, view } from "../../test/host-update-fixtures";
 import type { ProviderAuthProviderStatus, ProviderAuthStatusSnapshot } from "../../types";
 import { aggregateSettingsBadges, providerSettingsBadge, settingsWarning, updateSettingsBadge } from "./settings-badges";
 
@@ -36,6 +36,8 @@ describe("settings directory badges", () => {
       requesting: false, checkFeedback: null, starting: false, unavailable: false,
     });
     expect(updateSettingsBadge(update(availableNightly))?.text).toBe("Update available");
+    // Admission would refuse it: blocked, never "available".
+    expect(updateSettingsBadge(update(readinessBlocked))).toEqual({ text: "Update blocked", tone: "warning" });
     expect(updateSettingsBadge(update(restartPending))?.text).toBe("Restart pending");
     expect(updateSettingsBadge(update(upToDate))).toBeUndefined();
     expect(updateSettingsBadge(update({ ...checkFailed, services: upToDate.services }))).toBeUndefined();

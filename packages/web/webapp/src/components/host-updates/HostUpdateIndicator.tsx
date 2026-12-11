@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 
 import { hostUpdateNeedsAttention, loadHostUpdate, useHostUpdate } from "../../host-update";
+import { hasReadinessBlockers } from "../../host-update-validate";
 import { Icon } from "../Icon";
 import "./host-updates.css";
 
@@ -21,8 +22,10 @@ export function HostUpdateIndicator() {
   }, []);
   if (!hostUpdateNeedsAttention(host.view)) return null;
   const restartOnly = host.view?.update.state === "ready" && host.view.update.status.availability?.state !== "available";
-  const label = restartOnly ? "Services need a restart. Open updates" : "Update available. Open updates";
-  return <button type="button" className="icon-button host-update-indicator" aria-label={label} title={restartOnly ? "Services need a restart" : "Update available"}
+  // Admission would refuse it: say blocked, not available.
+  const blocked = !restartOnly && host.view?.update.state === "ready" && hasReadinessBlockers(host.view.update.status);
+  const title = restartOnly ? "Services need a restart" : blocked ? "Update blocked" : "Update available";
+  return <button type="button" className="icon-button host-update-indicator" aria-label={`${title}. Open updates`} title={title}
     onClick={() => { window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "updates" } })); }}>
     <Icon name="download" size={16} />
     <span className="settings-dot" aria-hidden="true" />

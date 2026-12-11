@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { checkHostUpdateNow, loadHostUpdate, retryHostUpdate, useHostUpdate } from "../../host-update";
 import type { HostUpdateDisplay } from "../../host-update";
-import { expectedApplyTarget } from "../../host-update-validate";
+import { expectedApplyTarget, isReadinessBlocker } from "../../host-update-validate";
 import type { DisplayUpdateStatus } from "../../host-update-validate";
 import type { HostUpdateService } from "../../types";
 import { Icon } from "../Icon";
@@ -227,9 +227,6 @@ function ReadyView({ status, checking, feedback, canConfirm, applyEnabled, retri
   </>;
 }
 
-/** Reasons a host reports as typed readiness blockers (a next step, possibly services), not a single status note. */
-const isBlocker = (reason: DisplayUpdateStatus["apply"]["reasons"][number]): boolean => reason.remedy !== undefined || reason.services !== undefined;
-
 /**
  * Why Apply is unavailable: every reason the host reports, each with the
  * services it names and the next step. An older host's single reason (no
@@ -238,7 +235,7 @@ const isBlocker = (reason: DisplayUpdateStatus["apply"]["reasons"][number]): boo
 function ApplyReasons({ status }: { readonly status: DisplayUpdateStatus }) {
   const reasons = status.apply.reasons;
   if (reasons.length === 0) return null;
-  if (reasons.length === 1 && !isBlocker(reasons[0]!)) return <p className="host-update-note">{reasons[0]!.message}</p>;
+  if (reasons.length === 1 && !isReadinessBlocker(reasons[0]!)) return <p className="host-update-note">{reasons[0]!.message}</p>;
   const move = status.apply.mode === "first-move";
   return <section className="host-update-section host-update-blockers" aria-labelledby="host-update-blockers-title">
     <h2 id="host-update-blockers-title" className="settings-section-title">{move ? "Before the move can start" : "Before updating"}</h2>
@@ -360,7 +357,7 @@ function headlineFor(status: DisplayUpdateStatus, checking: boolean): { readonly
       : { title: "Update policy needs a binding refresh", detail: legacy.message, tone: "warning" };
   }
   // A leftover at the managed clone's location, or any readiness blocker, blocks the move; the list below says what to do.
-  const blockers = status.apply.reasons.filter((reason) => isBlocker(reason) || reason.code === "move_location_occupied");
+  const blockers = status.apply.reasons.filter((reason) => isReadinessBlocker(reason) || reason.code === "move_location_occupied");
   if (status.install.sourceKind === "npm-install" && blockers.length > 0) {
     return { title: "Move blocked", ...(status.availability?.state === "unknown" ? { detail: status.availability.message } : {}), tone: "warning" };
   }

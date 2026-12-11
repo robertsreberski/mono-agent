@@ -399,7 +399,8 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
       render(<UpdatesPreview layout={layout} productionSettings={productionSettings} />);
     };
     const capture = async (name: string, focus: Element) => {
-      focus.scrollIntoView({ block: "start" });
+      // The summary panel heads the pane: show it from the top, with what follows it.
+      for (let element: Element | null = focus; element !== null; element = element.parentElement) element.scrollTop = 0;
       const pane = document.querySelector<HTMLElement>(".host-update-pane")!;
       expect(pane.scrollWidth).toBeLessThanOrEqual(pane.clientWidth);
       for (const element of document.querySelectorAll<HTMLElement>(".host-update-blocker, .host-update-summary")) {
