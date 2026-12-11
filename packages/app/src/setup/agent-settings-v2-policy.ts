@@ -283,7 +283,8 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
         || !explains(oldRest, nextRest, expanded)) emit("other-config-restored");
   }
   const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox, issues, durable === null ? "env-unknown" : durable?.fingerprint, cronReview.evidence])).digest("hex");
-  return { before, after, issues, effects: [...effects.values(), ...webProviders.effects, ...channelReview.effects, ...listenerReview.effects, ...cronReview.effects], listenerStartupProofRequired: listenerReview.startupProofRequired, retainedListenerEnvironment: listenerReview.retainedListenerEnvironment, dependencies, ...(sandbox === undefined ? {} : { sandbox }), ...trust };
+  return { before, after, issues, effects: [...effects.values(), ...webProviders.effects, ...channelReview.effects, ...listenerReview.effects, ...cronReview.effects], listenerStartupProofRequired: listenerReview.startupProofRequired, retainedListenerEnvironment: listenerReview.retainedListenerEnvironment, dependencies,
+    ...("control" in cronReview ? { cronControl: cronReview.control } : {}), ...(sandbox === undefined ? {} : { sandbox }), ...trust };
 }
 
 /** One evaluator for every restore owner. Legacy callers can decide compatibility

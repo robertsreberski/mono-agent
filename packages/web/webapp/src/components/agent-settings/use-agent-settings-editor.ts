@@ -18,7 +18,7 @@ type Base = { readonly generation: string | undefined; readonly snapshot: AgentS
 interface Draft { readonly source: string; readonly base: Base; readonly values: DraftEdits; readonly expanded?: ExpandedEdits }
 type ExpandedEdits = Partial<Record<SettingsV2Edit["field"], SettingsV2Edit>>;
 interface Flight { readonly expanded?: true; readonly generation: string | undefined; readonly intent: AgentSettingsIntent["kind"]; readonly changes: readonly AgentSettingsChange[]; readonly draft?: Draft; readonly refreshed?: true }
-type Notice = "stale" | "expired" | "refused" | "offline";
+type Notice = "stale" | "expired" | "refused" | "offline" | "automations";
 type ReconciliationIntent = Extract<SettingsV2Intent, { kind: "credential-reconcile" }>;
 export type ReviewState = { readonly reconciliation?: ReconciliationIntent | undefined } & (
   | { readonly mode: "checking" | Notice; readonly intent: AgentSettingsIntent["kind"] }
@@ -335,7 +335,9 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       setSettled((previous) => previous + 1);
       if (compound === undefined || sameOwner(source, generation)) await load();
     } catch (error) {
-      const mode = error instanceof ApiError ? { agent_settings_conflict: "stale", agent_settings_expired: "expired", agent_settings_blocked: "refused", agent_settings_unsupported: "refused", agent_settings_invalid: "refused" }[error.code ?? ""] as Notice | undefined : undefined;
+      const mode = error instanceof ApiError ? { agent_settings_conflict: "stale", agent_settings_expired: "expired", agent_settings_automations_changed: "automations", agent_settings_blocked: "refused", agent_settings_unsupported: "refused", agent_settings_invalid: "refused" }[error.code ?? ""] as Notice | undefined : undefined;
+      // Automations' state changed, not the file: refresh the projection in place, keeping the edits.
+      if (mode === "automations" && sameOwner(source, generation)) void load();
       if (mode === undefined || !sameOwner(source, generation)) settleUnknown();
       else if (owner.current.source === source) setReview({ mode, intent: result.intent, reconciliation });
       else clearSaving();
@@ -345,10 +347,11 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   const ownReview = review?.mode === "saving" && savingSource !== source ? undefined : review;
   const groups = (draft?.base.groups ?? view?.groups ?? []).filter(({ group }) => current?.groupFailures[group] === undefined).map((baseline) => {
     // A bearer write does not touch the draft's config revision. Refresh live
-    // listener evidence and dotenv ownership in place, but never rebase edits
-    // onto a different config revision or a different process generation.
+    // listener evidence and dotenv ownership in place, and Automations' pause
+    // state for Scheduled jobs, but never rebase edits onto a different config
+    // revision or a different process generation.
     const group = current?.groups?.find(({ group, revision }) => group === baseline.group && revision === baseline.revision);
-    return isSettingsV2Listener(baseline.group) && !drift && group !== undefined ? group : baseline;
+    return (isSettingsV2Listener(baseline.group) || baseline.group === "cron") && !drift && group !== undefined ? group : baseline;
   });
   return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, groups,
     groupFailures: current?.groupFailures ?? {}, expandedUnavailable, undo: current?.groups?.[0]?.undo ?? current?.snapshot.undo, expanded, expandedIssues, changeExpanded, changes, count, discardableCount, reloadLossRisk, drift, issues, review: ownReview,

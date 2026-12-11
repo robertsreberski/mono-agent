@@ -102,6 +102,13 @@ it("treats an empty memory object as unconfigured and cron controls already enab
   expect(await readFile(f.configPath)).toEqual(before);
   await expect(readFile(`${f.configPath}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
 });
+it("says No valid jobs only when there are none; jobs that do not validate make the candidate invalid", async () => {
+  expect((await (await fixture({ cron: { operatorActions: { enabled: false } } })).service.read()).actions[1]).toMatchObject({ available: false, reason: "no-valid-jobs" });
+  const invalid = await fixture({ cron: { jobs: [{ id: "synthetic", expression: "0 9 * * *", prompt: "Synthetic" }, { id: "broken", expression: "0 9 * *", prompt: "Synthetic" }] } });
+  expect((await invalid.service.read()).actions[1]).toMatchObject({ available: false, reason: "candidate-invalid" });
+  const unreadable = await fixture({ cron: { jobs: [{ id: "synthetic" }] } });
+  expect((await unreadable.service.read()).actions[1]).toMatchObject({ available: false, reason: "candidate-invalid" });
+});
 it.each(["MONO_AGENT_CRON_JOBS_JSON", "MONO_AGENT_CRON_DIR", "MONO_AGENT_CRON_ENABLED", "MONO_AGENT_CRON_EXPRESSION", "MONO_AGENT_CRON_OPERATOR_ACTIONS_ENABLED"])("refuses cron controls shadowed by %s", async (key) => {
   const f = await fixture({ cron: { jobs: [{ id: "synthetic", expression: "0 9 * * *", prompt: "Synthetic" }] } }, { [key]: "synthetic-override" });
   expect((await f.service.read()).actions[1]).toMatchObject({ available: false, reason: "env-shadowed" });

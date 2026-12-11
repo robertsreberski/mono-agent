@@ -539,10 +539,17 @@
 /* Scheduled jobs: every row says where it comes from; the source is a fact, never a warning. */
 .cap-source-chip { display: inline-flex; align-items: center; padding: 1px 5px; border-radius: 5px; background: var(--surface-subtle); color: var(--text-muted);
   font-size: 10px; font-weight: 700; letter-spacing: 0.04em; line-height: 1.4; }
-.cap-cron-list .cap-item-summary code { font-family: var(--font-mono, monospace); }
+/* Row facts are quieter than the job name; only the schedule keeps body colour. */
+.cap-cron-list .cap-item-summary { color: var(--text-muted); font-weight: 400; }
+.cap-cron-list .cap-item-summary code { font-family: var(--font-mono, monospace); color: var(--text); }
+.cap-cron-list .cap-cron-file { color: var(--text-muted); }
 .cap-cron-list .cap-locked-name { color: var(--text-soft, var(--text-muted)); font-size: var(--settings-value-type); font-weight: 600; overflow-wrap: anywhere; }
 .cap-cron-list .cap-item-row.is-locked > .cap-item-actions { display: flex; }
-.cap-cron-list .cap-item-row.is-unused { color: var(--text-muted); }
+.cap-cron-list .cap-item-row.is-unused, .cap-cron-list .cap-item-row.is-unused .cap-item-summary code { color: var(--text-muted); }
+.cap-cron-list li[data-source="folder"] .cap-item-summary code { color: var(--text-muted); }
+/* A bold lead inside a note reads one step stronger than its sentence. */
+.cap-cron-list .settings-row-note > strong, .cap-cron-list .cap-v2-reason > strong { color: var(--text-soft, var(--text)); }
+.cap-v2-cell > .cap-cron-model > button.cap-drawn { justify-self: start; }
 .cap-cron-list .cap-item-state[data-tone="warning"] { color: var(--warning); }
 .cap-cron-list > .cap-add-trigger { margin-top: 4px; }
 .cap-cron-schedule > .cap-text-wrap:has(.cap-zone) { width: min(100%, 10rem); }
@@ -552,6 +559,8 @@
   .cap-cron-schedule > .cap-text-wrap > input { width: 100%; }
 }
 @media (pointer: coarse) {
+  /* The time zone sits with its schedule: 44px targets, 20px between the drawn fields. */
+  .cap-listener-controls.cap-cron-schedule { row-gap: max(0px, calc(20px - (var(--settings-hit-height) - var(--cap-drawn-height)))); }
   .cap-cron-list .cap-item-row.is-locked { min-height: var(--settings-hit-height); }
   .cap-cron-list > .cap-add-trigger { min-height: var(--settings-hit-height); }
 }

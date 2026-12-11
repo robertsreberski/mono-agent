@@ -165,6 +165,7 @@ export const AGENT_SETTINGS_ERRORS = {
   agent_settings_unsupported: [501, "This agent does not offer settings editing."],
   agent_settings_conflict: [409, "The settings or agent process changed. Refresh and review again."],
   agent_settings_expired: [409, "This review expired. Review again."],
+  agent_settings_automations_changed: [409, "Automations changed this job's pause after Review. Review again to see the current state."],
   agent_settings_blocked: [409, "The configuration did not pass the save checks. Nothing was saved."],
   agent_settings_unavailable: [503, "Agent settings are unavailable. Refresh to try again."],
   agent_settings_outcome_unknown: [502, "Save was not confirmed. Refresh and inspect the file before trying again."],

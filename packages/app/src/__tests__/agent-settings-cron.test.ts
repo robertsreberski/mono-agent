@@ -1,5 +1,6 @@
 import { probes } from "./settings-probe-recorder.js";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Group, type SettingsV2Intent, type SettingsV2Preview, type SettingsV2Row, type SettingsV2RowEdit } from "@mono-agent/channel-operator";
@@ -12,6 +13,7 @@ import { createAgentSettingsService } from "../setup/agent-settings.js";
 import { evaluateSettingsInverse } from "../setup/agent-settings-v2-policy.js";
 import { cronActionRequestHash, inspectCronControlStore, openCronControlStore, type CronControlInspection } from "../cron/cron-control-store.js";
 import { cronDestinationLabel, cronDestinations } from "../setup/settings-cron-policy.js";
+import { expandedSettingsRegistry } from "../setup/agent-settings-v2-registry.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
 
 const roots: string[] = [];
@@ -29,17 +31,20 @@ interface Options {
   readonly folder?: Readonly<Record<string, string>>;
   readonly inspect?: () => Promise<CronControlInspection>;
   readonly destinations?: readonly NotifyDestination[] | (() => Promise<readonly NotifyDestination[]>);
-  readonly durable?: "unreadable";
+  /** The saved environment the next start reads; the fixture's `env` is this process's own. */
+  readonly durable?: "unreadable" | Record<string, string>;
+  readonly config?: SettingsJson;
 }
 async function fixture(options: Options = {}) {
   const cwd = trustedTestScratch(".worklab-b3b2a-"); roots.push(cwd);
   const configPath = join(cwd, "mono-agent.config.json");
-  const config = { runtime: { model }, context: { identityPath: "IDENTITY.md" }, ...(options.cron === undefined ? {} : { cron: options.cron }) };
+  const config = { runtime: { model }, context: { identityPath: "IDENTITY.md" }, ...options.config, ...(options.cron === undefined ? {} : { cron: options.cron }) };
   await writeFile(configPath, `${JSON.stringify(config)}\n`, { mode: 0o600 });
   await writeFile(join(cwd, "IDENTITY.md"), "# Atlas\n", { mode: 0o600 });
   if (options.folder) {
-    await mkdir(join(cwd, "cron"), { mode: 0o700 });
-    for (const [name, text] of Object.entries(options.folder)) await writeFile(join(cwd, "cron", name), text, { mode: 0o600 });
+    const dir = options.env?.MONO_AGENT_CRON_DIR ?? "cron";
+    await mkdir(join(cwd, dir), { mode: 0o700 });
+    for (const [name, text] of Object.entries(options.folder)) await writeFile(join(cwd, dir, name), text, { mode: 0o600 });
   }
   const loaded = resolveJsonMonoAgentConfig({ cwd, json: config as SettingsJson });
   const catalog = buildProviderModelCatalog({ configuredRoutes: configuredRuntimeModels(loaded.runtime), providers: resolveConfiguredProviders(loaded).entries });
@@ -47,7 +52,8 @@ async function fixture(options: Options = {}) {
   const destinations = options.destinations;
   const readNotifyDestinations = vi.fn(typeof destinations === "function" ? destinations : async () => destinations ?? [{ conversationId: chat, channelId: "telegram", fromAllowlist: true }]);
   const service = createAgentSettingsService({ cwd, configPath, env, loaded, catalog, provenance: async () => "Fixture", routeInputsKnown: true, readNotifyDestinations,
-    ...(options.durable === "unreadable" ? { readDurableEnvironment: async () => { throw new Error("fictional unreadable dotenv"); } } : {}),
+    ...(options.durable === "unreadable" ? { readDurableEnvironment: async () => { throw new Error("fictional unreadable dotenv"); } }
+      : options.durable === undefined ? {} : { readDurableEnvironment: async () => ({ env: { HOME: cwd, PATH: cwd, ...options.durable as Record<string, string> }, fingerprint: "fixture-durable" }) }),
     log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: false, getuid: () => process.getuid!(),
       ...(options.inspect === undefined ? {} : { inspectCronControl: options.inspect }),
       sandboxBoundary: async (config) => effectiveSandboxBoundary({ config, posture: { kind: "inactive", suppressSyntheticSandbox: false, retainedRoots: false, requiresPiNative: false, unsafeAllowUnprotectedState: false }, protectedRoots: [], registeredRootCount: 0 }) } });
@@ -83,7 +89,7 @@ describe("Scheduled jobs in Capabilities", () => {
     expect(first!.preflight).toBeUndefined();
     expect(second).toMatchObject({ preflight: true, cells: { id: "seed-order", notify: true } });
     expect(JSON.stringify(second)).not.toContain("check-harvest");
-    expect(snapshot.cron).toEqual({ list: "config", rows: [{ source: "folder", id: "weekly-digest", file: "weekly-digest.md", expression: "0 9 * * 1", timezone: "UTC", enabled: true }],
+    expect(snapshot.cron).toEqual({ list: "config", rows: [{ source: "folder", id: "weekly-digest", file: "cron/weekly-digest.md", expression: "0 9 * * 1", timezone: "UTC", enabled: true }],
       control: { state: "known", paused: ["seed-order"], resumed: ["weekly-digest"] },
       destinations: [{ value: chat, label: "Telegram · -1001234500011" }, { value: "web:new", label: "New web conversation" }],
       inherited: { value: chat, label: "Telegram · -1001234500011" } });
@@ -181,9 +187,11 @@ describe("Scheduled jobs in Capabilities", () => {
       .toMatchObject({ kind: "blocked", issues: [{ code: "destination-unavailable" }] });
     expect(await f.jobs([...keep([inherited!, plain!]), { cells: { ...brief, id: "harbor-digest", notify: true } }])).toMatchObject({ kind: "blocked", issues: [{ code: "destination-unavailable" }] });
     const chosen = await f.jobs([{ handle: inherited!.handle, cells: { notifyConversationId: chat } }, { handle: plain!.handle, cells: { notify: true, notifyConversationId: "web:new" } }]);
-    expect(chosen).toMatchObject({ ...ready, effects: [{ code: "notification-destination-changed", channel: "cron", count: 2, names: ["morning-brief", "seed-order"] }] });
+    expect(chosen).toMatchObject({ ...ready, effects: [{ code: "notification-destination-changed", channel: "cron", count: 2, targets: [
+      { name: "morning-brief", before: { kind: "inherited" }, after: { kind: "chosen", label: "Telegram · -1001234500011" } },
+      { name: "seed-order", before: { kind: "off" }, after: { kind: "chosen", label: "New web conversation" } }] }] });
     const off = await f.jobs([{ handle: inherited!.handle, cells: { notify: null } }, keep([plain!])[0]!]);
-    expect(off).toMatchObject({ ...ready, effects: [{ code: "notification-destination-changed", names: ["morning-brief"], before: "Inherited", after: "Off" }] });
+    expect(off).toMatchObject({ ...ready, effects: [{ code: "notification-destination-changed", count: 1, targets: [{ name: "morning-brief", before: { kind: "inherited" }, after: { kind: "off" } }] }] });
     expect(f.readNotifyDestinations).toHaveBeenCalled();
   });
 
@@ -193,14 +201,15 @@ describe("Scheduled jobs in Capabilities", () => {
     const plan = await f.jobs([{ handle: a!.handle, cells: { expression: "30 6 * * 1-5", model, effort: "high" } }, { handle: b!.handle, cells: { enabled: true } },
       { handle: c!.handle, cells: { expression: "5 5 * * *" } }]);
     expect(plan).toMatchObject({ ...ready, effects: [
-      { code: "trigger-schedule-changed", channel: "cron", count: 1, names: ["morning-brief"],
-        schedule: { beforeExpression: "0 7 * * 1-5", beforeTimezone: "Europe/Rome", afterExpression: "30 6 * * 1-5", afterTimezone: "Europe/Rome" } },
+      { code: "trigger-schedule-changed", channel: "cron", count: 1,
+        schedules: [{ name: "morning-brief", before: { expression: "0 7 * * 1-5", timezone: "Europe/Rome" }, after: { expression: "30 6 * * 1-5", timezone: "Europe/Rome" } }] },
       { code: "interaction-starts-run", channel: "cron", count: 1, names: ["seed-order"] },
       { code: "preflight-armed", channel: "cron", count: 1, names: ["seed-order"] },
-      { code: "trigger-route-changed", channel: "cron", count: 1, names: ["morning-brief"], before: "Default", after: `${model} · high` },
+      { code: "trigger-route-changed", channel: "cron", count: 1, routes: [{ name: "morning-brief", before: {}, after: { model, effort: "high" } }] },
       { code: "trigger-volume-changed", channel: "cron", volume: { before: 1, after: 2 } },
     ] });
     expect(plan.effects).toHaveLength(5);
+    expect(plan.effects.some((effect) => effect.pauseUnknown)).toBe(false);
     expect(await f.jobs([...keep([a!, b!]), { handle: c!.handle, cells: { prompt: "Changed prompt" } }])).toMatchObject({ ...ready, effects: [] });
   });
 
@@ -237,7 +246,7 @@ describe("Scheduled jobs in Capabilities", () => {
     const plan = await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "harbor-digest" } }]);
     expect(plan).toMatchObject(ready);
     overrides = { "harbor-digest": false };
-    await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+    await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_automations_changed", message: expect.stringContaining("Automations changed this job's pause after Review.") });
     const bytes = await readFile(f.configPath, "utf8");
     expect(JSON.parse(bytes).cron.jobs).toHaveLength(1);
     // A prompt edit has no effect to compare; the bound Automations state alone refuses Save.
@@ -245,14 +254,93 @@ describe("Scheduled jobs in Capabilities", () => {
     const quiet = await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { prompt: "Summarize Harbor for Atlas." } }]);
     expect(quiet).toMatchObject({ ...ready, effects: [] });
     overrides = { "morning-brief": false };
-    await expect(f.save(quiet)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+    await expect(f.save(quiet)).rejects.toMatchObject({ code: "agent_settings_automations_changed" });
     expect(await readFile(f.configPath, "utf8")).toBe(bytes);
+    // Review again sees the current state and saves.
+    const again = await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { prompt: "Summarize Harbor for Atlas." } }]);
+    expect(again).toMatchObject(ready);
+    await f.save(again);
+    expect((await f.file()).cron).toEqual({ jobs: [{ ...brief, prompt: "Summarize Harbor for Atlas." }] });
   });
 
-  it("treats unknown control state as no proof, and falls back to the configured value", async () => {
-    const f = await fixture({ cron: { jobs: [{ ...seed, enabled: false }] }, inspect: async () => ({ status: "degraded", reason: "fictional" }) });
-    const plan = await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { enabled: true } }]);
-    expect(plan.effects.map(({ code }) => code)).toEqual(["interaction-starts-run", "preflight-armed", "trigger-volume-changed"]);
+  it("rechecks Automations at every Save attestation and immediately before publication", async () => {
+    // The pause appears only at one point of Save: the second attestation or
+    // the final check under the settings lock, never at Preview.
+    let phase: "preview" | "attest-2" | "publish" | undefined, calls = 0;
+    const inspect = async (): Promise<CronControlInspection> => {
+      const publishing = (new Error().stack ?? "").includes("verifyBeforePublish");
+      if (phase !== undefined && phase !== "preview") calls += publishing ? 0 : 1;
+      const paused = phase === "publish" ? publishing : phase === "attest-2" ? !publishing && calls === 2 : false;
+      return known(paused ? { "morning-brief": false } : {});
+    };
+    for (const target of ["attest-2", "publish"] as const) {
+      const f = await fixture({ cron: { jobs: [brief] }, inspect });
+      phase = "preview"; calls = 0;
+      const plan = await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]);
+      expect(plan).toMatchObject(ready);
+      const bytes = await readFile(f.configPath, "utf8");
+      phase = target;
+      await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_automations_changed" });
+      expect(await readFile(f.configPath, "utf8")).toBe(bytes);
+      phase = undefined;
+      await f.save(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]));
+      expect((await f.file()).cron).toEqual({ jobs: [{ ...brief, expression: "30 6 * * 1-5" }] });
+    }
+  });
+
+  it("binds folder readability to the review", async () => {
+    const f = await fixture({ cron: { jobs: [brief] }, folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    const plan = await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { prompt: "Summarize Harbor for Atlas." } }]);
+    expect(plan).toMatchObject({ ...ready, effects: [] });
+    // A group-writable member makes the folder unreadable to the verified reader.
+    await writeFile(join(f.cwd, "cron", "tool-check.md"), "---\nexpression: 0 8 * * *\n---\nCheck", { mode: 0o620 });
+    await chmod(join(f.cwd, "cron", "tool-check.md"), 0o620);
+    await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  });
+
+  it("names an Automations change only to a console that reviewed Scheduled jobs", async () => {
+    let overrides: Record<string, boolean> = {};
+    const f = await fixture({ cron: { jobs: [brief] }, inspect: async () => known(overrides) });
+    await f.save(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }]));
+    const legacy = await f.review({ kind: "undo" }, ["telegram", "slack"]);
+    expect(legacy).toMatchObject({ ...ready, effects: [{ code: "other-config-restored" }] });
+    overrides = { "morning-brief": false };
+    await expect(f.save(legacy)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  });
+
+  it("compares the Automations state twice at Preview", async () => {
+    let calls = 0, counting = false;
+    const f = await fixture({ cron: { jobs: [brief] }, inspect: async () => known(counting && ++calls === 2 ? { "morning-brief": false } : {}) });
+    const { version, process, revision } = await f.read();
+    const [row] = await f.saved();
+    counting = true;
+    await expect(f.service.v2.preview({ version, process, revision, groups: GROUPS,
+      intent: { kind: "edit", basic: [], edits: [{ kind: "rows", field: "cron.jobs", rows: [{ handle: row!.handle, cells: { expression: "30 6 * * 1-5" } }] }] } }))
+      .rejects.toMatchObject({ code: "agent_settings_conflict" });
+  });
+
+  it("checks destinations again at Save", async () => {
+    let listed = true;
+    const f = await fixture({ cron: { jobs: [seed] }, destinations: async () => listed ? [{ conversationId: chat, channelId: "telegram" }] : [] });
+    const plan = await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { notify: true, notifyConversationId: chat } }]);
+    expect(plan).toMatchObject(ready);
+    listed = false;
+    await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+    expect((await f.file()).cron).toEqual({ jobs: [seed] });
+  });
+
+  it("treats unknown control state as no proof: configured counts and possible checks, each qualified", async () => {
+    for (const inspect of [async (): Promise<CronControlInspection> => ({ status: "degraded", reason: "fictional" }), async (): Promise<CronControlInspection> => { throw new Error("fictional store failure"); }]) {
+      const f = await fixture({ cron: { jobs: [{ ...seed, enabled: false }, brief] }, inspect });
+      const [a, b] = await f.saved();
+      const plan = await f.jobs([{ handle: a!.handle, cells: { enabled: true } }, keep([b!])[0]!]);
+      expect(plan).toMatchObject({ ...ready, effects: [
+        { code: "interaction-starts-run", channel: "cron", names: ["seed-order"], pauseUnknown: true },
+        { code: "preflight-armed", channel: "cron", names: ["seed-order"], pauseUnknown: true },
+        { code: "trigger-volume-changed", channel: "cron", volume: { before: 1, after: 2 }, pauseUnknown: true },
+      ] });
+      expect(JSON.stringify(plan)).not.toContain("fictional");
+    }
   });
 
   it("negotiates the group: un-negotiated callers cannot edit and get a generic Undo disclosure", async () => {
@@ -271,6 +359,101 @@ describe("Scheduled jobs in Capabilities", () => {
     await f.save(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { prompt: "Summarize Harbor for Atlas." } }]));
     expect(await f.review({ kind: "undo" }, ["telegram", "slack"])).toMatchObject({ ...ready, effects: [{ code: "other-config-restored" }], changes: [] });
     expect(await f.review({ kind: "undo" })).toMatchObject({ ...ready, effects: [], changes: [{ field: "cron.jobs" }] });
+  });
+
+  it("reads shell-only sources as real sources: a folder binding set only in this process refuses a colliding ID", async () => {
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: {},
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    const snapshot = await f.read();
+    expect(snapshot.cron).toMatchObject({ list: "config", runOnly: ["folder"], rows: [{ source: "folder", id: "weekly-digest", file: "shell-jobs/weekly-digest.md" }] });
+    expect(await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "weekly-digest" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "duplicate-job", field: "cron.jobs" }] });
+    expect(await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "harbor-digest" } }])).toMatchObject(ready);
+  });
+
+  it("validates the candidate with the adapter loader over shell-only sources too", async () => {
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: {},
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * *\n---\nDigest" } });
+    // The policy cannot read this folder's jobs; the agent's own loader, given the shell's binding, refuses the candidate.
+    expect(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "candidate-invalid" }] });
+  });
+
+  it("refuses removing the last row when it would reveal older single-job fields set only in this process", async () => {
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_EXPRESSION: "0 7 * * *", MONO_AGENT_CRON_PROMPT: "Legacy Harbor brief." }, durable: {} });
+    expect((await f.read()).cron).toMatchObject({ list: "config" });
+    expect(await f.jobs([])).toMatchObject({ kind: "blocked", issues: [{ code: "cron-legacy-revealed", field: "cron.jobs" }] });
+  });
+
+  it("locks a list set only in this process at Read already, marked This run only", async () => {
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: "[]" }, durable: {} });
+    const snapshot = await f.read();
+    expect(snapshot.cron).toMatchObject({ list: "environment", rows: [], runOnly: ["list"] });
+    expect(snapshot.fields.find(({ id }) => id === "cron.jobs")).toMatchObject({ environment: "MONO_AGENT_CRON_JOBS_JSON", unavailable: { code: "environment" } });
+    expect(await f.jobs([{ handle: (await f.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "environment" }] });
+    // A list the saved environment sets is not run-only, and the shell's own list still refuses edits.
+    const saved = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: "[]" }, durable: { MONO_AGENT_CRON_JOBS_JSON: "[]" } });
+    expect((await saved.read()).cron?.runOnly).toBeUndefined();
+    const shell = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: "[]" }, durable: { MONO_AGENT_CRON_DIR: "cron" } });
+    expect(await shell.jobs([{ handle: (await shell.saved())[0]!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "environment" }] });
+  });
+
+  it("checks the running process's own sources too when they differ from the next start's", async () => {
+    // The dotenv binds one folder; the shell that started this process binds another.
+    const f = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: { MONO_AGENT_CRON_DIR: "cron" },
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    expect((await f.read()).cron?.runOnly).toBeUndefined();
+    expect(await f.jobs([...keep(await f.saved()), { cells: { ...brief, id: "weekly-digest" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "duplicate-job" }] });
+  });
+
+  it("admits effort against the resulting route, including on the agent's own model", async () => {
+    const f = await fixture({ cron: { jobs: [brief] } });
+    const rows = keep(await f.saved());
+    expect(await f.jobs([...rows, { cells: { ...brief, id: "harbor-digest", model, effort: "ultra" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "effort-unsupported", field: "cron.jobs" }] });
+    expect(await f.jobs([{ handle: rows[0]!.handle, cells: { effort: "ultra" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "effort-unsupported", field: "cron.jobs" }] });
+    expect(await f.jobs([{ handle: rows[0]!.handle, cells: { effort: "max" } }])).toMatchObject(ready);
+    const pinned = await fixture({ cron: { jobs: [{ ...brief, model, effort: "high" }] } });
+    expect(await pinned.jobs([{ handle: (await pinned.saved())[0]!.handle, cells: { effort: "ultra" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "effort-unsupported" }] });
+  });
+
+  it("keeps settings the console does not know on a job, and refuses an edit that would change their meaning", async () => {
+    const f = await fixture({ cron: { jobs: [{ ...brief, promptPath: "prompts/brief.md" }] } });
+    const [row] = await f.saved();
+    expect(await f.jobs([{ handle: row!.handle, cells: { prompt: "Summarize Harbor for Atlas." } }])).toMatchObject({ kind: "blocked", issues: [{ code: "cron-unknown-setting", field: "cron.jobs", key: "promptPath" }] });
+    // The edit keeps the key; the agent's own loader then decides, so the
+    // review reports the composed file, never the key's value.
+    expect(await f.jobs([{ handle: row!.handle, cells: { expression: "30 6 * * 1-5" } }])).toMatchObject({ kind: "blocked", issues: [{ code: "candidate-invalid" }] });
+    const registry = expandedSettingsRegistry((scope, value) => createHash("sha256").update(`${scope}:${value}`).digest("hex"));
+    const json = { cron: { jobs: [{ ...brief, promptPath: "prompts/brief.md" }] } } as SettingsJson;
+    const saved = registry.value("cron.jobs", json, "rev");
+    const handle = saved.state === "value" ? (saved.value as readonly SettingsV2Row[])[0]!.handle : "";
+    const loaded = resolveJsonMonoAgentConfig({ cwd: f.cwd, json: { runtime: { model }, context: { identityPath: "IDENTITY.md" } } as SettingsJson });
+    const edited = registry.evaluate(json, "rev", [{ kind: "rows", field: "cron.jobs", rows: [{ handle, cells: { expression: "30 6 * * 1-5" } }] }], loaded, false);
+    expect(edited.issues, JSON.stringify(edited.issues)).toEqual([]);
+    expect(edited.candidate.cron).toEqual({ jobs: [{ ...brief, promptPath: "prompts/brief.md", expression: "30 6 * * 1-5" }] });
+    expect(registry.evaluate(json, "rev", [{ kind: "rows", field: "cron.jobs", rows: [{ handle, cells: { prompt: null } }] }], loaded, false).issues)
+      .toEqual([{ code: "cron-unknown-setting", field: "cron.jobs", key: "promptPath" }]);
+  });
+
+  it("refuses a destination that the same draft removes from the allowed chats", async () => {
+    const f = await fixture({ cron: { jobs: [seed] }, config: { telegram: { enabled: false, allowedChatIds: ["-1001234500011", "-1001234500012"] } } });
+    const [row] = await f.saved();
+    const plan = await f.review({ kind: "edit", basic: [], edits: [
+      { kind: "rows", field: "cron.jobs", rows: [{ handle: row!.handle, cells: { notify: true, notifyConversationId: chat } }] },
+      { kind: "set", field: "telegram.allowedChatIds", value: ["-1001234500012"] }] });
+    expect(plan).toMatchObject({ kind: "blocked", issues: expect.arrayContaining([{ code: "destination-removed", field: "cron.jobs" }, { code: "destination-removed", field: "telegram.allowedChatIds" }]) });
+    expect(await f.jobs([{ handle: row!.handle, cells: { notify: true, notifyConversationId: chat } }])).toMatchObject(ready);
+  });
+
+  it("matches pauses by the trimmed runtime ID without rewriting the saved one", async () => {
+    const f = await fixture({ cron: { jobs: [{ ...brief, id: " morning-brief " }] }, inspect: async () => known({ "morning-brief": false }) });
+    expect((await f.read()).cron?.control).toEqual({ state: "known", paused: ["morning-brief"], resumed: [] });
+    expect((await f.saved())[0]).toMatchObject({ cells: { id: " morning-brief " } });
+  });
+
+  it("denies every child process, including a job's check", async () => {
+    const { spawn, execFile } = await import("node:child_process");
+    expect(() => spawn("node", ["scripts/check-harvest.js"])).toThrow(/actual host probe or child process/u);
+    expect(() => execFile("node", ["--version"])).toThrow(/actual host probe or child process/u);
+    expect(probes.splice(0)).toEqual(["node", "node"]);
   });
 
   it("uses the same evaluator for offline restore, with the store read and never written", async () => {

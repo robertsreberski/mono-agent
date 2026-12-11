@@ -194,13 +194,24 @@ it("parses Scheduled jobs rows, projection and effects strictly", async () => {
   const telegram = { ...withoutCron, group: "telegram", fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "telegram").map((id) => ({ id, saved: { state: "unset" } })) };
   expect(parseSettingsV2Snapshot(telegram)).toMatchObject({ group: "telegram" });
   expect(() => parseSettingsV2Snapshot({ ...telegram, cron: snapshot.cron })).toThrow();
+  // Shell-only sources: the list flag needs a list the environment owns.
+  const runOnly = { ...snapshot, cron: { ...snapshot.cron, runOnly: ["list", "folder"] } };
+  expect(parseSettingsV2Snapshot(runOnly)).toEqual(runOnly);
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, list: "config", runOnly: ["list"] } })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, runOnly: [] } })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, runOnly: ["folder", "folder"] } })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, runOnly: ["shell"] } })).toThrow();
+  const schedule = (name: string) => ({ name, before: { expression: "0 7 * * *", timezone: "UTC" }, after: { expression: "30 6 * * *", timezone: "Europe/Rome" } });
   const effects = [
-    { code: "trigger-schedule-changed", channel: "cron", count: 1, names: ["morning-brief"], schedule: { beforeExpression: "0 7 * * *", beforeTimezone: "UTC", afterExpression: "30 6 * * *", afterTimezone: "UTC" } },
+    { code: "trigger-schedule-changed", channel: "cron", count: 4, schedules: [schedule("morning-brief"), schedule("harbor-digest"), schedule("seed-order")] },
     { code: "cron-override-retained", channel: "cron", count: 1, names: ["seed-order"], override: "paused" },
     { code: "cron-override-retained", channel: "cron", count: 1, names: ["retired"], override: "paused", removed: true },
-    { code: "interaction-starts-run", channel: "cron", count: 1, names: ["seed-order"] },
-    { code: "notification-destination-changed", channel: "cron", count: 1, names: ["morning-brief"], before: "Inherited", after: "Telegram · -1001234500011" },
-    { code: "trigger-volume-changed", channel: "cron", volume: { before: 1, after: 2 } },
+    { code: "interaction-starts-run", channel: "cron", count: 1, names: ["seed-order"], pauseUnknown: true },
+    { code: "preflight-armed", channel: "cron", count: 1, names: ["seed-order"], pauseUnknown: true },
+    { code: "notification-destination-changed", channel: "cron", count: 2, targets: [{ name: "morning-brief", before: { kind: "inherited" }, after: { kind: "chosen", label: "Telegram · -1001234500011" } },
+      { name: "harbor-digest", after: { kind: "off" } }] },
+    { code: "trigger-route-changed", channel: "cron", count: 1, routes: [{ name: "morning-brief", before: {}, after: { model: "openai-codex:gpt-6.1-terra", effort: "high" } }] },
+    { code: "trigger-volume-changed", channel: "cron", volume: { before: 1, after: 2 }, pauseUnknown: true },
   ];
   expect(parseSettingsV2Effects(effects)).toEqual(effects);
   expect(() => parseSettingsV2Effects([{ code: "trigger-volume-changed", channel: "cron" }])).toThrow();
@@ -209,5 +220,33 @@ it("parses Scheduled jobs rows, projection and effects strictly", async () => {
   expect(() => parseSettingsV2Effects([{ code: "channel-activation", channel: "cron", before: "Off", after: "On" }])).toThrow();
   expect(() => parseSettingsV2Effects([{ code: "preflight-armed", channel: "cron", names: ["node scripts/check.js"] }])).toThrow();
   expect(() => parseSettingsV2Effects([{ code: "listener-auth-changed", channel: "webhook", override: "paused" }])).toThrow();
-  expect(() => parseSettingsV2Effects([{ ...effects[0], schedule: { ...effects[0]!.schedule, prompt: "Private" } }])).toThrow();
+  // Per-job transitions are scoped to their code, bounded, named and complete.
+  expect(() => parseSettingsV2Effects([{ ...effects[0], schedules: [{ ...schedule("morning-brief"), prompt: "Private" }] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "preflight-armed", channel: "cron", count: 1, schedules: [schedule("seed-order")] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "trigger-route-changed", channel: "cron", count: 1, targets: effects[5]!.targets }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "notification-destination-changed", channel: "cron", count: 1, routes: effects[6]!.routes }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effects[0], schedules: [{ name: "morning-brief", after: schedule("x").after }] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effects[0], schedules: [...effects[0]!.schedules!, schedule("weekly-digest")] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effects[0], count: 2 }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effects[0], schedules: [] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effects[0], schedules: [schedule("morning-brief"), schedule("morning-brief")] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effects[5], targets: [{ name: "morning-brief", after: { kind: "off", label: "Telegram" } }] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effects[5], targets: [{ name: "morning-brief", after: { kind: "chosen" } }] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effects[0], names: ["morning-brief"] }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "notification-destination-changed", channel: "cron", count: 1, before: "Off", after: "Inherited" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effects[0], pauseUnknown: true }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "interaction-starts-run", channel: "telegram", names: ["/brief"], pauseUnknown: true }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...effects[7], pauseUnknown: false }])).toThrow();
+});
+
+it("names the unknown Cron key only on its own refusal, and names Automations changes", async () => {
+  const { parseSettingsV2Preview } = await import("../agent-settings-v2.js");
+  const { AGENT_SETTINGS_ERRORS } = await import("../agent-settings.js");
+  const blocked = { version: 2, process: processIdentity, revision, intent: "edit", kind: "blocked", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [],
+    issues: [{ code: "cron-unknown-setting", field: "cron.jobs", key: "promptPath" }, { code: "destination-removed", field: "telegram.allowedChatIds" }, { code: "effort-unsupported", field: "cron.jobs" }] };
+  expect(parseSettingsV2Preview(blocked)).toEqual(blocked);
+  expect(() => parseSettingsV2Preview({ ...blocked, issues: [{ code: "cron-unknown-setting", field: "cron.jobs" }] })).toThrow();
+  expect(() => parseSettingsV2Preview({ ...blocked, issues: [{ code: "duplicate-job", field: "cron.jobs", key: "promptPath" }] })).toThrow();
+  expect(() => parseSettingsV2Preview({ ...blocked, issues: [{ code: "cron-unknown-setting", field: "cron.jobs", key: "prompt path" }] })).toThrow();
+  expect(AGENT_SETTINGS_ERRORS.agent_settings_automations_changed).toEqual([409, "Automations changed this job's pause after Review. Review again to see the current state."]);
 });

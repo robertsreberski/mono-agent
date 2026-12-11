@@ -14,6 +14,12 @@ export interface GuardedSettingsJsonWrite {
   readonly validate: (candidate: SettingsJson, candidatePath: string) => Promise<void>;
   /** Synchronous dependency check immediately before publication, including Undo. */
   readonly assertBeforePublish?: () => void;
+  /**
+   * Asynchronous evidence check under the writer lock, after the last file
+   * check and immediately before the synchronous one and the rename. For
+   * state another writer owns; only the remaining synchronous steps follow.
+   */
+  readonly verifyBeforePublish?: () => Promise<void>;
   /** Opt-in commit fence. Cancellation before the last rename rolls back the staged backup. */
   readonly commit?: {
     readonly signal: AbortSignal;
@@ -87,6 +93,7 @@ export async function writeGuardedSettingsJson(
         // Check immediately before rename. Uncooperative editors can still race this
         // final await; the .bak envelope retains the prior bytes for recovery.
         const fileIdentity = guard.commit === undefined ? undefined : await lstat(temp, { bigint: true });
+        await guard.verifyBeforePublish?.();
         guard.commit?.signal.throwIfAborted();
         guard.assertBeforePublish?.();
         guard.commit?.beforePublish?.();
@@ -241,6 +248,7 @@ export async function restoreGuardedSettingsJson(
       await assertDirectory();
       await unchanged(path, before);
       await unchanged(backupPath, backupBefore);
+      await guard.verifyBeforePublish?.();
       // Publish first: a failed rename leaves the config and the slot
       // untouched, so Undo stays usable and the failure is a definite
       // refusal, never an uncertain outcome.

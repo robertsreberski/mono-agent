@@ -43,7 +43,7 @@ import { channelEnvNames, channelSetup, channelEnvironmentValue } from "./settin
 import { listenerEnabledField, listenerEnvNames, listenerGroups, listenerProjection, listenerSectionChanged } from "./settings-listener-policy.js";
 import type { SettingsDurableEnvironment } from "./settings-durable-environment.js";
 import { UnsafeSettingsFolder, UnsafeSettingsPath } from "./settings-path-trust.js";
-import { CRON_JOBS_ENV, cronDestinationIssues, cronProjection } from "./settings-cron-policy.js";
+import { CRON_JOBS_ENV, cronDestinationIssues, cronLiveOnlyEnvironment, cronProjection } from "./settings-cron-policy.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { isAgentToolAllowed, isAgentToolDenied } from "../tools/known-tools.js";
 import { persistentSubagentsEnabled } from "../subagents/subagent-instances.js";
@@ -109,6 +109,8 @@ interface ReviewedV2 extends Omit<Reviewed, "intent"> {
   readonly inverseEffects: readonly SettingsV2Effect[];
   readonly groups: readonly SettingsV2Group[];
   readonly restartUnavailable: boolean;
+  /** Automations' state bound into this review, when it reviews a Scheduled jobs change. */
+  readonly cronControl?: string;
 }
 
 export function createAgentSettingsService(input: OwnerInput): AgentSettingsService & { readonly v2: SettingsV2Service } {
@@ -123,15 +125,18 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     await input.readDurableEnvironment?.().catch(() => null);
   const validate = async (json: SettingsJson, candidatePath: string, routes: ReturnType<typeof catalogScope>["hasDiscoveredRoute"],
     files?: Awaited<ReturnType<typeof v2Policy>>["files"], retained?: Awaited<ReturnType<typeof v2Policy>>["retained"],
-    channelInputs?: { readonly durableEnvironment: SettingsDurableEnvironment | null | undefined; readonly touchesChannels: boolean; readonly retainedListenerEnvironment?: Record<string, string | undefined> }) => {
+    channelInputs?: { readonly durableEnvironment: SettingsDurableEnvironment | null | undefined; readonly touchesChannels: boolean; readonly touchesCron?: boolean; readonly retainedListenerEnvironment?: Record<string, string | undefined> }) => {
     const pending = channelInputs === undefined ? await input.readCredentialPending?.() : undefined;
     const durable = channelInputs === undefined ? pending === undefined ? undefined : await readDurable() : channelInputs.durableEnvironment;
-    const env = channelInputs?.touchesChannels ? { ...(durable?.env ?? input.env), ...channelInputs.retainedListenerEnvironment } : input.env;
+    // A Cron source set only in this process stays a source: the adapter loader
+    // validates the candidate against it as well as the saved environment.
+    const cronLive = channelInputs?.touchesCron ? cronLiveOnlyEnvironment(durable?.env, input.env) : {};
+    const env = channelInputs?.touchesChannels ? { ...cronLive, ...(durable?.env ?? input.env), ...channelInputs.retainedListenerEnvironment } : input.env;
     // Managed workers reconstruct trigger paths from durable dotenv, not the
     // previous worker's loaded env. Foreground keeps its live shell overrides.
     const startup = input.managedTriggerInputs ? durable ?? await readDurable() : undefined;
     if (input.managedTriggerInputs && startup == null) return blocked();
-    const dependency = await configCandidateValidator({ cwd: input.cwd, env, configPath: input.configPath }, input.provenance, true)(json, candidatePath, routes, files, retained, startup == null ? env : { ...startup.env, ...channelInputs?.retainedListenerEnvironment });
+    const dependency = await configCandidateValidator({ cwd: input.cwd, env, configPath: input.configPath }, input.provenance, true)(json, candidatePath, routes, files, retained, startup == null ? env : { ...cronLive, ...startup.env, ...channelInputs?.retainedListenerEnvironment });
     if (pending !== undefined && durable?.fingerprint !== (await readDurable())?.fingerprint) return conflict();
     return {
       evidence: hash(JSON.stringify([dependency.evidence, durable === null ? "env-unknown" : durable?.fingerprint, startup?.fingerprint])),
@@ -434,11 +439,12 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     if (!equal(plugins(base.json), plugins(candidate))) return blocked();
     const state = loadedSandbox();
     const options = state === undefined ? {} : { loadedSandbox: state };
+    const touchesCron = !equal(base.json.cron, candidate.cron);
     const touchesChannels = !equal(base.json.telegram, candidate.telegram) || !equal(base.json.slack, candidate.slack)
-      || listenerGroups.some((group) => listenerSectionChanged(group, base.json, candidate)) || !equal(base.json.cron, candidate.cron);
+      || listenerGroups.some((group) => listenerSectionChanged(group, base.json, candidate)) || touchesCron;
     const channelPending = await input.readCredentialPending?.();
     const durableEnvironment = touchesChannels || channelPending !== undefined ? await readDurable() : undefined;
-    const channelInputs = { durableEnvironment, touchesChannels };
+    const channelInputs = { durableEnvironment, touchesChannels, touchesCron };
     const context: SettingsPolicyInput = { ...policyInput, ...(durableEnvironment === undefined ? {} : { durableEnvironment }),
       ...(channelPending === undefined ? {} : { channelPending }) };
     if (undo) {
@@ -471,16 +477,31 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       }
     }
     if (ids.has("cron.jobs") && jobs !== undefined) {
-      // Model and effort overrides use the loaded catalog, like helper profiles.
+      // Model and effort overrides use the loaded catalog and effort admission,
+      // like helper profiles. Whenever either changes, the resulting route is
+      // checked: an effort on an inherited model is checked against the model
+      // the agent loaded.
       const prior = new Map((Array.isArray(lookup(jobs.before, "cron.jobs")) ? lookup(jobs.before, "cron.jobs") as unknown[] : [])
-        .flatMap((row) => typeof record(row)?.id === "string" ? [[record(row)!.id as string, record(row)!.model] as const] : []));
+        .flatMap((row) => typeof record(row)?.id === "string" ? [[record(row)!.id as string, record(row)!] as const] : []));
       const rows = Array.isArray(lookup(jobs.after, "cron.jobs")) ? lookup(jobs.after, "cron.jobs") as unknown[] : [];
-      if (rows.some((raw) => {
-        const row = record(raw), model = row?.model;
-        if (typeof model !== "string" || (typeof row!.id === "string" && prior.get(row!.id) === model)) return false;
-        const ref = reference(model);
-        return ref === undefined || eligible.stale || !eligible.eligible.includes(ref.provider) || input.catalog.lookup(ref) === undefined || input.catalog.isEmbeddingOnly(ref);
-      })) issues.push({ code: "model-unavailable", field: "cron.jobs" });
+      let model = false, effort = false;
+      for (const raw of rows) {
+        const row = record(raw);
+        if (row === undefined) continue;
+        const saved = typeof row.id === "string" ? prior.get(row.id) : undefined;
+        const modelChanged = row.model !== saved?.model, effortChanged = row.effort !== saved?.effort;
+        if (!modelChanged && !effortChanged) continue;
+        const ref = typeof row.model === "string" ? reference(row.model) : row.model === undefined ? input.loaded.runtime.model : undefined;
+        if (modelChanged && row.model !== undefined && (ref === undefined || eligible.stale || !eligible.eligible.includes(ref.provider)
+          || input.catalog.lookup(ref) === undefined || input.catalog.isEmbeddingOnly(ref))) { model = true; continue; }
+        if (row.effort === undefined || ref === undefined) continue;
+        const capability = eligible.durable === undefined ? undefined : resolveAdvertisedModelEffort(ref, {
+          ...(eligible.durable.providers?.local === undefined ? {} : { localProviders: eligible.durable.providers.local }) });
+        if (row.effort !== "none" ? capability?.reasoning !== true || !capability.effortLevels?.includes(String(row.effort))
+          : capability?.reasoning !== false && !capability?.effortLevels?.includes("none")) effort = true;
+      }
+      if (model) issues.push({ code: "model-unavailable", field: "cron.jobs" });
+      if (effort) issues.push({ code: "effort-unsupported", field: "cron.jobs" });
       issues.push(...cronDestinationIssues(jobs.before, jobs.after, jobs.destinations));
     }
     return issues;
@@ -499,8 +520,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const loadedTelegramPollWatchdogMs = channel === "telegram" ? input.readTelegramPollWatchdog?.() : undefined;
       // Scheduled jobs: sources, read-only Automations state and loaded destinations. Never resets control state.
       const cronDurable = group === "cron" ? await readDurable() : undefined;
-      const cronEnv = cronDurable === null || cronDurable === undefined ? input.env : cronDurable.env;
-      const cron = group === "cron" ? await cronProjection(base.json, cronEnv, input.cwd, {
+      const cron = group === "cron" ? await cronProjection(base.json, { durable: cronDurable === null ? null : cronDurable?.env, live: input.env }, input.cwd, {
         ...(input.policy?.inspectCronControl === undefined ? {} : { inspect: input.policy.inspectCronControl }), destinations: await loadedDestinations() }) : undefined;
       const backup = await undoBase(base, 2);
       const mcpPath = lookup(base.json, "tools.mcpConfigPath");
@@ -658,7 +678,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         if (receiptsV2.size >= MAX_RECEIPTS) receiptsV2.delete(receiptsV2.keys().next().value!);
         receiptsV2.set(receipt, { digest: base.digest, intent: request.intent, dependencies, result: hash(bytes), effects: result.warnings,
           policy: policy.dependencies, inverseEffects: policy.effects, groups, expires, changeCount: result.changes.length + result.basicChanges.length,
-          restartUnavailable: hasPending || policy.mcpBindingChanged || policy.promptBindingChanged || policy.browserBindingChanged, ...(undo === undefined ? {} : { backupDigest: undo.backupDigest }) });
+          restartUnavailable: hasPending || policy.mcpBindingChanged || policy.promptBindingChanged || policy.browserBindingChanged, ...(undo === undefined ? {} : { backupDigest: undo.backupDigest }),
+          ...(policy.cronControl === undefined ? {} : { cronControl: policy.cronControl.evidence }) });
         return result;
       } finally { busy = false; }
     }),
@@ -705,11 +726,20 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     }
     const undo = reviewed.intent.kind === "undo" ? await undoBase(base, 2) : undefined;
     let checkInputs: (() => void) | undefined;
+    let checkControl: (() => Promise<string>) | undefined;
     const assertBeforePublish = () => { try { checkInputs?.(); } catch { conflict(); } };
+    // Automations owns its pause state. Name that change, to a console that
+    // reviewed Scheduled jobs; any other caller sees the generic conflict.
+    const automationsChanged = () => reviewed.groups.includes("cron") ? fail("agent_settings_automations_changed") : conflict();
+    const verifyBeforePublish = async () => {
+      if (checkControl === undefined || reviewed.cronControl === undefined) return;
+      if (await checkControl().catch(() => undefined) !== reviewed.cronControl) automationsChanged();
+    };
     const held = async (candidate: SettingsJson, candidatePath: string) => {
       const current = await saveBase(reviewed);
       const attest = async () => {
         const policy = await v2Policy(current, candidate, undo !== undefined).catch(conflict);
+        if (policy.cronControl?.evidence !== reviewed.cronControl) return automationsChanged();
         if (policy.dependencies !== reviewed.policy || !equal(policy.effects, reviewed.inverseEffects)) return conflict();
         return policy;
       };
@@ -718,7 +748,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent)).changes,
         { before: current.json, after: candidate, destinations: await loadedDestinations() }).length) return conflict();
       const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files, policy.retained, policy.channelInputs).catch(blocked);
-      await attest();
+      checkControl = (await attest()).cronControl?.recheck;
       if (evidence.evidence !== reviewed.dependencies || input.current?.() === false || now() >= reviewed.expires) return conflict();
       checkInputs = () => {
         evidence.assertCurrent();
@@ -730,11 +760,11 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     };
     if (reviewed.intent.kind === "undo") {
       if (!undo || undo.reason !== "eligible" || undo.backupDigest !== reviewed.backupDigest || hash(undo.bytes) !== reviewed.result) return conflict();
-      return await restoreGuardedSettingsJson(path, undo.bytes, { ...saveGuard(base), expectedBackupDigest: undo.backupDigest, validate: held, assertBeforePublish });
+      return await restoreGuardedSettingsJson(path, undo.bytes, { ...saveGuard(base), expectedBackupDigest: undo.backupDigest, validate: held, assertBeforePublish, verifyBeforePublish });
     }
     const draft = await v2Candidate(base, reviewed.intent);
     if (draft.issues.length || draft.basicIssues.length || hash(serialized(draft.json)) !== reviewed.result || !equal(draft.warnings, reviewed.effects)) return conflict();
-    return await writeSettingsJson({ path, patch: draft.patch, guarded: { ...saveGuard(base), ...(commit === undefined ? {} : { commit }), validate: held, assertBeforePublish } });
+    return await writeSettingsJson({ path, patch: draft.patch, guarded: { ...saveGuard(base), ...(commit === undefined ? {} : { commit }), validate: held, assertBeforePublish, verifyBeforePublish } });
   }
   return {
     v2,

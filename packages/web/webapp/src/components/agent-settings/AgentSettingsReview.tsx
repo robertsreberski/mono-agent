@@ -1,5 +1,5 @@
 import { SETTINGS_V2_FIELDS, isSettingsV2Listener, type SettingsV2Issue, type SettingsV2Value } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import { ChannelTokenStartWarning, ExpandedDiff, SandboxSummary, SettingsEffects, expandedLabels, expandedTitles, expandedIssueText } from "./ExpandedSettings";
+import { ChannelTokenStartWarning, ExpandedDiff, SandboxSummary, SettingsEffects, expandedLabels, expandedTitles, expandedIssueContent } from "./ExpandedSettings";
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { AgentSettingsChange, AgentSettingsEffect, AgentSettingsIssue, AgentSettingsRoute, FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
@@ -114,7 +114,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
   const decision = eligibility?.receipt === receipt ? eligibility?.value : undefined;
   const canRestart = decision?.available === true && compound !== undefined && extended?.restartUnavailable === undefined;
   useEffect(() => {
-    if (review?.mode === "refused" || review?.mode === "stale" || review?.mode === "expired") noticeRef.current?.focus();
+    if (review?.mode === "refused" || review?.mode === "stale" || review?.mode === "expired" || review?.mode === "automations") noticeRef.current?.focus();
   }, [review?.mode]);
   if (review === undefined) return null;
   const undo = (result?.intent ?? ("intent" in review ? review.intent : undefined)) === "undo";
@@ -151,6 +151,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
           {review.mode === "checking" && <p role="status">Checking {undo ? "the backup" : reconcileSetup ? "token setup" : `${editor.count} changes`} against {label}’s config…</p>}
           {review.mode === "stale" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>This review is out of date.</strong> Nothing was saved. Refresh and compare your edits with the current file.</div>}
           {review.mode === "expired" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>This review expired.</strong> A review is valid for five minutes. Nothing was saved.</div>}
+          {review.mode === "automations" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>Automations changed this job’s pause after Review.</strong> Review again to see the current state. Nothing was saved; your edits are kept.</div>}
           {review.mode === "refused" && <div ref={noticeRef} tabIndex={-1} role="alert"><strong>Nothing was saved.</strong> {label} refused the operation. Your edits are kept.</div>}
           {result?.kind === "no-op" && <p>Your edits match the saved configuration. The last save and its Undo are unchanged.</p>}
           {result?.kind === "blocked" && <div role="alert" className="cap-blocked"><strong className="cap-error">{issueCount} {issueCount === 1 ? "issue" : "issues"} to fix. Nothing was saved.</strong>
@@ -159,10 +160,10 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
                 ? undo ? "Legacy hostnames can’t be restored from the console. Set the hostname in the agent folder." : "Enter a numeric IPv4 or IPv6 address."
                 : issue.code === "invalid-value" && issue.field !== undefined && isSettingsV2Listener(SETTINGS_V2_FIELDS[issue.field][0]) && issue.field.endsWith(".allowNonLoopback")
                   ? "An enabled listener at another address needs permission to connect. Choose This machine only or turn the listener off to keep other machines out."
-                  : expandedIssueText[issue.code]}</li>)}</ul></div>}
+                  : expandedIssueContent(issue)}</li>)}</ul></div>}
           {result?.kind === "ready" && <p className="sr-only" role="status">Review ready{result.warnings.length ? `, ${result.warnings.length} warnings` : ""}. {undo ? "" : canRestart ? "Save only or Save and restart." : "Save only. Applies on next start."}</p>}
           {result?.kind === "ready" && extended && <>
-            <SettingsEffects label={label} effects={extended.effects} changes={extended.changes} undo={undo} basic={{ model: result.warnings.map((warning) => {
+            <SettingsEffects label={label} catalog={catalog} effects={extended.effects} changes={extended.changes} undo={undo} basic={{ model: result.warnings.map((warning) => {
               const change = result.changes.find(({ field }) => field === warning.field);
               return change === undefined ? null : labelReviewWarning(warning.row, warningText(warning, change, catalog));
             }).filter(Boolean) }} />
@@ -184,7 +185,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
               return scoped.length === 0 ? null : <section key={capability} className="cap-review-group"><h3>{title}</h3>{mode && modeChanged && <div className="cap-change"><div>{expandedLabels[listField]}</div><div className="cap-diff-line"><span className="cap-before">{modeText(mode.before, before.length)}</span><span aria-hidden="true">→</span><strong>{modeText(mode.after, after.length)}</strong></div></div>}
                 {scoped.filter(({ field }) => channel === undefined || field !== modeField).map((change) => defaultChanged && change.field === listField
                   ? <div className="cap-change" key={change.field}><div>Default channel</div><div className="cap-diff-line"><span className="cap-before">{String(before[0])}</span><span aria-hidden="true">→</span><strong>{String(after[0])}</strong></div></div>
-                  : <div className="cap-change" key={change.field}><div>{expandedLabels[change.field]}</div><ExpandedDiff catalog={catalog} change={change} /></div>)}</section>;
+                  : <div className="cap-change" key={change.field}><div>{expandedLabels[change.field]}</div><ExpandedDiff catalog={catalog} change={change} label={label} /></div>)}</section>;
             })}
           </>}
           {result?.kind === "ready" && (undo ? <>
@@ -221,7 +222,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
         </p>}
         <footer className={`cap-review-actions${canRestart ? " has-restart" : ""}`}><button className={`settings-button${result?.kind === "blocked" || result?.kind === "no-op" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
           {result?.kind === "blocked" ? null : review.mode === "stale" ? <button className="settings-button is-primary" type="button" onClick={editor.refresh}>Refresh settings</button>
-            : review.mode === "expired" || review.mode === "refused" ? <button className="settings-button is-primary" type="button" onClick={() => void editor.reviewChanges(reconciliation ?? (undo ? "undo" : "edit"))}>Review again</button>
+            : review.mode === "expired" || review.mode === "refused" || review.mode === "automations" ? <button className="settings-button is-primary" type="button" onClick={() => void editor.reviewChanges(reconciliation ?? (undo ? "undo" : "edit"))}>Review again</button>
             : result?.kind === "no-op" ? <button className="settings-button" type="button" onClick={editor.discard}>Discard edits</button>
             : <><button className={`settings-button${canRestart ? "" : " is-primary"}`} type="button" disabled={saving || result?.kind !== "ready" || !editor.canSubmit}
                 onClick={() => { setSelected("save"); void editor.save(); }}>{saving && selected === "save" ? "Saving…" : undo ? "Confirm Undo" : reconcileSetup ? confirmsStored ? "Confirm tokens" : clearsHoldOnly ? "Clear hold" : "Confirm setup" : "Save only"}</button>

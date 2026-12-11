@@ -258,14 +258,26 @@ export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonl
   readonly pollWatchdog?: { readonly beforeMs: number; readonly afterMs: number };
   readonly runLimit?: { readonly beforeMs: number; readonly afterMs: number };
   readonly retention?: { readonly beforeMs: number; readonly afterMs: number; readonly beforeCount: number; readonly afterCount: number };
-  /** One changed job's schedule, as typed; present only when exactly one job changed. */
-  readonly schedule?: { readonly beforeExpression: string; readonly beforeTimezone: string; readonly afterExpression: string; readonly afterTimezone: string };
+  /** Up to three changed jobs' schedules, as typed; `count` covers the rest. */
+  readonly schedules?: readonly SettingsV2CronChange<SettingsV2CronSchedule>[];
+  /** Up to three changed jobs' result destinations; `before` is absent for a new job. */
+  readonly targets?: readonly SettingsV2CronChange<SettingsV2CronTarget>[];
+  /** Up to three changed jobs' model routes; an absent model is the agent's own. */
+  readonly routes?: readonly SettingsV2CronChange<SettingsV2CronRoute>[];
   /** Which Automations state an ID keeps; `removed` marks a pause kept for a removed job. */
   readonly override?: "paused" | "resumed" | "mixed";
   readonly removed?: true;
-  /** Enabled scheduled jobs before and after. */
+  /** Enabled scheduled jobs before and after; configured counts when `pauseUnknown`. */
   readonly volume?: { readonly before: number; readonly after: number };
+  /** Automations' pause state could not be read: counts and checks are configured intent, not proof. */
+  readonly pauseUnknown?: true;
 }
+export interface SettingsV2CronSchedule { readonly expression: string; readonly timezone: string }
+export type SettingsV2CronTarget = { readonly kind: "off" } | { readonly kind: "inherited" } | { readonly kind: "chosen"; readonly label: string };
+export interface SettingsV2CronRoute { readonly model?: string; readonly effort?: string }
+export interface SettingsV2CronChange<T> { readonly name: string; readonly before?: T; readonly after: T }
+/** Cron effects name at most this many jobs; `count` gives the total. */
+export const SETTINGS_V2_CRON_EFFECT_JOBS = 3;
 /** Opt in to the Scheduled jobs group; older readers reject its rows, projection and effect codes. */
 export const SETTINGS_V2_CRON_HEADER = "X-Mono-Agent-Settings-Cron";
 /** Drop the Scheduled jobs group from a scope that did not negotiate it. */
@@ -280,8 +292,12 @@ export function settingsV2WatchdogView<T extends SettingsV2Snapshot | { readonly
     : { ...view, loadedTelegramPollWatchdogMs: undefined };
 }
 export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
-const issueCodes = ["path-platform-unsupported","invalid-value", "invalid-schedule", "duplicate-job", "cron-legacy", "cron-legacy-revealed", "destination-unavailable", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row", "environment", "topic-chat", "thread-reply-needs-ack", "needs-bearer", ...activationCodes] as const;
-export interface SettingsV2Issue { readonly code: typeof issueCodes[number]; readonly field?: SettingsV2Field }
+const issueCodes = ["path-platform-unsupported","invalid-value", "invalid-schedule", "duplicate-job", "cron-legacy", "cron-legacy-revealed", "destination-unavailable", "destination-removed", "cron-unknown-setting", "effort-unsupported", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row", "environment", "topic-chat", "thread-reply-needs-ack", "needs-bearer", ...activationCodes] as const;
+export interface SettingsV2Issue {
+  readonly code: typeof issueCodes[number]; readonly field?: SettingsV2Field;
+  /** The unrecognized row key a `cron-unknown-setting` refusal names. */
+  readonly key?: string;
+}
 interface SettingsV2ReviewBody extends SettingsV2Envelope {
   readonly revision: string;
   readonly intent: SettingsV2IntentKind;
@@ -366,6 +382,12 @@ export interface SettingsV2CronProjection {
   readonly destinations: readonly SettingsV2CronDestination[] | "collection-too-large" | "unknown";
   /** What an inherited destination resolves to now; absent when it is not resolvable. */
   readonly inherited?: SettingsV2CronDestination;
+  /**
+   * Sources set only in the running process, not where the next start reads
+   * them: `list` for the environment or older single-job list, `folder` for
+   * the folder binding. Always locked.
+   */
+  readonly runOnly?: readonly ("list" | "folder")[];
 }
 export const SETTINGS_V2_CRON_DESTINATIONS = 64;
 const SETTINGS_V2_CRON_ROWS = 128;
@@ -666,7 +688,7 @@ function cronDestination(raw: unknown): SettingsV2CronDestination {
   return { value: text(r.value, 512), label: text(r.label, 128) };
 }
 function cronProjection(raw: unknown): SettingsV2CronProjection {
-  const r = object(raw, ["list", "rows", "folder", "control", "destinations", "inherited"]);
+  const r = object(raw, ["list", "rows", "folder", "control", "destinations", "inherited", "runOnly"]);
   const rows = entries(r.rows, SETTINGS_V2_CRON_ROWS).map((value) => {
     const row = object(value, ["source", "id", "expression", "timezone", "enabled", "file", "preflight"]);
     const source = choice(row.source, ["environment", "folder", "legacy"] as const);
@@ -682,9 +704,15 @@ function cronProjection(raw: unknown): SettingsV2CronProjection {
   const destinations = r.destinations === "collection-too-large" || r.destinations === "unknown" ? r.destinations
     : entries(r.destinations, SETTINGS_V2_CRON_DESTINATIONS).map(cronDestination);
   if (Array.isArray(destinations)) distinct(destinations.map(({ value }) => value));
-  return { list: choice(r.list, ["config", "environment", "legacy", "none"] as const), rows,
+  const list = choice(r.list, ["config", "environment", "legacy", "none"] as const);
+  const runOnly = r.runOnly === undefined ? undefined : entries(r.runOnly, 2).map((value) => choice(value, ["list", "folder"] as const));
+  if (runOnly !== undefined) {
+    distinct(runOnly);
+    if (!runOnly.length || runOnly.includes("list") && list !== "environment" && list !== "legacy") return invalid();
+  }
+  return { list, rows,
     ...(r.folder === undefined ? {} : { folder: choice(r.folder, ["unavailable"] as const) }), control, destinations,
-    ...(r.inherited === undefined ? {} : { inherited: cronDestination(r.inherited) }) };
+    ...(r.inherited === undefined ? {} : { inherited: cronDestination(r.inherited) }), ...(runOnly === undefined ? {} : { runOnly }) };
 }
 function parseChannelSetup(raw: unknown, group: SettingsV2Channel): SettingsV2ChannelSetup {
   const r = object(raw, ["bot", "app", "activation", "confirmStoredTokens", "clearWithoutConfig"]);
@@ -700,7 +728,7 @@ function parseChannelSetup(raw: unknown, group: SettingsV2Channel): SettingsV2Ch
 }
 export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
   const effects = entries(raw, Object.keys(SETTINGS_V2_EFFECTS).length + 8).map((value) => {
-    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention", "runLimit", "pollWatchdog", "schedule", "override", "removed", "volume"]);
+    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention", "runLimit", "pollWatchdog", "schedules", "targets", "routes", "override", "removed", "volume", "pauseUnknown"]);
     const code = choice(r.code, Object.keys(SETTINGS_V2_EFFECTS) as SettingsV2EffectCode[]);
     const choices = code === "search-audience" ? searchBackends : code === "fetch-audience" ? fetchProviders : undefined;
     if (r.order !== undefined && choices === undefined) return invalid();
@@ -711,9 +739,36 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
     const listenerCode = code === "listener-exposure-changed" || code === "listener-auth-changed" || code === "channel-retention-changed" || code === "webhook-run-limit-changed";
     const channel: SettingsV2EffectScope | undefined = b3 ? choice<SettingsV2EffectScope>(r.channel, cronCode ? ["cron"] : code === "interaction-starts-run" ? ["telegram", "slack", "cron"]
       : code === "channel-activation" || code === "attachment-budget-changed" || listenerCode ? SETTINGS_V2_CREDENTIAL_CHANNELS : ["telegram", "slack"]) : undefined;
-    if ((r.schedule !== undefined && code !== "trigger-schedule-changed") || ((r.override !== undefined) !== (code === "cron-override-retained"))
-      || (r.removed !== undefined && (code !== "cron-override-retained" || r.removed !== true)) || ((r.volume !== undefined) !== (code === "trigger-volume-changed"))) return invalid();
-    const schedule = r.schedule === undefined ? undefined : object(r.schedule, ["beforeExpression", "beforeTimezone", "afterExpression", "afterTimezone"]);
+    if ((r.schedules !== undefined && code !== "trigger-schedule-changed") || (r.targets !== undefined && code !== "notification-destination-changed")
+      || (r.routes !== undefined && code !== "trigger-route-changed") || ((r.override !== undefined) !== (code === "cron-override-retained"))
+      || (r.removed !== undefined && (code !== "cron-override-retained" || r.removed !== true)) || ((r.volume !== undefined) !== (code === "trigger-volume-changed"))
+      || (r.pauseUnknown !== undefined && (r.pauseUnknown !== true || !["preflight-armed", "trigger-volume-changed", "interaction-starts-run"].includes(code) || r.channel !== "cron"))) return invalid();
+    const jobName = (raw: unknown) => typeof raw === "string" && /^[A-Za-z0-9_.-]{1,64}$/u.test(raw) ? raw : invalid();
+    const changed = <T>(raw: unknown, part: (value: unknown) => T, before: "required" | "optional") => {
+      const list = entries(raw, SETTINGS_V2_CRON_EFFECT_JOBS).map((value) => {
+        const c = object(value, ["name", "before", "after"]);
+        if (before === "required" && c.before === undefined) return invalid();
+        return { name: jobName(c.name), ...(c.before === undefined ? {} : { before: part(c.before) }), after: part(c.after) };
+      });
+      if (!list.length) return invalid();
+      distinct(list.map(({ name }) => name));
+      return list;
+    };
+    const scheduleOf = (raw: unknown): SettingsV2CronSchedule => { const v = object(raw, ["expression", "timezone"]); return { expression: text(v.expression, 256), timezone: text(v.timezone, 128) }; };
+    const targetOf = (raw: unknown): SettingsV2CronTarget => {
+      const v = object(raw, ["kind", "label"]);
+      const kind = choice(v.kind, ["off", "inherited", "chosen"] as const);
+      if ((v.label !== undefined) !== (kind === "chosen")) return invalid();
+      return kind === "chosen" ? { kind, label: text(v.label, 80) } : { kind };
+    };
+    const routeOf = (raw: unknown): SettingsV2CronRoute => {
+      const v = object(raw, ["model", "effort"]);
+      return { ...(v.model === undefined ? {} : { model: text(v.model, 256) }), ...(v.effort === undefined ? {} : { effort: text(v.effort, 32) }) };
+    };
+    const schedules = r.schedules === undefined ? undefined : changed(r.schedules, scheduleOf, "required");
+    const targets = r.targets === undefined ? undefined : changed(r.targets, targetOf, "optional");
+    const routes = r.routes === undefined ? undefined : changed(r.routes, routeOf, "optional");
+    if ([schedules, targets, routes].some((list) => list !== undefined && (r.count === undefined || integer(r.count, 1) < list.length))) return invalid();
     const volume = r.volume === undefined ? undefined : object(r.volume, ["before", "after"]);
     const listener = channel !== undefined && isSettingsV2Listener(channel);
     if (listenerCode && !listener || (code === "attachment-budget-changed" || code === "channel-retention-changed") && channel === "openai-api") return invalid();
@@ -728,10 +783,10 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
     if (mb !== r.mb || listener && code === "attachment-budget-changed" && (typeof mb !== "number" || !Number.isSafeInteger(Math.round(mb * 1_000_000)) || mb !== Math.round(mb * 1_000_000) / 1_000_000 || mb < 0.000001 || mb > 2147.483648)) return invalid();
     if (b3 && r.count !== undefined && integer(r.count) > 2_147_483_648) return invalid();
     if (r.label !== undefined && (code !== "channel-audience-changed" || channel !== "slack")) return invalid();
-    if (r.names !== undefined && code !== "interaction-starts-run" && code !== "channel-audience-changed" && (!cronCode || code === "trigger-volume-changed")) return invalid();
+    if (r.names !== undefined && code !== "interaction-starts-run" && code !== "channel-audience-changed" && (!cronCode || ["trigger-volume-changed", "trigger-schedule-changed", "notification-destination-changed", "trigger-route-changed"].includes(code))) return invalid();
     if ((r.before === undefined) !== (r.after === undefined)) return invalid();
     if (r.before !== undefined && !["channel-activation", "channel-audience-changed", "channel-context-changed", "attachment-budget-changed", "channel-retention-changed", "listener-exposure-changed", "listener-auth-changed",
-      "notification-destination-changed", "trigger-route-changed"].includes(code)) return invalid();
+      ].includes(code)) return invalid();
     if (code === "channel-audience-changed" && (r.before !== undefined || r.label !== undefined)
       && (channel !== "slack" || r.label !== "default channel" || r.before === undefined)) return invalid();
     const parameter = (raw: unknown) => code === "channel-audience-changed" && raw !== "None" ? channelId(raw, channel as SettingsV2Channel) : text(raw, 80);
@@ -758,8 +813,8 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
       ...(retention === undefined ? {} : { retention: {
         beforeMs: integer(retention.beforeMs, 1), afterMs: integer(retention.afterMs, 1), beforeCount: integer(retention.beforeCount, 1), afterCount: integer(retention.afterCount, 1),
       } }),
-      ...(schedule === undefined ? {} : { schedule: { beforeExpression: text(schedule.beforeExpression, 256), beforeTimezone: text(schedule.beforeTimezone, 128),
-        afterExpression: text(schedule.afterExpression, 256), afterTimezone: text(schedule.afterTimezone, 128) } }),
+      ...(schedules === undefined ? {} : { schedules }), ...(targets === undefined ? {} : { targets }), ...(routes === undefined ? {} : { routes }),
+      ...(r.pauseUnknown === true ? { pauseUnknown: true as const } : {}),
       ...(r.override === undefined ? {} : { override: choice(r.override, ["paused", "resumed", "mixed"] as const) }),
       ...(r.removed === true ? { removed: true as const } : {}),
       ...(volume === undefined ? {} : { volume: { before: integer(volume.before), after: integer(volume.after) } }) };
@@ -780,8 +835,10 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
   });
   distinct(changes.map((change) => change.field));
   const issues = entries(r.issues, AGENT_SETTINGS_MAX_EDITS).map((value) => {
-    const i = object(value, ["code", "field"]);
-    return { code: choice(i.code, issueCodes), ...(i.field === undefined ? {} : { field: field(i.field) }) };
+    const i = object(value, ["code", "field", "key"]);
+    const code = choice(i.code, issueCodes);
+    if ((i.key !== undefined) !== (code === "cron-unknown-setting") || i.key !== undefined && (typeof i.key !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(i.key))) return invalid();
+    return { code, ...(i.field === undefined ? {} : { field: field(i.field) }), ...(typeof i.key === "string" ? { key: i.key } : {}) };
   });
   const effects = parseSettingsV2Effects(r.effects);
   const intent = choice(r.intent, ["edit", "undo", "subagents-enable", "credential-reconcile"]);

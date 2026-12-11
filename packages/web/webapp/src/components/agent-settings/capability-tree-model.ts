@@ -222,7 +222,7 @@ export function expandedCapabilityGroups(groups: ReturnType<typeof capabilityGro
           ...node.fields.filter((field) => field.disposition === "credential" && capability !== "telegram" && capability !== "slack" && !listener),
           ...(capability === "subagent-instances" ? node.fields.filter((field) => field.id === "root") : []),
           // Run now and pause keeps its existing guided action; it is never a second toggle.
-          ...(cron ? node.fields.filter((field) => field.disposition === "action") : []),
+          ...(cron ? node.fields.filter((field) => field.disposition === "action").map((field) => ({ ...field, label: "Run now and pause" })) : []),
           ...(capability === "computer-use" ? [{ disposition: "terminal" as const, id: "permissions", label: "System permissions" }] : [])] };
     }) };
   });

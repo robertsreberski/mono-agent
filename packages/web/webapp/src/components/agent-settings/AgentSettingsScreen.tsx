@@ -393,7 +393,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {agent && <CapabilitiesSection key={agent.sourceId} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart} anchor={capabilityAnchor} editor={editor} catalog={settingsCatalog} compound={compound.save} compoundWaiting={compoundNotice} runningCount={runningCountFor(agent, store.activeThreads)} restartLink={() => navigate("agent")}
             link={(leaf, label) => leaf === "automations" ? (onOpenAutomations && agent.sourceId === store.selectedAgent?.sourceId && agent.cron?.read === true
               ? <button className="settings-button" type="button" onClick={onOpenAutomations}>Open Automations</button>
-              : <span className="settings-row-note">For live job controls, open Automations from this agent’s dashboard.</span>)
+              : <span className="settings-row-note">Open them from this agent’s dashboard.</span>)
               : <RelatedSettingsLink sourceId={agent.sourceId} leaf={leaf} onNavigate={navigate}>{label}</RelatedSettingsLink>} />}
           {section === "agent-about" && agent && <>
             <AgentAbout agent={agent} consoleBuild={consoleBuild} includeConsoleBuild={false} />

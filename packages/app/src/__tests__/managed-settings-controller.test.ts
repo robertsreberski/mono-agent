@@ -51,6 +51,13 @@ vi.mock("node:fs/promises", async (original) => {
   } };
 });
 vi.mock("../host/account-home.js", () => ({ accountHomeDirectory: () => state.home }));
+// Read-only Automations inspection, observable per call; the real store by default.
+const cronInspection = vi.hoisted(() => ({ atPublish: undefined as ((cwd: string) => Promise<unknown>) | undefined }));
+vi.mock("../cron/cron-control-store.js", async (original) => {
+  const actual = await original<typeof import("../cron/cron-control-store.js")>();
+  return { ...actual, inspectCronControlStore: (cwd: string) => cronInspection.atPublish !== undefined && (new Error().stack ?? "").includes("verifyBeforePublish")
+    ? cronInspection.atPublish(cwd) as ReturnType<typeof actual.inspectCronControlStore> : actual.inspectCronControlStore(cwd) };
+});
 vi.mock("../service/managed-runtime/managed-runtime-maintenance-entry.js", () => ({ readManagedRuntimeUpdateCapabilities: async () => ["managed-settings-operation-1"] }));
 vi.mock("../service/managed-runtime/background-runtime.js", async (original) => ({ ...await original<typeof import("../service/managed-runtime/background-runtime.js")>(), verifyManagedRuntimeLaunch: async () => ({ provenanceDetail: "test fixture" }) }));
 const roots: string[] = [];
@@ -720,14 +727,39 @@ it.each([false, true])("runs the Scheduled jobs evaluator in offline restore and
   f.observe(undefined);
   expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, ["slack"])).toMatchObject({ status: "ready", effects: [{ code: "other-config-restored" }] });
   const review = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id, ["cron"]);
-  expect(review).toMatchObject({ status: "ready", effects: [expect.objectContaining({ code: "trigger-schedule-changed", channel: "cron", names: ["morning-brief"],
-    schedule: { beforeExpression: "30 6 * * 1-5", beforeTimezone: "Europe/Rome", afterExpression: "0 7 * * 1-5", afterTimezone: "Europe/Rome" } })] });
+  expect(review).toMatchObject({ status: "ready", effects: [expect.objectContaining({ code: "trigger-schedule-changed", channel: "cron", count: 1,
+    schedules: [{ name: "morning-brief", before: { expression: "30 6 * * 1-5", timezone: "Europe/Rome" }, after: { expression: "0 7 * * 1-5", timezone: "Europe/Rome" } }] })] });
   if (review?.status !== "ready") throw new Error("Expected fictional Cron recovery review.");
   const result = owner ? await f.controller.restoreForOwner(f.sourceId, f.id, "cron-restore", review.receipt)
     : await f.controller.restoreV2!(f.sourceId, f.id, "cron-restore", review.receipt, undefined, ["cron"]);
   expect(result).toEqual({ status: "available" });
   expect(await readFile(f.path, "utf8")).toBe(f.original);
   await expect(lstat(join(f.home, ".mono-agent", "cron-control-v1"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each([
+  { owner: false, groups: ["cron"] as const, reason: "automations_changed" },
+  { owner: true, groups: ["cron"] as const, reason: "automations_changed" },
+  { owner: false, groups: ["slack"] as const, reason: "review_expired" },
+])("refuses an offline restore when Automations changes after its last recheck (owner=$owner, $groups)", async ({ owner, groups, reason }) => {
+  const f = await setup(true, false, false, undefined, false, undefined, "schedule");
+  f.observe(undefined);
+  const review = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id, [...groups]);
+  if (review?.status !== "ready") throw new Error("Expected fictional Cron recovery review.");
+  // The pause appears only at the final check under the settings lock.
+  cronInspection.atPublish = async () => ({ status: "ready", overrides: new Map([["morning-brief", false]]) });
+  try {
+    const result = owner ? await f.controller.restoreForOwner(f.sourceId, f.id, "cron-restore", review.receipt)
+      : await f.controller.restoreV2!(f.sourceId, f.id, "cron-restore", review.receipt, undefined, [...groups]);
+    expect(result).toEqual({ status: "unavailable", reason });
+  } finally { cronInspection.atPublish = undefined; }
+  expect(await readFile(f.path, "utf8")).not.toBe(f.original);
+  // Review again sees the current state and restores.
+  const again = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id, [...groups]);
+  if (again?.status !== "ready") throw new Error(`Expected a fresh review: ${JSON.stringify(again)}`);
+  expect(owner ? await f.controller.restoreForOwner(f.sourceId, f.id, "cron-restore-2", again.receipt)
+    : await f.controller.restoreV2!(f.sourceId, f.id, "cron-restore-2", again.receipt, undefined, [...groups])).toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
 });
 
 it("discloses a Scheduled jobs change without effects generically to an un-negotiated console", async () => {

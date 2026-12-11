@@ -2355,7 +2355,7 @@ export class WebService {
           throw new WebConsoleError("agent_settings_outcome_unknown", "The settings operation could not be confirmed.", 502);
         }
       } catch (error) {
-        if (error instanceof WebConsoleError && ["agent_settings_conflict", "agent_settings_expired", "agent_settings_blocked", "agent_settings_unsupported", "agent_settings_invalid"].includes(error.code)) {
+        if (error instanceof WebConsoleError && ["agent_settings_conflict", "agent_settings_expired", "agent_settings_automations_changed", "agent_settings_blocked", "agent_settings_unsupported", "agent_settings_invalid"].includes(error.code)) {
           await controller.abandonSave(sourceId, row.id).catch(() => undefined);
           this.store.updateRestartOperation(row.id, { outcome: "failure" });
           throw error;

@@ -24,6 +24,12 @@ const prepareHostUpdateScreenshots: BrowserCommand<[]> = async (context) => {
   if (process.env.VITE_HOST_UPDATE_SHOTS || process.env.VITE_HOST_APPLY_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
 };
 
+// Evidence frames carry no stray hover: park the real pointer outside the test frame.
+const parkPointer: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  await context.page.mouse.move(0, 0);
+};
+
 const tapSettingsInputBand: BrowserCommand<[]> = async (context) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
   const input = context.iframe.getByRole("textbox", { name: "Name", exact: true });
@@ -352,7 +358,7 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { checkAgentLogos, checkServiceWorkerHandoff, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { checkAgentLogos, checkServiceWorkerHandoff, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

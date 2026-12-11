@@ -1,9 +1,13 @@
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import type { NotifyDestination, SettingsJson } from "@mono-agent/contracts";
-import { SETTINGS_V2_CRON_DESTINATIONS, type SettingsV2CronControl, type SettingsV2CronProjection, type SettingsV2CronRow,
-  type SettingsV2Effect, type SettingsV2Issue } from "@mono-agent/channel-operator";
+import { SETTINGS_V2_CRON_DESTINATIONS, SETTINGS_V2_CRON_EFFECT_JOBS, type SettingsV2CronChange, type SettingsV2CronControl, type SettingsV2CronProjection,
+  type SettingsV2CronRoute, type SettingsV2CronRow, type SettingsV2CronSchedule, type SettingsV2CronTarget, type SettingsV2Effect, type SettingsV2Field,
+  type SettingsV2Issue } from "@mono-agent/channel-operator";
 import { checkCronJobDefinition, cronJobListSource, loadCronJobSources, normalizeCronJobConfig, type CronJobConfig, type CronJobListSource } from "@mono-agent/trigger-cron";
 import { inspectCronControlStore, type CronControlInspection } from "../cron/cron-control-store.js";
+import { channelIdForConversation } from "../delivery/proactive-notify.js";
+import { notifyAudienceAllows, type NotifyAudience } from "../delivery/notify-destinations.js";
 import { record } from "./agent-settings-registry.js";
 import { readCronTriggerFolder } from "./settings-trigger-inputs.js";
 
@@ -13,7 +17,29 @@ export const CRON_JOBS_ENV = "MONO_AGENT_CRON_JOBS_JSON";
 const FIELD = "cron.jobs" as const;
 /** Console-authored IDs stay readable in run IDs, logs and effect parameters. Saved IDs are kept as written. */
 const NEW_JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+const JOB_NAME = /^[A-Za-z0-9_.-]{1,64}$/u;
+const CRON_ENV = /^MONO_AGENT_CRON_/u;
 const present = (value: string | undefined) => typeof value === "string" && value.trim() !== "";
+
+/**
+ * The environment the next start's Cron adapter reads: this process's
+ * environment with the saved dotenv layered over it. A value set only in the
+ * shell stays a source here; it is marked "This run only" in the projection.
+ */
+export function cronStartEnvironment(durable: Env | null | undefined, live: Env): Env {
+  return durable == null ? live : { ...live, ...durable };
+}
+/** Cron inputs set only in the running process, for candidate validation. */
+export function cronLiveOnlyEnvironment(durable: Env | null | undefined, live: Env): Record<string, string> {
+  if (durable == null) return {};
+  return Object.fromEntries(Object.entries(live).filter((entry): entry is [string, string] => CRON_ENV.test(entry[0]) && entry[1] !== undefined && durable[entry[0]] === undefined));
+}
+const cronInputs = (env: Env) => JSON.stringify(Object.entries(env).filter(([key, value]) => CRON_ENV.test(key) && value !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+/** Where the next start reads its sources, and where the running process did when they differ. */
+function environments(durable: Env | null | undefined, live: Env): readonly Env[] {
+  const start = cronStartEnvironment(durable, live);
+  return cronInputs(start) === cronInputs(live) ? [start] : [start, live];
+}
 
 function bounded(value: string, max = 72): string {
   let out = "", bytes = 0;
@@ -47,11 +73,13 @@ export function cronDestinations(loaded: readonly NotifyDestination[] | undefine
     ...(inherited === undefined ? {} : { inherited }) };
 }
 
+/** Automations and the scheduler key a job by its runtime identity: the ID as the adapter trims it. */
+const runtimeId = (id: string) => id.trim();
 function cronControl(inspection: CronControlInspection | undefined, ids: Iterable<string>): SettingsV2CronControl {
   // Initializing and degraded stores are not evidence; neither is a failed inspection.
   if (inspection === undefined || inspection.status === "degraded" || inspection.status === "initializing") return { state: "unknown" };
   const overrides = inspection.status === "ready" ? inspection.overrides : new Map<string, boolean>();
-  const known = [...new Set(ids)].filter((id) => overrides.has(id)).sort();
+  const known = [...new Set(ids)].filter((id) => safeValue(id) && overrides.has(id)).sort();
   return { state: "known", paused: known.filter((id) => overrides.get(id) === false), resumed: known.filter((id) => overrides.get(id) === true) };
 }
 async function inspect(cwd: string, inspector: CronControlInspector | undefined) {
@@ -88,6 +116,14 @@ function effective(s: Sources): ReadonlyMap<string, CronJobConfig> | undefined {
   if (listed === undefined || s.folder === undefined) return undefined;
   return new Map([...listed, ...s.folder.map(({ job }) => job)].map((job) => [job.id, job]));
 }
+/** Sources set only in the running process: shown, used by every check, never editable. */
+function runOnly(json: SettingsJson, durable: Env | null | undefined, live: Env): ("list" | "folder")[] {
+  if (durable == null) return [];
+  const start = cronStartEnvironment(durable, live);
+  const list = cronJobListSource(json, { ...start });
+  return [...((list === "environment" || list === "legacy") && cronJobListSource(json, { ...durable }) !== list ? ["list" as const] : []),
+    ...(present(start.MONO_AGENT_CRON_DIR) && !present(durable.MONO_AGENT_CRON_DIR) ? ["folder" as const] : [])];
+}
 
 const lockedRow = (source: SettingsV2CronRow["source"], job: CronJobConfig, file?: string): SettingsV2CronRow | undefined => {
   if ([job.id, job.expression, job.timezone].some((value) => !safeValue(value)) || Buffer.byteLength(job.id) > 256 || Buffer.byteLength(job.expression) > 256
@@ -96,36 +132,59 @@ const lockedRow = (source: SettingsV2CronRow["source"], job: CronJobConfig, file
     ...(source !== "folder" && job.preflight !== undefined ? { preflight: true as const } : {}) };
 };
 
+/** The environment a projection or policy reads: the saved one (null when unverifiable) and this process's. */
+export interface CronEnvironmentInput { readonly durable: Env | null | undefined; readonly live: Env }
+
 /** The read-only Scheduled jobs projection: sources, Automations state and destinations. */
-export async function cronProjection(json: SettingsJson, env: Env, cwd: string, options: {
+export async function cronProjection(json: SettingsJson, env: CronEnvironmentInput, cwd: string, options: {
   readonly inspect?: CronControlInspector; readonly destinations?: readonly NotifyDestination[] | undefined;
 }): Promise<SettingsV2CronProjection> {
-  const s = await sources(json, env, cwd);
+  const start = cronStartEnvironment(env.durable, env.live);
+  const s = await sources(json, start, cwd);
+  // A folder file is shown with its folder, as the agent folder names it: cron/weekly-digest.md.
+  const binding = present(start.MONO_AGENT_CRON_DIR) ? start.MONO_AGENT_CRON_DIR!.trim() : typeof section(json).dir === "string" && present(section(json).dir as string) ? section(json).dir as string : "cron";
+  const within = relative(cwd, resolve(cwd, binding));
+  const prefix = within === "" ? "" : within.startsWith("..") || isAbsolute(within) ? basename(resolve(cwd, binding)) : within.split(sep).join("/");
+  const filed = (file: string) => { const path = prefix ? `${prefix}/${file}` : file; return safeValue(path) && Buffer.byteLength(path) <= 255 ? path : file; };
   const rows = [
     ...(s.environment ?? []).map((job) => lockedRow("environment", job)),
     ...(s.legacy === undefined ? [] : [lockedRow("legacy", s.legacy)]),
-    ...(s.folder ?? []).map(({ file, job }) => lockedRow("folder", job, file ?? `${job.id}.md`)),
+    ...(s.folder ?? []).map(({ file, job }) => lockedRow("folder", job, filed(file ?? `${job.id}.md`))),
   ].filter((row): row is SettingsV2CronRow => row !== undefined).slice(0, 128);
   const ids = [...rows.map(({ id }) => id), ...(s.inline ?? []).map(({ id }) => id),
     ...(Array.isArray(section(json).jobs) ? (section(json).jobs as unknown[]).flatMap((row) => typeof record(row)?.id === "string" ? [record(row)!.id as string] : []) : [])];
+  const local = runOnly(json, env.durable, env.live);
   return { list: s.list, rows, ...(s.folder === undefined ? { folder: "unavailable" as const } : {}),
-    control: cronControl(await inspect(cwd, options.inspect), ids.filter(safeValue)), ...cronDestinations(options.destinations) };
+    control: cronControl(await inspect(cwd, options.inspect), ids), ...cronDestinations(options.destinations), ...(local.length ? { runOnly: local } : {}) };
 }
 
 interface CronPolicyInput {
   readonly cwd: string;
-  /** Environment the next start reads (durable when known); null when it could not be verified. */
+  /** The saved environment the next start reads; null when it could not be verified. */
   readonly env: Env | null;
-  /** This process's environment; a shell list also owns the job list here. */
+  /** This process's environment; a shell-only source stays a source for every check. */
   readonly live: Env;
   readonly inspect?: CronControlInspector;
   readonly undo?: boolean;
 }
 
-const destination = (job: CronJobConfig) => job.notify !== true ? "Off" : job.notifyConversationId === undefined ? "Inherited" : cronDestinationLabel(job.notifyConversationId);
-const route = (job: CronJobConfig) => bounded(`${job.model ?? "Default"}${job.effort === undefined ? "" : ` · ${job.effort}`}`);
-const named = (ids: readonly string[]) => ({ count: ids.length, names: ids.filter((id) => /^[A-Za-z0-9_.-]{1,64}$/u.test(id)).slice(0, 3) });
+const target = (job: CronJobConfig): SettingsV2CronTarget => job.notify !== true ? { kind: "off" } : job.notifyConversationId === undefined ? { kind: "inherited" }
+  : { kind: "chosen", label: cronDestinationLabel(job.notifyConversationId) };
+const route = (job: CronJobConfig): SettingsV2CronRoute => ({ ...(job.model === undefined ? {} : { model: job.model }), ...(job.effort === undefined ? {} : { effort: job.effort }) });
+const named = (ids: readonly string[]) => ({ count: ids.length, names: ids.filter((id) => JOB_NAME.test(id)).slice(0, SETTINGS_V2_CRON_EFFECT_JOBS) });
 const rawRows = (json: SettingsJson) => Array.isArray(section(json).jobs) ? section(json).jobs as readonly unknown[] : [];
+/** Up to three named per-job transitions; the effect's count discloses the rest. */
+function transitions<T>(ids: readonly string[], part: (id: string) => { readonly before?: T; readonly after: T } | undefined) {
+  const list: SettingsV2CronChange<T>[] = [];
+  for (const id of ids) {
+    if (list.length === SETTINGS_V2_CRON_EFFECT_JOBS) break;
+    const value = JOB_NAME.test(id) ? part(id) : undefined;
+    if (value !== undefined) list.push({ name: id, ...value });
+  }
+  return { count: ids.length, ...(list.length ? { list } : {}) };
+}
+const fits = (schedule: SettingsV2CronSchedule) => Buffer.byteLength(schedule.expression) <= 256 && Buffer.byteLength(schedule.timezone) <= 128;
+const fitsRoute = (value: SettingsV2CronRoute) => Buffer.byteLength(value.model ?? "") <= 256 && Buffer.byteLength(value.effort ?? "") <= 32;
 
 /** One evaluator for Save, every Undo path and offline restore. Never writes control state. */
 export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, input: CronPolicyInput) {
@@ -135,11 +194,20 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
   const listChanged = !equal(section(old).jobs, section(next).jobs);
   const edit = !input.undo && listChanged;
   if (edit && input.env === null) issue("durable-env-unavailable");
-  const env = input.env ?? input.live;
-  if (edit && (present(env[CRON_JOBS_ENV]) || present(input.live[CRON_JOBS_ENV]))) issue("environment");
-  const [before, after] = await Promise.all([sources(old, env, input.cwd), sources(next, env, input.cwd)]);
-  if (edit && before.list === "legacy" && after.list === "config") issue("cron-legacy");
-  if (edit && before.list === "config" && after.list === "legacy") issue("cron-legacy-revealed");
+  const starts = environments(input.env, input.live);
+  if (edit && starts.some((env) => present(env[CRON_JOBS_ENV]))) issue("environment");
+  // The next start and, when they differ, the running process's own sources: a
+  // collision or a reveal in either refuses the edit with its specific reason.
+  const reviews = await Promise.all(starts.map(async (env) => ({ before: await sources(old, env, input.cwd), after: await sources(next, env, input.cwd) })));
+  for (const { before, after } of reviews) {
+    if (edit && before.list === "legacy" && after.list === "config") issue("cron-legacy");
+    if (edit && before.list === "config" && after.list === "legacy") issue("cron-legacy-revealed");
+    // Duplicates are refused even on disabled rows, and across sources that merge.
+    const ids = [...(after.list === "config" ? rawRows(next).map((row) => record(row)?.id) : []), ...(after.folder ?? []).map(({ job }) => job.id)]
+      .filter((id): id is string => typeof id === "string").map(runtimeId);
+    if (listChanged && new Set(ids).size !== ids.length) issue("duplicate-job");
+  }
+  const { before, after } = reviews[0]!;
   if (edit && after.list === "config") {
     const prior = new Map(rawRows(old).flatMap((row) => typeof record(row)?.id === "string" ? [[record(row)!.id as string, row] as const] : []));
     for (const [index, row] of rawRows(next).entries()) {
@@ -157,26 +225,33 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
       else if (problem !== undefined) issue("invalid-value");
     }
   }
-  // Duplicates are refused even on disabled rows, and across sources that merge.
-  const ids = [...(after.list === "config" ? rawRows(next).map((row) => record(row)?.id) : []), ...(after.folder ?? []).map(({ job }) => job.id)]
-    .filter((id): id is string => typeof id === "string").map((id) => id.trim());
-  if (listChanged && new Set(ids).size !== ids.length) issue("duplicate-job");
   const was = effective(before), now = effective(after);
-  const inspection = await inspect(input.cwd, input.inspect);
-  const relevant = [...new Set([...(was?.keys() ?? []), ...(now?.keys() ?? []), ...ids])].sort();
-  const control = cronControl(inspection, relevant);
+  const relevant = [...new Set([...(was?.keys() ?? []), ...(now?.keys() ?? []), ...rawRows(next).flatMap((row) => typeof record(row)?.id === "string" ? [record(row)!.id as string] : [])])].sort();
+  const control = cronControl(await inspect(input.cwd, input.inspect), relevant);
+  // Bound into the review and rechecked immediately before publication.
+  const cronControlEvidence = JSON.stringify(control);
+  const recheck = async () => JSON.stringify(cronControl(await inspect(input.cwd, input.inspect), relevant));
   const evidence = JSON.stringify([control, before.folder === undefined, after.folder === undefined]);
-  if (issues.length || was === undefined || now === undefined) return { issues, effects, evidence };
+  const result = { issues, effects, evidence, control: { evidence: cronControlEvidence, recheck } };
+  if (issues.length || was === undefined || now === undefined) return result;
+  const known = control.state === "known";
   const override = (id: string) => control.state === "known" ? control.paused.includes(id) ? false : control.resumed.includes(id) ? true : undefined : undefined;
-  // Unknown control state is not proof of a pause or a resume: fall back to the configured value.
-  const runs = (job: CronJobConfig | undefined) => job !== undefined && (override(job.id) ?? job.enabled);
+  // Configured intent and effective state stay apart. Without Automations'
+  // state, only the configured value is known, and every effect that depends
+  // on whether a job runs says so instead of claiming a definite outcome.
+  const intent = (job: CronJobConfig | undefined) => job !== undefined && job.enabled;
+  const runs = (job: CronJobConfig | undefined) => job !== undefined && (known ? override(job.id) ?? job.enabled : intent(job));
+  const uncertain = known ? {} : { pauseUnknown: true as const };
   const emit = (code: SettingsV2Effect["code"], details: Omit<SettingsV2Effect, "code" | "channel"> = {}) => effects.push({ code, channel: "cron", ...details });
   const ordered = [...now.keys()].sort();
   const schedule = ordered.filter((id) => was.has(id) && runs(now.get(id)) && (was.get(id)!.expression !== now.get(id)!.expression || was.get(id)!.timezone !== now.get(id)!.timezone));
   if (schedule.length) {
-    const [id] = schedule, a = was.get(id!)!, b = now.get(id!)!;
-    emit("trigger-schedule-changed", { ...named(schedule), ...(schedule.length === 1 && [a.expression, b.expression].every((v) => Buffer.byteLength(v) <= 256) && [a.timezone, b.timezone].every((v) => Buffer.byteLength(v) <= 128)
-      ? { schedule: { beforeExpression: a.expression, beforeTimezone: a.timezone, afterExpression: b.expression, afterTimezone: b.timezone } } : {}) });
+    const { count, list } = transitions<SettingsV2CronSchedule>(schedule, (id) => {
+      const a = was.get(id)!, b = now.get(id)!;
+      const value = { before: { expression: a.expression, timezone: a.timezone }, after: { expression: b.expression, timezone: b.timezone } };
+      return fits(value.before) && fits(value.after) ? value : undefined;
+    });
+    emit("trigger-schedule-changed", { count, ...(list === undefined ? {} : { schedules: list }) });
   }
   const retained = (list: readonly string[], removed: boolean) => {
     const states = new Set(list.map((id) => override(id)));
@@ -185,40 +260,66 @@ export async function cronSettingsPolicy(old: SettingsJson, next: SettingsJson, 
   retained(ordered.filter((id) => !was.has(id) && override(id) !== undefined), false);
   retained([...was.keys()].sort().filter((id) => !now.has(id) && override(id) !== undefined), true);
   const started = ordered.filter((id) => runs(now.get(id)) && !runs(was.get(id)));
-  if (started.length) emit("interaction-starts-run", named(started));
+  if (started.length) emit("interaction-starts-run", { ...named(started), ...uncertain });
   const armed = ordered.filter((id) => runs(now.get(id)) && now.get(id)!.preflight !== undefined && (!runs(was.get(id)) || was.get(id)!.preflight === undefined));
-  if (armed.length) emit("preflight-armed", named(armed));
-  const delivery = ordered.filter((id) => runs(now.get(id)) && (was.has(id) ? destination(was.get(id)!) !== destination(now.get(id)!) : now.get(id)!.notify === true));
+  if (armed.length) emit("preflight-armed", { ...named(armed), ...uncertain });
+  const delivery = ordered.filter((id) => runs(now.get(id)) && (was.has(id) ? !equal(target(was.get(id)!), target(now.get(id)!)) : now.get(id)!.notify === true));
   if (delivery.length) {
-    const id = delivery[0]!;
-    emit("notification-destination-changed", { ...named(delivery), ...(delivery.length === 1 ? { before: was.has(id) ? bounded(destination(was.get(id)!)) : "Off", after: bounded(destination(now.get(id)!)) } : {}) });
+    const { count, list } = transitions<SettingsV2CronTarget>(delivery, (id) => ({ ...(was.has(id) ? { before: target(was.get(id)!) } : {}), after: target(now.get(id)!) }));
+    emit("notification-destination-changed", { count, ...(list === undefined ? {} : { targets: list }) });
   }
-  const routes = ordered.filter((id) => runs(now.get(id)) && (was.has(id) ? route(was.get(id)!) !== route(now.get(id)!) : now.get(id)!.model !== undefined || now.get(id)!.effort !== undefined));
+  const routes = ordered.filter((id) => runs(now.get(id)) && (was.has(id) ? !equal(route(was.get(id)!), route(now.get(id)!)) : now.get(id)!.model !== undefined || now.get(id)!.effort !== undefined));
   if (routes.length) {
-    const id = routes[0]!;
-    emit("trigger-route-changed", { ...named(routes), ...(routes.length === 1 ? { before: was.has(id) ? route(was.get(id)!) : "Default", after: route(now.get(id)!) } : {}) });
+    const { count, list } = transitions<SettingsV2CronRoute>(routes, (id) => {
+      const value = { ...(was.has(id) ? { before: route(was.get(id)!) } : {}), after: route(now.get(id)!) };
+      return fitsRoute(value.after) && (value.before === undefined || fitsRoute(value.before)) ? value : undefined;
+    });
+    emit("trigger-route-changed", { count, ...(list === undefined ? {} : { routes: list }) });
   }
   const volume = { before: [...was.values()].filter(runs).length, after: [...now.values()].filter(runs).length };
-  if (volume.before !== volume.after) emit("trigger-volume-changed", { volume });
-  return { issues, effects, evidence };
+  if (volume.before !== volume.after) emit("trigger-volume-changed", { volume, ...uncertain });
+  return result;
 }
 
-/** Refuse new result destinations that the running agent cannot message. */
+const pairOf = (value: Record<string, unknown> | undefined) => [value?.notify, value?.notifyConversationId];
+const ids = (value: unknown) => Array.isArray(value) ? value.flatMap((id) => typeof id === "string" || typeof id === "number" ? [String(id)] : []) : [];
+/** The audience a candidate config file lists; only compared where the draft changes it. */
+function audience(json: SettingsJson): NotifyAudience {
+  const telegram = record(json.telegram), slack = record(json.slack);
+  return { telegram: { allowAllChats: telegram?.allowAllChats === true, allowedChatIds: ids(telegram?.allowedChatIds) },
+    slack: { allowAllChannels: slack?.allowAllChannels === true, allowedChannelIds: ids(slack?.allowedChannelIds) } };
+}
+const audienceFields = { telegram: ["telegram.allowedChatIds", ["allowAllChats", "allowedChatIds"]], slack: ["slack.allowedChannelIds", ["allowAllChannels", "allowedChannelIds"]] } as const;
+
+/**
+ * Refuse new result destinations the running agent cannot message, and those
+ * the same draft removes from the candidate audience.
+ */
 export function cronDestinationIssues(old: SettingsJson, next: SettingsJson, loaded: readonly NotifyDestination[] | undefined): SettingsV2Issue[] {
   if (equal(section(old).jobs, section(next).jobs)) return [];
   const offered = cronDestinations(loaded).destinations;
   const prior = new Map(rawRows(old).flatMap((row) => typeof record(row)?.id === "string" ? [[record(row)!.id as string, record(row)!] as const] : []));
+  const before = audience(old), after = audience(next);
   for (const raw of rawRows(next)) {
     const row = record(raw);
     if (row === undefined) continue;
     const saved = typeof row.id === "string" ? prior.get(row.id) : undefined;
-    const pair = (value: Record<string, unknown> | undefined) => [value?.notify, value?.notifyConversationId];
-    if (saved !== undefined && equal(pair(saved), pair(row))) continue;
+    if (saved !== undefined && equal(pairOf(saved), pairOf(row))) continue;
     // New edits are Off or an explicit, listed destination. Inherited is offered only while saved.
-    const target = row.notifyConversationId;
-    const listed = typeof target === "string" && Array.isArray(offered) && offered.some(({ value }) => value === target);
-    if (listed || row.notify !== true && (target === undefined || target === saved?.notifyConversationId)) continue;
-    return [{ code: offered === "collection-too-large" && typeof target === "string" ? "collection-too-large" : "destination-unavailable", field: FIELD }];
+    const value = row.notifyConversationId;
+    const listed = typeof value === "string" && Array.isArray(offered) && offered.some((entry) => entry.value === value);
+    if (!listed && !(row.notify !== true && (value === undefined || value === saved?.notifyConversationId))) {
+      return [{ code: offered === "collection-too-large" && typeof value === "string" ? "collection-too-large" : "destination-unavailable", field: FIELD }];
+    }
+    if (row.notify !== true || typeof value !== "string") continue;
+    // A destination listed now must still be allowed by the audience this draft saves.
+    const channel = channelIdForConversation(value);
+    if (channel !== "telegram" && channel !== "slack") continue;
+    const [field, keys] = audienceFields[channel];
+    const changed = keys.some((key) => !equal(record(old[channel])?.[key], record(next[channel])?.[key]));
+    if (changed && notifyAudienceAllows(value, channel, before) && !notifyAudienceAllows(value, channel, after)) {
+      return [{ code: "destination-removed", field: FIELD }, { code: "destination-removed", field: field as SettingsV2Field }];
+    }
   }
   return [];
 }

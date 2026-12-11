@@ -374,3 +374,12 @@ it("negotiates Scheduled jobs at both Web hops; older consoles keep earlier grou
     expect(restore).toHaveBeenLastCalledWith("atlas", expect.any(String), confirm.receipt, 2, claim ? ["slack", "cron"] : ["slack"]);
   }
 });
+it("keeps an Automations refusal after a v2 save definite, never an unknown outcome", async () => {
+  let code = "agent_settings_automations_changed";
+  const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui",
+    fetchImpl: async () => Response.json({ error: { code, message: "fictional" } }, { status: 409 }) });
+  const input = { version: 2 as const, process: processIdentity, receipt: "a".repeat(64), confirmed: true as const };
+  await expect(client.settingsV2("save", input)).rejects.toMatchObject({ code: "agent_settings_automations_changed", status: 409 });
+  code = "agent_settings_fictional";
+  await expect(client.settingsV2("save", input)).rejects.toMatchObject({ code: "agent_settings_outcome_unknown" });
+});

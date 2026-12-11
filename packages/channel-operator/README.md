@@ -362,7 +362,12 @@ of the group and `cron.jobs` edits are refused, and `settingsV2CronScope` drops
 disclosure instead of Scheduled jobs effect codes. The group projects config
 rows with preflight presence only, locked environment, folder and older
 single-job rows (identity, file and schedule), read-only Automations pause
-state and up to 64 loaded result destinations.
+state, up to 64 loaded result destinations and `runOnly` sources set only in
+the running process. Cron effects carry up to three named per-job transitions
+(`schedules`, `targets`, `routes`; `SETTINGS_V2_CRON_EFFECT_JOBS`) and
+`pauseUnknown` when Automations' state could not be read. A Save that a pause
+changed after Review is refused with `agent_settings_automations_changed`, only
+for callers that reviewed the `cron` group.
 
 
 ### Start here
@@ -480,6 +485,7 @@ RequestToolEnvironmentConfig
 SETTINGS_V2_CLAIM
 SETTINGS_V2_CREDENTIAL_CHANNELS
 SETTINGS_V2_CRON_DESTINATIONS
+SETTINGS_V2_CRON_EFFECT_JOBS
 SETTINGS_V2_CRON_HEADER
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
@@ -497,11 +503,15 @@ SettingsV2Change
 SettingsV2Channel
 SettingsV2ChannelSetup
 SettingsV2CredentialChannel
+SettingsV2CronChange
 SettingsV2CronControl
 SettingsV2CronDestination
 SettingsV2CronProjection
+SettingsV2CronRoute
 SettingsV2CronRow
+SettingsV2CronSchedule
 SettingsV2CronSource
+SettingsV2CronTarget
 SettingsV2Edit
 SettingsV2Effect
 SettingsV2EffectCode
@@ -675,6 +685,7 @@ OperatorStreamFrameTooLargeError
 SETTINGS_V2_CLAIM
 SETTINGS_V2_CREDENTIAL_CHANNELS
 SETTINGS_V2_CRON_DESTINATIONS
+SETTINGS_V2_CRON_EFFECT_JOBS
 SETTINGS_V2_CRON_HEADER
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
@@ -692,11 +703,15 @@ SettingsV2Change
 SettingsV2Channel
 SettingsV2ChannelSetup
 SettingsV2CredentialChannel
+SettingsV2CronChange
 SettingsV2CronControl
 SettingsV2CronDestination
 SettingsV2CronProjection
+SettingsV2CronRoute
 SettingsV2CronRow
+SettingsV2CronSchedule
 SettingsV2CronSource
+SettingsV2CronTarget
 SettingsV2Edit
 SettingsV2Effect
 SettingsV2EffectCode

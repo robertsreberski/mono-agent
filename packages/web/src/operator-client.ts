@@ -468,7 +468,7 @@ export class OperatorClient {
       return read ? parseSettingsV2Snapshot(value) : operation === "preview" ? parseSettingsV2Preview(value) : parseSettingsV2Saved(value);
     } catch (error) {
       if (error instanceof WebConsoleError && codes.get(error.code) === error.status
-        && (operation !== "save" || ["agent_settings_conflict", "agent_settings_expired", "agent_settings_blocked", "agent_settings_unsupported", "agent_settings_invalid"].includes(error.code))) throw error;
+        && (operation !== "save" || ["agent_settings_conflict", "agent_settings_expired", "agent_settings_automations_changed", "agent_settings_blocked", "agent_settings_unsupported", "agent_settings_invalid"].includes(error.code))) throw error;
       const code = operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_unavailable";
       throw new WebConsoleError(code, AGENT_SETTINGS_ERRORS[code][1], AGENT_SETTINGS_ERRORS[code][0]);
     }

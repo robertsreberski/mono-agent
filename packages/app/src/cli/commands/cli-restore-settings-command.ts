@@ -32,6 +32,7 @@ const reasonCopy: Record<Extract<SettingsRecovery, { status: "unavailable" }>["r
   prior_invalid: "The previous settings did not pass the guarded restore checks. A legacy listener hostname must be set in the agent folder, not restored here.",
   hold_expired: "The Console recovery window has expired.",
   review_expired: "The restore review expired. Review it again before confirming.",
+  automations_changed: "Automations changed this job's pause after Review. Review again to see the current state.",
   already_used: "The recovery slot was already used, or the agent loaded the saved settings.",
   controller_unavailable: "The retained operation or restore could not be confirmed.",
   busy: "Another lifecycle operation is in progress. Check again when it finishes.",
@@ -53,17 +54,23 @@ function defaultTerminal(): RestoreSettingsTerminal {
 
 /** Bounded, named values for one Scheduled jobs effect; never prompts, commands or raw milliseconds. */
 function cronEffectDetail(effect: SettingsV2Effect): string {
+  const more = (shown: number) => effect.count !== undefined && effect.count > shown ? ` And ${effect.count - shown} more.` : "";
   const jobs = effect.names?.length ? ` ${effect.names.join(", ")}${effect.count !== undefined && effect.count > effect.names.length ? ` and ${effect.count - effect.names.length} more` : ""}.` : "";
-  if (effect.code === "trigger-volume-changed" && effect.volume) return ` Enabled jobs: ${effect.volume.before} → ${effect.volume.after}.`;
-  if (effect.code === "trigger-schedule-changed" && effect.schedule) {
-    const { beforeExpression, beforeTimezone, afterExpression, afterTimezone } = effect.schedule;
-    return `${jobs} ${afterExpression} (${afterTimezone}) instead of ${beforeExpression} (${beforeTimezone}).`;
+  const unknown = effect.pauseUnknown ? " Pause state unknown, so Automations may still hold some." : "";
+  if (effect.code === "trigger-volume-changed" && effect.volume) {
+    return effect.pauseUnknown ? ` Jobs set to run: ${effect.volume.before} → ${effect.volume.after}.${unknown}` : ` Enabled jobs: ${effect.volume.before} → ${effect.volume.after}.`;
   }
+  const listed = <T>(changes: readonly { readonly name: string; readonly before?: T; readonly after: T }[] | undefined, show: (value: T) => string) =>
+    changes === undefined ? effect.count === undefined ? "" : ` ${effect.count} ${effect.count === 1 ? "job" : "jobs"}.`
+      : `${changes.map(({ name, before, after }) => ` ${name}: ${before === undefined ? show(after) : `${show(before)} → ${show(after)}`}.`).join("")}${more(changes.length)}`;
+  if (effect.code === "trigger-schedule-changed") return listed(effect.schedules, ({ expression, timezone }) => `${expression} (${timezone})`);
+  if (effect.code === "notification-destination-changed") return listed(effect.targets, (target) => target.kind === "off" ? "Off" : target.kind === "inherited" ? "Inherited" : target.label);
+  if (effect.code === "trigger-route-changed") return listed(effect.routes, ({ model, effort }) => `${model ?? "the agent's model"}${effort === undefined ? "" : `, ${effort} effort`}`);
   if (effect.code === "cron-override-retained") {
     const state = effect.override === "paused" ? "Paused in Automations" : effect.override === "resumed" ? "Resumed in Automations" : "Paused or resumed in Automations";
     return `${jobs} ${state}${effect.removed ? "; the state stays recorded for the removed job IDs" : ""}. Nothing here clears it.`;
   }
-  return `${jobs}${effect.before !== undefined && effect.after !== undefined ? ` ${effect.before} → ${effect.after}.` : ""}`;
+  return `${jobs}${effect.pauseUnknown ? " Pause state unknown." : ""}`;
 }
 
 export async function runRestoreSettings(path: string, terminal: RestoreSettingsTerminal = defaultTerminal()): Promise<number> {
@@ -88,7 +95,9 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
         ? "Web search is unavailable until a key is bound." : SETTINGS_V2_EFFECT_TEXT[effect.code];
       const channels = { telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API", cron: "Scheduled jobs" } as const;
       if (effect.channel === "cron") {
-        terminal.output(`- ${effect.code === "interaction-starts-run" ? "A scheduled job can start work." : message} ${channels.cron}.${cronEffectDetail(effect)}\n`);
+        const lead = effect.code === "interaction-starts-run" ? effect.pauseUnknown ? "A scheduled job may start work." : "A scheduled job can start work."
+          : effect.code === "preflight-armed" && effect.pauseUnknown ? "A job with a check may run." : effect.code === "trigger-volume-changed" && effect.pauseUnknown ? "The number of scheduled jobs set to run changes." : message;
+        terminal.output(`- ${lead} ${channels.cron}.${cronEffectDetail(effect)}\n`);
         continue;
       }
       const address = effect.address === undefined ? "" : ` Address: ${effect.address}.`;

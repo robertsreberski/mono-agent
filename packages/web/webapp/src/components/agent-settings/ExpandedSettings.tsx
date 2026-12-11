@@ -2,11 +2,11 @@ import { INLINE_SUBAGENT_UNGRANTABLE } from "../../../../../contracts/src/subage
 import { Fragment, useId, useState, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_EFFECT_TEXT, SETTINGS_V2_MAX_ROWS, SETTINGS_V2_PROMPT_BYTES, isSettingsV2Listener, parseSettingsV2Edit, settingsV2Rows, settingsV2WebBackendLabel,
   type SettingsV2Capability, type SettingsV2Change, type SettingsV2Effect, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection,
-  type SettingsV2CronProjection, type SettingsV2CronRow, type SettingsV2ListenerProjection, type SettingsV2ModelRow, type SettingsV2ModelRowEdit, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Sandbox, type SettingsV2Scalar, type SettingsV2Snapshot, type SettingsV2Unavailable, type SettingsV2Value,
+  type SettingsV2CronProjection, type SettingsV2CronRoute, type SettingsV2CronRow, type SettingsV2CronTarget, type SettingsV2ListenerProjection, type SettingsV2ModelRow, type SettingsV2ModelRowEdit, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Sandbox, type SettingsV2Scalar, type SettingsV2Snapshot, type SettingsV2Unavailable, type SettingsV2Value,
 } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import type { AgentSettingsEditor } from "./use-agent-settings-editor";
 import { ModelName, RoutePicker, SelectWrap, activateBand, type SettingsCatalog } from "./AgentSettingsField";
-import { durations, durationDisplay, exactDuration, listenerLoopback, naturalUnit, parseDuration, type DurationUnit } from "./agent-settings-presentation";
+import { canonicalRef, durations, durationDisplay, editorEffort, exactDuration, listenerLoopback, naturalUnit, parseDuration, type DurationUnit } from "./agent-settings-presentation";
 import type { AgentSettingsEffort } from "@mono-agent/channel-operator/agent-settings";
 import { Terminal } from "./CapabilityTree";
 import { Icon } from "../Icon";
@@ -434,19 +434,25 @@ function SourceChip({ source }: { readonly source: "config" | "folder" | "enviro
 function pauseState(control: SettingsV2CronProjection["control"] | undefined, id: unknown): "paused" | "resumed" | "unknown" | undefined {
   if (control === undefined || typeof id !== "string") return undefined;
   if (control.state === "unknown") return "unknown";
-  return control.paused.includes(id) ? "paused" : control.resumed.includes(id) ? "resumed" : undefined;
+  // Automations keys a pause by the job's runtime ID: the saved ID as the adapter trims it.
+  const runtime = id.trim();
+  return control.paused.includes(runtime) ? "paused" : control.resumed.includes(runtime) ? "resumed" : undefined;
 }
 const pauseWords = { paused: "Paused in Automations", resumed: "Resumed in Automations", unknown: "Pause state unknown" } as const;
+/** The configured value and Automations' state stay visible together. */
+const cronStateWord = (enabled: boolean, pause: ReturnType<typeof pauseState>) => pause === undefined ? enabled ? undefined : "Off" : enabled ? pauseWords[pause] : `Off · ${pauseWords[pause]}`;
+const RUN_ONLY = "Set only in the running process. The next start needs it in the agent folder or the environment it starts with.";
+const checkNote = <><strong>A check runs before this job.</strong> It runs a command from the agent folder. Set there; nothing here runs it.</>;
 
-function LockedCronRow({ row, control, label, reasonId }: { readonly row: SettingsV2CronRow; readonly control: SettingsV2CronProjection["control"] | undefined; readonly label: string; readonly reasonId?: string }) {
+function LockedCronRow({ row, control, reasonId, runOnly }: { readonly row: SettingsV2CronRow; readonly control: SettingsV2CronProjection["control"] | undefined; readonly reasonId?: string; readonly runOnly: boolean }) {
   const pause = pauseState(control, row.id);
-  return <li className="cap-item" data-locked><div className="cap-item-row is-locked">
+  return <li className="cap-item" data-locked data-source={row.source}><div className="cap-item-row is-locked">
     <span className="cap-item-id cap-locked-name">{row.id}</span>
-    <span className="cap-item-summary"><SourceChip source={row.source} /><span>{row.source === "folder" ? <code>{row.file}</code> : <code>{row.expression}</code>}{row.source === "folder" ? null : <> · {row.timezone}</>}</span></span>
-    <span className="cap-item-state" data-tone={pause === "paused" ? "warning" : "quiet"}>{pause ? pauseWords[pause] : row.enabled ? undefined : "Off"}</span>
+    <span className="cap-item-summary"><SourceChip source={row.source} />{runOnly && <span className="cap-source-chip">THIS RUN ONLY</span>}<span>{row.source === "folder" && <><span className="cap-cron-file">{row.file}</span> · </>}<code>{row.expression}</code> · {row.timezone}</span></span>
+    <span className="cap-item-state" data-tone={pause === "paused" ? "warning" : "quiet"}>{cronStateWord(row.enabled, pause)}</span>
     <span className="cap-item-actions"><Terminal /></span>
   </div>{row.source === "legacy" && <p id={reasonId} className="settings-row-note cap-item-reason cap-v2-reason"><Reason text={reasons["cron-legacy"]} /></p>}
-  {row.source === "legacy" && row.preflight && <p className="settings-row-note cap-item-reason">A check runs before this job. Set in the agent folder; nothing here runs it for {label}.</p>}</li>;
+  {row.source === "legacy" && row.preflight && <p className="settings-row-note cap-item-reason">{checkNote}</p>}</li>;
 }
 
 function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }: { readonly field: SettingsV2Projection; readonly snapshot: SettingsV2Snapshot; readonly editor: AgentSettingsEditor;
@@ -487,11 +493,12 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
   const removed = stored.filter((row) => !rows.some(({ handle }) => handle === row.handle));
   const folder = cron?.rows.filter(({ source }) => source === "folder") ?? [];
   const external = cron?.rows.filter(({ source }) => source !== "folder") ?? [];
+  const runOnly = new Set(cron?.runOnly ?? []);
   const count = external.length + rows.length + folder.length;
   return <section className="cap-list cap-cron-list" aria-label="Jobs" aria-describedby={describe}>
     <header><strong>Jobs <small>{count}</small></strong><span className="settings-row-note">Config jobs are edited here. Folder jobs are files in the agent folder.</span></header>
     <ul className="cap-list-items">
-      {external.map((row) => <LockedCronRow key={`${row.source}:${row.id}`} row={row} control={control} label={label} reasonId={`${id}-legacy`} />)}
+      {external.map((row) => <LockedCronRow key={`${row.source}:${row.id}`} row={row} control={control} reasonId={`${id}-legacy`} runOnly={runOnly.has("list")} />)}
       {environment ? stored.map((row) => <li className="cap-item" key={row.handle} data-locked><div className="cap-item-row is-locked is-unused">
         <s className="cap-item-id cap-locked-name">{String(row.cells.id ?? "Job")}</s>
         <span className="cap-item-summary"><SourceChip source="config" /><span><s><code>{String(row.cells.expression ?? "")}</code></s> · not used</span></span>
@@ -519,7 +526,7 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
             <div className="cap-item-id"><button id={control_("open")} type="button" className="settings-button is-ghost" aria-expanded={open} aria-controls={control_("body")}
               onClick={() => setOpened(open ? undefined : key)}><Icon name="chevron" size={12} className="cap-tree-chevron" />{name}</button></div>
             <span className="cap-item-summary"><SourceChip source="config" /><span><code>{typeof cells.expression === "string" ? cells.expression : "Not set"}</code> · {typeof cells.timezone === "string" ? cells.timezone : "UTC"} · {result}</span></span>
-            <span className="cap-item-state" data-tone={pause === "paused" ? "warning" : "quiet"}>{!saved ? "New" : pause ? pauseWords[pause] : enabled ? undefined : "Off"}</span>
+            <span className="cap-item-state" data-tone={pause === "paused" ? "warning" : "quiet"}>{!saved ? "New" : cronStateWord(enabled, pause)}</span>
             <div className="cap-item-actions cap-route-actions"><button type="button" className="settings-button is-ghost cap-drawn" disabled={disabled} aria-label={`Remove ${name}`}
               onClick={() => { persist(rows.filter((_, i) => i !== index)); announce(`${name} removed.${saved ? " Restore is available until you save." : ""}${pause === "paused" ? " Its pause stays recorded for that ID." : ""}`);
                 if (saved) focus(row.handle!, "restore"); else focus("add", "add"); }}><Icon name="close" size={14} strokeWidth={2} /></button></div>
@@ -556,7 +563,7 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
                   else if (choice === "off") setCells(index, { notify: null, notifyConversationId: null });
                   else setCells(index, { notify: true, notifyConversationId: choice });
                 }}>
-                {savedTarget === "inherited" && <option value="inherited">Inherited{cron?.inherited ? ` · ${minus(cron.inherited.label)}` : ""}</option>}
+                {savedTarget === "inherited" && <option value="inherited">Inherited{cron?.inherited ? ` · ${minus(cron.inherited.label.replace(" · ", " "))}` : ""}</option>}
                 <option value="off">Off</option>
                 {target !== "off" && target !== "inherited" && !destinations.some(({ value }) => value === target) && <option value={target}>{destinationLabel(target)} · not listed</option>}
                 {destinations.map(({ value, label: name }) => <option key={value} value={value}>{minus(name)}</option>)}
@@ -568,8 +575,8 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
                 : cron?.destinations === "unknown" ? `${label} hasn’t reported where it can send. Off is still available.`
                 : target === "off" ? undefined : `Only chats and channels ${label} is allowed to message are listed. Nothing is sent to test it.`}</p></div>
               <div className="cap-v2-aside">{revert("notify", "notifyConversationId")}</div></div>
-            <div className="cap-v2-cell" data-dirty={dirty("model", "effort") || undefined}><span>Model</span><div>
-              <RoutePicker catalog={catalog} used={new Map()} label="Model" disabled={disabled}
+            <div className="cap-v2-cell" data-dirty={dirty("model", "effort") || undefined}><label htmlFor={control_("model")}>Model</label><div className="cap-cron-model">
+              <RoutePicker id={control_("model")} empty={`${label}’s model`} catalog={catalog} used={new Map()} label="Model" disabled={disabled}
                 route={typeof cells.model === "string" ? { model: cells.model, ...(typeof cells.effort === "string" ? { effort: cells.effort as AgentSettingsEffort } : {}) } : undefined}
                 onModel={(model) => setCells(index, { model })} onEffort={typeof cells.model === "string" ? (effort) => setCells(index, { effort: effort ?? null }) : undefined} />
               {typeof cells.model === "string" && <button type="button" className="settings-button is-ghost cap-drawn" disabled={disabled} onClick={() => setCells(index, { model: null, effort: null })}>Use {label}’s model</button>}</div>
@@ -592,8 +599,8 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
                 <p className="settings-row-note">When every model fails, a notice goes to the chosen destination at most once per this many hours. Default · {defaultFailureNoticeHours} hours.</p></div>
                 <div className="cap-v2-aside">{revert("notifyFailureCooldownHours")}</div></div>
             </More>
-            <ChannelTerminalRow label="Check before running">{base?.preflight ? <><strong>A check runs before this job.</strong> It runs a command from the agent folder. Set there; nothing here runs it.</>
-              : <><strong>None.</strong> A check is set in the agent folder; nothing here runs it.</>}</ChannelTerminalRow>
+            <ChannelTerminalRow label="Check before running">{base?.preflight ? checkNote
+              : <><strong>None.</strong> A check can be added in the agent folder; nothing here runs one.</>}</ChannelTerminalRow>
           </div>}
         </li>;
       })}
@@ -608,9 +615,11 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
           }}>Restore</button></div>
           {pause === "paused" && <p className="settings-row-note cap-item-reason">Its pause stays recorded in Automations for this ID. A job added later with the same ID starts paused.</p>}</li>;
       })}
-      {folder.map((row) => <LockedCronRow key={`folder:${row.id}`} row={row} control={control} label={label} />)}
+      {folder.map((row) => <LockedCronRow key={`folder:${row.id}`} row={row} control={control} runOnly={runOnly.has("folder")} />)}
     </ul>
-    {environment && <p className="settings-row-note cap-v2-reason"><strong>The job list is set by the environment.</strong> <code>MONO_AGENT_CRON_JOBS_JSON</code> replaces the jobs in the config file. The job written there is kept but not used. Folder jobs still run.</p>}
+    {environment && <p className="settings-row-note cap-v2-reason"><strong>The job list is set by the environment.</strong> <code>MONO_AGENT_CRON_JOBS_JSON</code> replaces the jobs in the config file.{stored.length === 1 ? " The job written there is kept but not used." : stored.length > 1 ? ` The ${stored.length} jobs written there are kept but not used.` : ""} Folder jobs still run.</p>}
+    {runOnly.has("list") && <p className="settings-row-note cap-v2-reason"><strong>{environment ? "Job list" : "Older single-job settings"}: this run only.</strong> {RUN_ONLY}</p>}
+    {runOnly.has("folder") && <p className="settings-row-note cap-v2-reason"><strong>Folder binding: this run only.</strong> {RUN_ONLY}</p>}
     {cron?.folder === "unavailable" && <p className="settings-row-note cap-v2-reason"><strong>Folder jobs could not be read.</strong> Run <code>mono-agent validate</code> in the agent folder.</p>}
     {field.unavailable && !environment && !legacy && <p className="settings-row-note cap-v2-reason"><Reason text={reasons[field.unavailable.code]} />{field.saved.state === "oversized" && ` ${field.saved.count} entries retained.`}</p>}
     <button id={`${id}-add-add`} type="button" className="settings-button is-ghost cap-drawn cap-add-trigger" disabled={disabled || rows.length >= SETTINGS_V2_MAX_ROWS}
@@ -1196,26 +1205,51 @@ const jobNames = (names: readonly string[] | undefined, count: number | undefine
   const more = (count ?? listed.length) - listed.length;
   return listed.length ? `${listed.join(", ")}${more > 0 ? ` and ${more} more` : ""}` : `${count ?? 0} jobs`;
 };
-const cronEffect = (label: string, { code, count, names, before, after, schedule, override, removed, volume }: SettingsV2Effect): readonly [string, string?] => {
+/** Names a model through the loaded catalog, with the effort's display name. Unset is the agent's own model. */
+export function cronRouteLabel(label: string, { model, effort }: SettingsV2CronRoute, catalog?: SettingsCatalog): string {
+  const name = model === undefined ? `${label}’s model` : catalog?.labels.get(canonicalRef(model)) ?? model;
+  return effort === undefined ? name : `${name}, ${editorEffort(effort).toLowerCase()} effort`;
+}
+/** A chosen destination reads "Telegram −1001234500011" in a sentence; the list keeps its separator. */
+const chosenLabel = (label: string) => minus(label.replace(" · ", " "));
+const targetLabel = (target: SettingsV2CronTarget) => target.kind === "off" ? "Off" : target.kind === "inherited" ? "the inherited destination" : chosenLabel(target.label);
+const moreJobs = (count: number | undefined, shown: number) => (count ?? shown) > shown ? ` And ${(count ?? shown) - shown} more.` : "";
+const cronEffect = (label: string, { code, count, names, schedules, targets, routes, override, removed, volume, pauseUnknown }: SettingsV2Effect, catalog?: SettingsCatalog): readonly [string, string?] => {
   const jobs = jobNames(names, count), one = count === 1 && names?.length === 1 ? names[0]! : undefined;
-  const model = (value: string | undefined) => value === "Default" ? `${label}’s model` : value;
+  const route = (value: SettingsV2CronRoute) => cronRouteLabel(label, value, catalog);
   switch (code) {
-    case "trigger-schedule-changed": return [count === 1 ? "A scheduled job runs at a different time." : "Scheduled jobs run at different times.", schedule === undefined ? `${jobs}.`
-      : schedule.beforeTimezone === schedule.afterTimezone ? `${jobs}: ${schedule.afterExpression} instead of ${schedule.beforeExpression}, ${schedule.afterTimezone}.`
-        : `${jobs}: ${schedule.afterExpression}, ${schedule.afterTimezone} instead of ${schedule.beforeExpression}, ${schedule.beforeTimezone}.`];
+    case "trigger-schedule-changed": return [count === 1 ? "A scheduled job runs at a different time." : "Scheduled jobs run at different times.", schedules === undefined ? `${jobs}.`
+      : `${schedules.map(({ name, before, after }) => before!.timezone === after.timezone ? `${name}: ${after.expression} instead of ${before!.expression}, ${after.timezone}.`
+        : `${name}: ${after.expression}, ${after.timezone} instead of ${before!.expression}, ${before!.timezone}.`).join(" ")}${moreJobs(count, schedules.length)}`];
     case "cron-override-retained": {
       const state = override === "paused" ? "pause" : override === "resumed" ? "resume" : "pause or resume";
       return removed ? [`${one ?? jobs}’s ${state} from Automations stays recorded.`, `A job added later with ${one ? "this ID" : "these IDs"} picks it up. Nothing here clears it.`]
         : [`${one ?? jobs} ${one ? "keeps" : "keep"} the ${state} set in Automations.`, override === "paused" ? "It stays paused until it is resumed there." : "The state set there wins over the config file."];
     }
-    case "preflight-armed": return [count === 1 ? "A job with a check before running can run." : "Jobs with a check before running can run.", `${jobs}. The check runs a command from the agent folder.`];
-    case "interaction-starts-run": return [count === 1 ? "A scheduled job can start work." : "Scheduled jobs can start work.", `${jobs}.`];
-    case "notification-destination-changed": return [one ? `${one} results go to ${after === "Off" ? "no one" : after === "Inherited" ? "an inherited destination" : "a chosen destination"}.` : "Scheduled job results go to different destinations.",
-      one && before !== undefined && after !== undefined ? `${minus(after)}, instead of ${before === "Inherited" ? "the inherited destination" : minus(before)}.` : `${jobs}.`];
-    case "trigger-route-changed": return [one ? `${one} uses a different model.` : "Scheduled jobs use different models.",
-      one && before !== undefined && after !== undefined ? `${model(after)} instead of ${model(before)}. Usage and cost can change with it.` : `${jobs}. Usage and cost can change with them.`];
+    case "preflight-armed": return pauseUnknown ? [count === 1 ? "A job with a check may run." : "Jobs with a check may run.", `Pause state unknown. ${jobs}. The check runs a command from the agent folder.`]
+      : [count === 1 ? "A job with a check before running can run." : "Jobs with a check before running can run.", `${jobs}. The check runs a command from the agent folder.`];
+    case "interaction-starts-run": return pauseUnknown ? [count === 1 ? "A scheduled job may start work." : "Scheduled jobs may start work.", `${jobs}. Pause state unknown.`]
+      : [count === 1 ? "A scheduled job can start work." : "Scheduled jobs can start work.", `${jobs}.`];
+    case "notification-destination-changed": {
+      const single = targets?.length === 1 && count === 1 ? targets[0]! : undefined;
+      if (single !== undefined) {
+        const { name, before, after } = single;
+        if (after.kind === "off") return [`${name} results are no longer sent.`, before === undefined || before.kind === "off" ? undefined : `They went to ${targetLabel(before)}.`];
+        if (after.kind === "inherited") return [`${name} results go back to the inherited destination.`, "It is not pinned."];
+        return [`${name} results go to a chosen destination.`, before === undefined || before.kind === "off" ? `${chosenLabel(after.label)}.` : `${chosenLabel(after.label)}, instead of ${targetLabel(before)}.`];
+      }
+      return ["Scheduled job results go to different destinations.", targets === undefined ? `${jobs}.` : `${targets.map(({ name, before, after }) =>
+        `${name}: ${after.kind === "off" ? "no longer sent" : targetLabel(after)}${before === undefined || before.kind === "off" || after.kind === "off" ? "" : `, instead of ${targetLabel(before)}`}.`).join(" ")}${moreJobs(count, targets.length)}`];
+    }
+    case "trigger-route-changed": {
+      const single = routes?.length === 1 && count === 1 ? routes[0]! : undefined;
+      if (single !== undefined) return [`${single.name} uses a different model.`, `${route(single.after)}${single.before === undefined ? "" : ` instead of ${route(single.before)}`}. Usage and cost can change with it.`];
+      return ["Scheduled jobs use different models.", routes === undefined ? `${jobs}. Usage and cost can change with them.`
+        : `${routes.map(({ name, before, after }) => `${name}: ${route(after)}${before === undefined ? "" : ` instead of ${route(before)}`}.`).join(" ")}${moreJobs(count, routes.length)} Usage and cost can change with them.`];
+    }
     case "trigger-volume-changed": return volume === undefined ? ["The number of enabled scheduled jobs changes."]
-      : [volume.after > volume.before ? "More scheduled jobs run." : "Fewer scheduled jobs run.", `${volume.after} enabled instead of ${volume.before}.`];
+      : pauseUnknown ? [`${volume.after} ${volume.after === 1 ? "job" : "jobs"} set to run`, `instead of ${volume.before}. Pause state unknown, so Automations may still hold some.`]
+        : [volume.after > volume.before ? "More scheduled jobs run." : "Fewer scheduled jobs run.", `${volume.after} enabled instead of ${volume.before}.`];
     default: return [SETTINGS_V2_EFFECT_TEXT[code]];
   }
 };
@@ -1274,8 +1308,8 @@ const channelEffect = (label: string, { channel, code, count, names, before, aft
     default: return [];
   }
 };
-export function SettingsEffects({ effects, label, changes = [], undo = false, basic }: { readonly label: string; readonly effects: readonly SettingsV2Effect[]; readonly changes?: readonly SettingsV2Change[]; readonly undo?: boolean;
-  readonly basic?: Partial<Record<keyof typeof headings, readonly ReactNode[]>> }) {
+export function SettingsEffects({ effects, label, changes = [], undo = false, basic, catalog }: { readonly label: string; readonly effects: readonly SettingsV2Effect[]; readonly changes?: readonly SettingsV2Change[]; readonly undo?: boolean;
+  readonly basic?: Partial<Record<keyof typeof headings, readonly ReactNode[]>>; readonly catalog?: SettingsCatalog }) {
   const copy = effectCopy(label);
   const count = effects.length + Object.values(basic ?? {}).reduce((sum, items) => sum + items.length, 0);
   if (!count) return null;
@@ -1290,7 +1324,7 @@ export function SettingsEffects({ effects, label, changes = [], undo = false, ba
         const lead = code === "ollama-credential-required" && strict === true ? "Web search is unavailable until a key is bound."
           : first === undefined ? copy[code][0] : `${code === "search-audience" ? "Search queries" : "Fetch URLs"} go to ${settingsV2WebBackendLabel(first)}${order!.length > 1 ? " first" : ""}.`;
         if (channel) {
-          const [title, detail] = channel === "cron" ? cronEffect(label, effect) : channelEffect(label, effect, changes);
+          const [title, detail] = channel === "cron" ? cronEffect(label, effect, catalog) : channelEffect(label, effect, changes);
           return <li key={`${code}:${channel}:${effect.removed ? "removed" : ""}`}><strong>{title ?? lead}</strong>{detail ? ` ${detail}` : ""} <small>{expandedTitles[channel]}</small></li>;
         }
         return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map(settingsV2WebBackendLabel).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" || capability === "channels" ? "Config file" : expandedTitles[capability]}</small></li>;
@@ -1326,7 +1360,16 @@ export const expandedIssueText: Record<SettingsV2Issue["code"], string> = {
   "cron-legacy": "This job comes from the older single-job settings. Move it into the job list in the agent folder before adding jobs here.",
   "cron-legacy-revealed": "Removing the last job would bring back the older single-job settings in the config file. Remove those in the agent folder first, or keep a job here.",
   "destination-unavailable": "Choose Off or a listed destination. Inherited can’t be chosen again once changed.",
+  "destination-removed": "A job’s result goes to a chat or channel this review removes from the allowed list. Keep it listed or choose another destination.",
+  "cron-unknown-setting": "This job has settings the console doesn’t know. Edit it in the agent folder.",
+  "effort-unsupported": "Use an effort this job’s model supports, or the model’s default.",
 };
+/** The refusal text for one issue, naming an unknown Cron key in code. */
+export function expandedIssueContent(issue: SettingsV2Issue): ReactNode {
+  if (issue.code === "cron-unknown-setting" && issue.key !== undefined) return <>This job has settings the console doesn’t know (<code>{issue.key}</code>). Edit it in the agent folder.</>;
+  if (issue.code === "destination-removed" && issue.field !== undefined && issue.field !== "cron.jobs") return "A scheduled job sends its result here, and this review removes it. Keep it listed or change that job’s destination.";
+  return expandedIssueText[issue.code];
+}
 function RowFacts({ row, catalog }: { readonly row: SettingsV2ModelRow; readonly catalog: SettingsCatalog }) {
   const facts = Object.entries(row.cells).filter(([key]) => !["name", "alias", "id"].includes(key));
   return <>{facts.map(([key, cell], index) => <span key={key}>{index > 0 && " · "}{key === "prompt" && typeof cell === "object" && "digest" in cell
@@ -1369,33 +1412,38 @@ function DefinitionDiff({ before, after, catalog }: { readonly before: readonly 
     })}</div>;
 }
 
-function CronDiff({ before, after, catalog }: { readonly before: readonly SettingsV2Row[]; readonly after: readonly SettingsV2Row[]; readonly catalog: SettingsCatalog }) {
+function CronDiff({ before, after, catalog, label }: { readonly before: readonly SettingsV2Row[]; readonly after: readonly SettingsV2Row[]; readonly catalog: SettingsCatalog; readonly label: string }) {
   const id = (row: SettingsV2Row) => String(row.cells.id ?? "Job");
-  const promptSize = (cell: unknown) => typeof cell === "object" && cell !== null && "bytes" in cell ? `Written here, ${(cell as { bytes: number }).bytes} bytes` : "Not set";
+  const prompt = (cell: unknown) => typeof cell === "object" && cell !== null && "bytes" in cell && "digest" in cell ? cell as { readonly bytes: number; readonly digest: string } : undefined;
+  const promptSize = (cell: unknown) => prompt(cell) === undefined ? "Not set" : `Written here, ${prompt(cell)!.bytes} bytes`;
+  const model = (cells: CronCells) => typeof cells.model === "string" ? catalog.labels.get(canonicalRef(cells.model)) ?? cells.model : `${label}’s model`;
   const lines: readonly (readonly [string, (cells: CronCells) => string])[] = [
     ["Scheduled", (cells) => cells.enabled === false ? "Off" : "On"],
     ["Schedule", (cells) => cronSchedule(cells.expression, cells.timezone)],
-    ["Prompt", (cells) => promptSize(cells.prompt)],
     ["Send the result to", destinationName],
-    ["Model", (cells) => typeof cells.model === "string" ? cells.model : "Default"],
-    ["Effort", (cells) => typeof cells.effort === "string" ? cells.effort : "Default"],
+    ["Model", model],
+    ["Effort", (cells) => typeof cells.effort === "string" ? editorEffort(cells.effort) : "Provider default"],
     ["Conversation", (cells) => typeof cells.conversationId === "string" ? cells.conversationId : "A new one for each run"],
     ["Longest run", (cells) => runLimitDisplay(typeof cells.maxRunMs === "number" ? cells.maxRunMs : defaultCronRunMs)],
     ["Failure notices", (cells) => `At most every ${typeof cells.notifyFailureCooldownHours === "number" ? cells.notifyFailureCooldownHours : defaultFailureNoticeHours} hours`],
   ];
-  const shown = (name: string, value: string) => name === "Model" && value !== "Default" ? <ModelName model={value} catalog={catalog} /> : value;
   return <div className="cap-row-diff">
     {before.filter((row) => !after.some((item) => id(item) === id(row))).map((row) => <div key={row.handle}><s>{id(row)}</s> · Removed</div>)}
     {after.flatMap((row) => {
       const prior = before.find((item) => id(item) === id(row));
-      if (!prior) return [<div key={row.handle}><strong>{id(row)}</strong> · Added <small>{cronSchedule(row.cells.expression, row.cells.timezone)} · {destinationName(row.cells)} · {promptSize(row.cells.prompt)}</small></div>];
-      const changed = lines.filter(([, show]) => show(prior.cells) !== show(row.cells));
-      return changed.length ? [<div key={row.handle}><small>{id(row)}</small>{changed.map(([name, show]) => <div className="cap-diff-line" key={name}>
-        <span className="cap-before">{name}: {shown(name, show(prior.cells))}</span><span aria-hidden="true">→</span><strong>{shown(name, show(row.cells))}</strong></div>)}</div>] : [];
+      if (!prior) return [<div key={row.handle}><strong>{id(row)}</strong> · Added <small>{cronSchedule(row.cells.expression, row.cells.timezone)} · {cronDestination(row.cells) === "off" ? "result off" : `result to ${destinationName(row.cells)}`} · {promptSize(row.cells.prompt)}</small></div>];
+      // Prompts compare by digest: a same-length replacement is still a change, and the text never shows.
+      const was = prompt(prior.cells.prompt), now = prompt(row.cells.prompt);
+      const promptLine = was?.digest === now?.digest ? null : was !== undefined && now !== undefined && was.bytes === now.bytes
+        ? <div className="cap-diff-line" key="Prompt"><strong>Prompt replaced · {now.bytes} bytes</strong></div>
+        : <div className="cap-diff-line" key="Prompt"><span className="cap-before">Prompt: {promptSize(prior.cells.prompt)}</span><span aria-hidden="true">→</span><strong>{promptSize(row.cells.prompt)}</strong></div>;
+      const shown = lines.flatMap(([name, show], index) => [...(index === 2 && promptLine ? [promptLine] : []),
+        ...(show(prior.cells) === show(row.cells) ? [] : [<div className="cap-diff-line" key={name}><span className="cap-before">{name}: {show(prior.cells)}</span><span aria-hidden="true">→</span><strong>{show(row.cells)}</strong></div>])]);
+      return shown.length ? [<div key={row.handle}><small>{id(row)}</small>{shown}</div>] : [];
     })}
   </div>;
 }
-export function ExpandedDiff({ change, catalog }: { readonly change: SettingsV2Change; readonly catalog: SettingsCatalog }) {
+export function ExpandedDiff({ change, catalog, label: agentLabel = "The agent" }: { readonly change: SettingsV2Change; readonly catalog: SettingsCatalog; readonly label?: string }) {
   const kind = SETTINGS_V2_FIELDS[change.field][2];
   if (["tools", "servers", "hosts", "folders"].includes(String(kind)) && change.before.state === "value" && change.after.state === "value") {
     const old = strings(change.before.value), next = strings(change.after.value);
@@ -1405,7 +1453,7 @@ export function ExpandedDiff({ change, catalog }: { readonly change: SettingsV2C
       {removed.map((item) => <li key={`remove:${item}`}><s>{item}</s> Removed</li>)}
     </ul>;
   }
-  if (change.field === "cron.jobs" && change.before.state !== "oversized" && change.after.state !== "oversized") return <CronDiff before={collection(change.before)} after={collection(change.after)} catalog={catalog} />;
+  if (change.field === "cron.jobs" && change.before.state !== "oversized" && change.after.state !== "oversized") return <CronDiff before={collection(change.before)} after={collection(change.after)} catalog={catalog} label={agentLabel} />;
   if (change.field === "providers" && change.before.state !== "oversized" && change.after.state !== "oversized") return <DefinitionDiff catalog={catalog} before={collection(change.before)} after={collection(change.after)} />;
   if (change.field === "telegram.pollWatchdogMs") {
     const named = (value: SettingsV2Value) => value.state === "unset" ? pollWatchdogDisplay(defaultPollWatchdogMs)

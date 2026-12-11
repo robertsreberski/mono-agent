@@ -52,6 +52,10 @@ export type ModelSelectorProps = {
     readonly invalid?: boolean;
     readonly descriptionId?: string;
     readonly onContextChange?: (value: boolean | null) => void;
+    /** The trigger's ID, so a visible label can name it. */
+    readonly id?: string;
+    /** What an unset value means, shown instead of "Select model". */
+    readonly empty?: string;
   };
 };
 
@@ -263,6 +267,7 @@ export function ModelSelector({
         type="button"
         ref={triggerRef}
         data-slot="model-selector-trigger"
+        id={editor?.id}
         className={editor?.add ? "settings-button is-ghost cap-drawn cap-add-trigger" : "model-selector__trigger"}
         aria-label={editor?.label ?? "Model and reasoning effort"}
         aria-invalid={editor?.invalid || undefined}
@@ -281,7 +286,7 @@ export function ModelSelector({
           <span className={`model-selector__model-name${editor && selectedModel?.retained ? " is-retained" : ""}`} title={editor && selectedModel?.retained ? selectedModel.id : undefined}>
             {conciseValue
               ? selectedModel?.name.replace(/^Default · /u, "") ?? "Select model"
-              : selectedModel?.name ?? (editor?.add ? "Add fallback" : "Select model")}
+              : selectedModel?.name ?? (editor?.add ? "Add fallback" : editor?.empty ?? "Select model")}
           </span>
           {activeEffort && selectedModel && (
             <span className={`model-selector__effort-value${editor && activeEffort.id === "" ? " is-provider-default" : ""}`}>

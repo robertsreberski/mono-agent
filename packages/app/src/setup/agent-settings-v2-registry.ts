@@ -170,14 +170,22 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
           if (platform === "win32" && row.cells.promptPath != null && row.cells.promptPath !== before?.promptPath) {
             issue(id, "path-platform-unsupported"); continue;
           }
+          // A Cron row keeps every key the console does not know, on every edit.
+          // An edit that would change the meaning of one (a key named after the
+          // setting being edited, such as promptPath beside prompt) is refused.
+          const unknown = id === "cron.jobs" && before ? Object.keys(before).filter((key) => !Object.hasOwn(kind.keys, key) && key !== "preflight" && key !== "preflightTimeoutMs") : [];
+          const clash = unknown.find((key) => Object.entries(row.cells).some(([edited, cell]) => key !== edited && key.startsWith(edited) && !equal(cell, before?.[edited] ?? null)));
+          if (clash !== undefined) {
+            issues.push({ field: id, code: "cron-unknown-setting", ...(/^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(clash) ? { key: clash } : { key: "unknown" }) }); continue;
+          }
           for (const [key, cell] of Object.entries(row.cells)) {
             if (before && key === identity && (id !== "subagents.models" || before.name !== undefined) && cell !== before[key]) { bad = true; break; }
             // Profile prompt sources are mutually exclusive. The other source is
             // deleted only upon an explicit replacement, never by redaction.
             if (cell === null) delete after[key];
             else {
-              if (key === "prompt" && !Object.hasOwn(row.cells, "promptPath")) delete after.promptPath;
-              if (key === "promptPath" && !Object.hasOwn(row.cells, "prompt")) delete after.prompt;
+              if (id !== "cron.jobs" && key === "prompt" && !Object.hasOwn(row.cells, "promptPath")) delete after.promptPath;
+              if (id !== "cron.jobs" && key === "promptPath" && !Object.hasOwn(row.cells, "prompt")) delete after.prompt;
               after[key] = cell;
             }
           }

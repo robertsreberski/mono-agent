@@ -131,9 +131,12 @@ export function createCapabilityActionsService(
     if (Object.entries(input.env).some(([key, value]) => key.startsWith("MONO_AGENT_CRON_") && value?.trim())) return "env-shadowed";
     try {
       const cron = await loadCronAdapterConfig({ env: input.env, json, cwd: input.cwd, readFolder: readCronTriggerFolder });
-      if (cron.jobs.length === 0 || cron.jobs.some((job) => !validateCronExpression(job.expression, { timezone: job.timezone, hashSeed: job.id }).ok)) return "no-valid-jobs";
+      // "No valid jobs" only when there are none; jobs that do not validate
+      // make the config this would write invalid, which says what to do.
+      if (cron.jobs.length === 0) return "no-valid-jobs";
+      if (cron.jobs.some((job) => !validateCronExpression(job.expression, { timezone: job.timezone, hashSeed: job.id }).ok)) return "candidate-invalid";
       return cron.operatorActionsEnabled === true ? "already-configured" : "eligible";
-    } catch { return "no-valid-jobs"; }
+    } catch { return "candidate-invalid"; }
   };
   /** Fence only: the current bytes must still hash to the backup's recorded result. */
   const undoFence = async (version: string): Promise<Extract<CapabilityActionReason, "eligible" | "undo-unavailable" | "undo-stale">> => {

@@ -431,12 +431,24 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         const runtime = observed === undefined ? undefined : await (options.verifyRuntime ?? verifyManagedRuntimeLaunch)({ currentCliPath: observed.definition.cliPath, launchProof: observed.anchor.launchProof, homeDir: home });
         let checkpointed = false;
         let refusal: ReturnType<typeof NO_RECOVERY> | undefined;
+        // Automations owns pause state. A console that reviewed Scheduled jobs
+        // is told it changed; another caller is asked to review again.
+        const automationsChanged = NO_RECOVERY(groups.includes("cron") ? "automations_changed" : "review_expired");
+        const reviewedControl = assessment.inverse.kind === "reviewed" ? assessment.inverse.cronControl?.evidence : undefined;
+        let lastChecked = assessment;
         try {
           const assertBoth = () => {
             assessment.triggers.assertCurrent();
             assertBackgroundInputVersionsUnchanged(durable.inputVersions);
           };
           await restoreGuardedSettingsJson(current.binding.configPath, prior, { expectedVersion: current.save.configDigest, expectedBackupDigest: current.save.backupDigest,
+          // After the last recheck, re-read Automations' state under the settings
+          // lock, immediately before the rename.
+          verifyBeforePublish: async () => {
+            const control = lastChecked.inverse.kind === "reviewed" ? lastChecked.inverse.cronControl : undefined;
+            if (control === undefined) return;
+            if (await control.recheck().catch(() => undefined) !== reviewedControl) { refusal = automationsChanged; throw new Error("Automations state changed after review."); }
+          },
           assertBeforePublish: () => {
             if (hasCredentialFence(current.binding.configPath)) {
               refusal = NO_RECOVERY("credential_setup_unfinished"); throw new Error("Token setup is unfinished.");
@@ -452,9 +464,13 @@ export function createManagedSettingsController(options: ControllerOptions): Web
               const fresh = await restoreInputs(current);
               const liveDurable = await captureForRestore(current, observed);
               const checked = "status" in fresh || !matchActiveInputs(liveDurable.snapshot, fresh) ? undefined : await assessRestore(current, fresh, liveDurable, version).catch(() => undefined);
+              if (checked !== undefined && checked.inverse.kind === "reviewed" && checked.inverse.cronControl?.evidence !== reviewedControl) {
+                refusal = automationsChanged; throw new Error("Automations state changed after review.");
+              }
               if (checked === undefined || token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(checked), groups]) !== expected) {
                 refusal = NO_RECOVERY("prior_invalid"); throw new Error("Restore review inputs changed.");
               }
+              lastChecked = checked;
               return checked;
             };
             const checked = await recheck();

@@ -100,9 +100,13 @@
   the older single-job fields; only config jobs are edited, and the console
   never writes an empty list. Results go to **Off** or a destination the
   running agent can message; **Inherited** stays only while saved. Jobs paused
-  in Automations show that state, and settings never clear it. Review and
-  `mono-agent restore-settings` name schedule, model, destination, enabled-job
-  and retained-pause changes; checks before running stay in the agent folder.
+  in Automations show that state, and settings never clear it; a pause set
+  after Review refuses Save. Sources set only in the running process are
+  marked **This run only** and still checked. Review and
+  `mono-agent restore-settings` name each job's schedule, model and
+  destination changes, enabled-job and retained-pause changes, and qualify
+  them when the pause state is unknown; checks before running stay in the
+  agent folder.
 
 - Edit Webhook and OpenAI-compatible API listeners in Capabilities, review
   access and limits, and see the actual running bind separately from saved
