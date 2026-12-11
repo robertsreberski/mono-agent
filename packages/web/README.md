@@ -1458,6 +1458,13 @@ lone surrogate always stay inline.
   it, or it sits in a pre-upgrade row. It is served unchanged, never hydrated,
   and never adopted by the backfill. The key never leaves the server and moves
   with the database through backup, compaction and reset.
+  - The key is created only while no reference exists.
+  - `tool-payloads.sqlite` records the key's fingerprint.
+  - Opening fails with `storage_restore_incomplete` if references exist while
+    the key is missing or malformed, or if the key does not match the
+    fingerprint (a `state.sqlite` from another backup). The fix is to restore
+    both files together from the same backup.
+  - The offline continuity readers refuse such snapshots the same way.
 - **Reads.** Transcript pages, single messages, and SSE deltas serve the
   preview from the reference without reading the body. `?full=1` and
   `GET /threads/:id/messages/:messageId/tool-calls/:toolCallId` read the body
@@ -1468,17 +1475,21 @@ lone surrogate always stay inline.
   before the message row that names it commits. `tool_payload_refs` records
   every (message, body) pair in the same transaction as the row, and cascades
   from `messages`, so thread deletion and cron retention release references.
-  Garbage collection is two-phase and runs a bounded slice (512 bodies) per
-  minute from a cursor, never one long pass:
-  1. A body found unreferenced is first marked.
-  2. Reusing a body, or adding a reference to it, clears the mark.
-  3. A marked body is deleted only when all of these hold: it is still
-     unreferenced, its mark is older than the 24-hour grace period, and the
-     mark predates a main-database WAL checkpoint that completed at the start
-     of the slice. That checkpoint makes the reference removals durable before
-     the body goes. If the checkpoint cannot complete, the slice only marks.
-  4. References are checked and bodies deleted while holding the main
-     database's write lock.
+  Garbage collection is two-phase and runs a bounded slice per minute from a
+  cursor, never one long pass. Each slice examines at most 512 bodies, does one
+  indexed `EXISTS` check per body, and returns at most 256 freed pages.
+  1. Every batch starts a new mark generation (epoch) and then attempts a
+     passive main-database checkpoint. Online, the checkpoint is skipped when
+     the WAL is over 64 MiB.
+  2. A body found unreferenced is marked with the batch's epoch. Reusing a
+     body, or adding a reference to it, clears the mark.
+  3. Under the main write lock, a body is deleted only when all of these hold:
+     it is still unreferenced, it still carries exactly the mark it was scanned
+     with, that mark is from an earlier batch, the mark is older than the
+     24-hour grace period, and this batch's checkpoint copied the whole WAL.
+  4. The reference removals behind a mark are therefore durable before the
+     body goes, by ordering rather than wall-clock time. A partial or skipped
+     checkpoint authorizes no deletion.
 
   The grace period therefore runs from when a body was found unreferenced or
   last reused, not from when it was created. Freed pages are returned with
@@ -1516,7 +1527,9 @@ lone surrogate always stay inline.
     runs.
   - `--dry-run` changes nothing on disk. It reads sizes and the SQLite header
     under a transient lease. Its space figure is an initial estimate; the real
-    run re-checks after the backfill and may still refuse.
+    run re-checks after the backfill and may still refuse. With a non-empty
+    WAL, it reports the schema as of the last checkpoint. A state root without
+    `lease.sqlite` is refused with instructions.
   - `compactWebState` is the library entry point.
 - **Startup validation.** Opening the store no longer parses every message in
   JavaScript. A bounded SQL check (`json_valid` plus an array `json_type`) still

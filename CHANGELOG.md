@@ -46,8 +46,10 @@
   `--dry-run` first, which changes nothing and gives an initial estimate) to
   shrink `state.sqlite`; it refuses while the console runs or when free space
   is short. Startup no longer parses every stored message. Back up both files
-  together; rolling back to an older version needs a pre-upgrade
-  `state.sqlite` backup (schema 47).
+  together: the console refuses to open a `state.sqlite` whose stored
+  references lack their key or belong to a different `tool-payloads.sqlite`.
+  Rolling back to an older version needs a pre-upgrade `state.sqlite` backup
+  (schema 47).
 
 ## 0.30.1 — Update blockers, listener settings and safer updates (2026-12-11)
 
