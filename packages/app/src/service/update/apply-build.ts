@@ -4,7 +4,7 @@ import { realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { appBuildStampRefusal } from "./app-build-stamp.js";
-import { scrubCredentials } from "./diagnostic-scrub.js";
+import { childErrorCodes, scrubCredentials } from "./diagnostic-scrub.js";
 import { applyPaths, boundedDetail, buildFailureEffect, buildFailureRecovery, withApplyPhase } from "./apply-journal.js";
 import type { ApplyJournal, ApplyPhaseName } from "./apply-journal.js";
 import { writeUpdateHold } from "./apply-hold.js";
@@ -169,7 +169,7 @@ export async function runApplyBuild(deps: ApplyBuildDeps): Promise<ApplyBuildRes
       cwd: checkout, env: buildChildEnvironment(plan, deps.homeDir, launcher!), timeoutMs, maxOutputBytes: OUTPUT_TAIL_BYTES, tail: true,
       ...(deps.signal === undefined ? {} : { signal: deps.signal }),
     });
-    noteTail(note, name, result);
+    noteChildResult(note, name, result);
     const label = name === "install" ? "pnpm install" : "pnpm run build";
     // A timeout or a stop is a failure whatever the exit code says.
     const killed = deps.signal?.aborted === true || result.timedOut;
@@ -490,13 +490,16 @@ function lastLine(stderr: string): string {
 }
 
 /**
- * Structured step/exit record, then a short, scrubbed output tail for the
- * private runner log only (the log scrubs again, paths included).
+ * What a pnpm child leaves in the private runner log: its step, exit and
+ * the error codes it printed (`ERR_PNPM_*`, npm's `code E*`). Its output is
+ * never persisted: it can carry a credential no scrubber recognizes.
  */
-export function noteTail(note: (message: string) => void, step: string, result: BoundedProcessResult): void {
+export function noteChildResult(note: (message: string) => void, step: string, result: BoundedProcessResult): void {
   note(`step=${step} exit=${String(result.code)} timedOut=${String(result.timedOut)} truncated=${String(result.truncated)}`);
-  const tail = `${result.stdout}\n${result.stderr}`.split("\n").map((line) => line.trim()).filter((line) => line.length > 0).slice(-12);
-  for (const line of tail) note(`${step}: ${scrubCredentials(line)}`);
+  // A truncated tail starts mid-line: that partial first line could hold only part of a code.
+  const whole = (output: string): string => (result.truncated ? output.split("\n").slice(1).join("\n") : output);
+  const codes = childErrorCodes(`${whole(result.stdout)}\n${whole(result.stderr)}`);
+  if (codes.length > 0) note(`step=${step} codes=${codes.join(",")}`);
 }
 
 function errorText(error: unknown): string {

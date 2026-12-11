@@ -21,6 +21,19 @@
   same rule; partial-coverage totals use `$X+` instead of `≥$X`. Screen
   readers hear "at least $X". Costs with nothing priced still read
   **cost unknown**.
+- See everything that would stop `mono-agent update` or a first move to the
+  managed clone before you start it. `update status` and **Settings → Console
+  → Updates** list every blocker together with its next step. Each blocker
+  names the affected service and why, for example an orphaned controller left
+  by a removed checkout. Status also shows which pnpm the build would use,
+  including "will install", without running any pnpm. A first move from npm
+  is shown as a candidate, not as available, together with what is checked
+  only once it runs. A failed update or move shows its cause in the console,
+  and a refused one names every reason. The updater no longer keeps npm or
+  pnpm output: its log records each step, its exit and the error codes the
+  tool printed, and status, journal and JSON carry only fixed failure text.
+  Status cannot prove future registry access, build success or a later change
+  on the host.
 
 - Edit Webhook and OpenAI-compatible API listeners in Capabilities, review
   access and limits, and see the actual running bind separately from saved

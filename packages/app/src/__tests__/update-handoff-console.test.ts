@@ -11,6 +11,7 @@ import { APPLY_JOURNAL_SCHEMA, writeApplyJournal } from "../service/update/apply
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import { UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
 import { applyFromConsole, readConsoleApplyOperation } from "../service/update/console-apply.js";
+import { PUBLIC_BLOCKERS } from "../service/update/readiness-messages.js";
 import { HANDOFF_PLAN_SCHEMA, handoffRevision } from "../service/update/handoff-plan.js";
 import type { HandoffPlan } from "../service/update/handoff-plan.js";
 import { runUpdatePreflight } from "../service/update/handoff-preflight.js";
@@ -106,6 +107,36 @@ describe("console — the first move of an npm host to the managed clone", () =>
     expect(seams.preflightMove).toHaveBeenCalledWith(expect.objectContaining({ selection: { agents: "all", console: true } }));
     expect(seams.materializeMove).toHaveBeenCalledWith(env, plan);
     expect(seams.admitMove).toHaveBeenCalledWith(env, { plan, kind: "new" }, expect.anything(), undefined);
+  });
+
+  it("refuses a confirmed move whose location became occupied with the blocker's fixed text, not a generic message", async () => {
+    const { env, seams, report } = await npmHost();
+    // The confirmation was shown; then something occupied the clone location: the host's fresh status says so.
+    const container = managedClonePaths(realpathSync(env.homeDir)).container;
+    const read = vi.fn(async () => report({ available: false, mode: "first-move", reasons: [
+      { code: "move_location_occupied", message: MOVE_LOCATION_OCCUPIED_MESSAGE },
+      { code: "controller_unverified", message: "This console could not verify that it is managed by this install." },
+    ] }));
+    const response = await applyFromConsole(async () => env, firstMove, { ...seams, read });
+    expect(response).toMatchObject({ result: "refused", code: "update_preflight_refused", message: expect.stringContaining(MOVE_LOCATION_OCCUPIED_MESSAGE) });
+    expect(response).toMatchObject({ message: expect.stringContaining("This console could not verify that it is managed by this install.") });
+    expect(response).not.toMatchObject({ message: expect.stringContaining("cannot start the move. Check the update status") });
+    expect(JSON.stringify(response)).not.toContain(container);
+    expect(seams.preflightMove).not.toHaveBeenCalled();
+  });
+
+  it("names every admission refusal with its fixed text and next step", async () => {
+    const { env, seams } = await npmHost();
+    const response = await applyFromConsole(async () => env, firstMove, {
+      ...seams, preflightMove: async () => ({ kind: "refused", refusals: [
+        { code: "disk-space-low", message: "local detail /home/example" },
+        { code: "inventory-incomplete", message: "local detail com.mono-agent.orbit-0123abcd", services: ["com.mono-agent.orbit-0123abcd"] },
+      ] }),
+    });
+    for (const code of ["disk-space-low", "inventory-incomplete"] as const) {
+      expect(response).toMatchObject({ message: expect.stringContaining(`${PUBLIC_BLOCKERS[code].message} ${PUBLIC_BLOCKERS[code].remedy}`) });
+    }
+    expect(JSON.stringify(response)).not.toMatch(/home\/example|com\.mono-agent/u);
   });
 
   it("keeps the low-disk refusal path-free in the console", async () => {
@@ -216,6 +247,13 @@ describe("console — resuming an interrupted move", () => {
     // Ended before any stop: nothing to resume (the next admission ends it).
     await writeApplyJournal(updatePaths(env.homeDir), { ...running, services: [] });
     expect((await readHostUpdateStatus(env)).status.apply.mode).not.toBe("resume");
+    // Readiness carries that operation's abandonment proof: admission reconciles it, so it is not
+    // "another update is still running" (the move is offered again once the host checks pass).
+    const abandoned = await readHostUpdateStatus(env, { readiness: { guiDomain: async () => true, freeBytes: async () => ({ device: "1", free: 100 * 1024 ** 3 }) } });
+    expect(abandoned.status.apply.mode).toBe("first-move");
+    expect(abandoned.detail.readiness?.state).not.toBe("not-assessed");
+    expect(abandoned.detail.readiness?.blockers.map((blocker) => blocker.code)).not.toContain("apply-operation-pending");
+    expect(abandoned.status.apply.reasons.map((reason) => reason.code)).not.toContain("apply_operation_pending");
   });
 
   it("says an occupied checkout location blocks the move, and names a failed move as its origin only when the journal proves it", async () => {
@@ -226,7 +264,11 @@ describe("console — resuming an interrupted move", () => {
     mkdirSync(join(container, "something"), { recursive: true, mode: 0o700 });
     // Nothing proves where it came from: occupied, inspect and move aside, and no origin is claimed.
     const unknown = await readHostUpdateStatus(env);
-    expect(unknown.status.apply).toEqual({ available: false, reasons: [{ code: "move_location_occupied", message: MOVE_LOCATION_OCCUPIED_MESSAGE }] });
+    // Every independent reason is listed, the occupied location first.
+    expect(unknown.status.apply).toMatchObject({ available: false, mode: "first-move" });
+    expect(unknown.status.apply.reasons[0]).toEqual({ code: "move_location_occupied", message: MOVE_LOCATION_OCCUPIED_MESSAGE });
+    expect(unknown.status.apply.reasons.map((reason) => reason.code)).toEqual(before.reasons.length === 0
+      ? ["move_location_occupied"] : ["move_location_occupied", ...before.reasons.map((reason) => reason.code)]);
     expect(MOVE_LOCATION_OCCUPIED_MESSAGE).not.toMatch(/earlier move|left/u);
     // The console's DTO carries fixed text only; the CLI's detail names the path.
     expect(JSON.stringify(unknown.status)).not.toContain(env.homeDir);

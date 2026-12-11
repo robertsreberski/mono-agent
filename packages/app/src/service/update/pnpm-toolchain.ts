@@ -8,6 +8,7 @@ import { gunzipSync } from "node:zlib";
 import { activeFixtureAccountScope } from "../../host/fixture-account-home.js";
 import { ensureOwnerPrivateLaunchdDirectory } from "../launchd/launchd-private-files.js";
 import type { BoundedProcessResult } from "./bounded-process.js";
+import { childErrorCodes } from "./diagnostic-scrub.js";
 import { ensurePrivateUpdatesDirectory } from "./policy.js";
 import type { UpdatePaths } from "./policy.js";
 import { compareSemver, isExactSemver } from "./semver.js";
@@ -71,6 +72,12 @@ export interface HostPnpmProbe {
   readonly shim?: (path: string) => Promise<boolean>;
   readonly isScript: (path: string) => Promise<boolean>;
   readonly version: (argv: readonly string[], node: string) => Promise<string | undefined>;
+  /**
+   * Status only: the version from static evidence, without running anything
+   * (the `package.json` of the pnpm package the resolved path lies in).
+   * Undefined when that is not known statically (a wrapper, a compiled binary).
+   */
+  readonly packageVersion?: (resolved: string) => Promise<string | undefined>;
 }
 
 export interface PnpmSelectionContext {
@@ -178,6 +185,7 @@ export const DEFAULT_HOST_PNPM_PROBE: HostPnpmProbe = {
   shim: packageManagerShim,
   isScript: isNodeScript,
   version: pnpmVersion,
+  packageVersion: pnpmPackageVersion,
 };
 
 /**
@@ -230,6 +238,47 @@ export async function probeHostPnpm(
 export async function selectPnpm(pin: PnpmPin, context: PnpmSelectionContext): Promise<PnpmSelection | PnpmRefusal> {
   const host = await selectHostPnpm(hostPnpmCandidates(context.node), pin.version, context.node, context.probe);
   if ("argv" in host) return { kind: "host", argv: host.argv, version: host.version };
+  return await selectWithoutHostPnpm(pin, context, host);
+}
+
+/** What status can say about the pnpm a build would run, from static evidence only. */
+export type PnpmReadiness =
+  /** Which pnpm the build would run and its version. */
+  | { readonly kind: "host" | "private" | "install"; readonly version: string }
+  /** A host pnpm whose version is known only by running it (a wrapper or compiled binary): checked when the update runs. */
+  | { readonly kind: "host-unverified" };
+
+/**
+ * Status's forecast of {@link selectPnpm}, running nothing: a host pnpm's
+ * version is read from the `package.json` of the pnpm package its real path
+ * lies in, the private copy is the verified cache, and a host pnpm whose
+ * version is not known statically is left to the update (never a blocker).
+ * Never writes, downloads or executes anything; admission keeps the probe.
+ */
+export async function forecastPnpm(pin: PnpmPin, context: PnpmSelectionContext): Promise<PnpmReadiness | PnpmRefusal> {
+  const probe = context.probe ?? DEFAULT_HOST_PNPM_PROBE;
+  const found: string[] = [];
+  let shims = false;
+  for (const candidate of hostPnpmCandidates(context.node)) {
+    const resolved = await probe.resolve(candidate);
+    if (resolved === undefined || !await probe.trusted(resolved)) continue;
+    if (await probe.shim?.(resolved) === true) { shims = true; continue; }
+    const version = await probe.packageVersion?.(resolved);
+    // Admission would run it and may select it: only the update can tell.
+    if (version === undefined) return { kind: "host-unverified" };
+    if (isCompatiblePnpm(version, pin.version)) return { kind: "host", version };
+    if (!found.includes(version)) found.push(version);
+  }
+  const selected = await selectWithoutHostPnpm(pin, context, shims ? { found, shims: true } : { found });
+  return "code" in selected ? selected : { kind: selected.kind, version: selected.version };
+}
+
+/** No compatible host pnpm: the verified private copy, else "install" when the runner can, else a refusal with fixed guidance. */
+async function selectWithoutHostPnpm(
+  pin: PnpmPin,
+  context: PnpmSelectionContext,
+  host: { readonly found: readonly string[]; readonly shims?: true },
+): Promise<PnpmSelection | PnpmRefusal> {
   const missing = (reason: string): PnpmRefusal => ({
     code: host.found.length > 0 ? "pnpm-version-mismatch" : "tool-unavailable",
     message: `No compatible pnpm was found ${HOST_LOCATIONS} (the target pins pnpm ${pin.version}; any pnpm ${major(pin.version)}.x at or above it works)`
@@ -455,6 +504,9 @@ async function packFromRegistry(pin: Required<PnpmPin>, context: PnpmProvisionCo
     ...(context.signal === undefined ? {} : { signal: context.signal }),
   });
   context.note?.(`step=pnpm-download exit=${String(result.code)} timedOut=${String(result.timedOut)}`);
+  // npm's own output is never kept; only its error code (`npm error code E*`).
+  const codes = childErrorCodes(`${result.stdout}\n${result.stderr}`);
+  if (codes.length > 0) context.note?.(`step=pnpm-download codes=${codes.join(",")}`);
   if (context.signal?.aborted === true) throw new PnpmToolchainError("tool-unavailable", "the updater was told to stop while pnpm was being downloaded");
   if (result.timedOut) throw new PnpmToolchainError("tool-unavailable", `npm timed out downloading pnpm ${pin.version}; check the network and the npm registry configured for this account, then retry.`);
   if (result.code !== 0) {
@@ -773,6 +825,54 @@ async function isNodeScript(path: string): Promise<boolean> {
     const buffer = Buffer.alloc(64);
     const { bytesRead } = await handle.read(buffer, 0, 64, 0);
     return /^#!.*\bnode\b/u.test(buffer.subarray(0, bytesRead).toString("utf8").split("\n")[0] ?? "");
+  } finally {
+    await handle.close();
+  }
+}
+
+const PACKAGE_MANIFEST_MAX_BYTES = 64 * 1024;
+
+/**
+ * The version a pnpm package declares, for a resolved entrypoint inside it:
+ * the nearest `package.json` within three directories up must be pnpm's own
+ * (`"name": "pnpm"`, an exact version). Read without following a link, from
+ * a regular file owned by root or this user that no one else can write, and
+ * bounded. Nothing is executed.
+ */
+export async function pnpmPackageVersion(resolved: string): Promise<string | undefined> {
+  let directory = dirname(resolved);
+  for (let depth = 0; depth < 3; depth += 1) {
+    const manifest = await readTrustedManifest(join(directory, "package.json"));
+    if (manifest === "unreadable") return undefined;
+    if (manifest !== undefined) {
+      try {
+        const value = JSON.parse(manifest) as { readonly name?: unknown; readonly version?: unknown } | null;
+        return value?.name === "pnpm" && typeof value.version === "string" && value.version.length <= 32 && isExactSemver(value.version)
+          ? value.version : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    const parent = dirname(directory);
+    if (parent === directory) return undefined;
+    directory = parent;
+  }
+  return undefined;
+}
+
+/** A small trusted manifest's text; undefined when absent, "unreadable" when present but not trusted or readable. */
+async function readTrustedManifest(path: string): Promise<string | "unreadable" | undefined> {
+  const handle = await open(path, READ_NO_FOLLOW).catch((error: unknown) => ((error as { code?: unknown }).code === "ENOENT" ? undefined : "unreadable" as const));
+  if (handle === undefined || handle === "unreadable") return handle;
+  try {
+    const details = await handle.stat();
+    if (!details.isFile() || details.size > PACKAGE_MANIFEST_MAX_BYTES || (details.mode & 0o022) !== 0) return "unreadable";
+    if (typeof process.getuid === "function" && details.uid !== 0 && details.uid !== process.getuid()) return "unreadable";
+    const buffer = Buffer.alloc(PACKAGE_MANIFEST_MAX_BYTES + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return bytesRead > PACKAGE_MANIFEST_MAX_BYTES ? "unreadable" : buffer.subarray(0, bytesRead).toString("utf8");
+  } catch {
+    return "unreadable";
   } finally {
     await handle.close();
   }

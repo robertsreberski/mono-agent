@@ -8,10 +8,12 @@ vi.mock("../../api", async (original) => ({ ...await original<typeof import("../
 import fixtures from "../../../../schema/console-api.v1.fixtures.json";
 import { ApiError } from "../../api";
 import { resetHostUpdateState } from "../../host-update";
-import { parseHostUpdateOperation, parseHostUpdateView } from "../../host-update-validate";
+import type { HostUpdateState } from "../../host-update";
+import { parseHostUpdateOperation, parseHostUpdateView, updateOfferState } from "../../host-update-validate";
+import { updateSettingsBadge } from "../settings/settings-badges";
 import {
-  applyAvailable, applyCurrent, applyDisabled, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, firstMove, moveInterrupted, moveSucceeded,
-  neverChecked, notOffered, npmStable, restartPending, resumeMove, stableNotes, upToDate, view,
+  applyAvailable, applyCurrent, applyDisabled, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, firstMove, firstMoveBlocked, firstMoveCandidate,
+  moveFailedTool, moveInterrupted, moveSucceeded, neverChecked, notOffered, npmStable, readinessBlocked, readinessManyServices, restartPending, resumeMove, stableNotes, upToDate, view,
 } from "../../test/host-update-fixtures";
 import type { HostUpdateView } from "../../types";
 import { HostUpdateIndicator } from "./HostUpdateIndicator";
@@ -436,6 +438,13 @@ describe("header update indicator", () => {
     window.removeEventListener("mono-agent:agent-settings", listener);
   });
 
+  it("says blocked, not available, when the host's readiness checks would refuse the update", async () => {
+    apiMock.hostUpdate.mockResolvedValue(view(readinessBlocked));
+    render(<HostUpdateIndicator />);
+    expect(await screen.findByRole("button", { name: "Update blocked. Open updates" })).toHaveAttribute("title", "Update blocked");
+    expect(screen.queryByRole("button", { name: "Update available. Open updates" })).toBeNull();
+  });
+
   it("shows for an owned service that needs a restart even when the rollout is neutral", async () => {
     apiMock.hostUpdate.mockResolvedValue(view({
       ...upToDate, rollout: { targetBuilt: null, restart: { state: "no_target", ownedRunning: 1, onTarget: 0, needsRestart: 0, unknown: 1 } },
@@ -658,7 +667,8 @@ describe("console Updates screen — moving an npm host to the managed clone", (
   it("offers the first move as Update all only, with the disk, time and interruption warning", async () => {
     apiMock.applyHostUpdate.mockResolvedValue({ result: "accepted", operationId: "op-0123456789abcdef" });
     await renderWith(view(firstMove));
-    expect(await screen.findByRole("heading", { name: "Nightly available through the managed clone" })).toBeVisible();
+    // A candidate, never "available": the move is verified only when it runs.
+    expect(await screen.findByRole("heading", { name: "Nightly move candidate" })).toBeVisible();
     // No per-service updates for a move.
     expect(screen.queryByRole("button", { name: /^Update atlas$/u })).toBeNull();
     await waitFor(() => expect(screen.getByRole("button", { name: "Move to managed clone" })).toBeEnabled());
@@ -769,5 +779,151 @@ describe("console Updates screen — moving an npm host to the managed clone", (
     apiMock.hostUpdateOperation.mockResolvedValue({ operation: moveSucceeded });
     await renderWith(view({ ...upToDate, install: { ...upToDate.install, sourceKind: "updater-managed-clone" } }));
     expect(await screen.findByText('node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"')).toBeVisible();
+  });
+});
+
+describe("console Updates screen — readiness before Update or Move", () => {
+  it("lists every blocker with the services it names and the next step, and offers no Update", async () => {
+    await renderWith(view(readinessBlocked));
+    expect(await screen.findByRole("heading", { name: "Update blocked" })).toBeVisible();
+    const blockers = screen.getByRole("region", { name: "Before updating" });
+    for (const reason of readinessBlocked.apply.reasons) {
+      expect(within(blockers).getByText(reason.message)).toBeVisible();
+      expect(within(blockers).getByText(`Next: ${reason.remedy!}`)).toBeVisible();
+    }
+    const services = within(blockers).getByRole("list", { name: "Affected services" });
+    expect(within(services).getByText("comet")).toBeVisible();
+    expect(within(services).getByText(/orphaned controller: the controller CLI it records no longer exists/u)).toBeVisible();
+    expect(screen.getByText("pnpm 11.18.0 (installed on the host)")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Update all" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Update comet$/u })).toBeNull();
+  });
+
+  it("blocks the move with every reason, and offers a clean candidate as a candidate with what stays unverified", async () => {
+    await renderWith(view(firstMoveBlocked));
+    expect(await screen.findByRole("heading", { name: "Move blocked" })).toBeVisible();
+    const blockers = screen.getByRole("region", { name: "Before the move can start" });
+    expect(within(blockers).getByText(/checkout location on the host is occupied/u)).toBeVisible();
+    expect(within(blockers).getByText("The host could not verify the full service roster.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Move to managed clone" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Checked only when the move runs" })).toBeVisible();
+  });
+
+  it("presents a first move as a candidate, never as available", async () => {
+    await renderWith(view(firstMoveCandidate));
+    expect(await screen.findByRole("heading", { name: "Nightly move candidate" })).toBeVisible();
+    expect(screen.queryByText(/Nightly available/u)).toBeNull();
+    const unverified = screen.getByRole("region", { name: "Checked only when the move runs" });
+    for (const item of firstMoveCandidate.apply.unverified!) expect(within(unverified).getByText(item)).toBeVisible();
+    expect(within(unverified).getByText(/nothing is moved and the move can be retried/u)).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Move to managed clone" })).toBeEnabled());
+  });
+
+  it("shows a failed move's typed cause and next step instead of only pointing to the host", async () => {
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: moveFailedTool });
+    await renderWith(view(firstMoveCandidate));
+    // An earlier failure is history: its summary opens the cause.
+    fireEvent.click(await screen.findByText(/^Last move failed — nothing was moved/u));
+    expect(await screen.findByText(moveFailedTool.failure!.message)).toBeVisible();
+    expect(screen.getByText(`Next: ${moveFailedTool.failure!.remedy}`)).toBeVisible();
+  });
+
+  it("enables Update or Move only when available is true AND the reasons are explicitly empty (contradictory payloads stay blocked)", async () => {
+    for (const [status, button] of [[readinessBlocked, "Update all"], [firstMoveBlocked, "Move to managed clone"]] as const) {
+      const contradictory = { ...status, apply: { ...status.apply, available: true } };
+      const parsed = parseHostUpdateView(view(contradictory));
+      expect(parsed?.update.state === "ready" && parsed.update.status.apply.available).toBe(false);
+      apiMock.hostUpdate.mockResolvedValue(view(contradictory));
+      apiMock.hostUpdateOperation.mockResolvedValue({ operation: null });
+      const { unmount } = render(<HostUpdatesScreen layout="split" onClose={() => undefined} />);
+      expect(await screen.findByRole("heading", { name: status === readinessBlocked ? "Update blocked" : "Move blocked" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: button })).toBeNull();
+      for (const reason of status.apply.reasons) expect(screen.getByText(reason.message)).toBeVisible();
+      unmount();
+      resetHostUpdateState();
+    }
+    // An older payload without a reasons array is not confirmable either.
+    const noReasons = parseHostUpdateView(view({ ...applyAvailable, apply: { available: true } as never }));
+    expect(noReasons?.update.state === "ready" && noReasons.update.status.apply.available).toBe(false);
+  });
+
+  it("lists a long service list up to a display cap and says how many more, and when the blockers were found", async () => {
+    apiMock.hostUpdate.mockResolvedValue(view(readinessManyServices));
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: null });
+    render(<HostUpdatesScreen layout="split" onClose={() => undefined} />);
+    const list = await screen.findByRole("list", { name: "Affected services" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(13);
+    expect(within(list).getByText(/^and 28 more; mono-agent update status on the host lists every one\.$/u)).toBeVisible();
+    expect(screen.getByText(/Found by the host's checks/u)).toBeVisible();
+  });
+
+  it("keeps local blockers visible after a failed upstream check, the same way in the panel, the header and the Settings badge", async () => {
+    const update = (fixture: typeof readinessBlocked): HostUpdateState => ({
+      view: parseHostUpdateView(view(fixture)) ?? null, loading: false, loadError: false,
+      requesting: false, checkFeedback: null, starting: false, unavailable: false,
+    });
+    const stale = { ...readinessBlocked, stale: true, staleReason: "check_failed" as const, error: { code: "network", message: "The check failed.", at: "2030-01-02T13:00:00.000Z" } };
+    const parsed = parseHostUpdateView(view(stale));
+    expect(parsed?.update.state === "ready" && updateOfferState(parsed.update.status)).toBe("update-blocked");
+    expect(updateSettingsBadge(update(stale))).toEqual({ text: "Update blocked", tone: "warning" });
+    apiMock.hostUpdate.mockResolvedValue(view(stale));
+    apiMock.hostUpdateOperation.mockResolvedValue({ operation: null });
+    const { unmount } = render(<HostUpdateIndicator />);
+    expect(await screen.findByRole("button", { name: "Update blocked. Open updates" })).toBeVisible();
+    unmount();
+    resetHostUpdateState();
+    render(<HostUpdatesScreen layout="split" onClose={() => undefined} />);
+    expect(await screen.findByRole("heading", { name: "Update blocked" })).toBeVisible();
+    // A stale offer without blockers is not flagged anywhere.
+    const staleOffer = { ...applyAvailable, stale: true, staleReason: "check_failed" as const };
+    const staleParsed = parseHostUpdateView(view(staleOffer));
+    expect(staleParsed?.update.state === "ready" && updateOfferState(staleParsed.update.status)).toBe("none");
+    expect(updateSettingsBadge(update(staleOffer))?.text).not.toMatch(/^Update/u);
+  });
+
+  it("validates new typed reasons and an operation's cause, keeps older payloads, and degrades malformed parts locally", () => {
+    // An older host: one reason with code and message only, no unverified, build tool or failure.
+    const older = parseHostUpdateView(view(applyDisabled));
+    expect(older?.update).toMatchObject({ state: "ready", status: { apply: { available: false, reasons: applyDisabled.apply.reasons } } });
+    expect(older?.update.state === "ready" && older.update.status.apply).not.toHaveProperty("unverified");
+    expect(parseHostUpdateOperation({ operation: applyFailed })).not.toHaveProperty("failure");
+    // Newer: typed reasons with remedy and services, unverified (first move only) and the build tool.
+    const parsed = parseHostUpdateView(view(readinessBlocked));
+    expect(parsed?.update.state === "ready" && parsed.update.status.apply).toEqual(readinessBlocked.apply);
+    expect(parseHostUpdateView(view(firstMoveCandidate))?.update).toMatchObject({ status: { apply: { unverified: firstMoveCandidate.apply.unverified } } });
+    // Malformed parts: a service without an opaque id or reason (counted, never dropped silently), a non-string remedy,
+    // an unknown tool source, a non-string unverified item, a reason without a valid code.
+    const malformed = parseHostUpdateView(view({ ...readinessBlocked, apply: {
+      available: false, mode: "update", unverified: [7], buildTool: { source: "corepack", version: "11.18.0" }, readinessCheckedAt: "yesterday",
+      reasons: [{ code: "inventory_incomplete", message: "m", remedy: 7, services: [
+        { id: "com.mono-agent.comet-0123abcd", displayName: "comet", reason: "r" }, { id: "svc_0000000000000004", displayName: "comet" },
+        { id: "svc_0000000000000005", displayName: "delta", reason: "r" },
+      ] }, { code: 9, message: "m" }, { code: "Not A Code", message: "m" }, { code: "x".repeat(65), message: "m" }],
+    } as never }));
+    expect(malformed?.update.state === "ready" && malformed.update.status.apply).toEqual({
+      available: false, mode: "update",
+      reasons: [{ code: "inventory_incomplete", message: "m", services: [{ id: "svc_0000000000000005", displayName: "delta", reason: "r" }], unlistedServices: 2 }],
+    });
+    // Bounds: messages and remedies are cut; the build tool needs an in-place update and an exact, short X.Y.Z version.
+    const long = parseHostUpdateView(view({ ...readinessBlocked, apply: { ...readinessBlocked.apply,
+      buildTool: { source: "host", version: `${"9".repeat(10_000)}.0.0` },
+      reasons: [{ code: "checkout_dirty", message: "m".repeat(10_000), remedy: "r".repeat(10_000) }] } as never }));
+    const longApply = long?.update.state === "ready" ? long.update.status.apply : undefined;
+    expect(longApply?.buildTool).toBeUndefined();
+    expect(longApply?.reasons[0]!.message.length).toBeLessThanOrEqual(600);
+    expect(longApply?.reasons[0]!.remedy!.length).toBeLessThanOrEqual(600);
+    const moveTool = parseHostUpdateView(view({ ...firstMoveCandidate, apply: { ...firstMoveCandidate.apply, buildTool: { source: "host", version: "11.18.0" } } as never }));
+    expect(moveTool?.update.state === "ready" && moveTool.update.status.apply).not.toHaveProperty("buildTool");
+    // In place, a host pnpm known only by running it is listed as unverified too.
+    const inPlace = parseHostUpdateView(view({ ...applyAvailable, apply: { ...applyAvailable.apply, mode: "update", unverified: ["The pnpm on this host is checked when the update runs."] } }));
+    expect(inPlace?.update.state === "ready" && inPlace.update.status.apply.unverified).toEqual(["The pnpm on this host is checked when the update runs."]);
+    // Over the host's bound (256 named services): the rest are counted.
+    const many = parseHostUpdateView(view({ ...readinessBlocked, apply: { ...readinessBlocked.apply, reasons: [{ ...readinessBlocked.apply.reasons[0]!,
+      services: Array.from({ length: 300 }, (_, index) => ({ id: `svc_${index.toString(16).padStart(16, "0")}`, displayName: `a${String(index)}`, reason: "r" })) }] } }));
+    const manyReason = many?.update.state === "ready" ? many.update.status.apply.reasons[0] : undefined;
+    expect([manyReason?.services?.length, manyReason?.unlistedServices]).toEqual([256, 44]);
+    expect(parseHostUpdateOperation({ operation: { ...moveFailedTool, failure: { ...moveFailedTool.failure!, code: "Build Tool" } } })).not.toHaveProperty("failure");
+    expect(parseHostUpdateOperation({ operation: moveFailedTool })?.failure).toEqual(moveFailedTool.failure);
+    expect(parseHostUpdateOperation({ operation: { ...moveFailedTool, failure: { code: "x", message: "m" } } })).not.toHaveProperty("failure");
   });
 });

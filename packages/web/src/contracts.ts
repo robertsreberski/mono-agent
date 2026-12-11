@@ -1615,7 +1615,22 @@ export interface WebHostUpdateStatus {
   /** Whether this snapshot can be confirmed; the host checks again at admission. */
   readonly apply: {
     readonly available: boolean;
-    readonly reasons: readonly { readonly code: string; readonly message: string }[];
+    /** Every independent reason Apply is unavailable (older hosts send at most one, without remedy or services). */
+    readonly reasons: readonly WebHostUpdateApplyReason[];
+    /**
+     * Fixed texts saying what is checked only once Apply runs: for
+     * `first-move` (a candidate, not a verified update) what only the clone
+     * can tell; for `update`, a host pnpm whose version only running it tells.
+     */
+    readonly unverified?: readonly string[];
+    /** `update` only: which pnpm the build would run, when the host knows it locally (an exact X.Y.Z version). */
+    readonly buildTool?: { readonly source: "host" | "private" | "install"; readonly version: string };
+    /**
+     * When the host last assessed readiness (`reasons` from its admission
+     * checks, `unverified`, `buildTool`). Snapshots between assessments
+     * reuse it; a check assesses again. Absent: not assessed (or an older host).
+     */
+    readonly readinessCheckedAt?: string;
     /**
      * `update`: build and restart in place (a source checkout). `first-move`:
      * an npm host on nightly moves every owned running service to the
@@ -1626,6 +1641,18 @@ export interface WebHostUpdateStatus {
     /** `resume` only: the interrupted move from the host's journal; a resume confirms exactly this. */
     readonly resumeTarget?: WebHostUpdateResumeTarget;
   };
+}
+/**
+ * Why Apply is unavailable: a stable code and fixed public text, plus (for
+ * readiness blockers from the host's admission checks) the owner's next
+ * step and the services it names by opaque id, safe display name and fixed
+ * ownership reason. Never a path, launchd label or tool output.
+ */
+export interface WebHostUpdateApplyReason {
+  readonly code: string;
+  readonly message: string;
+  readonly remedy?: string;
+  readonly services?: readonly { readonly id: string; readonly displayName: string; readonly reason: string }[];
 }
 /** An interrupted move, as the host journal records it (never cached `main`). */
 export interface WebHostUpdateResumeTarget {
@@ -1714,6 +1741,12 @@ export interface WebHostUpdateOperation {
   /** Owned service IDs to match against the roster for recovery from an earlier failed restart. */
   readonly retryServiceIds?: readonly string[];
   readonly services: readonly WebHostUpdateServiceProgress[];
+  /**
+   * A failed, interrupted or abandoned operation: its typed cause in fixed
+   * public text with the next step (never the journal's detail or tool
+   * output). Absent on older hosts and while active or succeeded.
+   */
+  readonly failure?: { readonly code: string; readonly message: string; readonly remedy: string };
 }
 
 export interface WebHostUpdateOperationView {

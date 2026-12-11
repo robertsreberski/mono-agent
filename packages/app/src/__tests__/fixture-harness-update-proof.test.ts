@@ -27,6 +27,8 @@ interface EvidenceModule {
   evaluateManagedCloneBranch(input: Record<string, unknown>): Problems;
   evaluateCloneLifecycleRefusal(input: Record<string, unknown>): Problems;
   evaluateMoveOffer(input: Record<string, unknown>): Problems;
+  evaluateConsoleBlockers(input: Record<string, unknown>): Problems;
+  evaluateReassessment(input: Record<string, unknown>): Problems;
   parseConsoleUpdateView(reply: { status?: number; error?: string; body?: unknown }): {
     state: "ready" | "unsupported" | "http" | "malformed"; status?: Record<string, unknown>; reason?: string; detail?: string; checking?: boolean; checkError?: unknown;
   };
@@ -256,6 +258,60 @@ describe("phase-5 update proofs", () => {
     expect(parseConsoleUpdateView({ status: 503, body: { code: "host_update_not_ready" } })).toEqual({ state: "http", detail: "HTTP 503 host_update_not_ready" });
     expect(parseConsoleUpdateView({ error: "ECONNRESET" })).toEqual({ state: "http", detail: "HTTP ECONNRESET" });
     expect(parseConsoleUpdateView({ status: 200, body: { status: ready.update } })).toMatchObject({ state: "malformed", detail: expect.stringContaining('["status"]') });
+  });
+
+  it("requires the console to list an orphaned controller and an occupied location, both typed and path-free, before Move", async () => {
+    const { evaluateConsoleBlockers, parseConsoleUpdateView } = await evidence();
+    const orphan = "svc_0000000000000007";
+    const status: WebHostUpdateView["update"] = { state: "ready", status: {
+      channel: "nightly", channelSource: "policy", enrollment: "enrolled",
+      install: { sourceKind: "npm-install", packageVersion: "0.29.1", build: { state: "not-applicable" } },
+      target: { channel: "nightly", ref: "main", commit: CANDIDATE.commit },
+      relation: null, availability: { state: "unknown", reason: "handoff_candidate", message: "Verified when the move runs." }, changes: null,
+      rollout: { targetBuilt: null, restart: { state: "unknown", ownedRunning: 2, onTarget: 0, needsRestart: 0, unknown: 2 } },
+      inventory: "launchd", services: [], lastCheckedAt: "2026-01-01T00:00:00.000Z", lastAttemptAt: "2026-01-01T00:00:00.000Z",
+      stale: false, staleReason: null, error: null, autoCheck: true, allowConsoleApply: true,
+      apply: { available: false, mode: "first-move", readinessCheckedAt: "2026-01-01T00:01:00.000Z", reasons: [
+        { code: "move_location_occupied", message: "The managed clone's checkout location on the host is occupied, so a move cannot start." },
+        { code: "inventory_incomplete", message: "The host could not verify the full service roster.", remedy: "Adopt or stop it, then check again.",
+          services: [{ id: orphan, displayName: "fixture-agent-stopped", reason: "orphaned controller: the controller CLI it records no longer exists (its install or checkout was removed)" }] },
+      ] },
+    } };
+    const view = parseConsoleUpdateView({ status: 200, body: { update: status, checking: false, checkError: null } });
+    expect(evaluateConsoleBlockers({ view, orphanServiceId: orphan, forbidden: ["/private/tmp/mono-agent-fixture-", "com.mono-agent."] })).toEqual([]);
+    const only = (reasons: unknown[]) => parseConsoleUpdateView({ status: 200, body: { update: { ...status, status: { ...status.status, apply: { available: false, reasons } } }, checking: false } });
+    expect(evaluateConsoleBlockers({ view: only([]), orphanServiceId: orphan })).toEqual([
+      "the console does not list the incomplete roster (inventory_incomplete)", "the console does not list the occupied clone location (move_location_occupied)",
+      "the blocked status carries no readinessCheckedAt (readiness was not assessed)",
+    ]);
+    expect(evaluateConsoleBlockers({ view: only([{ code: "inventory_incomplete", message: "m", services: [{ id: orphan, displayName: "x", reason: "unknown" }] }]), orphanServiceId: orphan }))
+      .toEqual(expect.arrayContaining([expect.stringMatching(/not an orphaned controller/u), expect.stringMatching(/no next step/u)]));
+    expect(evaluateConsoleBlockers({ view, orphanServiceId: orphan, forbidden: ["fixture-agent-stopped"] })).toEqual(["the HTTP status contains fixture-agent-stopped"]);
+    const offered = parseConsoleUpdateView({ status: 200, body: { update: { ...status, status: { ...status.status, apply: { ...status.status.apply, available: true } } }, checking: false } });
+    expect(evaluateConsoleBlockers({ view: offered, orphanServiceId: orphan })).toContain("the console offers the move although two blockers exist");
+  });
+
+  it("accepts the move offer after the fix only from a readiness assessment newer than the blocked one", async () => {
+    const { evaluateReassessment } = await evidence();
+    const blocked = { available: false, readinessCheckedAt: "2026-01-01T00:01:00.000Z", reasons: [{ code: "move_location_occupied", message: "m" }] };
+    const status = (readinessCheckedAt: string | undefined, reasons: unknown[] = [], commit = CANDIDATE.commit) => ({
+      target: { channel: "nightly", ref: "main", commit }, apply: { available: true, mode: "first-move", reasons, ...(readinessCheckedAt === undefined ? {} : { readinessCheckedAt }) },
+    });
+    const newer = "2026-01-01T00:02:00.000Z";
+    // Either the check's own reply or the later offer proves it.
+    expect(evaluateReassessment({ blocked, recheck: status(newer), offer: status(undefined), candidate: CANDIDATE })).toEqual([]);
+    expect(evaluateReassessment({ blocked, recheck: status(blocked.readinessCheckedAt, blocked.reasons), offer: status(newer), candidate: CANDIDATE })).toEqual([]);
+    // A stale offer fails: the old assessment, none at all, leftover reasons, or another target.
+    for (const [recheck, offer] of [
+      [status(blocked.readinessCheckedAt), status(blocked.readinessCheckedAt)],
+      [status(undefined), status(undefined)],
+      [status(newer, [{ code: "readiness_pending", message: "m" }]), status(newer, [{ code: "readiness_pending", message: "m" }])],
+      [status(newer, [], "f".repeat(40)), status(newer, [], "f".repeat(40))],
+    ] as const) {
+      expect(evaluateReassessment({ blocked, recheck, offer, candidate: CANDIDATE })).toEqual([expect.stringMatching(/without a readiness assessment newer than the blocked one/u)]);
+    }
+    expect(evaluateReassessment({ blocked: { ...blocked, readinessCheckedAt: undefined }, recheck: status(newer), offer: status(newer), candidate: CANDIDATE }))
+      .toEqual(["the blocked status carries no readinessCheckedAt to compare with"]);
   });
 
   it("checks what the move proved beyond the first update", async () => {

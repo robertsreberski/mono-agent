@@ -106,6 +106,14 @@ function ageText(elapsed: number): string {
     : hours > 0 ? format.format(-hours, "hour") : format.format(-minutes, "minute");
 }
 
+/** The host's typed cause of a failed or interrupted operation (fixed text) and the next step. */
+function FailureCause({ failure }: { readonly failure: NonNullable<DisplayUpdateOperation["failure"]> }) {
+  return <>
+    <p className="host-update-detail host-update-failure" data-code={failure.code}>{failure.message}</p>
+    <p className="host-update-detail">Next: {failure.remedy}</p>
+  </>;
+}
+
 function ServiceProgress({ operation }: { readonly operation: DisplayUpdateOperation }) {
   return operation.services.length > 0 && <ul className="host-update-progress-list">
     {operation.services.map((row) => <li key={row.id}><span>{row.displayName}</span>
@@ -155,7 +163,8 @@ export function HostUpdateProgress({ apply, headingRef, status }: {
               : recovery ? <p className="host-update-detail">The updater ended without finishing. Run {CLI} for details and recover the interrupted update from the host CLI before applying here.</p>
               : waiting ? <p className="host-update-detail">If progress stays unavailable, run {CLI} on the host. Don’t submit again while progress is unknown.</p>
                 : readIssue ? <p className="host-update-detail">Wait for readable progress before trying to apply another update.</p>
-                  : current?.result === "failed" || current?.result === "interrupted" ? failureHint : null}
+                  : current?.failure !== undefined && (current.result === "failed" || current.result === "interrupted") ? <FailureCause failure={current.failure} />
+                    : current?.result === "failed" || current?.result === "interrupted" ? failureHint : null}
       </div>
       {current !== null && <ServiceProgress operation={current} />}
     </section>}
@@ -163,10 +172,10 @@ export function HostUpdateProgress({ apply, headingRef, status }: {
       This host's services now run from the managed clone, and updates run there. On the host, use <code>{MANAGED_CLONE_COMMAND}</code> followed by
       the command (for example <code>update status</code>); <code>mono-agent</code> on the PATH stays the npm installation.</p>}
     {history && <details className="host-update-history" key={operation.operationId}>
-      <summary>Last {RESULT[operation.result].toLowerCase()} · <time dateTime={operation.updatedAt}>{ageText(age)}</time></summary>
+      <summary>Last {(operation.kind === "move" ? MOVE_RESULT : RESULT)[operation.result].toLowerCase()} · <time dateTime={operation.updatedAt}>{ageText(age)}</time></summary>
       <div className="host-update-history-body">
         <p className="host-update-detail">{targetText(operation.target)}</p>
-        {operation.result !== "succeeded" && failureHint}
+        {operation.result !== "succeeded" && (operation.failure === undefined ? failureHint : <FailureCause failure={operation.failure} />)}
         <ServiceProgress operation={operation} />
       </div>
     </details>}

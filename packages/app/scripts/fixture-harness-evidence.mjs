@@ -405,6 +405,57 @@ export function evaluateMoveOffer(input) {
   return problems;
 }
 
+/**
+ * npm-handoff-console, readiness before Move: with an orphaned controller
+ * (the stopped agent's helper records a removed CLI) and an occupied clone
+ * location, the console must not offer the move and must list BOTH reasons
+ * in fixed, typed text: `inventory_incomplete` naming exactly that service
+ * (opaque id) as an orphaned controller, with a next step, and
+ * `move_location_occupied`. `forbidden` are strings (fixture paths, raw
+ * labels) that must not appear anywhere in the HTTP status.
+ */
+export function evaluateConsoleBlockers(input) {
+  const { view, orphanServiceId, forbidden = [] } = input;
+  if (view?.state !== "ready") return [`the console's blocked status is not a status (${String(view?.state)}${view?.detail === undefined ? "" : ` ${view.detail}`})`];
+  const problems = [];
+  const apply = view.status?.apply;
+  if (apply?.available !== false) problems.push("the console offers the move although two blockers exist");
+  const reasons = Array.isArray(apply?.reasons) ? apply.reasons : [];
+  const inventory = reasons.find((reason) => reason?.code === "inventory_incomplete");
+  if (inventory === undefined) problems.push("the console does not list the incomplete roster (inventory_incomplete)");
+  else {
+    const named = Array.isArray(inventory.services) ? inventory.services.find((service) => service?.id === orphanServiceId) : undefined;
+    if (named === undefined) problems.push("the incomplete-roster reason does not name the orphaned service");
+    else if (typeof named.reason !== "string" || !named.reason.startsWith("orphaned controller")) problems.push(`the orphaned service's reason is ${JSON.stringify(named.reason)}, not an orphaned controller`);
+    if (typeof inventory.remedy !== "string" || inventory.remedy.length === 0) problems.push("the incomplete-roster reason has no next step");
+  }
+  if (!reasons.some((reason) => reason?.code === "move_location_occupied")) problems.push("the console does not list the occupied clone location (move_location_occupied)");
+  if (!isTimestamp(apply?.readinessCheckedAt)) problems.push("the blocked status carries no readinessCheckedAt (readiness was not assessed)");
+  const wire = JSON.stringify(view.status ?? {});
+  for (const value of forbidden) if (value.length > 0 && wire.includes(value)) problems.push(`the HTTP status contains ${value}`);
+  return problems;
+}
+
+const isTimestamp = (value) => typeof value === "string" && Number.isFinite(Date.parse(value));
+
+/**
+ * npm-handoff-console, after the blockers are fixed: the console really
+ * assessed readiness again. Either the POST check's own reply, or a later
+ * GET, must carry the candidate with an explicitly empty reasons list and a
+ * `readinessCheckedAt` newer than the blocked status's. A stale offer (an
+ * old assessment, or none) fails, whatever Apply would later do.
+ */
+export function evaluateReassessment(input) {
+  const { blocked, recheck, offer, candidate } = input;
+  const before = blocked?.readinessCheckedAt;
+  if (!isTimestamp(before)) return ["the blocked status carries no readinessCheckedAt to compare with"];
+  const fresh = (status) => status?.target?.commit === candidate?.commit && Array.isArray(status?.apply?.reasons) && status.apply.reasons.length === 0
+    && isTimestamp(status.apply.readinessCheckedAt) && Date.parse(status.apply.readinessCheckedAt) > Date.parse(before);
+  if (fresh(recheck) || fresh(offer)) return [];
+  const seen = (status) => `${String(status?.apply?.readinessCheckedAt ?? "none")} with ${String(status?.apply?.reasons?.length ?? "no")} reasons`;
+  return [`the console offered the move without a readiness assessment newer than the blocked one (${before}): the check carried ${seen(recheck)}, the offer ${seen(offer)}`];
+}
+
 const MOVE_PHASES = [
   "running", "handoff:reserved", "handoff:published", "handoff:built", "cutover:preflight",
   "web:restarting", "handoff:commit-intent", "handoff:committed", "terminal",

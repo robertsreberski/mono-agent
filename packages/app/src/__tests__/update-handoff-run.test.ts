@@ -6,7 +6,10 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { BuildCommandRunner } from "../service/update/apply-build.js";
 import type { CutoverResult } from "../service/update/apply-cutover.js";
-import { APPLY_JOURNAL_SCHEMA, readApplyJournal, withApplyService, writeApplyJournal } from "../service/update/apply-journal.js";
+import { APPLY_JOURNAL_SCHEMA, readApplyJournal, summarizeApplyJournal, withApplyService, writeApplyJournal } from "../service/update/apply-journal.js";
+import { renderApplyOperation } from "../cli/commands/update-command.js";
+import { readConsoleApplyOperation } from "../service/update/console-apply.js";
+import { CANARY_OUTPUT, expectNoCanary } from "./fixtures/credential-canaries.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import { admitUpdaterJob, mutateApplyJournalLocked, reconcileEndedUpdater, UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
 import { HANDOFF_PLAN_SCHEMA, handoffRevision } from "../service/update/handoff-plan.js";
@@ -227,6 +230,36 @@ describe("first move — failures before any stop end it with nothing changed", 
     expect(final.outcome?.detail).toContain("before any service was stopped");
     expectSetAside(h, final);
     expect(await readUpdatePolicy(paths)).toMatchObject({ kind: "valid", policy: { sourceKind: "npm-install" } });
+  });
+
+  it("keeps npm's provisioning output and pnpm's install output out of every sink, and the console sees only a typed cause (credential canaries)", async () => {
+    for (const step of ["npm", "install"] as const) {
+      const h = await host();
+      const paths = updatePaths(h.f.home);
+      await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
+      const bin = join(h.f.root, "runtime", "bin");
+      mkdirSync(bin, { recursive: true });
+      const node = join(bin, "node");
+      symlinkSync(process.execPath, node);
+      mkdirSync(dirname(adjacentNpmCli(node)), { recursive: true });
+      writeFileSync(adjacentNpmCli(node), "// fictional npm\n");
+      const notes: string[] = [];
+      const final = await runHandoff(deps(h, {
+        note: (message) => { notes.push(message); },
+        ...(step === "npm" ? {
+          resolveTools: async (_checkout, pin) => ({ node, git: h.plan.tools.git, pnpmVersion: pin.version, pnpm: [node, privatePnpmDirectory(paths, { version: pin.version, sha512: "d".repeat(128) })] }),
+        } : {}),
+        // npm pack (provisioning) or pnpm install prints credentials and fails.
+        run: async () => ({ code: 1, ...CANARY_OUTPUT, timedOut: false, truncated: false }),
+      }));
+      expect(final.outcome?.result).toBe("failed");
+      expect(final.phases.find((phase) => phase.name === "handoff:failed")?.detail).toMatch(step === "npm" ? /^tool-unavailable: npm could not download pnpm/u : /^build-failed: pnpm install exited 1/u);
+      const summary = summarizeApplyJournal({ kind: "valid", journal: final });
+      const operation = await readConsoleApplyOperation({ ...h.f.env({ packageRoot: h.npmRoot }), platform: "darwin" });
+      expect(operation).toMatchObject({ kind: "move", result: "failed", failure: { code: step === "npm" ? "build_tool_unavailable" : "build_failed" } });
+      expectNoCanary({ journal: final, summary, cli: renderApplyOperation(summary), console: operation }, notes);
+      expect(JSON.stringify(operation)).not.toContain(h.f.root);
+    }
   });
 
   it("installs the pinned private pnpm before the build and builds with it", async () => {

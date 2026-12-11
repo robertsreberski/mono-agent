@@ -1716,6 +1716,7 @@ WebExternalTurn
 WebHostUpdate
 WebHostUpdateAdapter
 WebHostUpdateApplyDecision
+WebHostUpdateApplyReason
 WebHostUpdateApplyRequest
 WebHostUpdateCheckResult
 WebHostUpdateError

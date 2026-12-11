@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 
 import { checkHostUpdateNow, loadHostUpdate, retryHostUpdate, useHostUpdate } from "../../host-update";
 import type { HostUpdateDisplay } from "../../host-update";
-import { expectedApplyTarget } from "../../host-update-validate";
-import type { DisplayUpdateStatus } from "../../host-update-validate";
+import { expectedApplyTarget, isReadinessBlocker, readinessBlockers, updateOfferState } from "../../host-update-validate";
+import type { DisplayApplyReason, DisplayUpdateStatus } from "../../host-update-validate";
 import type { HostUpdateService } from "../../types";
 import { Icon } from "../Icon";
 import { HostUpdateConfirm, HostUpdateProgress } from "./HostUpdateApply";
@@ -206,23 +206,84 @@ function ReadyView({ status, checking, feedback, canConfirm, applyEnabled, retri
       </div>
     </section>
     {progress}
-    {!canConfirm && (policyUsable || mode === "resume") && status.apply.reasons[0] !== undefined && <p className="host-update-note">{status.apply.reasons[0].message}</p>}
+    {!canConfirm && (policyUsable || mode === "resume") && <ApplyReasons status={status} />}
     {npmStable && <p className="host-update-note">Stable updates of an npm installation come from npm: run <code>npm install -g @mono-agent/app@latest</code> on the host.
       To move this host to the managed clone on nightly, run <code>mono-agent update status --channel nightly</code> with the enrolled install on the host.</p>}
     {mode === "first-move" && canConfirm && <p className="host-update-note">Nightly runs from a managed clone of the trusted source. Moving creates and builds it before anything stops
       (about 4 GB, 10–30 minutes), then restarts every running agent on it, busy ones included, and the console last.</p>}
+    {(mode === "first-move" || mode === "update") && status.apply.unverified !== undefined && <Unverified items={status.apply.unverified} move={mode === "first-move"} />}
     {feedback !== null && !checking && <p className={`host-update-note${feedback.tone === "warning" ? " is-warning" : ""}`}>{feedback.message}</p>}
     <dl className="host-update-facts">
       <Fact label="Channel" value={status.channel === "unknown" ? "Unknown channel" : `${status.channel}${status.channelSource === "default" ? " (default)" : ""}`} />
       <Fact label="Source" value={sourceLabel(status)} />
       <Fact label="Installed build" value={installLabel(status)} />
       <Fact label="Target" value={targetLabel(status)} />
+      {status.apply.buildTool !== undefined && <Fact label="Build tool" value={buildToolLabel(status.apply.buildTool)} />}
       <Fact label="Last checked" value={status.lastCheckedAt === null ? "Never" : formatTime(status.lastCheckedAt)} />
       <Fact label="Background checks" value={status.autoCheck ? "On (about every 6 hours)" : "Off"} />
     </dl>
     <Services services={status.services} inventory={status.inventory} retries={retries} canConfirm={canConfirm && mode === "update"} applyEnabled={applyEnabled} onConfirm={onConfirm} />
     <Changes status={status} />
   </>;
+}
+
+/**
+ * Why Apply is unavailable: every reason the host reports, each with the
+ * services it names and the next step. An older host's single reason (no
+ * remedy or services) keeps its plain note. All host text renders as text.
+ */
+function ApplyReasons({ status }: { readonly status: DisplayUpdateStatus }) {
+  const reasons = status.apply.reasons;
+  if (reasons.length === 0) return null;
+  if (reasons.length === 1 && !isReadinessBlocker(reasons[0]!)) return <p className="host-update-note">{reasons[0]!.message}</p>;
+  const move = status.apply.mode === "first-move";
+  return <section className="host-update-section host-update-blockers" aria-labelledby="host-update-blockers-title">
+    <h2 id="host-update-blockers-title" className="settings-section-title">{move ? "Before the move can start" : "Before updating"}</h2>
+    <ul className="host-update-blocker-list">
+      {reasons.map((reason) => <li key={reason.code} className="host-update-blocker" data-code={reason.code}>
+        <b className="host-update-blocker-title">{reason.message}</b>
+        <BlockerServices reason={reason} />
+        {reason.remedy !== undefined && <p className="host-update-detail host-update-blocker-remedy">Next: {reason.remedy}</p>}
+      </li>)}
+    </ul>
+    {status.apply.readinessCheckedAt !== undefined && <p className="host-update-detail host-update-readiness-time">
+      Found by the host's checks {formatTime(status.apply.readinessCheckedAt)}. Check now after resolving them.
+    </p>}
+  </section>;
+}
+
+/** At most this many named services per blocker; the rest are counted, never dropped silently. */
+const SHOWN_BLOCKER_SERVICES = 12;
+
+function BlockerServices({ reason }: { readonly reason: DisplayApplyReason }) {
+  const services = reason.services ?? [];
+  const shown = services.slice(0, SHOWN_BLOCKER_SERVICES);
+  const more = services.length - shown.length + (reason.unlistedServices ?? 0);
+  if (shown.length === 0 && more === 0) return null;
+  return <ul className="host-update-blocker-services" aria-label="Affected services">
+    {shown.map((service) => <li key={service.id}><span className="host-update-blocker-service">{service.displayName}</span>
+      {service.reason.length > 0 && <span className="settings-row-note"> — {service.reason}</span>}</li>)}
+    {more > 0 && <li className="host-update-blocker-more">
+      {shown.length > 0 ? `and ${String(more)} more` : `${String(more)} service${more === 1 ? "" : "s"} not listed here`}; mono-agent update status on the host lists every one.
+    </li>}
+  </ul>;
+}
+
+/** What only Apply itself can verify: a first move's candidate list, or in place a host pnpm known only by running it. */
+function Unverified({ items, move }: { readonly items: readonly string[]; readonly move: boolean }) {
+  return <section className="host-update-section host-update-unverified" aria-labelledby="host-update-unverified-title">
+    <h2 id="host-update-unverified-title" className="settings-section-title">{move ? "Checked only when the move runs" : "Checked only when the update runs"}</h2>
+    <ul className="host-update-blocker-list">{items.map((item) => <li key={item} className="host-update-detail">{item}</li>)}</ul>
+    {move && <p className="host-update-detail">If preparing the clone fails, nothing is moved and the move can be retried.</p>}
+  </section>;
+}
+
+function buildToolLabel(tool: NonNullable<DisplayUpdateStatus["apply"]["buildTool"]>): string {
+  switch (tool.source) {
+    case "host": return `pnpm ${tool.version} (installed on the host)`;
+    case "private": return `pnpm ${tool.version} (the updater's verified copy)`;
+    case "install": return `pnpm ${tool.version} (installed privately before the build)`;
+  }
 }
 
 function Fact({ label, value }: { readonly label: string; readonly value: string }) {
@@ -312,12 +373,19 @@ function headlineFor(status: DisplayUpdateStatus, checking: boolean): { readonly
       ? { title: "Policy enrolls another install", detail: "Use the enrolled install on the host.", tone: "warning" }
       : { title: "Update policy needs a binding refresh", detail: legacy.message, tone: "warning" };
   }
-  // A leftover at the managed clone's location blocks the move; the occupied note below says what to do.
-  if (status.apply.reasons.some((reason) => reason.code === "move_location_occupied")) {
+  // The header indicator's and the Settings badge's classification. A leftover at the managed
+  // clone's location, or any readiness blocker, blocks the move; the list below says what to do.
+  const offer = updateOfferState(status);
+  const blockers = readinessBlockers(status);
+  if (offer === "move-blocked") {
     return { title: "Move blocked", ...(status.availability?.state === "unknown" ? { detail: status.availability.message } : {}), tone: "warning" };
   }
-  if (status.apply.mode === "first-move" && status.availability?.state === "unknown") {
-    return { title: "Nightly available through the managed clone", detail: status.availability.message, tone: "available" };
+  // Never "available": the move is a candidate that is verified only once it runs.
+  if (offer === "move-candidate" && status.availability?.state === "unknown") {
+    return { title: "Nightly move candidate", detail: status.availability.message, tone: "available" };
+  }
+  if (offer === "update-blocked") {
+    return { title: "Update blocked", detail: `An update is available, but ${blockers.length === 1 ? "one thing on the host blocks it" : `${String(blockers.length)} things on the host block it`}. Resolve ${blockers.length === 1 ? "it" : "them"}, then check again.`, tone: "warning" };
   }
   const availability = status.availability;
   if (availability === null) {

@@ -17,6 +17,8 @@ import {
   defaultHostUpdateEnvironment,
   fixtureConsoleHostUpdateAllowed,
   hostUpdateAutoCheckEnabled,
+  MIN_CHECK_INTERVAL_MS,
+  READINESS_PENDING_MESSAGE,
   readHostUpdateStatus,
   readWebRecordBinding,
   runHostUpdateCheck,
@@ -24,6 +26,7 @@ import {
 import type { HostUpdateCheckTrigger, HostUpdateEnvironment } from "./host-update.js";
 import { detectInstall } from "./install.js";
 import { servingConsoleMatchesRecord } from "./inventory.js";
+import type { ReadinessRequest, ReadinessSnapshot } from "./readiness.js";
 import type {
   HostUpdateStatus,
   InstallSummary,
@@ -116,6 +119,12 @@ export interface ConsoleHostUpdateOptions {
   /** Defers background refreshes out of the request path. */
   readonly defer?: (callback: () => void) => void;
   readonly statusTtlMs?: number;
+  /**
+   * How long one readiness assessment serves ordinary snapshots (never below
+   * the host's minimum check interval). An explicit check and an ended
+   * operation assess again at once.
+   */
+  readonly readinessIntervalMs?: number;
   readonly clock?: () => number;
   /** Backoff for transient verification/snapshot failures; the last delay repeats. */
   readonly retryDelaysMs?: readonly number[];
@@ -132,6 +141,7 @@ const INTERVAL_MS = 6 * 60 * 60_000;
 const JITTER_MS = 30 * 60_000;
 const INITIAL_JITTER_MS = 30_000;
 const STATUS_TTL_MS = 15_000;
+const READINESS_INTERVAL_MS = 5 * 60_000;
 const INIT_RETRY_DELAYS_MS = [5_000, 15_000, 60_000, 5 * 60_000, 15 * 60_000] as const;
 
 /** Derive the install from the record, verified against the loaded definition of this process. */
@@ -206,6 +216,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
   const updaterEnded = createCachedUpdaterProbe(clock);
   const random = options.random ?? Math.random;
   const ttl = options.statusTtlMs ?? STATUS_TTL_MS;
+  const readinessInterval = Math.max(options.readinessIntervalMs ?? READINESS_INTERVAL_MS, MIN_CHECK_INTERVAL_MS);
   const retryDelays = options.retryDelaysMs ?? INIT_RETRY_DELAYS_MS;
   const defer = options.defer ?? ((callback: () => void) => { setImmediate(callback); });
   const setTimer = options.setTimer ?? ((callback: () => void, ms: number) => {
@@ -227,6 +238,67 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
   let checkStarts = 0;
   let publishedCheck = 0;
   let refreshing: Promise<boolean> | undefined;
+  /**
+   * Readiness (strict roster, helper probes, checkout and toolchain reads) is
+   * its own cache: ordinary snapshots reuse the last assessment, with its
+   * time; only the single-flight refresh or a check assesses, and admission
+   * never uses it.
+   */
+  let readiness: { readonly at: number; readonly snapshot: ReadinessSnapshot; readonly generation: number } | undefined;
+  /**
+   * Invalidation generation: bumped by every check, every ended operation and
+   * every change of target or inputs (a rejected reuse). An assessment
+   * publishes only while its generation is current, so a slow one that
+   * started before can never clear a newer need or overwrite a newer result.
+   */
+  let readinessGeneration = 0;
+  /** The generation whose assessment is in flight (single-flight per generation). */
+  let assessing: number | undefined;
+  /** The target or inputs changed since the cached assessment: offers are withheld and the view reports checking until it is assessed again. */
+  let readinessPending = false;
+  const invalidateReadiness = (): void => { readinessGeneration += 1; };
+  /**
+   * Ordinary snapshots reuse the current generation's assessment until it
+   * ages out; otherwise they assess, once per generation. While that
+   * generation's assessment is in flight elsewhere, a snapshot without one
+   * withholds the offer (`pending`) instead of assessing twice.
+   */
+  const readinessFor = (fresh: boolean): {
+    readonly request: ReadinessRequest; readonly generation: number; readonly assessed: boolean; readonly outcome: { rejected: boolean };
+  } => {
+    const generation = readinessGeneration;
+    const current = readiness !== undefined && readiness.generation === generation && clock() - readiness.at < readinessInterval;
+    const assess = fresh || (!current && assessing !== generation);
+    const outcome = { rejected: false };
+    if (assess) assessing = generation;
+    else if (readiness === undefined) {
+      readinessPending = true;
+      return { request: { pending: true }, generation, assessed: false, outcome };
+    }
+    const observe = (seen: ReadinessSnapshot | undefined, rejected: boolean): void => {
+      // A stale callback (its generation was superseded while it ran) changes nothing, pending state included.
+      if (generation !== readinessGeneration) return;
+      if (rejected) {
+        // Another process changed the target or inputs: assess again before anything is offered.
+        outcome.rejected = true;
+        invalidateReadiness();
+        readinessPending = true;
+        return;
+      }
+      // Only the current generation's own assessment publishes.
+      if (!assess) return;
+      readinessPending = false;
+      if (seen !== undefined) readiness = { at: clock(), snapshot: seen, generation };
+    };
+    return {
+      request: { ...(assess || readiness === undefined ? {} : { reuse: readiness.snapshot }), observe },
+      generation, assessed: assess, outcome,
+    };
+  };
+  /** The in-flight mark of a finished (or failed) assessment. */
+  const settleReadiness = (asked: { readonly generation: number; readonly assessed: boolean }): void => {
+    if (asked.assessed && assessing === asked.generation) assessing = undefined;
+  };
   const checkRuns = new Map<HostUpdateCheckTrigger, Promise<CheckReply>>();
   let refreshQueued = false;
   let timer: { cancel(): void } | undefined;
@@ -236,6 +308,15 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
   let closed = false;
 
   const toUpdate = (status: HostUpdateStatus): WebHostUpdate => ({ state: "ready", status: toWebHostUpdateStatus(status) });
+  /** The status with its (stale) readiness removed and the offer withheld until the host has assessed again. */
+  const withheldReadiness = (status: HostUpdateStatus): HostUpdateStatus => ({
+    ...status,
+    apply: {
+      available: false,
+      reasons: [{ code: "readiness_pending", message: READINESS_PENDING_MESSAGE }],
+      ...(status.apply.mode === undefined ? {} : { mode: status.apply.mode }),
+    },
+  });
 
   const refresh = (): Promise<boolean> => {
     const ready = env;
@@ -245,16 +326,29 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     refreshing ??= (async () => {
       const epoch = checkEpoch;
       const ended = endedSeen;
+      // The console's view includes readiness: every blocker admission would refuse with.
+      const asked = readinessFor(false);
+      let again = false;
       try {
-        const status = (await engine.read(ready)).status;
+        const status = (await engine.read(ready, { readiness: asked.request })).status;
         if (closed || epoch !== checkEpoch) return false;
+        // Its readiness went stale while it ran (a check or an ended operation): never published; read again.
+        // (Its own rejection also moves the generation on; that withheld snapshot is published.)
+        if (asked.generation !== readinessGeneration && !asked.outcome.rejected) {
+          again = true;
+          return false;
+        }
+        // A changed target or inputs: publish the withheld offer (reported as checking), then assess.
+        again = asked.outcome.rejected;
         snapshot = { at: clock(), update: toUpdate(status), ended };
         return true;
       } catch {
         // Keep serving the last snapshot; the next expired read queues another refresh.
         return false;
       } finally {
+        settleReadiness(asked);
         refreshing = undefined;
+        if (again && !closed) queueRefresh();
       }
     })();
     return refreshing;
@@ -278,14 +372,26 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     if (ready === undefined || snapshot === undefined) return Promise.reject(new HostUpdateNotReady());
     const existing = checkRuns.get(trigger);
     if (existing !== undefined) return existing;
+    let requeue = false;
     const run = (async (): Promise<CheckReply> => {
       checkEpoch += 1;
+      // A check always assesses readiness, as a newer generation than anything in flight.
+      invalidateReadiness();
       const started = ++checkStarts;
       const ended = endedSeen;
       try {
-        const outcome = await engine.check(ready, { trigger });
+        const asked = readinessFor(true);
+        const outcome = await engine.check(ready, { trigger, readiness: asked.request }).finally(() => { settleReadiness(asked); });
         if (closed) throw new Error("The console host-update adapter is closed.");
-        const update = toUpdate(outcome.report.status);
+        // Its assessment was invalidated while it ran (an operation ended, another check started):
+        // neither its readiness nor its offer is returned or published; a fresh assessment follows.
+        const stale = asked.generation !== readinessGeneration;
+        // A later check assesses the current generation itself; otherwise one is queued.
+        if (stale && checkStarts === started) {
+          readinessPending = true;
+          requeue = true;
+        }
+        const update = toUpdate(stale ? withheldReadiness(outcome.report.status) : outcome.report.status);
         // A late report from an earlier-started check never replaces the
         // snapshot of a check that started later; the caller still gets its own.
         if (started > publishedCheck) {
@@ -296,6 +402,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       } finally {
         checkEpoch += 1;
         checkRuns.delete(trigger);
+        if (requeue && !closed) queueRefresh();
       }
     })();
     checkRuns.set(trigger, run);
@@ -330,6 +437,7 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
     if (key === lastEnded) return;
     lastEnded = key;
     endedSeen += 1;
+    invalidateReadiness();
     queueRefresh();
   };
 
@@ -388,7 +496,8 @@ export function createConsoleHostUpdate(options: ConsoleHostUpdateOptions): Cons
       return snapshot.update;
     },
     check: async () => await runCheck("manual"),
-    checking: () => checkRuns.size > 0,
+    // Also while readiness is assessed again for a changed target: nothing is offered meanwhile.
+    checking: () => checkRuns.size > 0 || readinessPending,
     async apply(input) {
       if (unsupported !== undefined) return CONSOLE_APPLY_UNSUPPORTED;
       if (closed || env === undefined || snapshot === undefined) return UPDATE_NOT_READY;
@@ -539,7 +648,16 @@ export function toWebHostUpdateStatus(status: HostUpdateStatus): WebHostUpdateSt
     allowConsoleApply: status.allowConsoleApply,
     apply: {
       available: status.apply.available,
-      reasons: status.apply.reasons.map((reason) => ({ code: reason.code, message: reason.message })),
+      reasons: status.apply.reasons.map((reason) => ({
+        code: reason.code, message: reason.message,
+        ...(reason.remedy === undefined ? {} : { remedy: reason.remedy }),
+        ...(reason.services === undefined ? {} : {
+          services: reason.services.map((service) => ({ id: service.id, displayName: service.displayName, reason: service.reason })),
+        }),
+      })),
+      ...(status.apply.unverified === undefined ? {} : { unverified: [...status.apply.unverified] }),
+      ...(status.apply.buildTool === undefined ? {} : { buildTool: { source: status.apply.buildTool.source, version: status.apply.buildTool.version } }),
+      ...(status.apply.readinessCheckedAt === undefined ? {} : { readinessCheckedAt: status.apply.readinessCheckedAt }),
       ...(status.apply.mode === undefined ? {} : { mode: status.apply.mode }),
       ...(status.apply.resumeTarget === undefined ? {} : { resumeTarget: {
         operationId: status.apply.resumeTarget.operationId, commit: status.apply.resumeTarget.commit, revision: status.apply.resumeTarget.revision,

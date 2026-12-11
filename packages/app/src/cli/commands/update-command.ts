@@ -14,7 +14,9 @@ import { defaultLiveBuildProbes } from "../../service/update/apply-live-build-pr
 import { scrubCredentials } from "../../service/update/diagnostic-scrub.js";
 import type { ApplyJournal, ApplyOperationSummary } from "../../service/update/apply-journal.js";
 import { applyHasNothingToDo, forecastServices } from "../../service/update/apply-preflight.js";
-import type { ApplyPreflightInput, ApplySelectionRequest, ForecastInput, ServiceForecast } from "../../service/update/apply-preflight.js";
+import type { ApplyPreflightInput, ApplyRefusal, ApplySelectionRequest, ForecastInput, ServiceForecast } from "../../service/update/apply-preflight.js";
+import type { ReadinessOptions } from "../../service/update/readiness.js";
+import { PUBLIC_BLOCKERS, refusalServices } from "../../service/update/readiness-messages.js";
 import { runUpdatePreflight } from "../../service/update/handoff-preflight.js";
 import type { UpdatePreflightResult } from "../../service/update/handoff-preflight.js";
 import type { ApplyPlan } from "../../service/update/apply-plan.js";
@@ -26,7 +28,7 @@ import { terminateActiveProcessGroups } from "../../service/update/bounded-proce
 import { runnerSourceRefusal } from "../../service/update/install.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "../../service/update/policy.js";
 import { UPDATE_CHANNELS } from "../../service/update/types.js";
-import type { HostUpdateReport, UpdateChannel, UpdateCheckError } from "../../service/update/types.js";
+import type { HostUpdateReport, UpdateChannel, UpdateCheckError, UpdateReadinessBlocker } from "../../service/update/types.js";
 
 export const UPDATE_USAGE = `Usage: mono-agent update [--agent <name>]... [--console] [--channel <stable|nightly>] [--json]
        mono-agent update status [--channel <stable|nightly>] [--json]
@@ -118,6 +120,8 @@ export interface UpdateApplySeams {
   readonly preflight?: (input: ApplyPreflightInput) => Promise<UpdatePreflightResult>;
   readonly submit?: (env: HostUpdateEnvironment, plan: ApplyPlan) => Promise<AdmissionResult>;
   readonly follow?: (env: HostUpdateEnvironment, operationId: string, write: (text: string) => void) => Promise<ApplyJournal | undefined>;
+  /** `update status` readiness seams (GUI session, disk, tools). */
+  readonly readiness?: ReadinessOptions;
 }
 
 export async function runUpdateCommand(
@@ -221,7 +225,8 @@ async function executeStatus(
   } catch (error) {
     checkError = { code: "check_unavailable", message: error instanceof Error ? error.message : String(error) };
   }
-  const report = await readHostUpdateStatus(env, { includeUpdateGuard: true });
+  // Readiness: every blocker `mono-agent update` would refuse with, from the same read-only checks (no fetch, no write).
+  const report = await readHostUpdateStatus(env, { includeUpdateGuard: true, readiness: seams.readiness ?? {} });
   // Read only: a missing or unsafe journal is reported, never created or repaired.
   const applyOperation = summarizeApplyJournal(await readApplyJournal(updatePaths(env.homeDir)));
   const forecast = await statusForecast(report, env, (seams.probes ?? defaultLiveBuildProbes)(env));
@@ -271,13 +276,8 @@ async function executeApply(
     ...(probes.agentBuild === undefined ? {} : { agentBuild: probes.agentBuild }),
   }));
   if (preflight.kind === "refused") {
-    if (invocation.json) write(`${JSON.stringify({ ok: false, operation: "update", refusals: preflight.refusals })}\n`);
-    else {
-      say("Nothing was changed. The update cannot start:\n");
-      for (const refusal of preflight.refusals) {
-        say(`  - ${refusal.message}${refusal.services === undefined ? "" : ` (${refusal.services.join(", ")})`}\n`);
-      }
-    }
+    if (invocation.json) write(`${JSON.stringify({ ok: false, operation: "update", refusals: preflight.refusals.map(jsonRefusal) })}\n`);
+    else say(`Nothing was changed. The update cannot start:\n${renderBlockers(preflight.refusals.map(cliBlocker))}`);
     return 1;
   }
   if (preflight.kind === "handoff") {
@@ -550,11 +550,76 @@ export function renderUpdateReport(report: HostUpdateReport): string {
     lines.push(`      running: ${runningLine(service.runningBuild)}${service.needsRestart ? " — needs restart" : ""}`);
     if (serviceDetail?.controllerCliPath !== undefined) lines.push(`      controller: ${serviceDetail.controllerCliPath}`);
   }
-  lines.push(`Console-started updates: ${status.apply.available ? "available in Settings → Console → Updates"
-    : status.apply.reasons[0]?.message ?? "unavailable on this host"}`);
+  lines.push(...readinessLines(status, detail));
+  lines.push(`Console-started updates: ${consoleApplySummary(status.apply)}`);
   lines.push(`Background checks: ${status.autoCheck ? "enabled (managed console, about every 6 hours)" : "disabled"}`);
   lines.push("Update: run `mono-agent update` to build the target and restart every owned running service (`--agent <name>`, `--console` select).");
   return terminalSafe(`${lines.join("\n")}\n`);
+}
+
+/** Reasons that make console Apply inapplicable as a whole (the host lists nothing else with them). */
+const WHOLE_SURFACE_REASONS = new Set([
+  "update_in_progress", "move_repair_required", "console_apply_disabled", "apply_unsupported", "policy_unusable", "policy_legacy_binding", "npm_stable_check_only",
+]);
+
+/** The Apply summary line: the actual whole-surface reason ("turned off" only when the policy turned it off), else the reasons. */
+function consoleApplySummary(apply: HostUpdateReport["status"]["apply"]): string {
+  if (apply.available) return "available in Settings → Console → Updates";
+  const whole = apply.reasons.find((reason) => WHOLE_SURFACE_REASONS.has(reason.code));
+  if (whole?.code === "console_apply_disabled") return "turned off in the host's update policy";
+  if (whole !== undefined) return whole.message;
+  return apply.reasons.length > 1 ? "unavailable until the reasons above are resolved" : apply.reasons[0]?.message ?? "unavailable on this host";
+}
+
+/** A preflight refusal as the CLI shows it: its own detail, the fixed next step and the services it names with their reasons. */
+function cliBlocker(refusal: ApplyRefusal): UpdateReadinessBlocker {
+  const services = refusalServices(refusal);
+  return { code: refusal.code, message: refusal.message, remedy: PUBLIC_BLOCKERS[refusal.code].remedy, ...(services.length === 0 ? {} : { services }) };
+}
+
+/** `--json` refusals: the refusal plus its next step and named services (labels, display names, reasons). */
+function jsonRefusal(refusal: ApplyRefusal): ApplyRefusal & { readonly remedy: string; readonly serviceDetails?: UpdateReadinessBlocker["services"] } {
+  const blocker = cliBlocker(refusal);
+  return { ...refusal, remedy: blocker.remedy, ...(blocker.services === undefined ? {} : { serviceDetails: blocker.services }) };
+}
+
+/** Every blocker with its services (name, label, reason) and the next step. */
+function renderBlockers(blockers: readonly UpdateReadinessBlocker[]): string {
+  const lines: string[] = [];
+  for (const blocker of blockers) {
+    lines.push(`  - ${blocker.message}`);
+    for (const service of blocker.services ?? []) {
+      lines.push(`      ${service.displayName} (${service.label})${service.reason.length === 0 ? "" : `: ${service.reason}`}`);
+    }
+    lines.push(`      Next: ${blocker.remedy}`);
+  }
+  return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
+}
+
+/** The readiness block of `update status`: every blocker, or ready / candidate with what stays unverified. */
+function readinessLines(status: HostUpdateReport["status"], detail: HostUpdateReport["detail"]): string[] {
+  const readiness = detail.readiness;
+  if (readiness === undefined || readiness.state === "not-assessed") return [];
+  const firstMove = status.install.sourceKind === "npm-install";
+  const what = firstMove ? "the first move to the managed clone" : "`mono-agent update`";
+  const lines: string[] = [];
+  if (readiness.state === "blocked") {
+    lines.push(`Readiness: ${String(readiness.blockers.length)} blocker${readiness.blockers.length === 1 ? "" : "s"} would refuse ${what}:`);
+    lines.push(renderBlockers(readiness.blockers).replace(/\n$/u, ""));
+  } else if (readiness.state === "candidate") {
+    lines.push("Readiness: the move is a candidate — the host checks passed; it is not verified until it runs. Checked only after the clone exists:");
+  } else {
+    lines.push(`Readiness: no blocker found for ${what}; it re-checks everything when it runs.`);
+  }
+  if (!firstMove && readiness.unverified !== undefined) lines.push("  Checked only when the update runs:");
+  for (const item of readiness.unverified ?? []) lines.push(`  · ${item}`);
+  if (readiness.buildTool !== undefined) lines.push(PNPM_FORECAST_TEXT[readiness.buildTool.source](readiness.buildTool.version).replace(/\n$/u, ""));
+  if (firstMove && readiness.state === "candidate") {
+    lines.push("  If preparing the clone fails, nothing is moved and its location is freed, so the move can simply be retried.");
+  }
+  if (readiness.checkedAt !== undefined) lines.push(`  Assessed at ${readiness.checkedAt}; the assessment is read-only (no fetch, write, lock or build-tool run).`);
+  lines.push("  Readiness cannot prove future registry access, build success or a change on the host after this check.");
+  return lines;
 }
 
 /** One additive block: the last or pending apply operation recorded in the journal. */
