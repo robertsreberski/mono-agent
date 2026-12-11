@@ -97,8 +97,10 @@ mono-agent update --agent personal --console  # build the target, restart only t
   moves this host to the managed clone. Prerequisites: macOS, your logged-in
   session, git, the pnpm version the target pins (next to your Node or in
   `/opt/homebrew/bin` or `/usr/local/bin`), about 4 GiB free under your home,
-  and no `~/.mono-agent/updates/source` yet (it is never adopted or
-  replaced; move it aside first). The command pins trusted `main`, the
+  and a free `~/.mono-agent/updates/source` location. If it contains only
+  owner-private `discarded-op-*` directories from earlier moves, the
+  confirmed update relocates them; inspect and move aside any other contents
+  first. The command pins trusted `main`, the
   installed release's tag `v<installed version>` and the endpoint (the
   built-in HTTPS upstream, or the first `trustedUpstreams` entry), lists
   every refusal and starts a background updater from the npm installation's
@@ -113,17 +115,20 @@ mono-agent update --agent personal --console  # build the target, restart only t
   interrupted), then the console, onto the clone, which becomes their
   controller; services keep their folders and configuration and from now on
   run on the updater's Node. Agents that are not running and services
-  another install controls are left alone. A failure before any restart
-  changes nothing and deletes nothing: the partial checkout is renamed to
-  `source/discarded-<operation>`; remove `~/.mono-agent/updates/source`
-  before the next move. Last, it binds the update policy
+  another install controls are left alone. Last, it binds the update policy
   to the clone (keeping your trusted upstreams, registry, `autoCheck` and
   `allowConsoleApply`). The npm installation, your `PATH` and npm's global
   packages are not changed: `mono-agent` on your `PATH` stays the npm CLI,
   and the clone's guard refuses it for the moved services; use
   `node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"`.
-  A failure before any service was stopped removes the partial clone and
-  ends the move with the policy unchanged. A failure after a stop leaves the
+  If the move fails or is abandoned before any service stops, the services
+  and policy stay unchanged. The updater sets the partial clone aside under
+  `~/.mono-agent/updates/discarded/<operation>/repo` so `mono-agent update`
+  can retry. If the updater handles a failure itself, it keeps the newest
+  discard and prunes older checkouts it can prove it created. A
+  confirmed retry also relocates a legacy `source/` containing only private
+  `discarded-op-*` directories. Inspect mixed or unrecognized contents on
+  the host; the updater leaves them alone. A failure after a stop leaves the
   move *interrupted*: services already moved keep running on the clone, and
   until it is resumed nothing else can start and the update policy cannot
   be changed. Run `mono-agent update` again (no other options) to resume it

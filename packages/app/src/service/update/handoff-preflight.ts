@@ -1,4 +1,4 @@
-import { lstat, realpath, statfs } from "node:fs/promises";
+import { realpath, statfs } from "node:fs/promises";
 import process from "node:process";
 
 import { readApplyJournal } from "./apply-journal.js";
@@ -10,12 +10,13 @@ import { resolveGitExecutable } from "./git.js";
 import { HANDOFF_PLAN_SCHEMA, handoffTransferOrder, MIN_FREE_HANDOFF_BYTES } from "./handoff-plan.js";
 import type { HandoffPlan } from "./handoff-plan.js";
 import { fixtureEndpointRefusal } from "./fixture-checkout.js";
+import { classifySourceLocation, DISCARD_SPACE_HINT, reservationPaths } from "./handoff-reservation.js";
 import { handoffEndpoint, resolveHandoffTips } from "./handoff-tips.js";
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
 import { detectInstall, effectiveInstall } from "./install.js";
 import { managedClonePaths } from "./managed-clone.js";
-import { ensurePrivateUpdatesDirectory, isErrno, readUpdatePolicy, updatePaths } from "./policy.js";
+import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths } from "./policy.js";
 import type { UpdatePolicyRead } from "./policy.js";
 import type { UpdateInventory } from "./types.js";
 
@@ -107,15 +108,14 @@ export async function runHandoffPreflight(
   const hold = await readUpdateHoldRecord(paths);
   if (hold.kind !== "absent") refusals.push({ code: "apply-hold-present", message: "An earlier update apply hold is present; check `mono-agent update status`." });
 
-  // The fixed path must be free: the updater creates it exclusively and never adopts anything there.
+  // Legacy-only leftovers can be relocated, but only confirmed admission writes them.
   let home: string | undefined;
   try {
     await ensurePrivateUpdatesDirectory(paths);
     home = await realpath(env.homeDir);
-    await lstat(managedClonePaths(home).container).then(
-      () => { refusals.push(refusal("managed-clone-path-unsafe", "~/.mono-agent/updates/source already exists; the move never adopts or replaces it. Move it aside first.")); },
-      (error: unknown) => { if (!isErrno(error, "ENOENT")) refusals.push(refusal("managed-clone-path-unsafe")); },
-    );
+    if ((await classifySourceLocation(reservationPaths(home))).kind === "blocked") {
+      refusals.push(refusal("managed-clone-path-unsafe", "~/.mono-agent/updates/source is occupied or unreadable. Inspect it and move it aside first."));
+    }
   } catch {
     refusals.push(refusal("managed-clone-path-unsafe", "The update state directory is not a private directory chain."));
   }
@@ -143,7 +143,7 @@ export async function runHandoffPreflight(
       return { device: "", free: measured.bavail * measured.bsize };
     }))(paths.directory);
     if (stats.free < MIN_FREE_HANDOFF_BYTES) {
-      refusals.push({ code: "disk-space-low", message: `The home volume has ${(stats.free / 1024 ** 3).toFixed(1)} GiB free; the move needs at least 4.0 GiB.` });
+      refusals.push({ code: "disk-space-low", message: `The home volume has ${(stats.free / 1024 ** 3).toFixed(1)} GiB free; the move needs at least 4.0 GiB. ${DISCARD_SPACE_HINT}` });
     }
   } catch {
     refusals.push({ code: "disk-space-low", message: "Free disk space could not be measured." });

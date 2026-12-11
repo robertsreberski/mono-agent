@@ -7,6 +7,10 @@
 - Fix builds from source when your npm configuration uses a custom registry.
 - Show retired config settings and values together in `mono-agent validate`
   and `mono-agent config`, with a fix for each and no automatic edits.
+- Let `mono-agent update` retry a failed or abandoned first move to the
+  managed clone without clearing the checkout location by hand. Save failed
+  checkouts for inspection, prune older verified discards after a handled
+  failure, and relocate legacy-only leftovers on the next confirmed move.
 
 - Keep the agent online when upgrading with Cron or Webhook folder problems.
   Only the affected trigger waits for malformed, hard-linked, or group/world-

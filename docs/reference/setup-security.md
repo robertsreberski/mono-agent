@@ -346,15 +346,16 @@ trust model:
   installed release is that tag on trusted `main` and refuses a lower
   target version. The browser never chooses a channel, path or upstream.
 - **Private reservation.** The updater, never a request, creates
-  `~/.mono-agent/updates/source` itself (owner only) and refuses to start
-  when anything already exists there. It then creates `source/repo` the
-  same way (an exclusive `mkdir`, which never replaces anything) and clones
-  into it in place. Each directory's inode is journaled. Cleanup never
-  deletes recursively: the recorded checkout, re-proved immediately before,
-  is renamed aside to `source/discarded-<operation>`, and only a recorded
-  `source` that is still empty is removed (a non-recursive `rmdir`). A
-  directory the updater created but could not record is left in place and
-  reported.
+  `~/.mono-agent/updates/source` and `source/repo` exclusively (owner only)
+  and clones in place. Each directory's inode is journaled. If a move fails
+  or is reconciled as abandoned before stopping any service, the updater
+  re-proves its partial checkout, moves it to `updates/discarded/<operation>/repo`,
+  and removes the now-empty `source` without recursion. After a handled
+  failure, the updater keeps the newest discard and prunes only older
+  checkouts whose private records and directory identities still match. If `source` contains only private
+  `discarded-op-*` directories from the older layout, a confirmed move
+  relocates them together under `updates/discarded/` without deleting them.
+  Unrecorded, replaced, unreadable or mixed contents stay in place for inspection.
 - **Runner versus candidate.** The updater that performs the move is the
   npm installation's own packaged runner, launched from a verified closure
   exactly as an in-place update's runner is; the fetched checkout is only

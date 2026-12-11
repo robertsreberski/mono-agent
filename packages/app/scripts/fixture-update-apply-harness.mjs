@@ -264,6 +264,8 @@ function assertAllowed(allow, step) {
   if (step.kind === "launchctl") {
     const [command, ...rest] = step.args;
     if (READ_ONLY_LAUNCHCTL.has(command)) return;
+    if (command === "kill" && allow.scenario === "npm-handoff" && rest.length === 2 && rest[0] === "SIGKILL"
+      && /^gui\/\d+\//u.test(rest[1]) && rest[1].split("/").at(-1) === allow.updaterLabel) return;
     const label = rest.length === 1 ? /^gui\/\d+\/(.+)$/u.exec(rest[0])?.[1] : undefined;
     if (!(command === "bootout" && label !== undefined && allow.labels.includes(label))) {
       fail(`launchctl ${step.args.join(" ")} is outside the allowlist`);
@@ -646,6 +648,25 @@ function stepsFor(allow, uid, inputs) {
       detail: `candidate commit #1 on the fixture upstream's main (adds ${CANDIDATE_FILE}; plumbing only, inside the bare repository)`,
     },
     ...(npm && !viaConsole ? {
+      killMoveRunner: {
+        kind: "launchctl", args: ["kill", "SIGKILL", target(allow.updaterLabel)],
+        detail: "publish a fixture-only main whose build waits; prove the runner is pre-cutover, kill only this label, reconcile without harness bootout, prove the original PIDs/policy and the first discard, restore main",
+      },
+      reconcileMove: {
+        kind: "spawn", env, cwd: home, writes: [updates],
+        argv: [node, "--input-type=module", "-e", `
+          import { reconcileEndedUpdater } from ${JSON.stringify(dist("service/update/apply-updater.js"))};
+          import { makeLaunchctlRunner } from ${JSON.stringify(dist("service/launchd/launchd.js"))};
+          import { updatePaths } from ${JSON.stringify(dist("service/update/policy.js"))};
+          const outcome = await reconcileEndedUpdater({ paths: updatePaths(process.cwd()), runner: makeLaunchctlRunner(), uid: process.getuid(), now: () => new Date() });
+          console.log(JSON.stringify(outcome));
+          if (outcome.kind !== "ok") process.exitCode = 1;
+        `],
+        detail: "the updater's own locked reconciliation from a fixture-scoped process, before retrying with the npm CLI",
+      },
+      failMoveBuild: {
+        kind: "validate", detail: "publish a fixture-only main with a build that exits 42; run update, prove the original PIDs/policy and that the runner retained only the newest discard, restore main and retry without removing anything",
+      },
       moveOffer: {
         kind: "spawn", env, cwd: home, writes: [updates],
         argv: [node, cli, "update", "status", "--json"],
@@ -675,7 +696,8 @@ function stepsFor(allow, uid, inputs) {
         effects: [
           `preflight (read-only): the strict inventory with the npm CLI (cohort: the running agent and the console; the stopped agent planned not-running), ls-remote ${allow.upstream} for main and refs/tags/${releaseTag}; write ${join(updates, ".apply.lock")}, ${join(updates, "apply-journal.json")} (with the move record), ${join(updates, "apply-updater.plist")}`,
           `materialize the runner closure from the NPM install's packaged CLI under ${join(home, ".mono-agent", "runtimes")}; launchctl bootstrap gui/${String(uid)} ${join(updates, "apply-updater.plist")} (${allow.updaterLabel})`,
-          `updater, before any stop: create ${join(updates, "source")} (exclusive, 0700) and ${join(updates, "source", ".scratch-<operation>")}; git init, fetch main and ${releaseTag} from ${allow.upstream} (re-verified against the pins), checkout main at the pin; claim and rename to ${allow.clone.repo}; pnpm install --frozen-lockfile (store ${fixtureStore}), pnpm run build, attest`,
+          `updater, before any stop: create ${join(updates, "source")} and ${allow.clone.repo} exclusively (0700); git init, fetch main and ${releaseTag} from ${allow.upstream} (re-verified against the pins), checkout main at the pin; pnpm install --frozen-lockfile (store ${fixtureStore}), pnpm run build, attest`,
+          `on proved failure before cutover: move the partial checkout to ${join(updates, "discarded", "<operation>", "repo")}, remove the now-empty source, prune only older receipt-proven discards`,
           `updater transfer: stage the clone's closure; launchctl bootout ${target(allow.helperLabel)} + ${target(allow.agentLabel)} (busy turn interrupted), rewrite both agent plists with the clone's CLI as controller, bootstrap; then bootout ${target(allow.webMaintenanceLabel)} + ${target(allow.webLabel)}, rewrite + bootstrap both console plists (service record controller = the clone's CLI); ${allow.stoppedAgent.label} is not touched`,
           `updater commit: ${join(updates, "policy.json")} bound to the managed clone (keeps trustedUpstreams, allowConsoleApply, autoCheck); journal terminal`,
         ],
@@ -957,6 +979,7 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
       pid: pid === undefined ? undefined : Number(pid),
       jobState: /^\tstate = (.+)$/mu.exec(printed.stdout)?.[1],
       lastExit: /^\tlast exit code = (.+)$/mu.exec(printed.stdout)?.[1],
+      lastSignal: /^\tlast terminating signal = (.+)$/mu.exec(printed.stdout)?.[1],
     };
   };
   // Same form as the runner's process-incarnation start id (UTC `ps lstart`).
@@ -1663,6 +1686,93 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
         };
         const problems = offered.code === 0 && parsed !== undefined ? evaluateMoveOffer({ offer: parsed, candidate: candidate1 }) : [`update status --json exited ${String(offered.code)}`];
         transcript.failures.push(...problems.map((problem) => `offer: ${problem}`));
+      });
+    }
+
+    if (npm && !viaConsole) {
+      const discardRoot = join(paths.directory, "discarded");
+      const source = dirname(allow.clone.repo);
+      const buildReady = ".fixture-build-ready";
+      const originalPolicy = readFileSync(paths.policyPath);
+      const priorPids = { agent: oldAgent.pid, web: oldWeb.pid };
+      const priorStarts = { agent: await startIdentity(oldAgent.pid), web: await startIdentity(oldWeb.pid) };
+      const withFaultyTarget = async (label, script, run) => {
+        assertAllowed(allow, steps.candidate1);
+        const indexEnv = { GIT_INDEX_FILE: join(home, ".candidate-index") };
+        const good = candidate1.commit;
+        const manifest = JSON.parse(await gitOut(allow.upstream, ["show", `${good}:package.json`]));
+        manifest.scripts.build = script;
+        await gitOut(allow.upstream, ["read-tree", good], indexEnv);
+        const blob = await gitOut(allow.upstream, ["hash-object", "-w", "--stdin"], indexEnv, `${JSON.stringify(manifest, null, 2)}\n`);
+        await gitOut(allow.upstream, ["update-index", "--cacheinfo", `100644,${blob},package.json`], indexEnv);
+        const tree = await gitOut(allow.upstream, ["write-tree"], indexEnv);
+        const fault = await gitOut(allow.upstream, ["commit-tree", tree, "-p", good, "-m", `test: fixture ${label}`], indexEnv);
+        rmSync(indexEnv.GIT_INDEX_FILE, { force: true });
+        await gitOut(allow.upstream, ["update-ref", "refs/heads/main", fault, good]);
+        try { return await run(fault); }
+        finally { await gitOut(allow.upstream, ["update-ref", "refs/heads/main", good, fault]); }
+      };
+      const verifyUntouched = async (result, journal, fault, outcome) => {
+        const pids = { agent: (await probe({ op: "agent", label: allow.agentLabel })).pid, web: (await printLabel(allow.webLabel)).pid };
+        const starts = { agent: await startIdentity(pids.agent), web: await startIdentity(pids.web) };
+        const policyUnchanged = originalPolicy.equals(readFileSync(paths.policyPath));
+        const discards = existsSync(discardRoot) ? readdirSync(discardRoot) : [];
+        const sourceFree = !existsSync(source);
+        const aside = journal === undefined ? undefined : join(discardRoot, journal.operationId, "repo");
+        const head = aside !== undefined && existsSync(aside) ? await gitOut(aside, ["rev-parse", "HEAD"]) : undefined;
+        if (result.code !== 1 || journal?.state !== "terminal" || journal.outcome?.result !== outcome || journal.target?.commit !== fault
+          || journal.services.length !== 0 || !sourceFree || head !== fault || discards.join() !== journal.operationId || !policyUnchanged
+          || pids.agent !== priorPids.agent || pids.web !== priorPids.web || starts.agent !== priorStarts.agent || starts.web !== priorStarts.web) {
+          throw new Error(`unexpected ${outcome} handoff evidence: ${JSON.stringify({ code: result.code, outcome: journal?.outcome, pids, starts, policyUnchanged, sourceFree, discards, head })}`);
+        }
+        return { exitCode: result.code, output: tail(result), journal, pids, starts, policyUnchanged, sourceFree, discards, head };
+      };
+      transcript.preCutover = { priorPids, priorStarts };
+      await timed("killed pre-cutover updater", async () => {
+        // Bounded wait: no writes after the marker. Exit the build even if the
+        // runner's isolated child group outlives the injected SIGKILL.
+        const stall = `const fs=require('node:fs');const j=JSON.parse(fs.readFileSync(require('node:path').join(process.env.HOME,'.mono-agent','updates','apply-journal.json'),'utf8'));fs.writeFileSync('${buildReady}','');const t=setInterval(()=>{try{process.kill(j.updater.pid,0)}catch{process.exit(0)}},100);setTimeout(()=>process.exit(41),120000);`;
+        await withFaultyTarget("killed handoff runner", `node -e \"${stall}\"`, async (fault) => {
+          let earlyExit;
+          const following = spawnStep(steps.update1, { timeoutMs: 180_000 }).then((result) => { earlyExit = result; return result; });
+          const deadline = Date.now() + 150_000;
+          while (!existsSync(join(allow.clone.repo, buildReady))) {
+            if (earlyExit !== undefined) throw new Error(`the move exited before the injected build: ${tail(earlyExit).join(" | ")}`);
+            if (Date.now() >= deadline) throw new Error("the next move did not enter its pre-cutover build");
+            await new Promise((resolvePromise) => { setTimeout(resolvePromise, 250); });
+          }
+          const running = await journalNow();
+          const updater = await printLabel(allow.updaterLabel);
+          if (running?.state !== "running" || running.handoff?.progress.stage !== "published" || running.target?.commit !== fault
+            || updater.pid === undefined || running.updater.pid !== updater.pid || running.services.length !== 0) {
+            throw new Error("could not prove the fixture updater was live and still pre-cutover");
+          }
+          must(await launchctl(steps.killMoveRunner.args), "launchctl kill fixture updater");
+          const until = Date.now() + 15_000;
+          let ended;
+          do {
+            ended = await printLabel(allow.updaterLabel);
+            if (ended.state === "absent" || (ended.state === "loaded" && ended.pid === undefined && ended.jobState === "not running")) break;
+            if (Date.now() >= until) throw new Error("the killed fixture updater did not end");
+            await new Promise((resolvePromise) => { setTimeout(resolvePromise, 100); });
+          } while (true);
+          if (await startIdentity(updater.pid) === running.updater.processStartedAt) throw new Error("the injected SIGKILL did not end the updater");
+          const reconciled = must(await spawnStep(steps.reconcileMove, { timeoutMs: 30_000 }), "reconcile the killed move");
+          const result = await following;
+          const journal = await journalNow();
+          transcript.preCutover.abandoned = { updater, ended, reconciliation: tail(reconciled),
+            ...await verifyUntouched(result, journal, fault, "abandoned") };
+        });
+      });
+      await timed("failed managed clone build", async () => {
+        await withFaultyTarget("failed handoff build", 'node -e "process.exit(42)"', async (fault) => {
+          const result = await spawnStep(steps.update1, { timeoutMs: 180_000 });
+          const journal = await journalNow();
+          transcript.preCutover.failed = await verifyUntouched(result, journal, fault, "failed");
+          if (!journal.phases.some((phase) => phase.name === "handoff:failed" && phase.detail?.includes("pnpm run build exited 42"))) {
+            throw new Error("the move did not fail at the injected build step");
+          }
+        });
       });
     }
 

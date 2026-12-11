@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -11,7 +11,7 @@ import type { ApplyJournal } from "../service/update/apply-journal.js";
 import { admitUpdaterJob, mutateApplyJournalLocked, reconcileEndedUpdater, UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
 import { HANDOFF_PLAN_SCHEMA, handoffRevision } from "../service/update/handoff-plan.js";
 import type { HandoffPlan, HandoffProgress } from "../service/update/handoff-plan.js";
-import { claimRepo, claimSourceContainer, identityOf, reservationPaths } from "../service/update/handoff-reservation.js";
+import { claimRepo, claimSourceContainer, identityOf, reservationPaths, retireReservation } from "../service/update/handoff-reservation.js";
 import { commitHandoff } from "../service/update/handoff-commit.js";
 import { runHandoff } from "../service/update/handoff-run.js";
 import type { HandoffRunDeps } from "../service/update/handoff-run.js";
@@ -70,7 +70,7 @@ async function host(): Promise<Host> {
 
 function journalFor(plan: HandoffPlan, progress: HandoffProgress, state: ApplyJournal["state"] = "running"): ApplyJournal {
   return {
-    schema: APPLY_JOURNAL_SCHEMA, operationId: OP, checkoutPath: plan.clone.repo,
+    schema: APPLY_JOURNAL_SCHEMA, operationId: plan.operationId, checkoutPath: plan.clone.repo,
     target: { channel: "nightly", commit: plan.pins.mainCommit }, handoff: { plan, progress, runner: RUNNER },
     state, createdAt: AT, updatedAt: AT, phases: [{ name: "submitting", at: AT }, ...(state === "running" ? [{ name: "running" as const, at: AT }] : [])],
     services: [], updater: state === "running" ? { label: UPDATER_LAUNCHD_LABEL, pid: 4242, processStartedAt: "start-1" } : { label: UPDATER_LAUNCHD_LABEL },
@@ -172,17 +172,17 @@ describe("first move to the managed clone — happy path and commit", () => {
   });
 });
 
-/** A pre-stop failure renames the recorded checkout aside inside source/ (nothing deleted) and tells the owner to remove source/. */
+/** A pre-stop failure frees source and preserves the partial checkout. */
 function expectSetAside(h: { readonly f: { readonly home: string }; readonly plan: HandoffPlan }, journal: ApplyJournal): void {
-  const source = join(h.f.home, ".mono-agent", "updates", "source");
-  expect(existsSync(h.plan.clone.repo)).toBe(false);
-  expect(existsSync(join(source, `discarded-${h.plan.operationId}`))).toBe(true);
+  const paths = reservationPaths(h.f.home);
+  expect(existsSync(paths.source)).toBe(false);
+  expect(existsSync(join(paths.discarded, h.plan.operationId, "repo"))).toBe(true);
   expect(journal.outcome?.detail).toContain("moved aside");
-  expect(journal.outcome?.detail).toContain(`Remove ${source}`);
+  expect(journal.outcome?.detail).toContain("Retry the move");
 }
 
 describe("first move — failures before any stop end it with nothing changed", () => {
-  it("sets its own clone aside (deleting nothing) when the build fails, keeping the npm policy", async () => {
+  it("sets its own clone aside when the build fails, then prunes it after the next failure", async () => {
     const h = await host();
     const paths = updatePaths(h.f.home);
     await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
@@ -192,6 +192,14 @@ describe("first move — failures before any stop end it with nothing changed", 
     expect(final).toMatchObject({ state: "terminal", outcome: { result: "failed", detail: expect.stringContaining("before any service was stopped") } });
     expect(final.phases.some((phase) => phase.name === "handoff:failed" && phase.detail?.startsWith("build-failed:"))).toBe(true);
     expectSetAside(h, final);
+    const next = { ...h.plan, operationId: "op-abcdef0123456789" };
+    await writeApplyJournal(paths, journalFor(next, { stage: "admitted", attempt: 1 }));
+    const failedAgain = await runHandoff(deps({ ...h, plan: next }, {
+      fail: "build",
+      mutate: async (change) => await mutateApplyJournalLocked(paths, next.operationId, change),
+    }));
+    expectSetAside({ ...h, plan: next }, failedAgain);
+    expect(readdirSync(reservationPaths(h.f.home).discarded)).toEqual([next.operationId]);
     expect(await readUpdatePolicy(paths)).toMatchObject({ kind: "valid", policy: { sourceKind: "npm-install" } });
   });
 
@@ -253,7 +261,7 @@ describe("first move — a failure never undoes a durable commit, and an unreada
         if (argv.includes("build")) writeFileSync(join(paths.directory, "apply-journal.json"), "{ not json", { mode: 0o600 });
         return await failing(argv, options);
       },
-    }))).rejects.toThrow(/could not be read, so nothing was cleaned up/u);
+    }))).rejects.toThrow(/could not be proved, so nothing was cleaned up/u);
     expect(existsSync(join(h.plan.clone.repo, ".git"))).toBe(true);
   });
 });
@@ -382,7 +390,7 @@ describe("first move — crash recovery by the reconciler (launchd proves the at
     await writeApplyJournal(paths, journalFor(h.plan, { stage: "admitted", attempt: 1 }));
     expect(await reconcileEndedUpdater({ paths, runner: launchd, uid: 501, now: () => new Date(AT) })).toEqual({ kind: "ok" });
     expect(await readApplyJournal(paths)).toMatchObject({ kind: "valid", journal: { state: "terminal", outcome: {
-      result: "abandoned", detail: expect.stringMatching(/did not record creating it/u) } } });
+      result: "abandoned", detail: expect.stringMatching(/did not record creating the managed checkout location/u) } } });
     expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(true);
   });
 
@@ -397,6 +405,20 @@ describe("first move — crash recovery by the reconciler (launchd proves the at
     if (stage === "source") expect(existsSync(join(h.f.home, ".mono-agent", "updates", "source"))).toBe(false);
     else expectSetAside(h, (read as { journal: ApplyJournal }).journal);
     expect(await readUpdatePolicy(paths)).toMatchObject({ policy: { sourceKind: "npm-install" } });
+  });
+
+  it("reconciles an abandoned reservation without pruning an older discard from the console/CLI process", async () => {
+    const h = await host();
+    const reservation = reservationPaths(h.f.home);
+    const older = "op-earlier-failure";
+    const prior = await crashedAt(h, "published");
+    expect(await retireReservation(reservation, prior.reservation, older)).toMatchObject({ kind: "set-aside" });
+    await writeApplyJournal(reservation.state, journalFor(h.plan, await crashedAt(h, "published")));
+    expect(await reconcileEndedUpdater({ paths: reservation.state, runner: launchd, uid: 501, now: () => new Date(AT) })).toEqual({ kind: "ok" });
+    expect(existsSync(reservation.source)).toBe(false);
+    for (const id of [older, OP]) {
+      expect(readFileSync(join(reservation.discarded, id, "repo", "README.md"), "utf8")).toBe("fetched\n");
+    }
   });
 
   it("keeps a move resumable after a crash around the first stop", async () => {

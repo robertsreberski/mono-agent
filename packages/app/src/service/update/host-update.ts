@@ -16,6 +16,7 @@ import { scrubCredentials } from "./diagnostic-scrub.js";
 import { fixtureCheckoutRefusal, fixtureEndpointRefusal } from "./fixture-checkout.js";
 import { isProvenEnded, probeLaunchdLabelStrict, UPDATER_LAUNCHD_LABEL } from "./apply-updater.js";
 import { endedMoveDisposition } from "./handoff-commit.js";
+import { canRetireSource, classifySourceLocation, reservationPaths } from "./handoff-reservation.js";
 import { handoffRevision } from "./handoff-plan.js";
 import { handoffEndpoint } from "./handoff-tips.js";
 import { createGitRunner, gitChildEnvironment, resolveGitExecutable } from "./git.js";
@@ -308,6 +309,8 @@ function applyAvailability(status: Omit<HostUpdateStatus, "apply">, now: Date, p
   return { available: true, reasons: [], mode: "update" };
 }
 
+type MoveStatus = PendingMove | { readonly state: "abandonable" };
+
 interface PendingMove {
   /** `resumable` also for an attempt launchd proves ended without recording it (a killed runner). */
   readonly state: "submitting" | "running" | "resumable";
@@ -323,7 +326,7 @@ interface PendingMove {
  * install that started it, or the clone it is creating (whose console may
  * already be serving). Journal, policy and one read-only launchd probe.
  */
-async function pendingMoveFor(env: HostUpdateEnvironment, paths: UpdatePaths, install: DetectedInstall, policy: UpdatePolicyRead): Promise<PendingMove | undefined> {
+async function pendingMoveFor(env: HostUpdateEnvironment, paths: UpdatePaths, install: DetectedInstall, policy: UpdatePolicyRead): Promise<MoveStatus | undefined> {
   const read = await readApplyJournal(paths);
   if (read.kind !== "valid" || read.journal.handoff === undefined || read.journal.state === "terminal") return undefined;
   const journal = read.journal;
@@ -338,7 +341,10 @@ async function pendingMoveFor(env: HostUpdateEnvironment, paths: UpdatePaths, in
     const probe = await probeLaunchdLabelStrict(async (args) => await env.launchctl(args), UPDATER_LAUNCHD_LABEL, env.uid);
     const ended = probe.state === "absent" || (probe.state === "loaded" && isProvenEnded(probe));
     if (ended) {
-      if (endedMoveDisposition(journal) === "abandon") return undefined;
+      if (endedMoveDisposition(journal) === "abandon") {
+        const reservation = reservationPaths(await realpath(env.homeDir).catch(() => env.homeDir));
+        return await canRetireSource(reservation, journal.handoff!.progress.reservation, journal.operationId) ? { state: "abandonable" } : undefined;
+      }
       state = "resumable";
     }
   }
@@ -424,9 +430,11 @@ export async function readHostUpdateStatus(
     allowConsoleApply,
     autoCheck: autoCheckEnabled(enrollment),
   };
-  const pendingMove = await pendingMoveFor(env, paths, install, policyRead);
-  // An npm host on nightly with no unfinished move: a leftover `source/` (an earlier failed attempt) blocks every move.
-  const moveBlockedBy = pendingMove === undefined && install.kind === "npm-install" && enrollment.channel === "nightly"
+  const move = await pendingMoveFor(env, paths, install, policyRead);
+  const pendingMove = move?.state === "abandonable" ? undefined : move;
+  // An ended pre-cutover move may be reconciled by confirmed apply; legacy-only
+  // occupancy likewise doesn't block an offer. Status never moves either.
+  const moveBlockedBy = move === undefined && install.kind === "npm-install" && enrollment.channel === "nightly"
     ? await occupiedCloneLocation(env.homeDir, paths) : undefined;
   return {
     status: { ...status, apply: applyAvailability(status, now, pendingMove, moveBlockedBy !== undefined) },
@@ -915,8 +923,9 @@ export async function changeUpdatePolicy(
  * where it came from.
  */
 async function occupiedCloneLocation(homeDir: string, paths: UpdatePaths): Promise<{ readonly path: string; readonly earlierMove?: string } | undefined> {
-  if (!await managedCloneContainerExists(homeDir)) return undefined;
-  const path = managedClonePaths(await realpath(homeDir).catch(() => homeDir)).container;
+  const reservation = reservationPaths(await realpath(homeDir).catch(() => homeDir));
+  if ((await classifySourceLocation(reservation)).kind !== "blocked") return undefined;
+  const path = reservation.source;
   const read = await readApplyJournal(paths).catch(() => undefined);
   const move = read?.kind === "valid" && read.journal.handoff !== undefined && read.journal.state === "terminal" ? read.journal : undefined;
   const recorded = move?.handoff?.progress.reservation?.source;

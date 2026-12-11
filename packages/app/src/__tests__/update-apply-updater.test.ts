@@ -22,6 +22,7 @@ import {
   authenticateUpdaterRunner,
   buildUpdaterPlistXml,
   buildUpdaterProgramArguments,
+  isProvenEnded,
   mutateApplyJournalLocked,
   probeLaunchdLabelStrict,
   reconcileEndedUpdater,
@@ -33,8 +34,12 @@ import { managedWebPaths } from "../service/web/web-maintenance-paths.js";
 import { buildWebLaunchdProgramArguments, WEB_LAUNCHD_LABEL } from "../service/launchd/launchd.js";
 import { installedLauncherFixture } from "./fixtures/installed-launcher.js";
 import type { WebReplacementDeps } from "../service/update/apply-runner.js";
-import { updatePaths } from "../service/update/policy.js";
+import { ensurePrivateUpdatesDirectory, updatePaths, writeUpdatePolicyLocked } from "../service/update/policy.js";
 import type { UpdatePaths } from "../service/update/policy.js";
+import { HANDOFF_PLAN_SCHEMA } from "../service/update/handoff-plan.js";
+import type { HandoffPlan } from "../service/update/handoff-plan.js";
+import { reservationPaths } from "../service/update/handoff-reservation.js";
+import { managedClonePaths } from "../service/update/managed-clone.js";
 import { renderApplyOperation } from "../cli/commands/update-command.js";
 
 const LAUNCH = { nodePath: "/opt/example/node", entryPath: "/opt/example/dist/update-apply-runner-entry.js", launchProof: "cHJvb2Y" };
@@ -83,6 +88,17 @@ function fakeLaunchctl(script: { print: () => { code: number; stdout: string; st
   };
   return { runner, calls };
 }
+
+// Termination lines from the real macOS `launchctl print` capture named
+// killedPrintOutput in DataDog/datadog-agent's launchd_test.go; fixture label/path substituted.
+// https://github.com/DataDog/datadog-agent/blob/main/pkg/fleet/installer/packages/launchd/launchd_test.go
+const SIGNAL_EXIT = `gui/501/${UPDATER_LAUNCHD_LABEL} = {
+\tactive count = 0
+\tstate = not running
+\truns = 1
+\tlast terminating signal = Killed: 9
+}
+`;
 
 const PLAN = {
   schema: "mono-agent.update-apply-plan.v1" as const, operationId: "op-0123456789", checkoutPath: "/home/example/checkout",
@@ -214,7 +230,15 @@ describe("admission", () => {
     expect(after.kind === "valid" && after.journal.operationId).toBe("op-0123456789");
   });
 
-  it("reconciles an ended updater before a new update's preflight, and keeps a live one pending", async () => {
+  it("requires a numeric termination signal and no live PID to prove a signal-ended job", () => {
+    expect(isProvenEnded({ state: "loaded", output: SIGNAL_EXIT })).toBe(true);
+    expect(isProvenEnded({ state: "loaded", output: SIGNAL_EXIT, pid: 4242 })).toBe(false);
+    expect(isProvenEnded({ state: "loaded", output: SIGNAL_EXIT.replace("not running", "running") })).toBe(false);
+    expect(isProvenEnded({ state: "loaded", output: SIGNAL_EXIT.replace("Killed: 9", "(never exited)") })).toBe(false);
+    expect(isProvenEnded({ state: "loaded", output: SIGNAL_EXIT.replace("\tlast terminating", "\tlast exit code = (never exited)\n\tlast terminating") })).toBe(true);
+  });
+
+  it.each(["exit code", "signal"])("reconciles an ended updater (%s) before preflight, and keeps a live one pending", async (proof) => {
     const paths = await freshPaths();
     const running = journal({
       operationId: "op-dead-000002", state: "running",
@@ -227,9 +251,10 @@ describe("admission", () => {
     const live = fakeLaunchctl({ print: () => ({ code: 0, stdout: "\tstate = running\n\tpid = 4242\n", stderr: "" }) });
     expect(await reconcileEndedUpdater({ paths, runner: live.runner, uid: 501, now: () => AT, lockWaitMs: 200 })).toMatchObject({ kind: "refused", reason: "pending-operation" });
     expect((await readUpdateHoldRecord(paths)).kind).toBe("valid");
-    // launchd proves it ended (listed, not running, numeric last exit code): abandoned, hold cleared, job removed.
+    // launchd proves it ended: abandoned, hold cleared, job removed by production reconciliation.
     let removed = false;
-    const ended = fakeLaunchctl({ print: () => (removed ? ABSENT : { code: 0, stdout: "\tstate = not running\n\tlast exit code = 1\n", stderr: "" }) });
+    const output = proof === "signal" ? SIGNAL_EXIT : "\tstate = not running\n\tlast exit code = 1\n";
+    const ended = fakeLaunchctl({ print: () => (removed ? ABSENT : { code: 0, stdout: output, stderr: "" }) });
     const runner: LaunchctlRunner = async (args) => { if (args[0] === "bootout") removed = true; return await ended.runner(args); };
     expect(await reconcileEndedUpdater({ paths, runner, uid: 501, now: () => AT, lockWaitMs: 200 })).toEqual({ kind: "ok" });
     const after = await readApplyJournal(paths);
@@ -975,6 +1000,43 @@ describe("runner log", () => {
     expect(renderApplyOperation({ state: "terminal", operationId: "op-0123456789", result: "failed", lastPhase: "terminal", updatedAt: AT.toISOString(), services: [] })).toContain(hint);
     expect(renderApplyOperation({ state: "terminal", operationId: "op-0123456789", result: "succeeded", lastPhase: "terminal", updatedAt: AT.toISOString(), services: [] })).not.toContain(hint);
     expect(renderApplyOperation({ state: "running", operationId: "op-0123456789", lastPhase: "running", updatedAt: AT.toISOString(), services: [] })).not.toContain(hint);
+  });
+});
+
+describe("first move admission", () => {
+  it.each([false, true])("rechecks the legacy layout under the apply lock (mixed: %s)", async (mixed) => {
+    const paths = await freshPaths();
+    const reservation = reservationPaths(paths.home);
+    const packageRoot = "/opt/example/lib/node_modules/@mono-agent/app";
+    await ensurePrivateUpdatesDirectory(paths);
+    await writeUpdatePolicyLocked(paths, {
+      schema: "mono-agent.update-policy.v2", sourceKind: "npm-install", packageRoot,
+      channel: "nightly", allowConsoleApply: true, trustedUpstreams: ["https://example.com/mono-agent.git"], updatedAt: AT.toISOString(),
+    });
+    const legacy = "discarded-op-0123456789";
+    await mkdir(join(reservation.source, legacy), { recursive: true, mode: 0o700 });
+    await writeFile(join(reservation.source, legacy, "proof.txt"), "keep this");
+    if (mixed) await writeFile(join(reservation.source, "owner-notes.txt"), "keep this too");
+    const managed = managedClonePaths(paths.home);
+    const handoff: HandoffPlan = {
+      schema: HANDOFF_PLAN_SCHEMA, operationId: "op-9876543210", clone: { repo: managed.repo, cliPath: managed.cliPath, packageRoot: managed.packageRoot },
+      npm: { packageRoot, cliPath: `${packageRoot}/dist/cli.js`, version: "0.28.0" },
+      pins: { endpoint: "https://example.com/mono-agent.git", installedVersion: "0.28.0", tagObject: "b".repeat(40), tagCommit: "a".repeat(40), mainCommit: "c".repeat(40) },
+      tools: { node: LAUNCH.nodePath, git: "/usr/bin/git" }, cohort: [], managedElsewhere: [], notRunning: [],
+    };
+    const { runner, calls } = fakeLaunchctl({ print: () => ABSENT });
+    const result = await admitUpdaterJob({ paths, runner, uid: 501, now: () => AT, policyLocked: true,
+      operationId: handoff.operationId, checkoutPath: managed.repo, launch: LAUNCH, handoff });
+    if (mixed) {
+      expect(result).toMatchObject({ kind: "refused", reason: "managed-clone-path-unsafe" });
+      expect(calls.some(([command]) => command === "bootstrap")).toBe(false);
+      expect(await readFile(join(reservation.source, legacy, "proof.txt"), "utf8")).toBe("keep this");
+    } else {
+      expect(result).toMatchObject({ kind: "submitted" });
+      await expect(stat(reservation.source)).rejects.toMatchObject({ code: "ENOENT" });
+      const [group] = await readdir(reservation.discarded);
+      expect(await readFile(join(reservation.discarded, group!, "source", legacy, "proof.txt"), "utf8")).toBe("keep this");
+    }
   });
 });
 
