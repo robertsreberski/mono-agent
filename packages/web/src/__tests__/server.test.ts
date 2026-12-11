@@ -2648,6 +2648,38 @@ describe("web HTTP server", () => {
     }
   });
 
+  it("keeps large settled tool payloads out of parts_json and fails loudly when a body is lost", async () => {
+    const { baseUrl, root } = await start({ fetchImpl: toolHeavyAgentFetch() });
+    const threadId = await createThread(baseUrl, "agent-one");
+    const detail = await settleTurn(baseUrl, threadId, "go");
+    const message = wireMessages(detail).at(-1);
+    if (message === undefined) throw new Error("Expected an assistant message.");
+    const state = new DatabaseSync(join(root, "state", "state.sqlite"));
+    const row = state.prepare("SELECT parts_json FROM messages WHERE id = ?").get(message.id) as { parts_json: string };
+    const refs = state.prepare("SELECT digest FROM tool_payload_refs WHERE message_id = ?").all(message.id) as Array<{ digest: string }>;
+    state.close();
+    // One shared 20 KB body for three calls; the row keeps only previews.
+    expect(row.parts_json).toContain("$monoToolPayload");
+    expect(row.parts_json.length).toBeLessThan(3 * 20 * 1_024);
+    expect(refs).toHaveLength(1);
+
+    const whole = await json(await fetch(`${baseUrl}/api/v1/threads/${threadId}?full=1`));
+    const wholeCall = wireMessages(whole).at(-1)?.parts.find((part) => part.type === "tool-call");
+    expect(wholeCall).toMatchObject({ result: "R".repeat(20 * 1_024) });
+
+    const payloads = new DatabaseSync(join(root, "state", "tool-payloads.sqlite"));
+    payloads.prepare("DELETE FROM payloads").run();
+    payloads.close();
+    const lost = await fetch(`${baseUrl}/api/v1/threads/${threadId}/messages/${message.id}/tool-calls/call-1`);
+    expect(lost.status).toBe(500);
+    expect(await json(lost)).toMatchObject({ error: { code: "tool_payload_unavailable" } });
+    const lostFull = await fetch(`${baseUrl}/api/v1/threads/${threadId}?full=1`);
+    expect(lostFull.status).toBe(500);
+    // A preview read needs no body at all.
+    const preview = await fetch(`${baseUrl}/api/v1/threads/${threadId}`);
+    expect(preview.status).toBe(200);
+  });
+
   it("round-trips transcript markers over HTTP and two SSE connections with one-row paging", async () => {
     let time = Date.parse("2026-09-16T08:00:00Z");
     const dispatches: Record<string, unknown>[] = [];

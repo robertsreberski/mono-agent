@@ -903,7 +903,14 @@ describe("WebStore", () => {
     corrupt.prepare("UPDATE messages SET parts_json = ? WHERE id = ?")
       .run(JSON.stringify(parts), detail.messages.at(-1)!.id);
     corrupt.close();
-    await expect(WebStore.open({ stateDir })).rejects.toMatchObject({ code: "storage_corrupt" });
+    // Startup only checks JSON and array shape (bounded); the part-shape
+    // violation is refused when the message is read.
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      expect(() => reopened.getMessage(detail.messages.at(-1)!.id)).toThrow(expect.objectContaining({ code: "storage_corrupt" }));
+    } finally {
+      reopened.close();
+    }
   });
 
   it("allocates deterministic collision-free IDs across existing, omitted, sparse, invalid, and reopened parts", async () => {
