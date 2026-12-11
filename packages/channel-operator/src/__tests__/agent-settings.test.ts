@@ -211,6 +211,9 @@ it("parses Scheduled jobs rows, projection and effects strictly", async () => {
   const partial = { ...snapshot, cron: { ...snapshot.cron, partial: true } };
   expect(parseSettingsV2Snapshot(partial)).toEqual(partial);
   expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, partial: false } })).toThrow();
+  const runOnlyPartial = { ...snapshot, cron: { ...snapshot.cron, runOnlyPartial: true } };
+  expect(parseSettingsV2Snapshot(runOnlyPartial)).toEqual(runOnlyPartial);
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, runOnlyPartial: false } })).toThrow();
   expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, runOnly: ["folder", "folder"] } })).toThrow();
   expect(() => parseSettingsV2Snapshot({ ...snapshot, cron: { ...snapshot.cron, runOnly: ["shell"] } })).toThrow();
   const schedule = (name: string) => ({ name, before: { expression: "0 7 * * *", timezone: "UTC" }, after: { expression: "30 6 * * *", timezone: "Europe/Rome" } });

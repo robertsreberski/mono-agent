@@ -611,7 +611,10 @@ start loads, including a config list too long to edit here, with "· N more in
 this run only" beside it. Both figures are the saved jobs each start's own
 loader accepts; a drafted job counts once saved. When a total can't be verified
 (an unreadable saved environment, list or folder, a list that start's loader
-would refuse, or a job the console doesn't list), no number is shown. Every edit, and a
+would refuse, a folder that changed while it was read, or a job the console
+doesn't list), no number is shown. The run-only figure is also left out when
+this shell loads a list not marked This run only (a blank override of the saved
+environment list falls through to the config list). Every edit, and a
 change of the primary model, is fully validated for each distinct start, and
 one either would reject is refused, naming that start and why: too many jobs
 with its folder's jobs added, two jobs sharing an ID, a job its loader rejects,

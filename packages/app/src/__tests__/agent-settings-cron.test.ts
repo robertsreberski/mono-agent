@@ -26,6 +26,16 @@ vi.mock("../providers/model-effort-capabilities.js", async (original) => {
       : capability.sol !== undefined ? { reasoning: true, reasoningMode: "effort", effortLevels: JSON.stringify(args[0]).includes("sol") ? [...capability.sol] : ["low"] } as ReturnType<typeof actual.resolveAdvertisedModelEffort>
       : actual.resolveAdvertisedModelEffort(...args) };
 });
+// The count's loader check, observable: a test may change the folder after the projection read it.
+const capture = vi.hoisted(() => ({ before: undefined as (() => Promise<void>) | undefined }));
+vi.mock("../setup/config-candidate-validation.js", async (original) => {
+  const actual = await original<typeof import("../setup/config-candidate-validation.js")>();
+  return { ...actual, captureCandidateTriggerInputs: async (...args: Parameters<typeof actual.captureCandidateTriggerInputs>) => {
+    const before = capture.before; capture.before = undefined;
+    await before?.();
+    return actual.captureCandidateTriggerInputs(...args);
+  } };
+});
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((cwd) => rm(cwd, { force: true, recursive: true }))); });
 
@@ -149,7 +159,39 @@ describe("Scheduled jobs in Capabilities", () => {
     const fine = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_DIR: "shell-jobs" }, durable: {},
       folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
     await mkdir(join(fine.cwd, "cron"), { mode: 0o700 });
-    expect((await fine.read()).cron?.partial).toBeUndefined();
+    expect((await fine.read()).cron).not.toHaveProperty("partial");
+    expect((await fine.read()).cron).not.toHaveProperty("runOnlyPartial");
+    // A folder job added after the projection read the folder, before the loader check: not counted.
+    const digest = "---\nexpression: 0 9 * * 1\n---\nDigest";
+    const moving = await fixture({ cron: { jobs: [brief] }, folder: { "weekly-digest.md": digest } });
+    expect((await moving.read()).cron).not.toHaveProperty("partial");
+    capture.before = () => writeFile(join(moving.cwd, "cron", "harbor-sweep.md"), digest, { mode: 0o600 });
+    const raced = (await moving.read()).cron;
+    expect(capture.before).toBeUndefined();
+    expect(raced).toMatchObject({ rows: [{ id: "weekly-digest" }], partial: true });
+    expect(raced?.rows).toHaveLength(1);
+    expect((await moving.read()).cron).toMatchObject({ rows: [{ id: "harbor-sweep" }, { id: "weekly-digest" }] });
+    expect((await moving.read()).cron).not.toHaveProperty("partial");
+  });
+
+  it("gives no run-only figure when this shell loads a list it does not show as run-only", async () => {
+    // The managed start uses its saved environment list; a blank override in this shell falls
+    // through to the saved config list, and its own folder adds a job. Only the folder job is run-only.
+    const blank = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: "", MONO_AGENT_CRON_DIR: "shell-jobs" },
+      durable: { MONO_AGENT_CRON_JOBS_JSON: JSON.stringify([{ id: "harbor-sweep", expression: "45 3 * * *", prompt: "Sweep." }]) },
+      folder: { "weekly-digest.md": "---\nexpression: 0 9 * * 1\n---\nDigest" } });
+    await mkdir(join(blank.cwd, "cron"), { mode: 0o700 });
+    const cron = (await blank.read()).cron;
+    expect(cron).toMatchObject({ list: "environment", runOnly: ["folder"], runOnlyPartial: true, rows: [{ id: "harbor-sweep" }, { id: "weekly-digest", runOnly: true }] });
+    expect(cron).not.toHaveProperty("partial");
+    // Without a config list the blank override loads no list at all: nothing is left out of the figure.
+    const none = await fixture({ env: { MONO_AGENT_CRON_JOBS_JSON: "" }, durable: { MONO_AGENT_CRON_JOBS_JSON: JSON.stringify([{ id: "harbor-sweep", expression: "45 3 * * *", prompt: "Sweep." }]) } });
+    expect((await none.read()).cron).toMatchObject({ list: "environment", rows: [{ id: "harbor-sweep" }] });
+    expect((await none.read()).cron).not.toHaveProperty("runOnlyPartial");
+    // This shell's own list is shown as run-only: the figure stands.
+    const own = await fixture({ cron: { jobs: [brief] }, env: { MONO_AGENT_CRON_JOBS_JSON: JSON.stringify([{ id: "harbor-sweep", expression: "45 3 * * *", prompt: "Sweep." }]) }, durable: {} });
+    expect((await own.read()).cron).toMatchObject({ list: "config", runOnly: ["list"], rows: [{ id: "harbor-sweep", runOnly: true }] });
+    expect((await own.read()).cron).not.toHaveProperty("runOnlyPartial");
   });
 
   it("says when the pause state or the destination list is unknown, and caps the list", async () => {

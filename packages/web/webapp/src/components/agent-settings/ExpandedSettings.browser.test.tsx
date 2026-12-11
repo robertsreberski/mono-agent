@@ -1032,6 +1032,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
     { source: "folder" as const, id: "tool-check", file: "cron/tool-check.md", expression: "*/30 * * * *", timezone: "UTC", enabled: false }];
   // A long path in this shell's folder: the row stays one line, the path ends in an ellipsis.
   const longShellFile = "shell-jobs/nightly-greenhouse-irrigation-and-seed-inventory-check-for-every-bed.md";
+  let runOnlyPartial = false;
   let mode: "mixed" | "unknown" | "environment" | "legacy" | "run-only" | "shell-environment" | "shell-legacy" | "shell-list" | "oversized" | "partial" | "folder-unavailable" | "invalid" = "mixed";
   vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => {
     if (group !== "cron") throw new Error("Unnegotiated group");
@@ -1062,6 +1063,7 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
       destinations: [{ value: chat, label: "Telegram · -1001234500011" }, { value: "slack:C0HARBOR01", label: "Slack · C0HARBOR01" }, { value: "web:new", label: "New web conversation" }],
       inherited: { value: chat, label: "Telegram · -1001234500011" },
       ...(mode === "partial" ? { partial: true as const } : mode === "folder-unavailable" ? { folder: "unavailable" as const } : {}),
+      ...(runOnlyPartial ? { runOnlyPartial: true as const } : {}),
       ...(mode === "run-only" ? { runOnly: ["list", "folder"] as const } : mode === "shell-environment" || mode === "shell-legacy" || mode === "shell-list" ? { runOnly: ["list"] as const } : {}),
     } };
   });
@@ -1320,6 +1322,12 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
   fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
   await waitFor(() => expect(scope.getByText("Folder jobs could not be read.")).toBeVisible());
   expect(scope.getByRole("region", { name: "Jobs" }).querySelector(":scope > header strong")).toHaveTextContent(/^Jobs$/u);
+  // This shell loads a list not shown as run-only: the managed count stays, the run-only figure goes.
+  mode = "run-only"; runOnlyPartial = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  await waitFor(() => expect(scope.getByRole("region", { name: "Jobs" }).querySelector(":scope > header strong")).toHaveTextContent(/^Jobs 3$/u));
+  expect(scope.getAllByText("THIS RUN ONLY")).toHaveLength(3);
+  runOnlyPartial = false;
   // A config list the console can't read is not counted as empty.
   mode = "invalid";
   fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));

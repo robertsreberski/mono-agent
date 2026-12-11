@@ -172,19 +172,29 @@ export async function cronProjection(json: SettingsJson, env: CronEnvironmentInp
   // The console counts jobs from these rows and the saved config list. That
   // count stands only when the saved environment was read and each start's
   // own loaders and schedule check (candidate validation's trigger gate, which
-  // reads its list and folder) accept its jobs. Otherwise, or when a row is not
-  // projected (a value the console does not show, or past the row bound), the
-  // count is not verifiable here.
-  const accepted = async (start: Env) => {
-    try { await captureCandidateTriggerInputs(cwd, start, json); return true; } catch { return false; }
+  // reads its list and folder again) accept exactly the jobs projected from
+  // that start's sources, in order: a folder that changed between the two
+  // reads is not counted. Otherwise, or when a row is not projected (a value
+  // the console does not show, or past the row bound), the count is not
+  // verifiable here.
+  const accepted = async (from: Sources, start: Env) => {
+    const listed = from.list === "environment" ? from.environment : from.list === "config" ? from.inline : from.list === "legacy" ? (from.legacy === undefined ? undefined : [from.legacy]) : [];
+    if (listed === undefined || from.folder === undefined) return false;
+    try { return equal((await captureCandidateTriggerInputs(cwd, start, json)).configs.cron.jobs, [...listed, ...from.folder.map(({ job }) => job)]); }
+    catch { return false; }
   };
-  const partial = env.durable === null || rows.length < candidates.length || !await accepted(managed) || shell !== undefined && !await accepted(shell);
+  const partial = env.durable === null || rows.length < candidates.length || !await accepted(s, managed) || h !== undefined && !await accepted(h, shell!);
+  // The run-only figure counts This run only rows. A list this shell loads is
+  // one of them only when it is its own (marked) or the managed start's too;
+  // otherwise (the saved config list under a blank override) it is not counted.
+  const runOnlyPartial = h !== undefined && h.list !== "none" && !shellList
+    && !(h.list === s.list && equal(h.inline, s.inline) && equal(h.environment, s.environment) && equal(h.legacy, s.legacy));
   const ids = [...rows.map(({ id }) => id), ...(s.inline ?? []).map(({ id }) => id),
     ...(Array.isArray(section(json).jobs) ? (section(json).jobs as unknown[]).flatMap((row) => typeof record(row)?.id === "string" ? [record(row)!.id as string] : []) : [])];
   const marked = [...(shellList ? ["list" as const] : []), ...(shellFolder ? ["folder" as const] : [])];
   // The managed start's list is the group's: only its own environment or older
   // list locks the config list. A list only this shell uses is shown This run only.
-  return { list: s.list, rows, ...(partial ? { partial: true as const } : {}), ...(s.folder === undefined || shellFolder && h!.folder === undefined ? { folder: "unavailable" as const } : {}),
+  return { list: s.list, rows, ...(partial ? { partial: true as const } : {}), ...(runOnlyPartial ? { runOnlyPartial: true as const } : {}), ...(s.folder === undefined || shellFolder && h!.folder === undefined ? { folder: "unavailable" as const } : {}),
     control: cronControl(await inspect(cwd, options.inspect), ids), ...cronDestinations(options.destinations), ...(marked.length ? { runOnly: marked } : {}) };
 }
 

@@ -402,6 +402,11 @@ export interface SettingsV2CronProjection {
    * beyond the bound or has a value the console does not show.
    */
   readonly partial?: true;
+  /**
+   * The run-only figure from `runOnly` rows is not verifiable: a list a start
+   * from this shell loads is neither its own (marked) nor the managed start's.
+   */
+  readonly runOnlyPartial?: true;
   readonly folder?: "unavailable";
   readonly control: SettingsV2CronControl;
   /** Loaded destinations a result may be sent to, or why the list is not offered. */
@@ -715,7 +720,7 @@ function cronDestination(raw: unknown): SettingsV2CronDestination {
   return { value: text(r.value, 512), label: text(r.label, 128) };
 }
 function cronProjection(raw: unknown): SettingsV2CronProjection {
-  const r = object(raw, ["list", "rows", "partial", "folder", "control", "destinations", "inherited", "runOnly"]);
+  const r = object(raw, ["list", "rows", "partial", "runOnlyPartial", "folder", "control", "destinations", "inherited", "runOnly"]);
   const rows = entries(r.rows, SETTINGS_V2_CRON_ROWS).map((value) => {
     const row = object(value, ["source", "id", "expression", "timezone", "enabled", "file", "preflight", "runOnly"]);
     const source = choice(row.source, ["environment", "folder", "legacy"] as const);
@@ -742,6 +747,7 @@ function cronProjection(raw: unknown): SettingsV2CronProjection {
   // A row is This run only under a list or folder binding that is.
   if (rows.some((row) => row.runOnly && !runOnly?.includes(row.source === "folder" ? "folder" : "list"))) return invalid();
   return { list, rows, ...(r.partial === undefined ? {} : { partial: yes(r.partial) }),
+    ...(r.runOnlyPartial === undefined ? {} : { runOnlyPartial: yes(r.runOnlyPartial) }),
     ...(r.folder === undefined ? {} : { folder: choice(r.folder, ["unavailable"] as const) }), control, destinations,
     ...(r.inherited === undefined ? {} : { inherited: cronDestination(r.inherited) }), ...(runOnly === undefined ? {} : { runOnly }) };
 }

@@ -9762,6 +9762,11 @@
           "const": true,
           "description": "A job count from `rows` and the saved config list is not verifiable: a start's inputs could not be read (the saved environment included), its own loader would not accept exactly the jobs its sources list, or a row is beyond the bound or has a value the console does not show."
         },
+        "runOnlyPartial": {
+          "type": "boolean",
+          "const": true,
+          "description": "The run-only figure from `runOnly` rows is not verifiable: a list a start from this shell loads is neither its own (marked) nor the managed start's."
+        },
         "folder": {
           "type": "string",
           "const": "unavailable"

@@ -366,7 +366,8 @@ disclosure instead of Scheduled jobs effect codes. The group projects config
 rows with preflight presence only, locked environment, folder and older
 single-job rows (identity, file and schedule), read-only Automations pause
 state, `partial` when a job count from the rows is not verified by each start's
-own loader, up to 64
+own loader, `runOnlyPartial` when a list this shell loads is not among the
+run-only rows, up to 64
 loaded result destinations and `runOnly` sources only a start
 from this shell uses (its list and folder rows carry `runOnly: true`; unmarked
 rows are the next managed start's). A list edit that one start would reject is

@@ -505,7 +505,8 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
   const configured = environment ? 0 : field.saved.state === "oversized" ? field.saved.count : field.saved.state === "invalid" ? undefined : stored.length;
   const count = cron === undefined || cron.partial || cron.folder === "unavailable" || configured === undefined ? undefined
     : [...external, ...folder].filter((row) => !row.runOnly).length + configured;
-  const shellOnly = [...external, ...folder].filter((row) => row.runOnly).length;
+  // A list this shell loads that is not shown as This run only leaves that figure unverified: no number.
+  const shellOnly = cron?.runOnlyPartial ? 0 : [...external, ...folder].filter((row) => row.runOnly).length;
   return <section className="cap-list cap-cron-list" aria-label="Jobs" aria-describedby={describe}>
     <header><strong>Jobs{count !== undefined && <> <small>{count}</small>{shellOnly > 0 && <> <small>· {shellOnly} more in this run only</small></>}</>}</strong><span className="settings-row-note">Config jobs are edited here. Folder jobs are files in the agent folder.</span></header>
     <ul className="cap-list-items">
