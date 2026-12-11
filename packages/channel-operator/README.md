@@ -380,6 +380,27 @@ schedules, destinations and models). A Save that a pause
 changed after Review is refused with `agent_settings_automations_changed`, only
 for callers that reviewed the `cron` group.
 
+The `webhook-endpoints` group (Webhook endpoints, the `webhook.endpoints` row
+field shown in the Webhook node) is negotiated the same way with
+`X-Mono-Agent-Settings-Webhook-Endpoints: 1` (`SETTINGS_V2_ENDPOINTS_HEADER`,
+`SETTINGS_V2_ENDPOINTS_HEADER_VALUE`, `settingsV2EndpointsNegotiated`,
+`settingsV2EndpointsScope`). It projects config rows, with `pattern: true` on a
+saved route-pattern path, and an `endpoints` projection: locked environment,
+folder, older single-endpoint and `builtin` rows (name, path, answer mode,
+enabled, file and `pattern`; never a prompt), the listener's `defaultMode`,
+`partial`, `runOnlyPartial`, `runOnly` and destinations as for Scheduled jobs.
+At most one `builtin` row; it carries `runOnly: true` when only a start from
+this shell loads it, under the `list` marker when this shell's list differs and
+the `folder` marker alone when only its folder does. Refusals add `duplicate-endpoint`, `endpoint-path-pattern`,
+`endpoint-path-overlap`, `endpoint-legacy`, `endpoint-legacy-revealed`,
+`endpoint-unknown-setting` (with `key`) and `endpoint-start-rejected` (with
+`start` and `reason`), and an `unsafe-path` for one start's endpoints folder
+carries that `start`. Effects add `endpoint-path-changed` (`paths`),
+`endpoint-mode-changed` (`modes`) and `builtin-endpoint-changed` (`builtin`:
+`replaced` or `returns`), and reuse `interaction-starts-run`,
+`notification-destination-changed`, `trigger-route-changed` and
+`trigger-volume-changed` with `channel: "webhook-endpoints"`.
+
 
 ### Start here
 
@@ -501,6 +522,8 @@ SETTINGS_V2_CRON_HEADER
 SETTINGS_V2_CRON_HEADER_VALUE
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
+SETTINGS_V2_ENDPOINTS_HEADER
+SETTINGS_V2_ENDPOINTS_HEADER_VALUE
 SETTINGS_V2_FIELDS
 SETTINGS_V2_FIELD_IDS
 SETTINGS_V2_GROUPS
@@ -528,6 +551,9 @@ SettingsV2Edit
 SettingsV2Effect
 SettingsV2EffectCode
 SettingsV2EffectScope
+SettingsV2EndpointProjection
+SettingsV2EndpointRow
+SettingsV2EndpointSource
 SettingsV2Field
 SettingsV2Group
 SettingsV2Intent
@@ -618,6 +644,8 @@ parseSettingsV2Value
 redactTuiAdapterConfig
 settingsV2CronNegotiated
 settingsV2CronScope
+settingsV2EndpointsNegotiated
+settingsV2EndpointsScope
 settingsV2Rows
 settingsV2WatchdogView
 settingsV2WebBackendLabel
@@ -703,6 +731,8 @@ SETTINGS_V2_CRON_HEADER
 SETTINGS_V2_CRON_HEADER_VALUE
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
+SETTINGS_V2_ENDPOINTS_HEADER
+SETTINGS_V2_ENDPOINTS_HEADER_VALUE
 SETTINGS_V2_FIELDS
 SETTINGS_V2_FIELD_IDS
 SETTINGS_V2_GROUPS
@@ -730,6 +760,9 @@ SettingsV2Edit
 SettingsV2Effect
 SettingsV2EffectCode
 SettingsV2EffectScope
+SettingsV2EndpointProjection
+SettingsV2EndpointRow
+SettingsV2EndpointSource
 SettingsV2Field
 SettingsV2Group
 SettingsV2Intent
@@ -798,6 +831,8 @@ parseSettingsV2Value
 readOperatorStreamFrames
 settingsV2CronNegotiated
 settingsV2CronScope
+settingsV2EndpointsNegotiated
+settingsV2EndpointsScope
 settingsV2Rows
 settingsV2WatchdogView
 settingsV2WebBackendLabel

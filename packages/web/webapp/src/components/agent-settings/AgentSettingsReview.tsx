@@ -122,6 +122,9 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
   const changeCount = extended?.kind === "ready" ? extended.changes.length + extended.basicChanges.length : editor.count;
   const issueCount = (result?.issues.length ?? 0) + editor.expandedIssues.length;
   const reconciliation = review.reconciliation;
+  // An added endpoint without its own answer inherits the listener default, named only while this review leaves it unchanged.
+  const endpointDefaultMode = extended?.kind === "ready" && extended.changes.some(({ field }) => field === "webhook.defaultMode") ? undefined
+    : editor.groups.find(({ group }) => group === "webhook-endpoints")?.endpoints?.defaultMode;
   const reconcileSetup = reconciliation !== undefined;
   const confirmsStored = reconciliation?.choice === "confirm-stored-tokens";
   const clearsHoldOnly = reconciliation?.choice === "keep-disabled" && extended?.clearWithoutConfig === true;
@@ -185,7 +188,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
               return scoped.length === 0 ? null : <section key={capability} className="cap-review-group"><h3>{title}</h3>{mode && modeChanged && <div className="cap-change"><div>{expandedLabels[listField]}</div><div className="cap-diff-line"><span className="cap-before">{modeText(mode.before, before.length)}</span><span aria-hidden="true">→</span><strong>{modeText(mode.after, after.length)}</strong></div></div>}
                 {scoped.filter(({ field }) => channel === undefined || field !== modeField).map((change) => defaultChanged && change.field === listField
                   ? <div className="cap-change" key={change.field}><div>Default channel</div><div className="cap-diff-line"><span className="cap-before">{String(before[0])}</span><span aria-hidden="true">→</span><strong>{String(after[0])}</strong></div></div>
-                  : <div className="cap-change" key={change.field}><div>{expandedLabels[change.field]}</div><ExpandedDiff catalog={catalog} change={change} label={label} /></div>)}</section>;
+                  : <div className="cap-change" key={change.field}><div>{expandedLabels[change.field]}</div><ExpandedDiff catalog={catalog} change={change} label={label} endpointDefaultMode={endpointDefaultMode} /></div>)}</section>;
             })}
           </>}
           {result?.kind === "ready" && (undo ? <>

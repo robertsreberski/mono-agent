@@ -121,6 +121,31 @@ it("prints Scheduled jobs effects with named per-job values and no prompt or com
   expect(printed).not.toMatch(/folders?\)/u);
 });
 
+it("prints Webhook endpoints effects with named paths, answers and destinations and no prompt text", async () => {
+  const f = fixture();
+  f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "save-fixture", sourceId: "source-fixture", configPath: "/fictional/config.json", review: {
+    status: "ready", version: 2, effects: [
+      { code: "builtin-endpoint-changed", channel: "webhook-endpoints", builtin: "returns" },
+      { code: "endpoint-path-changed", channel: "webhook-endpoints", count: 4, paths: [{ name: "harbor-intake", before: "/hooks/harbor-v2", after: "/hooks/harbor" }] },
+      { code: "endpoint-mode-changed", channel: "webhook-endpoints", count: 1, modes: [{ name: "harbor-intake", before: "async", after: "sync" }] },
+      { code: "notification-destination-changed", channel: "webhook-endpoints", count: 1, targets: [{ name: "harbor-intake", before: { kind: "off" }, after: { kind: "inherited" } }] },
+      { code: "trigger-volume-changed", channel: "webhook-endpoints", volume: { before: 2, after: 1 } },
+      { code: "interaction-starts-run", channel: "webhook-endpoints", count: 1, names: ["grove-alerts"] },
+    ],
+    receipt: "fictional-preview", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
+  } });
+  f.terminal.confirm.mockResolvedValueOnce("cancel");
+  expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
+  const printed = f.terminal.output.mock.calls.map(([message]) => message).join("");
+  expect(printed).toContain("- The built-in Webhook endpoint accepts requests again. Webhook endpoints. /webhook/invoke accepts requests again.");
+  expect(printed).toContain("Webhook endpoints. harbor-intake: /hooks/harbor-v2 → /hooks/harbor. And 3 more.");
+  expect(printed).toContain("harbor-intake: later → while the caller waits.");
+  expect(printed).toContain("harbor-intake: Off → Inherited.");
+  expect(printed).toContain("Accepting endpoints: 2 → 1.");
+  expect(printed).toContain("- A Webhook endpoint can start work. Webhook endpoints. grove-alerts.");
+  expect(printed).not.toMatch(/scheduled job|Pause state/iu);
+});
+
 it("qualifies Scheduled jobs counts and checks when the pause state is unknown", async () => {
   const f = fixture();
   f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "save-fixture", sourceId: "source-fixture", configPath: "/fictional/config.json", review: {

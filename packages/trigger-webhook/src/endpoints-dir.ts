@@ -62,6 +62,14 @@ export function parseWebhookEndpointsFromFiles(
   files: readonly { readonly name: string; readonly content: string }[],
   defaultMode: WebhookInvocationMode,
 ): WebhookEndpointConfig[] {
+  return parseWebhookFolderEndpoints(files, defaultMode).map(({ endpoint }) => endpoint);
+}
+
+/** Folder endpoints paired with the Markdown file that defines each one. */
+export function parseWebhookFolderEndpoints(
+  files: readonly { readonly name: string; readonly content: string }[],
+  defaultMode: WebhookInvocationMode,
+): { readonly file: string; readonly endpoint: WebhookEndpointConfig }[] {
   const parser = createFolderParser(defaultMode);
   for (const { name, content } of files) {
     const label = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?").slice(0, 100);
@@ -77,11 +85,12 @@ export function parseWebhookEndpointsFromFiles(
       throw invalidConfig(`${label}: ${reason} Edit this file or move it out of the folder.`, { source: "verified-folder" });
     }
   }
-  return parser.rows;
+  return parser.rows.map((endpoint, index) => ({ file: parser.files[index]!, endpoint }));
 }
 
 function createFolderParser(defaultMode: WebhookInvocationMode) {
   const endpoints: WebhookEndpointConfig[] = [];
+  const files: string[] = [];
   const seenNames = new Map<string, string>();
   function add(name: string, content: string) {
     const endpoint = parseWebhookEndpointMarkdown(name, content, defaultMode);
@@ -100,8 +109,9 @@ function createFolderParser(defaultMode: WebhookInvocationMode) {
     }
     seenNames.set(endpoint.name, name);
     endpoints.push(endpoint);
+    files.push(name);
   }
-  return { rows: endpoints, add };
+  return { rows: endpoints, files, add };
 }
 
 /**

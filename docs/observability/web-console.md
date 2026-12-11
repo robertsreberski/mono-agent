@@ -591,9 +591,58 @@ Port **Automatic**
 chooses a port on each start; only **In effect** shows the actual address, port
 and bearer requirement for the running listener, not a Preview or draft.
 Review, Save and Undo do not look up names or try ports. Settings apply on next
-start; a refused listener does not stop the rest of the agent. Webhook endpoint
-rows stay in the agent folder. The API model name is what clients see, not a
-model route.
+start; a refused listener does not stop the rest of the agent. The API model
+name is what clients see, not a model route.
+
+**Endpoints**, inside the Webhook node, edits the `webhook.endpoints` list with
+the same row list as Scheduled jobs. Every row carries its source: **CONFIG**
+rows open and are edited here; **FOLDER**, **ENVIRONMENT** and **LEGACY** rows
+are locked and show only the name, file, path and answer mode, never a prompt.
+While nothing defines an endpoint, the listener's own `/webhook/invoke` shows as
+one locked **BUILT IN** row: "Used while no endpoint is defined. Adding one
+replaces it." When `MONO_AGENT_WEBHOOK_ENDPOINTS_JSON` sets the next managed
+start's list, config rows are kept but marked not used and are read-only; while
+the older single-endpoint `webhook.path`, `prompt`, `notify`,
+`notifyConversationId`, `model` or `effort` fields (or their environment values)
+are in effect, they appear as one **LEGACY** row and new list rows are refused.
+The console never writes an empty list: removing the last row unsets
+`webhook.endpoints`, says that the built-in endpoint returns, and is refused if
+that would bring the older single-endpoint fields back. Inside an endpoint:
+**Endpoint** (the name, fixed once saved; an endpoint saved without a name keeps
+the one its path gives it), **Accepting requests**, **Path**, **Answer** (the
+listener default, **While the caller waits** or **Later**), **Prompt**, **Send
+the result to**, **Model** and **Advanced** (**Longest run**; empty uses the
+listener's, zero disables the run limit). New and edited paths are literal segments of letters, digits, dots,
+hyphens, underscores and tildes, with no trailing slash. A saved route pattern
+(`:id`, `*rest`, `{…}`) is kept as written and locked. Names, and paths compared
+as the listener routes requests (case-folded, trailing slash ignored), must be
+unique across config, folder, environment and older endpoints, even disabled
+ones, for each start; a new path is also refused when a loaded pattern may reach
+it (the listener's own route matcher is asked whether the pattern accepts the
+path or its trailing-slash form, so an optional group such as `/hooks/{:id}`
+blocks `/hooks`, and a pattern it cannot read blocks every new path) or when a
+request-status route (`<folder>/requests/<id>`) may. Two
+saved paths that differ only in case still load and never block an unrelated
+edit. Sources are read for the next managed start and, when this shell's
+endpoint values (the list, `MONO_AGENT_WEBHOOK_DIR` or the older fields) differ,
+for a start from this shell, with the same **This run only** marking, Endpoints
+count and refusals naming the start as Scheduled jobs. When one start loads the
+built-in endpoint and the other loads its own endpoints, the count reads
+"Endpoints 1 · this run loads 1 other instead" and the **BUILT IN** row names the
+start that uses it. Settings the console does
+not know on an endpoint row are kept; an edit that would drop one is refused.
+Model and effort are checked against the model the endpoint will use, including
+after a change of the primary model. **Send the result to** offers **Off**, each
+chat or channel the running agent may message, and **New web conversation**;
+**Inherited** appears only while it is the saved value, and sends to the
+request's own conversation when it can, otherwise to the only chat the agent may
+message. Review names endpoints that start accepting requests, path, answer,
+destination and model changes, the number of accepting endpoints, and when the
+built-in endpoint stops or starts accepting requests; a change of the listener's
+default answer is named on every endpoint that inherits it. Effects count only
+endpoints that accept requests on a listener that is on, and the removal and
+environment notes say so while the listener is off. Nothing is sent, and no
+listener is opened, to check them.
 
 **Scheduled jobs** edits the `cron.jobs` list. Every row carries its source:
 **CONFIG** rows open and are edited here; **FOLDER**, **ENVIRONMENT** and

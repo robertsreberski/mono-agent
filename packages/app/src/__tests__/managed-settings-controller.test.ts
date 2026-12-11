@@ -64,7 +64,7 @@ vi.mock("../service/managed-runtime/background-runtime.js", async (original) => 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))); });
 
-async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false, listener?: { readonly host: string; readonly withBearer: boolean; readonly proposedHost?: string }, cronJobs: false | "schedule" | "prompt" = false) {
+async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false, listener?: { readonly host: string; readonly withBearer: boolean; readonly proposedHost?: string }, cronJobs: false | "schedule" | "prompt" | "endpoint" | "endpoint-prompt" = false) {
   const home = trustedTestScratch(".settings-recovery-"); roots.push(home); state.home = home;
   const path = join(home, "mono-agent.config.json");
   let original = expanded ? ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" }, "sandbox": { "mode": "off" } }\n'
@@ -85,7 +85,9 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
     if (listener.withBearer) await writeFile(join(home, ".env"), "MONO_AGENT_OPENAI_API_KEY=fictional-recovery-bearer\n", { mode: 0o600 });
   }
   const job = { id: "morning-brief", expression: "0 7 * * 1-5", timezone: "Europe/Rome", prompt: "Fictional Harbor brief." };
-  if (cronJobs) original = `${JSON.stringify({ ...JSON.parse(original), cron: { jobs: [job] } })}\n`;
+  const endpoint = { name: "harbor-intake", path: "/hooks/harbor" };
+  if (cronJobs === "endpoint" || cronJobs === "endpoint-prompt") original = `${JSON.stringify({ ...JSON.parse(original), webhook: { enabled: true, endpoints: [endpoint] } })}\n`;
+  else if (cronJobs) original = `${JSON.stringify({ ...JSON.parse(original), cron: { jobs: [job] } })}\n`;
   await writeFile(path, original);
   await writeFile(join(home, "IDENTITY.md"), "# Identity\nA fictional fixture.\n");
   if (triggerFolder !== undefined) {
@@ -137,7 +139,8 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
   expect(await controller.prepareSave(sourceId, id, { version: expanded ? 2 : 1, process, confirmed: true, receipt: "a".repeat(64), revision: "b".repeat(64), expiresAt: new Date(clock + 60_000).toISOString() })).toEqual({ available: true });
   if (!prepareOnly) await withManagedSettingsLifecycle(target, async (held) => {
     await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saving" });
-    await writeSettingsJson({ path, patch: cronJobs ? { cron: { jobs: [cronJobs === "schedule" ? { ...job, expression: "30 6 * * 1-5" } : { ...job, prompt: "Fictional Grove brief." }] } } : listener !== undefined ? { openaiApi: { enabled: false, ...(listener.proposedHost === undefined ? {} : { host: listener.proposedHost }) } } : webProviders ? { tools: { web: { search: { backend: ["ollama", "parallel"] } } }, providers: {
+    await writeSettingsJson({ path, patch: cronJobs === "endpoint" ? { webhook: { endpoints: [endpoint, { name: "atlas-relay", path: "/hooks/atlas" }] } }
+      : cronJobs === "endpoint-prompt" ? { webhook: { endpoints: [{ ...endpoint, prompt: "Fictional Grove relay." }] } } : cronJobs ? { cron: { jobs: [cronJobs === "schedule" ? { ...job, expression: "30 6 * * 1-5" } : { ...job, prompt: "Fictional Grove brief." }] } } : listener !== undefined ? { openaiApi: { enabled: false, ...(listener.proposedHost === undefined ? {} : { host: listener.proposedHost }) } } : webProviders ? { tools: { web: { search: { backend: ["ollama", "parallel"] } } }, providers: {
       grove: { baseUrl: "http://127.0.0.1:8081/v1" }, piNative: { cacheRetention: "long" },
     } } : linkedBindings ? { subagents: { definitions: [{ name: "reviewer", description: "Fictional helper", promptPath: "prompt-link.md", allowedTools: ["Read"], mcpServers: ["harbor"] }] } } : expanded ? { sandbox: { mode: "native", network: { mode: "none" } } } : { agent: { name: "Fixture startup failure" } }, guarded: { expectedVersion: (await readSettingsJson(path)).version,
       validate: async () => undefined, commit: { signal: new AbortController().signal,
@@ -783,6 +786,27 @@ it.each([
     expect(await confirm(`${expiry}.${"0".repeat(64)}`)).toEqual({ status: "unavailable", reason: "review_expired" });
   } finally { cronInspection.always = undefined; }
   expect(await readFile(f.path, "utf8")).not.toBe(f.original);
+});
+
+it.each([false, true])("runs the Webhook endpoints evaluator in offline restore and scopes its effects (owner=%s)", async (owner) => {
+  const f = await setup(true, false, false, undefined, false, undefined, "endpoint");
+  f.observe(undefined);
+  // A console that reviewed the listener but not endpoints gets the generic disclosure.
+  expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, ["webhook"])).toMatchObject({ status: "ready", effects: [{ code: "other-config-restored" }] });
+  const review = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id, ["webhook", "webhook-endpoints"]);
+  expect(review).toMatchObject({ status: "ready", effects: [{ code: "trigger-volume-changed", channel: "webhook-endpoints", volume: { before: 2, after: 1 } }] });
+  if (review?.status !== "ready") throw new Error("Expected fictional endpoint recovery review.");
+  const result = owner ? await f.controller.restoreForOwner(f.sourceId, f.id, "endpoint-restore", review.receipt)
+    : await f.controller.restoreV2!(f.sourceId, f.id, "endpoint-restore", review.receipt, undefined, ["webhook", "webhook-endpoints"]);
+  expect(result).toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
+});
+
+it("discloses a Webhook endpoints change without effects generically to an un-negotiated console", async () => {
+  const f = await setup(true, false, false, undefined, false, undefined, "endpoint-prompt");
+  f.observe(undefined);
+  expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, ["webhook"])).toMatchObject({ status: "ready", effects: [{ code: "other-config-restored" }] });
+  expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, ["webhook", "webhook-endpoints"])).toMatchObject({ status: "ready", effects: [] });
 });
 
 it("discloses a Scheduled jobs change without effects generically to an un-negotiated console", async () => {

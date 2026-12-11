@@ -554,6 +554,29 @@
 .cap-cron-list .cap-item-row.is-locked > .cap-item-actions { display: flex; }
 .cap-cron-list .cap-item-row.is-unused, .cap-cron-list .cap-item-row.is-unused .cap-item-summary code { color: var(--text-muted); }
 .cap-cron-list li[data-source="folder"] .cap-item-summary code { color: var(--text-muted); }
+/* Webhook endpoints: facts stay beside the chip while about 12rem is left, otherwise take the full line.
+   The path gives way first (ellipsis, full path in its title); the answer and result stay whole and wrap
+   only when nothing is left to give; the file follows the path, and below 1050px takes its own line. */
+.cap-endpoint-list .cap-item-row > .cap-item-summary, .cap-endpoint-list .cap-item-row.is-locked > .cap-item-summary { flex-wrap: wrap; overflow-wrap: normal; }
+.cap-endpoint-list .cap-source-chip { flex: none; }
+.cap-endpoint-facts { flex: 1 1 0; min-width: min(100%, 12rem); display: flex; align-items: baseline; }
+.cap-endpoint-line { flex: 0 1000 auto; min-width: 0; display: flex; align-items: baseline; }
+.cap-endpoint-line > code { flex: 0 1000 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cap-endpoint-sep { flex: none; white-space: pre; }
+.cap-endpoint-rest { flex: none; }
+.cap-endpoint-file { flex: none; max-width: 50%; min-width: 0; display: flex; align-items: baseline; }
+.cap-endpoint-file > .cap-cron-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cap-endpoint-list .cap-endpoint-note { margin-inline-start: 0; }
+.cap-diff-after { display: inline-flex; align-items: baseline; gap: 7px; min-width: 0; }
+@media (max-width: 1050px) {
+  .cap-endpoint-facts { flex-wrap: wrap; }
+  .cap-endpoint-line, .cap-endpoint-file { flex-basis: 100%; max-width: 100%; }
+  .cap-endpoint-file > .cap-endpoint-sep { display: none; }
+  /* The path keeps at least 16 characters beside the answer; with less room the answer moves to the next line whole. */
+  .cap-endpoint-line { flex-wrap: wrap; }
+  .cap-endpoint-line > code { flex: 1 1 16ch; max-width: max-content; min-width: 0; }
+  .cap-endpoint-rest { flex: 0 1 auto; }
+}
 /* A bold lead inside a note reads one step stronger than its sentence. */
 .cap-cron-list .settings-row-note > strong, .cap-cron-list .cap-v2-reason > strong { color: var(--text-soft, var(--text)); }
 .cap-v2-cell > .cap-cron-model > button.cap-drawn { justify-self: start; }

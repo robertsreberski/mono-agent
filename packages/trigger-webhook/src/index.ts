@@ -3,7 +3,15 @@ export {
   normalizePath,
   startWebhookAdapter,
   WebhookAdapterError,
+  webhookStatusBasePath,
 } from "./server.js";
+export {
+  isLiteralWebhookPath,
+  isWebhookPathPattern,
+  isWebhookStatusRoute,
+  webhookEndpointPathsMayOverlap,
+  webhookEndpointRouteKey,
+} from "./endpoint-routes.js";
 export type {
   WebhookAdapterErrorCode,
   WebhookAdapterErrorDetails,
@@ -20,13 +28,20 @@ export type {
 } from "./server.js";
 
 export {
+  checkWebhookEndpointIdentity,
+  DEFAULT_WEBHOOK_ENDPOINT,
   loadWebhookAdapterConfig,
+  loadWebhookEndpointSources,
+  normalizeWebhookEndpointConfig,
   parseWebhookListenerConfig,
   redactWebhookAdapterConfig,
   WEBHOOK_CONFIG_FIELDS,
+  webhookEndpointListSource,
 } from "./config.js";
 export type {
   LoadWebhookAdapterConfigInput,
+  WebhookEndpointListSource,
+  WebhookEndpointSources,
   WebhookFolderReader,
   WebhookListenerConfig,
   RedactedWebhookAdapterConfig,
@@ -37,4 +52,5 @@ export type {
 export {
   loadWebhookEndpointsFromDirectory,
   parseWebhookEndpointMarkdown,
+  parseWebhookFolderEndpoints,
 } from "./endpoints-dir.js";

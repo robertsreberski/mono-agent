@@ -409,7 +409,8 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         const full = assessment.inverse.kind === "reviewed" ? assessment.inverse.effects : [];
         const effects = full.filter(({ channel }) => channel === undefined || groups.includes(channel));
         if ((effects.length !== full.length || version === 2 && (listenerGroups.some((group) => !groups.includes(group)
-          && listenerSectionChanged(group, inputs.active, inputs.priorJson)) || !groups.includes("cron") && !isDeepStrictEqual(jsonRecord(inputs.active.cron)?.jobs, jsonRecord(inputs.priorJson.cron)?.jobs)))
+          && listenerSectionChanged(group, inputs.active, inputs.priorJson)) || !groups.includes("cron") && !isDeepStrictEqual(jsonRecord(inputs.active.cron)?.jobs, jsonRecord(inputs.priorJson.cron)?.jobs)
+          || !groups.includes("webhook-endpoints") && !isDeepStrictEqual(jsonRecord(inputs.active.webhook)?.endpoints, jsonRecord(inputs.priorJson.webhook)?.endpoints)))
           && !effects.some(({ code }) => code === "other-config-restored")) effects.push({ code: "other-config-restored" });
         const expires = now() + REVIEW_MS;
         const receipt = `${expires}.${token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups])}`;

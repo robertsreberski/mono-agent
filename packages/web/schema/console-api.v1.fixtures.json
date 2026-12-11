@@ -1826,6 +1826,191 @@
       }
     },
     {
+      "name": "settings-v2-webhook-endpoints",
+      "type": "ApiSettingsV2Snapshot",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "group": "webhook-endpoints",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "fields": [
+          {
+            "id": "webhook.endpoints",
+            "saved": {
+              "state": "value",
+              "value": [
+                {
+                  "handle": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "cells": {
+                    "name": "harbor-intake",
+                    "path": "/hooks/harbor",
+                    "enabled": true,
+                    "mode": "async",
+                    "prompt": {
+                      "bytes": 212,
+                      "digest": "0123456789ab"
+                    },
+                    "notify": true,
+                    "notifyConversationId": "telegram:-1001234500011",
+                    "maxRunMs": 0
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "endpoints": {
+          "list": "config",
+          "defaultMode": "sync",
+          "rows": [
+            {
+              "source": "folder",
+              "name": "grove-alerts",
+              "path": "/hooks/grove/:id",
+              "enabled": true,
+              "mode": "sync",
+              "file": "webhook/grove-alerts.md",
+              "pattern": true
+            }
+          ],
+          "destinations": [
+            {
+              "value": "telegram:-1001234500011",
+              "label": "Telegram · -1001234500011"
+            },
+            {
+              "value": "web:new",
+              "label": "New web conversation"
+            }
+          ],
+          "inherited": {
+            "value": "telegram:-1001234500011",
+            "label": "Telegram · -1001234500011"
+          }
+        },
+        "undo": "requires-v2-review",
+        "knownTools": [
+          "Read"
+        ],
+        "callableTools": [
+          "Read"
+        ],
+        "toolEvidence": "policy",
+        "mcpServers": [],
+        "peers": []
+      }
+    },
+    {
+      "name": "settings-v2-webhook-endpoint-effects",
+      "type": "ApiSettingsV2Preview",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "intent": "edit",
+        "kind": "ready",
+        "changes": [],
+        "basicChanges": [
+          {
+            "field": "agent.name",
+            "before": {
+              "state": "unset"
+            },
+            "after": {
+              "state": "value",
+              "value": "Atlas"
+            }
+          }
+        ],
+        "basicIssues": [],
+        "warnings": [],
+        "effects": [
+          {
+            "code": "builtin-endpoint-changed",
+            "channel": "webhook-endpoints",
+            "builtin": "replaced"
+          },
+          {
+            "code": "interaction-starts-run",
+            "channel": "webhook-endpoints",
+            "count": 1,
+            "names": [
+              "harbor-intake"
+            ]
+          },
+          {
+            "code": "endpoint-path-changed",
+            "channel": "webhook-endpoints",
+            "count": 1,
+            "paths": [
+              {
+                "name": "grove-alerts",
+                "before": "/hooks/grove",
+                "after": "/hooks/grove-alerts"
+              }
+            ]
+          },
+          {
+            "code": "endpoint-mode-changed",
+            "channel": "webhook-endpoints",
+            "count": 1,
+            "modes": [
+              {
+                "name": "grove-alerts",
+                "before": "sync",
+                "after": "async"
+              }
+            ]
+          },
+          {
+            "code": "notification-destination-changed",
+            "channel": "webhook-endpoints",
+            "count": 1,
+            "targets": [
+              {
+                "name": "harbor-intake",
+                "after": {
+                  "kind": "chosen",
+                  "label": "Telegram · -1001234500011"
+                }
+              }
+            ]
+          },
+          {
+            "code": "trigger-route-changed",
+            "channel": "webhook-endpoints",
+            "count": 1,
+            "routes": [
+              {
+                "name": "harbor-intake",
+                "after": {
+                  "model": "openai-codex:gpt-6.1-terra",
+                  "effort": "high"
+                }
+              }
+            ]
+          },
+          {
+            "code": "trigger-volume-changed",
+            "channel": "webhook-endpoints",
+            "volume": {
+              "before": 1,
+              "after": 2
+            }
+          }
+        ],
+        "issues": [],
+        "receipt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expiresAt": "2030-01-02T12:05:00.000Z"
+      }
+    },
+    {
       "name": "settings-v2-telegram-watchdog-effect",
       "type": "ApiSettingsV2Preview",
       "value": {

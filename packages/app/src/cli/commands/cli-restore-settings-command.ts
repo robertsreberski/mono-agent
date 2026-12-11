@@ -75,6 +75,24 @@ function cronEffectDetail(effect: SettingsV2Effect): string {
   return `${jobs}${effect.pauseUnknown ? " Pause state unknown." : ""}`;
 }
 
+/** Bounded, named values for one Webhook endpoints effect; never prompts or raw milliseconds. */
+function endpointEffectDetail(effect: SettingsV2Effect): string {
+  const more = (shown: number) => effect.count !== undefined && effect.count > shown ? ` And ${effect.count - shown} more.` : "";
+  const listed = <T>(changes: readonly { readonly name: string; readonly before?: T; readonly after: T }[] | undefined, show: (value: T) => string) =>
+    changes === undefined ? effect.count === undefined ? "" : ` ${effect.count} ${effect.count === 1 ? "endpoint" : "endpoints"}.`
+      : `${changes.map(({ name, before, after }) => ` ${name}: ${before === undefined ? show(after) : `${show(before)} → ${show(after)}`}.`).join("")}${more(changes.length)}`;
+  const answer = (mode: "sync" | "async") => mode === "sync" ? "while the caller waits" : "later";
+  switch (effect.code) {
+    case "builtin-endpoint-changed": return effect.builtin === "returns" ? " /webhook/invoke accepts requests again." : " /webhook/invoke stops accepting requests.";
+    case "endpoint-path-changed": return listed(effect.paths, (path) => path);
+    case "endpoint-mode-changed": return listed(effect.modes, answer);
+    case "notification-destination-changed": return listed(effect.targets, (target) => target.kind === "off" ? "Off" : target.kind === "inherited" ? "Inherited" : target.label);
+    case "trigger-route-changed": return listed(effect.routes, ({ model, effort }) => `${model ?? "the agent's model"}${effort === undefined ? "" : `, ${effort} effort`}`);
+    case "trigger-volume-changed": return effect.volume === undefined ? "" : ` Accepting endpoints: ${effect.volume.before} → ${effect.volume.after}.`;
+    default: return effect.names?.length ? ` ${effect.names.join(", ")}${effect.count !== undefined && effect.count > effect.names.length ? ` and ${effect.count - effect.names.length} more` : ""}.` : "";
+  }
+}
+
 export async function runRestoreSettings(path: string, terminal: RestoreSettingsTerminal = defaultTerminal()): Promise<number> {
   if (terminal.platform !== "darwin" || !terminal.interactive) {
     terminal.error("Settings recovery requires the owner terminal on macOS. Nothing was changed.\n");
@@ -95,7 +113,14 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
     for (const effect of review.effects) {
       const message = effect.code === "ollama-credential-required" && effect.strict === true
         ? "Web search is unavailable until a key is bound." : SETTINGS_V2_EFFECT_TEXT[effect.code];
-      const channels = { telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API", cron: "Scheduled jobs" } as const;
+      const channels = { telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API", cron: "Scheduled jobs", "webhook-endpoints": "Webhook endpoints" } as const;
+      if (effect.channel === "webhook-endpoints") {
+        const lead = effect.code === "interaction-starts-run" ? "A Webhook endpoint can start work." : effect.code === "notification-destination-changed" ? "Webhook endpoint results go to a different destination."
+          : effect.code === "trigger-route-changed" ? "A Webhook endpoint uses a different model." : effect.code === "trigger-volume-changed" ? "The number of accepting Webhook endpoints changes."
+            : effect.code === "builtin-endpoint-changed" ? effect.builtin === "returns" ? "The built-in Webhook endpoint accepts requests again." : "The built-in Webhook endpoint stops accepting requests." : message;
+        terminal.output(`- ${lead} ${channels["webhook-endpoints"]}.${endpointEffectDetail(effect)}\n`);
+        continue;
+      }
       if (effect.channel === "cron") {
         const lead = effect.code === "interaction-starts-run" ? effect.pauseUnknown ? "A scheduled job may start work." : "A scheduled job can start work."
           : !effect.pauseUnknown ? message : effect.code === "preflight-armed" ? "A job with a check may run." : effect.code === "trigger-volume-changed" ? "The number of scheduled jobs set to run changes."

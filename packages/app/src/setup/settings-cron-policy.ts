@@ -13,6 +13,7 @@ import { parseTelegramAdapterStructure } from "@mono-agent/channel-telegram";
 import { record } from "./agent-settings-registry.js";
 import { readCronTriggerFolder } from "./settings-trigger-inputs.js";
 import { captureCandidateTriggerInputs } from "./config-candidate-validation.js";
+import { CRON_START_KEYS, managedStartEnvironment, startEnvironments } from "./settings-trigger-starts.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
 export type CronControlInspector = (cwd: string) => Promise<CronControlInspection>;
@@ -21,34 +22,16 @@ const FIELD = "cron.jobs" as const;
 /** Console-authored IDs stay readable in run IDs, logs and effect parameters. Saved IDs are kept as written. */
 const NEW_JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const JOB_NAME = /^[A-Za-z0-9_.-]{1,64}$/u;
-const CRON_ENV = /^MONO_AGENT_CRON_/u;
 const present = (value: string | undefined) => typeof value === "string" && value.trim() !== "";
 
-/**
- * The environment the next managed start reads: the saved dotenv and the
- * operational allowlist (the durable environment), never values this process
- * inherited. Without a verified durable environment, this process's own.
- */
-export function cronStartEnvironment(durable: Env | null | undefined, live: Env): Env {
-  return durable == null ? live : durable;
-}
-const cronOnly = (env: Env): Record<string, string> =>
-  Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => CRON_ENV.test(entry[0]) && entry[1] !== undefined));
-/** A start from this shell: this process's own Cron values win over the dotenv's, as the CLI loads them. */
-export function cronShellEnvironment<T extends Env>(base: T, live: Env): T {
-  return { ...base, ...cronOnly(live) };
-}
-export const cronInputs = (env: Env) => JSON.stringify(Object.entries(cronOnly(env)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+/** The environment the next managed start reads (see {@link managedStartEnvironment}). */
+export const cronStartEnvironment = managedStartEnvironment;
 /**
  * The two starts an edit must survive: the next managed start and, when its
- * Cron values differ, a start from this shell.
+ * Cron values differ, a start from this shell, where this process's own Cron
+ * values win over the dotenv's, as the CLI loads them.
  */
-function environments(durable: Env | null | undefined, live: Env): readonly [Env] | readonly [Env, Env] {
-  const managed = cronStartEnvironment(durable, live);
-  if (durable == null) return [managed];
-  const shell = cronShellEnvironment(managed, live);
-  return cronInputs(shell) === cronInputs(managed) ? [managed] : [managed, shell];
-}
+const environments = (durable: Env | null | undefined, live: Env) => startEnvironments(durable, live, CRON_START_KEYS);
 
 function bounded(value: string, max = 72): string {
   let out = "", bytes = 0;
@@ -358,6 +341,15 @@ function audience(json: SettingsJson, env: Env): NotifyAudience {
 }
 const audienceFields = { telegram: ["telegram.allowedChatIds", ["allowAllChats", "allowedChatIds"]], slack: ["slack.allowedChannelIds", ["allowAllChannels", "allowedChannelIds"]] } as const;
 
+/** A trigger list whose rows choose where results go: scheduled jobs, or Webhook endpoints. */
+export interface TriggerRowList {
+  readonly field: "cron.jobs" | "webhook.endpoints";
+  readonly rows: (json: SettingsJson) => readonly unknown[];
+  /** The identity a saved row is matched by. */
+  readonly id: (row: Record<string, unknown>) => string | undefined;
+}
+const cronList: TriggerRowList = { field: FIELD, rows: rawRows, id: (row) => typeof row.id === "string" ? row.id : undefined };
+
 /**
  * Refuse new result destinations the running agent cannot message, and those
  * outside the audience the candidate allows at the next start: the loaded
@@ -365,20 +357,24 @@ const audienceFields = { telegram: ["telegram.allowedChatIds", ["allowAllChats",
  * draft removes names both rows.
  */
 export function cronDestinationIssues(old: SettingsJson, next: SettingsJson, loaded: readonly NotifyDestination[] | undefined, env: Env = {}): SettingsV2Issue[] {
-  if (equal(section(old).jobs, section(next).jobs)) return [];
+  return triggerDestinationIssues(old, next, loaded, env, cronList);
+}
+export function triggerDestinationIssues(old: SettingsJson, next: SettingsJson, loaded: readonly NotifyDestination[] | undefined, env: Env, list: TriggerRowList): SettingsV2Issue[] {
+  if (equal(list.rows(old), list.rows(next))) return [];
   const offered = cronDestinations(loaded).destinations;
-  const prior = new Map(rawRows(old).flatMap((row) => typeof record(row)?.id === "string" ? [[record(row)!.id as string, record(row)!] as const] : []));
+  const prior = new Map(list.rows(old).flatMap((row) => { const r = record(row), id = r === undefined ? undefined : list.id(r); return id === undefined ? [] : [[id, r!] as const]; }));
   const before = audience(old, env), after = audience(next, env);
-  for (const raw of rawRows(next)) {
+  for (const raw of list.rows(next)) {
     const row = record(raw);
     if (row === undefined) continue;
-    const saved = typeof row.id === "string" ? prior.get(row.id) : undefined;
+    const id = list.id(row);
+    const saved = id === undefined ? undefined : prior.get(id);
     if (saved !== undefined && equal(pairOf(saved), pairOf(row))) continue;
     // New edits are Off or an explicit, listed destination. Inherited is offered only while saved.
     const value = row.notifyConversationId;
     const listed = typeof value === "string" && Array.isArray(offered) && offered.some((entry) => entry.value === value);
     if (!listed && !(row.notify !== true && (value === undefined || value === saved?.notifyConversationId))) {
-      return [{ code: offered === "collection-too-large" && typeof value === "string" ? "collection-too-large" : "destination-unavailable", field: FIELD }];
+      return [{ code: offered === "collection-too-large" && typeof value === "string" ? "collection-too-large" : "destination-unavailable", field: list.field }];
     }
     if (row.notify !== true || typeof value !== "string") continue;
     // A listed destination must still be allowed by the audience the candidate saves.
@@ -387,8 +383,8 @@ export function cronDestinationIssues(old: SettingsJson, next: SettingsJson, loa
     const [field, keys] = audienceFields[channel];
     const changed = keys.some((key) => !equal(record(old[channel])?.[key], record(next[channel])?.[key]));
     return changed && notifyAudienceAllows(value, channel, before)
-      ? [{ code: "destination-removed", field: FIELD }, { code: "destination-removed", field: field as SettingsV2Field }]
-      : [{ code: "destination-unavailable", field: FIELD }];
+      ? [{ code: "destination-removed", field: list.field }, { code: "destination-removed", field: field as SettingsV2Field }]
+      : [{ code: "destination-unavailable", field: list.field }];
   }
   return [];
 }

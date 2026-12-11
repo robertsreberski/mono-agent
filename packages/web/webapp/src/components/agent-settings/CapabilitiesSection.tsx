@@ -239,7 +239,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   const focusExpandedIssue = (issue: SettingsV2Issue) => {
     if (!issue.field) return;
     const [group, capability] = SETTINGS_V2_FIELDS[issue.field];
-    setOpen(group === "delegation" ? "capability-group-delegation-background" : group === "providers" ? "capability-group-identity-models" : group === "telegram" || group === "slack" || group === "cron" || isSettingsV2Listener(group) ? "capability-group-channels-automation" : "capability-group-tools-web", true);
+    setOpen(group === "delegation" ? "capability-group-delegation-background" : group === "providers" ? "capability-group-identity-models" : group === "telegram" || group === "slack" || group === "cron" || group === "webhook-endpoints" || isSettingsV2Listener(group) ? "capability-group-channels-automation" : "capability-group-tools-web", true);
     setOpen(`capability-${expandedNodes[capability]}`, true);
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const field = document.getElementById(`agent-setting-${issue.field}`);
@@ -265,7 +265,9 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
     <CapabilityTree agent={agent} groups={groups} expansion={session.expansionBySource.get(agent.sourceId)} onOpen={setOpen} link={link} preflight={display?.hostPreflight} anchor={anchor}
       control={(node, field) => {
         if (field.disposition === "expanded") {
-          const group = editor.groups.find((group) => group.fields.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === field.value));
+          // Webhook endpoints are their own group, shown inside the Webhook node beside the listener.
+          const group = editor.groups.find((group) => group.group !== "webhook-endpoints" && group.fields.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === field.value));
+          const endpoints = field.value === "webhook" ? editor.groups.find((group) => group.group === "webhook-endpoints") : undefined;
           const channel = group?.group === "telegram" || group?.group === "slack" ? group.group : undefined;
           const channelKeys = channel && agent.supportsCredentialSetup ? (channel === "slack" ? ["bot", "app"] as const : ["bot"] as const).map((field) =>
             <CredentialControls key={field} agent={agent} card={channel} restart={restart} notice={credentialNotice(channel)} saveRevision={credentialNotices[channel]?.saveRevision ?? 0}
@@ -280,7 +282,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
             saveRevision={credentialNotices[listener]?.saveRevision ?? 0} disclosureTitle="Client bearer" channelKey={{ field: "bearer", state: group?.listener?.bearer,
               pending: group?.listener?.pending !== undefined, required: !listenerLoopback(hostDraft?.kind === "set" ? hostDraft.value : hostDraft === undefined ? group?.listener?.saved?.host : undefined) }}
             onReportedConfigPending={(pending) => recordConfigPending(listener, pending)} setNotice={(value, settled) => { retainCredentialNotice(listener, value, settled); if (settled) editor.refresh(); }} /> : undefined;
-          return group ? <ExpandedCapability channelKeys={channelKeys ?? bearer} key={`${agent.sourceId}:${group.revision}:${field.value}`} capability={field.value} snapshot={group} editor={editor} catalog={catalog} label={agent.label} {...(memoryMode === undefined ? {} : { memoryMode })} jump={jump} providerLink={link?.("providers", "Sign-in on Providers")} /> : null;
+          return group ? <ExpandedCapability endpoints={endpoints} channelKeys={channelKeys ?? bearer} key={`${agent.sourceId}:${group.revision}:${field.value}`} capability={field.value} snapshot={group} editor={editor} catalog={catalog} label={agent.label} {...(memoryMode === undefined ? {} : { memoryMode })} jump={jump} providerLink={link?.("providers", "Sign-in on Providers")} /> : null;
         }
         if (field.disposition === "setting") {
           const setting = editor.snapshot?.fields.find((item) => item.id === field.fieldId);

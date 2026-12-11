@@ -1097,7 +1097,11 @@ read, counts are jobs set to run, a job with a check may run, and schedule,
 destination and model changes are what a job is set to do. If Automations
 changes a job's pause after the review, the restore is refused with that reason
 and nothing is written; review again. A pause or resume set in Automations that stays recorded for a
-restored or removed job ID is listed; restoring never clears it. Prompts and
+restored or removed job ID is listed; restoring never clears it. Webhook
+endpoints effects likewise name up to three endpoints with their paths before
+and after, how each answers (while the caller waits or later), result
+destinations, model routes and the number of accepting endpoints, and say when
+the built-in `/webhook/invoke` stops or starts accepting requests. Prompts and
 check-before-running commands are never printed.
 
 ## `reconcile-credentials`

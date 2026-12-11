@@ -904,8 +904,9 @@ export class WebService {
         && agent.generation === connection.processGeneration && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
         // Scheduled jobs is advertised separately: a console that predates it never
         // reads the group or includes it in a review scope.
-        ? { agentSettingsV2Groups: connection.info.agentSettingsV2Groups.filter((group) => group !== "cron"),
-          ...(connection.info.agentSettingsV2Groups.includes("cron") ? { agentSettingsV2Cron: true as const } : {}) } : {}),
+        ? { agentSettingsV2Groups: connection.info.agentSettingsV2Groups.filter((group) => group !== "cron" && group !== "webhook-endpoints"),
+          ...(connection.info.agentSettingsV2Groups.includes("cron") ? { agentSettingsV2Cron: true as const } : {}),
+          ...(connection.info.agentSettingsV2Groups.includes("webhook-endpoints") ? { agentSettingsV2WebhookEndpoints: true as const } : {}) } : {}),
       ...(connection?.info.supportsCapabilityActions === true ? { supportsCapabilityActions: true as const } : {}),
       ...(providerUsage ? { supportsProviderUsage: true as const } : {}),
       ...(providerUsage && connection?.info.supportsProviderUsageRefresh === true ? { supportsProviderUsageRefresh: true as const } : {}),
@@ -930,6 +931,7 @@ export class WebService {
       projected.agentSettingsVersion === 1 ? "agentSettings:v1" : "",
       JSON.stringify(projected.agentSettingsV2Groups),
       projected.agentSettingsV2Cron === true ? "agentSettingsV2Cron" : "",
+      projected.agentSettingsV2WebhookEndpoints === true ? "agentSettingsV2WebhookEndpoints" : "",
       projected.supportsProviderUsage === true ? "providerUsage" : "",
       projected.supportsProviderUsageRefresh === true ? "providerUsageRefresh" : "",
       projected.supportsProviderUsageHistory === true ? "providerUsageHistory" : "",

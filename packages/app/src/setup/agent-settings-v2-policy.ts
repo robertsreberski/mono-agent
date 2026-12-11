@@ -23,6 +23,7 @@ import type { SettingsDurableEnvironment } from "./settings-durable-environment.
 import type { SettingsV2CredentialChannel } from "@mono-agent/channel-operator";
 import { listenerSettingsPolicy } from "./settings-listener-policy.js";
 import { cronSettingsPolicy, type CronControlInspector } from "./settings-cron-policy.js";
+import { endpointSettingsPolicy } from "./settings-endpoint-policy.js";
 import { webProviderPolicy } from "./settings-web-provider-policy.js";
 
 export interface SettingsPolicyInput {
@@ -205,7 +206,9 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   const listenerReview = listenerSettingsPolicy(old, next, durable?.env ?? null, input.env, input.channelPending);
   const cronReview = await cronSettingsPolicy(old, next, { cwd: input.cwd, env: durable === null ? null : durable?.env ?? input.env, live: input.env,
     ...(input.inspectCronControl === undefined ? {} : { inspect: input.inspectCronControl }), ...(options.undo ? { undo: true } : {}) });
-  const issues: SettingsV2Issue[] = [...webProviders.issues, ...channelReview.issues, ...listenerReview.issues, ...cronReview.issues];
+  const endpointReview = await endpointSettingsPolicy(old, next, { cwd: input.cwd, env: durable === null ? null : durable?.env ?? input.env, live: input.env,
+    ...(options.undo ? { undo: true } : {}) });
+  const issues: SettingsV2Issue[] = [...webProviders.issues, ...channelReview.issues, ...listenerReview.issues, ...cronReview.issues, ...endpointReview.issues];
   // Ordinary edits must prove newly selected servers, activation of profile
   // servers, or a new desktop reservation. An exact inverse of unchanged MCP
   // bindings never reopens them or requires a running inventory (offline
@@ -283,7 +286,7 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
         || !explains(oldRest, nextRest, expanded)) emit("other-config-restored");
   }
   const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox, issues, durable === null ? "env-unknown" : durable?.fingerprint, cronReview.evidence])).digest("hex");
-  return { before, after, issues, effects: [...effects.values(), ...webProviders.effects, ...channelReview.effects, ...listenerReview.effects, ...cronReview.effects], listenerStartupProofRequired: listenerReview.startupProofRequired, retainedListenerEnvironment: listenerReview.retainedListenerEnvironment, dependencies,
+  return { before, after, issues, effects: [...effects.values(), ...webProviders.effects, ...channelReview.effects, ...listenerReview.effects, ...cronReview.effects, ...endpointReview.effects], listenerStartupProofRequired: listenerReview.startupProofRequired, retainedListenerEnvironment: listenerReview.retainedListenerEnvironment, dependencies,
     ...("control" in cronReview ? { cronControl: cronReview.control } : {}), ...(sandbox === undefined ? {} : { sandbox }), ...trust };
 }
 
