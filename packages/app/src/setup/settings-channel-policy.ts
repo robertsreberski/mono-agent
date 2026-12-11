@@ -63,7 +63,7 @@ export function channelEnvironmentValue(field: SettingsV2Field, raw: string): Se
     const value = kind === "reactions" ? truth(raw, false) ? ["working", "done", "error"] : []
       : kind === "boolean" ? truth(raw, false)
       : kind === "chat-ids" || kind === "channel-ids" || kind === "tokens" ? raw.split(",").map((id) => id.trim()).filter(Boolean)
-      : kind === "integer" || kind === "positive" || kind === "bytes" || kind === "duration" || kind === "ip-family" ? Number(raw.trim()) : raw.trim();
+      : kind === "integer" || kind === "port" || kind === "positive" || kind === "bytes" || kind === "duration" || kind === "ip-family" ? Number(raw.trim()) : raw.trim();
     if (Array.isArray(value) && value.length > SETTINGS_V2_MAX_ROWS) return { state: "oversized", count: value.length };
     return parseSettingsV2Value(field, { state: "value", value });
   } catch { return { state: "invalid" }; }

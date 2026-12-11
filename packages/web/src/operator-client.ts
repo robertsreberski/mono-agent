@@ -7,7 +7,7 @@ import {
   type AgentSettingsErrorCode, type AgentSettingsPreviewInput, type AgentSettingsSaveInput,
 } from "@mono-agent/channel-operator/client";
 import { compactionMarkerDiagnostic } from "./conversation-markers.js";
-import { parseCredentialSnapshot, parseCredentialSaved, type CredentialSaveRequest, type CredentialRequest } from "@mono-agent/channel-operator/client";
+import { CREDENTIAL_LISTENERS_HEADER, parseCredentialSnapshot, parseCredentialSaved, type CredentialSaveRequest, type CredentialRequest } from "@mono-agent/channel-operator/client";
 import { parseCapabilityActionsSnapshot, parseCapabilityActionPreview, parseCapabilityActionSaved, MAX_CAPABILITY_ACTION_BYTES, type CapabilityActionInput, type CapabilityActionSaveInput } from "@mono-agent/channel-operator/client";
 import { parseCapabilitySetupSnapshot, MAX_CAPABILITY_SETUP_BYTES, type CapabilitySetupSnapshot } from "@mono-agent/channel-operator/client";
 import { isAgentCompactionAccounting, parseProviderUsageSnapshot, parseProviderUsageHistory, type ProviderUsageHistory, type ProviderUsageHistoryQuery, type ProviderUsageId, type ProviderUsageSnapshot } from "@mono-agent/contracts";
@@ -411,11 +411,11 @@ export class OperatorClient {
     throw new WebConsoleError("restart_unconfirmed", "The restart response could not be confirmed.", 502);
   }
 
-  async credentials(operation: "read" | "save" | "retry", input?: CredentialSaveRequest | CredentialRequest) {
+  async credentials(operation: "read" | "save" | "retry", input?: CredentialSaveRequest | CredentialRequest, listeners = false) {
     try {
       const errors = new Map([["credential_invalid", 400], ["credential_conflict", 409], ["credential_unavailable", 409], ["credential_outcome_unknown", 503]]);
       const response = await this.request(`${this.baseUrl}/v1/credentials${operation === "read" ? "" : `/${operation}`}`, {
-        method: operation === "read" ? "GET" : "POST", headers: { ...this.headers(operation !== "read"), ...(operation === "read" ? { "X-Mono-Agent-Credential-Inventory": "extended" } : {}) },
+        method: operation === "read" ? "GET" : "POST", headers: { ...this.headers(operation !== "read"), ...(operation === "read" ? { "X-Mono-Agent-Credential-Inventory": "extended" } : {}), ...(listeners ? { [CREDENTIAL_LISTENERS_HEADER]: "1" } : {}) },
         ...(input === undefined ? {} : { body: JSON.stringify(input) }), signal: AbortSignal.timeout(35_000),
       }, errors);
       const value: unknown = JSON.parse(await readBoundedBody(response, 16 * 1024, "credential_outcome_unknown"));

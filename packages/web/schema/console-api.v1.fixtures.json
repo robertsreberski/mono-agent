@@ -1423,6 +1423,229 @@
       }
     },
     {
+      "name": "settings-v2-webhook",
+      "type": "ApiSettingsV2Snapshot",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "group": "webhook",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "fields": [
+          {
+            "id": "webhook.enabled",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "webhook.host",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "webhook.port",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "webhook.allowNonLoopback",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "webhook.defaultMode",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "webhook.retentionMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "webhook.maxStoredRequests",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "webhook.maxRunMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "webhook.maxAttachmentBytes",
+            "saved": {
+              "state": "unset"
+            }
+          }
+        ],
+        "listener": {
+          "bearer": "stored",
+          "durableBearer": true,
+          "inEffect": {
+            "state": "listening",
+            "address": "192.0.2.10",
+            "port": 8787,
+            "loopback": false,
+            "bearerRequired": true,
+            "start": "12345678-1234-1234-1234-123456789012"
+          }
+        },
+        "undo": "requires-v2-review",
+        "knownTools": [
+          "Read"
+        ],
+        "callableTools": [
+          "Read"
+        ],
+        "toolEvidence": "policy",
+        "mcpServers": [],
+        "peers": []
+      }
+    },
+    {
+      "name": "settings-v2-openai-api",
+      "type": "ApiSettingsV2Snapshot",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "group": "openai-api",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "fields": [
+          {
+            "id": "openaiApi.enabled",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "openaiApi.host",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "openaiApi.port",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "openaiApi.allowNonLoopback",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "openaiApi.basePath",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "openaiApi.modelId",
+            "saved": {
+              "state": "unset"
+            }
+          }
+        ],
+        "listener": {
+          "bearer": "stored",
+          "durableBearer": true,
+          "inEffect": {
+            "state": "listening",
+            "address": "192.0.2.10",
+            "port": 8787,
+            "loopback": false,
+            "bearerRequired": true,
+            "start": "12345678-1234-1234-1234-123456789012"
+          }
+        },
+        "undo": "requires-v2-review",
+        "knownTools": [
+          "Read"
+        ],
+        "callableTools": [
+          "Read"
+        ],
+        "toolEvidence": "policy",
+        "mcpServers": [],
+        "peers": []
+      }
+    },
+    {
+      "name": "settings-v2-listener-effect",
+      "type": "ApiSettingsV2Preview",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "intent": "edit",
+        "kind": "ready",
+        "changes": [
+          {
+            "field": "webhook.host",
+            "before": {
+              "state": "unset"
+            },
+            "after": {
+              "state": "value",
+              "value": "192.0.2.10"
+            }
+          }
+        ],
+        "basicChanges": [],
+        "basicIssues": [],
+        "warnings": [],
+        "effects": [
+          {
+            "code": "listener-exposure-changed",
+            "channel": "webhook",
+            "address": "192.0.2.10",
+            "port": 0,
+            "before": "Not exposed",
+            "after": "Other machines"
+          }
+        ],
+        "issues": [],
+        "receipt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expiresAt": "2030-01-02T12:05:00.000Z"
+      }
+    },
+    {
+      "name": "credentials-store-webhook-bearer",
+      "type": "ApiCredentialSave",
+      "value": {
+        "card": "webhook",
+        "mode": "tokens-only",
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "fence": "12345678-1234-1234-1234-123456789012",
+        "confirmed": true,
+        "fields": {
+          "bearer": "fictional-fixture-bearer"
+        }
+      }
+    },
+    {
       "name": "settings-v2-credential-reconcile",
       "type": "ApiSettingsV2PreviewInput",
       "value": {

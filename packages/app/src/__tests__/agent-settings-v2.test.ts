@@ -1,3 +1,5 @@
+import { startChannel, type ChannelsControllerPort } from "../host/app-controller-channels.js";
+import { createOpenAIApiChannelDriver, createWebhookChannelDriver } from "../channels/channels.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { probes } from "./settings-probe-recorder.js";
 import * as net from "node:net";
@@ -12,7 +14,7 @@ import { chmod, link, lstat, mkdir, readFile, readdir, realpath, rm, symlink, un
 import { promisify } from "node:util";
 import { delimiter, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Intent, type SettingsV2Preview } from "@mono-agent/channel-operator";
+import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Group, type SettingsV2Intent, type SettingsV2Preview } from "@mono-agent/channel-operator";
 import { resolveConfiguredProviders, resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { readSettingsJson } from "@mono-agent/contracts";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
@@ -73,7 +75,7 @@ async function fixture(extra = {}, options: { retained?: boolean; desktop?: bool
       sandboxBoundary: async (config) => effectiveSandboxBoundary({ config, posture: { kind: "inactive", suppressSyntheticSandbox: false, retainedRoots: retained.length > 0, requiresPiNative: false, unsafeAllowUnprotectedState: false }, protectedRoots: retained, registeredRootCount: retained.length }),
       ...options.policy,
     } });
-  const review = async (intent: SettingsV2Intent, groups?: readonly ("telegram" | "slack")[]) => {
+  const review = async (intent: SettingsV2Intent, groups?: readonly SettingsV2Group[]) => {
     const { version, process, revision } = await service.v2.read("delegation");
     return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }));
   };
@@ -82,7 +84,7 @@ async function fixture(extra = {}, options: { retained?: boolean; desktop?: bool
     if (plan.kind !== "ready") throw new Error(`Not ready: ${JSON.stringify(plan.issues)}`);
     return service.v2.save({ version: 2, process: plan.process, receipt: plan.receipt, confirmed: true });
   };
-  return { service, review, edit, save, bytes, cwd, configPath, config, env, loadPeers, loadProofKey, readDurableEnvironment, retain: () => { retained = [join(cwd, "retained")]; } };
+  return { service, review, edit, save, bytes, cwd, configPath, dotenvPath, config, env, loadPeers, loadProofKey, readDurableEnvironment, retain: () => { retained = [join(cwd, "retained")]; } };
 }
 
 it("combines the two generations of fields in one review; binds v2 receipts and reviews exact inverse effects", async () => {
@@ -1171,4 +1173,79 @@ it("locks an oversized retained default using the existing safe-path wire reason
   const edit = [{ kind: "set", field: "tools.allowedTools", value: ["Glob"] }] as const;
   expect(await f.edit(edit)).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
   expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
+});
+
+it.each([["webhook", "webhook", "WEBHOOK"], ["openai-api", "openaiApi", "OPENAI"]] as const)("enforces %s listener admission, real source drift and inverse negotiation without probes", async (group, prefix, envName) => {
+  const key = `MONO_AGENT_${envName}_API_KEY`;
+  const f = await fixture({ [prefix]: { enabled: false, host: "localhost", port: 0 } }, { durable: true, live: { [key]: "fictional-process-bearer" } });
+  const draft = (edits: readonly SettingsV2Edit[]) => f.review({ kind: "edit", basic: [], edits }, [group]);
+  const state = parseSettingsV2Snapshot(await f.service.v2.read(group));
+  expect(state.listener).toMatchObject({ saved: { host: "localhost", port: 0 }, bearer: "this-run-only", durableBearer: false, inEffect: { state: "unknown" } });
+  expect(JSON.stringify(state)).not.toContain("fictional-process-bearer");
+  expect(await draft([{ kind: "set", field: `${prefix}.host`, value: "harbor.example.com" }])).toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field: `${prefix}.host` }] });
+  const expose = [{ kind: "set", field: `${prefix}.host`, value: "192.0.2.10" }, { kind: "set", field: `${prefix}.port`, value: 8787 },
+    { kind: "set", field: `${prefix}.enabled`, value: true }] as const;
+  await expect(f.edit(expose)).rejects.toMatchObject({ code: "agent_settings_unsupported" });
+  expect(await draft(expose)).toMatchObject({ kind: "blocked", issues: expect.arrayContaining([{ code: "invalid-value", field: `${prefix}.allowNonLoopback` }]) });
+  const other = [...expose, { kind: "set", field: `${prefix}.allowNonLoopback`, value: true }] as const;
+  expect(await draft(other)).toMatchObject({ kind: "blocked", issues: [{ code: "needs-bearer", field: `${prefix}.allowNonLoopback` }] });
+  const store = () => writeFile(f.dotenvPath, `${key}=fictional-durable-bearer\n`, { mode: 0o600 });
+  await store();
+  const plan = await draft(other);
+  expect(plan).toMatchObject({ kind: "ready", effects: [
+    { code: "channel-activation", channel: group, after: "On" },
+    { code: "listener-exposure-changed", channel: group, address: "192.0.2.10", port: 8787 },
+    { code: "listener-auth-changed", channel: group, address: "192.0.2.10", port: 8787 },
+  ] });
+  expect(JSON.stringify(plan)).not.toContain("fictional-durable-bearer");
+  await unlink(f.dotenvPath);
+  await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  await store();
+  await f.save(await draft(other));
+  // Retained hostname can remain, but Undo must not author a different hostname.
+  const inverse = await f.review({ kind: "undo" }, [group]);
+  expect(inverse).toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field: `${prefix}.host` }] });
+  expect(await f.review({ kind: "undo" }, ["telegram"])).toMatchObject({ kind: "blocked", issues: [{ code: "candidate-invalid" }] });
+});
+
+it("runs the effective listener evaluator in Undo with scope filtering and no dependency probes", async () => {
+  const f = await fixture({ webhook: { enabled: true, host: "192.0.2.10", port: 0, allowNonLoopback: true, maxAttachmentBytes: 1234567, retentionMs: 120000, maxStoredRequests: 60 } }, { durable: true });
+  await writeFile(f.dotenvPath, "MONO_AGENT_WEBHOOK_API_KEY=fictional-durable-bearer\n", { mode: 0o600 });
+  const plan = await f.review({ kind: "edit", basic: [], edits: [{ kind: "set", field: "webhook.enabled", value: false }] }, ["webhook"]);
+  await f.save(plan);
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", changes: [], effects: [{ code: "other-config-restored" }] });
+  const undo = await f.review({ kind: "undo" }, ["webhook"]);
+  expect(undo).toMatchObject({ kind: "ready", effects: expect.arrayContaining([
+    { code: "listener-exposure-changed", channel: "webhook", address: "192.0.2.10", port: 0, before: "Not exposed", after: "Other machines" },
+    { code: "attachment-budget-changed", channel: "webhook", mb: 1.234567, before: "20.97152 MB", after: "1.234567 MB" },
+    { code: "channel-retention-changed", channel: "webhook", before: "300000 ms · 100 requests", after: "120000 ms · 60 requests" },
+  ]) });
+  await unlink(f.dotenvPath);
+  expect(await f.review({ kind: "undo" }, ["webhook"])).toMatchObject({ kind: "blocked", issues: [{ code: "needs-bearer", field: "webhook.allowNonLoopback" }] });
+  await expect(f.save(undo)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+});
+
+it("locks environment-owned listener fields and ignores no-op defaults without blocking keyless loopback", async () => {
+  const f = await fixture({ openaiApi: { enabled: true, host: "localhost" } }, { durable: true });
+  await writeFile(f.dotenvPath, "MONO_AGENT_OPENAI_API_MODEL_ID=harbor\n", { mode: 0o600 });
+  const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("openai-api"));
+  expect(snapshot.fields.find(({ id }) => id === "openaiApi.modelId")).toMatchObject({ environment: "MONO_AGENT_OPENAI_API_MODEL_ID", saved: { state: "value", value: "harbor" } });
+  const preview = (edits: readonly SettingsV2Edit[]) => f.review({ kind: "edit", basic: [], edits }, ["openai-api"]);
+  expect(await preview([{ kind: "set", field: "openaiApi.modelId", value: "atlas" }])).toMatchObject({ kind: "blocked", issues: [{ code: "environment", field: "openaiApi.modelId" }] });
+  expect(await preview([{ kind: "set", field: "openaiApi.basePath", value: "/:pattern" }])).toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field: "openaiApi.basePath" }] });
+  expect(await preview([{ kind: "set", field: "openaiApi.port", value: 0 }])).toMatchObject({ kind: "ready", effects: [] });
+});
+
+it.each([["webhook", "webhook", "WEBHOOK"], ["openai-api", "openaiApi", "OPENAI"]] as const)("refuses %s startup with a process bearer that does not match the durable input, before transport construction", async (group, prefix, envName) => {
+  const env = { [`MONO_AGENT_${envName}_API_KEY`]: "fictional-process-bearer" };
+  const f = await fixture({ [prefix]: { enabled: true, host: "192.0.2.10", allowNonLoopback: true } }, { durable: true, live: env });
+  await writeFile(f.dotenvPath, `MONO_AGENT_${envName}_API_KEY=fictional-different-bearer\n`, { mode: 0o600 });
+  const adapterFactory = vi.fn(() => { throw new Error("An unverified listener cannot construct transport"); });
+  const driver = group === "webhook" ? createWebhookChannelDriver({ adapterFactory }) : createOpenAIApiChannelDriver({ adapterFactory });
+  const setStatus = vi.fn((_id, status) => status);
+  const controller = { ...f, configReadPath: f.configPath, channelStartGenerations: new Map(), statuses: new Map(), setStatus } as unknown as ChannelsControllerPort;
+  await expect(startChannel(controller, driver, "fixture")).resolves.toMatchObject({ kind: "failed", reason: expect.stringContaining("selected durable startup source") });
+  expect(setStatus).toHaveBeenCalledOnce();
+  expect(adapterFactory).not.toHaveBeenCalled();
+  expect(JSON.stringify(setStatus.mock.calls)).not.toContain("fictional-process-bearer");
 });

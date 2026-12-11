@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { lstat, mkdir, realpath, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import type { SettingsV2Channel } from "@mono-agent/channel-operator";
+import { SETTINGS_V2_CREDENTIAL_CHANNELS, type SettingsV2CredentialChannel } from "@mono-agent/channel-operator";
 import { shellQuote } from "../service/web/presentation.js";
 import { withSettingsJsonLock } from "@mono-agent/contracts";
 import { readBoundedOwnerOnlyFile, syncDirectory, writeJsonAtomic } from "../durable-state/private-files.js";
@@ -20,7 +20,7 @@ export function hasCredentialFence(configPath: string): boolean {
 export interface Fence {
   readonly version: 1;
   readonly id: string;
-  readonly card: SettingsV2Channel;
+  readonly card: SettingsV2CredentialChannel;
   readonly configPath: string;
   readonly dotenvPath: string;
   readonly dotenvParent: string;
@@ -48,7 +48,7 @@ export async function readCredentialFence(configPath: string): Promise<Fence | u
   const path = credentialFencePath(configPath);
   const value = JSON.parse(await readBoundedOwnerOnlyFile(path, 8192, "Credential setup fence")) as Partial<Fence>;
   if (value.version !== 1 || typeof value.id !== "string" || !/^[a-f0-9-]{36}$/u.test(value.id)
-    || value.card !== "telegram" && value.card !== "slack" || value.configPath !== resolve(configPath)
+    || !SETTINGS_V2_CREDENTIAL_CHANNELS.some((card) => card === value.card) || value.configPath !== resolve(configPath)
     || typeof value.dotenvPath !== "string" || resolve(value.dotenvPath) !== value.dotenvPath
     || value.phase !== "publishing" && value.phase !== "verified"
     || typeof value.dotenvParent !== "string" || value.dotenvParent !== await attestDirectory(dirname(value.dotenvPath))) throw new Error("Credential setup fence cannot be verified.");
@@ -62,7 +62,7 @@ export async function withCredentialPublication<T>(configPath: string, operation
   return await withSettingsJsonLock(`${credentialFencePath(configPath)}.transaction`, operation);
 }
 
-export async function beginCredentialPublication(configPath: string, dotenvPath: string, card: SettingsV2Channel, canWrite?: () => boolean): Promise<Fence> {
+export async function beginCredentialPublication(configPath: string, dotenvPath: string, card: SettingsV2CredentialChannel, canWrite?: () => boolean): Promise<Fence> {
   if (hasCredentialFence(configPath) || canWrite?.() === false) throw new Error("Credential setup is already in progress.");
   const value: Fence = { version: 1, id: randomUUID(), card, configPath: resolve(configPath), dotenvPath,
     dotenvParent: await attestDirectory(dirname(dotenvPath)), phase: "publishing" };
@@ -94,13 +94,13 @@ export async function clearCredentialPublication(fence: Fence, assertCurrent?: (
 export async function credentialPendingByChannel(configPath: string) {
   try {
     const fence = await readCredentialFence(configPath);
-    if (fence !== undefined) return (channel: SettingsV2Channel) => channel !== fence.card ? undefined
+    if (fence !== undefined) return (channel: SettingsV2CredentialChannel) => channel !== fence.card ? undefined
       : fence.phase === "verified" ? "setup-unfinished" as const : "save-not-confirmed" as const;
     return undefined;
   } catch { return () => "credential-fence-unreadable" as const; }
 }
 
-export const credentialReconcileCommand = (configPath: string, card: SettingsV2Channel) =>
+export const credentialReconcileCommand = (configPath: string, card: SettingsV2CredentialChannel) =>
   `mono-agent reconcile-credentials --config ${shellQuote(configPath)} --card ${card}`;
 
 export function credentialFenceRepairInstructions(configPath: string): string {

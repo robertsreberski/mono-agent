@@ -206,7 +206,7 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
     group: "Run",
     short: "reconcile-credentials",
     summary: "Review and reconcile an unfinished Telegram or Slack credential change without replaying tokens or starting the agent.",
-    signature: "mono-agent reconcile-credentials --config <path> --card <telegram|slack>",
+    signature: "mono-agent reconcile-credentials --config <path> --card <telegram|slack|webhook|openai-api>",
     lines: ["Checks saved token presence and reviews activation in an interactive owner terminal."],
   },
   {

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { isIP } from "node:net";
 import { dirname } from "node:path/posix";
 
 import {
@@ -217,6 +218,8 @@ export interface WebhookAdapterStartResult {
   readonly statusBasePath: string;
   readonly host: string;
   readonly port: number;
+  /** Verified socket evidence, distinct from the intended host and advertised URLs. */
+  readonly binding?: { readonly address: string; readonly port: number; readonly bearerRequired: boolean };
   readonly endpoints: readonly WebhookEndpointSummary[];
   readonly activeRequestCount: number;
   getStatus(requestId: string): WebhookInvocationStatus | undefined;
@@ -361,7 +364,9 @@ const AUDIO_ATTACHMENT_MIME_ALLOWLIST: readonly string[] = DEFAULT_AGENT_ATTACHM
 /** Per-request audio stash: set by the body middleware, consumed once by `handleInvoke`. */
 const audioInputs = new WeakMap<object, WebhookAudioInput>();
 const FORCE_CLOSE_AFTER_MS = 250;
-export async function startWebhookAdapter(options: WebhookAdapterOptions): Promise<WebhookAdapterStartResult> {
+export async function startWebhookAdapter(options: WebhookAdapterOptions,
+  createHttpServer: typeof createServer = createServer,
+): Promise<WebhookAdapterStartResult> {
   validateOptions(options);
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
@@ -385,7 +390,12 @@ export async function startWebhookAdapter(options: WebhookAdapterOptions): Promi
   }
 
   const app = express();
-  const server = createServer(app);
+  // No Express parser, route or responder may run before the actual socket is vetted.
+  let admitted = false;
+  const server = createHttpServer((req, res) => {
+    if (admitted) app(req, res);
+    else { res.writeHead(503, { Connection: "close" }); res.end("Webhook listener is not ready to accept requests."); }
+  });
   let stopping = false;
   // Active runs are keyed by `${endpoint.name}:${conversationId}` so the same
   // conversation can be in-flight on two different endpoints without a false 409.
@@ -464,6 +474,9 @@ export async function startWebhookAdapter(options: WebhookAdapterOptions): Promi
       new WebhookAdapterError("start_failed", "Webhook adapter failed to listen.", { reason }),
     noAddress: () =>
       new WebhookAdapterError("start_failed", "Webhook adapter did not receive a TCP address."),
+  }).catch(async (error: unknown) => {
+    if (server.listening) await closeServerBounded(server);
+    throw error;
   });
   const boundPort = address.port;
 
@@ -483,6 +496,10 @@ export async function startWebhookAdapter(options: WebhookAdapterOptions): Promi
     statuses.clear();
   }
 
+  if (isIP(address.address) === 0 || !Number.isInteger(boundPort) || boundPort < 1 || boundPort > 65535 || port !== 0 && port !== boundPort) {
+    await closeRejectedServer();
+    throw new WebhookAdapterError("start_failed", "Listener did not report the expected TCP socket.");
+  }
   const boundNonLoopback = !isLoopbackHost(address.address);
   if (boundNonLoopback && options.allowNonLoopback !== true) {
     await closeRejectedServer();
@@ -672,12 +689,14 @@ export async function startWebhookAdapter(options: WebhookAdapterOptions): Promi
     mode: endpoint.mode,
   }));
 
+  admitted = true;
   return {
     url,
     invokeUrl: endpointSummaries[0]?.invokeUrl ?? url,
     statusBasePath: endpointSummaries[0]?.statusBasePath ?? "/requests",
     host,
     port: boundPort,
+    binding: { address: address.address, port: boundPort, bearerRequired: apiKey !== undefined },
     endpoints: endpointSummaries,
     get activeRequestCount() {
       return activeByRun.size;

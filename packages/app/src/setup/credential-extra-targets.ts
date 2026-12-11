@@ -7,8 +7,8 @@ import { resolveCredentialEnvironmentName } from "./credential-names.js";
 
 const record = (value: unknown): Record<string, SettingsJsonValue> => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, SettingsJsonValue> : {};
 const text = (value: unknown): string | undefined => typeof value === "string" ? value.trim() || undefined : undefined;
-type ExtraCredentialCard = Exclude<CredentialCardId, "telegram" | "slack" | "openai-api">;
-export function isExtraCredentialCard(id: CredentialCardId): id is ExtraCredentialCard { return !["telegram", "slack", "openai-api"].includes(id); }
+type ExtraCredentialCard = Exclude<CredentialCardId, "telegram" | "slack" | "openai-api" | "webhook">;
+export function isExtraCredentialCard(id: CredentialCardId): id is ExtraCredentialCard { return !["telegram", "slack", "openai-api", "webhook"].includes(id); }
 function a2aEntry(json: SettingsJson) {
   const plugins = record(json.channels).plugins;
   const matches = Array.isArray(plugins) ? plugins.map(record).filter((entry) => entry.package === "@mono-agent/channel-a2a") : [];

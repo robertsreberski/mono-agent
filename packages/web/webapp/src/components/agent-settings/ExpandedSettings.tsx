@@ -1,8 +1,8 @@
 import { INLINE_SUBAGENT_UNGRANTABLE } from "../../../../../contracts/src/subagent-tools.js";
 import { Fragment, useId, useState, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
-import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_MAX_ROWS, SETTINGS_V2_PROMPT_BYTES, parseSettingsV2Edit, settingsV2Rows, settingsV2WebBackendLabel,
+import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_MAX_ROWS, SETTINGS_V2_PROMPT_BYTES, isSettingsV2Listener, parseSettingsV2Edit, settingsV2Rows, settingsV2WebBackendLabel,
   type SettingsV2Capability, type SettingsV2Change, type SettingsV2Effect, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection,
-  type SettingsV2ModelRow, type SettingsV2ModelRowEdit, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Sandbox, type SettingsV2Scalar, type SettingsV2Snapshot, type SettingsV2Unavailable, type SettingsV2Value,
+  type SettingsV2ListenerProjection, type SettingsV2ModelRow, type SettingsV2ModelRowEdit, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Sandbox, type SettingsV2Scalar, type SettingsV2Snapshot, type SettingsV2Unavailable, type SettingsV2Value,
 } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import type { AgentSettingsEditor } from "./use-agent-settings-editor";
 import { ModelName, RoutePicker, SelectWrap, activateBand, type SettingsCatalog } from "./AgentSettingsField";
@@ -12,13 +12,13 @@ import { Terminal } from "./CapabilityTree";
 import { Icon } from "../Icon";
 
 export const expandedTitles: Record<SettingsV2Capability, string> = {
-  telegram: "Telegram", slack: "Slack",
+  telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API",
   subagents: "Subagents", "subagent-instances": "Persistent subagents", peers: "Peers", "tool-policy": "Built-in tools",
   "files-history": "Files and history", mcp: "MCP servers", "computer-use": "Desktop control", sandbox: "Sandbox",
   "web-search": "Web search", "web-fetch": "Web fetch", "provider-definitions": "Provider definitions",
 };
 export const expandedNodes: Record<SettingsV2Capability, string> = {
-  telegram: "telegram", slack: "slack",
+  telegram: "telegram", slack: "slack", webhook: "webhook", "openai-api": "openai-api",
   subagents: "subagents", "subagent-instances": "persistent-subagents", peers: "peers", "tool-policy": "built-in-tools",
   "files-history": "files-history", mcp: "mcp", "computer-use": "desktop-control", sandbox: "sandbox",
   "web-search": "web-search", "web-fetch": "web-fetch", "provider-definitions": "provider-definitions",
@@ -90,10 +90,16 @@ export const expandedLabels: Record<SettingsV2Field, string> = {
   "slack.reconnectStabilityMs": "Reconnect stability",
   "slack.reconnectStartupGraceMs": "Reconnect startup grace",
   "slack.drainDeadlineMs": "Shutdown deadline",
+  "webhook.enabled": "Webhook", "webhook.host": "Address", "webhook.port": "Port", "webhook.allowNonLoopback": "Other machines",
+  "webhook.defaultMode": "Answer", "webhook.retentionMs": "Keep request statuses", "webhook.maxStoredRequests": "Stored requests",
+  "webhook.maxRunMs": "Longest run", "webhook.maxAttachmentBytes": "Largest attachment",
+  "openaiApi.enabled": "API listener", "openaiApi.host": "Address", "openaiApi.port": "Port", "openaiApi.allowNonLoopback": "Other machines",
+  "openaiApi.basePath": "Path", "openaiApi.modelId": "Model name shown",
 };
 const inlineUngrantable = (name: string) => INLINE_SUBAGENT_UNGRANTABLE.some((denied) => denied.toLowerCase() === name.toLowerCase());
 const choices: Readonly<Record<string, string>> = { native: "Native sandbox", off: "Off", none: "No network", localhost: "This machine only",
   allowlist: "Listed hosts", all: "Any host", "fail-closed": "Stop the command", "unsafe-host-process": "Run on the host, unprotected", "cua-driver": "CuaDriver", never: "Never", auto: "Automatic", process: "Per agent process", host: "Shared across the host",
+  sync: "While the caller waits", async: "Later",
   any: "Every message", mention: "Mentions and replies", listen: "Mentions, replies and context", inherit: "Same as the group",
   "producing-conversation": "Only to the conversation that asked", "run-output": "Only files the run produced",
   ollama: "Ollama", lmstudio: "LM Studio", openai_compat: "OpenAI-compatible" };
@@ -149,12 +155,12 @@ export function ChannelTokenStartWarning({ channel, environment, canClear }: { r
 function ChannelTerminalRow({ id, label, children }: { readonly id?: string; readonly label: string; readonly children: ReactNode }) {
   return <div id={id} className="cap-v2-cell cap-channel-terminal"><strong>{label}</strong><p className="settings-row-note">{children}</p><Terminal /></div>;
 }
-function Checkbox({ id, value, disabled, describe, defaultOn = false, set, action }: { readonly id: string; readonly value?: unknown; readonly disabled: boolean;
-  readonly describe?: string; readonly defaultOn?: boolean; readonly action?: string | undefined; readonly set: (value: boolean) => void }) {
+function Checkbox({ id, value, disabled, describe, defaultOn = false, set, action, accessibleName }: { readonly id: string; readonly value?: unknown; readonly disabled: boolean;
+  readonly describe?: string; readonly defaultOn?: boolean; readonly action?: string | undefined; readonly accessibleName?: string; readonly set: (value: boolean) => void }) {
   const ref = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => { if (ref.current) ref.current.indeterminate = value === undefined; }, [value]);
   return <label className="cap-tap cap-checkbox" htmlFor={id}>
-    <input id={id} ref={ref} type="checkbox" aria-describedby={describe} aria-checked={value === undefined ? "mixed" : value === true}
+    <input id={id} ref={ref} type="checkbox" aria-label={accessibleName} aria-describedby={describe} aria-checked={value === undefined ? "mixed" : value === true}
       checked={value === true} disabled={disabled} onChange={() => set(value !== true)} />
     <span>{action ?? (value === undefined ? `Default · ${defaultOn ? "On" : "Off"}` : value ? "On" : "Off")}</span>
   </label>;
@@ -181,10 +187,10 @@ function Duration({ id, label, value, defaultMs, disabled, describe, set }: { re
     </Select>
   </div>;
 }
-function Megabytes({ attrs, value, set }: { readonly attrs: ComponentProps<"input">; readonly value?: unknown; readonly set: (value: number | undefined) => void }) {
+function Megabytes({ attrs, value, set, placeholder = "Default" }: { readonly attrs: ComponentProps<"input">; readonly value?: unknown; readonly placeholder?: string; readonly set: (value: number | undefined) => void }) {
   const [typing, type] = useState<string>();
   const rendered = typeof value === "number" ? (value / 1_000_000).toFixed(6).replace(/\.?0+$/u, "") : "";
-  return <div className="cap-duration"><Text {...attrs} inputMode="decimal" maxLength={16} placeholder="Default" value={typing ?? rendered} onBlur={() => type(undefined)} onChange={(event) => {
+  return <div className="cap-duration"><Text {...attrs} inputMode="decimal" maxLength={16} placeholder={placeholder} value={typing ?? rendered} onBlur={() => type(undefined)} onChange={(event) => {
     const raw = event.currentTarget.value;
     if (raw === "") { type(undefined); set(undefined); return; }
     if (!/^\d+(?:\.\d{0,6})?$/u.test(raw)) return;
@@ -194,11 +200,11 @@ function Megabytes({ attrs, value, set }: { readonly attrs: ComponentProps<"inpu
     if (Number.isSafeInteger(bytes) && bytes > 0) set(bytes);
   }} /><span>MB</span></div>;
 }
-const defaultLabels: Partial<Record<SettingsV2Field, string>> = { "subagents.maxConcurrent": "5", "subagents.maxPerTurn": "20", "subagents.maxTurns": "100",
+const defaultLabels: Partial<Record<SettingsV2Field, string>> = { "webhook.defaultMode": "While the caller waits", "webhook.maxStoredRequests": "100", "openaiApi.basePath": "/v1", "openaiApi.modelId": "agent", "subagents.maxConcurrent": "5", "subagents.maxPerTurn": "20", "subagents.maxTurns": "100",
   "sandbox.network.mode": "No network", "sandbox.fallback": "Stop the command", "tools.computerUse.backend": "Off", "tools.web.coordination": "Per agent process", "tools.web.fetch.render": "Never",
   "tools.web.fetch.browserCommand": "agent-browser", "tools.web.search.maxRequestsPerRun": "4", "tools.web.search.codex.model": "gpt-5.6-luna",
   "tools.web.search.ollama.baseUrl": "http://127.0.0.1:11434", "providers.piNative.cacheRetention": "Long" };
-const durationDefaults: Partial<Record<SettingsV2Field, number>> = { "subagents.timeoutMs": 14_400_000, "subagents.instances.idleTtlMs": 86_400_000, "subagents.commandTimeoutMs": 1_800_000,
+const durationDefaults: Partial<Record<SettingsV2Field, number>> = { "webhook.retentionMs": 300_000, "webhook.maxRunMs": 1_200_000, "subagents.timeoutMs": 14_400_000, "subagents.instances.idleTtlMs": 86_400_000, "subagents.commandTimeoutMs": 1_800_000,
   "tools.mcpCallTimeoutMs": 120_000, "tools.mcpCallMaxTotalTimeoutMs": 2_700_000 };
 function Tokens({ value, set, options, noun, disabled, describe, ineffective, accepts }: { readonly value: readonly string[]; readonly set: (value: readonly string[]) => void;
   readonly options?: readonly string[]; readonly accepts?: (name: string) => boolean; readonly ineffective?: (name: string) => boolean; readonly noun: string; readonly disabled: boolean; readonly describe?: string }) {
@@ -596,9 +602,36 @@ export function SandboxSummary({ value, label, preview = false }: { readonly val
   return <div className="cap-v2-cell cap-effective" role="status"><strong>{preview ? "After restart" : "In effect"}</strong><div><strong className="cap-live" data-effect={value.effective}><i aria-hidden="true" />{effective}</strong>
     <p className="settings-row-note">{explanation}</p></div></div>;
 }
+function formatSocket(address: string, port: number): string {
+  return `${address.includes(":") && !address.startsWith("[") ? `[${address}]` : address}:${port}`;
+}
+function ListenerInEffect({ projection, label }: { readonly projection: SettingsV2ListenerProjection | undefined; readonly label: string }) {
+  const running = projection?.inEffect, saved = projection?.saved, loaded = projection?.loaded;
+  const isListening = running?.state === "listening";
+  const state = running?.state ?? "unknown";
+  const changed = saved && loaded ? (Object.keys(saved) as (keyof typeof saved)[]).filter((key) => saved[key] !== loaded[key]) : [];
+  const keys = { enabled: "On", host: "Address", port: "Port", allowNonLoopback: "Other machines", bearerRequired: "Bearer", basePath: "Path", modelId: "Model name",
+    defaultMode: "Answer", retentionMs: "Retention", maxStoredRequests: "Stored requests", maxRunMs: "Longest run", maxAttachmentBytes: "Largest attachment" };
+  const value = (key: keyof typeof keys, value: string | number | boolean | undefined) => key === "port" && value === 0 ? "Automatic"
+    : key === "maxAttachmentBytes" && typeof value === "number" ? `${value / 1_000_000} MB`
+    : typeof value === "boolean" ? value ? "Yes" : "No" : String(value ?? "Not set");
+  return <div className="cap-v2-cell cap-listener-effect"><strong>In effect</strong><div>
+    <strong className="cap-listener-state" data-state={state}>{isListening ? `Listening on ${formatSocket(running.address, running.port)}`
+      : state === "not-bound" ? "Not bound" : state === "refused" ? "Refused" : "Unknown"}</strong>
+    <p className="settings-row-note">{isListening ? `${running.loopback ? "This machine only." : "Other machines can connect."} ${running.bearerRequired ? "Every request must carry the bearer." : "No bearer is asked for."}`
+      : state === "not-bound" ? saved?.enabled ? "Saved on, but no listener is bound in this start." : "The listener is off."
+        : state === "refused" ? "The listener did not open. Check the saved address and bearer, or run validate in the owner terminal."
+          : `${label} has not reported where the listener is bound. Check again after it restarts.`}</p>
+    {changed.length > 0 && <><p className="settings-row-note"><strong>{isListening ? "Running listener differs from saved." : "Loaded listener settings differ from saved."}</strong> Saved settings apply on next start.</p>
+      <p className="settings-row-note"><strong>Saved:</strong> {changed.map((key) => `${keys[key]}: ${value(key, saved?.[key])}`).join(" · ")}</p>
+      <p className="settings-row-note"><strong>Loaded:</strong> {changed.map((key) => `${keys[key]}: ${value(key, loaded?.[key])}`).join(" · ")}</p></>}
+  </div></div>;
+}
 export function ExpandedCapability({ capability, snapshot, editor, catalog, label, memoryMode, jump, providerLink, channelKeys }: { readonly capability: SettingsV2Capability; readonly snapshot: SettingsV2Snapshot;
   readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string; readonly memoryMode?: string; readonly jump: (target: NonNullable<SettingsV2Unavailable["target"]>) => void; readonly providerLink?: ReactNode; readonly channelKeys?: ReactNode }) {
   const [toolSelection, setToolSelection] = useState(false);
+  const [addressMode, chooseAddress] = useState(false);
+  const [portMode, choosePort] = useState(false);
   const fields = snapshot.fields.filter((field) => SETTINGS_V2_FIELDS[field.id][1] === capability);
   const resolved = (id: SettingsV2Field) => {
     const edit = editor.expanded[id];
@@ -612,6 +645,12 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
   const network = resolved("sandbox.network.mode");
   const backend = resolved("tools.computerUse.backend");
   const channel = capability === "telegram" || capability === "slack" ? capability : undefined;
+  const listener = isSettingsV2Listener(capability) ? capability : undefined;
+  const listenerPrefix = listener === "webhook" ? "webhook" : "openaiApi";
+  const listenerHost = resolved(`${listenerPrefix}.host`);
+  const otherAddress = addressMode || typeof listenerHost === "string" && listenerHost !== "127.0.0.1";
+  const listenerSetup = snapshot.listener;
+  const bearerLocked = listenerSetup?.durableBearer !== true;
   const allField = channel === "telegram" ? "telegram.allowAllChats" : "slack.allowAllChannels";
   const audienceField = channel === "telegram" ? "telegram.allowedChatIds" : "slack.allowedChannelIds";
   const all = resolved(allField) === true;
@@ -638,7 +677,9 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
     const authoredUnavailable = field.unavailable?.code === "needs-audience" && (all || audience.length > 0) ? undefined : field.unavailable;
     const unavailable = protectedControl ? protectedOff ? { code: "protection-off" as const } : field.unavailable?.code === "protection-off" ? undefined : field.unavailable : authoredUnavailable;
     const renderUnsupported = id === "tools.web.fetch.render" && unavailable?.code === "path-platform-unsupported";
-    const disabled = locked || unavailable !== undefined && !renderUnsupported;
+    const bindLocked = listener !== undefined && id === `${listenerPrefix}.allowNonLoopback` && bearerLocked;
+    const enableHeld = listener !== undefined && id === `${listenerPrefix}.enabled` && listenerSetup?.pending !== undefined && value !== true;
+    const disabled = locked || bindLocked || enableHeld || unavailable !== undefined && !renderUnsupported;
     const repeated = unavailable !== undefined && ((unavailable.code === "protection-off" && id !== "sandbox.network.mode") || (unavailable.code === "desktop-unavailable" && id !== "tools.computerUse.backend"));
     const pendingSetup = channel !== undefined && activation?.target === "credential-setup" && id === `${channel}.enabled`;
     const missingApp = activation?.target === "app";
@@ -659,7 +700,7 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
       <WebChain id={id} allowed={SETTINGS_V2_FIELDS[id][2].chain} selected={value === undefined ? id === "tools.web.search.backend" ? ["parallel", "ollama"] : ["local"] : strings(value)}
         disabled={disabled} isDefault={value === undefined} dirty={editor.expanded[id] !== undefined} set={set} revert={() => editor.changeExpanded(id)} />{reason}</div>;
     let body: ReactNode;
-    const attrs = { id: `${controlId}-input`, disabled, "aria-describedby": reason ? helpId : pendingSetup ? `channel-${channel}-credential-setup` : undefined };
+    const attrs = { id: `${controlId}-input`, disabled, "aria-describedby": reason || bindLocked || enableHeld ? helpId : pendingSetup ? `channel-${channel}-credential-setup` : undefined };
     const defaultLabel = id === "sandbox.mode" ? fields.some((entry) => entry.id !== id && resolved(entry.id) !== undefined)
       ? "Native sandbox" : "Off until configured" : defaultLabels[id];
     const offDraft = id === "sandbox.mode" && value === "off" && editor.expanded[id] !== undefined;
@@ -670,14 +711,40 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
     const channelNote = id === "telegram.groupMode" ? "Direct chats and commands always get an answer."
       : id === "slack.threadContext.enabled" ? "Earlier messages in the thread are sent to the model."
       : id === "telegram.projects.enabled" ? "Forum topics appear as projects in the console." : undefined;
-    const note = channelNote ?? webNote ?? (offDraft ? (snapshot.sandbox?.retainedJobs ?? 0) > 0
+    const listenerNote = id === "openaiApi.modelId" ? `The name clients see and send. It does not choose ${label}’s model.`
+      : id === "webhook.maxRunMs" ? "Zero disables the run limit." : undefined;
+    const note = listenerNote ?? channelNote ?? webNote ?? (offDraft ? (snapshot.sandbox?.retainedJobs ?? 0) > 0
       ? "After restart, retained ProcessJobs protection still applies."
       : `After restart, commands run directly on the host with ${label}’s own permissions.`
       : id.startsWith("tools.filesystem") ? `Relative paths start at ${label}’s agent folder.` : id === "sandbox.denyWrite" ? "Use absolute paths or patterns from the workspace. Deny rules win over write access. An empty list uses the defaults."
       : protectedControl && kind === "folders" ? "Relative paths start at the workspace." : id === "tools.computerUse.command" ? "One bare executable name or absolute path. No arguments."
         : id === "tools.mcpConfigPath" ? "Attach an existing trusted file. Server commands and credentials stay in that file."
           : id === "tools.disallowedTools" ? "Blocked tools stay blocked, whatever is allowed above." : undefined);
-    if (channel && id === audienceField) {
+    if (listener && id === `${listenerPrefix}.host`) {
+      body = <><div className="cap-listener-controls"><Select {...attrs} value={otherAddress ? "other" : "local"} onChange={(event) => {
+        const other = event.currentTarget.value === "other"; chooseAddress(other); if (!other) set("127.0.0.1");
+      }}><option value="local">This machine only</option><option value="other">Other address</option></Select>
+        {otherAddress && <Text aria-label="Numeric address" aria-describedby={`${controlId}-address-note`} disabled={disabled} maxLength={253} spellCheck={false} autoComplete="off"
+          value={typeof value === "string" && value !== "127.0.0.1" ? value : ""} onChange={(event) => {
+            const next = event.currentTarget.value; if (/^[A-Za-z0-9.:[\]-]*$/u.test(next)) set(next || undefined);
+          }} />}</div>
+        <p id={`${controlId}-address-note`} className="settings-row-note" aria-live="polite">{otherAddress
+          ? "Use a numeric address of this machine. 0.0.0.0 means all interfaces. Other machines need explicit permission."
+          : "127.0.0.1. Nothing outside this machine can connect."}</p></>;
+    } else if (listener && id === `${listenerPrefix}.port`) {
+      const fixed = portMode || typeof value === "number" && value > 0;
+      body = <><div className="cap-listener-controls"><Select {...attrs} value={fixed ? "fixed" : "automatic"} onChange={(event) => {
+        const isFixed = event.currentTarget.value === "fixed"; choosePort(isFixed); if (!isFixed) set(0);
+      }}><option value="automatic">Automatic</option><option value="fixed">Fixed</option></Select>
+        {fixed && <Text aria-label="Fixed port" inputMode="numeric" disabled={disabled} maxLength={5} value={typeof value === "number" && value > 0 ? value : ""}
+          onChange={(event) => { const raw = event.currentTarget.value; if (raw === "") set(undefined); else if (/^\d{1,5}$/u.test(raw) && Number(raw) >= 1 && Number(raw) <= 65535) set(Number(raw)); }} />}</div>
+        {!fixed && <p className="settings-row-note">A free port is picked at each start. In effect shows the one in use.</p>}</>;
+    } else if (listener && id === `${listenerPrefix}.allowNonLoopback`) {
+      if (!otherAddress && editor.expanded[id] === undefined && !field.environment) return null;
+      body = <><Checkbox id={attrs.id} disabled={disabled} describe={attrs["aria-describedby"]} value={value ?? false} set={set} action="Allow other machines to connect" accessibleName="Allow other machines to connect" />
+        <div id={bindLocked && !reason ? helpId : undefined} className="cap-v2-reason"><p className="settings-row-note">{bindLocked ? <><strong>Needs a client bearer first.</strong> Store one below. Without it this listener cannot open to other machines.</> : "Every request must carry the client bearer."}</p>
+          {bindLocked && channelKeys && <button className="cap-revert" type="button" onClick={() => document.getElementById(`channel-${listener}-bearer`)?.focus()}>Go to Client bearer</button>}</div></>;
+    } else if (channel && id === audienceField) {
       const allProjection = fields.find((field) => field.id === allField);
       body = <><Select {...attrs} id={`channel-${channel}-audience`} aria-label={expandedLabels[id]} disabled={disabled || allProjection?.unavailable !== undefined} value={all ? "all" : "listed"}
         onChange={(event) => editor.changeExpanded(allField, { kind: "set", field: allField, value: event.currentTarget.value === "all" })}>
@@ -696,7 +763,7 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
         <option value="off">Off</option><option value="all">All</option><option value="selected">Selected</option></Select>
         {(reactionSelection || selected.length > 0 && selected.length < flags.length) && <div className="cap-composed-controls">{flags.map((flag, index) => <label key={flag} className="cap-tap cap-checkbox">
           <input type="checkbox" disabled={disabled} checked={selected.includes(flag)} onChange={(event) => set(event.currentTarget.checked ? [...selected, flag] : selected.filter((item) => item !== flag))} />{flag[0]!.toUpperCase() + flag.slice(1)} {["👀", "👍", "👎"][index]}</label>)}</div>}</>;
-    } else if (kind === "bytes") body = <Megabytes attrs={attrs} value={value} set={set} />;
+    } else if (kind === "bytes") body = <Megabytes attrs={attrs} value={value} set={set} {...(id === "webhook.maxAttachmentBytes" ? { placeholder: "20.97152" } : {})} />;
     else if (kind === "ip-family") body = <Select {...attrs} value={typeof value === "number" ? value : ""} onChange={(event) => set(event.currentTarget.value ? Number(event.currentTarget.value) : undefined)}>
       <option value="">Automatic</option><option value="4">IPv4</option><option value="6">IPv6</option></Select>;
     else if (id === "tools.allowedTools") {
@@ -728,12 +795,12 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
       }} />;
     if (id === "sandbox.network.allowlist" && network !== "allowlist" && !protectedOff && value === undefined) return null;
     return <div className="cap-v2-cell" id={controlId} key={id} data-dirty={(id === audienceField && channel ? dirtyAudience : editor.expanded[id] !== undefined) || undefined}>
-      <label htmlFor={id === audienceField && channel ? `channel-${channel}-audience` : attrs.id}>{expandedLabels[id]}</label><div>{body}{note && <p className="settings-row-note">{note}</p>}{reason}</div>
-      {unavailable && !renderUnsupported ? unavailable.code === "protection-off" || repeated ? null : <span className="cap-v2-aside">{field.environment ? "Environment" : "Unavailable"}</span>
-        : <div className="cap-v2-aside">{id === audienceField && channel ? null : value === undefined ? <span>Default</span> : <button type="button" className="settings-button is-ghost cap-drawn" aria-label={`Use default for ${expandedLabels[id]}`} disabled={disabled} onClick={() => set(undefined)}>Use default</button>}
+      <label htmlFor={id === audienceField && channel ? `channel-${channel}-audience` : attrs.id}>{expandedLabels[id]}</label><div>{body}{note && <p className="settings-row-note">{note}</p>}{reason}{enableHeld && <p id={helpId} className="settings-row-note">Confirm the bearer setup first.</p>}</div>
+      {bindLocked && !field.environment || enableHeld && !field.environment ? <span className="cap-v2-aside">Unavailable</span> : unavailable && !renderUnsupported ? unavailable.code === "protection-off" || repeated ? null : <span className="cap-v2-aside">{field.environment ? "Environment" : "Unavailable"}</span>
+        : <div className="cap-v2-aside">{id === audienceField && channel ? null : value === undefined ? <span>Default</span> : <button type="button" className="settings-button is-ghost cap-drawn" aria-label={`Use default for ${expandedLabels[id]}`} disabled={disabled} onClick={() => { if (id === `${listenerPrefix}.host`) chooseAddress(false); if (id === `${listenerPrefix}.port`) choosePort(false); set(undefined); }}>Use default</button>}
           {(id === audienceField && channel ? dirtyAudience : editor.expanded[id]) && <button type="button" className="cap-revert" disabled={locked} onClick={() => {
             if (id === audienceField && channel) { editor.changeExpanded(allField); if (!onlyDefaultChanged) editor.changeExpanded(id); }
-            else editor.changeExpanded(id);
+            else { if (id === `${listenerPrefix}.host`) chooseAddress(false); if (id === `${listenerPrefix}.port`) choosePort(false); editor.changeExpanded(id); }
           }}>Revert</button>}</div>}</div>;
   };
   const byId = (id: SettingsV2Field) => fields.filter((field) => field.id === id).map(render);
@@ -742,7 +809,18 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
   const sMentions = ["slack.botUserIds", "slack.mentionTextAliases", "slack.stripMentionText", "slack.unfurlLinks", "slack.unfurlMedia", "slack.resolveUserNames", "slack.resolveChannelNames"] as const;
   return <div className="cap-v2" key={`${snapshot.revision}:${capability}`}>
     {capability === "sandbox" && snapshot.sandbox && <SandboxSummary value={snapshot.sandbox} label={label} />}
-    {channel ? <>{byId(`${channel}.enabled`)}{channelKeys}
+    {listener ? <><ListenerInEffect projection={listenerSetup} label={label} />
+      {byId(`${listenerPrefix}.enabled`)}{byId(`${listenerPrefix}.host`)}{byId(`${listenerPrefix}.allowNonLoopback`)}{byId(`${listenerPrefix}.port`)}{channelKeys}
+      {listenerSetup?.pending && <div className="cap-token-setup"><p className="settings-row-note"><strong>Client bearer change not confirmed.</strong> Verify the selected dotenv. Do not enter the bearer again yet.</p>
+        {listenerSetup.pending === "credential-fence-unreadable" ? <p className="settings-row-note">Use <code>{`mono-agent reconcile-credentials --config <path-to-config> --card ${listener}`}</code> in the owner terminal.</p>
+          : <div className="settings-row-actions"><button type="button" className="settings-button" disabled={locked || editor.count > 0}
+            onClick={() => void editor.reviewChanges({ kind: "credential-reconcile", card: listener, choice: "confirm-stored-tokens" })}>Confirm stored bearer</button>
+          <button type="button" className="settings-button" disabled={locked || editor.count > 0}
+            onClick={() => void editor.reviewChanges({ kind: "credential-reconcile", card: listener, choice: "keep-disabled" })}>Keep disabled</button></div>}</div>}
+      {listener === "webhook" ? <><More title="Defaults and limits" count="5 settings">{except(["webhook.enabled", "webhook.host", "webhook.port", "webhook.allowNonLoopback"])}</More>
+        <ChannelTerminalRow label="Endpoints">Manage endpoint paths, prompts and result destinations in the agent folder.</ChannelTerminalRow></>
+        : <>{byId("openaiApi.basePath")}{byId("openaiApi.modelId")}</>}
+    </> : channel ? <>{byId(`${channel}.enabled`)}{channelKeys}
       {activation?.target === "credential-setup" && (activation.code === "credential-fence-unreadable"
         ? <ChannelTerminalRow id={`channel-${channel}-credential-setup`} label="Token setup"><Reason text={reasons[activation.code]} /> From the agent’s start directory, run <code>{`mono-agent reconcile-credentials --config <path-to-config> --card ${channel}`}</code>. Replace <code>{"<path-to-config>"}</code> with the config path.</ChannelTerminalRow>
         : <div className="cap-token-setup" id={`channel-${channel}-credential-setup`}>
@@ -847,10 +925,14 @@ const effectCopy = (label: string) => ({
   "channel-audience-changed": ["The audience or default destination changes."],
   "channel-context-changed": ["Slack thread context changes.", "Earlier messages may be sent to the model."],
   "send-scope": ["Telegram’s send scope or project topic mirroring changes."],
+  "listener-exposure-changed": ["Other machines’ access to the listener changes."],
+  "listener-auth-changed": ["Client bearer requirements change."],
+  "channel-retention-changed": ["Webhook request status retention changes."],
   "other-config-restored": ["Undo also restores settings this page does not show.", "Check the file in the owner terminal if you need to see them."],
 } satisfies Record<SettingsV2Effect["code"], readonly [string, string?]>);
-const channelEffect = (label: string, { channel, code, count, names, before, after, label: parameter }: SettingsV2Effect, changes: readonly SettingsV2Change[]) => {
-  const name = channel === "telegram" ? "Telegram" : "Slack";
+const channelEffect = (label: string, { channel, code, count, names, before, after, address, port, mb, label: parameter }: SettingsV2Effect, changes: readonly SettingsV2Change[]) => {
+  const name = channel === undefined ? "Channel" : expandedTitles[channel];
+  const socket = port === undefined ? undefined : port === 0 ? `${address ? `${address}, ` : ""}automatic port` : address ? formatSocket(address, port) : `port ${port}`;
   const audience = channel === "telegram" ? "chats" : "channels";
   const listed = `${count ?? 0} listed ${count === 1 ? audience.slice(0, -1) : audience}`;
   const changeTo = (field: SettingsV2Field) => {
@@ -858,6 +940,10 @@ const channelEffect = (label: string, { channel, code, count, names, before, aft
     return value?.state === "value" ? value.value : undefined;
   };
   switch (code) {
+    case "listener-exposure-changed": return [after === "Other machines" ? `Other machines can reach the ${name} listener.` : `The ${name} listener stops accepting connections from other machines.`,
+      after === "Other machines" ? `${socket ? `${socket}. ` : ""}Every request must carry the stored bearer.` : undefined];
+    case "listener-auth-changed": return [after === "Required" ? `The ${name} listener requires a bearer.` : `The ${name} listener stops enforcing the bearer.`, socket];
+    case "channel-retention-changed": return ["Webhook request status retention changes.", after && before ? `${after} instead of ${before}.` : undefined];
     case "channel-allow-all": return [`${channel === "telegram" ? "Any Telegram chat that finds the bot" : "Any Slack channel the bot can see"} can talk to ${label}.`,
       count === 1 ? `The ${listed} is kept but no longer limits anyone.` : count ? `The ${listed} are kept but no longer limit anyone.` : "No listed IDs limit access."];
     case "channel-activation": return [`${name} turns ${after === "On" ? "on" : "off"}.`, after === "On" && count ? `People in the ${listed} can start work for ${label}.` : undefined];
@@ -872,6 +958,7 @@ const channelEffect = (label: string, { channel, code, count, names, before, aft
     }
     case "interaction-starts-run": return [`${channel === "telegram" ? count === 1 ? "A Telegram command" : "Telegram commands" : count === 1 ? "A Slack shortcut or Home button" : "Slack shortcuts or Home buttons"} can start work for ${label}.`, names?.join(", ")];
     case "attachment-budget-changed": {
+      if (channel === "webhook") return [Number.parseFloat(after ?? "0") > Number.parseFloat(before ?? "0") ? "Larger Webhook uploads are accepted." : "Webhook accepts smaller uploads.", mb === undefined ? undefined : `Up to ${mb} MB each.`];
       const [oldDownload, oldUpload] = before?.split(" / ") ?? [];
       const [download, upload] = after?.split(" / ") ?? [];
       if (download && upload && oldDownload === download && oldUpload) return [Number.parseFloat(upload) > Number.parseFloat(oldUpload) ? "Larger Telegram uploads are accepted." : "Telegram accepts smaller uploads.", `Up to ${upload} each.`];
@@ -896,14 +983,14 @@ export function SettingsEffects({ effects, label, changes = [], undo = false, ba
     {(Object.keys(headings) as (keyof typeof headings)[]).map((heading) => {
       const rows = effects.filter(({ code }) => SETTINGS_V2_EFFECTS[code][0] === heading);
       if (rows.length === 0 && !basic?.[heading]?.length) return null;
-      return <div className="cap-effect-category" key={heading}><h4>{headings[heading]}</h4><ul>{rows.map(({ code, count, order, strict, channel, names, before, after, label: parameter }) => {
+      return <div className="cap-effect-category" key={heading}><h4>{headings[heading]}</h4><ul>{rows.map(({ code, count, order, strict, channel, names, before, after, address, port, mb, label: parameter }) => {
         const capability = SETTINGS_V2_EFFECTS[code][1];
         const first = order?.[0];
         const lead = code === "ollama-credential-required" && strict === true ? "Web search is unavailable until a key is bound."
           : first === undefined ? copy[code][0] : `${code === "search-audience" ? "Search queries" : "Fetch URLs"} go to ${settingsV2WebBackendLabel(first)}${order!.length > 1 ? " first" : ""}.`;
         if (channel) {
           const [title, detail] = channelEffect(label, { code, channel, ...(count === undefined ? {} : { count }), ...(names === undefined ? {} : { names }),
-            ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }), ...(parameter === undefined ? {} : { label: parameter }) }, changes);
+            ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }), ...(parameter === undefined ? {} : { label: parameter }), ...(address === undefined ? {} : { address }), ...(port === undefined ? {} : { port }), ...(mb === undefined ? {} : { mb }) }, changes);
           return <li key={`${code}:${channel}`}><strong>{title ?? lead}</strong>{detail ? ` ${detail}` : ""} <small>{expandedTitles[channel]}</small></li>;
         }
         return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map(settingsV2WebBackendLabel).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" || capability === "channels" ? "Config file" : expandedTitles[capability]}</small></li>;
@@ -924,6 +1011,7 @@ export const expandedIssueText: Record<SettingsV2Issue["code"], string> = {
   "route-stranded": "A configured text route would become unavailable. Select a compatible loaded route first or include its replacement in this review.",
   "opaque-row": "This row has settings the console can’t safely replace or remove. Keep it or edit it in the agent folder.",
   "environment": "Set by the environment.",
+  "needs-bearer": "Store a client bearer where the next start can find it before allowing other machines.",
   "needs-token": "Needs a bot token. Store it here before turning Telegram on.",
   "needs-both-tokens": "Needs both tokens. Store a bot token and an app token before turning Slack on.",
   "needs-audience": "Choose who can talk to the agent. An empty list lets no one in; it never means everyone.",
@@ -987,6 +1075,10 @@ export function ExpandedDiff({ change, catalog }: { readonly change: SettingsV2C
     </ul>;
   }
   if (change.field === "providers" && change.before.state !== "oversized" && change.after.state !== "oversized") return <DefinitionDiff catalog={catalog} before={collection(change.before)} after={collection(change.after)} />;
+  if (kind === "port") {
+    const portText = (value: SettingsV2Value) => value.state === "value" ? value.value === 0 ? "Automatic" : String(value.value) : value.state === "unset" ? "Default · Automatic" : "Invalid";
+    return <div className="cap-diff-line"><span className="cap-before">{portText(change.before)}</span><span aria-hidden="true">→</span><strong>{portText(change.after)}</strong></div>;
+  }
   const order = typeof kind === "object" && "chain" in kind;
   if (!settingsV2Rows(kind) || change.before.state === "oversized" || change.after.state === "oversized") return <div className="cap-diff-line">
     <span className="cap-before"><ExpandedValues value={change.before} order={order} megabytes={kind === "bytes"} /></span><span aria-hidden="true">→</span>

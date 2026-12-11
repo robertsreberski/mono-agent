@@ -110,6 +110,7 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
         const input = parseSettingsV2PreviewInput(req.body);
         const intent = input.intent;
         if (intent.kind === "edit" && intent.edits.some(({ field }) => !service.groups.includes(SETTINGS_V2_FIELDS[field][0]))
+            || intent.kind === "credential-reconcile" && !service.groups.includes(intent.card)
             || intent.kind === "subagents-enable" && !(service.groups.includes("delegation") && service.groups.includes("tools"))) {
           fail(res, new AgentSettingsError("agent_settings_unsupported")); return;
         }

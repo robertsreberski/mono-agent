@@ -57,6 +57,8 @@ beforeEach(() => {
   vi.spyOn(net.Socket.prototype, "connect").mockImplementation(uncalled("connect"));
   vi.spyOn(dns, "lookup").mockImplementation(uncalled("dns"));
   vi.spyOn(dnsPromises, "lookup").mockImplementation(uncalled("dns"));
+  vi.spyOn(dns, "resolve").mockImplementation(uncalled("dns"));
+  vi.spyOn(dnsPromises, "resolve").mockImplementation(uncalled("dns"));
   vi.stubGlobal("fetch", uncalled("fetch"));
 });
 afterEach(async () => {

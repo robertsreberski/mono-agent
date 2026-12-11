@@ -25,6 +25,7 @@ export type {
 export {
   loadOpenAIApiAdapterConfig,
   OPENAI_API_CONFIG_FIELDS,
+  parseOpenAIApiListenerConfig,
   redactOpenAIApiAdapterConfig,
 } from "./config.js";
 export type {

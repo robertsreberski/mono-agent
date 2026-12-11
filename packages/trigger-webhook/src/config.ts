@@ -37,7 +37,7 @@ export interface WebhookEndpointConfig {
   readonly maxRunMs?: number;
 }
 
-export interface WebhookAdapterConfig {
+export interface WebhookListenerConfig {
   readonly enabled: boolean;
   readonly host: string;
   readonly port: number;
@@ -52,6 +52,13 @@ export interface WebhookAdapterConfig {
    * or raw `audio/*` bodies). Omit to use `DEFAULT_AGENT_ATTACHMENT_MAX_BYTES`.
    */
   readonly maxAttachmentBytes?: number;
+  /** Default for endpoints that do not choose their own mode. */
+  readonly defaultMode: WebhookInvocationMode;
+}
+
+export interface WebhookAdapterConfig extends WebhookListenerConfig {
+  /** Authored default, without the legacy first-endpoint override. */
+  readonly listenerDefaultMode?: WebhookInvocationMode;
   readonly endpoints: readonly WebhookEndpointConfig[];
   /** Back-compat mirror of `endpoints[0].path`. */
   readonly path: string;
@@ -97,22 +104,14 @@ const WEBHOOK_MODES: readonly WebhookInvocationMode[] = ["sync", "async"];
 const invalidConfig = (message: string, details?: Record<string, unknown>): WebhookAdapterError =>
   new WebhookAdapterError("invalid_config", message, details);
 
-export async function loadWebhookAdapterConfig(
-  input: LoadWebhookAdapterConfigInput,
-): Promise<WebhookAdapterConfig> {
-  const json = input.json ?? (input.jsonPath === undefined ? {} : (await readSettingsJson(input.jsonPath)).json);
-  const env = layerWebhookJsonOntoEnv(json, input.env);
+/** Parse exactly the adapter’s listener settings without inspecting folders or binding. */
+export function parseWebhookListenerConfig(json: SettingsJson, source: Record<string, string | undefined>): WebhookListenerConfig {
+  const env = layerWebhookJsonOntoEnv(json, source);
   const enabled = readBoolean(env.MONO_AGENT_WEBHOOK_ENABLED, "MONO_AGENT_WEBHOOK_ENABLED", DEFAULT_ENABLED, invalidConfig);
   const host = readString(env.MONO_AGENT_WEBHOOK_HOST, DEFAULT_HOST);
   const port = readInteger(env.MONO_AGENT_WEBHOOK_PORT, "MONO_AGENT_WEBHOOK_PORT", DEFAULT_PORT, invalidConfig, { min: 0, max: 65535 });
   const allowNonLoopback = readBoolean(env.MONO_AGENT_WEBHOOK_ALLOW_NON_LOOPBACK, "MONO_AGENT_WEBHOOK_ALLOW_NON_LOOPBACK", false, invalidConfig);
   const apiKey = normalizeOptionalString(env.MONO_AGENT_WEBHOOK_API_KEY);
-  if (enabled && !isLoopbackHost(host) && !allowNonLoopback) {
-    throw invalidConfig("MONO_AGENT_WEBHOOK_ALLOW_NON_LOOPBACK must be true when the enabled webhook adapter binds a non-loopback host.", { host });
-  }
-  if (enabled && !isLoopbackHost(host) && apiKey === undefined) {
-    throw invalidConfig("MONO_AGENT_WEBHOOK_API_KEY is required when the enabled webhook adapter binds a non-loopback host.", { host });
-  }
   const defaultMode = readChoice(env.MONO_AGENT_WEBHOOK_DEFAULT_MODE, "MONO_AGENT_WEBHOOK_DEFAULT_MODE", WEBHOOK_MODES, DEFAULT_MODE, invalidConfig);
   const retentionMs = readInteger(env.MONO_AGENT_WEBHOOK_RETENTION_MS, "MONO_AGENT_WEBHOOK_RETENTION_MS", DEFAULT_RETENTION_MS, invalidConfig, { min: 1, max: 86_400_000 });
   const maxStoredRequests = readInteger(env.MONO_AGENT_WEBHOOK_MAX_STORED_REQUESTS, "MONO_AGENT_WEBHOOK_MAX_STORED_REQUESTS", DEFAULT_MAX_STORED_REQUESTS, invalidConfig, { min: 1, max: 10_000 });
@@ -130,6 +129,22 @@ export async function loadWebhookAdapterConfig(
         max: MAX_ATTACHMENT_CONFIG_BYTES,
       });
 
+  return { enabled, host, port, allowNonLoopback, defaultMode, retentionMs, maxStoredRequests,
+    ...(apiKey === undefined ? {} : { apiKey }), ...(maxRunMs === undefined ? {} : { maxRunMs }),
+    ...(maxAttachmentBytes === undefined ? {} : { maxAttachmentBytes }) };
+}
+
+export async function loadWebhookAdapterConfig(input: LoadWebhookAdapterConfigInput): Promise<WebhookAdapterConfig> {
+  const json = input.json ?? (input.jsonPath === undefined ? {} : (await readSettingsJson(input.jsonPath)).json);
+  const listener = parseWebhookListenerConfig(json, input.env);
+  const { enabled, host, allowNonLoopback, apiKey, defaultMode } = listener;
+  if (enabled && !isLoopbackHost(host) && !allowNonLoopback) {
+    throw invalidConfig("MONO_AGENT_WEBHOOK_ALLOW_NON_LOOPBACK must be true when the enabled webhook adapter binds a non-loopback host.", { listenerBind: true });
+  }
+  if (enabled && !isLoopbackHost(host) && apiKey === undefined) {
+    throw invalidConfig("MONO_AGENT_WEBHOOK_API_KEY is required when the enabled webhook adapter binds a non-loopback host.", { listenerBind: true });
+  }
+  const env = layerWebhookJsonOntoEnv(json, input.env);
   const configEndpoints = loadConfigEndpoints(json, env, defaultMode);
   const directoryEndpoints = await loadDirectoryEndpoints(json, input, defaultMode);
   let merged;
@@ -149,15 +164,8 @@ export async function loadWebhookAdapterConfig(
   const primary = endpoints[0] ?? defaultEndpoint(defaultMode);
 
   return {
-    enabled,
-    host,
-    port,
-    allowNonLoopback,
-    ...(apiKey === undefined ? {} : { apiKey }),
-    retentionMs,
-    maxStoredRequests,
-    ...(maxRunMs === undefined ? {} : { maxRunMs }),
-    ...(maxAttachmentBytes === undefined ? {} : { maxAttachmentBytes }),
+    ...listener,
+    listenerDefaultMode: defaultMode,
     endpoints,
     path: primary.path,
     defaultMode: primary.mode,
@@ -165,7 +173,7 @@ export async function loadWebhookAdapterConfig(
 }
 
 export function redactWebhookAdapterConfig(config: WebhookAdapterConfig): RedactedWebhookAdapterConfig {
-  const { apiKey: _apiKey, ...publicConfig } = config;
+  const { apiKey: _apiKey, listenerDefaultMode: _listenerDefaultMode, ...publicConfig } = config;
   return {
     ...publicConfig,
     apiKey: redactedSecret(config.apiKey),

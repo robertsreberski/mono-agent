@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Edit Webhook and OpenAI-compatible API listeners in Capabilities, review
+  access and limits, and see the actual running bind separately from saved
+  settings. Allow other machines only with a verified durable client bearer.
+
 - Fix source installs and updates that use standalone pnpm so the release-age
   policy check runs with the native executable.
 - Fix builds from source when your npm configuration uses a custom registry.

@@ -46,7 +46,7 @@ vi.mock("../service/managed-runtime/background-runtime.js", async (original) => 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))); });
 
-async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false) {
+async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false, listener?: { readonly host: string; readonly withBearer: boolean; readonly proposedHost?: string }) {
   const home = trustedTestScratch(".settings-recovery-"); roots.push(home); state.home = home;
   const path = join(home, "mono-agent.config.json");
   let original = expanded ? ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" }, "sandbox": { "mode": "off" } }\n'
@@ -62,6 +62,10 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
   if (webProviders) original = `${JSON.stringify({ ...JSON.parse(original), tools: { web: { search: { backend: ["parallel", "ollama"] } } }, providers: {
     grove: { type: "openai_compat", baseUrl: "http://127.0.0.1:8080/v1" }, piNative: { cacheRetention: "short" },
   } })}\n`;
+  if (listener !== undefined) {
+    original = `${JSON.stringify({ ...JSON.parse(original), openaiApi: { enabled: true, host: listener.host, allowNonLoopback: true } })}\n`;
+    if (listener.withBearer) await writeFile(join(home, ".env"), "MONO_AGENT_OPENAI_API_KEY=fictional-recovery-bearer\n", { mode: 0o600 });
+  }
   await writeFile(path, original);
   await writeFile(join(home, "IDENTITY.md"), "# Identity\nA fictional fixture.\n");
   if (triggerFolder !== undefined) {
@@ -113,7 +117,7 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
   expect(await controller.prepareSave(sourceId, id, { version: expanded ? 2 : 1, process, confirmed: true, receipt: "a".repeat(64), revision: "b".repeat(64), expiresAt: new Date(clock + 60_000).toISOString() })).toEqual({ available: true });
   if (!prepareOnly) await withManagedSettingsLifecycle(target, async (held) => {
     await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saving" });
-    await writeSettingsJson({ path, patch: webProviders ? { tools: { web: { search: { backend: ["ollama", "parallel"] } } }, providers: {
+    await writeSettingsJson({ path, patch: listener !== undefined ? { openaiApi: { enabled: false, ...(listener.proposedHost === undefined ? {} : { host: listener.proposedHost }) } } : webProviders ? { tools: { web: { search: { backend: ["ollama", "parallel"] } } }, providers: {
       grove: { baseUrl: "http://127.0.0.1:8081/v1" }, piNative: { cacheRetention: "long" },
     } } : linkedBindings ? { subagents: { definitions: [{ name: "reviewer", description: "Fictional helper", promptPath: "prompt-link.md", allowedTools: ["Read"], mcpServers: ["harbor"] }] } } : expanded ? { sandbox: { mode: "native", network: { mode: "none" } } } : { agent: { name: "Fixture startup failure" } }, guarded: { expectedVersion: (await readSettingsJson(path)).version,
       validate: async () => undefined, commit: { signal: new AbortController().signal,
@@ -680,4 +684,33 @@ it("attests a Save & restart already in flight across upgrade with no trigger pr
   const record = await f.read();
   expect(record?.reconnected).toMatchObject({ operationId: f.id });
   expect(managedSettingsMaintenanceHeld(record)).toBe(false);
+});
+
+it.each([false, true])("runs the durable listener evaluator in offline restore (owner=%s)", async (owner) => {
+  const f = await setup(true, false, false, undefined, false, { host: "192.0.2.10", withBearer: true });
+  f.observe(undefined);
+  expect(await f.controller.previewRestore(f.sourceId, f.id)).toMatchObject({ status: "unavailable", reason: "prior_invalid" });
+  expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, ["slack"])).toMatchObject({ status: "ready", effects: [{ code: "other-config-restored" }] });
+  const review = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id, ["openai-api"]);
+  expect(review).toMatchObject({ status: "ready", effects: expect.arrayContaining([
+    expect.objectContaining({ code: "listener-exposure-changed", channel: "openai-api", address: "192.0.2.10", port: 0 }),
+    expect.objectContaining({ code: "listener-auth-changed", channel: "openai-api" }),
+  ]) });
+  if (review?.status !== "ready") throw new Error("Expected fictional listener recovery review.");
+  const result = owner ? await f.controller.restoreForOwner(f.sourceId, f.id, "listener-restore", review.receipt)
+    : await f.controller.restoreV2!(f.sourceId, f.id, "listener-restore", review.receipt, undefined, ["openai-api"]);
+  expect(result).toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
+});
+
+it.each([
+  { host: "192.0.2.10", withBearer: false },
+  { host: "legacy.example.com", proposedHost: "192.0.2.10", withBearer: true },
+])("refuses an unsafe prior listener in both offline inverse owners: $host ($withBearer)", async (fixture) => {
+  const f = await setup(true, false, false, undefined, false, fixture);
+  f.observe(undefined);
+  expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, ["openai-api"])).toMatchObject({ status: "unavailable", reason: "prior_invalid" });
+  expect((await f.controller.previewOwnerRestore(f.path))?.review).toMatchObject({ status: "unavailable", reason: "prior_invalid" });
+  expect(await readFile(f.path, "utf8")).not.toBe(f.original);
+  expect(f.runner.mock.calls.filter(([args]) => args[0] === "kickstart")).toHaveLength(0);
 });

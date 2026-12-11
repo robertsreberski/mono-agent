@@ -71,7 +71,11 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
     for (const effect of review.effects) {
       const message = effect.code === "ollama-credential-required" && effect.strict === true
         ? "Web search is unavailable until a key is bound." : SETTINGS_V2_EFFECT_TEXT[effect.code];
-      const detail = effect.channel === undefined ? "" : ` ${effect.channel === "slack" ? "Slack" : "Telegram"}.${effect.label && effect.before && effect.after ? ` Default channel: ${effect.before} → ${effect.after}.` : ""}`;
+      const channels = { telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API" } as const;
+      const address = effect.address === undefined ? "" : ` Address: ${effect.address}.`;
+      const port = effect.port === undefined ? "" : ` Port: ${effect.port === 0 ? "Automatic" : effect.port}.`;
+      const transition = effect.before && effect.after ? ` ${effect.label ? "Default channel: " : ""}${effect.before} → ${effect.after}.` : "";
+      const detail = effect.channel === undefined ? "" : ` ${channels[effect.channel]}.${address}${port}${transition}`;
       terminal.output(`- ${message}${detail}${effect.order ? ` Order: ${effect.order.map(settingsV2WebBackendLabel).join(" → ")}.` : ""}${effect.count === undefined ? "" : ` (${effect.count} ${effect.count === 1 ? "folder" : "folders"})`}\n`);
     }
   }

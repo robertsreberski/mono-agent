@@ -53,9 +53,12 @@ function expectTouchControls() {
   // controls. The label is the hit target for wrapped inputs and selects.
   const bounds = Array.from(document.querySelectorAll<HTMLElement>(".cap-v2 :is(label.cap-tap, button, textarea, summary)"))
     .filter((element) => {
-      const closed = element.closest("details:not([open])");
-      return (!closed || closed.querySelector(":scope > summary")?.contains(element)) && element.getClientRects().length
-        && !element.matches(":disabled") && !element.querySelector(":disabled");
+      // Chromium can measure a nested summary even when an outer disclosure
+      // is closed. Every ancestor must admit the target before testing overlap.
+      for (let ancestor = element.parentElement; ancestor !== null; ancestor = ancestor.parentElement) {
+        if (ancestor.matches("details:not([open])") && !ancestor.querySelector(":scope > summary")?.contains(element)) return false;
+      }
+      return element.getClientRects().length && !element.matches(":disabled") && !element.querySelector(":disabled");
     })
     .map((element) => {
       const rect = element.getBoundingClientRect();
@@ -68,13 +71,14 @@ function expectTouchControls() {
       const dy = centered ? Math.max(0, (parseFloat(pseudo.height) - rect.height) / 2) : 0;
       const name = element.getAttribute("aria-label") || element.textContent?.trim() || (element as HTMLLabelElement).control?.getAttribute("aria-label") || element.className;
       if (element.matches("label.cap-tap:not(.cap-checkbox)") && element.querySelector("input,select")) {
-        expect(rect.height, name).toBe(26);
+        if (element.closest(".cap-listener-controls")) expect(element.querySelector("input,select")!.getBoundingClientRect().height, name).toBe(26);
+        else expect(rect.height, name).toBe(26);
         expect(getComputedStyle(element.querySelector("input,select")!).fontSize, name).toBe("16px");
         const select = element.querySelector("select");
         const chevron = element.querySelector(".cap-select-chevron");
         if (select && chevron) expect(chevron.getBoundingClientRect().right, name).toBeLessThanOrEqual(select.getBoundingClientRect().right);
       }
-      return { name, slot: element.closest(".cap-v2-cell")?.firstElementChild?.textContent, left: rect.left - dx - extension("left"), right: rect.right + dx + extension("right"),
+      return { name, node: element.closest(".cap-node")?.id, slot: element.closest(".cap-v2-cell")?.firstElementChild?.textContent, left: rect.left - dx - extension("left"), right: rect.right + dx + extension("right"),
         top: rect.top - dy - extension("top"), bottom: rect.bottom + dy + extension("bottom") };
     });
   expect(bounds.length).toBeGreaterThan(0);
@@ -820,3 +824,115 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits Teleg
   expect(await within(sheet).findByText(/Choose who can talk to the agent/u)).toBeVisible();
   await shot("06g-blocked-review", width, color);
 });
+
+it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("listener B3b1 settings and Review in the real shell at %ipx %s", async (width, color) => {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(width, 900);
+  await commands.emulateColorScheme(color);
+  await commands.emulateReducedMotion("reduce");
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  const local = { enabled: true, host: "127.0.0.1", port: 0, allowNonLoopback: false, bearerRequired: false };
+  const webhook = { ...local, defaultMode: "sync" as const, retentionMs: 300000, maxStoredRequests: 100, maxRunMs: 1200000, maxAttachmentBytes: 20971520 };
+  let stored = false;
+  let effect: "unknown" | "refused" = "unknown";
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => {
+    const base = fixture(group);
+    if (group === "webhook") return { ...base, fields: base.fields.map((field) => field.id === "webhook.enabled" ? { ...field, saved: { state: "value", value: false } } : field), listener: { saved: { ...webhook, enabled: false, bearerRequired: stored }, loaded: webhook,
+      bearer: stored ? "stored" : "not-set", durableBearer: stored, inEffect: { state: "listening", port: 49213, address: "127.0.0.1",
+        start: "12345678-1234-1234-1234-123456789012", loopback: true, bearerRequired: false } } };
+    if (group !== "openai-api") throw new Error("Unnegotiated group");
+    const apiIntent = { ...local, basePath: "/v1", modelId: "atlas" };
+    const savedApi = effect === "refused" ? { ...apiIntent, host: "192.0.2.10", port: 8787, allowNonLoopback: true } : apiIntent;
+    return { ...base, fields: base.fields.map((field) => field.id === "openaiApi.basePath" ? { ...field, environment: "MONO_AGENT_OPENAI_API_BASE_PATH", unavailable: { code: "environment" }, saved: { state: "value", value: "/v1" } }
+      : field.id === "openaiApi.enabled" ? { ...field, saved: { state: "value", value: true } }
+      : field.id === "openaiApi.modelId" ? { ...field, saved: { state: "value", value: "atlas" } }
+      : field.id === "openaiApi.host" && effect === "refused" ? { ...field, saved: { state: "value", value: "192.0.2.10" } }
+      : field.id === "openaiApi.port" && effect === "refused" ? { ...field, saved: { state: "value", value: 8787 } }
+      : field.id === "openaiApi.allowNonLoopback" && effect === "refused" ? { ...field, saved: { state: "value", value: true } } : field),
+      listener: { saved: savedApi, loaded: { ...apiIntent, enabled: false }, inEffect: { state: stored ? effect : "not-bound" }, bearer: "not-set", durableBearer: false } };
+  });
+  vi.spyOn(api, "credentials").mockImplementation(async () => ({ version: 1, fence: "12345678-1234-1234-1234-123456789012", process: baseline.process,
+    cards: (["webhook", "openai-api"] as const).map((id) => ({ id, available: true, configReady: true, configPending: false, reason: "ready", fields: [{ id: "bearer", state: id === "webhook" && stored ? "set" : "not-set" }] })) }));
+  vi.spyOn(api, "saveCredentials").mockImplementation(async (_source, request) => {
+    expect(request).toMatchObject({ card: "webhook", mode: "tokens-only", fields: { bearer: "synthetic-browser-bearer" } });
+    stored = true;
+    return { card: "webhook", process: baseline.process, outcome: "saved" };
+  });
+  vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    const request = parseSettingsV2PreviewInput(raw);
+    expect(request.groups).toEqual(["webhook", "openai-api"]);
+    expect(request.intent).toMatchObject({ kind: "edit", edits: expect.arrayContaining([
+      { kind: "set", field: "webhook.host", value: "192.0.2.10" }, { kind: "set", field: "webhook.allowNonLoopback", value: true },
+      { kind: "set", field: "webhook.enabled", value: true }, { kind: "set", field: "webhook.port", value: 8787 },
+      { kind: "set", field: "webhook.retentionMs", value: 600000 }, { kind: "set", field: "webhook.maxStoredRequests", value: 60 },
+      { kind: "set", field: "webhook.maxAttachmentBytes", value: 30000001 },
+    ]) });
+    if (request.intent.kind !== "edit") throw new Error("Expected fictional listener edits");
+    const changes = request.intent.edits.flatMap((edit) => edit.kind === "set" ? [{ field: edit.field,
+      before: edit.field === "webhook.enabled" ? { state: "value" as const, value: false } : { state: "unset" as const },
+      after: { state: "value" as const, value: edit.value } }] : []);
+    return { version: 2, process: request.process, revision: request.revision, intent: "edit", kind: "ready", expiresAt: new Date(Date.now() + 300000).toISOString(), receipt: "a".repeat(64),
+      changes, warnings: [], basicIssues: [], basicChanges: [], issues: [],
+      effects: [{ code: "channel-activation", channel: "webhook", before: "Off", after: "On" }, { code: "listener-exposure-changed", channel: "webhook", address: "192.0.2.10", port: 8787, before: "Not exposed", after: "Other machines" },
+        { code: "listener-auth-changed", channel: "webhook", address: "192.0.2.10", port: 8787, before: "Not enforced", after: "Required" },
+        { code: "attachment-budget-changed", channel: "webhook", mb: 30.000001, before: "20.97152 MB", after: "30.000001 MB" },
+        { code: "channel-retention-changed", channel: "webhook", before: "300000 ms · 100 requests", after: "600000 ms · 60 requests" }],
+    };
+  });
+  render(<CapabilityBrowserPreview width={width} editable credentials settingsGroups={["webhook", "openai-api"]} synthetic />);
+  expect(screen.getByText("Synthetic settings fixture")).toBeVisible();
+  await screen.findByText("What Atlas can do and how it is configured.");
+  const apiAnchor = document.querySelector("#capability-openai-api");
+  const apiScope = show("openai-api", "channels-automation");
+  expect(await apiScope.findByText("Not bound", { exact: true })).toBeVisible();
+  await shot("b3b1-not-bound", width, color, apiAnchor);
+  const webhookScope = show("webhook", "channels-automation");
+  const anchor = document.querySelector("#capability-webhook");
+  const address = await webhookScope.findByLabelText("Address", { exact: true });
+  expect(webhookScope.getByText("Listening on 127.0.0.1:49213")).toBeVisible();
+  expect(webhookScope.getByLabelText("Port", { exact: true })).toHaveValue("automatic");
+  fireEvent.change(address, { target: { value: "other" } });
+  fireEvent.change(webhookScope.getByLabelText("Numeric address"), { target: { value: "192.0.2.10" } });
+  expect(webhookScope.getByRole("checkbox", { name: "Allow other machines to connect" })).toBeDisabled();
+  expect(webhookScope.getByText("Needs a client bearer first.")).toBeVisible();
+  expect(webhookScope.getByText("Listening on 127.0.0.1:49213")).toBeVisible();
+  await shot("b3b1-bearer-locked", width, color, anchor);
+  fireEvent.click(webhookScope.getByRole("button", { name: "Go to Client bearer" }));
+  const bearer = document.getElementById("channel-webhook-bearer")!;
+  expect(bearer).toHaveFocus();
+  bearer.click();
+  const bearerInput = await webhookScope.findByLabelText("Client bearer", { exact: true });
+  expect(bearerInput).toHaveAttribute("type", "password");
+  fireEvent.change(bearerInput, { target: { value: "synthetic-browser-bearer" } });
+  fireEvent.click(webhookScope.getByRole("button", { name: "Store bearer" }));
+  await waitFor(() => expect(webhookScope.getByRole("checkbox", { name: "Allow other machines to connect" })).toBeEnabled());
+  expect(webhookScope.getByText("Running listener differs from saved.")).toBeVisible();
+  if ((bearer.parentElement as HTMLDetailsElement).open) bearer.click();
+  fireEvent.click(webhookScope.getByRole("checkbox", { name: "Webhook Off" }));
+  fireEvent.click(webhookScope.getByRole("checkbox", { name: "Allow other machines to connect" }));
+  fireEvent.change(webhookScope.getByLabelText("Port", { exact: true }), { target: { value: "fixed" } });
+  fireEvent.change(webhookScope.getByLabelText("Fixed port"), { target: { value: "8787" } });
+  await shot("b3b1-listeners", width, color, anchor);
+  show("openai-api", "channels-automation");
+  expect(apiScope.getByLabelText("Path", { exact: true })).toBeDisabled();
+  expect(apiScope.getByText("Environment", { exact: true })).toBeVisible();
+  expect(apiScope.getByText("Unknown", { exact: true })).toBeVisible();
+  await shot("b3b1-unknown", width, color, document.querySelector("#capability-openai-api"));
+  effect = "refused";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+  if (!apiScope.queryByText("Refused", { exact: true })) await waitFor(() => expect(apiScope.getByText("Refused", { exact: true })).toBeVisible());
+  await shot("b3b1-refused", width, color, document.querySelector("#capability-openai-api"));
+  const advanced = webhookScope.getByText("Defaults and limits", { exact: true });
+  fireEvent.click(advanced);
+  fireEvent.change(webhookScope.getByLabelText("Keep request statuses", { exact: true }), { target: { value: "10" } });
+  fireEvent.change(webhookScope.getByLabelText("Stored requests", { exact: true }), { target: { value: "60" } });
+  fireEvent.change(webhookScope.getByLabelText("Largest attachment", { exact: true }), { target: { value: "30.000001" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const sheet = await screen.findByRole("dialog");
+  expect(within(sheet).getByText("Other machines can reach the Webhook listener.")).toBeVisible();
+  expect(within(sheet).getByText("Webhook request status retention changes.")).toBeVisible();
+  expect(sheet).toHaveTextContent("30.000001 MB");
+  await shot("b3b1-review", width, color);
+}, 45_000);

@@ -7,6 +7,7 @@ const environmentNames = {
     "telegram-bot": "MONO_AGENT_TELEGRAM_BOT_TOKEN",
     "slack-bot": "MONO_AGENT_SLACK_BOT_TOKEN",
     "slack-app": "MONO_AGENT_SLACK_APP_TOKEN",
+    "webhook-client": "MONO_AGENT_WEBHOOK_API_KEY",
     "openai-client": "MONO_AGENT_OPENAI_API_KEY",
     "a2a-bearer": "MONO_AGENT_A2A_BEARER_TOKEN",
     embeddings: "MONO_AGENT_MEMORY_EMBEDDINGS_API_KEY",

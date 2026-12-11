@@ -515,3 +515,18 @@
 @media (max-width: 700px) and (pointer: coarse) {
   .cap-v2-cell:has(#telegram-quiet-mode) > :nth-child(2) { padding-top: 10px; }
 }
+
+.cap-listener-controls { display: flex; width: 100%; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.cap-listener-controls > .cap-text-wrap { width: min(100%, 12rem); }
+.cap-listener-controls > .cap-text-wrap:has(input[inputmode="numeric"]) { width: 7em; }
+.cap-listener-state { color: var(--text); overflow-wrap: anywhere; }
+.cap-listener-state::before { content: ""; display: inline-block; vertical-align: 1px; width: 6px; height: 6px; margin-inline-end: 6px; border-radius: 50%; background: var(--text-muted); }
+.cap-listener-state[data-state="listening"]::before { background: var(--accent); }
+.cap-listener-state[data-state="refused"], .cap-listener-state[data-state="refused"]::before { color: var(--danger); }
+.cap-listener-state[data-state="refused"]::before { background: currentColor; }
+@media (max-width: 560px), (pointer: coarse) {
+  .cap-listener-controls { min-height: 44px; row-gap: 16px; }
+  .cap-listener-controls > .cap-tap { min-height: 44px; margin-block: 0; }
+  .cap-editor .cap-listener-controls > .cap-tap::after { display: none; }
+  .cap-listener-effect + .cap-v2-cell label.cap-checkbox { min-height: 44px; }
+}

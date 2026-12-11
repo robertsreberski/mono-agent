@@ -1,4 +1,4 @@
-import { SETTINGS_V2_FIELDS, type SettingsV2Issue, type SettingsV2Unavailable } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { SETTINGS_V2_FIELDS, isSettingsV2Listener, type SettingsV2Issue, type SettingsV2Unavailable } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { ExpandedCapability, expandedNodes } from "./ExpandedSettings";
 import type { useManagedSettingsOwner } from "./ManagedSettingsStatus";
 import { AgentSettingsField, type SettingsCatalog } from "./AgentSettingsField";
@@ -238,7 +238,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   const focusExpandedIssue = (issue: SettingsV2Issue) => {
     if (!issue.field) return;
     const [group, capability] = SETTINGS_V2_FIELDS[issue.field];
-    setOpen(group === "delegation" ? "capability-group-delegation-background" : group === "providers" ? "capability-group-identity-models" : "capability-group-tools-web", true);
+    setOpen(group === "delegation" ? "capability-group-delegation-background" : group === "providers" ? "capability-group-identity-models" : group === "telegram" || group === "slack" || isSettingsV2Listener(group) ? "capability-group-channels-automation" : "capability-group-tools-web", true);
     setOpen(`capability-${expandedNodes[capability]}`, true);
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const field = document.getElementById(`agent-setting-${issue.field}`);
@@ -272,7 +272,12 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
                 required: ["needs-token", "needs-both-tokens"].includes(group?.channelSetup?.activation?.code ?? ""),
                 pending: group?.channelSetup?.activation?.target === "credential-setup" }}
               onReportedConfigPending={(pending) => recordConfigPending(channel, pending)} setNotice={(value, settled) => { retainCredentialNotice(channel, value, settled); if (settled) editor.refresh(); }} />) : undefined;
-          return group ? <ExpandedCapability channelKeys={channelKeys} key={`${agent.sourceId}:${group.revision}:${field.value}`} capability={field.value} snapshot={group} editor={editor} catalog={catalog} label={agent.label} {...(memoryMode === undefined ? {} : { memoryMode })} jump={jump} providerLink={link?.("providers", "Sign-in on Providers")} /> : null;
+          const listener = group && isSettingsV2Listener(group.group) ? group.group : undefined;
+          const bearer = listener && agent.supportsCredentialSetup ? <CredentialControls agent={agent} card={listener} restart={restart} notice={credentialNotice(listener)}
+            saveRevision={credentialNotices[listener]?.saveRevision ?? 0} disclosureTitle="Client bearer" channelKey={{ field: "bearer", state: group?.listener?.bearer,
+              pending: group?.listener?.pending !== undefined, required: group?.listener?.saved?.allowNonLoopback === true }}
+            onReportedConfigPending={(pending) => recordConfigPending(listener, pending)} setNotice={(value, settled) => { retainCredentialNotice(listener, value, settled); if (settled) editor.refresh(); }} /> : undefined;
+          return group ? <ExpandedCapability channelKeys={channelKeys ?? bearer} key={`${agent.sourceId}:${group.revision}:${field.value}`} capability={field.value} snapshot={group} editor={editor} catalog={catalog} label={agent.label} {...(memoryMode === undefined ? {} : { memoryMode })} jump={jump} providerLink={link?.("providers", "Sign-in on Providers")} /> : null;
         }
         if (field.disposition === "setting") {
           const setting = editor.snapshot?.fields.find((item) => item.id === field.fieldId);

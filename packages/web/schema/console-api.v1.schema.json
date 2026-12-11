@@ -4719,7 +4719,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6708-6740-src_api-contract.ts-6682-6741-src_api-contract.ts-6667-6741-src_api-contract.ts-6665-6743-src_api-contract.ts-6633-6744-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7047-7079-src_api-contract.ts-7021-7080-src_api-contract.ts-7006-7080-src_api-contract.ts-7004-7082-src_api-contract.ts-6972-7083-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279%3E"
         }
       },
       "required": [
@@ -4891,7 +4891,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-4986-5016-src_api-contract.ts-4961-5017-src_api-contract.ts-4929-5018-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-5325-5355-src_api-contract.ts-5300-5356-src_api-contract.ts-5268-5357-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -4915,7 +4915,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-4890-4927-src_api-contract.ts-4865-4928-src_api-contract.ts-4836-4929-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-5229-5266-src_api-contract.ts-5204-5267-src_api-contract.ts-5175-5268-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5235,7 +5235,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6900-6929-src_api-contract.ts-6874-6930-src_api-contract.ts-6859-6930-src_api-contract.ts-6857-6932-src_api-contract.ts-6829-6933-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7239-7268-src_api-contract.ts-7213-7269-src_api-contract.ts-7198-7269-src_api-contract.ts-7196-7271-src_api-contract.ts-7168-7272-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279%3E"
         }
       },
       "required": [
@@ -5618,6 +5618,15 @@
       ],
       "additionalProperties": false
     },
+    "ApiSettingsV2Listener": {
+      "$ref": "#/definitions/SettingsV2ListenerProjection"
+    },
+    "ApiSettingsV2ListenerInEffect": {
+      "$ref": "#/definitions/SettingsV2ListenerEffect"
+    },
+    "ApiSettingsV2ListenerIntent": {
+      "$ref": "#/definitions/SettingsV2ListenerIntent"
+    },
     "ApiSettingsV2Preview": {
       "$ref": "#/definitions/SettingsV2Preview"
     },
@@ -5765,7 +5774,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6196-6240-src_api-contract.ts-6170-6241-src_api-contract.ts-6155-6241-src_api-contract.ts-6153-6243-src_api-contract.ts-6129-6244-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-6535-6579-src_api-contract.ts-6509-6580-src_api-contract.ts-6494-6580-src_api-contract.ts-6492-6582-src_api-contract.ts-6468-6583-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279%3E"
         }
       },
       "required": [
@@ -6562,7 +6571,8 @@
         "embeddings",
         "parallel-search",
         "parallel-fetch",
-        "ollama-search"
+        "ollama-search",
+        "webhook"
       ]
     },
     "CredentialCardStatus": {
@@ -7038,7 +7048,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-6196-6240-src_api-contract.ts-6170-6241-src_api-contract.ts-6155-6241-src_api-contract.ts-6153-6243-src_api-contract.ts-6129-6244-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-6535-6579-src_api-contract.ts-6509-6580-src_api-contract.ts-6494-6580-src_api-contract.ts-6492-6582-src_api-contract.ts-6468-6583-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279>": {
       "anyOf": [
         {
           "type": "object",
@@ -7193,7 +7203,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-6708-6740-src_api-contract.ts-6682-6741-src_api-contract.ts-6667-6741-src_api-contract.ts-6665-6743-src_api-contract.ts-6633-6744-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7047-7079-src_api-contract.ts-7021-7080-src_api-contract.ts-7006-7080-src_api-contract.ts-7004-7082-src_api-contract.ts-6972-7083-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7241,7 +7251,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-6900-6929-src_api-contract.ts-6874-6930-src_api-contract.ts-6859-6930-src_api-contract.ts-6857-6932-src_api-contract.ts-6829-6933-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7239-7268-src_api-contract.ts-7213-7269-src_api-contract.ts-7198-7269-src_api-contract.ts-7196-7271-src_api-contract.ts-7168-7272-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279>": {
       "type": "object",
       "properties": {
         "type": {
@@ -9576,6 +9586,16 @@
       ],
       "additionalProperties": false
     },
+    "SettingsV2CredentialChannel": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/SettingsV2Channel"
+        },
+        {
+          "$ref": "#/definitions/SettingsV2Listener"
+        }
+      ]
+    },
     "SettingsV2Edit": {
       "anyOf": [
         {
@@ -9664,7 +9684,7 @@
           "type": "boolean"
         },
         "channel": {
-          "$ref": "#/definitions/SettingsV2Channel"
+          "$ref": "#/definitions/SettingsV2CredentialChannel"
         },
         "names": {
           "type": "array",
@@ -9681,6 +9701,15 @@
         "label": {
           "type": "string",
           "const": "default channel"
+        },
+        "address": {
+          "type": "string"
+        },
+        "port": {
+          "type": "number"
+        },
+        "mb": {
+          "type": "number"
         }
       },
       "required": [
@@ -9729,6 +9758,9 @@
         "channel-allow-all",
         "channel-audience-changed",
         "channel-context-changed",
+        "channel-retention-changed",
+        "listener-exposure-changed",
+        "listener-auth-changed",
         "send-scope",
         "other-config-restored"
       ]
@@ -9833,19 +9865,49 @@
         "slack.reconnectMaxBackoffMs",
         "slack.reconnectStabilityMs",
         "slack.reconnectStartupGraceMs",
-        "slack.drainDeadlineMs"
+        "slack.drainDeadlineMs",
+        "webhook.enabled",
+        "webhook.host",
+        "webhook.port",
+        "webhook.allowNonLoopback",
+        "webhook.defaultMode",
+        "webhook.retentionMs",
+        "webhook.maxStoredRequests",
+        "webhook.maxRunMs",
+        "webhook.maxAttachmentBytes",
+        "openaiApi.enabled",
+        "openaiApi.host",
+        "openaiApi.port",
+        "openaiApi.allowNonLoopback",
+        "openaiApi.basePath",
+        "openaiApi.modelId"
       ]
     },
     "SettingsV2Group": {
-      "type": "string",
-      "enum": [
-        "delegation",
-        "tools",
-        "sandbox",
-        "web",
-        "providers",
-        "telegram",
-        "slack"
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "delegation"
+        },
+        {
+          "type": "string",
+          "const": "tools"
+        },
+        {
+          "type": "string",
+          "const": "sandbox"
+        },
+        {
+          "type": "string",
+          "const": "web"
+        },
+        {
+          "type": "string",
+          "const": "providers"
+        },
+        {
+          "$ref": "#/definitions/SettingsV2CredentialChannel"
+        }
       ]
     },
     "SettingsV2Intent": {
@@ -9884,7 +9946,7 @@
               "const": "credential-reconcile"
             },
             "card": {
-              "$ref": "#/definitions/SettingsV2Channel"
+              "$ref": "#/definitions/SettingsV2CredentialChannel"
             },
             "choice": {
               "type": "string",
@@ -9967,6 +10029,7 @@
             "environment",
             "topic-chat",
             "thread-reply-needs-ack",
+            "needs-bearer",
             "needs-token",
             "needs-both-tokens",
             "needs-audience",
@@ -9993,6 +10056,162 @@
         "this-run-only",
         "set-elsewhere"
       ]
+    },
+    "SettingsV2Listener": {
+      "type": "string",
+      "enum": [
+        "webhook",
+        "openai-api"
+      ]
+    },
+    "SettingsV2ListenerEffect": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "unknown",
+                "not-bound",
+                "refused"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "listening"
+            },
+            "start": {
+              "type": "string"
+            },
+            "address": {
+              "type": "string"
+            },
+            "port": {
+              "type": "number"
+            },
+            "loopback": {
+              "type": "boolean"
+            },
+            "bearerRequired": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "state",
+            "start",
+            "address",
+            "port",
+            "loopback",
+            "bearerRequired"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SettingsV2ListenerIntent": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "number"
+        },
+        "allowNonLoopback": {
+          "type": "boolean"
+        },
+        "bearerRequired": {
+          "type": "boolean"
+        },
+        "basePath": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "defaultMode": {
+          "type": "string",
+          "enum": [
+            "sync",
+            "async"
+          ]
+        },
+        "retentionMs": {
+          "type": "number"
+        },
+        "maxStoredRequests": {
+          "type": "number"
+        },
+        "maxRunMs": {
+          "type": "number"
+        },
+        "maxAttachmentBytes": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "enabled",
+        "host",
+        "port",
+        "allowNonLoopback",
+        "bearerRequired"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2ListenerProjection": {
+      "type": "object",
+      "properties": {
+        "saved": {
+          "$ref": "#/definitions/SettingsV2ListenerIntent"
+        },
+        "loaded": {
+          "$ref": "#/definitions/SettingsV2ListenerIntent"
+        },
+        "inEffect": {
+          "$ref": "#/definitions/SettingsV2ListenerEffect"
+        },
+        "bearer": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SettingsV2KeyState"
+            },
+            {
+              "type": "string",
+              "const": "not-confirmed"
+            }
+          ]
+        },
+        "durableBearer": {
+          "type": "boolean"
+        },
+        "pending": {
+          "type": "string",
+          "enum": [
+            "setup-unfinished",
+            "save-not-confirmed",
+            "credential-fence-unreadable"
+          ]
+        }
+      },
+      "required": [
+        "inEffect",
+        "bearer",
+        "durableBearer"
+      ],
+      "additionalProperties": false
     },
     "SettingsV2ModelRow": {
       "type": "object",
@@ -10098,7 +10317,7 @@
               "$ref": "#/definitions/SettingsV2Sandbox"
             },
             "restartChannel": {
-              "$ref": "#/definitions/SettingsV2Channel"
+              "$ref": "#/definitions/SettingsV2CredentialChannel"
             },
             "clearWithoutConfig": {
               "type": "boolean",
@@ -10195,7 +10414,7 @@
               "$ref": "#/definitions/SettingsV2Sandbox"
             },
             "restartChannel": {
-              "$ref": "#/definitions/SettingsV2Channel"
+              "$ref": "#/definitions/SettingsV2CredentialChannel"
             },
             "clearWithoutConfig": {
               "type": "boolean",
@@ -10680,6 +10899,9 @@
         },
         "channelSetup": {
           "$ref": "#/definitions/SettingsV2ChannelSetup"
+        },
+        "listener": {
+          "$ref": "#/definitions/SettingsV2ListenerProjection"
         }
       },
       "required": [
@@ -11895,7 +12117,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-4890-4927-src_api-contract.ts-4865-4928-src_api-contract.ts-4836-4929-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-5229-5266-src_api-contract.ts-5204-5267-src_api-contract.ts-5175-5268-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279>": {
       "anyOf": [
         {
           "type": "object",
@@ -11946,7 +12168,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-4986-5016-src_api-contract.ts-4961-5017-src_api-contract.ts-4929-5018-src_api-contract.ts-139-9939-src_api-contract.ts-0-9940>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-5325-5355-src_api-contract.ts-5300-5356-src_api-contract.ts-5268-5357-src_api-contract.ts-280-10278-src_api-contract.ts-0-10279>": {
       "anyOf": [
         {
           "type": "object",

@@ -57,6 +57,7 @@ describe("loadWebhookAdapterConfig", () => {
       allowNonLoopback: false,
       apiKey: "env-fixture-key",
       defaultMode: "sync",
+      listenerDefaultMode: "sync",
       retentionMs: 1000,
       maxStoredRequests: 10,
       endpoints: [{ name: "default", path: "/json", mode: "sync", enabled: true }],

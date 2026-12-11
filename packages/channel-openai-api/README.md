@@ -255,6 +255,7 @@ OpenAIApiImageDetail
 OpenAIApiRequestMetadata
 RedactedOpenAIApiAdapterConfig
 loadOpenAIApiAdapterConfig
+parseOpenAIApiListenerConfig
 redactOpenAIApiAdapterConfig
 startOpenAIApiAdapter
 ```

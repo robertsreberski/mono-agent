@@ -1774,7 +1774,7 @@ describe("Webhook adapter", () => {
     }
     const queuedResponseText = await queuedResponse;
     expect(queuedResponseText).toContain("HTTP/1.1 503 Service Unavailable");
-    expect(queuedResponseText).toContain("Webhook adapter is stopping before request admission.");
+    expect(queuedResponseText).toContain("Webhook listener is not ready to accept requests.");
     await slowConnectionClosed;
 
     const boundPort = rejectedBoundPort(rejected);

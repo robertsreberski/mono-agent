@@ -292,11 +292,13 @@ WebhookFolderReader
 WebhookInvocationMode
 WebhookInvocationRequest
 WebhookInvocationStatus
+WebhookListenerConfig
 WebhookRequestMetadata
 loadWebhookAdapterConfig
 loadWebhookEndpointsFromDirectory
 normalizePath
 parseWebhookEndpointMarkdown
+parseWebhookListenerConfig
 redactWebhookAdapterConfig
 startWebhookAdapter
 ```

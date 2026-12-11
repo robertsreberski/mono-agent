@@ -405,6 +405,7 @@ AgentSettingsSnapshot
 AgentSettingsUndoReason
 AgentSettingsValue
 CREDENTIAL_CARDS
+CREDENTIAL_LISTENERS_HEADER
 CapabilityActionError
 CapabilityActionId
 CapabilityActionInput
@@ -462,6 +463,7 @@ MAX_FRAME_BYTES
 RedactedTuiAdapterConfig
 RequestToolEnvironmentConfig
 SETTINGS_V2_CLAIM
+SETTINGS_V2_CREDENTIAL_CHANNELS
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
 SETTINGS_V2_FIELDS
@@ -476,6 +478,7 @@ SettingsV2Capability
 SettingsV2Change
 SettingsV2Channel
 SettingsV2ChannelSetup
+SettingsV2CredentialChannel
 SettingsV2Edit
 SettingsV2Effect
 SettingsV2EffectCode
@@ -486,6 +489,10 @@ SettingsV2IntentKind
 SettingsV2Inventory
 SettingsV2Issue
 SettingsV2KeyState
+SettingsV2Listener
+SettingsV2ListenerEffect
+SettingsV2ListenerIntent
+SettingsV2ListenerProjection
 SettingsV2ModelRow
 SettingsV2ModelRowEdit
 SettingsV2Preview
@@ -531,6 +538,7 @@ TuiSkillRegistry
 TuiSkillUnavailableReason
 ValueByFieldV1
 isAgentSettingsOperationId
+isSettingsV2Listener
 loadTuiAdapterConfig
 parseAgentSettingsPreview
 parseAgentSettingsPreviewInput
@@ -607,6 +615,7 @@ AgentSettingsSnapshot
 AgentSettingsUndoReason
 AgentSettingsValue
 CREDENTIAL_CARDS
+CREDENTIAL_LISTENERS_HEADER
 CapabilityActionError
 CapabilityActionId
 CapabilityActionInput
@@ -638,6 +647,7 @@ MAX_CAPABILITY_ACTION_BYTES
 MAX_CAPABILITY_SETUP_BYTES
 OperatorStreamFrameTooLargeError
 SETTINGS_V2_CLAIM
+SETTINGS_V2_CREDENTIAL_CHANNELS
 SETTINGS_V2_EFFECTS
 SETTINGS_V2_EFFECT_TEXT
 SETTINGS_V2_FIELDS
@@ -652,6 +662,7 @@ SettingsV2Capability
 SettingsV2Change
 SettingsV2Channel
 SettingsV2ChannelSetup
+SettingsV2CredentialChannel
 SettingsV2Edit
 SettingsV2Effect
 SettingsV2EffectCode
@@ -662,6 +673,10 @@ SettingsV2IntentKind
 SettingsV2Inventory
 SettingsV2Issue
 SettingsV2KeyState
+SettingsV2Listener
+SettingsV2ListenerEffect
+SettingsV2ListenerIntent
+SettingsV2ListenerProjection
 SettingsV2ModelRow
 SettingsV2ModelRowEdit
 SettingsV2Preview
@@ -685,6 +700,7 @@ ValueByFieldV1
 fetchLongLivedHostWake
 fetchLongLivedTurn
 isAgentSettingsOperationId
+isSettingsV2Listener
 operatorResponseFromFinishFrame
 parseAgentSettingsPreview
 parseAgentSettingsPreviewInput

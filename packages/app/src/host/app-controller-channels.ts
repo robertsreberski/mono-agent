@@ -1,5 +1,9 @@
+import { isIP } from "node:net";
+import { isLoopbackHost, readSettingsJson } from "@mono-agent/contracts";
+import type { SettingsV2Listener, SettingsV2ListenerProjection } from "@mono-agent/channel-operator";
+import { listenerIntent, verifyListenerStartup, type ListenerConfig } from "../setup/settings-listener-policy.js";
 import { WaitingTriggerInputs, type SettingsTriggerConfigs } from "../setup/settings-trigger-inputs.js";
-import { credentialPendingByChannel } from "../setup/channel-credential-fence.js";
+import { credentialPendingByChannel, hasCredentialFence } from "../setup/channel-credential-fence.js";
 import { settingsDurableEnvironment } from "../setup/settings-durable-environment.js";
 import { loadedSettingsMcpInventory } from "../tools/settings-mcp-inventory.js";
 import { settingsToolRoster } from "../tools/settings-tool-roster.js";
@@ -96,6 +100,36 @@ export interface ChannelsControllerPort {
   activeTransports(): readonly string[];
 }
 
+function listenerDriverConfig(id: SettingsV2Listener, config: unknown): config is ListenerConfig {
+  // Embedders may supply a custom driver with a built-in ID but an opaque
+  // config. Its URL or private config is not built-in listener evidence.
+  if (config === null || typeof config !== "object") return false;
+  const value = config as Record<string, unknown>;
+  return typeof value.enabled === "boolean" && typeof value.host === "string" && typeof value.port === "number"
+    && typeof value.allowNonLoopback === "boolean" && (id === "webhook"
+      ? typeof value.retentionMs === "number" && typeof value.maxStoredRequests === "number" && (value.defaultMode === "sync" || value.defaultMode === "async")
+      : typeof value.basePath === "string" && typeof value.modelId === "string");
+}
+
+function loadedListener(controller: ChannelsControllerPort, id: SettingsV2Listener): Pick<SettingsV2ListenerProjection, "loaded" | "inEffect"> {
+  const status = controller.statuses.get(id);
+  if (controller.startsInFlight.has(id) || status === undefined) return { inEffect: { state: "unknown" } };
+  const loaded = controller.loadedChannelConfigs?.get(id) as SettingsV2ListenerProjection["loaded"];
+  const reported = loaded === undefined ? {} : { loaded };
+  if (status.kind === "running") {
+    const binding = status.summary.listenerBinding as { start?: unknown; address?: unknown; port?: unknown; bearerRequired?: unknown } | undefined;
+    if (binding && typeof binding.start === "string" && typeof binding.address === "string" && !binding.address.includes("%") && isIP(binding.address)
+        && typeof binding.port === "number" && Number.isInteger(binding.port) && binding.port > 0 && binding.port <= 65535 && typeof binding.bearerRequired === "boolean") {
+      const loopback = isLoopbackHost(binding.address);
+      if (loopback || binding.bearerRequired) return { ...reported, inEffect: { state: "listening", start: binding.start,
+        address: binding.address, port: binding.port, bearerRequired: binding.bearerRequired, loopback } };
+    }
+    return { ...reported, inEffect: { state: "unknown" } };
+  }
+  return { ...reported, inEffect: { state: status.kind === "disabled" || status.kind === "waiting_for_config" && (loaded !== undefined || !controller.channelStartGenerations.has(id))
+    ? "not-bound" : status.kind === "waiting_for_config" || status.kind === "failed" ? "refused" : "unknown" } };
+}
+
 export async function startChannel(controller: ChannelsControllerPort, driver: ChannelDriver, reason: string): Promise<ChannelStatus> {
   const generation = Symbol(driver.id);
   controller.channelStartGenerations.set(driver.id, generation);
@@ -124,6 +158,11 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
   }
   if (!isCurrentGeneration()) return currentStatus();
 
+  const listener = (driver.id === "webhook" || driver.id === "openai-api") && listenerDriverConfig(driver.id, config) ? driver.id : undefined;
+  if (listener !== undefined) {
+    // Retain only the redacted intent, not the credential-bearing driver config.
+    controller.loadedChannelConfigs?.set(listener, listenerIntent(config as ListenerConfig));
+  }
   const disabledReason = driver.disabledReason?.(config);
   if (disabledReason !== undefined) {
     return controller.setStatus(driver.id, { kind: "disabled", reason: disabledReason });
@@ -132,6 +171,35 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
   const waitingReason = driver.waitingReason?.(config);
   if (waitingReason !== undefined) {
     return controller.setStatus(driver.id, { kind: "waiting_for_config", reason: waitingReason });
+  }
+
+  let confirmListenerAuthority: (() => void) | undefined;
+  const listenerRefusal = "Listener refused: a bearer matching the selected durable startup source is required for a non-loopback bind. Check the bearer in the owner terminal.";
+  if (listener !== undefined) {
+    const intended = config as ListenerConfig;
+    const local = isLoopbackHost(intended.host);
+    if (!local || intended.allowNonLoopback && intended.apiKey !== undefined) {
+      try {
+        const [durable, source] = await Promise.all([settingsDurableEnvironment(controller)(), readSettingsJson(controller.configReadPath)]);
+        if (source.missing || source.duplicateKeyPaths.length || !verifyListenerStartup(listener, intended, source.json, durable.env)) throw new Error(listenerRefusal);
+        const confirm = () => {
+          durable.assertCurrent?.();
+          if (hasCredentialFence(controller.configPath)) throw new Error(listenerRefusal);
+        };
+        confirm();
+        confirmListenerAuthority = confirm;
+      } catch {
+        if (!isCurrentGeneration()) return currentStatus();
+        if (!local) {
+          controller.logger?.warn?.(listenerRefusal);
+          return controller.setStatus(driver.id, { kind: "failed", reason: listenerRefusal });
+        }
+        // A legacy loopback hostname may resolve outside loopback. Keep the
+        // configured bearer for local requests, but never admit the wider bind.
+        config = { ...intended, allowNonLoopback: false };
+      }
+      if (!isCurrentGeneration()) return currentStatus();
+    }
   }
 
   // Structural issues (e.g. an invalid per-trigger model override) fail
@@ -346,6 +414,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         ...(controller.triggerConfigs === undefined ? {} : { managedTriggerInputs: true }),
         ...(credentialSetup === undefined ? {} : { readCredentialShadow: credentialSetup.readStartupShadow }),
         readCredentialPending: () => credentialPendingByChannel(controller.configPath),
+        readListener: (group) => loadedListener(controller, group),
         provenance: runtimeProvenanceDetail, current: isCurrentGeneration, routeInputsKnown: controller.runtime === undefined,
         policy: {
           loadedSandbox: () => controller.sandboxStatusValue,
@@ -364,7 +433,15 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         },
       }) : undefined,
     );
-    const runningChannel = await (appOwnedTuiStart ?? driver.start(channelStartInput));
+    if (confirmListenerAuthority !== undefined) {
+      try { confirmListenerAuthority(); }
+      catch {
+        const intended = config as ListenerConfig;
+        if (!isLoopbackHost(intended.host)) throw new Error(listenerRefusal);
+        config = { ...intended, allowNonLoopback: false };
+      }
+    }
+    const runningChannel = await (appOwnedTuiStart ?? driver.start(config === channelStartInput.config ? channelStartInput : { ...channelStartInput, config }));
     if (!isCurrentGeneration()) {
       await stopStartedChannel(
         controller,

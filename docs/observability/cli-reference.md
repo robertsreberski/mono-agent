@@ -1011,6 +1011,12 @@ stored tokens and explicit audience are valid; **Keep disabled** saves the chann
 off. Neither option rewrites tokens or starts the agent. Run this command from
 the same directory used to start the agent, even when `--config` points elsewhere.
 
+Use `--card webhook` or `--card openai-api` for an unconfirmed listener bearer.
+**Confirm stored bearer** clears the hold without changing activation. **Keep
+disabled** saves the listener off if the config owns activation; if the
+environment owns activation, turn it off there first. Reconciliation never
+writes a bearer or requests a restart.
+
 When the selected dotenv owns activation:
 
 - **Confirm stored tokens** (`confirm-stored-tokens`) requires every token and

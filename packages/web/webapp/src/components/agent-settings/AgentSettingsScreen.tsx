@@ -147,11 +147,11 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   useEffect(() => { if (opensAgentOwners) setVisitedAgent(true); }, [opensAgentOwners]);
   const providerKey = agent ? `${agent.sourceId}:${agent.generation ?? "unknown"}` : null;
   const provider = providerOwner?.key === providerKey ? providerOwner.state : null;
-  const credentialFences = editor.groups.filter(({ channelSetup }) => channelSetup?.activation?.target === "credential-setup");
+  const credentialFences = editor.groups.filter(({ channelSetup, listener }) => channelSetup?.activation?.target === "credential-setup" || listener?.pending !== undefined);
   const fencedChannel = credentialFences.length === 1 ? credentialFences[0]?.group : undefined;
   const restarting = agent ? restartOwners.get(agent.sourceId)?.state ?? null : null;
   const restart = restarting === null || !credentialFences.length ? restarting : { ...restarting, confirming: false,
-    disabled: `Restart isn’t offered while ${fencedChannel === "telegram" ? "Telegram " : fencedChannel === "slack" ? "Slack " : ""}token setup is unfinished.` };
+    disabled: `Restart isn’t offered while ${fencedChannel === "telegram" ? "Telegram " : fencedChannel === "slack" ? "Slack " : fencedChannel === "webhook" ? "Webhook " : fencedChannel === "openai-api" ? "OpenAI-compatible API " : ""}${fencedChannel === "webhook" || fencedChannel === "openai-api" ? "bearer" : "token"} setup is unfinished.` };
   // Retain already admitted work while another source is being inspected. A
   // confirmation alone is not admitted work and is discarded on leaving.
   const restartAgents = agent && (visitedAgent || opensAgentOwners) ? [agent] : [];
