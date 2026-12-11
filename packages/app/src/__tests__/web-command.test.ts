@@ -889,6 +889,7 @@ describe("runWebCommand", () => {
         },
       )).resolves.toBe(0);
       expect(output).toContain(dryRun ? "Dry run: nothing was changed" : "Compacted the mono-agent web state");
+      if (dryRun) expect(output).toContain("compaction needs an estimated 300.0 MiB");
       expect(output).toContain("state.sqlite: 8.0 MiB");
     }
     expect(compactState).toHaveBeenNthCalledWith(1, expect.objectContaining({ stateDir: managedWebPaths(home).stateDir, dryRun: true }));
@@ -916,6 +917,26 @@ describe("runWebCommand", () => {
     )).resolves.toBe(0);
     expect(compactState).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true }));
     expect(await readdir(home)).toEqual([]);
+  });
+
+  it("labels a dry-run schema read behind an uncheckpointed WAL", async () => {
+    let output = "";
+    await expect(runWebCommand(
+      { positionals: ["compact"], env: {}, dryRun: true },
+      {
+        platform: "linux",
+        homeDir: await testHome(),
+        systemd: { run: async () => ({ code: 1, stdout: "", stderr: "Failed to connect to bus" }) },
+        compactState: async () => ({
+          dryRun: true, schemaVersion: 46, uncheckpointedWal: true, before: { stateBytes: 1024, toolPayloadBytes: 0 },
+          requiredFreeBytes: 2048, freeBytes: 4096, backfilledMessages: 0, removedPayloadBodies: 0, removedLeftovers: 0,
+        }),
+        stdout: { write: (text) => { output += text; } },
+        stderr: { write: () => undefined },
+      },
+    )).resolves.toBe(0);
+    expect(output).toContain("schema 46 as of the last checkpoint; uncheckpointed changes are pending");
+    expect(output).toContain("initial estimate");
   });
 
   it("refuses compact while the console runs and rejects --dry-run elsewhere", async () => {

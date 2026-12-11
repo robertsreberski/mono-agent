@@ -59,4 +59,17 @@ describe("compactWebState", () => {
     expect(result.requiredFreeBytes).toBeGreaterThan(result.before.stateBytes);
     expect(await snapshot(stateDir)).toEqual(before);
   });
+
+  it("dry run marks a header schema behind a non-empty WAL, and explains a missing lease", async () => {
+    const stateDir = await stoppedState();
+    await writeFile(join(stateDir, "state.sqlite-wal"), Buffer.alloc(4_096));
+    const result = await compactWebState({ stateDir, dryRun: true });
+    expect(result).toMatchObject({ schemaVersion: 47, uncheckpointedWal: true });
+    await rm(join(stateDir, "state.sqlite-wal"));
+    await rm(join(stateDir, "lease.sqlite"));
+    await expect(compactWebState({ stateDir, dryRun: true })).rejects.toMatchObject({
+      code: "invalid_state_root",
+      message: expect.stringContaining("Start the console once"),
+    });
+  });
 });

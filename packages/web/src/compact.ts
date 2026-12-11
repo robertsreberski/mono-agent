@@ -34,7 +34,13 @@ export interface WebStateFileSizes {
 
 export interface CompactWebStateResult {
   readonly dryRun: boolean;
+  /**
+   * The schema version. On a dry run it is read from the database file
+   * header, which reflects the last checkpoint: when `uncheckpointedWal` is
+   * set, committed changes (even a newer schema) may still be in the WAL.
+   */
   readonly schemaVersion: number;
+  readonly uncheckpointedWal?: true;
   readonly before: WebStateFileSizes;
   readonly after?: WebStateFileSizes;
   /** Bytes the compaction copy needs free, and what the volume has. */
@@ -260,6 +266,14 @@ async function dryRun(
   paths: WebStatePaths,
   freeSpace: (path: string) => Promise<number>,
 ): Promise<CompactWebStateResult> {
+  if (await lstat(paths.leaseDatabase).catch(() => undefined) === undefined) {
+    throw new WebConsoleError(
+      "invalid_state_root",
+      `The web state at ${paths.root} has no lease.sqlite, so a dry run cannot prove the console is stopped. `
+        + "Start the console once (or run `mono-agent web compact` without --dry-run, which prepares the state) and retry.",
+      409,
+    );
+  }
   const lease = await acquireWebStateLease(paths);
   try {
     const header = await readSqliteHeader(paths.database);
@@ -268,6 +282,7 @@ async function dryRun(
     return {
       dryRun: true,
       schemaVersion: header.userVersion,
+      ...(wal > 0 ? { uncheckpointedWal: true as const } : {}),
       before: await fileSizes(paths),
       requiredFreeBytes: Math.ceil(live * COMPACT_SIZE_FACTOR) + COMPACT_HEADROOM_BYTES,
       freeBytes: await freeSpace(paths.root),

@@ -66,6 +66,8 @@ export interface CompactWebStateOptions {
 export interface CompactWebStateResult {
   readonly dryRun: boolean;
   readonly schemaVersion: number;
+  /** Dry run only: the header schema is as of the last checkpoint; a non-empty WAL exists. */
+  readonly uncheckpointedWal?: true;
   readonly before: { readonly stateBytes: number; readonly toolPayloadBytes: number };
   readonly after?: { readonly stateBytes: number; readonly toolPayloadBytes: number };
   readonly requiredFreeBytes: number;

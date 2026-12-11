@@ -1086,13 +1086,15 @@ function renderCompactResult(result: CompactWebStateResult): string {
   const lines = [
     `state.sqlite: ${mib(result.before.stateBytes)}${result.after === undefined ? "" : ` -> ${mib(result.after.stateBytes)}`}`,
     `tool-payloads.sqlite: ${mib(result.before.toolPayloadBytes)}${result.after === undefined ? "" : ` -> ${mib(result.after.toolPayloadBytes)}`}`,
-    `free space: ${mib(result.freeBytes)} (compaction needs ${mib(result.requiredFreeBytes)})`,
+    `free space: ${mib(result.freeBytes)} (compaction needs ${result.dryRun ? "an estimated " : ""}${mib(result.requiredFreeBytes)})`,
   ];
   if (!result.dryRun) {
     lines.push(`moved payloads out of ${String(result.backfilledMessages)} message(s); removed ${String(result.removedPayloadBodies)} unreferenced body(ies)`);
   }
   const headline = result.dryRun
-    ? `${ui.badge("ok")}Dry run: nothing was changed (schema ${String(result.schemaVersion)}).`
+    ? `${ui.badge("ok")}Dry run: nothing was changed (${result.uncheckpointedWal === true
+      ? `schema ${String(result.schemaVersion)} as of the last checkpoint; uncheckpointed changes are pending`
+      : `schema ${String(result.schemaVersion)}`}). Sizes are an initial estimate; the real run checks again.`
     : `${ui.badge("ok")}Compacted the mono-agent web state.`;
   return `${headline}\n${lines.map((line) => `  ${line}`).join("\n")}\n`;
 }
