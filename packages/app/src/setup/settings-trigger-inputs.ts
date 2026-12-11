@@ -39,6 +39,9 @@ const WEBHOOK_MAX_FOLDER_MEMBERS = 64;
 
 export const readCronTriggerFolder: CronFolderReader = async ({ path, explicit }) =>
   (await settingsPathTrust().markdownFolder(path, explicit, (await import("@mono-agent/trigger-cron")).MAX_CRON_JOBS)).files;
+/** The Webhook endpoints folder, read only through the same verified, bounded manifest startup uses. */
+export const readWebhookTriggerFolder: WebhookFolderReader = async ({ path, explicit }) =>
+  (await settingsPathTrust().markdownFolder(path, explicit, WEBHOOK_MAX_FOLDER_MEMBERS)).files;
 
 interface CaptureInput {
   readonly cwd: string;

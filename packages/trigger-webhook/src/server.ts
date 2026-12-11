@@ -1481,6 +1481,11 @@ function assertUnique(values: readonly string[], label: string): void {
 }
 
 function statusBasePathFor(path: string): string {
+  return webhookStatusBasePath(path);
+}
+
+/** The base of the GET status route (`<base>/:requestId`) the listener registers for an endpoint path. */
+export function webhookStatusBasePath(path: string): string {
   return `${dirname(path) === "/" ? "" : dirname(path)}/requests`;
 }
 

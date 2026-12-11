@@ -1344,3 +1344,179 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Scheduled j
   fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
   expect(preview).toHaveBeenCalledTimes(3);
 }, 60_000);
+
+it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Webhook endpoints B3b2b rows, sources, the built-in endpoint, destinations and Review in the real shell at %ipx %s", async (width, color) => {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(width, 900);
+  await commands.emulateColorScheme(color);
+  await commands.emulateReducedMotion("reduce");
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  const chat = "telegram:-1001234500011";
+  const prompt = { bytes: 212, digest: "d".repeat(12) };
+  const local = { enabled: true, host: "127.0.0.1", port: 0, allowNonLoopback: false, bearerRequired: false };
+  const listener = { ...local, defaultMode: "sync" as const, retentionMs: 300000, maxStoredRequests: 100, maxRunMs: 1200000, maxAttachmentBytes: 20971520 };
+  const endpoints: readonly SettingsV2Row[] = [
+    { handle: "a".repeat(64), cells: { name: "harbor-intake", path: "/hooks/harbor", enabled: true, prompt, notify: true, model: "harbor:deep" } },
+    { handle: "b".repeat(64), cells: { name: "grove-alerts", path: "/hooks/grove", enabled: false, mode: "async", notify: true, notifyConversationId: chat } },
+    { handle: "c".repeat(64), pattern: true, cells: { name: "atlas-orders", path: "/orders/:id", enabled: true } },
+  ];
+  const folder = [{ source: "folder" as const, name: "seed-relay", path: "/hooks/seed", enabled: true, mode: "sync" as const, file: "webhook/seed-relay.md" },
+    { source: "folder" as const, name: "greenhouse-status", path: "/status/greenhouse/*rest", enabled: true, mode: "async" as const, file: "webhook/greenhouse-status.md", pattern: true as const }];
+  let mode: "mixed" | "single" | "builtin" | "environment" | "legacy" = "mixed";
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => {
+    const base = fixture(group);
+    if (group === "webhook") return { ...base, listener: { saved: listener, loaded: listener, bearer: "not-set", durableBearer: false,
+      inEffect: { state: "listening", port: 49213, address: "127.0.0.1", start: "12345678-1234-1234-1234-123456789012", loopback: true, bearerRequired: false } } };
+    if (group !== "webhook-endpoints") throw new Error("Unnegotiated group");
+    const environment = mode === "environment", legacy = mode === "legacy";
+    const field = legacy || mode === "builtin" ? { id: "webhook.endpoints" as const, saved: { state: "unset" as const }, ...(legacy ? { unavailable: { code: "endpoint-legacy" as const } } : {}) }
+      : { id: "webhook.endpoints" as const, saved: { state: "value" as const, value: mode === "single" ? endpoints.slice(0, 1) : environment ? endpoints.slice(0, 1) : endpoints },
+        ...(environment ? { environment: "MONO_AGENT_WEBHOOK_ENDPOINTS_JSON", unavailable: { code: "environment" as const } } : {}) };
+    return { ...base, fields: [field], endpoints: {
+      list: environment ? "environment" : legacy ? "legacy" : mode === "builtin" ? "none" : "config", defaultMode: "sync",
+      rows: [...(environment ? [{ source: "environment" as const, name: "atlas-relay", path: "/hooks/atlas", enabled: true, mode: "sync" as const }] : []),
+        ...(legacy ? [{ source: "legacy" as const, name: "default", path: "/hooks/legacy", enabled: true, mode: "sync" as const }] : []),
+        ...(mode === "mixed" || environment ? folder : []),
+        // Nothing defines an endpoint for the next managed start; this shell binds a folder that does.
+        ...(mode === "builtin" ? [{ ...folder[0]!, file: "shell-hooks/seed-relay.md", runOnly: true as const }, { source: "builtin" as const, name: "default", path: "/webhook/invoke", enabled: true, mode: "sync" as const }] : [])],
+      destinations: [{ value: chat, label: "Telegram · -1001234500011" }, { value: "slack:C0HARBOR01", label: "Slack · C0HARBOR01" }, { value: "web:new", label: "New web conversation" }],
+      inherited: { value: chat, label: "Telegram · -1001234500011" }, ...(mode === "builtin" ? { runOnly: ["folder"] as const } : {}),
+    } };
+  });
+  vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    const request = parseSettingsV2PreviewInput(raw);
+    expect(request.groups).toEqual(["webhook", "webhook-endpoints"]);
+    if (request.intent.kind !== "edit") throw new Error("Expected fictional endpoint edits");
+    const edit = request.intent.edits.find(({ field }) => field === "webhook.endpoints");
+    expect(edit).toEqual({ field: "webhook.endpoints", kind: "rows", rows: [{ handle: endpoints[0]!.handle, cells: { path: "/hooks/harbor-v2", mode: "async", notifyConversationId: chat } },
+      { handle: endpoints[1]!.handle, cells: { enabled: true } }, { handle: endpoints[2]!.handle, cells: {} }, { cells: { name: "atlas-relay", path: "/hooks/atlas" } }] });
+    const after = [{ ...endpoints[0]!, cells: { ...endpoints[0]!.cells, path: "/hooks/harbor-v2", mode: "async", notifyConversationId: chat } },
+      { ...endpoints[1]!, cells: { ...endpoints[1]!.cells, enabled: true } }, endpoints[2]!, { handle: "e".repeat(64), cells: { name: "atlas-relay", path: "/hooks/atlas" } }];
+    return { version: 2, process: request.process, revision: request.revision, intent: "edit", kind: "ready", expiresAt: new Date(Date.now() + 300000).toISOString(), receipt: "a".repeat(64),
+      warnings: [], basicIssues: [], basicChanges: [], issues: [], changes: [{ field: "webhook.endpoints", before: { state: "value", value: endpoints }, after: { state: "value", value: after } }],
+      effects: [
+        { code: "interaction-starts-run", channel: "webhook-endpoints", count: 2, names: ["atlas-relay", "grove-alerts"] },
+        { code: "endpoint-path-changed", channel: "webhook-endpoints", count: 1, paths: [{ name: "harbor-intake", before: "/hooks/harbor", after: "/hooks/harbor-v2" }] },
+        { code: "endpoint-mode-changed", channel: "webhook-endpoints", count: 1, modes: [{ name: "harbor-intake", before: "sync", after: "async" }] },
+        { code: "notification-destination-changed", channel: "webhook-endpoints", count: 1, targets: [{ name: "harbor-intake", before: { kind: "inherited" }, after: { kind: "chosen", label: "Telegram · -1001234500011" } }] },
+        { code: "trigger-volume-changed", channel: "webhook-endpoints", volume: { before: 3, after: 5 } },
+      ] };
+  });
+  render(<CapabilityBrowserPreview width={width} editable credentials settingsGroups={["webhook", "webhook-endpoints"]} synthetic />);
+  expect(screen.getByText("Synthetic settings fixture")).toBeVisible();
+  await screen.findByText("What Atlas can do and how it is configured.");
+  const scope = show("webhook", "channels-automation");
+  const list = () => scope.getByRole("region", { name: "Endpoints" });
+  await scope.findByRole("button", { name: "harbor-intake" });
+  expect(within(list()).getAllByText("CONFIG")).toHaveLength(3);
+  expect(within(list()).getAllByText("FOLDER")).toHaveLength(2);
+  expect(list().querySelector(":scope > header strong")).toHaveTextContent(/^Endpoints 5$/u);
+  expect(scope.queryByText("Set in the agent folder.", { exact: false })).toBeNull();
+  // Folder rows: name, file with its folder, path and answer; locked, one line.
+  expect(scope.getByText("webhook/seed-relay.md").closest(".cap-item-summary")).toHaveTextContent("webhook/seed-relay.md · /hooks/seed · While the caller waits");
+  // A saved route pattern is locked with its reason; it has no Remove.
+  expect(scope.getByText("This path is a route pattern.")).toBeVisible();
+  expect(scope.queryByRole("button", { name: "Remove atlas-orders" })).toBeNull();
+  expect(scope.queryByRole("button", { name: "atlas-orders" })).toBeNull();
+  expect(scope.getByText("grove-alerts").closest(".cap-item-row") ?? scope.getByRole("button", { name: "grove-alerts" }).closest(".cap-item-row")).toHaveTextContent("Off");
+  expect(scope.queryByText(/Sort the Harbor|prompt text/u)).toBeNull();
+  await shot("b3b2b-endpoints", width, color, list());
+  await shot("b3b2b-pattern", width, color, scope.getByText("This path is a route pattern.").closest(".cap-item"));
+  fireEvent.click(scope.getByRole("button", { name: "harbor-intake" }));
+  const row = () => within(document.getElementById(scope.getByRole("button", { name: "harbor-intake" }).id.replace(/-open$/u, "-row"))!);
+  expect(row().getByText("Fixed after the first save. To rename it, remove this endpoint and add a new one.")).toBeVisible();
+  expect(row().getByRole("checkbox", { name: "Accepting requests On" })).toBeChecked();
+  expect(row().getByLabelText("Answer")).toHaveValue("");
+  expect(within(row().getByLabelText("Answer")).getByRole("option", { name: "Default · While the caller waits" })).toBeTruthy();
+  expect(row().getByRole("button", { name: "Model" })).toHaveTextContent("Harbor Deep");
+  const destination = row().getByLabelText("Send the result to");
+  expect(destination).toHaveValue("inherited");
+  expect(within(destination).getByRole("option", { name: "Inherited · Telegram −1001234500011" })).toBeTruthy();
+  expect(row().getByText("Inherited, not pinned.").parentElement).toHaveTextContent("Atlas sends to the request’s own conversation when it can, otherwise to the only chat it is allowed to message. Choose a destination to pin it.");
+  await shot("b3b2b-destination-inherited", width, color, destination.closest(".cap-v2-cell"));
+  fireEvent.change(row().getByLabelText("Path"), { target: { value: "/hooks/harbor-v2" } });
+  fireEvent.change(row().getByLabelText("Answer"), { target: { value: "async" } });
+  expect(row().getByText("The caller gets a request ID at once and looks up the answer later.")).toBeVisible();
+  fireEvent.click(row().getByText("Advanced"));
+  expect(row().getByLabelText("Longest run")).toBeVisible();
+  expect(row().getByText(/Zero means No limit\./u)).toBeVisible();
+  await shot("b3b2b-endpoint-open", width, color, document.getElementById(scope.getByRole("button", { name: "harbor-intake" }).id.replace(/-open$/u, "-row")));
+  fireEvent.change(destination, { target: { value: "off" } });
+  expect(within(destination).getByRole("option", { name: /Inherited/u })).toBeTruthy();
+  await shot("b3b2b-destination-off", width, color, destination.closest(".cap-v2-cell"));
+  fireEvent.change(destination, { target: { value: chat } });
+  expect(row().getByText("Only chats and channels Atlas is allowed to message are listed. Nothing is sent to test it.")).toBeVisible();
+  await shot("b3b2b-destination-chosen", width, color, destination.closest(".cap-v2-cell"));
+  fireEvent.click(scope.getByRole("button", { name: "harbor-intake" }));
+  // Inherited is offered only while it is the saved value.
+  fireEvent.click(scope.getByRole("button", { name: "grove-alerts" }));
+  const grove = within(document.getElementById(scope.getByRole("button", { name: "grove-alerts" }).id.replace(/-open$/u, "-row"))!);
+  expect(within(grove.getByLabelText("Send the result to")).queryByRole("option", { name: /Inherited/u })).toBeNull();
+  fireEvent.click(grove.getByRole("checkbox", { name: "Accepting requests Off" }));
+  fireEvent.click(scope.getByRole("button", { name: "grove-alerts" }));
+  // Add moves focus to the new name; the name is free text until saved.
+  fireEvent.click(scope.getByRole("button", { name: "Add endpoint" }));
+  const name = await waitFor(() => { const input = scope.getByPlaceholderText("harbor-intake"); expect(input).toHaveFocus(); return input; });
+  fireEvent.change(name, { target: { value: "atlas-relay" } });
+  fireEvent.change(scope.getAllByLabelText("Path").at(-1)!, { target: { value: "/hooks/atlas" } });
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const sheet = await screen.findByRole("dialog");
+  expect(await within(sheet).findByText("harbor-intake accepts requests at a different path.")).toBeVisible();
+  expect(sheet).toHaveTextContent("/hooks/harbor-v2 instead of /hooks/harbor. Callers using the old path get no answer.");
+  expect(sheet).toHaveTextContent("harbor-intake answers later.");
+  expect(sheet).toHaveTextContent("New Webhook endpoints can start work. atlas-relay, grove-alerts.");
+  expect(sheet).toHaveTextContent("harbor-intake results go to a chosen destination. Telegram −1001234500011, instead of the inherited destination.");
+  expect(sheet).toHaveTextContent("More Webhook endpoints accept requests. 5 instead of 3.");
+  expect(sheet).toHaveTextContent("Path: /hooks/harbor→/hooks/harbor-v2");
+  expect(sheet).toHaveTextContent("Answer: The listener’s default→Later");
+  expect(sheet).toHaveTextContent("atlas-relay · Added");
+  expect(sheet).toHaveTextContent("Nothing is sent, opened or run to check these settings: no test message, no listener, no job.");
+  expect(sheet.textContent).not.toContain(prompt.digest);
+  await shot("b3b2b-review", width, color);
+  fireEvent.click(within(sheet).getByRole("button", { name: "Back to edits" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  for (const next of ["single", "builtin", "environment", "legacy"] as const) {
+    mode = next;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh capability status" }));
+    if (next === "single") {
+      await waitFor(() => expect(within(list()).getAllByText("CONFIG")).toHaveLength(1));
+      // Removing the last endpoint says what follows; Remove moves focus to Restore.
+      fireEvent.click(scope.getByRole("button", { name: "Remove harbor-intake" }));
+      await waitFor(() => expect(scope.getByRole("button", { name: "Restore harbor-intake" })).toHaveFocus());
+      expect(scope.getByText("Removing the last endpoint brings back the built-in one.").parentElement).toHaveTextContent("/webhook/invoke will accept requests again.");
+      (document.activeElement as HTMLElement | null)?.blur();
+      await shot("b3b2b-removed-last", width, color, scope.getByText("Removing the last endpoint brings back the built-in one.").closest(".cap-item"));
+      fireEvent.click(scope.getByRole("button", { name: "Restore harbor-intake" }));
+      await waitFor(() => expect(scope.getByRole("button", { name: "harbor-intake" })).toHaveFocus());
+      continue;
+    }
+    if (next === "builtin") {
+      await waitFor(() => expect(scope.getByText("BUILT IN")).toBeVisible());
+      expect(scope.getByText("Used while no endpoint is defined.").parentElement).toHaveTextContent("Adding one replaces it.");
+      expect(scope.getByText("shell-hooks/seed-relay.md").closest(".cap-item-summary")).toHaveTextContent("THIS RUN ONLY");
+      expect(scope.getByText("Folder binding: this run only.")).toBeVisible();
+      // The managed start loads the built-in endpoint only; this shell's folder adds one.
+      expect(list().querySelector(":scope > header strong")).toHaveTextContent(/^Endpoints 1 · 1 more in this run only$/u);
+      expect(scope.getByRole("button", { name: "Add endpoint" })).toBeEnabled();
+    }
+    if (next === "environment") {
+      await waitFor(() => expect(scope.getByText("The endpoint list is set by the environment.")).toBeVisible());
+      expect(scope.getByText("The endpoint list is set by the environment.").parentElement).toHaveTextContent("The endpoint written there is kept but not used.");
+      expect(within(list()).getAllByText("ENVIRONMENT")).toHaveLength(1);
+      expect(scope.getAllByText(/not used/u).length).toBeGreaterThan(0);
+      expect(scope.getByRole("button", { name: "Add endpoint" })).toBeDisabled();
+      expect(scope.queryByRole("button", { name: /Remove/u })).toBeNull();
+    }
+    if (next === "legacy") {
+      await waitFor(() => expect(scope.getByText("LEGACY")).toBeVisible());
+      expect(scope.getByRole("button", { name: "Add endpoint" })).toBeDisabled();
+      expect(scope.getByRole("button", { name: "Add endpoint" })).toHaveAccessibleDescription(/older single-endpoint settings/u);
+    }
+    await shot(`b3b2b-${next}`, width, color, list(), next === "builtin");
+  }
+}, SCRIPTED_SCENARIO_TIMEOUT_MS);

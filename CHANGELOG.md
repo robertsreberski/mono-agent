@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Edit Webhook endpoints (`webhook.endpoints`) in Capabilities, inside the
+  Webhook node. Each endpoint shows whether it comes from the config file, the
+  endpoints folder, `MONO_AGENT_WEBHOOK_ENDPOINTS_JSON`, the older
+  single-endpoint fields or the built-in `/webhook/invoke` used while none is
+  defined; only config endpoints are edited, and the console never writes an
+  empty list. New and edited paths are literal segments; names and paths are
+  refused when another endpoint already uses them, compared as the listener
+  routes requests (without regard to case), or when a saved route pattern or a
+  request-status route may reach them. Saved pattern paths are kept and
+  locked. Results go to **Off** or a destination the running agent can
+  message; **Inherited** stays only while saved. Edits are validated for the
+  next managed start and, when this shell's endpoint values differ, for a start
+  from this shell, naming the start that would refuse them. Review and
+  `mono-agent restore-settings` name path, answer, destination and model
+  changes, endpoints that start or stop accepting requests, and when the
+  built-in endpoint is replaced or returns.
 - Edit scheduled jobs (`cron.jobs`) in Capabilities. Each job shows whether it
   comes from the config file, the jobs folder, `MONO_AGENT_CRON_JOBS_JSON` or
   the older single-job fields; only config jobs are edited, and the console

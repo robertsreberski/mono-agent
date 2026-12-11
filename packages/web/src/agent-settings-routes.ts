@@ -4,6 +4,7 @@ import {
   AgentSettingsError, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES, parseSettingsV2Group, parseSettingsV2Groups, parseSettingsV2PreviewInput, parseSettingsV2SaveInput,
   AGENT_SETTINGS_ERRORS, AGENT_SETTINGS_REQUEST_BYTES, AGENT_SETTINGS_RESPONSE_BYTES,
   SETTINGS_V2_CRON_HEADER, settingsV2CronNegotiated, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2CronScope, settingsV2WatchdogView, type SettingsV2Group,
+  SETTINGS_V2_ENDPOINTS_HEADER, settingsV2EndpointsNegotiated, settingsV2EndpointsScope,
   isAgentSettingsOperationId, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsErrorCode,
 } from "@mono-agent/channel-operator/client";
 import type { WebService } from "./service.js";
@@ -123,24 +124,27 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
     fail(res, (error as { status?: number })?.status === 413 ? "agent_settings_request_too_large" : "agent_settings_invalid");
   };
   const watchdogClaim = (req: Request, res: Response, next: NextFunction) => {
-    res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); next();
+    res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); res.vary(SETTINGS_V2_ENDPOINTS_HEADER); next();
   };
   const wantsWatchdog = (req: Request) => req.get(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER) === "1";
   // Scheduled jobs reach only consoles that opted in. Older consoles keep the
   // earlier groups and get the generic disclosure for Cron changes in Undo.
   const wantsCron = (req: Request) => settingsV2CronNegotiated(req.get(SETTINGS_V2_CRON_HEADER));
   const unsupported = () => { throw new WebConsoleError("agent_settings_unsupported", AGENT_SETTINGS_ERRORS.agent_settings_unsupported[1], AGENT_SETTINGS_ERRORS.agent_settings_unsupported[0]); };
-  const cronScope = <T extends readonly SettingsV2Group[] | undefined>(req: Request, groups: T): T => settingsV2CronScope(groups, wantsCron(req));
+  // Webhook endpoints likewise, under their own header.
+  const wantsEndpoints = (req: Request) => settingsV2EndpointsNegotiated(req.get(SETTINGS_V2_ENDPOINTS_HEADER));
+  const hidden = (req: Request, group: SettingsV2Group) => group === "cron" && !wantsCron(req) || group === "webhook-endpoints" && !wantsEndpoints(req);
+  const cronScope = <T extends readonly SettingsV2Group[] | undefined>(req: Request, groups: T): T => settingsV2EndpointsScope(settingsV2CronScope(groups, wantsCron(req)), wantsEndpoints(req));
   app.get("/api/v1/agents/:id/agent-settings/v2/:group", exact((req) => exactRequestOrigin(req)), watchdogClaim, compound(async (source, req) => {
     const group = parseSettingsV2Group(req.params.group);
-    if (group === "cron" && !wantsCron(req)) return unsupported();
+    if (hidden(req, group)) return unsupported();
     const view = await service.settingsV2(source, "read", group);
     return "group" in view ? settingsV2WatchdogView(view, wantsWatchdog(req)) : view;
   }, true));
   app.post("/api/v1/agents/:id/agent-settings/v2/preview", exact((req) => exactRequestOrigin(req)), encoding, parserV2, watchdogClaim, compound(async (source, req) => {
     const parsed = parseSettingsV2PreviewInput(req.body);
     req.body = undefined;
-    if (!wantsCron(req) && parsed.intent.kind === "edit" && parsed.intent.edits.some(({ field }) => SETTINGS_V2_FIELDS[field][0] === "cron")) return unsupported();
+    if (parsed.intent.kind === "edit" && parsed.intent.edits.some(({ field }) => hidden(req, SETTINGS_V2_FIELDS[field][0]))) return unsupported();
     const input = parsed.groups === undefined ? parsed : { ...parsed, groups: cronScope(req, parsed.groups) };
     const view = await service.settingsV2(source, "preview", input);
     return "effects" in view ? settingsV2WatchdogView(view, wantsWatchdog(req)) : view;

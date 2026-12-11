@@ -9,7 +9,7 @@ import {
 
 import { parseSettingsV2Group, parseSettingsV2PreviewInput, parseSettingsV2Preview, parseSettingsV2SaveInput, parseSettingsV2Saved,
   parseSettingsV2RestartInput, parseSettingsV2RestartResult, parseSettingsV2Snapshot, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES,
-  SETTINGS_V2_CRON_HEADER, settingsV2CronNegotiated, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2CronScope, settingsV2WatchdogView, type SettingsV2Service,
+  SETTINGS_V2_CRON_HEADER, settingsV2CronNegotiated, SETTINGS_V2_ENDPOINTS_HEADER, settingsV2EndpointsNegotiated, settingsV2EndpointsScope, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2CronScope, settingsV2WatchdogView, type SettingsV2Service,
 } from "../agent-settings-v2.js";
 
 export function registerAgentSettingsRoutes(app: Express, basePath: string, service?: AgentSettingsService): void {
@@ -101,20 +101,23 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
     const reportWatchdog = req.get(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER) === "1";
     // Scheduled jobs reach only callers that opted in; others keep the earlier groups and codes.
     const cron = settingsV2CronNegotiated(req.get(SETTINGS_V2_CRON_HEADER));
-    if (operation === "read" || operation === "preview") { res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); }
+    // Webhook endpoints likewise.
+    const endpoints = settingsV2EndpointsNegotiated(req.get(SETTINGS_V2_ENDPOINTS_HEADER));
+    const hidden = (group: string) => group === "cron" && !cron || group === "webhook-endpoints" && !endpoints;
+    if (operation === "read" || operation === "preview") { res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); res.vary(SETTINGS_V2_ENDPOINTS_HEADER); }
     const abort = new AbortController();
     const closed = () => abort.abort();
     let run;
     try {
       if (operation === "read") {
         const group = parseSettingsV2Group(req.params.group);
-        if (!service.groups.includes(group) || group === "cron" && !cron) { fail(res, new AgentSettingsError("agent_settings_unsupported")); return; }
+        if (!service.groups.includes(group) || hidden(group)) { fail(res, new AgentSettingsError("agent_settings_unsupported")); return; }
         run = () => service.read(group).then(parseSettingsV2Snapshot).then((view) => settingsV2WatchdogView(view, reportWatchdog));
       } else if (operation === "preview") {
         const parsed = parseSettingsV2PreviewInput(req.body);
-        const input = parsed.groups === undefined ? parsed : { ...parsed, groups: settingsV2CronScope(parsed.groups, cron) };
+        const input = parsed.groups === undefined ? parsed : { ...parsed, groups: settingsV2EndpointsScope(settingsV2CronScope(parsed.groups, cron), endpoints) };
         const intent = input.intent;
-        if (intent.kind === "edit" && intent.edits.some(({ field }) => !service.groups.includes(SETTINGS_V2_FIELDS[field][0]) || SETTINGS_V2_FIELDS[field][0] === "cron" && !cron)
+        if (intent.kind === "edit" && intent.edits.some(({ field }) => !service.groups.includes(SETTINGS_V2_FIELDS[field][0]) || hidden(SETTINGS_V2_FIELDS[field][0]))
             || intent.kind === "credential-reconcile" && !service.groups.includes(intent.card)
             || intent.kind === "subagents-enable" && !(service.groups.includes("delegation") && service.groups.includes("tools"))) {
           fail(res, new AgentSettingsError("agent_settings_unsupported")); return;

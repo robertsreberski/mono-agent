@@ -4,8 +4,8 @@ export const SETTINGS_V2_REQUEST_BYTES = 64 * 1024;
 export const SETTINGS_V2_RESPONSE_BYTES = 128 * 1024;
 export const SETTINGS_V2_MAX_ROWS = 32;
 export const SETTINGS_V2_PROMPT_BYTES = 8 * 1024;
-export type SettingsV2Group = "delegation" | "tools" | "sandbox" | "web" | "providers" | SettingsV2CredentialChannel | "cron";
-export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api", "cron"] as const satisfies readonly SettingsV2Group[];
+export type SettingsV2Group = "delegation" | "tools" | "sandbox" | "web" | "providers" | SettingsV2CredentialChannel | "cron" | "webhook-endpoints";
+export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api", "cron", "webhook-endpoints"] as const satisfies readonly SettingsV2Group[];
 export const SETTINGS_V2_CLAIM = { version: 2, groups: SETTINGS_V2_GROUPS } as const;
 
 const profiles = { name: "id", description: "text", prompt: "prompt", promptPath: "path", model: "model", effort: AGENT_SETTINGS_EFFORTS,
@@ -30,6 +30,8 @@ const slackShortcuts = { callbackId: "action-id", ...slackAction } as const;
 const slackHomeButtons = { actionId: "action-id", label: "text", ...slackAction } as const;
 const cronJobs = { id: "job-id", enabled: "boolean", expression: "cron-expression", timezone: "timezone", prompt: "prompt", conversationId: "conversation-id",
   maxRunMs: "duration", notify: "boolean", notifyConversationId: "destination", notifyFailureCooldownHours: "positive", model: "model", effort: AGENT_SETTINGS_EFFORTS } as const;
+const webhookEndpoints = { name: "endpoint-name", path: "endpoint-path", enabled: "boolean", mode: ["sync", "async"], prompt: "prompt", notify: "boolean",
+  notifyConversationId: "destination", model: "model", effort: AGENT_SETTINGS_EFFORTS, maxRunMs: "duration" } as const;
 // The field ids are protocol identifiers, never caller-supplied JSON paths.
 export const SETTINGS_V2_FIELDS = {
   "subagents.enabled": ["delegation", "subagents", "boolean"],
@@ -146,6 +148,8 @@ export const SETTINGS_V2_FIELDS = {
   "openaiApi.basePath": ["openai-api", "openai-api", "text"],
   "openaiApi.modelId": ["openai-api", "openai-api", "text"],
   "cron.jobs": ["cron", "cron", { keys: cronJobs, ordered: false }],
+  // Endpoint rows are their own negotiated group, shown inside the Webhook node.
+  "webhook.endpoints": ["webhook-endpoints", "webhook", { keys: webhookEndpoints, ordered: false }],
 } as const;
 export type SettingsV2Field = keyof typeof SETTINGS_V2_FIELDS;
 export type SettingsV2Capability = typeof SETTINGS_V2_FIELDS[SettingsV2Field][1];
@@ -165,6 +169,8 @@ export interface SettingsV2Row extends SettingsV2ModelRow {
   readonly afterRestart?: true;
   /** A Cron job declares a check before running; its command stays in the agent folder. */
   readonly preflight?: true;
+  /** A Webhook endpoint's saved path is a route pattern: kept as written and edited in the agent folder. */
+  readonly pattern?: true;
 }
 export interface SettingsV2RowEdit extends SettingsV2ModelRowEdit { readonly models?: readonly SettingsV2ModelRowEdit[] }
 export type SettingsV2Edit = { readonly kind: "unset"; readonly field: SettingsV2Field }
@@ -173,7 +179,7 @@ export type SettingsV2Edit = { readonly kind: "unset"; readonly field: SettingsV
 export type SettingsV2Value = { readonly state: "unset" | "invalid" } | { readonly state: "oversized"; readonly count: number }
   | { readonly state: "value"; readonly value: SettingsV2Scalar | readonly SettingsV2Row[] };
 const activationCodes = ["needs-token", "needs-both-tokens", "needs-audience", "setup-unfinished", "save-not-confirmed", "credential-fence-unreadable", "durable-env-unavailable"] as const;
-const reasons = ["path-platform-unsupported","protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "credential-bound", "opaque-value", "collection-too-large", "environment", ...activationCodes, "cron-legacy"] as const;
+const reasons = ["path-platform-unsupported","protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "credential-bound", "opaque-value", "collection-too-large", "environment", ...activationCodes, "cron-legacy", "endpoint-legacy"] as const;
 const targets = ["memory", "tool-policy", "sandbox", "mcp"] as const;
 export interface SettingsV2Unavailable { readonly code: typeof reasons[number]; readonly target?: typeof targets[number] }
 export interface SettingsV2Projection { readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly defaultTokens?: readonly string[]; readonly promptPathUnavailable?: "path-platform-unsupported"; readonly unavailable?: SettingsV2Unavailable; readonly environment?: string }
@@ -205,6 +211,7 @@ export interface SettingsV2Snapshot extends SettingsV2Envelope, SettingsV2Invent
   readonly loadedTelegramPollWatchdogMs?: number;
   readonly listener?: SettingsV2ListenerProjection;
   readonly cron?: SettingsV2CronProjection;
+  readonly endpoints?: SettingsV2EndpointProjection;
 }
 export type SettingsV2Intent = { readonly kind: "undo" } | { readonly kind: "subagents-enable" }
   | { readonly kind: "credential-reconcile"; readonly card: SettingsV2CredentialChannel; readonly choice: "finish" | "keep-disabled" | "confirm-stored-tokens" }
@@ -238,6 +245,7 @@ export const SETTINGS_V2_EFFECTS = {
   "listener-exposure-changed": ["protection", "channels"], "listener-auth-changed": ["protection", "channels"], "send-scope": ["audience", "channels"],
   "trigger-schedule-changed": ["execution", "cron"], "cron-override-retained": ["execution", "cron"], "preflight-armed": ["execution", "cron"],
   "notification-destination-changed": ["audience", "cron"], "trigger-route-changed": ["model", "cron"], "trigger-volume-changed": ["model", "cron"],
+  "endpoint-path-changed": ["execution", "endpoints"], "builtin-endpoint-changed": ["execution", "endpoints"], "endpoint-mode-changed": ["execution", "endpoints"],
   "other-config-restored": ["execution", "settings"],
 } as const;
 export type SettingsV2EffectCode = keyof typeof SETTINGS_V2_EFFECTS;
@@ -274,6 +282,12 @@ export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonl
    * destinations and models are configured changes, not proof a job runs.
    */
   readonly pauseUnknown?: true;
+  /** Up to three accepting endpoints' paths, before → after; `count` covers the rest. */
+  readonly paths?: readonly SettingsV2CronChange<string>[];
+  /** Up to three accepting endpoints' answer modes, before → after (or new); `count` covers the rest. */
+  readonly modes?: readonly SettingsV2CronChange<"sync" | "async">[];
+  /** The built-in endpoint stops accepting requests (`replaced`) or accepts them again (`returns`). */
+  readonly builtin?: "replaced" | "returns";
 }
 export interface SettingsV2CronSchedule { readonly expression: string; readonly timezone: string }
 export type SettingsV2CronTarget = { readonly kind: "off" } | { readonly kind: "inherited" } | { readonly kind: "chosen"; readonly label: string };
@@ -293,6 +307,18 @@ export function settingsV2CronNegotiated(value: string | undefined): boolean {
 export function settingsV2CronScope<T extends readonly SettingsV2Group[] | undefined>(groups: T, supported: boolean): T {
   return supported || groups === undefined ? groups : groups.filter((group) => group !== "cron") as unknown as T;
 }
+/** Opt in to the Webhook endpoints group; older readers reject its rows, projection, effect codes and refusals. */
+export const SETTINGS_V2_ENDPOINTS_HEADER = "X-Mono-Agent-Settings-Webhook-Endpoints";
+/** The one endpoints wire format. Any future breaking change to the endpoints wire needs a new header value. */
+export const SETTINGS_V2_ENDPOINTS_HEADER_VALUE = "1";
+/** Only the exact value negotiates Webhook endpoints; any other value reads as an older console's request. */
+export function settingsV2EndpointsNegotiated(value: string | undefined): boolean {
+  return value === SETTINGS_V2_ENDPOINTS_HEADER_VALUE;
+}
+/** Drop the Webhook endpoints group from a scope that did not negotiate it. */
+export function settingsV2EndpointsScope<T extends readonly SettingsV2Group[] | undefined>(groups: T, supported: boolean): T {
+  return supported || groups === undefined ? groups : groups.filter((group) => group !== "webhook-endpoints") as unknown as T;
+}
 /** Opt in to the new Telegram fields; v0.30.0 readers reject unknown settings fields/effects. */
 export const SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER = "X-Mono-Agent-Settings-Telegram-Watchdog";
 export function settingsV2WatchdogView<T extends SettingsV2Snapshot | { readonly effects: readonly SettingsV2Effect[] }>(view: T, supported: boolean): T {
@@ -301,19 +327,20 @@ export function settingsV2WatchdogView<T extends SettingsV2Snapshot | { readonly
     : { ...view, loadedTelegramPollWatchdogMs: undefined };
 }
 export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
-const issueCodes = ["path-platform-unsupported","invalid-value", "invalid-schedule", "duplicate-job", "cron-legacy", "cron-legacy-revealed", "destination-unavailable", "destination-removed", "cron-unknown-setting", "cron-start-rejected", "effort-unsupported", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row", "environment", "topic-chat", "thread-reply-needs-ack", "needs-bearer", ...activationCodes] as const;
+const issueCodes = ["path-platform-unsupported","invalid-value", "invalid-schedule", "duplicate-job", "cron-legacy", "cron-legacy-revealed", "destination-unavailable", "destination-removed", "cron-unknown-setting", "cron-start-rejected", "duplicate-endpoint", "endpoint-path-pattern", "endpoint-path-overlap", "endpoint-legacy", "endpoint-legacy-revealed", "endpoint-unknown-setting", "endpoint-start-rejected", "effort-unsupported", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row", "environment", "topic-chat", "thread-reply-needs-ack", "needs-bearer", ...activationCodes] as const;
 export interface SettingsV2Issue {
   readonly code: typeof issueCodes[number]; readonly field?: SettingsV2Field;
-  /** The unrecognized row key a `cron-unknown-setting` refusal names. */
+  /** The unrecognized row key a `cron-unknown-setting` or `endpoint-unknown-setting` refusal names. */
   readonly key?: string;
   /**
-   * Which start a `cron-start-rejected` refusal, or an `unsafe-path` refusal
-   * for one start's Scheduled jobs folder, names: the next managed start (the
-   * durable environment), or a start from this shell, whose own Cron values win.
+   * Which start a `cron-start-rejected` or `endpoint-start-rejected` refusal,
+   * or an `unsafe-path` refusal for one start's Scheduled jobs or Webhook
+   * endpoints folder, names: the next managed start (the durable environment),
+   * or a start from this shell, whose own values win.
    */
   readonly start?: "managed" | "shell";
-  /** Why that start would reject the job list. */
-  readonly reason?: "too-many-jobs" | "duplicate-job" | "invalid";
+  /** Why that start would reject the job or endpoint list. */
+  readonly reason?: "too-many-jobs" | "duplicate-job" | "duplicate-endpoint" | "invalid";
 }
 interface SettingsV2ReviewBody extends SettingsV2Envelope {
   readonly revision: string;
@@ -367,14 +394,14 @@ export function parseSettingsV2Groups(raw: unknown): SettingsV2Group[] {
   return SETTINGS_V2_GROUPS.filter((group) => values.includes(group));
 }
 const field = (raw: unknown) => choice(raw, SETTINGS_V2_FIELD_IDS);
-export const settingsV2Rows = (kind: typeof SETTINGS_V2_FIELDS[SettingsV2Field][2]): kind is typeof SETTINGS_V2_FIELDS["peers" | "subagents.definitions" | "subagents.models" | "providers" | "telegram.topics" | "telegram.commands" | "slack.shortcuts" | "slack.homeTab.buttons" | "cron.jobs"][2] => typeof kind === "object" && "keys" in kind && !Array.isArray(kind);
+export const settingsV2Rows = (kind: typeof SETTINGS_V2_FIELDS[SettingsV2Field][2]): kind is typeof SETTINGS_V2_FIELDS["peers" | "subagents.definitions" | "subagents.models" | "providers" | "telegram.topics" | "telegram.commands" | "slack.shortcuts" | "slack.homeTab.buttons" | "cron.jobs" | "webhook.endpoints"][2] => typeof kind === "object" && "keys" in kind && !Array.isArray(kind);
 export type SettingsV2Channel = "telegram" | "slack";
 export type SettingsV2Listener = "webhook" | "openai-api";
 export type SettingsV2CredentialChannel = SettingsV2Channel | SettingsV2Listener;
 export const SETTINGS_V2_CREDENTIAL_CHANNELS = ["telegram", "slack", "webhook", "openai-api"] as const;
 export const isSettingsV2Listener = (group: string): group is SettingsV2Listener => group === "webhook" || group === "openai-api";
 /** Effects name the group whose review scope they belong to. */
-export type SettingsV2EffectScope = SettingsV2CredentialChannel | "cron";
+export type SettingsV2EffectScope = SettingsV2CredentialChannel | "cron" | "webhook-endpoints";
 export type SettingsV2CronSource = "environment" | "folder" | "legacy";
 /** A row the console cannot edit. Only identity, file and schedule are projected; never the prompt or a command. */
 export interface SettingsV2CronRow {
@@ -422,6 +449,41 @@ export interface SettingsV2CronProjection {
   readonly runOnly?: readonly ("list" | "folder")[];
 }
 export const SETTINGS_V2_CRON_DESTINATIONS = 64;
+export type SettingsV2EndpointSource = "environment" | "folder" | "legacy" | "builtin";
+/**
+ * An endpoint row the console cannot edit. Only identity, file, path, answer
+ * mode and whether it accepts requests are projected; never the prompt.
+ */
+export interface SettingsV2EndpointRow {
+  readonly source: SettingsV2EndpointSource;
+  readonly name: string;
+  readonly path: string;
+  readonly enabled: boolean;
+  readonly mode: "sync" | "async";
+  readonly file?: string;
+  /** The path is a route pattern, kept as written. */
+  readonly pattern?: true;
+  /** A row only a start from this shell would use: shown and checked, never what the next managed start reads. */
+  readonly runOnly?: true;
+}
+export interface SettingsV2EndpointProjection {
+  /** Which inline source the next managed start uses; folder endpoints merge in either way. */
+  readonly list: "config" | "environment" | "legacy" | "none";
+  readonly rows: readonly SettingsV2EndpointRow[];
+  /** The listener default an endpoint without its own answer mode uses. */
+  readonly defaultMode: "sync" | "async";
+  /** An endpoint count from `rows` and the saved config list is not verifiable (as for Scheduled jobs). */
+  readonly partial?: true;
+  /** The run-only figure from `runOnly` rows is not verifiable. */
+  readonly runOnlyPartial?: true;
+  readonly folder?: "unavailable";
+  /** Loaded destinations a result may be sent to, or why the list is not offered. */
+  readonly destinations: readonly SettingsV2CronDestination[] | "collection-too-large" | "unknown";
+  /** What an inherited destination falls back to when the request's own conversation cannot take the result; absent when not resolvable. */
+  readonly inherited?: SettingsV2CronDestination;
+  /** As for Scheduled jobs: where a start from this shell uses other sources; its rows carry `runOnly`. */
+  readonly runOnly?: readonly ("list" | "folder")[];
+}
 const SETTINGS_V2_CRON_ROWS = 128;
 export interface SettingsV2ListenerIntent {
   readonly enabled: boolean;
@@ -500,7 +562,7 @@ function scalar(raw: unknown, kind: ScalarKind, promptProjection: boolean): Sett
       distinct(values.map((value) => kind === "channel-ids" ? value.toLowerCase() : value));
       return values;
     }
-    case "job-id": case "cron-expression": return text(raw, 256);
+    case "job-id": case "cron-expression": case "endpoint-name": case "endpoint-path": return text(raw, 256);
     case "timezone": return text(raw, 128);
     case "conversation-id": case "destination": return text(raw, 512);
     case "listener-host": return listenerHost(raw);
@@ -577,13 +639,13 @@ export function parseSettingsV2Value(id: SettingsV2Field, raw: unknown): Setting
   if (!settingsV2Rows(kind)) return { state: "value", value: scalar(r.value, kind, true) as SettingsV2Scalar };
   const rows = entries(r.value).map((item) => {
     const row = object(item, id === "providers" ? ["handle", "cells", "models", "modelsUnavailable", "addressUnavailable", "opaque", "credentialBound", "builtin", "afterRestart"]
-      : id === "cron.jobs" ? ["handle", "cells", "preflight"] : ["handle", "cells"]);
+      : id === "cron.jobs" ? ["handle", "cells", "preflight"] : id === "webhook.endpoints" ? ["handle", "cells", "pattern"] : ["handle", "cells"]);
     if (row.models !== undefined && row.modelsUnavailable !== undefined) return invalid();
     return { handle: token(row.handle), cells: cells(row.cells, kind.keys, true) as SettingsV2ReadCells,
       ...(row.models === undefined ? {} : { models: modelRows(row.models) }),
       ...(row.modelsUnavailable === undefined ? {} : { modelsUnavailable: choice(row.modelsUnavailable, ["opaque-value", "collection-too-large"] as const) }),
       ...(row.addressUnavailable === undefined ? {} : { addressUnavailable: choice(row.addressUnavailable, ["opaque-value"] as const) }),
-      ...Object.fromEntries(["opaque", "credentialBound", "builtin", "afterRestart", "preflight"].flatMap((key) => row[key] === undefined ? [] : [[key, yes(row[key])]])) };
+      ...Object.fromEntries(["opaque", "credentialBound", "builtin", "afterRestart", "preflight", "pattern"].flatMap((key) => row[key] === undefined ? [] : [[key, yes(row[key])]])) };
   });
   distinct(rows.map((row) => row.handle));
   return { state: "value", value: rows };
@@ -633,7 +695,7 @@ function sandbox(raw: unknown): SettingsV2Sandbox {
     network: choice(r.network, ["none", "localhost", "allowlist", "all"]), fallback: choice(r.fallback, ["fail-closed", "unsafe-host-process"]), retainedJobs: integer(r.retainedJobs) };
 }
 export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
-  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron"]);
+  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints"]);
   const group = parseSettingsV2Group(r.group);
   const expected = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group);
   const fields = entries(r.fields, expected.length).map((rawField) => {
@@ -644,7 +706,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
     if (f.defaultTokens !== undefined && id !== "sandbox.denyWrite") return invalid();
     if (f.environment !== undefined && (typeof f.environment !== "string" || /_(TOKEN|KEY)$/u.test(f.environment)
       || (isSettingsV2Listener(group) ? !(group === "webhook" ? /^MONO_AGENT_WEBHOOK_[A-Z_]+$/u : /^MONO_AGENT_OPENAI_API_[A-Z_]+$/u).test(f.environment)
-        : group === "cron" ? f.environment !== "MONO_AGENT_CRON_JOBS_JSON"
+        : group === "cron" ? f.environment !== "MONO_AGENT_CRON_JOBS_JSON" : group === "webhook-endpoints" ? f.environment !== "MONO_AGENT_WEBHOOK_ENDPOINTS_JSON"
         : !isChannel(group) || !/^MONO_AGENT_(TELEGRAM|SLACK)_[A-Z_]+$/u.test(f.environment)))) return invalid();
     return { id, ...(f.environment === undefined ? {} : { environment: f.environment }), saved: parseSettingsV2Value(id, f.saved),
       ...(f.promptPathUnavailable === undefined ? {} : { promptPathUnavailable: choice(f.promptPathUnavailable, ["path-platform-unsupported"] as const) }),
@@ -661,6 +723,8 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
   const listener = r.listener === undefined ? undefined : listenerProjection(r.listener, group as SettingsV2Listener);
   if ((r.cron !== undefined) !== (group === "cron")) return invalid();
   const cron = r.cron === undefined ? undefined : cronProjection(r.cron);
+  if ((r.endpoints !== undefined) !== (group === "webhook-endpoints")) return invalid();
+  const endpoints = r.endpoints === undefined ? undefined : endpointProjection(r.endpoints);
   const inventory = (value: unknown) => entries(value, 128).map((value) => text(value, 128));
   const mcpServers = entries(r.mcpServers).map((value) => {
     const row = object(value, ["name", "transport"]);
@@ -671,7 +735,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
     ...(r.sandbox === undefined ? {} : { sandbox: sandbox(r.sandbox) }),
     ...(channelSetup === undefined ? {} : { channelSetup }),
     ...(r.loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs: milliseconds(r.loadedTelegramPollWatchdogMs, telegramPollWatchdogMaxMs) }),
-    ...(listener === undefined ? {} : { listener }), ...(cron === undefined ? {} : { cron }),
+    ...(listener === undefined ? {} : { listener }), ...(cron === undefined ? {} : { cron }), ...(endpoints === undefined ? {} : { endpoints }),
     knownTools: inventory(r.knownTools), callableTools: inventory(r.callableTools), toolEvidence: choice(r.toolEvidence, ["policy", "last-turn"]), mcpServers, peers: inventory(r.peers) };
 }
 const bool = (raw: unknown): boolean => typeof raw === "boolean" ? raw : invalid();
@@ -751,6 +815,30 @@ function cronProjection(raw: unknown): SettingsV2CronProjection {
     ...(r.folder === undefined ? {} : { folder: choice(r.folder, ["unavailable"] as const) }), control, destinations,
     ...(r.inherited === undefined ? {} : { inherited: cronDestination(r.inherited) }), ...(runOnly === undefined ? {} : { runOnly }) };
 }
+function endpointProjection(raw: unknown): SettingsV2EndpointProjection {
+  const r = object(raw, ["list", "rows", "defaultMode", "partial", "runOnlyPartial", "folder", "destinations", "inherited", "runOnly"]);
+  const mode = (value: unknown) => choice(value, ["sync", "async"] as const);
+  const rows = entries(r.rows, SETTINGS_V2_CRON_ROWS).map((value) => {
+    const row = object(value, ["source", "name", "path", "enabled", "mode", "file", "pattern", "runOnly"]);
+    const source = choice(row.source, ["environment", "folder", "legacy", "builtin"] as const);
+    if ((row.file !== undefined) !== (source === "folder") || source === "builtin" && (row.pattern !== undefined || row.runOnly !== undefined)) return invalid();
+    return { source, name: text(row.name, 255), path: text(row.path, 255), enabled: bool(row.enabled), mode: mode(row.mode),
+      ...(row.file === undefined ? {} : { file: text(row.file, 255) }), ...(row.pattern === undefined ? {} : { pattern: yes(row.pattern) }),
+      ...(row.runOnly === undefined ? {} : { runOnly: yes(row.runOnly) }) };
+  });
+  const destinations = r.destinations === "collection-too-large" || r.destinations === "unknown" ? r.destinations
+    : entries(r.destinations, SETTINGS_V2_CRON_DESTINATIONS).map(cronDestination);
+  if (Array.isArray(destinations)) distinct(destinations.map(({ value }) => value));
+  const runOnly = r.runOnly === undefined ? undefined : entries(r.runOnly, 2).map((value) => choice(value, ["list", "folder"] as const));
+  if (runOnly !== undefined) { distinct(runOnly); if (!runOnly.length) return invalid(); }
+  if (rows.some((row) => row.runOnly && !runOnly?.includes(row.source === "folder" ? "folder" : "list"))) return invalid();
+  // The built-in endpoint stands only while no source defines one.
+  if (rows.filter(({ source }) => source === "builtin").length > 1) return invalid();
+  return { list: choice(r.list, ["config", "environment", "legacy", "none"] as const), rows, defaultMode: mode(r.defaultMode),
+    ...(r.partial === undefined ? {} : { partial: yes(r.partial) }), ...(r.runOnlyPartial === undefined ? {} : { runOnlyPartial: yes(r.runOnlyPartial) }),
+    ...(r.folder === undefined ? {} : { folder: choice(r.folder, ["unavailable"] as const) }), destinations,
+    ...(r.inherited === undefined ? {} : { inherited: cronDestination(r.inherited) }), ...(runOnly === undefined ? {} : { runOnly }) };
+}
 function parseChannelSetup(raw: unknown, group: SettingsV2Channel): SettingsV2ChannelSetup {
   const r = object(raw, ["bot", "app", "activation", "confirmStoredTokens", "clearWithoutConfig"]);
   if ((group === "slack") !== (r.app !== undefined)) return invalid();
@@ -764,22 +852,28 @@ function parseChannelSetup(raw: unknown, group: SettingsV2Channel): SettingsV2Ch
     ...(a === undefined ? {} : { activation: { code: choice(a.code, activationCodes), target: choice(a.target, ["bot", "app", "audience", "credential-setup", "environment"]) } }) };
 }
 export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
-  const effects = entries(raw, Object.keys(SETTINGS_V2_EFFECTS).length + 8).map((value) => {
-    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention", "runLimit", "pollWatchdog", "schedules", "targets", "routes", "override", "removed", "volume", "pauseUnknown"]);
+  const effects = entries(raw, Object.keys(SETTINGS_V2_EFFECTS).length + 16).map((value) => {
+    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention", "runLimit", "pollWatchdog", "schedules", "targets", "routes", "override", "removed", "volume", "pauseUnknown", "paths", "modes", "builtin"]);
     const code = choice(r.code, Object.keys(SETTINGS_V2_EFFECTS) as SettingsV2EffectCode[]);
     const choices = code === "search-audience" ? searchBackends : code === "fetch-audience" ? fetchProviders : undefined;
     if (r.order !== undefined && choices === undefined) return invalid();
     if (r.strict !== undefined && (code !== "ollama-credential-required" || typeof r.strict !== "boolean")) return invalid();
     const cronCode = SETTINGS_V2_EFFECTS[code][1] === "cron";
-    const b3 = SETTINGS_V2_EFFECTS[code][1] === "channels" || cronCode;
+    const endpointCode = SETTINGS_V2_EFFECTS[code][1] === "endpoints";
+    // Results, model routes and volume are shared by scheduled jobs and Webhook endpoints.
+    const triggerCode = code === "notification-destination-changed" || code === "trigger-route-changed" || code === "trigger-volume-changed";
+    const b3 = SETTINGS_V2_EFFECTS[code][1] === "channels" || cronCode || endpointCode;
     if (b3 !== (r.channel !== undefined) || !b3 && [r.names, r.before, r.after, r.label].some((item) => item !== undefined)) return invalid();
     const listenerCode = code === "listener-exposure-changed" || code === "listener-auth-changed" || code === "channel-retention-changed" || code === "webhook-run-limit-changed";
-    const channel: SettingsV2EffectScope | undefined = b3 ? choice<SettingsV2EffectScope>(r.channel, cronCode ? ["cron"] : code === "interaction-starts-run" ? ["telegram", "slack", "cron"]
+    const channel: SettingsV2EffectScope | undefined = b3 ? choice<SettingsV2EffectScope>(r.channel, triggerCode ? ["cron", "webhook-endpoints"] : cronCode ? ["cron"]
+      : endpointCode ? ["webhook-endpoints"] : code === "interaction-starts-run" ? ["telegram", "slack", "cron", "webhook-endpoints"]
       : code === "channel-activation" || code === "attachment-budget-changed" || listenerCode ? SETTINGS_V2_CREDENTIAL_CHANNELS : ["telegram", "slack"]) : undefined;
     if ((r.schedules !== undefined && code !== "trigger-schedule-changed") || (r.targets !== undefined && code !== "notification-destination-changed")
       || (r.routes !== undefined && code !== "trigger-route-changed") || ((r.override !== undefined) !== (code === "cron-override-retained"))
       || (r.removed !== undefined && (code !== "cron-override-retained" || r.removed !== true)) || ((r.volume !== undefined) !== (code === "trigger-volume-changed"))
-      || (r.pauseUnknown !== undefined && (r.pauseUnknown !== true || !["preflight-armed", "trigger-volume-changed", "interaction-starts-run", "trigger-schedule-changed", "notification-destination-changed", "trigger-route-changed"].includes(code) || r.channel !== "cron"))) return invalid();
+      || (r.pauseUnknown !== undefined && (r.pauseUnknown !== true || !["preflight-armed", "trigger-volume-changed", "interaction-starts-run", "trigger-schedule-changed", "notification-destination-changed", "trigger-route-changed"].includes(code) || r.channel !== "cron"))
+      || (r.paths !== undefined && code !== "endpoint-path-changed") || (r.modes !== undefined && code !== "endpoint-mode-changed")
+      || ((r.builtin !== undefined) !== (code === "builtin-endpoint-changed"))) return invalid();
     const jobName = (raw: unknown) => typeof raw === "string" && /^[A-Za-z0-9_.-]{1,64}$/u.test(raw) ? raw : invalid();
     const changed = <T>(raw: unknown, part: (value: unknown) => T, before: "required" | "optional") => {
       const list = entries(raw, SETTINGS_V2_CRON_EFFECT_JOBS).map((value) => {
@@ -802,10 +896,15 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
       const v = object(raw, ["model", "effort"]);
       return { ...(v.model === undefined ? {} : { model: text(v.model, 256) }), ...(v.effort === undefined ? {} : { effort: text(v.effort, 32) }) };
     };
+    const pathOf = (raw: unknown) => text(raw, 255);
+    const modeOf = (raw: unknown) => choice(raw, ["sync", "async"] as const);
+    const paths = r.paths === undefined ? undefined : changed(r.paths, pathOf, "required");
+    const modes = r.modes === undefined ? undefined : changed(r.modes, modeOf, "required");
     const schedules = r.schedules === undefined ? undefined : changed(r.schedules, scheduleOf, "required");
     const targets = r.targets === undefined ? undefined : changed(r.targets, targetOf, "optional");
     const routes = r.routes === undefined ? undefined : changed(r.routes, routeOf, "optional");
-    if ([schedules, targets, routes].some((list) => list !== undefined && (r.count === undefined || integer(r.count, 1) < list.length))) return invalid();
+    if ([schedules, targets, routes, paths, modes].some((list) => list !== undefined && (r.count === undefined || integer(r.count, 1) < list.length))) return invalid();
+    if ((code === "endpoint-path-changed" || code === "endpoint-mode-changed") && r.count === undefined) return invalid();
     const volume = r.volume === undefined ? undefined : object(r.volume, ["before", "after"]);
     const listener = channel !== undefined && isSettingsV2Listener(channel);
     if (listenerCode && !listener || (code === "attachment-budget-changed" || code === "channel-retention-changed") && channel === "openai-api") return invalid();
@@ -820,7 +919,7 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
     if (mb !== r.mb || listener && code === "attachment-budget-changed" && (typeof mb !== "number" || !Number.isSafeInteger(Math.round(mb * 1_000_000)) || mb !== Math.round(mb * 1_000_000) / 1_000_000 || mb < 0.000001 || mb > 2147.483648)) return invalid();
     if (b3 && r.count !== undefined && integer(r.count) > 2_147_483_648) return invalid();
     if (r.label !== undefined && (code !== "channel-audience-changed" || channel !== "slack")) return invalid();
-    if (r.names !== undefined && code !== "interaction-starts-run" && code !== "channel-audience-changed" && (!cronCode || ["trigger-volume-changed", "trigger-schedule-changed", "notification-destination-changed", "trigger-route-changed"].includes(code))) return invalid();
+    if (r.names !== undefined && code !== "interaction-starts-run" && code !== "channel-audience-changed" && (!cronCode || triggerCode || code === "trigger-schedule-changed")) return invalid();
     if ((r.before === undefined) !== (r.after === undefined)) return invalid();
     if (r.before !== undefined && !["channel-activation", "channel-audience-changed", "channel-context-changed", "attachment-budget-changed", "channel-retention-changed", "listener-exposure-changed", "listener-auth-changed",
       ].includes(code)) return invalid();
@@ -829,7 +928,7 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
     const parameter = (raw: unknown) => code === "channel-audience-changed" && raw !== "None" ? channelId(raw, channel as SettingsV2Channel) : text(raw, 80);
     const names = r.names === undefined ? undefined : entries(r.names, 3).map((name) => {
       if (code === "channel-audience-changed") return channelId(name, channel as SettingsV2Channel);
-      if (channel === "cron") return typeof name === "string" && /^[A-Za-z0-9_.-]{1,64}$/u.test(name) ? name : invalid();
+      if (channel === "cron" || channel === "webhook-endpoints") return typeof name === "string" && /^[A-Za-z0-9_.-]{1,64}$/u.test(name) ? name : invalid();
       if (typeof name !== "string" || !/^\/?[A-Za-z0-9_.-]{1,64}$/u.test(name)) return invalid();
       return name;
     });
@@ -854,7 +953,9 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
       ...(r.pauseUnknown === true ? { pauseUnknown: true as const } : {}),
       ...(r.override === undefined ? {} : { override: choice(r.override, ["paused", "resumed", "mixed"] as const) }),
       ...(r.removed === true ? { removed: true as const } : {}),
-      ...(volume === undefined ? {} : { volume: { before: integer(volume.before), after: integer(volume.after) } }) };
+      ...(volume === undefined ? {} : { volume: { before: integer(volume.before), after: integer(volume.after) } }),
+      ...(paths === undefined ? {} : { paths }), ...(modes === undefined ? {} : { modes }),
+      ...(r.builtin === undefined ? {} : { builtin: choice(r.builtin, ["replaced", "returns"] as const) }) };
   });
   distinct(effects.map(({ code, channel, removed }) => `${code}:${channel ?? ""}:${removed ? "removed" : ""}`));
   return effects;
@@ -874,14 +975,18 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
   const issues = entries(r.issues, AGENT_SETTINGS_MAX_EDITS).map((value) => {
     const i = object(value, ["code", "field", "key", "start", "reason"]);
     const code = choice(i.code, issueCodes);
-    if ((i.key !== undefined) !== (code === "cron-unknown-setting") || i.key !== undefined && (typeof i.key !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(i.key))) return invalid();
-    const rejected = code === "cron-start-rejected";
-    // A Scheduled jobs folder trust failure in one start alone names that start.
+    const unknownKey = code === "cron-unknown-setting" || code === "endpoint-unknown-setting";
+    if ((i.key !== undefined) !== unknownKey || i.key !== undefined && (typeof i.key !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(i.key))) return invalid();
+    if (code === "endpoint-unknown-setting" && i.field !== "webhook.endpoints") return invalid();
+    const rejected = code === "cron-start-rejected" || code === "endpoint-start-rejected";
+    // A Scheduled jobs or Webhook endpoints folder trust failure in one start alone names that start.
     const unsafeStart = code === "unsafe-path" && i.start !== undefined;
-    if ((i.start !== undefined) !== (rejected || unsafeStart) || (i.reason !== undefined) !== rejected || (rejected || unsafeStart) && i.field !== "cron.jobs") return invalid();
+    const listField = code === "cron-start-rejected" ? i.field === "cron.jobs" : code === "endpoint-start-rejected" ? i.field === "webhook.endpoints"
+      : i.field === "cron.jobs" || i.field === "webhook.endpoints";
+    if ((i.start !== undefined) !== (rejected || unsafeStart) || (i.reason !== undefined) !== rejected || (rejected || unsafeStart) && !listField) return invalid();
     return { code, ...(i.field === undefined ? {} : { field: field(i.field) }), ...(typeof i.key === "string" ? { key: i.key } : {}),
       ...(rejected || unsafeStart ? { start: choice(i.start, ["managed", "shell"] as const) } : {}),
-      ...(rejected ? { reason: choice(i.reason, ["too-many-jobs", "duplicate-job", "invalid"] as const) } : {}) };
+      ...(rejected ? { reason: choice(i.reason, code === "cron-start-rejected" ? ["too-many-jobs", "duplicate-job", "invalid"] as const : ["duplicate-endpoint", "invalid"] as const) } : {}) };
   });
   const effects = parseSettingsV2Effects(r.effects);
   const intent = choice(r.intent, ["edit", "undo", "subagents-enable", "credential-reconcile"]);
@@ -955,6 +1060,9 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "preflight-armed": "A job with a check before running can run; the check runs a command from the agent folder.",
   "notification-destination-changed": "Scheduled job results go to a different destination.",
   "trigger-route-changed": "A scheduled job uses a different model; usage and cost can change with it.",
-  "trigger-volume-changed": "The number of enabled scheduled jobs changes.",
+  "trigger-volume-changed": "The number of enabled scheduled jobs or accepting Webhook endpoints changes.",
+  "endpoint-path-changed": "A Webhook endpoint accepts requests at a different path.",
+  "builtin-endpoint-changed": "The built-in Webhook endpoint /webhook/invoke stops or starts accepting requests.",
+  "endpoint-mode-changed": "A Webhook endpoint answers while the caller waits, or later, differently.",
   "other-config-restored": "The earlier file also restores settings outside this editor. Inspect the file in the owner terminal if you need to verify those changes.",
 };

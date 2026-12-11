@@ -27,9 +27,10 @@ const countDraft = (draft: Draft | undefined) => Object.keys(draft?.values ?? {}
 const draftKeys = (draft: Draft | undefined) => Object.values(draft?.expanded ?? {}).filter((edit): edit is SettingsV2Edit => edit !== undefined);
 const draftMatches = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const groupSet = (groups: readonly SettingsV2Group[] | undefined) => (groups ?? []).join(",");
-/** Scheduled jobs are advertised apart from the groups older consoles read. */
-const settingsGroups = (agent: Pick<AgentSummary, "agentSettingsV2Groups" | "agentSettingsV2Cron"> | null | undefined): SettingsV2Group[] | undefined =>
-  agent?.agentSettingsV2Groups === undefined ? undefined : [...agent.agentSettingsV2Groups, ...(agent.agentSettingsV2Cron ? ["cron" as const] : [])];
+/** Scheduled jobs and Webhook endpoints are advertised apart from the groups older consoles read. */
+const settingsGroups = (agent: Pick<AgentSummary, "agentSettingsV2Groups" | "agentSettingsV2Cron" | "agentSettingsV2WebhookEndpoints"> | null | undefined): SettingsV2Group[] | undefined =>
+  agent?.agentSettingsV2Groups === undefined ? undefined : [...agent.agentSettingsV2Groups, ...(agent.agentSettingsV2Cron ? ["cron" as const] : []),
+    ...(agent.agentSettingsV2WebhookEndpoints ? ["webhook-endpoints" as const] : [])];
 type GroupFailure = "unavailable" | "too-large" | "changed";
 type Snapshot = Base & { readonly source: string; readonly groupFailures: Partial<Record<SettingsV2Group, GroupFailure>> };
 

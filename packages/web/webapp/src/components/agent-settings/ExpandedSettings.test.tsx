@@ -198,3 +198,44 @@ it("names the start that would reject the job list, and why", async () => {
   expect(expandedIssueContent({ code: "unsafe-path", field: "cron.jobs", start: "shell" })).toMatch(/^A start from this shell would refuse its scheduled jobs folder/u);
   expect(expandedIssueContent({ code: "unsafe-path" })).toMatch(/^A path is missing or unsafe\./u);
 });
+
+it("reviews Webhook endpoints with named paths, answers and destinations and no prompt text", () => {
+  const endpoint = (cells: SettingsV2Row["cells"]): SettingsV2Row => ({ handle: String(cells.name ?? cells.path), cells: { prompt: { bytes: 96, digest: "abcdef123456" }, ...cells } });
+  const harbor = endpoint({ name: "harbor-intake", path: "/hooks/harbor", notify: true });
+  const labelled: SettingsCatalog = { ...catalog, labels: new Map([["harbor:deep", "Harbor Deep"]]) };
+  render(<>
+    <ExpandedDiff catalog={labelled} label="Atlas" change={{ field: "webhook.endpoints", before: value([harbor, endpoint({ name: "grove-alerts", path: "/hooks/grove" }), endpoint({ path: "/inbound/seed" })]),
+      after: value([{ ...harbor, cells: { ...harbor.cells, path: "/hooks/harbor-v2", mode: "async", maxRunMs: 0, model: "harbor:deep", prompt: { bytes: 96, digest: "fedcba654321" } } },
+        endpoint({ path: "/inbound/seed", enabled: false }), endpoint({ name: "atlas-relay", path: "/hooks/atlas" })]) }} />
+    <SettingsEffects label="Atlas" catalog={labelled} effects={[
+      { code: "builtin-endpoint-changed", channel: "webhook-endpoints", builtin: "replaced" },
+      { code: "interaction-starts-run", channel: "webhook-endpoints", count: 1, names: ["atlas-relay"] },
+      { code: "endpoint-path-changed", channel: "webhook-endpoints", count: 4, paths: [{ name: "harbor-intake", before: "/hooks/harbor", after: "/hooks/harbor-v2" }, { name: "grove-alerts", before: "/hooks/grove", after: "/hooks/grove-v2" }] },
+      { code: "endpoint-mode-changed", channel: "webhook-endpoints", count: 1, modes: [{ name: "harbor-intake", before: "sync", after: "async" }] },
+      { code: "notification-destination-changed", channel: "webhook-endpoints", count: 1, targets: [{ name: "harbor-intake", before: { kind: "chosen", label: "Telegram · -1001234500011" }, after: { kind: "off" } }] },
+      { code: "trigger-route-changed", channel: "webhook-endpoints", count: 1, routes: [{ name: "harbor-intake", before: {}, after: { model: "harbor:deep" } }] },
+      { code: "trigger-volume-changed", channel: "webhook-endpoints", volume: { before: 3, after: 2 } },
+    ]} />
+  </>);
+  // Removed, added and derived-name rows; a same-length prompt replacement by digest; zero is No limit.
+  expect(screen.getByText("grove-alerts").tagName).toBe("S");
+  expect(screen.getByText("atlas-relay").tagName).toBe("STRONG");
+  expect(screen.getByText("seed")).toBeVisible();
+  expect(screen.getByText("Accepting requests: On")).toBeVisible();
+  expect(screen.getByText("Path: /hooks/harbor")).toBeVisible();
+  expect(screen.getByText("/hooks/harbor-v2", { selector: "strong" })).toBeVisible();
+  expect(screen.getByText("Answer: The listener’s default")).toBeVisible();
+  expect(screen.getByText("Prompt replaced · 96 bytes")).toBeVisible();
+  expect(screen.getByText("Longest run: The listener’s Longest run")).toBeVisible();
+  expect(screen.getByText("No limit", { selector: "strong" })).toBeVisible();
+  expect(screen.getByText("Model: Atlas’s model")).toBeVisible();
+  expect(screen.getByText("The built-in endpoint stops accepting requests.")).toBeVisible();
+  expect(screen.getByText("A new Webhook endpoint can start work.")).toBeVisible();
+  expect(screen.getByText("Webhook endpoints accept requests at different paths.").parentElement).toHaveTextContent("harbor-intake: /hooks/harbor-v2 instead of /hooks/harbor. grove-alerts: /hooks/grove-v2 instead of /hooks/grove. And 2 more. Callers using the old paths get no answer.");
+  expect(screen.getByText("harbor-intake answers later.")).toBeVisible();
+  expect(screen.getByText("harbor-intake results are no longer sent.").parentElement).toHaveTextContent("They went to Telegram −1001234500011.");
+  expect(screen.getByText("harbor-intake uses a different model.").parentElement).toHaveTextContent("Harbor Deep instead of Atlas’s model.");
+  expect(screen.getByText("Fewer Webhook endpoints accept requests.").parentElement).toHaveTextContent("2 instead of 3.");
+  expect(document.body.textContent).not.toMatch(/abcdef123456|fedcba654321|scheduled job/iu);
+  expect(screen.getAllByText("Webhook", { selector: "small" }).length).toBe(7);
+});

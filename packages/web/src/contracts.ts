@@ -216,6 +216,8 @@ export interface WebAgentSummary {
   readonly agentSettingsV2Groups?: readonly import("@mono-agent/channel-operator/client").SettingsV2Group[];
   /** The Scheduled jobs settings group; requested with `X-Mono-Agent-Settings-Cron: 1`. */
   readonly agentSettingsV2Cron?: true;
+  /** The Webhook endpoints settings group; requested with `X-Mono-Agent-Settings-Webhook-Endpoints: 1`. */
+  readonly agentSettingsV2WebhookEndpoints?: true;
   readonly supportsCredentialSetup?: true;
   readonly supportsProviderUsage?: true;
   readonly supportsProviderUsageRefresh?: true;

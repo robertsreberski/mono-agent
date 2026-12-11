@@ -43,7 +43,9 @@ import { channelEnvNames, channelSetup, channelEnvironmentValue } from "./settin
 import { listenerEnabledField, listenerEnvNames, listenerGroups, listenerProjection, listenerSectionChanged } from "./settings-listener-policy.js";
 import type { SettingsDurableEnvironment } from "./settings-durable-environment.js";
 import { UnsafeSettingsFolder, UnsafeSettingsPath } from "./settings-path-trust.js";
-import { CRON_JOBS_ENV, cronDestinationIssues, cronInputs, cronProjection, cronShellEnvironment, cronStartEnvironment } from "./settings-cron-policy.js";
+import { CRON_JOBS_ENV, cronDestinationIssues, cronProjection, cronStartEnvironment } from "./settings-cron-policy.js";
+import { ENDPOINTS_ENV, endpointDestinationIssues, endpointInputsChanged, endpointProjection, endpointRows } from "./settings-endpoint-policy.js";
+import { CRON_START_KEYS, ENDPOINT_START_KEYS, shellStartEnvironment, startInputs } from "./settings-trigger-starts.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { isAgentToolAllowed, isAgentToolDenied } from "../tools/known-tools.js";
 import { persistentSubagentsEnabled } from "../subagents/subagent-instances.js";
@@ -113,13 +115,16 @@ interface ReviewedV2 extends Omit<Reviewed, "intent"> {
   readonly cronControl?: string;
 }
 
+/** The trigger lists a start's own shell values can change: scheduled jobs, or Webhook endpoints. */
+type StartFamily = "cron" | "endpoints";
+const startFamilies = { cron: CRON_START_KEYS, endpoints: ENDPOINT_START_KEYS } as const;
 /**
  * The candidate validates for one start but not the other: the next managed
- * start, or a start from this shell. `unsafe` when that start's folder failed
- * its trust check.
+ * start, or a start from this shell, for one trigger list. `unsafe` when that
+ * start's folder failed its trust check.
  */
-class CronStartRejected extends Error {
-  constructor(readonly start: "managed" | "shell", readonly unsafe: boolean) { super("A start would reject the job list."); }
+class StartRejected extends Error {
+  constructor(readonly start: "managed" | "shell", readonly family: StartFamily, readonly unsafe: boolean) { super("A start would reject the trigger list."); }
 }
 
 export function createAgentSettingsService(input: OwnerInput): AgentSettingsService & { readonly v2: SettingsV2Service } {
@@ -134,7 +139,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     await input.readDurableEnvironment?.().catch(() => null);
   const validate = async (json: SettingsJson, candidatePath: string, routes: ReturnType<typeof catalogScope>["hasDiscoveredRoute"],
     files?: Awaited<ReturnType<typeof v2Policy>>["files"], retained?: Awaited<ReturnType<typeof v2Policy>>["retained"],
-    channelInputs?: { readonly durableEnvironment: SettingsDurableEnvironment | null | undefined; readonly touchesChannels: boolean; readonly cronStarts?: boolean; readonly retainedListenerEnvironment?: Record<string, string | undefined> }) => {
+    channelInputs?: { readonly durableEnvironment: SettingsDurableEnvironment | null | undefined; readonly touchesChannels: boolean; readonly cronStarts?: boolean; readonly endpointStarts?: boolean; readonly retainedListenerEnvironment?: Record<string, string | undefined> }) => {
     const pending = channelInputs === undefined ? await input.readCredentialPending?.() : undefined;
     const durable = channelInputs === undefined ? pending === undefined ? undefined : await readDurable() : channelInputs.durableEnvironment;
     const env = channelInputs?.touchesChannels ? { ...(durable?.env ?? input.env), ...channelInputs.retainedListenerEnvironment } : input.env;
@@ -143,37 +148,47 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     const startup = input.managedTriggerInputs ? durable ?? await readDurable() : undefined;
     if (input.managedTriggerInputs && startup == null) return blocked();
     const validator = configCandidateValidator({ cwd: input.cwd, env, configPath: input.configPath }, input.provenance, true);
+    const families = (["cron", "endpoints"] as const).filter((family) => family === "cron" ? channelInputs?.cronStarts : channelInputs?.endpointStarts);
     // The next managed start reads the durable environment only: the saved
     // dotenv and the operational allowlist, never what this worker inherited.
     // It is the restart proof.
     const triggerEnvironment = startup != null ? { ...startup.env, ...channelInputs?.retainedListenerEnvironment }
-      : channelInputs?.cronStarts && durable?.env !== undefined ? { ...durable.env, ...channelInputs.retainedListenerEnvironment } : env;
-    // A start from this shell keeps this process's own Cron values over the
-    // dotenv's. When they differ, that start validates the candidate too, and
-    // a refusal names the start that would reject the job list.
-    const shell = channelInputs?.cronStarts && durable?.env !== undefined ? cronShellEnvironment(triggerEnvironment, input.env) : undefined;
-    const separate = shell !== undefined && cronInputs(shell) !== cronInputs(triggerEnvironment);
+      : families.length && durable?.env !== undefined ? { ...durable.env, ...channelInputs?.retainedListenerEnvironment } : env;
+    // A start from this shell keeps this process's own job (or endpoint)
+    // values over the dotenv's. When they differ, that start validates the
+    // candidate too, and a refusal names the start that would reject the list.
+    // The two lists load independently, so each family is its own start.
+    const shells = durable?.env === undefined ? [] : families.flatMap((family) => {
+      const shell = shellStartEnvironment(triggerEnvironment, input.env, startFamilies[family]);
+      return startInputs(shell, startFamilies[family]) === startInputs(triggerEnvironment, startFamilies[family]) ? [] : [{ family, env: shell }];
+    });
     // Both starts are validated before either failure surfaces, a folder trust failure included.
     const attempt = <T>(run: () => Promise<T>) => run().then((value) => ({ value }), (error: unknown) => ({ error }));
     const unsafe = (error: unknown) => error instanceof UnsafeSettingsPath || error instanceof UnsafeSettingsFolder;
     const managed = await attempt(() => validator(json, candidatePath, routes, files, retained, triggerEnvironment));
-    const own = separate ? await attempt(() => validator(json, candidatePath, routes, files, retained, shell)) : undefined;
+    const own = [];
+    for (const shell of shells) own.push({ ...shell, result: await attempt(() => validator(json, candidatePath, routes, files, retained, shell.env)) });
     if ("error" in managed) {
-      // Only the Cron inputs differ between the two: a failure in one start alone is that start's.
-      if (own !== undefined && "value" in own) throw new CronStartRejected("managed", unsafe(managed.error));
+      // Only one list's inputs differ between the two: a failure in the managed start alone is that start's.
+      const accepted = own.find(({ result }) => "value" in result);
+      if (accepted !== undefined) throw new StartRejected("managed", accepted.family, unsafe(managed.error));
       throw managed.error;
     }
-    if (own !== undefined && "error" in own) throw new CronStartRejected("shell", unsafe(own.error));
-    const dependency = managed.value, shellDependency = own?.value;
+    for (const { family, result } of own) if ("error" in result) throw new StartRejected("shell", family, unsafe(result.error));
+    const dependency = managed.value;
+    const shellDependencies = own.map(({ family, result }) => ({ family, value: (result as { value: typeof dependency }).value }));
     if (pending !== undefined && durable?.fingerprint !== (await readDurable())?.fingerprint) return conflict();
     return {
-      // Both starts' Cron inputs and job sources are bound into the review.
+      // Both starts' job and endpoint inputs and sources are bound into the review.
       evidence: hash(JSON.stringify([dependency.evidence, durable === null ? "env-unknown" : durable?.fingerprint, startup?.fingerprint,
-        ...(channelInputs?.cronStarts ? [cronInputs(triggerEnvironment), shell === undefined ? null : cronInputs(shell)] : []), shellDependency?.evidence])),
-      assertCurrent: () => { durable?.assertCurrent?.(); startup?.assertCurrent?.(); dependency.triggers.assertCurrent(); shellDependency?.triggers.assertCurrent(); },
+        ...families.map((family) => [family, startInputs(triggerEnvironment, startFamilies[family]), shells.find((shell) => shell.family === family) === undefined ? null
+          : startInputs(shells.find((shell) => shell.family === family)!.env, startFamilies[family])]),
+        ...shellDependencies.map(({ family, value }) => [family, value.evidence])])),
+      assertCurrent: () => { durable?.assertCurrent?.(); startup?.assertCurrent?.(); dependency.triggers.assertCurrent(); for (const { value } of shellDependencies) value.triggers.assertCurrent(); },
       triggers: dependency.triggers,
-      // The jobs each start loads, as its own validation built them.
-      cronJobs: [dependency.triggers.configs.cron.jobs, ...(shellDependency === undefined ? [] : [shellDependency.triggers.configs.cron.jobs])],
+      // The jobs and endpoints each start loads, as its own validation built them.
+      cronJobs: [dependency.triggers.configs.cron.jobs, ...shellDependencies.filter(({ family }) => family === "cron").map(({ value }) => value.triggers.configs.cron.jobs)],
+      endpoints: [dependency.triggers.configs.webhook.endpoints, ...shellDependencies.filter(({ family }) => family === "endpoints").map(({ value }) => value.triggers.configs.webhook.endpoints)],
     };
   };
   const receipts = new Map<string, Reviewed>();
@@ -472,14 +487,17 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     const state = loadedSandbox();
     const options = state === undefined ? {} : { loadedSandbox: state };
     const touchesCron = !equal(base.json.cron, candidate.cron);
+    const touchesEndpoints = endpointInputsChanged(base.json, candidate);
     const touchesChannels = !equal(base.json.telegram, candidate.telegram) || !equal(base.json.slack, candidate.slack)
       || listenerGroups.some((group) => listenerSectionChanged(group, base.json, candidate)) || touchesCron;
-    // A drafted primary model changes the route of every job that inherits it:
-    // each Cron start validates the candidate and names the jobs it loads.
-    const cronStarts = touchesCron || !undo && !equal(primaryRef(base.json), primaryRef(candidate));
+    // A drafted primary model changes the route of every job and endpoint that
+    // inherits it: each start validates the candidate and names what it loads.
+    const primaryDrafted = !undo && !equal(primaryRef(base.json), primaryRef(candidate));
+    const cronStarts = touchesCron || primaryDrafted;
+    const endpointStarts = touchesEndpoints || primaryDrafted;
     const channelPending = await input.readCredentialPending?.();
-    const durableEnvironment = touchesChannels || channelPending !== undefined || cronStarts ? await readDurable() : undefined;
-    const channelInputs = { durableEnvironment, touchesChannels, cronStarts };
+    const durableEnvironment = touchesChannels || channelPending !== undefined || cronStarts || endpointStarts ? await readDurable() : undefined;
+    const channelInputs = { durableEnvironment, touchesChannels, cronStarts, endpointStarts };
     const policyDurable = touchesChannels || channelPending !== undefined ? durableEnvironment : undefined;
     const context: SettingsPolicyInput = { ...policyInput, ...(policyDurable === undefined ? {} : { durableEnvironment: policyDurable }),
       ...(channelPending === undefined ? {} : { channelPending }) };
@@ -505,12 +523,12 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
    * built the list; rows a start does not load are not its jobs.
    */
   function retainedEffortIssue(before: SettingsJson, after: SettingsJson, policy: Awaited<ReturnType<typeof v2Policy>>,
-    starts: readonly (readonly { readonly model?: string | undefined; readonly effort?: unknown }[])[]): SettingsV2Issue | undefined {
+    starts: readonly (readonly { readonly model?: string | undefined; readonly effort?: unknown }[])[], field: "cron.jobs" | "webhook.endpoints" = "cron.jobs"): SettingsV2Issue | undefined {
     if (equal(primaryRef(before), primaryRef(after))) return undefined;
     const eligible = catalogScope(before);
     const primary = policy.after.runtime.model;
     return starts.some((jobs) => jobs.some((job) => job.model === undefined && job.effort !== undefined && !effortAdmitted(eligible, primary, job.effort)))
-      ? { code: "effort-unsupported", field: "cron.jobs" } : undefined;
+      ? { code: "effort-unsupported", field } : undefined;
   }
   function candidateIssues(baseForCatalog: SettingsJson, policy: Awaited<ReturnType<typeof v2Policy>>, changed: readonly { readonly field: string }[],
     jobs?: { readonly before: SettingsJson; readonly after: SettingsJson; readonly destinations: readonly NotifyDestination[] | undefined }) {
@@ -532,22 +550,24 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         issues.push({ code: "model-unavailable", field });
       }
     }
-    if (ids.has("cron.jobs") && jobs !== undefined) {
-      // Model and effort overrides use the loaded catalog and effort admission,
-      // like helper profiles. Whenever either changes, the resulting route is
-      // checked: an effort on an inherited model against the model the agent
-      // loaded, or the primary the draft saves. Retained efforts on a changed
-      // primary are checked per start, after validation (retainedEffortIssue).
+    // Model and effort overrides use the loaded catalog and effort admission,
+    // like helper profiles. Whenever either changes, the resulting route is
+    // checked: an effort on an inherited model against the model the agent
+    // loaded, or the primary the draft saves. Retained efforts on a changed
+    // primary are checked per start, after validation (retainedEffortIssue).
+    for (const [field, list] of [["cron.jobs", { id: (row: Record<string, unknown>) => typeof row.id === "string" ? row.id : undefined }], ["webhook.endpoints", endpointRows]] as const) {
+      if (!ids.has(field) || jobs === undefined) continue;
       const primaryChanged = !equal(primaryRef(jobs.before), primaryRef(jobs.after));
-      const prior = new Map((Array.isArray(lookup(jobs.before, "cron.jobs")) ? lookup(jobs.before, "cron.jobs") as unknown[] : [])
-        .flatMap((row) => typeof record(row)?.id === "string" ? [[record(row)!.id as string, record(row)!] as const] : []));
-      const rows = Array.isArray(lookup(jobs.after, "cron.jobs")) ? lookup(jobs.after, "cron.jobs") as unknown[] : [];
+      const prior = new Map((Array.isArray(lookup(jobs.before, field)) ? lookup(jobs.before, field) as unknown[] : [])
+        .flatMap((row) => { const r = record(row), id = r === undefined ? undefined : list.id(r); return id === undefined ? [] : [[id, r!] as const]; }));
+      const rows = Array.isArray(lookup(jobs.after, field)) ? lookup(jobs.after, field) as unknown[] : [];
       const inherited = primaryChanged ? after.runtime.model : input.loaded.runtime.model;
       let model = false, effort = false;
       for (const raw of rows) {
         const row = record(raw);
         if (row === undefined) continue;
-        const saved = typeof row.id === "string" ? prior.get(row.id) : undefined;
+        const id = list.id(row);
+        const saved = id === undefined ? undefined : prior.get(id);
         const modelChanged = row.model !== saved?.model, effortChanged = row.effort !== saved?.effort;
         if (!modelChanged && !effortChanged) continue;
         const ref = typeof row.model === "string" ? reference(row.model) : row.model === undefined ? inherited : undefined;
@@ -556,9 +576,10 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         if (row.effort === undefined || ref === undefined) continue;
         if (!effortAdmitted(eligible, ref, row.effort)) effort = true;
       }
-      if (model) issues.push({ code: "model-unavailable", field: "cron.jobs" });
-      if (effort) issues.push({ code: "effort-unsupported", field: "cron.jobs" });
-      issues.push(...cronDestinationIssues(jobs.before, jobs.after, jobs.destinations, cronStartEnvironment(policy.channelInputs.durableEnvironment?.env, input.env)));
+      if (model) issues.push({ code: "model-unavailable", field });
+      if (effort) issues.push({ code: "effort-unsupported", field });
+      const env = cronStartEnvironment(policy.channelInputs.durableEnvironment?.env, input.env);
+      issues.push(...(field === "cron.jobs" ? cronDestinationIssues(jobs.before, jobs.after, jobs.destinations, env) : endpointDestinationIssues(jobs.before, jobs.after, jobs.destinations, env)));
     }
     return issues;
   }
@@ -578,6 +599,10 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const cronDurable = group === "cron" ? await readDurable() : undefined;
       const cron = group === "cron" ? await cronProjection(base.json, { durable: cronDurable === null ? null : cronDurable?.env, live: input.env }, input.cwd, {
         ...(input.policy?.inspectCronControl === undefined ? {} : { inspect: input.policy.inspectCronControl }), destinations: await loadedDestinations() }) : undefined;
+      // Webhook endpoints: sources, the built-in endpoint and loaded destinations.
+      const endpointsDurable = group === "webhook-endpoints" ? await readDurable() : undefined;
+      const endpoints = group === "webhook-endpoints" ? await endpointProjection(base.json, { durable: endpointsDurable === null ? null : endpointsDurable?.env, live: input.env }, input.cwd,
+        { destinations: await loadedDestinations() }) : undefined;
       const backup = await undoBase(base, 2);
       const mcpPath = lookup(base.json, "tools.mcpConfigPath");
       const mcp = typeof mcpPath === "string" && group !== "sandbox" ? input.policy?.loadedMcp?.(resolve(input.cwd, mcpPath.trim())) : undefined;
@@ -595,6 +620,13 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
             if (cron.list === "environment") return { ...field, environment: CRON_JOBS_ENV, unavailable: { code: "environment" as const } };
             if (cron.list === "legacy") return { ...field, unavailable: { code: "cron-legacy" as const } };
             if (cronDurable === null) return { ...field, unavailable: { code: "durable-env-unavailable" as const } };
+          }
+          if (id === "webhook.endpoints" && endpoints !== undefined && field.unavailable === undefined) {
+            // As for jobs: an environment list keeps config rows read-only, and the
+            // older single-endpoint fields refuse new list rows until moved.
+            if (endpoints.list === "environment") return { ...field, environment: ENDPOINTS_ENV, unavailable: { code: "environment" as const } };
+            if (endpoints.list === "legacy") return { ...field, unavailable: { code: "endpoint-legacy" as const } };
+            if (endpointsDurable === null) return { ...field, unavailable: { code: "durable-env-unavailable" as const } };
           }
           if (setup?.activation !== undefined && id === `${channel}.enabled`
               && (field.saved.state !== "value" || field.saved.value !== true || (setup.activation.target === "credential-setup" || setup.activation.target === "environment"))) {
@@ -632,7 +664,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const result = { ...v2Envelope, group, revision: revision(base.digest), fields, ...inventory, mcpServers, peers,
         undo: backup.reason === "eligible" && backup.requiresReview ? "requires-v2-review" as const : backup.reason,
         ...(sandbox === undefined ? {} : { sandbox }), ...(setup === undefined ? {} : { channelSetup: setup }),
-        ...(loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs }), ...(listener === undefined ? {} : { listener }), ...(cron === undefined ? {} : { cron }) };
+        ...(loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs }), ...(listener === undefined ? {} : { listener }), ...(cron === undefined ? {} : { cron }), ...(endpoints === undefined ? {} : { endpoints }) };
       if (Buffer.byteLength(JSON.stringify(result)) > SETTINGS_V2_RESPONSE_BYTES) return fail("agent_settings_response_too_large");
       if ((await source()).digest !== base.digest) return conflict();
       return result;
@@ -651,7 +683,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         const undo = request.intent.kind === "undo" ? await undoBase(base, 2) : undefined;
         if (undo !== undefined && undo.reason !== "eligible") return refuse(undo.reason === "plugin-declarations-changed" ? undo.reason : "undo-unavailable");
         const groups = request.groups ?? [];
-        const canShow = (group: SettingsV2Group) => !(SETTINGS_V2_CREDENTIAL_CHANNELS as readonly SettingsV2Group[]).includes(group) && group !== "cron" || groups.includes(group);
+        // Channel, Scheduled jobs and Webhook endpoints data reach only callers whose review scope names them.
+        const canShow = (group: SettingsV2Group) => !(SETTINGS_V2_CREDENTIAL_CHANNELS as readonly SettingsV2Group[]).includes(group) && group !== "cron" && group !== "webhook-endpoints" || groups.includes(group);
         if (request.intent.kind === "edit" && request.intent.edits.some(({ field }) => !canShow(SETTINGS_V2_FIELDS[field][0]))) return fail("agent_settings_unsupported");
         if (request.intent.kind === "credential-reconcile") {
           const { card, choice } = request.intent;
@@ -696,6 +729,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           dependencies = validated.evidence;
           const retainedEffort = undo === undefined ? retainedEffortIssue(base.json, candidate, policy, validated.cronJobs) : undefined;
           if (retainedEffort !== undefined) return { ...header, kind: "blocked", issues: [canShow("cron") ? retainedEffort : { code: "candidate-invalid" }] };
+          const retainedEndpointEffort = undo === undefined ? retainedEffortIssue(base.json, candidate, policy, validated.endpoints, "webhook.endpoints") : undefined;
+          if (retainedEndpointEffort !== undefined) return { ...header, kind: "blocked", issues: [canShow("webhook-endpoints") ? retainedEndpointEffort : { code: "candidate-invalid" }] };
           const checked = await v2Policy(base, candidate, undo !== undefined);
           if (checked.dependencies !== policy.dependencies || !equal(checked.effects, policy.effects)) return conflict();
         } catch (error) {
@@ -704,10 +739,11 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
             && (draft?.changes.some(({ field }) => field === "providers") || undo && !equal(canonicalProviderRows(base.json.providers), canonicalProviderRows(candidate.providers)))) {
             return { ...header, kind: "blocked", issues: [{ code: "route-stranded", field: "providers" }] };
           }
-          if (error instanceof CronStartRejected) {
-            // A folder trust failure stays one; a console that reviewed Scheduled jobs learns which start's.
-            return { ...header, kind: "blocked", issues: [!canShow("cron") ? { code: error.unsafe ? "unsafe-path" : "candidate-invalid" }
-              : error.unsafe ? { code: "unsafe-path", field: "cron.jobs", start: error.start } : { code: "cron-start-rejected", field: "cron.jobs", start: error.start, reason: "invalid" }] };
+          if (error instanceof StartRejected) {
+            // A folder trust failure stays one; a console that reviewed the list learns which start's.
+            const [group, field, code] = error.family === "cron" ? ["cron", "cron.jobs", "cron-start-rejected"] as const : ["webhook-endpoints", "webhook.endpoints", "endpoint-start-rejected"] as const;
+            return { ...header, kind: "blocked", issues: [!canShow(group) ? { code: error.unsafe ? "unsafe-path" : "candidate-invalid" }
+              : error.unsafe ? { code: "unsafe-path", field, start: error.start } : { code, field, start: error.start, reason: "invalid" }] };
           }
           return refuse(error instanceof UnsafeSettingsPath || error instanceof UnsafeSettingsFolder ? "unsafe-path" : "candidate-invalid");
         }
@@ -727,7 +763,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         const visibleEffects = policy.effects.filter(({ channel }) => channel === undefined || canShow(channel));
         const other = visibleEffects.length !== policy.effects.length || undo && (SETTINGS_V2_CREDENTIAL_CHANNELS.some((channel) => !canShow(channel) && (isSettingsV2Listener(channel)
           ? listenerSectionChanged(channel, base.json, candidate) : !equal(candidate[channel], base.json[channel])))
-          || !canShow("cron") && !equal(lookup(candidate, "cron.jobs"), lookup(base.json, "cron.jobs")));
+          || !canShow("cron") && !equal(lookup(candidate, "cron.jobs"), lookup(base.json, "cron.jobs"))
+          || !canShow("webhook-endpoints") && !equal(lookup(candidate, "webhook.endpoints"), lookup(base.json, "webhook.endpoints")));
         if (other && !visibleEffects.some(({ code }) => code === "other-config-restored")) visibleEffects.push({ code: "other-config-restored" });
         const pending = (await input.readCredentialPending?.());
         const pendingChannels = SETTINGS_V2_CREDENTIAL_CHANNELS.filter((channel) => pending?.(channel) !== undefined);
@@ -812,7 +849,8 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent)).changes,
         { before: current.json, after: candidate, destinations: await loadedDestinations() }).length) return conflict();
       const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files, policy.retained, policy.channelInputs).catch(blocked);
-      if (reviewed.intent.kind !== "undo" && retainedEffortIssue(current.json, candidate, policy, evidence.cronJobs) !== undefined) return conflict();
+      if (reviewed.intent.kind !== "undo" && (retainedEffortIssue(current.json, candidate, policy, evidence.cronJobs) !== undefined
+        || retainedEffortIssue(current.json, candidate, policy, evidence.endpoints, "webhook.endpoints") !== undefined)) return conflict();
       checkControl = (await attest()).cronControl?.recheck;
       if (evidence.evidence !== reviewed.dependencies || input.current?.() === false || now() >= reviewed.expires) return conflict();
       checkInputs = () => {

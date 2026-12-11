@@ -301,3 +301,112 @@ it("names the unknown Cron key only on its own refusal, and names Automations ch
   }
   expect(AGENT_SETTINGS_ERRORS.agent_settings_automations_changed).toEqual([409, "Automations changed this job's pause after Review. Review again to see the current state."]);
 });
+
+it("serves Webhook endpoints only to callers that send the endpoints header", async () => {
+  const { registerAgentSettingsRoutes } = await import("../tui/agent-settings-routes.js");
+  const { SETTINGS_V2_ENDPOINTS_HEADER: header, SETTINGS_V2_CRON_HEADER: cronHeader } = await import("../agent-settings-v2.js");
+  const handlers = new Map<string, Function>();
+  const transport = { use: vi.fn(), get: (path: string, handler: Function) => handlers.set(path, handler),
+    post: (path: string, ...steps: Function[]) => handlers.set(path, steps.at(-2)!) };
+  const common = { process: processIdentity, version: 2, revision };
+  const preview = vi.fn(async () => ({ ...common, kind: "no-op", intent: "undo", changes: [], basicChanges: [], basicIssues: [], warnings: [], issues: [], effects: [] }));
+  const read = vi.fn(async () => ({ ...common, group: "webhook-endpoints", fields: [{ id: "webhook.endpoints", saved: { state: "unset" } }], undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy",
+    endpoints: { list: "none", rows: [{ source: "builtin", name: "default", path: "/webhook/invoke", enabled: true, mode: "sync" }], defaultMode: "sync", destinations: "unknown" } }));
+  registerAgentSettingsRoutes(transport as unknown as import("express").Express, "", { v2: { groups: ["webhook", "cron", "webhook-endpoints"], read, preview } } as unknown as import("../agent-settings.js").AgentSettingsService);
+  async function call(route: string, claim: boolean | string, body?: unknown, cron = false) {
+    const req = { params: { group: "webhook-endpoints" }, body, get: (name: string) => name === cronHeader && cron ? "1" : claim !== false && name === header ? claim === true ? "1" : claim : undefined };
+    const res = { type: vi.fn().mockReturnThis(), send: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn(), vary: vi.fn(), off: vi.fn() };
+    await handlers.get(`/v2/agent-settings/${route}`)!(req, res);
+    return res;
+  }
+  // A console that negotiated Scheduled jobs alone still never reads endpoints.
+  expect((await call(":group", false, undefined, true)).json).toHaveBeenCalledWith({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  expect(read).not.toHaveBeenCalled();
+  const served = await call(":group", true);
+  expect(served.vary).toHaveBeenCalledWith(header);
+  expect(JSON.parse(served.send.mock.calls[0]![0])).toMatchObject({ group: "webhook-endpoints", endpoints: { list: "none" } });
+  const edit = { ...common, groups: ["webhook", "webhook-endpoints"], intent: { kind: "edit", basic: [], edits: [{ kind: "rows", field: "webhook.endpoints", rows: [] }] } };
+  expect((await call("preview", false, edit, true)).json).toHaveBeenCalledWith({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  expect(preview).not.toHaveBeenCalled();
+  await call("preview", false, { ...common, groups: ["webhook", "cron", "webhook-endpoints"], intent: { kind: "undo" } }, true);
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["webhook", "cron"] }));
+  await call("preview", true, { ...common, groups: ["webhook", "cron", "webhook-endpoints"], intent: { kind: "undo" } });
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["webhook", "webhook-endpoints"] }));
+  for (const value of ["2", "1 ", "true"]) {
+    expect((await call(":group", value)).json).toHaveBeenCalledWith({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+    await call("preview", value, { ...common, groups: ["webhook", "webhook-endpoints"], intent: { kind: "undo" } });
+    expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["webhook"] }));
+  }
+});
+
+it("parses Webhook endpoint rows, projection, effects and refusals strictly", async () => {
+  const { parseSettingsV2Edit, parseSettingsV2Effects, parseSettingsV2Snapshot, parseSettingsV2Value, parseSettingsV2Preview, settingsV2EndpointsScope, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_FIELDS } = await import("../agent-settings-v2.js");
+  expect(settingsV2EndpointsScope(["webhook", "webhook-endpoints"], false)).toEqual(["webhook"]);
+  expect(settingsV2EndpointsScope(["webhook", "webhook-endpoints"], true)).toEqual(["webhook", "webhook-endpoints"]);
+  const row = { handle: "d".repeat(64), cells: { name: "harbor-intake", path: "/hooks/harbor", enabled: true, mode: "async", prompt: { bytes: 40, digest: "0123456789ab" },
+    notify: true, notifyConversationId: "telegram:-1001234500011", model: "openai-codex:gpt-6.1-terra", effort: "high", maxRunMs: 0 } };
+  expect(parseSettingsV2Value("webhook.endpoints", { state: "value", value: [row] })).toEqual({ state: "value", value: [row] });
+  const patterned = { ...row, cells: { ...row.cells, path: "/hooks/:id" }, pattern: true };
+  expect(parseSettingsV2Value("webhook.endpoints", { state: "value", value: [patterned] })).toEqual({ state: "value", value: [patterned] });
+  expect(() => parseSettingsV2Value("webhook.endpoints", { state: "value", value: [{ ...row, preflight: true }] })).toThrow();
+  expect(() => parseSettingsV2Value("cron.jobs", { state: "value", value: [{ handle: row.handle, cells: {}, pattern: true }] })).toThrow();
+  expect(() => parseSettingsV2Value("telegram.commands", { state: "value", value: [{ handle: row.handle, cells: {}, pattern: true }] })).toThrow();
+  expect(() => parseSettingsV2Edit({ kind: "rows", field: "webhook.endpoints", rows: [{ cells: { name: "x", mode: "later" } }] })).toThrow();
+  expect(() => parseSettingsV2Edit({ kind: "rows", field: "webhook.endpoints", rows: [{ cells: { name: "x", secret: "value" } }] })).toThrow();
+  expect(SETTINGS_V2_FIELDS["webhook.endpoints"].slice(0, 2)).toEqual(["webhook-endpoints", "webhook"]);
+  const snapshot = { version: 2, process: processIdentity, revision, group: "webhook-endpoints",
+    fields: [{ id: "webhook.endpoints", saved: { state: "unset" }, environment: "MONO_AGENT_WEBHOOK_ENDPOINTS_JSON", unavailable: { code: "environment" } }],
+    undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy",
+    endpoints: { list: "environment", defaultMode: "sync", rows: [{ source: "environment", name: "atlas", path: "/hooks/atlas", enabled: true, mode: "sync" },
+      { source: "folder", name: "grove", path: "/hooks/:id", enabled: false, mode: "async", file: "webhook/grove.md", pattern: true }],
+      destinations: [{ value: "web:new", label: "New web conversation" }], inherited: { value: "telegram:-1001234500011", label: "Telegram · -1001234500011" } } };
+  expect(parseSettingsV2Snapshot(snapshot)).toEqual(snapshot);
+  const builtin = { ...snapshot, fields: [{ id: "webhook.endpoints", saved: { state: "unset" } }],
+    endpoints: { ...snapshot.endpoints, list: "none", rows: [{ source: "builtin", name: "default", path: "/webhook/invoke", enabled: true, mode: "sync" }] } };
+  expect(parseSettingsV2Snapshot(builtin)).toEqual(builtin);
+  const bad = (endpoints: object) => () => parseSettingsV2Snapshot({ ...snapshot, endpoints: { ...snapshot.endpoints, ...endpoints } });
+  expect(bad({ rows: [{ ...snapshot.endpoints.rows[1], file: undefined }] })).toThrow();
+  expect(bad({ rows: [{ ...snapshot.endpoints.rows[0], prompt: "Private" }] })).toThrow();
+  expect(bad({ rows: [{ ...snapshot.endpoints.rows[0], mode: "later" }] })).toThrow();
+  expect(bad({ rows: [{ ...builtin.endpoints.rows[0], runOnly: true }], runOnly: ["list"] })).toThrow();
+  expect(bad({ rows: [builtin.endpoints.rows[0], builtin.endpoints.rows[0]] })).toThrow();
+  expect(bad({ rows: [{ ...snapshot.endpoints.rows[0], runOnly: true }] })).toThrow();
+  expect(bad({ partial: false })).toThrow();
+  expect(bad({ defaultMode: undefined })).toThrow();
+  expect(parseSettingsV2Snapshot({ ...snapshot, endpoints: { ...snapshot.endpoints, rows: [{ ...snapshot.endpoints.rows[0], runOnly: true }], runOnly: ["list"], partial: true } }))
+    .toMatchObject({ endpoints: { runOnly: ["list"], partial: true } });
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, fields: [{ ...snapshot.fields[0], environment: "MONO_AGENT_WEBHOOK_PATH" }] })).toThrow();
+  const { endpoints: _projection, ...withoutEndpoints } = snapshot;
+  expect(() => parseSettingsV2Snapshot(withoutEndpoints)).toThrow();
+  const webhook = { ...withoutEndpoints, group: "webhook", fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "webhook").map((id) => ({ id, saved: { state: "unset" } })) };
+  expect(parseSettingsV2Snapshot(webhook)).toMatchObject({ group: "webhook" });
+  expect(() => parseSettingsV2Snapshot({ ...webhook, endpoints: snapshot.endpoints })).toThrow();
+  const effects = [
+    { code: "endpoint-path-changed", channel: "webhook-endpoints", count: 1, paths: [{ name: "harbor-intake", before: "/hooks/harbor", after: "/hooks/harbor-v2" }] },
+    { code: "builtin-endpoint-changed", channel: "webhook-endpoints", builtin: "returns" },
+    { code: "endpoint-mode-changed", channel: "webhook-endpoints", count: 1, modes: [{ name: "harbor-intake", before: "sync", after: "async" }] },
+    { code: "interaction-starts-run", channel: "webhook-endpoints", count: 1, names: ["harbor-intake"] },
+    { code: "notification-destination-changed", channel: "webhook-endpoints", count: 1, targets: [{ name: "harbor-intake", after: { kind: "chosen", label: "Telegram · -1001234500011" } }] },
+    { code: "trigger-route-changed", channel: "webhook-endpoints", count: 1, routes: [{ name: "harbor-intake", after: { model: "openai-codex:gpt-6.1-terra" } }] },
+    { code: "trigger-volume-changed", channel: "webhook-endpoints", volume: { before: 1, after: 2 } },
+  ];
+  expect(parseSettingsV2Effects(effects)).toEqual(effects);
+  // Endpoint codes belong to the endpoints group; Cron-only parameters and codes stay Cron's.
+  for (const effect of [{ ...effects[0], channel: "cron" }, { ...effects[1], channel: "webhook" }, { ...effects[1], builtin: "gone" }, { code: "builtin-endpoint-changed", channel: "webhook-endpoints" },
+    { ...effects[0], paths: [{ name: "harbor-intake", after: "/hooks/harbor-v2" }] }, { ...effects[0], count: undefined }, { ...effects[0], paths: [{ ...effects[0]!.paths![0], name: "two words" }] },
+    { ...effects[2], modes: [{ name: "harbor-intake", before: "sync", after: "later" }] }, { ...effects[3], pauseUnknown: true }, { ...effects[6], pauseUnknown: true },
+    { code: "trigger-schedule-changed", channel: "webhook-endpoints", count: 1 }, { code: "preflight-armed", channel: "webhook-endpoints", count: 1, names: ["x"] },
+    { ...effects[4], paths: effects[0]!.paths }, { ...effects[0], names: ["harbor-intake"] }, { ...effects[1], removed: true }]) {
+    expect(() => parseSettingsV2Effects([effect]), JSON.stringify(effect)).toThrow();
+  }
+  const blocked = { version: 2, process: processIdentity, revision, intent: "edit", kind: "blocked", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [] };
+  const issues = [[{ code: "endpoint-unknown-setting", field: "webhook.endpoints", key: "secretHeader" }], [{ code: "endpoint-start-rejected", field: "webhook.endpoints", start: "shell", reason: "duplicate-endpoint" }],
+    [{ code: "unsafe-path", field: "webhook.endpoints", start: "managed" }], [{ code: "duplicate-endpoint", field: "webhook.endpoints" }], [{ code: "endpoint-path-pattern", field: "webhook.endpoints" }],
+    [{ code: "endpoint-path-overlap", field: "webhook.endpoints" }], [{ code: "endpoint-legacy", field: "webhook.endpoints" }], [{ code: "endpoint-legacy-revealed", field: "webhook.endpoints" }]];
+  for (const list of issues) expect(parseSettingsV2Preview({ ...blocked, issues: list })).toEqual({ ...blocked, issues: list });
+  for (const issue of [{ code: "endpoint-unknown-setting", field: "webhook.endpoints" }, { code: "endpoint-unknown-setting", field: "cron.jobs", key: "promptPath" },
+    { code: "endpoint-start-rejected", field: "cron.jobs", start: "shell", reason: "invalid" }, { code: "endpoint-start-rejected", field: "webhook.endpoints", start: "shell", reason: "too-many-jobs" },
+    { code: "cron-start-rejected", field: "webhook.endpoints", start: "shell", reason: "invalid" }, { code: "endpoint-start-rejected", field: "webhook.endpoints", reason: "invalid" }]) {
+    expect(() => parseSettingsV2Preview({ ...blocked, issues: [issue] }), JSON.stringify(issue)).toThrow();
+  }
+});

@@ -6,6 +6,7 @@ import { mergeSettingsJsonPatch, type SettingsJson, type SettingsJsonValue } fro
 import { lookup, record, type MutableJson } from "./agent-settings-registry.js";
 
 import { validateAuthoredProviderEndpoint } from "@mono-agent/turn/host/config";
+import { isWebhookPathPattern, normalizeWebhookEndpointConfig } from "@mono-agent/trigger-webhook";
 import { channelSavedValue } from "./settings-channel-policy.js";
 import { settingsProviderRows } from "./settings-provider-rows.js";
 
@@ -47,17 +48,25 @@ const rowsOf = (id: SettingsV2Field, raw: unknown): readonly unknown[] | undefin
 const rowOf = (id: SettingsV2Field, raw: unknown) => id === "subagents.models" && typeof raw === "string" ? { model: raw } : record(raw);
 /** Keys a Cron row may carry that the console neither shows nor edits, but discloses elsewhere. */
 const CRON_PROJECTED_KEYS = new Set(["preflight", "preflightTimeoutMs"]);
+/** Trigger rows whose unknown keys are kept opaquely, with the refusal naming one. */
+type TriggerRows = "cron.jobs" | "webhook.endpoints";
+const unknownSetting = { "cron.jobs": "cron-unknown-setting", "webhook.endpoints": "endpoint-unknown-setting" } as const;
+const triggerRows = (id: SettingsV2Field): id is TriggerRows => id === "cron.jobs" || id === "webhook.endpoints";
+/** The identity a saved endpoint row loads under: its name, or the name the loader derives from its path. */
+function endpointName(row: Record<string, unknown> | undefined): string | undefined {
+  try { return row === undefined ? undefined : normalizeWebhookEndpointConfig(row).name; } catch { return typeof row?.name === "string" ? row.name : undefined; }
+}
 /**
- * The first unknown key a saved Cron row loses in an edit, compared opaquely:
- * the same key with the same value must be on the row the edit keeps.
+ * The first unknown key a saved Cron or endpoint row loses in an edit, compared
+ * opaquely: the same key with the same value must be on the row the edit keeps.
  */
-function droppedCronKey(saved: readonly unknown[], kept: (index: number) => SettingsJsonValue | undefined): string | undefined {
-  const keys = SETTINGS_V2_FIELDS["cron.jobs"][2].keys as Readonly<Record<string, unknown>>;
+function droppedCronKey(saved: readonly unknown[], kept: (index: number) => SettingsJsonValue | undefined, id: TriggerRows = "cron.jobs"): string | undefined {
+  const keys = SETTINGS_V2_FIELDS[id][2].keys as Readonly<Record<string, unknown>>;
   for (const [index, raw] of saved.entries()) {
     const row = record(raw);
     if (row === undefined) continue;
     const after = record(kept(index));
-    const lost = Object.keys(row).find((key) => !Object.hasOwn(keys, key) && !CRON_PROJECTED_KEYS.has(key) && (after === undefined || !Object.hasOwn(after, key) || !equal(after[key], row[key])));
+    const lost = Object.keys(row).find((key) => !Object.hasOwn(keys, key) && !(id === "cron.jobs" && CRON_PROJECTED_KEYS.has(key)) && (after === undefined || !Object.hasOwn(after, key) || !equal(after[key], row[key])));
     if (lost !== undefined) return /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(lost) ? lost : "unknown";
   }
   return undefined;
@@ -116,7 +125,9 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
         const large = Object.values(cells).find((cell) => Array.isArray(cell) && cell.length > SETTINGS_V2_MAX_ROWS);
         if (Array.isArray(large)) return oversized(large.length);
         // Only the presence of a Cron check is projected; its command stays in the file.
-        result.push({ handle: handles?.[index] ?? handle(rev, id, index), cells, ...(id === "cron.jobs" && own(row, "preflight") !== undefined ? { preflight: true } : {}) });
+        result.push({ handle: handles?.[index] ?? handle(rev, id, index), cells, ...(id === "cron.jobs" && own(row, "preflight") !== undefined ? { preflight: true } : {}),
+          // A route pattern is kept as written; only literal paths are edited here.
+          ...(id === "webhook.endpoints" && typeof own(row, "path") === "string" && isWebhookPathPattern(own(row, "path") as string) ? { pattern: true } : {}) });
       }
       if (Buffer.byteLength(JSON.stringify(result)) > 48 * 1024) return oversized(rows.length);
       raw = result;
@@ -225,28 +236,30 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
           continue;
         }
         next = entries.map((entry) => entry.data);
-        if (id === "cron.jobs") {
+        if (triggerRows(id)) {
           // Every saved row's unknown keys, compared opaquely with what the edit keeps.
-          const lost = droppedCronKey(old, (j) => entries.find((entry) => entry.i === j && byHandle.get(entry.handle)?.i === j)?.data);
-          if (lost !== undefined) { issues.push({ field: id, code: "cron-unknown-setting", key: lost }); continue; }
+          const lost = droppedCronKey(old, (j) => entries.find((entry) => entry.i === j && byHandle.get(entry.handle)?.i === j)?.data, id);
+          if (lost !== undefined) { issues.push({ field: id, code: unknownSetting[id], key: lost }); continue; }
         }
         if (equal(previous ?? [], next)) continue;
-        // Never author an empty job list: an explicit [] hides the older single-job
-        // fields. Removing the last row unsets the list; policy checks the reveal.
-        if (id === "cron.jobs" && next.length === 0) next = undefined;
+        // Never author an empty job or endpoint list: an explicit [] hides the older
+        // single-row fields (and the built-in endpoint). Removing the last row unsets
+        // the list; policy checks what that reveals.
+        if (triggerRows(id) && next.length === 0) next = undefined;
       } else if (edit.kind === "set") {
         next = id === "sandbox.denyWrite" ? denyWritePatterns(edit.value as readonly string[]) : id === "telegram.reactions"
           ? Object.fromEntries(["working", "done", "error"].map((flag) => [flag, (edit.value as readonly string[]).includes(flag)])) : edit.value;
         if (next === undefined) { issue(id, "invalid-value"); continue; }
       } else if (edit.kind !== "unset") { issue(id, "invalid-value"); continue; }
-      if (id === "cron.jobs" && edit.kind !== "rows") {
-        // Unset or a whole-list value: a saved row's unknown keys must survive on the row with its ID.
+      if (triggerRows(id) && edit.kind !== "rows") {
+        // Unset or a whole-list value: a saved row's unknown keys must survive on the row with its identity.
         const rows = Array.isArray(next) ? next.map(record) : [];
+        const identity = (row: Record<string, unknown> | undefined) => id === "cron.jobs" ? row?.id : endpointName(row);
         const lost = droppedCronKey(rowsOf(id, previous) ?? [], (j) => {
           const saved = record((rowsOf(id, previous) ?? [])[j]);
-          return rows.find((row) => row !== undefined && saved !== undefined && row.id === saved.id) as SettingsJsonValue | undefined;
-        });
-        if (lost !== undefined) { issues.push({ field: id, code: "cron-unknown-setting", key: lost }); continue; }
+          return rows.find((row) => row !== undefined && saved !== undefined && identity(row) === identity(saved)) as SettingsJsonValue | undefined;
+        }, id);
+        if (lost !== undefined) { issues.push({ field: id, code: unknownSetting[id], key: lost }); continue; }
       }
       if (equal(previous, next) && prior.saved.state !== "invalid" && !(id === searxng && lookup(json, legacySearxng) !== undefined)) continue;
       if (id === searxng && lookup(json, legacySearxng) !== undefined) set(patch, legacySearxng, undefined);

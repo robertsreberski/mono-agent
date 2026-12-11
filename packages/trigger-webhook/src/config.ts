@@ -16,7 +16,7 @@ import {
 import type { JsonEnvFieldSpec, RedactedSecretValue, SettingsJson } from "@mono-agent/contracts";
 
 import { assertEndpointIdentity } from "./endpoint-identity.js";
-import { loadWebhookEndpointsFromDirectory, parseWebhookEndpointsFromFiles } from "./endpoints-dir.js";
+import { loadWebhookEndpointsFromDirectory, parseWebhookFolderEndpoints } from "./endpoints-dir.js";
 import { normalizePath, WebhookAdapterError, type WebhookInvocationMode } from "./server.js";
 
 /** One HTTP endpoint of the webhook server (shares the server's host + port). */
@@ -146,7 +146,7 @@ export async function loadWebhookAdapterConfig(input: LoadWebhookAdapterConfigIn
   }
   const env = layerWebhookJsonOntoEnv(json, input.env);
   const configEndpoints = loadConfigEndpoints(json, env, defaultMode);
-  const directoryEndpoints = await loadDirectoryEndpoints(json, input, defaultMode);
+  const directoryEndpoints = (await loadDirectoryEndpoints(json, input, defaultMode)).map(({ endpoint }) => endpoint);
   let merged;
   try { merged = mergeEndpoints(configEndpoints, directoryEndpoints); }
   catch (error) {
@@ -170,6 +170,60 @@ export async function loadWebhookAdapterConfig(input: LoadWebhookAdapterConfigIn
     path: primary.path,
     defaultMode: primary.mode,
   };
+}
+
+/** Which inline source supplies the endpoint list; folder endpoints always merge in. */
+export type WebhookEndpointListSource = "environment" | "config" | "legacy" | "none";
+
+/** The endpoint the listener synthesizes while no source defines one. */
+export const DEFAULT_WEBHOOK_ENDPOINT = { name: "default", path: DEFAULT_PATH } as const;
+
+/**
+ * Resolve the inline precedence without validating endpoint definitions:
+ * `MONO_AGENT_WEBHOOK_ENDPOINTS_JSON`, then a present `webhook.endpoints`
+ * array (even an empty one), then the older single-endpoint fields.
+ */
+export function webhookEndpointListSource(json: SettingsJson, env: Record<string, string | undefined>): WebhookEndpointListSource {
+  if (normalizeOptionalString(env.MONO_AGENT_WEBHOOK_ENDPOINTS_JSON) !== undefined) return "environment";
+  let section: Record<string, unknown>;
+  try { section = readJsonSection(json, "webhook"); } catch { return "legacy"; }
+  if (section.endpoints !== undefined) return "config";
+  let layered: Record<string, string | undefined>;
+  try { layered = layerWebhookJsonOntoEnv(json, env); } catch { return "legacy"; }
+  if (["MONO_AGENT_WEBHOOK_PATH", "MONO_AGENT_WEBHOOK_PROMPT", "MONO_AGENT_WEBHOOK_NOTIFY_CONVERSATION_ID", "MONO_AGENT_WEBHOOK_MODEL", "MONO_AGENT_WEBHOOK_EFFORT"]
+    .some((name) => normalizeOptionalString(layered[name]) !== undefined)) return "legacy";
+  try {
+    return readBoolean(layered.MONO_AGENT_WEBHOOK_NOTIFY, "MONO_AGENT_WEBHOOK_NOTIFY", false, invalidConfig) ? "legacy" : "none";
+  } catch { return "legacy"; }
+}
+
+export interface WebhookEndpointSources {
+  readonly list: WebhookEndpointListSource;
+  /** The listener default an endpoint without its own mode uses. */
+  readonly defaultMode: WebhookInvocationMode;
+  /** Endpoints from the winning inline source, in authored order. */
+  readonly inline: readonly WebhookEndpointConfig[];
+  /** Folder endpoints with the Markdown file that defines each one (absent for the unverified reader). */
+  readonly folder: readonly { readonly file?: string; readonly endpoint: WebhookEndpointConfig }[];
+}
+
+/** Load each endpoint source separately, before merging, so a host can attribute rows. */
+export async function loadWebhookEndpointSources(input: LoadWebhookAdapterConfigInput): Promise<WebhookEndpointSources> {
+  const json = input.json ?? (input.jsonPath === undefined ? {} : (await readSettingsJson(input.jsonPath)).json);
+  const { defaultMode } = parseWebhookListenerConfig(json, input.env);
+  return { list: webhookEndpointListSource(json, input.env), defaultMode,
+    inline: loadConfigEndpoints(json, layerWebhookJsonOntoEnv(json, input.env), defaultMode),
+    folder: await loadDirectoryEndpoints(json, input, defaultMode) };
+}
+
+/** Normalize one inline `webhook.endpoints[]` entry with the loader's own rules. */
+export function normalizeWebhookEndpointConfig(entry: unknown, index = 0, defaultMode: WebhookInvocationMode = DEFAULT_MODE): WebhookEndpointConfig {
+  return normalizeEndpointConfig(entry, index, defaultMode);
+}
+
+/** Whether an endpoint's name and path are bounded, printable, single-line text, as loading requires. */
+export function checkWebhookEndpointIdentity(endpoint: Pick<WebhookEndpointConfig, "name" | "path">): boolean {
+  try { assertEndpointIdentity(endpoint, "check"); return true; } catch { return false; }
 }
 
 export function redactWebhookAdapterConfig(config: WebhookAdapterConfig): RedactedWebhookAdapterConfig {
@@ -242,7 +296,7 @@ async function loadDirectoryEndpoints(
   json: SettingsJson,
   input: LoadWebhookAdapterConfigInput,
   defaultMode: WebhookInvocationMode,
-): Promise<WebhookEndpointConfig[]> {
+): Promise<{ readonly file?: string; readonly endpoint: WebhookEndpointConfig }[]> {
   if (input.cwd === undefined) {
     return [];
   }
@@ -257,9 +311,9 @@ async function loadDirectoryEndpoints(
   const path = resolve(input.cwd, binding ?? DEFAULT_WEBHOOK_DIR);
   if (input.readFolder !== undefined) {
     const files = await input.readFolder({ path, explicit: binding !== undefined });
-    return parseWebhookEndpointsFromFiles(files.map(({ name, bytes }) => ({ name, content: Buffer.from(bytes).toString("utf8") })), defaultMode);
+    return parseWebhookFolderEndpoints(files.map(({ name, bytes }) => ({ name, content: Buffer.from(bytes).toString("utf8") })), defaultMode);
   }
-  return await loadWebhookEndpointsFromDirectory(path, defaultMode);
+  return (await loadWebhookEndpointsFromDirectory(path, defaultMode)).map((endpoint) => ({ endpoint }));
 }
 
 /**

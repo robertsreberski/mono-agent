@@ -5,9 +5,20 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  checkWebhookEndpointIdentity,
+  DEFAULT_WEBHOOK_ENDPOINT,
+  isLiteralWebhookPath,
+  isWebhookPathPattern,
+  isWebhookStatusRoute,
   loadWebhookAdapterConfig,
+  loadWebhookEndpointSources,
+  normalizeWebhookEndpointConfig,
   type WebhookFolderReader,
   redactWebhookAdapterConfig,
+  webhookEndpointListSource,
+  webhookEndpointPathsMayOverlap,
+  webhookEndpointRouteKey,
+  webhookStatusBasePath,
 } from "../index.js";
 
 let dir: string;
@@ -468,4 +479,67 @@ it("accepts a package-root verified folder reader without opening its missing re
   const loaded = await loadWebhookAdapterConfig({ cwd: dir, dir: "host-override", json: { webhook: { dir: "json-binding" } }, env: { MONO_AGENT_WEBHOOK_DIR: "env-binding" }, readFolder });
   expect(calls).toEqual([{ path, explicit: true }]);
   expect(loaded.endpoints).toMatchObject([{ name: "verified", path: "/from-bytes", prompt: "From verified bytes." }]);
+});
+
+describe("endpoint sources and routes for hosts that attribute rows", () => {
+  const harbor = { name: "harbor-intake", path: "/hooks/harbor", mode: "async", prompt: "Sort the Harbor report." };
+
+  it("resolves inline precedence without merging folders", () => {
+    expect(webhookEndpointListSource({}, {})).toBe("none");
+    expect(webhookEndpointListSource({ webhook: { endpoints: [] } }, {})).toBe("config");
+    expect(webhookEndpointListSource({ webhook: { path: "/hooks/legacy" } }, {})).toBe("legacy");
+    expect(webhookEndpointListSource({}, { MONO_AGENT_WEBHOOK_PROMPT: "Legacy" })).toBe("legacy");
+    expect(webhookEndpointListSource({ webhook: { notify: true } }, {})).toBe("legacy");
+    expect(webhookEndpointListSource({ webhook: { notify: false, enabled: true } }, {})).toBe("none");
+    expect(webhookEndpointListSource({}, { MONO_AGENT_WEBHOOK_NOTIFY: "maybe" })).toBe("legacy");
+    expect(webhookEndpointListSource({ webhook: { endpoints: [harbor], path: "/hooks/legacy" } }, {})).toBe("config");
+    expect(webhookEndpointListSource({ webhook: { endpoints: [harbor] } }, { MONO_AGENT_WEBHOOK_ENDPOINTS_JSON: "[]" })).toBe("environment");
+    expect(DEFAULT_WEBHOOK_ENDPOINT).toEqual({ name: "default", path: "/webhook/invoke" });
+  });
+
+  it("keeps folder endpoints paired with their verified file names and reports the listener default", async () => {
+    const readFolder: WebhookFolderReader = async () => [
+      { name: "grove-alerts.md", bytes: new TextEncoder().encode("---\npath: /hooks/grove\n---\nTriage") },
+    ];
+    const sources = await loadWebhookEndpointSources({ env: {}, cwd: dir, json: { webhook: { defaultMode: "async", endpoints: [{ name: "atlas", path: "/hooks/atlas" }] } }, readFolder });
+    expect(sources).toMatchObject({ list: "config", defaultMode: "async", inline: [{ name: "atlas", path: "/hooks/atlas", mode: "async", enabled: true }],
+      folder: [{ file: "grove-alerts.md", endpoint: { name: "grove-alerts", path: "/hooks/grove" } }] });
+    expect((await loadWebhookEndpointSources({ env: {}, json: {} })).folder).toEqual([]);
+  });
+
+  it("normalizes and checks one definition with the loader's rules", () => {
+    expect(normalizeWebhookEndpointConfig({ path: "/hooks/harbor/" })).toEqual({ name: "harbor", path: "/hooks/harbor", mode: "sync", enabled: true });
+    expect(normalizeWebhookEndpointConfig({ ...harbor, enabled: false, maxRunMs: 0 }, 0, "sync")).toMatchObject({ enabled: false, mode: "async", maxRunMs: 0 });
+    expect(() => normalizeWebhookEndpointConfig({ name: "x", path: "relative" })).toThrow(/absolute path/u);
+    expect(() => normalizeWebhookEndpointConfig({ path: "/x", mode: "later" })).toThrow(/sync or async/u);
+    expect(checkWebhookEndpointIdentity({ name: "harbor-intake", path: "/hooks/harbor" })).toBe(true);
+    expect(checkWebhookEndpointIdentity({ name: "two\nlines", path: "/hooks/harbor" })).toBe(false);
+    expect(checkWebhookEndpointIdentity({ name: "harbor", path: `/${"x".repeat(300)}` })).toBe(false);
+  });
+
+  it("compares routes the way the listener matches requests", () => {
+    expect(webhookEndpointRouteKey(" /Hooks/Harbor/ ")).toBe("/hooks/harbor");
+    expect(isWebhookPathPattern("/hooks/:id")).toBe(true);
+    expect(isWebhookPathPattern("/hooks/*rest")).toBe(true);
+    expect(isWebhookPathPattern("/hooks{/:id}")).toBe(true);
+    expect(isWebhookPathPattern("/hooks/harbor")).toBe(false);
+    expect(isLiteralWebhookPath("/hooks/harbor-1.v2_x~")).toBe(true);
+    for (const path of ["/hooks/:id", "/hooks/*", "/hooks/", " /hooks", "/hooks//x", "/hooks/../x", "/hooks/./x", "/hooks/a b", "/hooks/%41", "hooks", "/", `/${"x".repeat(255)}`]) {
+      expect(isLiteralWebhookPath(path), path).toBe(false);
+    }
+    expect(webhookEndpointPathsMayOverlap("/Hooks/Harbor", "/hooks/harbor/")).toBe(true);
+    expect(webhookEndpointPathsMayOverlap("/hooks/harbor", "/hooks/grove")).toBe(false);
+    // A pattern may match any path that starts with its literal prefix.
+    expect(webhookEndpointPathsMayOverlap("/hooks/:id", "/Hooks/harbor")).toBe(true);
+    expect(webhookEndpointPathsMayOverlap("/hooks/:id", "/grove/harbor")).toBe(false);
+    expect(webhookEndpointPathsMayOverlap("/hooks/*rest", "/hooks/a/b")).toBe(true);
+    expect(webhookEndpointPathsMayOverlap("/hooks/:id", "/hooks/:other")).toBe(true);
+    expect(webhookEndpointPathsMayOverlap("/a/:id", "/b/:id")).toBe(false);
+    expect(webhookEndpointPathsMayOverlap("relative", "/hooks")).toBe(true);
+    expect(webhookStatusBasePath("/hooks/harbor")).toBe("/hooks/requests");
+    expect(isWebhookStatusRoute("/hooks/requests/abc", ["/hooks/harbor"])).toBe(true);
+    expect(isWebhookStatusRoute("/Hooks/Requests/abc", ["/hooks/harbor"])).toBe(true);
+    expect(isWebhookStatusRoute("/hooks/requests", ["/hooks/harbor"])).toBe(false);
+    expect(isWebhookStatusRoute("/grove/requests/abc", ["/hooks/harbor"])).toBe(false);
+  });
 });
