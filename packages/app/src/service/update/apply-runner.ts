@@ -56,6 +56,8 @@ export interface WebReplacementDeps {
   readonly expectedBuild: ServedConsoleBuild | undefined;
   readonly sleep: (ms: number) => Promise<void>;
   readonly readinessTimeoutMs?: number;
+  /** The lifecycle's own readiness budget for the replacement (default `APPLY_WEB_READY_TIMEOUT_MS`). */
+  readonly webReadyTimeoutMs?: number;
   readonly mutate?: typeof mutateApplyJournalLocked;
   /** Path-free runner log line (step timings). */
   readonly note?: (message: string) => void;
@@ -87,6 +89,13 @@ export function stepTimer(note: ((message: string) => void) | undefined, clock: 
 }
 
 const WEB_SERVICE_ID = "web";
+
+/**
+ * How long an update waits for the replacement console to become healthy.
+ * Opening a large owner state can take well over the ordinary restart's 15 s;
+ * a replacement that exits, is respawned or unloads still fails at once.
+ */
+export const APPLY_WEB_READY_TIMEOUT_MS = 180_000;
 
 function webEntry(at: string, state: ApplyServiceEntry["state"], extra: Partial<ApplyServiceEntry> = {}): ApplyServiceEntry {
   return { id: WEB_SERVICE_ID, kind: "web", label: WEB_LAUNCHD_LABEL, state, updatedAt: at, ...extra };
@@ -174,6 +183,7 @@ export async function replaceWebConsole(deps: WebReplacementDeps, options: { rea
     port: binding.port,
   }, {
     suppressRestoreAfterMainLaunch: true,
+    readyTimeoutMs: deps.webReadyTimeoutMs ?? APPLY_WEB_READY_TIMEOUT_MS,
     ...(deps.currentCliPath === undefined ? {} : { currentCliPath: deps.currentCliPath }),
     ...(deps.ensureManagedRuntime === undefined ? {} : { ensureManagedRuntime: deps.ensureManagedRuntime }),
     ...(deps.lifecycleLockWaitMs === undefined ? {} : { lifecycleLockWaitMs: deps.lifecycleLockWaitMs }),
