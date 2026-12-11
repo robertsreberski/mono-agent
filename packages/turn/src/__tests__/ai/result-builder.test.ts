@@ -119,8 +119,10 @@ it("streams a provisional so-far receipt per request that the final receipt repl
     expect(typeof result.usage.cost_usd).toBe("number");
     expect(result.usage.cost_usd).toBeGreaterThan(0);
     expect(final.cumulativeUsd).toBe(result.usage.cost_usd);
-    // While working, the run has not certified a total: unknown + known.
-    expect(provisional[0]).toMatchObject({ cumulativeUsd: null, knownCostUsd: result.usage.cost_usd });
+    // While working, a fully priced run reports its spend so far as a number,
+    // marked provisional; only the final receipt is the certified total.
+    expect(provisional[0]).toMatchObject({ provisional: true, cumulativeUsd: result.usage.cost_usd });
+    expect(provisional[0]).not.toHaveProperty("knownCostUsd");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -149,11 +151,11 @@ it("keeps spend observed before a throw as an incomplete receipt in the result a
     const costs = events.filter((event) => event.type === "cost_accumulated");
     const provisional = costs.find((event) => event.provisional === true)!;
     const last = costs.at(-1)!;
-    expect(provisional.knownCostUsd).toBeGreaterThan(0);
+    expect(provisional.cumulativeUsd).toBeGreaterThan(0);
     // Completion is uncertain after a throw: unknown, with the billed part known.
-    expect(last).toMatchObject({ cumulativeUsd: null, knownCostUsd: provisional.knownCostUsd });
+    expect(last).toMatchObject({ cumulativeUsd: null, knownCostUsd: provisional.cumulativeUsd });
     expect(last.provisional).toBeUndefined();
-    expect(result.usage).toMatchObject({ cost_usd: null, known_cost_usd: provisional.knownCostUsd });
+    expect(result.usage).toMatchObject({ cost_usd: null, known_cost_usd: provisional.cumulativeUsd });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -184,8 +186,8 @@ it("refreshes the so-far receipt when a synchronous child settles, before the ne
     expect(completed).toBeGreaterThan(-1);
     const afterChild = events.slice(completed + 1).find((event) => event.type === "cost_accumulated")!;
     const beforeChild = events.slice(0, completed).filter((event) => event.type === "cost_accumulated").at(-1)!;
-    expect(afterChild).toMatchObject({ provisional: true, cumulativeUsd: null });
-    expect(afterChild.knownCostUsd).toBeCloseTo(beforeChild.knownCostUsd! + 0.25, 10);
+    expect(afterChild).toMatchObject({ provisional: true });
+    expect(afterChild.cumulativeUsd).toBeCloseTo(beforeChild.cumulativeUsd! + 0.25, 10);
     expect(typeof result.usage.cost_usd).toBe("number");
     expect(events.filter((event) => event.type === "cost_accumulated").at(-1)?.cumulativeUsd).toBe(result.usage.cost_usd);
   } finally {

@@ -2110,3 +2110,13 @@ replaces stale numeric totals. Cached older bundles safely omit unknown prices;
 no negotiation headers, query options or cache variants are required. The
 service worker's staged update is not a mandatory refresh. Upgrade agent/web
 binaries together for full unknown/known-cost presentation.
+
+A `usage_update` receipt marked `provisional: true` is a running turn's "so far"
+cost, stored as received. Message, running-card, conversation, project and
+analytics rollups (`message-cost.ts`, read with the message status) count its
+amount while the message is `running`; once the message is terminal and that
+receipt is still its latest, it counts as unknown with the amount known.
+Unmarked rows, including earlier mid-run unknown ones, read as stored. Cron
+run detail from the operator `/v1` API never carries the marker: cron records
+a so-far receipt as an unknown total with its amount known, so an older web
+build still decodes that detail.

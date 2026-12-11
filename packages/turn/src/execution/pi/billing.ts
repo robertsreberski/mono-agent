@@ -153,9 +153,10 @@ export function billingUsage(billing: RunBilling): {
 }
 
 /**
- * A receipt whose completion cannot be certified — the run is still working,
- * or it was cancelled or threw before its final receipt — is explicit unknown
- * with everything already priced kept as known. No observation stays none.
+ * A receipt whose completion cannot be certified — the run was cancelled or
+ * threw before its final receipt — is explicit unknown with everything already
+ * priced kept as known. No observation stays none. (A run still working reports
+ * a `provisional` so-far receipt instead; see events.ts.)
  */
 export function incompleteUsage<T extends { cost: number | null | undefined; knownCostUsd?: number }>(usage: T): T {
   if (usage.cost === undefined || usage.cost === null) return usage;

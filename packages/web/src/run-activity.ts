@@ -49,7 +49,8 @@ function upkeepRollup(parts: readonly WebMessagePart[]) {
   if (previous && previous.parts.length === relevant.length && relevant.every((p, i) => p === previous.parts[i])) return previous.value;
   // Parts are immutable/upserted. Prose/tool-only flushes keep these identities;
   // a telemetry or child-price replacement invalidates the weakly held cache.
-  const value = messageUsageRollup({ parts: relevant });
+  // The card exists only while its turn runs, so a "so far" receipt is current.
+  const value = messageUsageRollup({ parts: relevant, status: "running" });
   upkeepRollups.set(key, { parts: relevant, value });
   return value;
 }

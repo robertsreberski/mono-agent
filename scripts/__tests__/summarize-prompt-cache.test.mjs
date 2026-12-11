@@ -181,6 +181,19 @@ describe("consecutiveFirstRequests", () => {
     expect(formatPromptCache({ ...(await summarizePromptCache({ artifactsDir: dir })) })).toContain("Consecutive first requests:");
   });
 
+  it("keeps a run whose last receipt is a so-far amount unpriced and out of priced cohort coverage", async () => {
+    const dir = await temp();
+    await artifact(dir, "a", 0, [diagnostic("a")]);
+    // Settled with an exact final receipt after a so-far one: priced.
+    await artifact(dir, "b", 2, [diagnostic("b"), { type: "cost_accumulated", provisional: true, cumulativeUsd: 1 }, { type: "cost_accumulated", cumulativeUsd: 3 }]);
+    // Cancelled before any final receipt: the so-far amount is only a floor.
+    await artifact(dir, "c", 4, [diagnostic("c"), { type: "cost_accumulated", cumulativeUsd: 2 }, { type: "cost_accumulated", provisional: true, cumulativeUsd: 0.4 }]);
+    const analysis = (await summarizePromptCache({ artifactsDir: dir })).consecutiveFirstRequests;
+    expect(analysis.pairs.map((pair) => pair.runCostUsd)).toEqual([null, 3, null]);
+    expect(analysis.cohorts).toHaveLength(1);
+    expect(analysis.cohorts[0]).toMatchObject({ pairCount: 2, runCostUsd: 3, runCostAvailableCount: 1 });
+  });
+
   it("preserves missing diagnostics, unknown tools, truncation and delta uncertainty without treating absent observations as zero", async () => {
     const dir = await temp();
     await artifact(dir, "a", 0, [diagnostic("a", { messageCount: 200, messageFingerprintsTruncated: true })]);

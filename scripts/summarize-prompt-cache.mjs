@@ -152,7 +152,10 @@ export async function summarizePromptCache({ artifactsDir = ".mono-agent/artifac
       try { event = JSON.parse(lines[index]); }
       catch { throw new Error(`Invalid JSON in ${name}:${index + 1}; retry after the artifact write completes.`); }
       if (event?.type === "cost_accumulated") {
-        runCostUsd = count(event.cumulativeUsd);
+        // A "so far" receipt is never a certified total: a run whose last
+        // receipt is still provisional (cancelled, failed, interrupted) is
+        // unpriced, as in the recorded-cost settle rule.
+        runCostUsd = event.provisional === true ? null : count(event.cumulativeUsd);
       } else if (event?.type === "context_compaction") {
         if (typeof event.operationId !== "string") continue;
         const accounting = event.accounting ?? {};

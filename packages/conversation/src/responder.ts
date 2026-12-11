@@ -681,9 +681,10 @@ export function streamEventFromRuntimeEvent(
   }
   if (event.type === "cost_accumulated") {
     const model = stringField(event, "model");
-    // A provisional ("so far") receipt crosses as its cost only: its billing
-    // counters include summary requests, which live consumers would otherwise
-    // read as context occupancy.
+    // A provisional ("so far") receipt crosses as its cost only, marked
+    // `provisional`: its billing counters include summary requests, which live
+    // consumers would otherwise read as context occupancy, and its cost is a
+    // certified total only once a final receipt replaces it.
     const tokens = event.provisional !== true && isRecord(event.tokens)
       ? {
           input: numberOrZero(event.tokens.input),
@@ -695,6 +696,7 @@ export function streamEventFromRuntimeEvent(
     return {
       type: "usage_update",
       ...(model === undefined ? {} : { model }),
+      ...(event.provisional === true ? { provisional: true as const } : {}),
       ...(event.cumulativeUsd === null || typeof event.cumulativeUsd === "number" ? { cumulativeUsd: event.cumulativeUsd } : {}),
       ...(event.cumulativeUsd === null && typeof event.knownCostUsd === "number" && Number.isFinite(event.knownCostUsd) && event.knownCostUsd >= 0 ? { knownCostUsd: event.knownCostUsd } : {}),
       ...(tokens === undefined ? {} : { tokens }),

@@ -237,19 +237,41 @@ export const normalizeUsage = (data: unknown): NormalizedUsage | null => {
 };
 
 /**
+ * Whether the message's turn is still working. Only the console's own
+ * `"running"` status counts; a message without a status reads as settled, so
+ * a "so far" receipt is never certified by omission.
+ */
+const isRunning = (status: unknown): boolean => status === "running";
+
+/**
+ * A `provisional` receipt is a running turn's "so far" cost, never a certified
+ * total. While its message runs, its amount is current; once the message is
+ * terminal and this is still its latest receipt (cancelled, failed, or
+ * interrupted by a restart before the final one), the amount is only a floor:
+ * explicit unknown with the amount kept as known. Rows written before the
+ * marker existed read exactly as stored.
+ */
+function aggregateObservation(data: unknown, running: boolean): NormalizedUsage | null {
+  const usage = normalizeUsage(data);
+  if (running || typeof usage?.cost !== "number") return usage;
+  if (!dataLayers(data).some((layer) => layer.provisional === true)) return usage;
+  return { ...usage, cost: null, knownCostUsd: usage.cost };
+}
+
+/**
  * The latest recognised aggregate cost observation of one message, in USD.
  *
  * Latest wins within the message; context-occupancy observations never price
  * anything; subagent delegations are not top-level telemetry and are never
  * added on top of the aggregate that already contains them.
  */
-function latestAggregateCostUsd(parts: readonly CostTelemetryPart[]): number | null | undefined {
+function latestAggregateCostUsd(parts: readonly CostTelemetryPart[], running: boolean): number | null | undefined {
   for (let partIndex = parts.length - 1; partIndex >= 0; partIndex -= 1) {
     const part = parts[partIndex];
     if (part?.type !== "telemetry" || part.event === undefined) continue;
     const layers = dataLayers(part.data);
     if (part.kind === "continuity_upkeep" || !isAggregateUsageTelemetry(part.event, layers)) continue;
-    const cost = normalizeUsage(part.data)?.cost;
+    const cost = aggregateObservation(part.data, running)?.cost;
     if (cost !== undefined) return cost;
   }
   return undefined;
@@ -302,8 +324,8 @@ function compactionObservations(parts: readonly CostTelemetryPart[]) {
 }
 
 /** Aggregate totals already include v2 run summaries; legacy/manual receipts do not. */
-function latestInferenceMessageCostUsd(parts: readonly CostTelemetryPart[]): number | null | undefined {
-  const aggregate = latestAggregateCostUsd(parts);
+function latestInferenceMessageCostUsd(parts: readonly CostTelemetryPart[], running: boolean): number | null | undefined {
+  const aggregate = latestAggregateCostUsd(parts, running);
   const compaction = compactionObservations(parts);
   if (aggregate === undefined) return compaction.slice.costUsd;
   if (aggregate === null || compaction.extra.costUsd === null) return null;
@@ -370,8 +392,11 @@ function hasTokenFields(value: unknown): boolean {
 function inferenceUsageRollup(message: {
   readonly parts: readonly CostTelemetryPart[];
   readonly turnId?: string;
+  /** The message status; only `"running"` keeps a provisional receipt's amount current. */
+  readonly status?: string;
   readonly attribution?: { readonly executed?: { readonly model?: string }; readonly attempted?: { readonly model?: string } };
 }): MessageUsageRollup {
+  const running = isRunning(message.status);
   let aggregate: NormalizedUsage | null = null;
   let tokens: MessageUsageSlice["tokens"];
   let rejectedTokens = false;
@@ -380,7 +405,7 @@ function inferenceUsageRollup(message: {
     if (part.type !== "telemetry" || part.event === undefined) continue;
     const layers = dataLayers(part.data);
     if (part.kind === "continuity_upkeep" || !isAggregateUsageTelemetry(part.event, layers)) continue;
-    const observation = normalizeUsage(part.data);
+    const observation = aggregateObservation(part.data, running);
     if (observation === null) {
       if (hasTokenFields(part.data)) rejectedTokens = true;
       continue;
@@ -438,7 +463,7 @@ function inferenceUsageRollup(message: {
       Math.min(Number.MAX_SAFE_INTEGER, Math.max(tokens?.[field] ?? 0, syncTotals[field]))])) as MessageUsageSlice["tokens"];
   const tokenGuardPartial = fields.some((field) => (tokens?.[field] ?? 0) > Number.MAX_SAFE_INTEGER || syncTotals[field] > Number.MAX_SAFE_INTEGER
     || (tokens !== undefined && syncTotals[field] > tokens[field]));
-  const reportedCost = latestInferenceMessageCostUsd(message.parts);
+  const reportedCost = latestInferenceMessageCostUsd(message.parts, running);
   const syncChildren = subagents.filter((child) => !child.detached);
   const syncKnown = syncChildren.reduce((sum, child) => sum + (child.costUsd ?? child.knownCostUsd ?? 0), 0);
   const summaryKnown = compaction.slice.costUsd ?? compaction.slice.knownCostUsd ?? 0;
@@ -526,9 +551,10 @@ export function messageUsageRollup(message: Parameters<typeof inferenceUsageRoll
       ...(partial ? { knownCostUsd: inclusive.cost.knownCostUsd, costPartial: true } : {}),
       ...(inclusive.tokensPartial || base.main.tokens === undefined || (["input", "cacheRead", "cacheWrite", "output"] as const).some(key => !Number.isSafeInteger((base.main.tokens?.[key] ?? 0) + inclusive.tokens[key])) ? { tokensPartial: true } : {}) } };
 }
-export function latestMessageCostUsd(parts: readonly CostTelemetryPart[]): number | null | undefined {
+export function latestMessageCostUsd(parts: readonly CostTelemetryPart[], status?: string): number | null | undefined {
   const upkeep = upkeepObservations(parts);
-  return upkeep.accounting.length || upkeep.partial ? messageUsageRollup({ parts }).main.costUsd : latestInferenceMessageCostUsd(parts);
+  return upkeep.accounting.length || upkeep.partial ? messageUsageRollup({ parts, ...(status === undefined ? {} : { status }) }).main.costUsd
+    : latestInferenceMessageCostUsd(parts, isRunning(status));
 }
 
 /** Final metadata is another view of the same operations, not another charge. */

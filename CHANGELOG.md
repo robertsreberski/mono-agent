@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fix running turns, subagents and background jobs showing their cost as
+  unknown while they work. Fully priced spend shows again as a cost so far in
+  the message, the running card, and conversation, project and usage totals.
+  Work that ends without a final receipt (cancelled, failed or interrupted by a
+  restart) still reads as unknown with the priced part known, and an unpriced
+  request still makes the total unknown.
+
 ## 0.30.1 — Update blockers, listener settings and safer updates (2026-12-11)
 
 - Refine the web console's question card. Choices are calmer selectable tiles

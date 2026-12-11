@@ -41,6 +41,7 @@ import { WEB_STORAGE_SCHEMA_VERSION } from "../store-migrations.js";
 import { fakeProcessJob, temporaryRoot, pendingParentInterruptions } from "./helpers.js";
 import { browserCostWire, normalizeBrowserCosts } from "../cost-wire.js";
 import { messageUsageRollup } from "../message-cost.js";
+import { runActivityFromParts } from "../run-activity.js";
 // The console replays these same vectors, so they live where both suites can
 // take them verbatim rather than each inventing its own reading of an op.
 import { MESSAGE_DELTA_VECTORS } from "../../webapp/src/test/message-delta-vectors.js";
@@ -6321,6 +6322,62 @@ describe("WebStore message sequence and part deltas", () => {
     } finally { reopened.close(); }
   });
 
+  it.each(["cancelled", "failed", "interrupted"] as const)("shows a running turn's priced so-far receipt as a number, then an unknown floor once %s without a final one", async (outcome) => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const earlier = store.beginTurn({ threadId: thread.id, text: "earlier", attachmentIds: [] });
+    store.applyStreamFrames(earlier.turnId, [{ kind: "event", event: { type: "usage_update", model: "atlas/standard", cumulativeUsd: 1 } }]);
+    store.completeTurn(earlier.turnId, "done");
+    const turn = store.beginTurn({ threadId: thread.id, text: "run", attachmentIds: [] });
+    const soFar = (cumulativeUsd: number) => ({ kind: "event" as const,
+      event: { type: "usage_update" as const, model: "atlas/standard", provisional: true as const, cumulativeUsd } });
+    store.applyStreamFrames(turn.turnId, [soFar(0.2)]);
+    store.applyStreamFrames(turn.turnId, [soFar(0.4)]);
+    // While running: the message, the running card and the conversation total are numeric.
+    const running = store.getThreadDetail(thread.id)!.messages.at(-1)!;
+    expect(running.status).toBe("running");
+    expect(running.parts.filter((part) => part.type === "telemetry" && part.event === "usage_update")).toHaveLength(1);
+    expect(messageUsageRollup(running).main).toMatchObject({ costUsd: 0.4 });
+    expect(runActivityFromParts(running.parts)).toMatchObject({ cumulativeUsd: 0.4 });
+    expect(runActivityFromParts(running.parts)).not.toHaveProperty("knownCostUsd");
+    const live = (await store.threadUsage(thread.id)).total;
+    expect(live.costUsd).toBeCloseTo(1.4, 12);
+    expect(live).not.toHaveProperty("knownCostUsd");
+    if (outcome === "cancelled") store.failTurn(turn.turnId, { message: "Cancelled.", cancelled: true });
+    else if (outcome === "failed") store.failTurn(turn.turnId, { message: "Synthetic failure." });
+    else store.interruptTurn(turn.turnId);
+    store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const ended = reopened.getThreadDetail(thread.id)!.messages.at(-1)!;
+      expect(ended.status).not.toBe("running");
+      expect(messageUsageRollup(ended).main).toMatchObject({ costUsd: null, knownCostUsd: 0.4 });
+      expect((await reopened.threadUsage(thread.id)).total).toMatchObject({ costUsd: null, knownCostUsd: 1.4 });
+    } finally { reopened.close(); }
+  });
+
+  it("completes a running turn on its final receipt after so-far ones", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state") });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "run", attachmentIds: [] });
+    store.applyStreamFrames(turn.turnId, [{ kind: "event", event: { type: "usage_update", model: "atlas/standard", provisional: true, cumulativeUsd: 0.4 } }]);
+    store.applyStreamFrames(turn.turnId, [{ kind: "event", event: { type: "usage_update", model: "atlas/standard", cumulativeUsd: 0.6,
+      tokens: { input: 40, output: 2, cacheRead: 0, cacheCreation: 3 } } }]);
+    store.completeTurn(turn.turnId, "done");
+    try {
+      const message = store.getThreadDetail(thread.id)!.messages.at(-1)!;
+      expect(messageUsageRollup(message).main).toMatchObject({ costUsd: 0.6 });
+      expect((await store.threadUsage(thread.id)).total.costUsd).toBe(0.6);
+    } finally { store.close(); }
+  });
+
   it("reloads a routed turn's logical total from attempt receipts that carry the earlier attempts", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);
@@ -7676,7 +7733,7 @@ describe("thread usage aggregation", () => {
       expect(first.total.tokensPartial).toBe(true);
       expect(first.subagents?.costUsd).toBe(3);
       const row = raw.prepare("SELECT rowid FROM messages WHERE id = 'usage-1'").get() as { rowid: number };
-      const key = `usage-1:${row.rowid}:0`;
+      const key = `usage-1:${row.rowid}:0:complete`;
       const held = memo.get(key);
       const holder = store as unknown as { database: DatabaseSync };
       const database = holder.database;
@@ -7699,7 +7756,7 @@ describe("thread usage aggregation", () => {
       raw.prepare("UPDATE messages SET seq = seq + 1, parts_json = ? WHERE id = 'usage-1'")
         .run(JSON.stringify([{ type: "telemetry", event: "usage_update", data: { cumulativeUsd: 1 } }]));
       expect((await store.threadUsage(thread.id)).total.costUsd).toBe(48);
-      expect(memo.has(`usage-1:${row.rowid}:1`)).toBe(true);
+      expect(memo.has(`usage-1:${row.rowid}:1:complete`)).toBe(true);
       for (let n = 0; n < 20_000; n++) memo.set(`eviction-${n}`, { main: {}, subagents: [] });
       const afterEviction = await store.threadUsage(thread.id);
       expect(afterEviction.total.costUsd).toBe(48);
@@ -7731,7 +7788,7 @@ describe("thread usage aggregation", () => {
       expect(memo.size).toBe(20_000);
       for (let index = 0; index < 3; index++) {
         const row = raw.prepare("SELECT rowid FROM messages WHERE id = ?").get(`memo-${index}`) as { rowid: number };
-        memo.delete(`memo-${index}:${row.rowid}:0`);
+        memo.delete(`memo-${index}:${row.rowid}:0:complete`);
       }
       for (let index = 0; index < 3; index++) memo.set(`refill-${index}`, { main: {}, subagents: [] });
       expect(memo.size).toBe(20_000);
@@ -7743,6 +7800,23 @@ describe("thread usage aggregation", () => {
       const after = raw.prepare("SELECT rowid FROM messages WHERE id = 'memo-0'").get() as { rowid: number };
       expect(after.rowid).not.toBe(before.rowid);
       expect((await store.threadUsage(thread.id)).total.costUsd).toBe(13);
+    } finally { raw.close(); store.close(); }
+  });
+
+  it("rereads a memoized so-far receipt when only the message status settles", async () => {
+    const root = await temporaryRoot();
+    cleanup.push(root);
+    const store = await WebStore.open({ stateDir: join(root, "state") });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const raw = new DatabaseSync(store.paths.database);
+    try {
+      raw.prepare(`INSERT INTO messages (id, thread_id, role, parts_json, created_at, updated_at, status)
+        VALUES ('so-far', ?, 'assistant', ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'running')`)
+        .run(thread.id, JSON.stringify([{ type: "telemetry", event: "usage_update", data: { type: "usage_update", model: "atlas/standard", provisional: true, cumulativeUsd: 0.4 } }]));
+      expect((await store.threadUsage(thread.id)).total).toMatchObject({ costUsd: 0.4 });
+      raw.prepare("UPDATE messages SET status = 'interrupted' WHERE id = 'so-far'").run();
+      expect((await store.threadUsage(thread.id)).total).toMatchObject({ costUsd: null, knownCostUsd: 0.4 });
     } finally { raw.close(); store.close(); }
   });
 

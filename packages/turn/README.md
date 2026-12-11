@@ -2000,17 +2000,23 @@ receipt: the run's request ledger is used whenever it covers more requests than
 the transcript slice.
 
 Billing is recorded as each request ends, independently of the transcript. Pi
-streams a provisional `cost_accumulated` receipt (`provisional: true`,
-`cumulativeUsd: null`, everything priced so far in `knownCostUsd`, including
-settled synchronous children and summary requests) after every billed request
-and after each synchronous subagent settles. A settled summary request whose
-spend changes the deduplicated summary evidence republishes the latest receipt
-with it (a summary-only receipt before the first request), so a seal before the
-next request keeps it; `knownCostUsd` is omitted when neither the requests nor
-a dispatched summary observed a price. The final receipt replaces it;
-latest-wins consumers never add both. A host that seals a cancelled turn before
+streams a provisional "so far" `cost_accumulated` receipt (`provisional: true`)
+covering everything billed so far, including settled synchronous children and
+summary requests, after every billed request and after each synchronous
+subagent settles. When every part is priced, `cumulativeUsd` is the spend so
+far as a number; an unpriced request, summary or child makes it `null` with the
+priced part in `knownCostUsd` (omitted when nothing observed a price). A settled
+summary request whose spend changes the deduplicated summary evidence
+republishes the latest receipt with it (a summary-only receipt before the first
+request), so a seal before the next request keeps it. The final receipt, which
+never carries `provisional`, replaces it; latest-wins consumers never add both.
+A provisional receipt is never a certified total: every reader that settles a
+run whose latest receipt is still provisional (the router's attempt ledger, the
+Agent tool's child phases, the metrics observer, the run recorders, and the web
+console once the message is no longer running) reads it as an explicit unknown
+with its amount as `knownCostUsd`. A host that seals a cancelled turn before
 the final receipt therefore keeps an explicit unknown with the known floor. A
-run that throws after billed requests returns and streams the same incomplete
+run that throws after billed requests returns and streams an incomplete final
 receipt (`usage.cost_usd: null`, `usage.known_cost_usd`) instead of empty usage.
 
 An executed unpriced model request makes the inclusive run total unknown

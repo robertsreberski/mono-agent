@@ -2967,8 +2967,9 @@ describe("pi-native auto-compaction", () => {
     // Faux providers report a measured $0 for the summary request.
     const summary = result.usage.compaction;
     expect(summary.output_tokens).toBeGreaterThan(0);
-    expect(next).toMatchObject({ provisional: true, cumulativeUsd: null, knownCostUsd: summary.cost_usd,
+    expect(next).toMatchObject({ provisional: true, cumulativeUsd: summary.cost_usd,
       tokens: { input: summary.input_tokens, output: summary.output_tokens } });
+    expect(next).not.toHaveProperty("knownCostUsd");
     expect(streamed.at(-1)).toMatchObject({ type: "cost_accumulated", cumulativeUsd: result.usage.cost_usd });
     // The same receipt without the summary request, which a router adds to a
     // later attempt's receipt while it counts the summary once on its own.
@@ -3054,7 +3055,7 @@ describe("pi-native auto-compaction", () => {
       expect(final.provisional).toBeUndefined();
       // The final receipt covers every request once: the tool round billed
       // before the overflow, the summary and the recovered reply.
-      const soFar = provisional.at(-1)!.knownCostUsd as number;
+      const soFar = provisional.at(-1)!.cumulativeUsd as number;
       expect(final.cumulativeUsd).toBeCloseTo(soFar, 12);
       expect(result.usage.cost_usd).toBeCloseTo(soFar, 12);
     } finally {

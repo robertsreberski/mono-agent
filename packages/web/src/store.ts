@@ -3406,7 +3406,9 @@ export class WebStore {
     // The SQLite row identity distinguishes it even when seq restarts at zero.
     // SQLite can reuse the highest deleted rowid, but cron retention deletes a
     // same-run card before a usage read could memoize its discarded row.
-    const memoKey = (row: UsageRollupRow) => `${row.id}:${row.rowid}:${row.seq}`;
+    // Status is part of the key: a "so far" receipt reads differently once the
+    // message settles, even when settling rewrites no part.
+    const memoKey = (row: UsageRollupRow) => `${row.id}:${row.rowid}:${row.seq}:${row.status}`;
     let misses = 0;
     let parsedBytes = 0;
     let messages = 0;
@@ -3432,7 +3434,7 @@ export class WebStore {
           misses += 1;
           parsedBytes += Buffer.byteLength(partsJson);
           if (budgeted && parsedBytes > 64 * 1024 * 1024) throw usageRangeTooLarge();
-          const parsed = messageUsageRollup({ parts: parseParts(partsJson),
+          const parsed = messageUsageRollup({ parts: parseParts(partsJson), status: row.status,
             ...(row.turn_id === null ? {} : { turnId: row.turn_id }),
             ...(row.executed_model === null ? {} : { attribution: { executed: { model: row.executed_model } } }),
           });
