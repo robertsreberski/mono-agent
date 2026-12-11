@@ -170,8 +170,12 @@ it.each([[390, 844], [1440, 1000]])("shows synthetic unknown totals and separate
   render(<><h1>Synthetic unknown parent, priced child</h1><ContextDisplay context={context} totals={synthetic} /></>);
   fireEvent.click(screen.getByRole("button", { name: /^Context usage:/ }));
   const dialog = await screen.findByRole("dialog", { name: "Context usage" });
-  expect(dialog.querySelector(".context-display-cost-total")).toHaveTextContent("unknown");
-  expect(within(dialog).getByText("Known cost").parentElement).toHaveTextContent("$2.00");
+  // The priced part of the unknown total is its floor, drawn "$2.00+" and spoken "at least".
+  const totalCost = dialog.querySelector(".context-display-cost-total")!;
+  expect(within(totalCost as HTMLElement).getByText("$2.00+")).toHaveAttribute("aria-hidden", "true");
+  expect(within(totalCost as HTMLElement).getByText("at least $2.00, some cost unknown")).toHaveClass("sr-only");
+  expect(within(dialog).queryByText(/Known cost/u)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Context usage:/ })).toHaveAccessibleName(expect.stringContaining("Estimated cost at least $2.00, some cost unknown."));
   expect(within(dialog).getByText("incl. subagents", { selector: "dt" }).parentElement).toHaveTextContent("$2.00");
   expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth);
   const shots = import.meta.env.VITE_UNKNOWN_COST_SHOTS;

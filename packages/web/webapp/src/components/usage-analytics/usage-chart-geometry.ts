@@ -4,7 +4,7 @@ import {
   type ProviderUsageWindow,
   type UsageHistoryRange,
 } from "@mono-agent/contracts/provider-usage";
-import { formatUsageCost } from "../../usage";
+import { usageCostText, type CostText } from "../../usage";
 import type { WebUsageSlice } from "../../../../src/contracts";
 
 // Axes live in HTML. SVG coordinates describe only the fixed-height data plot.
@@ -20,10 +20,10 @@ export const MIN_LONG_GAP_MS = 6 * 3_600_000;
 export const modelColor = (index: number) => `var(--usage-color-${index % 8})`;
 export const knownSpend = (slice: WebUsageSlice): number | null =>
   slice.costUsd ?? slice.knownCostUsd ?? null;
-export const formatAnalyticsCost = (slice: WebUsageSlice): string => {
-  if (slice.costUnknown) return formatUsageCost({ ...slice, costUsd: null });
-  if (slice.costUsd === undefined && slice.knownCostUsd === undefined && !slice.pending) return "Not reported";
-  return formatUsageCost(slice);
+export const analyticsCostText = (slice: WebUsageSlice): CostText => {
+  if (slice.costUnknown) return usageCostText({ ...slice, costUsd: null });
+  if (slice.costUsd === undefined && slice.knownCostUsd === undefined && !slice.pending) return { text: "Not reported", spoken: "Not reported" };
+  return usageCostText(slice);
 };
 export const tokenTotal = (slice: WebUsageSlice) => slice.tokens
   ? slice.tokens.input + slice.tokens.output + slice.tokens.cacheRead + slice.tokens.cacheWrite

@@ -306,7 +306,51 @@ function partialCost(slice: WebUsageSlice): WebUsageSlice {
   return { costUsd: null, ...(known === undefined ? {} : { knownCostUsd: known }) };
 }
 
-/** Existing known-subtotal idiom, without inventing a free unknown request. */
-export const formatUsageCost = (slice: WebUsageSlice): string => slice.pending ? "pending" : slice.costUsd === null
-  ? slice.knownCostUsd === undefined ? "unknown" : `≥${formatUsd(slice.knownCostUsd)} (partial)`
-  : slice.costUsd === undefined ? "—" : `${slice.costPartial ? "≥" : ""}${formatUsd(slice.costUsd)}`;
+/**
+ * A cost as drawn and as announced. A floor is drawn `$2.48+`; screen readers
+ * would read that `+` as "plus", so the spoken form says "at least" instead.
+ */
+export interface CostText {
+  readonly text: string;
+  readonly spoken: string;
+}
+
+export interface CostTextOptions {
+  /** Separately priced spend inside an unknown total (`knownCostUsd`/`monthKnownUsd`). */
+  readonly knownCostUsd?: number | undefined;
+  /** The amount is a floor because some of its observations are not loaded. */
+  readonly partial?: boolean | undefined;
+  /** Words for an unknown total with nothing priced; defaults to "cost unknown". */
+  readonly unknown?: string | undefined;
+  /** Qualifier after every form, such as "so far", "total" or "this month". */
+  readonly suffix?: string | undefined;
+}
+
+const plainCost = (text: string): CostText => ({ text, spoken: text });
+
+/**
+ * The console's one rendering of a total that may contain unpriced work.
+ *
+ * Fully priced: `$2.48`. Unknown with a priced part: `$2.48+`, the priced part
+ * as a floor of the total rather than a second, competing figure. Unknown with
+ * nothing priced (a zero priced part included): the caller's unknown words. A
+ * partial-coverage floor uses the same `$2.48+`. Presentation only: the wire
+ * still carries an unknown total and its separate known amount.
+ */
+export function costText(costUsd: number | null, options: CostTextOptions = {}): CostText {
+  const tail = options.suffix === undefined ? "" : ` ${options.suffix}`;
+  if (costUsd === null) {
+    const known = options.knownCostUsd;
+    if (known === undefined || !(known > 0)) return plainCost(`${options.unknown ?? "cost unknown"}${tail}`);
+    return { text: `${formatUsd(known)}+${tail}`, spoken: `at least ${formatUsd(known)}${tail}, some cost unknown` };
+  }
+  if (options.partial === true) return { text: `${formatUsd(costUsd)}+${tail}`, spoken: `at least ${formatUsd(costUsd)}${tail}` };
+  return plainCost(`${formatUsd(costUsd)}${tail}`);
+}
+
+/** A usage slice's cost, without inventing a free unknown request. */
+export const usageCostText = (slice: WebUsageSlice): CostText => slice.pending ? plainCost("pending")
+  : slice.costUsd === undefined ? plainCost("—")
+  : costText(slice.costUsd, { knownCostUsd: slice.knownCostUsd, partial: slice.costPartial === true, unknown: "unknown" });
+
+export const formatUsageCost = (slice: WebUsageSlice): string => usageCostText(slice).text;

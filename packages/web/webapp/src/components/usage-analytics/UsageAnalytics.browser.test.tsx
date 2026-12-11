@@ -132,7 +132,12 @@ describe("usage analytics", () => {
   it.each([1440, 390])("shows partial/stale accounting without claiming unknown spend is free at %spx", async width => {
     await commands.prepareUsageAnalyticsScreenshots(); await page.viewport(width, width === 390 ? 1900 : 1700);
     show(true, true);
-    expect(screen.getByRole("heading", { name: "Known spend" })).toBeVisible(); expect(screen.getByText("Total cost is incomplete.")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Recorded spend" })).toBeVisible(); expect(screen.getByText("Total cost is incomplete.")).toBeVisible();
+    // The priced part of an incomplete total is its floor: one "$X+" figure, spoken "at least", never "≥$X (partial)".
+    const summary = screen.getByRole("heading", { name: "Recorded spend" }).closest("article")!;
+    expect(within(summary).getByText(/^\$\d+\.\d{2}\+$/u)).toHaveAttribute("aria-hidden", "true");
+    expect(within(summary).getByText(/^at least \$\d+\.\d{2}, some cost unknown$/u)).toHaveClass("sr-only");
+    expect(document.body.textContent).not.toMatch(/≥\$|\(partial\)/u);
     expect(screen.getAllByText(/Last known usage/)).toHaveLength(2);
     document.querySelector(".usage-content")!.scrollTop = 0;
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));

@@ -3,7 +3,8 @@ import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react"
 
 import type { ProcessJobParentCall } from "../process-job-presentation";
 import type { ProcessJobProjection } from "../types";
-import { formatUsd } from "../usage";
+import { costText } from "../usage";
+import { CostFigure } from "./CostFigure";
 import { TruncationNotice } from "./ActivityRow";
 import { ActivityElapsed } from "./assistant-ui/ActivityElapsed";
 import { Icon, type IconName } from "./Icon";
@@ -235,8 +236,12 @@ export function ProcessJobGroup({ group, threadId, shown, onProjectionChange, on
   const kindWord = group.family === "peer" ? "peer agent" : "agent";
   const prices = group.turns.flatMap((turn) => turn.job.kind === "internal" && turn.job.subagentProgress !== undefined ? [turn.job.subagentProgress] : []);
   const unknownCost = prices.some((progress) => costAmount(progress) === null);
-  const hasKnownCost = prices.some((progress) => typeof costAmount(progress) === "number" || knownCostAmount(progress) !== undefined);
   const cost = prices.reduce((sum, progress) => sum + (costAmount(progress) ?? knownCostAmount(progress) ?? 0), 0);
+  // One figure: an unknown total with a priced part is that part's floor ("$5.00+ total").
+  const costSuffix = terminal ? "total" : "so far";
+  const groupCost = unknownCost
+    ? cost > 0 ? costText(null, { knownCostUsd: cost, suffix: costSuffix }) : costText(null, terminal ? {} : { suffix: costSuffix })
+    : cost > 0 ? costText(cost, { suffix: costSuffix }) : undefined;
   const profile = lead.kind === "internal" ? lead.subagentProgress?.profile : undefined;
   const showProfile = profile !== undefined && profile !== "Subagent" && !group.instanceId.includes(profile.toLowerCase());
   const titleId = `${ids}-title`;
@@ -355,8 +360,7 @@ export function ProcessJobGroup({ group, threadId, shown, onProjectionChange, on
           {display.alerts.map((alert) => token(`alert-${alert}`, alert, "process-job-alert"))}
           {open ? <>
             {showProfile ? token("profile", profile) : null}
-            {unknownCost ? token("cost", `cost unknown${terminal ? "" : " so far"}`) : cost > 0 ? token("cost", `${formatUsd(cost)} ${terminal ? "total" : "so far"}`) : null}
-            {unknownCost && hasKnownCost ? token("known-cost", `Known cost ${formatUsd(cost)}`) : null}
+            {groupCost === undefined ? null : token("cost", <CostFigure cost={groupCost} />)}
             {token("since", `since ${clockTime(group.turns[0]?.job.timestamps.admittedAt) ?? ""}`)}
           </> : <>
             {display.notes.map((note) => token(`note-${note}`, note, "process-job-note"))}

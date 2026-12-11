@@ -1138,7 +1138,7 @@ parent, each background job card once even when it settles later, upkeep
 deduplicated per conversation). It is unknown when any contributing cost is
 unpriced or only a lower bound is known, with the priced part in `monthKnownUsd`;
 omitted when no cost observation exists. The page states it as one line, e.g.
-`cost unknown this month ($3.00 priced so far)`, with the basis in its tooltip. The browser API is `GET/POST /api/v1/projects`,
+`$3.00+ this month` (or `cost unknown this month` when nothing is priced), with the basis in its tooltip. The browser API is `GET/POST /api/v1/projects`,
 `PATCH/DELETE /api/v1/projects/:id`, `projectId` on thread create/patch (null
 detaches; never combined with `ifRunConfigUnset`) and as a `GET /threads`
 filter, membership in `WebThread.projectId`, the resolved agent's projects on
@@ -2081,10 +2081,17 @@ pnpm --filter @mono-agent/web run build
 
 ### Unknown-cost browser compatibility
 
-Any total containing unpriced work is displayed as **unknown**, including a
-conversation, job group, project month or model bucket. Separately observed spend
-is labelled **Known cost** (on a project page, `$X priced so far` inside the
-same statement), never promoted to the total or a `≥$X` total. Missing
+Any total containing unpriced work is unknown, including a conversation, job
+group, project month or model bucket. The console draws it as one figure: when
+part of it is priced, as that priced part's floor, `$X+` (for example `$1.20+ so far`
+on a running card, `$1.20+ total` on a job group, `$1.20+ this month` on a project
+page); when nothing is priced (a zero priced part included), as **cost unknown**.
+There is no separate **Known cost** figure beside it. A partial-coverage floor
+(older transcript pages not loaded) uses the same `$X+`, so the console has one
+lower-bound notation and no `≥$X`. Screen readers announce the floor as
+"at least $X" (with ", some cost unknown" for an unknown total) rather than a
+bare `+`. This is presentation only: the internal and wire semantics below
+are unchanged, and the floor is never stored or sent as a total. Missing
 cost fields are not unknown observations; legacy omissions and pending jobs
 retain their previous numeric totals. Explicitly measured zero stays zero.
 Synchronous child spend is included once;

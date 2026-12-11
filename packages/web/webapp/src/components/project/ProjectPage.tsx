@@ -4,7 +4,8 @@ import { useConsoleStore } from "../../console-store";
 import type { ProjectSummary } from "../../types";
 
 type ExternalConversation = NonNullable<ProjectSummary["external"]>;
-import { formatUsd } from "../../usage";
+import { costText, type CostText } from "../../usage";
+import { CostFigure } from "../CostFigure";
 import { Icon } from "../Icon";
 import { DashboardFooter } from "../dashboard/DashboardFooter";
 import { ThreadListItem } from "../dashboard/ThreadListItem";
@@ -19,16 +20,14 @@ export const PROJECT_MONTH_COST_BASIS =
 
 /**
  * One statement for the month's cost. A total with any unknown part is
- * unknown; the priced part, when there is one, belongs to that same statement
- * instead of reading as a second, competing total.
+ * unknown; its priced part, when there is one, is the floor of that same
+ * statement ("$3.00+ this month") instead of a second, competing total.
  */
-export function projectMonthCost(project: Pick<ProjectSummary, "monthUsd" | "monthKnownUsd" | "monthCostUnknown">): string | undefined {
+export function projectMonthCost(project: Pick<ProjectSummary, "monthUsd" | "monthKnownUsd" | "monthCostUnknown">): CostText | undefined {
   if (project.monthCostUnknown === true || project.monthUsd === null) {
-    return project.monthKnownUsd === undefined
-      ? "cost unknown this month"
-      : `cost unknown this month (${formatUsd(project.monthKnownUsd)} priced so far)`;
+    return costText(null, { knownCostUsd: project.monthKnownUsd, suffix: "this month" });
   }
-  return project.monthUsd === undefined ? undefined : `${formatUsd(project.monthUsd)} this month`;
+  return project.monthUsd === undefined ? undefined : costText(project.monthUsd, { suffix: "this month" });
 }
 
 const EXTERNAL_STATE_LABEL: Record<Exclude<ExternalConversation["state"], "open">, string> = {
@@ -172,7 +171,7 @@ export function ProjectPage({
             {meta}
             {monthCost !== undefined && <>
               {" · "}
-              <span className="project-month-cost" title={PROJECT_MONTH_COST_BASIS}>{monthCost}</span>
+              <CostFigure className="project-month-cost" title={PROJECT_MONTH_COST_BASIS} cost={monthCost} />
             </>}
           </p>
           {monthCost !== undefined && <p className="sr-only">Cost basis: {PROJECT_MONTH_COST_BASIS}</p>}

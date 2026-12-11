@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 import type { ProviderUsageHistoryProvider } from "@mono-agent/contracts/provider-usage";
 import type { WebUsageAnalytics } from "../../../../src/contracts";
 import { formatTokenCount } from "../../usage";
-import { formatAnalyticsCost, tokenTotal } from "./usage-chart-geometry";
+import { analyticsCostText, tokenTotal } from "./usage-chart-geometry";
+import { CostFigure } from "../CostFigure";
 import { localTime } from "./UsageChartFrame";
 
 type UsageBucket = WebUsageAnalytics["buckets"][number];
@@ -141,7 +142,7 @@ export function ModelBucketTable({ bucket, zone }: {
                 </td>
               ))}
               <td>
-                {formatAnalyticsCost(model)}
+                <CostFigure cost={analyticsCostText(model)} />
                 {model.tokensPartial && <small>Token counters incomplete</small>}
               </td>
             </tr>
@@ -170,7 +171,7 @@ export function BucketTotalsTable({ data, zone }: {
             <tr>
               <th scope="col">Bucket start</th>
               <th scope="col">Tokens</th>
-              <th scope="col">Known cost</th>
+              <th scope="col">Cost</th>
             </tr>
           </thead>
           <tbody>
@@ -181,7 +182,7 @@ export function BucketTotalsTable({ data, zone }: {
                 </td>
                 <td>{bucket.total.tokens ? formatTokenCount(tokenTotal(bucket.total)) : "Not reported"}</td>
                 <td>
-                  {formatAnalyticsCost(bucket.total)}
+                  <CostFigure cost={analyticsCostText(bucket.total)} />
                 </td>
               </tr>
             ))}
