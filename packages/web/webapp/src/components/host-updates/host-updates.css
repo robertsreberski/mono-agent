@@ -37,6 +37,8 @@
 .host-update-blocker-title { color: var(--text); font-size: 12.5px; font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
 .host-update-blocker-services { margin: 0; padding: 0 0 0 14px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .host-update-blocker-service { color: var(--text); font-weight: 600; }
+.host-update-blocker-more { color: var(--text-muted); list-style: none; }
+.host-update-readiness-time { margin: 6px 0 0; color: var(--text-muted); }
 .host-update-unverified .host-update-blocker-list { padding-left: 14px; list-style: disc; gap: 2px; }
 .settings-page .host-update-blocker { padding: 8px 10px; }
 @container settings (max-width: 520px) {

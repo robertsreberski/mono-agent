@@ -8,7 +8,7 @@ import { resetHostUpdateState } from "../../host-update";
 import { NotificationsProvider } from "../../notifications";
 import {
   applyAvailable, applyCurrent, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, firstMove, firstMoveBlocked, firstMoveCandidate,
-  moveInterrupted, moveSucceeded, npmStable, readinessBlocked, resumeMove, stableNotes, upToDate, view,
+  moveInterrupted, moveSucceeded, npmStable, readinessBlocked, readinessManyServices, resumeMove, stableNotes, upToDate, view,
 } from "../../test/host-update-fixtures";
 import type { HostUpdateOperation, HostUpdateStatus } from "../../types";
 import { AgentSettingsScreen } from "../agent-settings/AgentSettingsScreen";
@@ -442,6 +442,20 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
       expect(screen.queryByRole("region", { name: "Before updating" })).toBeNull();
       await expect.element(page.getByRole("button", { name: "Update all", exact: true })).toBeEnabled();
       if (productionSettings) await capture("ready", screen.getByRole("heading", { name: "Update available" }));
+
+      // 5. One blocker naming many services: the first few, then how many more (never silently cut); it fits the width.
+      await show(readinessManyServices, productionSettings);
+      expect(await screen.findByRole("heading", { name: "Update blocked" })).toBeVisible();
+      const services = screen.getByRole("list", { name: "Affected services" });
+      expect(within(services).getAllByRole("listitem")).toHaveLength(13);
+      expect(within(services).getByText(/^and 28 more;/u)).toBeVisible();
+      expect(screen.getByText(/Found by the host's checks/u)).toBeVisible();
+      if (productionSettings) await capture("long-list-blocked", screen.getByRole("heading", { name: "Update blocked" }));
+
+      // 6. A contradictory payload (available, but with reasons) never enables Update all.
+      await show({ ...readinessBlocked, apply: { ...readinessBlocked.apply, available: true } }, productionSettings);
+      expect(await screen.findByRole("heading", { name: "Update blocked" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Update all" })).toBeNull();
     }
   }, 30_000,
 );

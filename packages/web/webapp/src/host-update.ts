@@ -2,7 +2,7 @@ import { withRequestTimeout } from "./request-timeout";
 import { useSyncExternalStore } from "react";
 
 import { api } from "./api";
-import { parseCheckError, parseHostUpdateView } from "./host-update-validate";
+import { parseCheckError, parseHostUpdateView, updateOfferState } from "./host-update-validate";
 
 /**
  * Console-wide host update state. Reads are the server's cached status (no
@@ -234,7 +234,8 @@ export async function checkHostUpdateNow(): Promise<void> {
 export function hostUpdateNeedsAttention(view: HostUpdateDisplayView | null): boolean {
   if (view?.update.state !== "ready") return false;
   const status = view.update.status;
-  return status.availability?.state === "available"
+  const offer = updateOfferState(status);
+  return offer === "update-available" || offer === "update-blocked"
     || status.services.some((service) => service.ownership === "owned" && service.needsRestart);
 }
 

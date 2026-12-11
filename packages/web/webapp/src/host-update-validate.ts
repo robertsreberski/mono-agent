@@ -6,8 +6,14 @@ type Notes = Extract<HostUpdateStatus["changes"], { kind: "release-notes" }>;
 type Target = NonNullable<HostUpdateStatus["target"]>;
 type WithUnknown<T, K extends keyof T> = Omit<T, K> & { readonly [P in K]: T[P] | "unknown" };
 
+type WireApplyReason = HostUpdateStatus["apply"]["reasons"][number];
+
+/** A reason as the browser shows it: `unlistedServices` counts named services it does not list (over the bound or malformed). */
+export type DisplayApplyReason = WireApplyReason & { readonly unlistedServices?: number };
+
 /** Browser-only sentinels for newer values; the wire DTO stays unchanged. */
-export interface DisplayUpdateStatus extends Omit<HostUpdateStatus, "channel" | "install" | "target" | "changes"> {
+export interface DisplayUpdateStatus extends Omit<HostUpdateStatus, "channel" | "install" | "target" | "changes" | "apply"> {
+  readonly apply: Omit<HostUpdateStatus["apply"], "reasons"> & { readonly reasons: readonly DisplayApplyReason[] };
   readonly channel: HostUpdateStatus["channel"] | "unknown";
   readonly install: Omit<HostUpdateStatus["install"], "build"> & {
     readonly build: Exclude<HostUpdateStatus["install"]["build"], AttestedBuild> | WithUnknown<AttestedBuild, "sourceState">;
@@ -41,10 +47,31 @@ const nullableString = (value: unknown): string | null => isString(value) ? valu
 const bool = (value: unknown, fallback: boolean): boolean => typeof value === "boolean" ? value : fallback;
 
 /** A typed readiness blocker from the host's admission checks (a next step or named services), not a plain status note. */
-export const isReadinessBlocker = (reason: HostUpdateStatus["apply"]["reasons"][number]): boolean => reason.remedy !== undefined || reason.services !== undefined;
+export const isReadinessBlocker = (reason: DisplayApplyReason): boolean =>
+  reason.remedy !== undefined || reason.services !== undefined || reason.unlistedServices !== undefined;
 
-/** Admission would refuse: the host's readiness checks found at least one blocker. */
-export const hasReadinessBlockers = (status: Pick<HostUpdateStatus, "apply">): boolean => status.apply.reasons.some(isReadinessBlocker);
+/** What blocks Apply on the host: its readiness blockers, and a leftover at the managed clone's location. */
+export const readinessBlockers = (status: Pick<DisplayUpdateStatus, "apply">): readonly DisplayApplyReason[] =>
+  status.apply.reasons.filter((reason) => isReadinessBlocker(reason) || reason.code === "move_location_occupied");
+
+/**
+ * The one readiness classification the Updates panel, the header indicator
+ * and the Settings badge share. Blockers are local facts: an update the host
+ * still offers (its last comparison, kept after a failed check) is
+ * `update-blocked` whether or not that comparison is stale. A stale offer
+ * with no blocker is not an attention-worthy offer (`none`); the panel still
+ * shows it as the last known result.
+ */
+export type UpdateOfferState = "update-available" | "update-blocked" | "move-candidate" | "move-blocked" | "none";
+
+export function updateOfferState(status: Pick<DisplayUpdateStatus, "apply" | "availability" | "install" | "stale">): UpdateOfferState {
+  const blocked = readinessBlockers(status).length > 0;
+  if (status.install.sourceKind === "npm-install" && blocked) return "move-blocked";
+  if (status.apply.mode === "first-move" && status.availability?.state === "unknown") return "move-candidate";
+  if (status.availability?.state !== "available") return "none";
+  if (blocked) return "update-blocked";
+  return status.stale ? "none" : "update-available";
+}
 
 /** The neutral availability shown when the server reports a state this console does not know. */
 const UNRECOGNISED_AVAILABILITY = {
@@ -191,50 +218,68 @@ function status(value: unknown): DisplayUpdateStatus | undefined {
 }
 
 const MAX_REASONS = 32;
-const MAX_REASON_SERVICES = 64;
+/** The host's own bound: a strict roster names at most 256 services. */
+const MAX_REASON_SERVICES = 256;
 const MAX_TEXT = 600;
+const MAX_UNVERIFIED = 8;
 const bounded = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+/** Reason and failure codes are short snake-case identifiers; anything else is not a code this console can show. */
+const reasonCode = (value: unknown): value is string => isString(value) && /^[a-z][a-z0-9_]{0,63}$/u.test(value);
+const exactVersion = (value: unknown): value is string => isString(value) && value.length <= 32 && /^\d{1,9}\.\d{1,9}\.\d{1,9}$/u.test(value);
+const timestamp = (value: unknown): value is string => isString(value) && value.length <= 64 && Number.isFinite(Date.parse(value));
+
+function applyReason(reason: unknown): DisplayApplyReason[] {
+  if (!isObject(reason) || !reasonCode(reason.code) || !isString(reason.message)) return [];
+  const raw = Array.isArray(reason.services) ? reason.services as readonly unknown[] : [];
+  const services = raw.slice(0, MAX_REASON_SERVICES)
+    .filter((entry): entry is { id: string; displayName: string; reason: string } => isObject(entry) && isString(entry.id)
+      && /^svc_[0-9a-f]{16}$/u.test(entry.id) && isString(entry.displayName) && isString(entry.reason))
+    .map((entry) => ({ id: entry.id, displayName: bounded(entry.displayName, 80), reason: bounded(entry.reason, 240) }));
+  // Never omitted silently: what is over the bound or malformed is counted and said.
+  const unlisted = Math.min(raw.length, 100_000) - services.length;
+  return [{
+    code: reason.code, message: bounded(reason.message, MAX_TEXT),
+    ...(isString(reason.remedy) ? { remedy: bounded(reason.remedy, MAX_TEXT) } : {}),
+    ...(services.length === 0 ? {} : { services }),
+    ...(unlisted > 0 ? { unlistedServices: unlisted } : {}),
+  }];
+}
 
 /**
  * Apply availability. A resume needs no console opt-in check here (the host
- * decides); an unknown mode degrades to "not available". Reasons from older
- * hosts carry only a code and message; newer ones may add a remedy and the
- * services they name (opaque id, display name, reason), all rendered as text.
+ * decides); an unknown mode degrades to "not available". Confirmation needs
+ * `available` AND an explicitly empty reasons list: a contradictory payload
+ * never enables Update or Move. Reasons from older hosts carry only a code
+ * and message; newer ones may add a remedy and the services they name
+ * (opaque id, display name, reason), all bounded and rendered as text.
+ * Malformed optional fields are dropped locally.
  */
 function applyState(value: Json): DisplayUpdateStatus["apply"] {
   const apply = isObject(value.apply) ? value.apply : undefined;
-  const reasons = apply !== undefined && Array.isArray(apply.reasons)
-    ? (apply.reasons as readonly unknown[]).slice(0, MAX_REASONS).flatMap((reason) => {
-      if (!isObject(reason) || !isString(reason.code) || !isString(reason.message)) return [];
-      const services = Array.isArray(reason.services) ? (reason.services as readonly unknown[]).slice(0, MAX_REASON_SERVICES)
-        .filter((entry): entry is { id: string; displayName: string; reason: string } => isObject(entry) && isString(entry.id)
-          && /^svc_[0-9a-f]{16}$/u.test(entry.id) && isString(entry.displayName) && isString(entry.reason))
-        .map((entry) => ({ id: entry.id, displayName: bounded(entry.displayName, 80), reason: bounded(entry.reason, 240) })) : [];
-      return [{
-        code: reason.code, message: reason.message,
-        ...(isString(reason.remedy) ? { remedy: bounded(reason.remedy, MAX_TEXT) } : {}),
-        ...(services.length === 0 ? {} : { services }),
-      }];
-    })
-    : [];
+  const raw = apply !== undefined && Array.isArray(apply.reasons) ? apply.reasons as readonly unknown[] : undefined;
+  const reasons = (raw ?? []).slice(0, MAX_REASONS).flatMap(applyReason);
   const mode = apply?.mode === undefined ? undefined : pick(["update", "first-move", "resume", "unknown"], apply.mode, "unknown");
-  // A first move is a candidate: what it verifies only when it runs (fixed host text, shown as text).
-  const unverified = mode === "first-move" && Array.isArray(apply?.unverified)
-    ? (apply.unverified as readonly unknown[]).slice(0, 8).filter(isString).map((item) => bounded(item, MAX_TEXT)) : [];
+  // What the host verifies only when Apply runs (a first move's candidate list; in place, a host pnpm known only by running it).
+  const unverified = (mode === "first-move" || mode === "update") && Array.isArray(apply?.unverified)
+    ? (apply.unverified as readonly unknown[]).slice(0, MAX_UNVERIFIED).filter(isString).map((item) => bounded(item, MAX_TEXT)) : [];
   const tool = apply?.buildTool;
   const source = isObject(tool) ? pick(["host", "private", "install", "unknown"], tool.source, "unknown") : "unknown";
-  const buildTool = isObject(tool) && source !== "unknown" && isString(tool.version) && /^\d+\.\d+\.\d+$/u.test(tool.version)
-    ? { source, version: tool.version } : undefined;
+  // An in-place build only (a first move knows its pnpm only after cloning).
+  const buildTool = mode === "update" && isObject(tool) && source !== "unknown" && exactVersion(tool.version) ? { source, version: tool.version } : undefined;
+  const checkedAt = apply?.readinessCheckedAt;
+  const readinessCheckedAt = timestamp(checkedAt) ? checkedAt : undefined;
   const resume = apply?.resumeTarget;
   const resumeTarget = isObject(resume) && operationId(resume.operationId) && commitSha(resume.commit) && isString(resume.revision)
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z#\d{1,4}$/u.test(resume.revision)
     ? { operationId: resume.operationId, commit: resume.commit, revision: resume.revision } : undefined;
   const optedIn = value.allowConsoleApply === true || mode === "resume";
-  const available = optedIn && apply?.available === true && mode !== "unknown" && (mode !== "resume" || resumeTarget !== undefined);
+  const available = optedIn && apply?.available === true && raw !== undefined && raw.length === 0
+    && mode !== "unknown" && (mode !== "resume" || resumeTarget !== undefined);
   return {
     available, reasons,
     ...(unverified.length === 0 ? {} : { unverified }),
     ...(buildTool === undefined ? {} : { buildTool }),
+    ...(readinessCheckedAt === undefined ? {} : { readinessCheckedAt }),
     ...(mode === undefined || mode === "unknown" ? {} : { mode }),
     ...(mode === "resume" && resumeTarget !== undefined ? { resumeTarget } : {}),
   };
@@ -319,7 +364,7 @@ export function parseHostUpdateOperation(value: unknown): DisplayUpdateOperation
     ...(retries.length === 0 ? {} : { retryServiceIds: retries }),
     ...(typeof op.recoveryRequired === "boolean" ? { recoveryRequired: op.recoveryRequired } : {}),
     // A typed cause of a failed or interrupted operation (fixed host text); older hosts omit it.
-    ...(isObject(op.failure) && isString(op.failure.code) && isString(op.failure.message) && isString(op.failure.remedy)
+    ...(isObject(op.failure) && reasonCode(op.failure.code) && isString(op.failure.message) && isString(op.failure.remedy)
       ? { failure: { code: op.failure.code, message: bounded(op.failure.message, MAX_TEXT), remedy: bounded(op.failure.remedy, MAX_TEXT) } } : {}),
     target: { channel: op.target.channel, commit: op.target.commit, ...(isString(op.target.version) ? { version: op.target.version } : {}) },
   };

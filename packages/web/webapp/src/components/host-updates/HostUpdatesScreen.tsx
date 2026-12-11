@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 
 import { checkHostUpdateNow, loadHostUpdate, retryHostUpdate, useHostUpdate } from "../../host-update";
 import type { HostUpdateDisplay } from "../../host-update";
-import { expectedApplyTarget, isReadinessBlocker } from "../../host-update-validate";
-import type { DisplayUpdateStatus } from "../../host-update-validate";
+import { expectedApplyTarget, isReadinessBlocker, readinessBlockers, updateOfferState } from "../../host-update-validate";
+import type { DisplayApplyReason, DisplayUpdateStatus } from "../../host-update-validate";
 import type { HostUpdateService } from "../../types";
 import { Icon } from "../Icon";
 import { HostUpdateConfirm, HostUpdateProgress } from "./HostUpdateApply";
@@ -211,7 +211,7 @@ function ReadyView({ status, checking, feedback, canConfirm, applyEnabled, retri
       To move this host to the managed clone on nightly, run <code>mono-agent update status --channel nightly</code> with the enrolled install on the host.</p>}
     {mode === "first-move" && canConfirm && <p className="host-update-note">Nightly runs from a managed clone of the trusted source. Moving creates and builds it before anything stops
       (about 4 GB, 10–30 minutes), then restarts every running agent on it, busy ones included, and the console last.</p>}
-    {mode === "first-move" && status.apply.unverified !== undefined && <Unverified items={status.apply.unverified} />}
+    {(mode === "first-move" || mode === "update") && status.apply.unverified !== undefined && <Unverified items={status.apply.unverified} move={mode === "first-move"} />}
     {feedback !== null && !checking && <p className={`host-update-note${feedback.tone === "warning" ? " is-warning" : ""}`}>{feedback.message}</p>}
     <dl className="host-update-facts">
       <Fact label="Channel" value={status.channel === "unknown" ? "Unknown channel" : `${status.channel}${status.channelSource === "default" ? " (default)" : ""}`} />
@@ -242,22 +242,39 @@ function ApplyReasons({ status }: { readonly status: DisplayUpdateStatus }) {
     <ul className="host-update-blocker-list">
       {reasons.map((reason) => <li key={reason.code} className="host-update-blocker" data-code={reason.code}>
         <b className="host-update-blocker-title">{reason.message}</b>
-        {reason.services !== undefined && <ul className="host-update-blocker-services" aria-label="Affected services">
-          {reason.services.map((service) => <li key={service.id}><span className="host-update-blocker-service">{service.displayName}</span>
-            {service.reason.length > 0 && <span className="settings-row-note"> — {service.reason}</span>}</li>)}
-        </ul>}
+        <BlockerServices reason={reason} />
         {reason.remedy !== undefined && <p className="host-update-detail host-update-blocker-remedy">Next: {reason.remedy}</p>}
       </li>)}
     </ul>
+    {status.apply.readinessCheckedAt !== undefined && <p className="host-update-detail host-update-readiness-time">
+      Found by the host's checks {formatTime(status.apply.readinessCheckedAt)}. Check now after resolving them.
+    </p>}
   </section>;
 }
 
-/** A first move is a candidate: what only the move itself can verify. */
-function Unverified({ items }: { readonly items: readonly string[] }) {
+/** At most this many named services per blocker; the rest are counted, never dropped silently. */
+const SHOWN_BLOCKER_SERVICES = 12;
+
+function BlockerServices({ reason }: { readonly reason: DisplayApplyReason }) {
+  const services = reason.services ?? [];
+  const shown = services.slice(0, SHOWN_BLOCKER_SERVICES);
+  const more = services.length - shown.length + (reason.unlistedServices ?? 0);
+  if (shown.length === 0 && more === 0) return null;
+  return <ul className="host-update-blocker-services" aria-label="Affected services">
+    {shown.map((service) => <li key={service.id}><span className="host-update-blocker-service">{service.displayName}</span>
+      {service.reason.length > 0 && <span className="settings-row-note"> — {service.reason}</span>}</li>)}
+    {more > 0 && <li className="host-update-blocker-more">
+      {shown.length > 0 ? `and ${String(more)} more` : `${String(more)} service${more === 1 ? "" : "s"} not listed here`}; mono-agent update status on the host lists every one.
+    </li>}
+  </ul>;
+}
+
+/** What only Apply itself can verify: a first move's candidate list, or in place a host pnpm known only by running it. */
+function Unverified({ items, move }: { readonly items: readonly string[]; readonly move: boolean }) {
   return <section className="host-update-section host-update-unverified" aria-labelledby="host-update-unverified-title">
-    <h2 id="host-update-unverified-title" className="settings-section-title">Checked only when the move runs</h2>
+    <h2 id="host-update-unverified-title" className="settings-section-title">{move ? "Checked only when the move runs" : "Checked only when the update runs"}</h2>
     <ul className="host-update-blocker-list">{items.map((item) => <li key={item} className="host-update-detail">{item}</li>)}</ul>
-    <p className="host-update-detail">If preparing the clone fails, nothing is moved and the move can be retried.</p>
+    {move && <p className="host-update-detail">If preparing the clone fails, nothing is moved and the move can be retried.</p>}
   </section>;
 }
 
@@ -356,16 +373,18 @@ function headlineFor(status: DisplayUpdateStatus, checking: boolean): { readonly
       ? { title: "Policy enrolls another install", detail: "Use the enrolled install on the host.", tone: "warning" }
       : { title: "Update policy needs a binding refresh", detail: legacy.message, tone: "warning" };
   }
-  // A leftover at the managed clone's location, or any readiness blocker, blocks the move; the list below says what to do.
-  const blockers = status.apply.reasons.filter((reason) => isReadinessBlocker(reason) || reason.code === "move_location_occupied");
-  if (status.install.sourceKind === "npm-install" && blockers.length > 0) {
+  // The header indicator's and the Settings badge's classification. A leftover at the managed
+  // clone's location, or any readiness blocker, blocks the move; the list below says what to do.
+  const offer = updateOfferState(status);
+  const blockers = readinessBlockers(status);
+  if (offer === "move-blocked") {
     return { title: "Move blocked", ...(status.availability?.state === "unknown" ? { detail: status.availability.message } : {}), tone: "warning" };
   }
   // Never "available": the move is a candidate that is verified only once it runs.
-  if (status.apply.mode === "first-move" && status.availability?.state === "unknown") {
+  if (offer === "move-candidate" && status.availability?.state === "unknown") {
     return { title: "Nightly move candidate", detail: status.availability.message, tone: "available" };
   }
-  if (blockers.length > 0 && status.availability?.state === "available") {
+  if (offer === "update-blocked") {
     return { title: "Update blocked", detail: `An update is available, but ${blockers.length === 1 ? "one thing on the host blocks it" : `${String(blockers.length)} things on the host block it`}. Resolve ${blockers.length === 1 ? "it" : "them"}, then check again.`, tone: "warning" };
   }
   const availability = status.availability;

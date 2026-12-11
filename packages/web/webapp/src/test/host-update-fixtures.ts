@@ -151,7 +151,7 @@ const orphaned = "orphaned controller: the controller CLI it records no longer e
 export const readinessBlocked: HostUpdateStatus = {
   ...applyAvailable,
   apply: {
-    available: false, mode: "update", buildTool: { source: "host", version: "11.18.0" },
+    available: false, mode: "update", buildTool: { source: "host", version: "11.18.0" }, readinessCheckedAt: "2030-01-02T13:00:00.000Z",
     reasons: [
       { code: "inventory_incomplete", message: "The host could not verify the full service roster.",
         remedy: "Adopt each listed service by restarting it once from this install (mono-agent restart in its folder), or stop it (mono-agent stop in its folder); then check again.",
@@ -159,6 +159,20 @@ export const readinessBlocked: HostUpdateStatus = {
       { code: "checkout_dirty", message: "The source checkout has local changes.", remedy: "Commit, stash or remove them on the host (ignored files are fine), then check again." },
       { code: "disk_space_low", message: "The host does not have enough free disk space.", remedy: "Free disk space on the host (mono-agent update status says how much is needed), then check again." },
     ],
+  },
+};
+
+/** One blocker naming many orphaned agents (fictional names): the panel lists some and counts the rest. */
+export const readinessManyServices: HostUpdateStatus = {
+  ...readinessBlocked,
+  apply: {
+    ...readinessBlocked.apply,
+    reasons: [{
+      ...readinessBlocked.apply.reasons[0]!,
+      services: Array.from({ length: 40 }, (_, index) => ({
+        id: `svc_${index.toString(16).padStart(16, "0")}`, displayName: `agent-with-a-long-folder-name-${String(index + 1)}`, reason: orphaned,
+      })),
+    }],
   },
 };
 
