@@ -32,12 +32,21 @@ interface EvidenceModule {
   };
   evaluateHandoff(input: Record<string, unknown>): Problems;
   evaluateConsoleMove(input: Record<string, unknown>): Problems;
+  evaluatePnpmExecution(input: { records: unknown; expectedVersion: string; privateRoot?: string }): Problems;
+}
+interface PnpmHelperModule {
+  fixturePnpmVersion(pinned: string, hostVersions: readonly string[], compare: (left: string, right: string) => number): string;
+  instrumentRootManifest(text: string, packageManager?: string): string;
+  instrumentWebManifest(text: string): string;
+  pnpmRecorderSource(): string;
 }
 
 const loopback = async (): Promise<LoopbackModule> =>
   await import(new URL("../../scripts/fixture-harness-loopback.mjs", import.meta.url).href) as LoopbackModule;
 const evidence = async (): Promise<EvidenceModule> =>
   await import(new URL("../../scripts/fixture-harness-evidence.mjs", import.meta.url).href) as EvidenceModule;
+const pnpmHelpers = async (): Promise<PnpmHelperModule> =>
+  await import(new URL("../../scripts/fixture-harness-pnpm.mjs", import.meta.url).href) as PnpmHelperModule;
 
 function post(port: number, path: string, body: unknown, key = "fixture-key"): { response: Promise<{ status: number; text: string }>; abort: () => void } {
   let abort = (): void => undefined;
@@ -329,3 +338,39 @@ function handoff(): Record<string, unknown> {
     policyAfter: policy, symbolicRef: "refs/heads/main", cloneHead: CANDIDATE.commit,
   };
 }
+
+describe("fixture pnpm proofs", () => {
+  const privateRoot = "/private/tmp/fixture/.mono-agent/updates/tools/pnpm-11.18.1-abc/package";
+  const host = (at: string, version = "11.18.0") => ({ at, userAgent: `pnpm/${version} npm/? node/v24.15.0 darwin arm64`, execPath: "/opt/example/lib/pnpm/bin/pnpm.mjs", pathPnpm: version });
+  const own = (at: string) => ({ ...host(at, "11.18.1"), execPath: `${privateRoot}/bin/pnpm.mjs` });
+
+  it("requires top-level and nested calls on exactly the expected pnpm", async () => {
+    const { evaluatePnpmExecution } = await evidence();
+    expect(evaluatePnpmExecution({ records: [host("top"), host("nested")], expectedVersion: "11.18.0" })).toEqual([]);
+    expect(evaluatePnpmExecution({ records: [own("top"), own("nested")], expectedVersion: "11.18.1", privateRoot })).toEqual([]);
+    expect(evaluatePnpmExecution({ records: [], expectedVersion: "11.18.0" })).toEqual(["no build recorded which pnpm ran it"]);
+    expect(evaluatePnpmExecution({ records: [host("top")], expectedVersion: "11.18.0" })).toEqual(["no nested-level pnpm call was recorded"]);
+    // A nested call that fell back to another pnpm on PATH, or a host pnpm where the private copy was planned.
+    expect(evaluatePnpmExecution({ records: [own("top"), { ...own("nested"), pathPnpm: "11.18.0" }], expectedVersion: "11.18.1", privateRoot }))
+      .toEqual(["a nested `pnpm` lookup from the nested build ran pnpm 11.18.0, not 11.18.1"]);
+    expect(evaluatePnpmExecution({ records: [host("top", "11.18.1"), own("nested")], expectedVersion: "11.18.1", privateRoot }))
+      .toEqual(["the top build's pnpm is not the updater's private copy"]);
+    expect(evaluatePnpmExecution({ records: [own("top"), own("nested")], expectedVersion: "11.18.1" }))
+      .toContain("the top build ran a private pnpm although a compatible host pnpm was expected");
+  });
+
+  it("chooses a fixture version no host pnpm is compatible with and instruments the builds once", async () => {
+    const { fixturePnpmVersion, instrumentRootManifest, instrumentWebManifest, pnpmRecorderSource } = await pnpmHelpers();
+    const compare = (left: string, right: string): number => {
+      const [a, b] = [left, right].map((version) => version.split(".").map(Number));
+      return a![0]! - b![0]! || a![1]! - b![1]! || a![2]! - b![2]!;
+    };
+    expect(fixturePnpmVersion("11.18.0", ["11.18.0", "12.28.0", "11.20.3"], compare)).toBe("11.20.4");
+    expect(fixturePnpmVersion("11.18.0", [], compare)).toBe("11.18.1");
+    const root = instrumentRootManifest(instrumentRootManifest(JSON.stringify({ scripts: { build: "node scripts/build.mjs" }, packageManager: "pnpm@11.18.0" }), "pnpm@11.18.1+sha512.abc"));
+    expect(JSON.parse(root)).toEqual({ scripts: { build: "node scripts/fixture-record-pnpm.mjs top && node scripts/build.mjs" }, packageManager: "pnpm@11.18.1+sha512.abc" });
+    const web = instrumentWebManifest(instrumentWebManifest(JSON.stringify({ scripts: { build: "pnpm --dir webapp run build" } })));
+    expect(JSON.parse(web).scripts.build).toBe("node ../../scripts/fixture-record-pnpm.mjs nested && pnpm --dir webapp run build");
+    expect(pnpmRecorderSource()).toContain("spawnSync(\"pnpm\", [\"--version\"]");
+  });
+});

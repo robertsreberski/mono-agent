@@ -7,7 +7,11 @@
 // candidate commit and runs the real `mono-agent update`. It proves the busy
 // agent is interrupted and restarted onto the candidate before the console,
 // that a second update has nothing to do, and that `--agent` restarts only
-// the agent. Real launchd, throwaway labels.
+// the agent. Real launchd, throwaway labels. Both candidates record which
+// pnpm their builds ran, top-level and nested: update #1 must build with the
+// compatible host pnpm; candidate #2 pins a fixture pnpm that no host pnpm is
+// compatible with, so update #3 must install the updater's private copy from
+// a fixture-local tarball (never a registry) and build with it.
 //
 // Never run by test suites. Modes:
 //   --plan [--transcript <file>]   read-only: print the allowlist and every
@@ -68,11 +72,15 @@ import { fileURLToPath } from "node:url";
 
 import {
   boundedTail, classifyOutages, compareEvidence, evaluateCloneLifecycleRefusal, evaluateConsoleMove, evaluateFirstUpdate, evaluateHandoff,
-  evaluateManagedCloneBranch, evaluateManagedCloneEnrollment, evaluateMoveOffer, evaluateNothingToDo, evaluateSubsetUpdate, labelEvidence,
+  evaluateManagedCloneBranch, evaluateManagedCloneEnrollment, evaluateMoveOffer, evaluateNothingToDo, evaluatePnpmExecution, evaluateSubsetUpdate, labelEvidence,
   parseConsoleUpdateView,
   outagesFromProbes, parseLaunchctlList, printExcerpt, scrubJson, summarizeEvidence,
 } from "./fixture-harness-evidence.mjs";
 import { startLoopbackProvider } from "./fixture-harness-loopback.mjs";
+import {
+  fixturePnpmVersion, hostPnpmPackage, instrumentRootManifest, instrumentWebManifest, packFixturePnpm, PNPM_RECORD_FILE, PNPM_RECORDER_PATH,
+  pnpmRecorderSource, readPnpmRecords,
+} from "./fixture-harness-pnpm.mjs";
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(appRoot, "..", "..");
@@ -123,7 +131,7 @@ const EXPECTED_RUNTIME = [
   ["wait for both recovery helpers' first pass (label-derived dispersion ≤ 120 s; must not restart anything)", "≤ ~2 min"],
   ["update #1 (fetch, build ~35 s under launchd, busy agent + console cutover)", "~1–2 min (up to ~5 min if launchd throttles the build)"],
   ["update #2 (nothing to do)", "~5–15 s"],
-  ["update #3 --agent (second candidate: build again + agent restart)", "~1–2 min"],
+  ["update #3 --agent (second candidate: install the private fixture pnpm, build again + agent restart)", "~1–2 min"],
   ["cleanup (stop, bootouts, absence proof, remove ~1 GB apparent fixture tree)", "~10–30 s"],
 ];
 /** npm-handoff scenarios: added rows (same reference host, estimated). */
@@ -652,7 +660,15 @@ function stepsFor(allow, uid, inputs) {
     candidate1: {
       kind: "spawn", env: { ...gitEnv, GIT_INDEX_FILE: candidateIndex }, cwd: allow.upstream, writes: [allow.upstream, candidateIndex],
       argv: [git, "read-tree | hash-object -w --stdin | update-index --add --cacheinfo 100644,<blob>," + CANDIDATE_FILE + " | write-tree | commit-tree -p main | update-ref refs/heads/main <new> <old>"],
-      detail: `candidate commit #1 on the fixture upstream's main (adds ${CANDIDATE_FILE}; plumbing only, inside the bare repository)`,
+      detail: `candidate commit #1 on the fixture upstream's main (adds ${CANDIDATE_FILE} and the fixture-only ${PNPM_RECORDER_PATH}, which the root build and packages/web's nested build run first; the pnpm pin is unchanged; plumbing only, inside the bare repository)`,
+    },
+    pnpmRecord: {
+      kind: "write", path: join(home, PNPM_RECORD_FILE),
+      detail: `the candidates' build scripts append which pnpm ran them (top-level and nested, plus a PATH \`pnpm --version\` lookup); the harness removes it before updates #1 and #3. Update #1 must show pnpm ${inputs.pnpmHost.version} (the compatible host pnpm ${inputs.pnpmHost.argv.join(" ")}), update #3 pnpm ${inputs.fixturePnpm.version} from the updater's private copy`,
+    },
+    fixturePnpmTarball: {
+      kind: "write", path: inputs.fixturePnpm.tarball, paths: [join(updates, "tools"), dirname(inputs.fixturePnpm.tarball), inputs.fixturePnpm.tarball],
+      detail: `before candidate #2: the fixture-local pnpm tarball (0600; ${join(updates, "tools")} and its fixture/ 0700): the host's pnpm package ${inputs.fixturePnpm.source} (pnpm ${inputs.fixturePnpm.from}) READ and re-packed as pnpm ${inputs.fixturePnpm.version} (package.json and the CLI's embedded version), above every host pnpm (${inputs.fixturePnpm.hostVersions.join(", ") || "none"}) so none is compatible; its sha512 becomes candidate #2's pin`,
     },
     ...(npm && !viaConsole ? {
       killMoveRunner: {
@@ -716,7 +732,7 @@ function stepsFor(allow, uid, inputs) {
         childEffects: updateEffects("all"),
       },
     }),
-    evidence1: { kind: "validate", detail: `${clone ? "evidence #1 (evaluateManagedCloneBranch): the plan pinned the managed clone and reattached it; the clone is on local main = candidate #1. " : ""}${npm ? `evidence #1 (evaluateHandoff${viaConsole ? " + evaluateConsoleMove" : ""}): the move pinned the npm install (incumbent, runner source), the fixed clone path, the fixture upstream, main = candidate #1 and the release tag as floor; cohort = the running agent + the console, the stopped agent planned and journaled not-running; journal phases running → handoff:reserved → handoff:published → handoff:built → cutover:preflight → web:restarting → handoff:commit-intent → handoff:committed → terminal (runner admitted before the clone existed; built before any stop); the moved agent's helper and the console record name the clone's CLI, the stopped agent's helper still names the npm CLI and it is not loaded; npm package root and shim unchanged; policy binds the clone keeping trustedUpstreams, allowConsoleApply, autoCheck; the clone is on local main = candidate #1. ${viaConsole ? "Console: 202 for the same operation, progress followed while active and again after the console's replacement, last progress a succeeded move, and the new console reports the managed clone. " : ""}` : ""}evidence #1 (evaluateFirstUpdate): busy before; held stream closed by the agent side between the update's start and the agent's restart; old worker PID gone; new worker PID's manifest = candidate #1 version+commit+clean; journal agent new (wasRunning, previous/new PIDs) before console new (after the agent); console PID + incarnation = journal; served build = candidate #1 clean; appearance (displayName, theme) unchanged; hold absent; build marker attested at candidate #1; checkout HEAD = candidate #1` },
+    evidence1: { kind: "validate", detail: `${clone ? "evidence #1 (evaluateManagedCloneBranch): the plan pinned the managed clone and reattached it; the clone is on local main = candidate #1. " : ""}${npm ? `evidence #1 (evaluateHandoff${viaConsole ? " + evaluateConsoleMove" : ""}): the move pinned the npm install (incumbent, runner source), the fixed clone path, the fixture upstream, main = candidate #1 and the release tag as floor; cohort = the running agent + the console, the stopped agent planned and journaled not-running; journal phases running → handoff:reserved → handoff:published → handoff:built → cutover:preflight → web:restarting → handoff:commit-intent → handoff:committed → terminal (runner admitted before the clone existed; built before any stop); the moved agent's helper and the console record name the clone's CLI, the stopped agent's helper still names the npm CLI and it is not loaded; npm package root and shim unchanged; policy binds the clone keeping trustedUpstreams, allowConsoleApply, autoCheck; the clone is on local main = candidate #1. ${viaConsole ? "Console: 202 for the same operation, progress followed while active and again after the console's replacement, last progress a succeeded move, and the new console reports the managed clone. " : ""}` : ""}evidence #1 (evaluatePnpmExecution): top-level and nested builds ran the compatible host pnpm ${inputs.pnpmHost.version}, no private copy. evidence #1 (evaluateFirstUpdate): busy before; held stream closed by the agent side between the update's start and the agent's restart; old worker PID gone; new worker PID's manifest = candidate #1 version+commit+clean; journal agent new (wasRunning, previous/new PIDs) before console new (after the agent); console PID + incarnation = journal; served build = candidate #1 clean; appearance (displayName, theme) unchanged; hold absent; build marker attested at candidate #1; checkout HEAD = candidate #1` },
     ...(npm ? {
       helpersMovePass: { kind: "launchctl", args: ["print", target(`${allow.webMaintenanceLabel} and ${allow.helperLabel}`)], detail: `read-only: the move bootstrapped both recovery helpers anew; wait (≤ ${String(HELPER_FIRST_PASS_WAIT_MS / 1_000)} s) until each finished that load pass (it holds the agent's lifecycle lock while it works); fail if either exited non-zero or restarted its service` },
       npmGuardAgentStop: {
@@ -736,15 +752,19 @@ function stepsFor(allow, uid, inputs) {
     },
     candidate2: {
       kind: "spawn", env: { ...gitEnv, GIT_INDEX_FILE: candidateIndex }, cwd: allow.upstream, writes: [allow.upstream, candidateIndex],
-      argv: [git, "(same plumbing as candidate #1)"], detail: "candidate commit #2 on the fixture upstream's main",
+      argv: [git, "(same plumbing as candidate #1)"], detail: `candidate commit #2 on the fixture upstream's main; its root package.json pins packageManager pnpm@${inputs.fixturePnpm.version}+sha512.<the fixture tarball's sha512>`,
     },
     update3: {
       kind: "spawn", env, cwd: npm ? home : allow.checkout, writes: [home],
       argv: [node, npm ? allow.clone.cliPath : cli, "update", "--agent", allow.agentLabel],
       detail: npm ? "update #3 with the managed clone's own CLI: an ordinary in-place nightly of the clone, only the moved agent onto candidate #2 (the console is not selected)" : "update #3: only the fixture agent onto candidate #2 (both are off target; the console is not selected)",
-      childEffects: updateEffects("agent"),
+      childEffects: [
+        `preflight (read-only): no host pnpm is compatible with pnpm ${inputs.fixturePnpm.version}; the CLI reports that the updater will install it (nothing downloaded or written by the CLI)`,
+        `updater, before the hold: verify the fixture tarball's sha512 against candidate #2's pin, extract it into ${join(updates, "tools")}/.staging-* and publish ${join(updates, "tools", `pnpm-${inputs.fixturePnpm.version}-<sha512>`)}; the build's PATH starts with ${join(updates, "tools", ".launcher-<operation>")} (removed after the build). No npm, no registry`,
+        ...updateEffects("agent"),
+      ],
     },
-    evidence3: { kind: "validate", detail: `${clone || npm ? "evidence #3 (evaluateManagedCloneBranch): an ordinary in-place nightly on the clone (no reattach), still on local main = candidate #2. " : ""}evidence #3 (evaluateSubsetUpdate): new operation, target candidate #2, plan selects exactly the agent, agent new with a new PID whose manifest = candidate #2 clean, no console entry touched, console PID and served build unchanged` },
+    evidence3: { kind: "validate", detail: `${clone || npm ? "evidence #3 (evaluateManagedCloneBranch): an ordinary in-place nightly on the clone (no reattach), still on local main = candidate #2. " : ""}evidence #3 (evaluateSubsetUpdate): new operation, target candidate #2, plan selects exactly the agent, agent new with a new PID whose manifest = candidate #2 clean, no console entry touched, console PID and served build unchanged. evidence #3 (evaluatePnpmExecution): the CLI said it will install pnpm ${inputs.fixturePnpm.version}; the plan names the private copy with the fixture sha512; top-level and nested builds ran pnpm ${inputs.fixturePnpm.version} from ${join(updates, "tools", `pnpm-${inputs.fixturePnpm.version}-<sha512>`)}; the launcher is gone` },
     copyEvidence: { kind: "validate", detail: `copy the scrubbed runner log ${join(updates, "apply-runner.log")}, the console's log tails and maintenance status into the transcript before cleanup` },
     closeProvider: { kind: "validate", detail: "close the loopback provider (any still-held stream is closed by the server) and abort the harness's own turn request" },
     cleanupUpdater: { kind: "launchctl", args: ["bootout", target(allow.updaterLabel)], detail: "cleanup: only if still loaded" },
@@ -878,14 +898,30 @@ async function main() {
   if (consolePort === 0 || agentApiPort === 0 || stoppedAgentApiPort === 0) fail("could not choose loopback ports");
 
   const { resolveGitExecutable } = await import(dist("service/update/git.js"));
-  const { defaultResolveTools } = await import(dist("service/update/apply-preflight.js"));
+  const { DEFAULT_HOST_PNPM_PROBE, fixturePnpmTarball, hostPnpmCandidates, selectHostPnpm } = await import(dist("service/update/pnpm-toolchain.js"));
+  const { compareSemver } = await import(dist("service/update/semver.js"));
   const git = await resolveGitExecutable();
   if (git === undefined) fail("no trusted git executable");
   const source = await worktreeSource(git);
   const pinned = /^pnpm@(\d+\.\d+\.\d+)/u.exec(JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).packageManager ?? "")?.[1];
   if (pinned === undefined) fail("the root package.json pins no pnpm version");
-  const tools = await defaultResolveTools(repoRoot, pinned);
-  if ("code" in tools) fail(`pnpm: ${tools.message}`);
+  // The same fixed locations and compatibility rule the updater uses (read-only probes).
+  const node = realpathSync(process.execPath);
+  const hostPnpm = await selectHostPnpm(hostPnpmCandidates(node), pinned, node);
+  if (!("argv" in hostPnpm)) {
+    fail(`pnpm: no pnpm compatible with the pin ${pinned} next to this Node or in /opt/homebrew/bin or /usr/local/bin${hostPnpm.found.length > 0 ? ` (found ${hostPnpm.found.join(", ")})` : ""}; the fixture is built with the host's pnpm`);
+  }
+  const tools = { pnpm: hostPnpm.argv, pnpmVersion: hostPnpm.version };
+  const hostVersions = [];
+  for (const candidate of hostPnpmCandidates(node)) {
+    const resolved = await DEFAULT_HOST_PNPM_PROBE.resolve(candidate);
+    if (resolved === undefined || !await DEFAULT_HOST_PNPM_PROBE.trusted(resolved)) continue;
+    const version = await DEFAULT_HOST_PNPM_PROBE.version(await DEFAULT_HOST_PNPM_PROBE.isScript(resolved) ? [node, resolved] : [resolved], node);
+    if (version !== undefined && !hostVersions.includes(version)) hostVersions.push(version);
+  }
+  const pnpmSource = hostPnpmPackage(hostPnpm.argv);
+  if ("reason" in pnpmSource) fail(`the fixture pnpm tarball cannot be made: ${pnpmSource.reason}`);
+  const fixturePnpmVersionPinned = fixturePnpmVersion(pinned, hostVersions, compareSemver);
   const ownerStore = await ownerPnpmStore(tools.pnpm, realHome);
   const fixtureStore = join(fixtureHome, "Library", "pnpm", "store", basename(ownerStore));
   const version = JSON.parse(readFileSync(join(appRoot, "package.json"), "utf8")).version;
@@ -894,8 +930,14 @@ async function main() {
     ports: { console: consolePort, agentApi: agentApiPort, ...(npm ? { stoppedAgentApi: stoppedAgentApiPort } : {}) },
   });
   const { DEFAULT_TRUSTED_UPSTREAMS } = await import(dist("service/update/upstream.js"));
+  const { updatePaths: fixtureUpdatePaths } = await import(dist("service/update/policy.js"));
   const inputs = {
     git, pnpm: tools.pnpm, ownerStore, fixtureStore, sourceHead: source.head, sourceRef: source.ref,
+    pnpmHost: { argv: hostPnpm.argv, version: hostPnpm.version },
+    fixturePnpm: {
+      version: fixturePnpmVersionPinned, from: pnpmSource.version, source: pnpmSource.directory, hostVersions,
+      tarball: fixturePnpmTarball(fixtureUpdatePaths(fixtureHome), fixturePnpmVersionPinned),
+    },
     ...(scenario === "managed-clone" ? { version, trustedOrigin: DEFAULT_TRUSTED_UPSTREAMS[0] } : {}),
     ...(npm ? { version } : {}),
   };
@@ -917,7 +959,8 @@ async function main() {
   log(`  fixture id: ${fixtureId}`);
   log(`  macOS launcher identity: ${allow.launcher.id} (bundle ${allow.root}/.mono-agent/launchers/${allow.launcher.bundle}; display name "${allow.launcher.displayName}"; TCC ${allow.launcher.tccPrefix}.*) — asserted after web start; never dev.mono-agent.launcher`);
   log(`  read-only sources: ${repoRoot} (git fetch of ${source.ref}), the owner's pnpm store ${ownerStore} (APFS clone)`);
-  log(`  tools: node ${process.execPath}; git ${git}; pnpm ${tools.pnpm.join(" ")} (${tools.pnpmVersion})`);
+  log(`  tools: node ${process.execPath}; git ${git}; pnpm ${tools.pnpm.join(" ")} (${tools.pnpmVersion}, compatible with the pin ${pinned})`);
+  log(`  pnpm paths: (a) update #1 must build with that host pnpm ${tools.pnpmVersion}; (b) candidate #2 pins the fixture pnpm ${fixturePnpmVersionPinned} (re-packed from ${pnpmSource.directory}; host pnpm versions seen: ${hostVersions.join(", ")}), so update #3 must install the updater's private copy from ${inputs.fixturePnpm.tarball} — top-level and nested calls are asserted for both`);
   log(`  expected build after each update: @mono-agent/app ${String(version)} at the candidate commit, sourceState clean`);
   log(`  transcript: ${transcriptPath ?? "(none)"}${plan && transcriptPath !== undefined ? " (validated; would be written by --execute)" : ""}`);
   log(`[harness] EXPECTED RUNTIME (overall deadline ${String(deadlineMinutes)} min; cleanup always runs)`);
@@ -1680,13 +1723,20 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     };
 
     // 8. Candidate #1 on the fixture upstream.
-    const pushCandidate = async (n) => {
+    const pushCandidate = async (n, packageManager) => {
       assertAllowed(allow, steps.candidate1);
       const indexEnv = { GIT_INDEX_FILE: join(home, ".candidate-index") };
       const old = await gitOut(allow.upstream, ["rev-parse", "refs/heads/main"]);
       await gitOut(allow.upstream, ["read-tree", "refs/heads/main"], indexEnv);
       const blob = await gitOut(allow.upstream, ["hash-object", "-w", "--stdin"], indexEnv, `Fixture update candidate ${String(n)} (${allow.scope.fixtureId.slice(0, 16)}).\n`);
       await gitOut(allow.upstream, ["update-index", "--add", "--cacheinfo", `100644,${blob},${CANDIDATE_FILE}`], indexEnv);
+      // Which pnpm runs the root build and packages/web's nested build (and, optionally, another pin).
+      const recorder = await gitOut(allow.upstream, ["hash-object", "-w", "--stdin"], indexEnv, pnpmRecorderSource());
+      await gitOut(allow.upstream, ["update-index", "--add", "--cacheinfo", `100644,${recorder},${PNPM_RECORDER_PATH}`], indexEnv);
+      for (const [path, edit] of [["package.json", (text) => instrumentRootManifest(text, packageManager)], ["packages/web/package.json", instrumentWebManifest]]) {
+        const edited = await gitOut(allow.upstream, ["hash-object", "-w", "--stdin"], indexEnv, edit(await gitOut(allow.upstream, ["show", `${old}:${path}`])));
+        await gitOut(allow.upstream, ["update-index", "--cacheinfo", `100644,${edited},${path}`], indexEnv);
+      }
       const tree = await gitOut(allow.upstream, ["write-tree"], indexEnv);
       const commit = await gitOut(allow.upstream, ["commit-tree", tree, "-p", old, "-m", `test: fixture update candidate ${String(n)}`], indexEnv);
       await gitOut(allow.upstream, ["update-ref", "refs/heads/main", commit, old], indexEnv);
@@ -1831,6 +1881,8 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     });
 
     // 10. Update #1: no options (npm-handoff: the move, from the npm CLI or through the console).
+    const resetPnpmRecord = () => { assertAllowed(allow, steps.pnpmRecord); rmSync(steps.pnpmRecord.path, { force: true }); };
+    resetPnpmRecord();
     const oldAgentIdentity = await startIdentity(oldAgent.pid);
     const updateStartedAt = new Date().toISOString();
     const viaApi = viaConsole ? await timed("the move (console API)", async () => await consoleMove(candidate1)) : undefined;
@@ -1897,6 +1949,12 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     }
     const answeredLast = probes.filter((entry) => entry.ok).at(-1)?.pid;
     if (answeredLast !== undefined && answeredLast !== newWeb.pid) problems1.push("the console answering the probes is not launchd's new console PID");
+    // (a) The compatible host pnpm, for the top-level build and every nested pnpm call.
+    const pnpm1 = readPnpmRecords(home);
+    const builtWith1 = npm ? journal1?.handoff?.progress?.build?.pnpm : journal1?.plan?.tools?.pnpm;
+    transcript.runs.first.pnpm = { records: pnpm1, builtWith: builtWith1 ?? null, privatePnpm: journal1?.plan?.tools?.privatePnpm ?? null };
+    problems1.push(...evaluatePnpmExecution({ records: pnpm1, expectedVersion: inputs.pnpmHost.version }).map((problem) => `pnpm: ${problem}`));
+    if (JSON.stringify(builtWith1) !== JSON.stringify(inputs.pnpmHost.argv)) problems1.push("pnpm: the build did not record the compatible host pnpm as its tool");
     transcript.failures.push(...problems1.map((problem) => `update #1: ${problem}`));
     if (problems1.length > 0) throw new Error(`${npm ? "the move's" : "update #1"} evidence failed; later runs skipped`);
 
@@ -1935,8 +1993,22 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
     transcript.runs.second = { exitCode: update2.code, output: tail(update2) };
     transcript.failures.push(...problems2.map((problem) => `update #2: ${problem}`));
 
-    // 12. Update #3: --agent only, onto candidate #2.
-    const candidate2 = { version, commit: await timed("candidate #2", async () => await pushCandidate(2)) };
+    // 12. Update #3: --agent only, onto candidate #2, which pins the fixture pnpm (b).
+    const fixturePnpm = await timed("fixture pnpm tarball", async () => {
+      assertAllowed(allow, steps.fixturePnpmTarball);
+      const packed = packFixturePnpm(inputs.fixturePnpm.source, inputs.fixturePnpm.from, inputs.fixturePnpm.version);
+      // tools/ may already exist (update #1's launcher lived there); both stay owner-only.
+      for (const directory of [join(paths.directory, "tools"), dirname(inputs.fixturePnpm.tarball)]) {
+        mkdirSync(directory, { recursive: true, mode: 0o700 });
+        if (!lstatSync(directory).isDirectory()) throw new Error(`${directory} is not a directory`);
+        chmodSync(directory, 0o700);
+      }
+      writeFileSync(inputs.fixturePnpm.tarball, packed.tarball, { mode: 0o600, flag: "wx" });
+      return { version: inputs.fixturePnpm.version, sha512: packed.sha512 };
+    });
+    transcript.fixturePnpm = { version: fixturePnpm.version, sha512: fixturePnpm.sha512, from: inputs.fixturePnpm.from };
+    const candidate2 = { version, commit: await timed("candidate #2", async () => await pushCandidate(2, `pnpm@${fixturePnpm.version}+sha512.${fixturePnpm.sha512}`)) };
+    resetPnpmRecord();
     transcript.candidates.push(candidate2.commit);
     const consoleMid = { pid: newWeb.pid, servedCommit: consoleAfter.build?.commit };
     const update3 = await timed("update #3 --agent", async () => await spawnStep(steps.update3, { timeoutMs: 30 * 60_000 }));
@@ -1956,7 +2028,20 @@ async function execute({ allow, steps, uid, real, before, version, transcriptPat
         symbolicRef: await symbolicRef(updatedCheckout), localMain: await gitOut(updatedCheckout, ["rev-parse", "refs/heads/main"]),
       }));
     }
-    transcript.runs.third = { exitCode: update3.code, output: tail(update3), journal: journal3 };
+    // (b) The updater's private copy, installed from the fixture tarball: top-level and nested.
+    const privateRoot = join(paths.directory, "tools", `pnpm-${fixturePnpm.version}-${fixturePnpm.sha512}`);
+    const pnpm3 = readPnpmRecords(home);
+    problems3.push(...evaluatePnpmExecution({ records: pnpm3, expectedVersion: fixturePnpm.version, privateRoot: join(privateRoot, "package") }).map((problem) => `pnpm: ${problem}`));
+    if (journal3?.plan?.tools?.privatePnpm?.sha512 !== fixturePnpm.sha512 || journal3?.plan?.tools?.pnpm !== undefined) problems3.push("pnpm: the plan does not name the updater's private copy of the fixture pin");
+    if (!update3.stdout.includes(`will install pnpm ${fixturePnpm.version} privately`)) problems3.push("pnpm: the CLI did not say it will install the fixture pnpm");
+    if (!existsSync(privateRoot)) problems3.push("pnpm: the private copy was not published");
+    if (existsSync(join(paths.directory, "tools")) && readdirSync(join(paths.directory, "tools")).some((name) => name.startsWith(".launcher-") || name.startsWith(".staging-"))) {
+      problems3.push("pnpm: a launcher or staging directory was left behind");
+    }
+    transcript.runs.third = {
+      exitCode: update3.code, output: tail(update3), journal: journal3,
+      pnpm: { records: pnpm3, privatePnpm: journal3?.plan?.tools?.privatePnpm ?? null, published: existsSync(privateRoot) },
+    };
     transcript.failures.push(...problems3.map((problem) => `update #3: ${problem}`));
   } catch (error) {
     transcript.failures.push(`run failed: ${scrubRunnerLogMessage(error instanceof Error ? error.message : String(error))}`);

@@ -487,3 +487,31 @@ export function evaluateConsoleMove(input) {
   if (input.sourceKindAfter !== "updater-managed-clone") problems.push(`the console reports a ${String(input.sourceKindAfter)} install after the move, not the managed clone`);
   return problems;
 }
+
+/**
+ * Which pnpm a fixture build actually ran. Each record is written by the
+ * candidate commit's build scripts: `top` by the root build (run by the
+ * updater's own pnpm argv) and `nested` by packages/web's build (run by the
+ * root build's nested `pnpm -r` through PATH); `pathPnpm` is what a further
+ * `pnpm --version` lookup on that PATH ran. Every one must be the expected
+ * version; for the updater's private copy each executing pnpm must be the
+ * one under `privateRoot`, and otherwise none may be.
+ */
+export function evaluatePnpmExecution(input) {
+  const { records, expectedVersion, privateRoot } = input;
+  const problems = [];
+  if (!Array.isArray(records) || records.length === 0) return ["no build recorded which pnpm ran it"];
+  for (const at of ["top", "nested"]) {
+    if (!records.some((record) => record?.at === at)) problems.push(`no ${at}-level pnpm call was recorded`);
+  }
+  for (const record of records) {
+    const agent = typeof record?.userAgent === "string" ? /^pnpm\/(\S+) /u.exec(record.userAgent)?.[1] : undefined;
+    if (agent !== expectedVersion) problems.push(`the ${String(record?.at)} build ran under pnpm ${String(agent)}, not ${expectedVersion}`);
+    if (record?.pathPnpm !== expectedVersion) problems.push(`a nested \`pnpm\` lookup from the ${String(record?.at)} build ran pnpm ${String(record?.pathPnpm)}, not ${expectedVersion}`);
+    const execPath = typeof record?.execPath === "string" ? record.execPath : "";
+    const isPrivate = execPath.includes("/.mono-agent/updates/tools/pnpm-");
+    if (privateRoot !== undefined && !execPath.startsWith(`${privateRoot}/`)) problems.push(`the ${String(record?.at)} build's pnpm is not the updater's private copy`);
+    if (privateRoot === undefined && isPrivate) problems.push(`the ${String(record?.at)} build ran a private pnpm although a compatible host pnpm was expected`);
+  }
+  return [...new Set(problems)];
+}
