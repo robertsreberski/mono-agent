@@ -1480,7 +1480,8 @@ lone surrogate always stay inline.
   indexed `EXISTS` check per body, and returns at most 256 freed pages.
   1. Every batch starts a new mark generation (epoch) and then attempts a
      passive main-database checkpoint. Online, the checkpoint is skipped when
-     the WAL is over 64 MiB.
+     over 64 MiB of WAL content is not yet checkpointed (measured in frames,
+     not file size), with at most one warning per hour giving counts only.
   2. A body found unreferenced is marked with the batch's epoch. Reusing a
      body, or adding a reference to it, clears the mark.
   3. Under the main write lock, a body is deleted only when all of these hold:

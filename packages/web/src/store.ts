@@ -7,7 +7,8 @@ import type { WebCancelOrigin } from "./contracts.js";
 import { agentLogoUrl, type AgentLogo } from "./agent-logo.js";
 import { CONSOLE_READ_TOOL_NAMES, executeConsoleTool, type ConsoleToolScope, type ConsoleToolOperation, type ConsoleToolCommit } from "./console-tools.js";
 import { createECDH, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { statSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
+import { endianness } from "node:os";
 import { chmod, lstat, readdir, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -695,7 +696,7 @@ export const WEB_SEARCH_HIGHLIGHT_CLOSE = "\u0003";
  */
 /** Freed payload pages returned per online collection call; offline compaction returns them all. */
 const TOOL_PAYLOAD_ONLINE_VACUUM_PAGES = 256;
-/** Above this, an online collection tick skips the checkpoint (and so deletes nothing) rather than copy a large WAL. */
+/** Above this much uncheckpointed WAL content, an online collection tick skips the checkpoint (and so deletes nothing). */
 const TOOL_PAYLOAD_ONLINE_CHECKPOINT_MAX_WAL_BYTES = 64 * 1024 * 1024;
 
 export function messageSearchMatchExpression(raw: string): string | undefined {
@@ -1468,7 +1469,14 @@ export class WebStore {
     readonly graceMs?: number;
     readonly maxBodies?: number;
     readonly untilDone?: boolean;
-  } = {}): { readonly scanned: number; readonly marked: number; readonly deleted: number; readonly durable: boolean } {
+  } = {}): {
+    readonly scanned: number;
+    readonly marked: number;
+    readonly deleted: number;
+    readonly durable: boolean;
+    /** Set when a batch skipped its checkpoint for this much uncheckpointed WAL content. */
+    readonly walGuardBytes?: number;
+  } {
     const store = this.payloadStore();
     const graceMs = options.graceMs ?? 24 * 60 * 60 * 1_000;
     const batchSize = 256;
@@ -1481,9 +1489,12 @@ export class WebStore {
     let marked = 0;
     let deleted = 0;
     let durable = true;
+    let walGuardBytes: number | undefined;
     while (scanned < maxBodies && cycles > 0) {
       const epoch = store.nextMarkEpoch();
-      const batchDurable = this.checkpointMainDatabase(untilDone);
+      const checkpoint = this.checkpointMainDatabase(untilDone);
+      const batchDurable = checkpoint === true;
+      if (typeof checkpoint === "object") walGuardBytes = Math.max(walGuardBytes ?? 0, checkpoint.walGuardBytes);
       durable &&= batchDurable;
       const now = this.now();
       const graceCutoff = new Date(this.clock().getTime() - graceMs).toISOString();
@@ -1519,7 +1530,7 @@ export class WebStore {
       }
     }
     if (deleted > 0) store.incrementalVacuum(untilDone ? undefined : TOOL_PAYLOAD_ONLINE_VACUUM_PAGES);
-    return { scanned, marked, deleted, durable };
+    return { scanned, marked, deleted, durable, ...(walGuardBytes === undefined ? {} : { walGuardBytes }) };
   }
 
   /**
@@ -1527,24 +1538,50 @@ export class WebStore {
    * checkpoint that copies the whole WAL syncs it and the database file.
    * `false` -- authorizing no deletion -- when it could not: an open
    * transaction, a reader pinning frames (a partial checkpoint), or, online,
-   * a WAL too large to copy on the request path.
+   * too much uncheckpointed WAL content to copy on the request path
+   * (`{ walGuardBytes }`).
    */
-  private checkpointMainDatabase(offline: boolean): boolean {
+  private checkpointMainDatabase(offline: boolean): boolean | { readonly walGuardBytes: number } {
     if (this.database.isTransaction) return false;
     if (!offline) {
-      let walBytes = 0;
-      try {
-        walBytes = statSync(`${this.paths.database}-wal`).size;
-      } catch {
-        walBytes = 0;
-      }
-      if (walBytes > TOOL_PAYLOAD_ONLINE_CHECKPOINT_MAX_WAL_BYTES) return false;
+      // The guard measures uncheckpointed frames, not the -wal file size: a
+      // PASSIVE checkpoint never shrinks the file, so one burst would leave a
+      // high-water size that blocks deletion until restart. Unknown counts
+      // skip the checkpoint (no deletion), which only ever errs safe.
+      const pending = this.uncheckpointedWalBytes();
+      if (pending === undefined) return { walGuardBytes: -1 };
+      if (pending > TOOL_PAYLOAD_ONLINE_CHECKPOINT_MAX_WAL_BYTES) return { walGuardBytes: pending };
     }
     try {
       const result = this.database.prepare("PRAGMA wal_checkpoint(PASSIVE)").get() as { busy: number; log: number; checkpointed: number } | undefined;
       return result !== undefined && Number(result.busy) === 0 && Number(result.log) === Number(result.checkpointed);
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * Bytes of WAL content not yet copied into the database: `(mxFrame -
+   * nBackfill)` frames, read from the documented WAL-index header at the start
+   * of `-shm` (https://sqlite.org/walformat.html; native byte order). A racy
+   * read is fine for a cost guard. `undefined` when the header is unreadable.
+   */
+  private uncheckpointedWalBytes(): number | undefined {
+    let descriptor: number | undefined;
+    try {
+      descriptor = openSync(`${this.paths.database}-shm`, "r");
+      const header = Buffer.alloc(100);
+      if (readSync(descriptor, header, 0, header.length, 0) < header.length) return undefined;
+      const read16 = (offset: number) => (endianness() === "LE" ? header.readUInt16LE(offset) : header.readUInt16BE(offset));
+      const read32 = (offset: number) => (endianness() === "LE" ? header.readUInt32LE(offset) : header.readUInt32BE(offset));
+      if (read32(0) !== 3_007_000 || header[12] !== 1) return undefined;
+      const pageSize = read16(14) === 1 ? 65_536 : read16(14);
+      const frames = Math.max(0, read32(16) - read32(96));
+      return frames * (pageSize + 24);
+    } catch {
+      return undefined;
+    } finally {
+      if (descriptor !== undefined) closeSync(descriptor);
     }
   }
 

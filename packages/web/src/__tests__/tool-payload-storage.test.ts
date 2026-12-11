@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { rm, unlink } from "node:fs/promises";
+import { rm, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -424,6 +424,37 @@ describe("tool payload collection ordering", () => {
       // Only a later batch, after its own completed checkpoint, may delete it.
       expect(reopened.collectToolPayloadGarbage({ graceMs: 0 })).toMatchObject({ deleted: 1, durable: true });
     } finally {
+      reopened.close();
+    }
+  });
+
+  it("guards on uncheckpointed WAL content, so a high-water WAL file stops blocking deletion once checkpointed", async () => {
+    const { store, stateDir, ids } = await storeWithMessages(1);
+    store.close();
+    writeLegacyParts(stateDir, ids[0]!, legacyParts());
+    const reopened = await WebStore.open({ stateDir });
+    const writer = new DatabaseSync(join(stateDir, "state.sqlite"));
+    try {
+      reopened.backfillToolPayloads();
+      deleteMessage(stateDir, ids[0]!);
+      expect(reopened.collectToolPayloadGarbage({ graceMs: 0 })).toMatchObject({ marked: 1, deleted: 0, durable: true });
+      // One burst leaves ~72 MiB uncheckpointed (no auto-checkpoint on this writer).
+      writer.exec(`PRAGMA wal_autocheckpoint = 0;
+        CREATE TABLE burst (data BLOB);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 72)
+        INSERT INTO burst SELECT randomblob(1048576) FROM n;
+        DROP TABLE burst;`);
+      const skipped = reopened.collectToolPayloadGarbage({ graceMs: 0 });
+      expect(skipped).toMatchObject({ deleted: 0, durable: false });
+      expect(skipped.walGuardBytes).toBeGreaterThan(64 * 1024 * 1024);
+      // The burst is checkpointed, but the -wal file keeps its high-water size.
+      writer.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
+      expect((await stat(join(stateDir, "state.sqlite-wal"))).size).toBeGreaterThan(64 * 1024 * 1024);
+      const resumed = reopened.collectToolPayloadGarbage({ graceMs: 0 });
+      expect(resumed).toMatchObject({ deleted: 1, durable: true });
+      expect(resumed.walGuardBytes).toBeUndefined();
+    } finally {
+      writer.close();
       reopened.close();
     }
   });

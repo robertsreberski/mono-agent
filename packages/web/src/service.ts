@@ -187,6 +187,8 @@ const TOOL_PAYLOAD_LOG_INTERVAL_MS = 10 * 60_000;
 /** A slice of the body walk per tick; a full cycle over a large archive takes minutes, not one blocking pass. */
 const DEFAULT_TOOL_PAYLOAD_GC_INTERVAL_MS = 60_000;
 const TOOL_PAYLOAD_GC_BODIES_PER_TICK = 512;
+/** At most one "deletion deferred by WAL size" warning per hour. */
+const TOOL_PAYLOAD_GC_SKIP_LOG_INTERVAL_MS = 60 * 60 * 1_000;
 const INFO_TIMEOUT_MS = 2_500;
 /** Only bound a human steer after its target turn has settled. */
 export const SETTLED_TURN_LIVE_INPUT_GRACE_MS = 60_000;
@@ -679,6 +681,8 @@ export class WebService {
     batches: 0, scanned: 0, rewritten: 0, skipped: 0, failures: 0, lowSpaceLogged: false, lastFailureLogAt: -Infinity, lastSkipLogAt: -Infinity,
   };
   private toolPayloadGcTimer: ReturnType<typeof setTimeout> | undefined;
+  private toolPayloadGcWalSkips = 0;
+  private toolPayloadGcWalSkipLogAt = Number.NEGATIVE_INFINITY;
   private refreshPromise: Promise<void> | undefined;
   private refreshController: AbortController | undefined;
   private eventSequence = 0;
@@ -4717,6 +4721,18 @@ export class WebService {
       try {
         const outcome = this.store.collectToolPayloadGarbage({ maxBodies: TOOL_PAYLOAD_GC_BODIES_PER_TICK });
         if (outcome.deleted > 0) this.options.logger?.info?.("Removed unreferenced tool payload bodies.", { count: outcome.deleted });
+        if (outcome.walGuardBytes !== undefined) {
+          this.toolPayloadGcWalSkips += 1;
+          if (Date.now() - this.toolPayloadGcWalSkipLogAt >= TOOL_PAYLOAD_GC_SKIP_LOG_INTERVAL_MS) {
+            this.toolPayloadGcWalSkipLogAt = Date.now();
+            // Counts only; -1 bytes means the WAL index could not be read.
+            this.options.logger?.warn?.("Tool payload collection deferred deletion: too much uncheckpointed WAL.", {
+              uncheckpointedBytes: outcome.walGuardBytes,
+              skippedTicks: this.toolPayloadGcWalSkips,
+            });
+            this.toolPayloadGcWalSkips = 0;
+          }
+        }
       } catch (error) {
         this.options.logger?.warn?.("Tool payload collection failed; retrying.", { errorCode: errorCode(error) ?? "unknown" });
       }
