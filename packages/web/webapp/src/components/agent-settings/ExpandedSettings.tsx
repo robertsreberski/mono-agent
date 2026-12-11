@@ -204,6 +204,7 @@ const defaultLabels: Partial<Record<SettingsV2Field, string>> = { "webhook.defau
   "sandbox.network.mode": "No network", "sandbox.fallback": "Stop the command", "tools.computerUse.backend": "Off", "tools.web.coordination": "Per agent process", "tools.web.fetch.render": "Never",
   "tools.web.fetch.browserCommand": "agent-browser", "tools.web.search.maxRequestsPerRun": "4", "tools.web.search.codex.model": "gpt-5.6-luna",
   "tools.web.search.ollama.baseUrl": "http://127.0.0.1:11434", "providers.piNative.cacheRetention": "Long" };
+const runLimitDisplay = (ms: number) => ms === 0 ? "No limit" : durationDisplay(ms);
 const durationDefaults: Partial<Record<SettingsV2Field, number>> = { "webhook.retentionMs": 300_000, "webhook.maxRunMs": 1_200_000, "subagents.timeoutMs": 14_400_000, "subagents.instances.idleTtlMs": 86_400_000, "subagents.commandTimeoutMs": 1_800_000,
   "tools.mcpCallTimeoutMs": 120_000, "tools.mcpCallMaxTotalTimeoutMs": 2_700_000 };
 function Tokens({ value, set, options, noun, disabled, describe, ineffective, accepts }: { readonly value: readonly string[]; readonly set: (value: readonly string[]) => void;
@@ -616,7 +617,7 @@ function ListenerInEffect({ projection, label, bindDraft }: { readonly projectio
     return key === "enabled" ? value ? "on" : "off" : key === "bearerRequired" ? value ? "bearer required" : "no bearer required"
       : key === "allowNonLoopback" ? value ? "other machines allowed" : "other machines not allowed"
         : `${keys[key]}: ${key === "port" && value === 0 ? "Automatic" : key === "maxAttachmentBytes" && typeof value === "number" ? `${value / 1_000_000} MB`
-          : (key === "retentionMs" || key === "maxRunMs") && typeof value === "number" ? durationDisplay(value) : String(value ?? "Not set")}`;
+          : (key === "retentionMs" || key === "maxRunMs") && typeof value === "number" ? (key === "maxRunMs" ? runLimitDisplay(value) : durationDisplay(value)) : String(value ?? "Not set")}`;
   };
   const validate = <code>mono-agent validate</code>;
   const reason = running?.state === "listening" ? `${running.loopback ? "This machine only." : "Other machines can connect."} ${running.bearerRequired ? "Every request must carry the bearer." : "No bearer is asked for."}`
@@ -956,9 +957,10 @@ const effectCopy = (label: string) => ({
   "listener-exposure-changed": ["Other machines’ access to the listener changes."],
   "listener-auth-changed": ["Client bearer requirements change."],
   "channel-retention-changed": ["Webhook request status retention changes."],
+  "webhook-run-limit-changed": ["The default Webhook run limit changes."],
   "other-config-restored": ["Undo also restores settings this page does not show.", "Check the file in the owner terminal if you need to see them."],
 } satisfies Record<SettingsV2Effect["code"], readonly [string, string?]>);
-const channelEffect = (label: string, { channel, code, count, names, before, after, address, port, mb, retention, label: parameter }: SettingsV2Effect, changes: readonly SettingsV2Change[]) => {
+const channelEffect = (label: string, { channel, code, count, names, before, after, address, port, mb, retention, runLimit, label: parameter }: SettingsV2Effect, changes: readonly SettingsV2Change[]) => {
   const name = channel === undefined ? "Channel" : expandedTitles[channel];
   const socket = port === undefined ? undefined : port === 0 ? `${address ? `${address}, ` : ""}automatic port` : address ? `${address}, port ${port}` : `port ${port}`;
   const audience = channel === "telegram" ? "chats" : "channels";
@@ -972,6 +974,8 @@ const channelEffect = (label: string, { channel, code, count, names, before, aft
       after === "Other machines" ? `${socket ? `${socket}. ` : ""}Every request must carry the stored bearer.` : undefined];
     case "listener-auth-changed": return [after === "Required" ? `The ${name} listener asks for a bearer.` : `The ${name} listener no longer asks for a bearer.`,
       address !== undefined && listenerLoopback(address) ? "It stays on this machine." : undefined];
+    case "webhook-run-limit-changed": return ["The default Webhook run limit changes.",
+      runLimit === undefined ? undefined : `${runLimitDisplay(runLimit.afterMs)} instead of ${runLimitDisplay(runLimit.beforeMs)}.`];
     case "channel-retention-changed": {
       if (retention === undefined) return ["Webhook request status retention changes.", after && before ? `${after} instead of ${before}.` : undefined];
       const { beforeMs, afterMs, beforeCount, afterCount } = retention;
@@ -1018,14 +1022,14 @@ export function SettingsEffects({ effects, label, changes = [], undo = false, ba
     {(Object.keys(headings) as (keyof typeof headings)[]).map((heading) => {
       const rows = effects.filter(({ code }) => SETTINGS_V2_EFFECTS[code][0] === heading);
       if (rows.length === 0 && !basic?.[heading]?.length) return null;
-      return <div className="cap-effect-category" key={heading}><h4>{headings[heading]}</h4><ul>{rows.map(({ code, count, order, strict, channel, names, before, after, address, port, mb, retention, label: parameter }) => {
+      return <div className="cap-effect-category" key={heading}><h4>{headings[heading]}</h4><ul>{rows.map((effect) => {
+        const { code, count, order, strict, channel } = effect;
         const capability = SETTINGS_V2_EFFECTS[code][1];
         const first = order?.[0];
         const lead = code === "ollama-credential-required" && strict === true ? "Web search is unavailable until a key is bound."
           : first === undefined ? copy[code][0] : `${code === "search-audience" ? "Search queries" : "Fetch URLs"} go to ${settingsV2WebBackendLabel(first)}${order!.length > 1 ? " first" : ""}.`;
         if (channel) {
-          const [title, detail] = channelEffect(label, { code, channel, ...(count === undefined ? {} : { count }), ...(names === undefined ? {} : { names }),
-            ...(before === undefined ? {} : { before }), ...(after === undefined ? {} : { after }), ...(parameter === undefined ? {} : { label: parameter }), ...(address === undefined ? {} : { address }), ...(port === undefined ? {} : { port }), ...(mb === undefined ? {} : { mb }), ...(retention === undefined ? {} : { retention }) }, changes);
+          const [title, detail] = channelEffect(label, effect, changes);
           return <li key={`${code}:${channel}`}><strong>{title ?? lead}</strong>{detail ? ` ${detail}` : ""} <small>{expandedTitles[channel]}</small></li>;
         }
         return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map(settingsV2WebBackendLabel).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" || capability === "channels" ? "Config file" : expandedTitles[capability]}</small></li>;
@@ -1117,7 +1121,10 @@ export function ExpandedDiff({ change, catalog }: { readonly change: SettingsV2C
       const scalar = value.state === "value" ? value.value : undefined;
       if (kind === "port") return scalar ? String(scalar) : "Automatic";
       if (kind === "listener-host") return listenerLoopback(scalar) ? "This machine only" : String(scalar);
-      if (kind === "duration") return durationDisplay(typeof scalar === "number" ? scalar : durationDefaults[change.field] ?? 0);
+      if (kind === "duration") {
+        const ms = typeof scalar === "number" ? scalar : durationDefaults[change.field] ?? 0;
+        return change.field === "webhook.maxRunMs" ? runLimitDisplay(ms) : durationDisplay(ms);
+      }
       return scalar === true ? "Allowed" : "Not allowed";
     };
     return <div className="cap-diff-line"><span className="cap-before">{named(change.before)}</span><span aria-hidden="true">→</span><strong>{named(change.after)}</strong></div>;

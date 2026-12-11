@@ -1,6 +1,6 @@
 import { publishLoadedTriggerProof } from "../../service/background/loaded-trigger-proof.js";
 import { captureStartupTriggerInputs, captureTriggerInputFingerprint } from "../../setup/settings-trigger-inputs.js";
-import { credentialFenceBlocksAgentStart, credentialStartupRefusal, hasCredentialFence } from "../../setup/channel-credential-fence.js";
+import { credentialFenceBlocksAgentStart, credentialFenceBlocksManagedStart, credentialStartupRefusal, hasCredentialFence } from "../../setup/channel-credential-fence.js";
 import { launchdWorkerInfo } from "../../service/launchd/launchd-worker.js";
 import { refuseManagedRuntimeLaunch } from "../../service/managed-runtime/runtime-launch-refusal.js";
 import { ensureStartable } from "../../service/start-preflight.js";
@@ -687,16 +687,23 @@ export async function runBackgroundCommand(
   env: Record<string, string | undefined> = process.env,
   dispatchPlatform: NodeJS.Platform = process.platform,
 ): Promise<number> {
-  if (command === "start" || command === "restart") {
-    const configPath = await canonicalBackgroundConfigPath(process.cwd(), args.configPath);
-    if (command === "restart" ? hasCredentialFence(configPath) : await credentialFenceBlocksAgentStart(configPath)) {
-      process.stderr.write(ui.errorLine(await credentialStartupRefusal(configPath)));
-      return 1;
-    }
-  }
   if (dispatchPlatform === "linux") {
     const { runSystemdAgentCommand } = await import("../../service/systemd/systemd-command.js");
     return await runSystemdAgentCommand(args, command, env);
+  }
+  const deps = defaultBackgroundDeps();
+  const heldByCredentialSetup = (configPath: string, action: "start" | "restart") => credentialFenceBlocksManagedStart(configPath, action, async () => {
+    if (dispatchPlatform !== "darwin") return false;
+    // The presence of a loaded job is enough. Do not probe its process tree.
+    const worker = await launchdWorkerInfo(deps.runner, deriveLaunchdLabel(configPath), deps.getuid(), { probe: async () => undefined });
+    return !worker.loaded && worker.workerPid === undefined;
+  });
+  if (command === "start" || command === "restart") {
+    const configPath = await canonicalBackgroundConfigPath(process.cwd(), args.configPath);
+    if (await heldByCredentialSetup(configPath, command)) {
+      process.stderr.write(ui.errorLine(await credentialStartupRefusal(configPath)));
+      return 1;
+    }
   }
   const guard = requireDarwin(command, dispatchPlatform);
   if (guard !== undefined) {
@@ -762,13 +769,17 @@ export async function runBackgroundCommand(
       return 1;
     }
   }
-  const deps = defaultBackgroundDeps();
-
   if (command === "status") return await statusBackground(target, deps, { json: args.json === true });
   if (command === "logs") return await tailLogs(target, deps, { follow: args.follow, lines: args.lines ?? DEFAULT_LOG_LINES });
   // The explicit owner may supersede a retained hold, but only after its
   // lifecycle command succeeds under the very same per-label ownership.
   const result = await withManagedSettingsLifecycle(target, async (held) => {
+    // Check again under lifecycle ownership: another start or a credential
+    // write may have intervened while preflight captured the durable inputs.
+    if ((command === "start" || command === "restart") && await heldByCredentialSetup(target.configPath, command)) {
+      process.stderr.write(ui.errorLine(await credentialStartupRefusal(target.configPath)));
+      return 1;
+    }
     let record;
     try { record = await readManagedSettingsOperation(target); }
     catch {

@@ -63,6 +63,13 @@ export async function credentialFenceBlocksAgentStart(configPath: string): Promi
   } catch { return true; }
 }
 
+/** A held managed start may only create a worker, never replace one. */
+export async function credentialFenceBlocksManagedStart(configPath: string, command: "start" | "restart", isCold: () => Promise<boolean>): Promise<boolean> {
+  if (!hasCredentialFence(configPath)) return false;
+  if (command === "restart" || await credentialFenceBlocksAgentStart(configPath)) return true;
+  return !await isCold().catch(() => false);
+}
+
 /** This separate lease is held across dotenv + config writes. Config writers
  * can take their own lock under it without re-entering the same lock. */
 export async function withCredentialPublication<T>(configPath: string, operation: () => Promise<T>): Promise<T> {

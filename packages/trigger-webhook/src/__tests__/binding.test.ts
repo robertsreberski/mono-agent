@@ -6,14 +6,16 @@ import { startWebhookAdapter } from "../index.js";
 function socket(address: string | null, port = 49213) {
   const server = Object.assign(new EventEmitter(), { listening: true, address: () => address === null ? null : { address, port }, close: vi.fn((done: () => void) => done()) });
   const before = { writeHead: vi.fn(), end: vi.fn() };
+  const bound = vi.fn();
   const factory = ((request: RequestListener) => Object.assign(server, {
-    listen: (_port: number, _host: string, done: () => void) => {
+    listen: (port: number, host: string, done: () => void) => {
+      bound(port, host);
       request({} as Parameters<RequestListener>[0], before as unknown as Parameters<RequestListener>[1]);
       done();
       return server;
     },
   })) as unknown as typeof createServer;
-  return { server, before, factory };
+  return { server, before, factory, bound };
 }
 
 it("attests the actual automatic socket and does not admit a request before verification", async () => {
@@ -23,6 +25,14 @@ it("attests the actual automatic socket and does not admit a request before veri
   expect(fake.before.writeHead).toHaveBeenCalledWith(503, { Connection: "close" });
   expect(responder).not.toHaveBeenCalled();
   expect(adapter.binding).toEqual({ address: "127.0.0.1", port: 49213, bearerRequired: false });
+  await adapter.stop();
+});
+
+it("normalizes a bracketed IPv6 loopback address at the bind seam", async () => {
+  const fake = socket("::1");
+  const adapter = await startWebhookAdapter({ host: "[::1]", port: 0, responder: { respond: vi.fn() } }, fake.factory);
+  expect(fake.bound).toHaveBeenCalledExactlyOnceWith(0, "::1");
+  expect(adapter.binding).toEqual({ address: "::1", port: 49213, bearerRequired: false });
   await adapter.stop();
 });
 

@@ -73,3 +73,17 @@ it("prints versioned effects before asking for terminal confirmation", async () 
   expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(0);
   expect(f.controller.restoreForOwner).toHaveBeenCalledOnce();
 });
+
+it("prints No limit for a zero Webhook fallback before owner confirmation", async () => {
+  const f = fixture();
+  f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "save-fixture", sourceId: "source-fixture", configPath: "/fictional/config.json", review: {
+    status: "ready", version: 2, effects: [{ code: "webhook-run-limit-changed", channel: "webhook", runLimit: { beforeMs: 1200000, afterMs: 0 } }],
+    receipt: "fictional-preview", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
+  } });
+  f.terminal.confirm.mockResolvedValueOnce("cancel");
+  expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
+  expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("20 min → No limit."));
+  const effectIndex = f.terminal.output.mock.calls.findIndex(([message]) => message.includes("20 min → No limit."));
+  expect(f.terminal.output.mock.invocationCallOrder[effectIndex]).toBeLessThan(f.terminal.confirm.mock.invocationCallOrder[0]!);
+  expect(f.controller.restoreForOwner).not.toHaveBeenCalled();
+});

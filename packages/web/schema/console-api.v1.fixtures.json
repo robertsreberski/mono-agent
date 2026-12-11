@@ -1631,6 +1631,14 @@
               "beforeCount": 100,
               "afterCount": 60
             }
+          },
+          {
+            "code": "webhook-run-limit-changed",
+            "channel": "webhook",
+            "runLimit": {
+              "beforeMs": 1200000,
+              "afterMs": 0
+            }
           }
         ],
         "issues": [],

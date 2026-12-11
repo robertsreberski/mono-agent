@@ -101,3 +101,15 @@ it("exposes listener binding evidence and only bounded listener effect parameter
   expect(() => parseSettingsV2Effects([{ ...effect, port: 65536 }])).toThrow();
   expect(() => parseSettingsV2Effects([{ code: "attachment-budget-changed", channel: "webhook", mb: 0.0000001 }])).toThrow();
 });
+
+it("limits retention parameters to retention effects and allows a zero Webhook run limit", async () => {
+  const { parseSettingsV2Effects } = await import("../index.js");
+  const retention = { beforeMs: 300000, afterMs: 60000, beforeCount: 100, afterCount: 90 };
+  const retentionEffect = { code: "channel-retention-changed", channel: "webhook", retention };
+  const limitEffect = { code: "webhook-run-limit-changed", channel: "webhook", runLimit: { beforeMs: 1200000, afterMs: 0 } };
+  expect(parseSettingsV2Effects([retentionEffect, limitEffect])).toEqual([retentionEffect, limitEffect]);
+  expect(() => parseSettingsV2Effects([{ code: "listener-exposure-changed", channel: "webhook", retention }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...retentionEffect, runLimit: limitEffect.runLimit }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...limitEffect, channel: "openai-api" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ ...limitEffect, runLimit: { ...limitEffect.runLimit, afterMs: 86400001 } }])).toThrow();
+});

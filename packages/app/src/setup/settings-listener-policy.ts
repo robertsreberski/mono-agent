@@ -6,6 +6,8 @@ import { DEFAULT_AGENT_ATTACHMENT_MAX_BYTES, isLoopbackHost, normalizeHostForBin
 import { WEBHOOK_CONFIG_FIELDS, parseWebhookListenerConfig, type WebhookListenerConfig, type WebhookAdapterConfig } from "@mono-agent/trigger-webhook";
 import { lookup } from "./agent-settings-registry.js";
 
+const DEFAULT_WEBHOOK_MAX_RUN_MS = 1_200_000;
+
 type Env = Record<string, string | undefined>;
 export type ListenerConfig = OpenAIApiAdapterConfig | WebhookListenerConfig;
 export type ListenerCredentialPending = SettingsV2ListenerProjection["pending"];
@@ -33,7 +35,7 @@ export function listenerIntent(config: ListenerConfig): SettingsV2ListenerIntent
     return { ...bind, basePath: config.basePath, modelId: config.modelId };
   }
   return { ...bind, defaultMode: (config as WebhookAdapterConfig).listenerDefaultMode ?? config.defaultMode, retentionMs: config.retentionMs, maxStoredRequests: config.maxStoredRequests,
-    maxRunMs: config.maxRunMs ?? 1_200_000, maxAttachmentBytes: config.maxAttachmentBytes ?? DEFAULT_AGENT_ATTACHMENT_MAX_BYTES };
+    maxRunMs: config.maxRunMs ?? DEFAULT_WEBHOOK_MAX_RUN_MS, maxAttachmentBytes: config.maxAttachmentBytes ?? DEFAULT_AGENT_ATTACHMENT_MAX_BYTES };
 }
 
 export function listenerProjection(group: SettingsV2Listener, json: SettingsJson, durable: Env | null, live: Env,
@@ -104,6 +106,8 @@ export function listenerSettingsPolicy(old: SettingsJson, next: SettingsJson, du
     if (after.enabled && oldAuth !== newAuth) emit("listener-auth-changed", { ...bind, before: oldAuth ? "Required" : "Not enforced", after: newAuth ? "Required" : "Not enforced" });
     if (after.enabled && "retentionMs" in after) {
       const previous = before?.enabled && "retentionMs" in before ? before : undefined;
+      const runLimit = { beforeMs: previous?.maxRunMs ?? DEFAULT_WEBHOOK_MAX_RUN_MS, afterMs: after.maxRunMs ?? DEFAULT_WEBHOOK_MAX_RUN_MS };
+      if (runLimit.beforeMs !== runLimit.afterMs) emit("webhook-run-limit-changed", { runLimit });
       const oldBytes = previous?.maxAttachmentBytes ?? DEFAULT_AGENT_ATTACHMENT_MAX_BYTES;
       const bytes = after.maxAttachmentBytes ?? DEFAULT_AGENT_ATTACHMENT_MAX_BYTES;
       if (oldBytes !== bytes) emit("attachment-budget-changed", { mb: bytes / 1_000_000, before: `${oldBytes / 1_000_000} MB`, after: `${bytes / 1_000_000} MB` });

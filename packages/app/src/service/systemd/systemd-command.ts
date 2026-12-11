@@ -19,6 +19,7 @@ import {
   loadDurableBackgroundEnvironment,
 } from "../background/background-snapshot.js";
 import type { ParsedCliArgs } from "../../cli/cli-args.js";
+import { credentialFenceBlocksManagedStart, credentialStartupRefusal } from "../../setup/channel-credential-fence.js";
 import { ensureStartable } from "../start-preflight.js";
 import { hasCompletedManagedStartup } from "../managed-runtime/managed-startup.js";
 import {
@@ -105,6 +106,15 @@ export async function runSystemdAgentCommand(
       (deps.stdout ?? process.stdout).write(`${systemdUnitName(identity)} stopped and removed.\n`);
       return 0;
     }
+    const heldByCredentialSetup = async (command: "start" | "restart") => {
+      if (!await credentialFenceBlocksManagedStart(identity, command, async () => {
+        const service = await inspectSystemd(identity, deps);
+        return service.loadState === "not-found" && service.activeState === "inactive" && service.pid === 0;
+      })) return false;
+      stderr.write(ui.errorLine(await credentialStartupRefusal(identity)));
+      return true;
+    };
+    if ((action === "start" || action === "restart") && await heldByCredentialSetup(action)) return 1;
     if (action === "restart" && args.clearSessions) {
       throw new Error("Linux restart --clear-sessions is not supported yet. No service or conversation state was changed.");
     }
@@ -164,7 +174,8 @@ export async function runSystemdAgentCommand(
       "start", "--foreground", "--config", identity, "--env-file", envFile,
       "--expected-background-snapshot", expectedBackgroundSnapshot,
     ], { ...environment, [SYSTEMD_BACKGROUND_WORKER_ENV]: "1" }) };
-    await withSystemdLock(identity, deps, async () => {
+    const started = await withSystemdLock(identity, deps, async () => {
+      if (await heldByCredentialSetup(action)) return false;
       // The foreground singleton lease is the final guard; fail before installing a unit when a live trace is already present.
       const current = await inspectSystemd(identity, deps);
       const traces = await listTraceSources({ registryDir: target.registryDir, staleAfterMs: target.staleAfterMs });
@@ -174,7 +185,9 @@ export async function runSystemdAgentCommand(
         throw new Error("Another supervisor or foreground worker already runs this config. Stop it explicitly before installing a Mono systemd service.");
       }
       await startSystemd(definition, action === "restart", ready, deps);
+      return true;
     });
+    if (!started) return 1;
     report(identity, await inspectSystemd(identity, deps), true, deps);
     return 0;
   } catch (error) {

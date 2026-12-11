@@ -9711,6 +9711,22 @@
         "mb": {
           "type": "number"
         },
+        "runLimit": {
+          "type": "object",
+          "properties": {
+            "beforeMs": {
+              "type": "number"
+            },
+            "afterMs": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "beforeMs",
+            "afterMs"
+          ],
+          "additionalProperties": false
+        },
         "retention": {
           "type": "object",
           "properties": {
@@ -9783,6 +9799,7 @@
         "channel-audience-changed",
         "channel-context-changed",
         "channel-retention-changed",
+        "webhook-run-limit-changed",
         "listener-exposure-changed",
         "listener-auth-changed",
         "send-scope",

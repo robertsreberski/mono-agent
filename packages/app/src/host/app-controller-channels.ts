@@ -437,7 +437,9 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
           await disposeChannelResponder(controller, driver, disposeResponder, `${reason}:listener-bearer-pending`);
           if (!isCurrentGeneration()) return currentStatus();
           controller.logger?.warn?.(listenerFenceRefusal);
-          return report({ kind: "failed", reason: listenerFenceRefusal }, { state: "refused", reason: "bearer-setup-unfinished" });
+          // A listener-local policy hold must not fail the whole managed
+          // worker's readiness check and make its supervisor roll it back.
+          return report({ kind: "waiting_for_config", reason: listenerFenceRefusal }, { state: "refused", reason: "bearer-setup-unfinished" });
         }
         config = { ...intended, allowNonLoopback: false };
       }

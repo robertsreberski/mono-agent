@@ -226,6 +226,7 @@ export const SETTINGS_V2_EFFECTS = {
   "interaction-starts-run": ["execution", "channels"], "attachment-budget-changed": ["protection", "channels"],
   "channel-allow-all": ["audience", "channels"], "channel-audience-changed": ["audience", "channels"],
   "channel-context-changed": ["audience", "channels"], "channel-retention-changed": ["audience", "channels"],
+  "webhook-run-limit-changed": ["execution", "channels"],
   "listener-exposure-changed": ["protection", "channels"], "listener-auth-changed": ["protection", "channels"], "send-scope": ["audience", "channels"],
   "other-config-restored": ["execution", "settings"],
 } as const;
@@ -244,6 +245,7 @@ export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonl
   readonly channel?: SettingsV2CredentialChannel; readonly names?: readonly string[];
   readonly before?: string; readonly after?: string; readonly label?: "default channel";
   readonly address?: string; readonly port?: number; readonly mb?: number;
+  readonly runLimit?: { readonly beforeMs: number; readonly afterMs: number };
   readonly retention?: { readonly beforeMs: number; readonly afterMs: number; readonly beforeCount: number; readonly afterCount: number };
 }
 export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
@@ -602,20 +604,23 @@ function parseChannelSetup(raw: unknown, group: SettingsV2Channel): SettingsV2Ch
 }
 export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
   const effects = entries(raw, Object.keys(SETTINGS_V2_EFFECTS).length + 8).map((value) => {
-    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention"]);
+    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention", "runLimit"]);
     const code = choice(r.code, Object.keys(SETTINGS_V2_EFFECTS) as SettingsV2EffectCode[]);
     const choices = code === "search-audience" ? searchBackends : code === "fetch-audience" ? fetchProviders : undefined;
     if (r.order !== undefined && choices === undefined) return invalid();
     if (r.strict !== undefined && (code !== "ollama-credential-required" || typeof r.strict !== "boolean")) return invalid();
     const b3 = SETTINGS_V2_EFFECTS[code][1] === "channels";
     if (b3 !== (r.channel !== undefined) || !b3 && [r.names, r.before, r.after, r.label].some((item) => item !== undefined)) return invalid();
-    const listenerCode = code === "listener-exposure-changed" || code === "listener-auth-changed" || code === "channel-retention-changed";
+    const listenerCode = code === "listener-exposure-changed" || code === "listener-auth-changed" || code === "channel-retention-changed" || code === "webhook-run-limit-changed";
     const channel = b3 ? choice(r.channel, code === "channel-activation" || code === "attachment-budget-changed" || listenerCode
       ? SETTINGS_V2_CREDENTIAL_CHANNELS : ["telegram", "slack"] as const) : undefined;
     const listener = channel !== undefined && isSettingsV2Listener(channel);
     if (listenerCode && !listener || (code === "attachment-budget-changed" || code === "channel-retention-changed") && channel === "openai-api") return invalid();
     if ((r.address !== undefined || r.port !== undefined) && code !== "listener-exposure-changed" && code !== "listener-auth-changed") return invalid();
     if (r.retention !== undefined && code !== "channel-retention-changed") return invalid();
+    if ((r.runLimit !== undefined) !== (code === "webhook-run-limit-changed") || r.runLimit !== undefined && channel !== "webhook") return invalid();
+    const runLimit = r.runLimit === undefined ? undefined : object(r.runLimit, ["beforeMs", "afterMs"]);
+    const runLimitMs = (raw: unknown) => { const ms = integer(raw); return ms > 86_400_000 ? invalid() : ms; };
     const retention = r.retention === undefined ? undefined : object(r.retention, ["beforeMs", "afterMs", "beforeCount", "afterCount"]);
     const mb = listener && code === "attachment-budget-changed" ? r.mb : undefined;
     if (mb !== r.mb || listener && code === "attachment-budget-changed" && (typeof mb !== "number" || !Number.isSafeInteger(Math.round(mb * 1_000_000)) || mb !== Math.round(mb * 1_000_000) / 1_000_000 || mb < 0.000001 || mb > 2147.483648)) return invalid();
@@ -641,7 +646,9 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
       ...(r.order === undefined ? {} : { order: chain(r.order, choices!) as SettingsV2WebDestination[] }),
       ...(r.strict === undefined ? {} : { strict: r.strict }),
       ...(r.address === undefined ? {} : { address: listenerAddress(r.address) }), ...(r.port === undefined ? {} : { port: listenerPort(r.port) }),
-      ...(typeof mb === "number" ? { mb } : {}), ...(retention === undefined ? {} : { retention: {
+      ...(typeof mb === "number" ? { mb } : {}),
+      ...(runLimit === undefined ? {} : { runLimit: { beforeMs: runLimitMs(runLimit.beforeMs), afterMs: runLimitMs(runLimit.afterMs) } }),
+      ...(retention === undefined ? {} : { retention: {
         beforeMs: integer(retention.beforeMs, 1), afterMs: integer(retention.afterMs, 1), beforeCount: integer(retention.beforeCount, 1), afterCount: integer(retention.afterCount, 1),
       } }) };
   });
@@ -725,6 +732,7 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "listener-exposure-changed": "Other machines’ access to the listener changes on next start.",
   "listener-auth-changed": "Client bearer requirements change on next start.",
   "channel-retention-changed": "Webhook request status retention changes on next start.",
+  "webhook-run-limit-changed": "The default Webhook run limit changes on next start.",
   "channel-allow-all": "Any chat or channel that finds the bot can talk to the agent. The listed IDs are kept.",
   "channel-audience-changed": "The listed audience or the default destination changes.",
   "channel-context-changed": "Slack thread context sent to the model changes.",

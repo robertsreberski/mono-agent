@@ -302,6 +302,38 @@ it("prints terminal recovery before foreground or background start/restart dispa
   } finally { output.mockRestore(); }
 });
 
+it("fails closed on a corrupt fence before foreground and managed startup, with exact repair guidance", async () => {
+  const { runBackgroundCommand, runStart } = await import("../cli/commands/cli-background-command.js");
+  const { parseCliArgs } = await import("../cli/cli-args.js");
+  const preflight = vi.spyOn(await import("../service/start-preflight.js"), "ensureStartable").mockResolvedValue({ ok: false, code: 2, kind: "missing-config", configPath: "unused" });
+  const workerLease = vi.spyOn(await import("../service/background/background-worker-lease.js"), "acquireBackgroundWorkerLease").mockResolvedValue(undefined);
+  const publication = vi.spyOn(await import("../service/managed-runtime/managed-runtime-publication.js"), "waitForManagedRuntimePublication").mockResolvedValue(undefined);
+  const f = await fixture();
+  const path = fences.credentialFencePath(f.configPath);
+  await fences.withCredentialPublication(f.configPath, () => fences.beginCredentialPublication(f.configPath, f.dotenvPath, "webhook"));
+  await writeFile(path, "{");
+  const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const args = parseCliArgs(["start", "--config", f.configPath]);
+  const cases = [
+    { start: () => runStart({ ...args, foreground: true }, {}, false, false, "darwin"), code: 1 },
+    { start: () => runStart({ ...args, foreground: true }, {}, true, false, "darwin"), code: 0 },
+    { start: () => runStart({ ...args, foreground: true }, {}, false, true, "linux"), code: 0 },
+    { start: () => runBackgroundCommand(args, "start", {}, "darwin"), code: 1 },
+    { start: () => runBackgroundCommand(args, "start", {}, "linux"), code: 1 },
+  ];
+  // Every entry point must report the repair path without reaching lifecycle setup.
+  for (const { start, code } of cases) {
+    log.mockClear();
+    expect(await start()).toBe(code);
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`Token setup could not be verified. Token setup fence: ${path}`));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Back up the unreadable fence and remove only that file."));
+  }
+  expect(preflight).not.toHaveBeenCalled();
+  expect(workerLease).not.toHaveBeenCalled();
+  expect(publication).not.toHaveBeenCalled();
+  expect(await readFile(path, "utf8")).toBe("{");
+});
+
 it("attests relative files from the original start directory when config lives elsewhere", async () => {
   const { beginCredentialPublication, hasCredentialFence, withCredentialPublication } = await import("../setup/channel-credential-fence.js");
   const { runReconcileCredentials } = await import("../cli/commands/cli-reconcile-credentials-command.js");
@@ -407,5 +439,78 @@ it.each([["webhook", "MONO_AGENT_WEBHOOK"], ["openai-api", "MONO_AGENT_OPENAI_AP
     expect(await runBackgroundCommand(parseCliArgs(["restart", "--config", f.configPath]), "restart", {}, "darwin")).toBe(1);
     expect(log).toHaveBeenCalledWith(expect.stringContaining("Bearer setup is unfinished"));
   } finally { log.mockRestore(); }
+  expect(fences.hasCredentialFence(f.configPath)).toBe(true);
+});
+
+const managedFenceCases = (["darwin", "linux"] as const).flatMap((platform) =>
+  (["loaded", "running", "cold", "became-loaded", "unverified"] as const).map((state) => ({ platform, state })));
+
+it.each(managedFenceCases)("$platform managed start with a listener fence and $state state", async ({ platform, state }) => {
+  const { parseCliArgs } = await import("../cli/cli-args.js");
+  const { runBackgroundCommand } = await import("../cli/commands/cli-background-command.js");
+  const f = await fixture();
+  await writeFile(f.dotenvPath, "", { mode: 0o600 });
+  await fences.withCredentialPublication(f.configPath, () => fences.beginCredentialPublication(f.configPath, f.dotenvPath, "webhook"));
+  const args = parseCliArgs(["start", "--config", f.configPath, "--env-file", f.dotenvPath]);
+  const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const preflight = vi.spyOn(await import("../service/start-preflight.js"), "ensureStartable").mockResolvedValue({ ok: true });
+  const snapshots = await import("../service/background/background-snapshot.js");
+  vi.spyOn(snapshots, "captureBackgroundSnapshot").mockResolvedValue({ schema: snapshots.BACKGROUND_SNAPSHOT_SCHEMA,
+    configPath: f.configPath, configFingerprint: "a", dotenvPath: f.dotenvPath, dotenvFingerprint: "b",
+    identityPath: join(f.cwd, "IDENTITY.md"), identityFingerprint: "c", operationalEnvironmentFingerprint: "d" });
+  let locked = false;
+  const release = async () => { locked = false; };
+  const launch = vi.fn(async () => { expect(locked).toBe(true); });
+  const occupied = () => state === "loaded" || state === "running" || locked && state === "became-loaded";
+  const states: boolean[] = [];
+  if (platform === "darwin") {
+    vi.spyOn(await import("../service/launchd/launchd-lifecycle-lock.js"), "acquireFilesystemLifecycleLock").mockImplementation(async () => { locked = true; return release; });
+    vi.spyOn(await import("../service/launchd/managed-settings-operation.js"), "readManagedSettingsOperation").mockResolvedValue(undefined);
+    vi.spyOn(await import("../service/update/managed-clone-guard.js"), "managedCloneLifecycleGuard").mockResolvedValue({ kind: "not-applicable" });
+    const { defaultBackgroundDeps } = await import("../service/background/deps.js");
+    const deps = defaultBackgroundDeps();
+    vi.spyOn(await import("../service/background/deps.js"), "defaultBackgroundDeps").mockReturnValue({ ...deps, runner: async ([cmd, label]) => {
+      expect(cmd).toBe("print"); expect(label).toMatch(/^gui\//u);
+      states.push(locked);
+      if (state === "unverified") return { code: 127, stdout: "", stderr: "unavailable" };
+      if (!occupied()) return { code: 113, stdout: "", stderr: "not loaded" };
+      return { code: 0, stdout: state === "running" ? "worker = {\n\tpid = 1234\n}" : "worker = {\n\tstate = waiting\n}", stderr: "" };
+    } });
+    vi.spyOn(await import("../service/background/background.js"), "startBackground").mockImplementation(async () => { await launch(); return 0; });
+  } else {
+    const systemd = await import("../service/systemd/systemd.js");
+    vi.spyOn(systemd, "withSystemdLock").mockImplementation(async (_id, _deps, start) => {
+      locked = true;
+      try { return await start(); } finally { await release(); }
+    });
+    vi.spyOn(systemd, "readSystemdDefinition").mockResolvedValue(undefined);
+    vi.spyOn(systemd, "startSystemd").mockImplementation(launch);
+    vi.spyOn(await import("@mono-agent/observability"), "listTraceSources").mockResolvedValue({ registryDir: f.cwd, sources: [], warnings: [] });
+    vi.spyOn(systemd, "inspectSystemd").mockImplementation(async () => {
+      states.push(locked);
+      if (state === "unverified") throw new Error("unavailable");
+      return { loadState: occupied() ? "loaded" : "not-found", activeState: state === "running" ? "active" : "inactive",
+        subState: state === "running" ? "running" : "dead", pid: state === "running" ? 1234 : 0,
+        startedAt: "", enabled: false, fragmentPath: "", restart: "", execStart: "", restartPreventExitStatus: "", successExitStatus: "" };
+    });
+  }
+  expect(await runBackgroundCommand(args, "restart", {}, platform)).toBe(1);
+  const restartMessage = log.mock.calls[0]?.[0];
+  expect(restartMessage).toEqual(expect.stringContaining("Bearer setup is unfinished"));
+  expect(states).toEqual([]);
+  log.mockClear();
+  if (state === "cold") {
+    expect(await runBackgroundCommand(args, "start", {}, platform)).toBe(0);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(states.slice(0, 2)).toEqual([false, true]);
+    expect(log).not.toHaveBeenCalled();
+  } else {
+    expect(await runBackgroundCommand(args, "start", {}, platform)).toBe(1);
+    expect(log).toHaveBeenCalledExactlyOnceWith(restartMessage);
+    expect(launch).not.toHaveBeenCalled();
+    expect(states).toEqual(state === "became-loaded" ? [false, true] : [false]);
+    expect(preflight).toHaveBeenCalledTimes(state === "became-loaded" ? 1 : 0);
+  }
   expect(fences.hasCredentialFence(f.configPath)).toBe(true);
 });

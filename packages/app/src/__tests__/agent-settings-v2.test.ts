@@ -1234,6 +1234,16 @@ it("runs the effective listener evaluator in Undo with scope filtering and no de
   await expect(f.save(undo)).rejects.toMatchObject({ code: "agent_settings_conflict" });
 });
 
+it("reviews a zero Webhook watchdog as a changed default run limit in Save and Undo", async () => {
+  const f = await fixture({ webhook: { enabled: true } }, { durable: true });
+  const plan = await f.review({ kind: "edit", basic: [], edits: [{ kind: "set", field: "webhook.maxRunMs", value: 0 }] }, ["webhook"]);
+  expect(plan).toMatchObject({ kind: "ready", changes: [{ field: "webhook.maxRunMs", before: { state: "unset" }, after: { state: "value", value: 0 } }],
+    effects: [{ code: "webhook-run-limit-changed", channel: "webhook", runLimit: { beforeMs: 1200000, afterMs: 0 } }] });
+  await f.save(plan);
+  expect(await f.review({ kind: "undo" }, ["webhook"])).toMatchObject({ kind: "ready",
+    effects: [{ code: "webhook-run-limit-changed", channel: "webhook", runLimit: { beforeMs: 0, afterMs: 1200000 } }] });
+});
+
 it("locks environment-owned listener fields and ignores no-op defaults without blocking keyless loopback", async () => {
   const f = await fixture({ openaiApi: { enabled: true, host: "localhost" } }, { durable: true });
   await writeFile(f.dotenvPath, "MONO_AGENT_OPENAI_API_MODEL_ID=harbor\n", { mode: 0o600 });
@@ -1296,7 +1306,7 @@ it("downgrades a fenced loopback name, refuses that card’s non-loopback bind, 
     return await base.buildResponder(...args);
   } };
   const webhook = syntheticListener("webhook", "127.0.0.1", true), api = syntheticListener("openai-api", "192.0.2.10", true);
-  await expect(startChannel(controller, webhook.driver, "fixture")).resolves.toMatchObject({ kind: "failed", reason: expect.stringContaining("Bearer setup is unfinished") });
+  await expect(startChannel(controller, webhook.driver, "fixture")).resolves.toMatchObject({ kind: "waiting_for_config", reason: expect.stringContaining("Bearer setup is unfinished") });
   expect(webhook.adapterFactory).not.toHaveBeenCalled();
   expect(loadedListener(controller, "webhook").inEffect).toEqual({ state: "refused", reason: "bearer-setup-unfinished" });
   await expect(startChannel(controller, api.driver, "fixture")).resolves.toMatchObject({ kind: "running" });

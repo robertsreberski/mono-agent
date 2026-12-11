@@ -45,3 +45,14 @@ it("shows strict web search and unavailable Check access without promising a fal
   expect(screen.getByText("Check access will stop running for this provider.")).toBeVisible();
   expect(screen.queryByText(/next backend|other backends|may test a different model/i)).toBeNull();
 });
+
+it("names the zero Webhook watchdog No limit in both the Review diff and the effect", () => {
+  render(<>
+    <ExpandedDiff catalog={catalog} change={{ field: "webhook.maxRunMs", before: { state: "unset" }, after: value(0) }} />
+    <SettingsEffects label="Atlas" effects={[{ code: "webhook-run-limit-changed", channel: "webhook", runLimit: { beforeMs: 1200000, afterMs: 0 } }]} />
+  </>);
+  expect(screen.getByText("20 minutes", { selector: ".cap-before" })).toBeVisible();
+  expect(screen.getByText("No limit", { selector: "strong" })).toBeVisible();
+  expect(screen.getByText("The default Webhook run limit changes.")).toBeVisible();
+  expect(screen.getByText(/No limit instead of 20 minutes/iu)).toBeVisible();
+});
