@@ -76,6 +76,7 @@ function createOutputs(root, order = "forward") {
     ["packages/web/package.json", '{"name":"web"}\n'],
     ["packages/web/dist/index.js", "export const server = true;\n"],
     ["packages/web/webapp/dist/index.html", "<!doctype html>\n"],
+    ["packages/web/extension/dist/manifest.json", '{"manifest_version":3}\n'],
     ["extras/example/package.json", '{"name":"extra"}\n'],
     ["extras/example/dist/index.js", "export const extra = true;\n"],
   ];
@@ -220,6 +221,7 @@ describe("deterministic output digest", () => {
       join(first, "packages"),
       join(first, "packages/web"),
       join(first, "packages/web/webapp"),
+      join(first, "packages/web/extension"),
       join(first, "extras"),
     ]) {
       expect(syncedDirectories).toContain(ancestor);

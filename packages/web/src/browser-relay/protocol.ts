@@ -86,6 +86,11 @@ export type RelayFrame =
     readonly type: "handoff"; readonly session: string; readonly handoffId: string;
     readonly reason: string; readonly targetId?: string; readonly expiresAt: string;
   }
+  /**
+   * The conversation was archived or deleted (D2): the extension greys its
+   * group, keeps the tabs, and forgets the group. Sent once per thread.
+   */
+  | { readonly type: "session.ended"; readonly session: string; readonly reason: "archived" | "deleted" }
   /** The request ended (answered here or in the console, timed out, or its turn ended): remove the banner. */
   | { readonly type: "handoff.ended"; readonly session: string; readonly handoffId: string; readonly outcome: BrowserHandoffOutcome }
   /** Sent before the relay closes the socket for a protocol violation. */

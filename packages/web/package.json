@@ -31,12 +31,13 @@
     "assets/console-icons",
     "schema",
     "webapp/dist",
+    "extension/dist",
     "README.md"
   ],
   "scripts": {
-    "build": "pnpm --dir webapp install --frozen-lockfile && pnpm --dir webapp run build && tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.contract.json && pnpm --dir webapp run typecheck:storybook",
-    "test": "pnpm run check:api-contract && vitest run src/__tests__ && pnpm --dir webapp run test",
+    "build": "pnpm --dir webapp install --frozen-lockfile && pnpm --dir webapp run build && tsc -p tsconfig.build.json && node extension/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.contract.json && tsc -p extension/tsconfig.json && pnpm --dir webapp run typecheck:storybook",
+    "test": "pnpm run check:api-contract && vitest run src/__tests__ extension/src && pnpm --dir webapp run test",
     "generate:api-contract": "node scripts/generate-api-contract.mjs",
     "check:api-contract": "node scripts/generate-api-contract.mjs --check",
     "smoke:pdf": "node scripts/smoke-pdf-export.mjs"
@@ -59,12 +60,15 @@
   "devDependencies": {
     "@mono-agent/conversation": "workspace:0.30.1",
     "@mono-agent/turn": "workspace:0.30.1",
+    "@types/chrome": "0.3.10",
     "@types/compression": "^1.8.1",
     "@types/express": "^5.0.2",
     "@types/pdfkit": "0.17.7",
     "@types/web-push": "3.6.4",
     "@types/ws": "^8.18.1",
     "ajv": "^8.20.0",
+    "esbuild": "0.27.7",
+    "happy-dom": "15.11.7",
     "pdfjs-dist": "6.5.438",
     "ts-json-schema-generator": "^2.9.0",
     "undici": "8.12.2"

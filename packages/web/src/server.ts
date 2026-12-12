@@ -83,6 +83,7 @@ import {
   mcpAppProxyContentSecurityPolicy,
 } from "./mcp-app-proxy.js";
 import { browserExtensionOrigins, resolveBrowserExtensionIds } from "./browser-extension.js";
+import { defaultExtensionDir, describeExtensionPackage, extensionPackageZip } from "./browser-extension-package.js";
 import { BrowserRelay } from "./browser-relay/relay.js";
 import { createExtensionUpgradeHandler } from "./browser-relay/upgrade.js";
 import {
@@ -149,6 +150,8 @@ export interface StartWebServerOptions extends CreateWebServiceOptions {
   readonly appearanceStartupMode?: WebConsoleStartupMode;
   readonly appearanceSeed?: Pick<WebConsoleAppearance, "theme" | "name">;
   readonly staticDir?: string;
+  /** The unpacked "mono-agent for Chrome" build to offer; defaults to this package's `extension/dist`. */
+  readonly extensionDir?: string;
   /** Exact additional DNS hostnames accepted at the browser boundary (for example this node's Tailscale DNSName). */
   readonly allowedHosts?: readonly string[];
   /**
@@ -240,6 +243,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   const host = normalizeHostForBind(options.host ?? DEFAULT_WEB_HOST);
   const port = normalizePort(options.port ?? DEFAULT_WEB_PORT);
   const staticDir = options.staticDir ?? defaultStaticDir();
+  const extensionDir = options.extensionDir ?? defaultExtensionDir();
   const theme = options.theme === undefined ? undefined : resolveWebTheme(options.theme);
   const name = options.name === null ? null : resolveWebConsoleName(options.name);
   const hostName = systemHostname().trim() || "localhost";
@@ -267,7 +271,14 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   });
   service.setSharedBrowserOffered(() => browserRelay.extensionSeen);
   const unsubscribeBrowserRelay = service.subscribe((event) => {
-    if (event.threadId !== undefined && (event.type === "turn.changed" || event.type === "thread.changed")) browserRelay.revalidate(event.threadId);
+    if (event.threadId === undefined || (event.type !== "turn.changed" && event.type !== "thread.changed")) return;
+    browserRelay.revalidate(event.threadId);
+    if (event.type !== "thread.changed") return;
+    // D2: an archived or deleted conversation's tab group turns grey and keeps its tabs.
+    const ended = sharedBrowserThreadEnd(event.payload);
+    if (ended === undefined) return;
+    if (ended === "live") browserRelay.threadResumed(event.threadId);
+    else browserRelay.threadEnded(event.threadId, ended);
   });
   // The events above revoke promptly; the sweep catches a turn that ended without one.
   const browserRelaySweep = setInterval(() => browserRelay.revalidate(), BROWSER_RELAY_SWEEP_MS);
@@ -433,6 +444,28 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
 
   app.get("/api/v1/browser/status", (_req, res) => {
     res.status(200).json(browserRelay.status());
+  });
+
+  // D1: the unpacked extension this console was built with, for "Load unpacked".
+  app.get("/api/v1/browser/extension-package", async (_req, res, next) => {
+    try {
+      res.status(200).setHeader("Cache-Control", "no-store").json(await describeExtensionPackage(extensionDir));
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.get("/api/v1/browser/extension-package/download", async (_req, res, next) => {
+    try {
+      const built = await extensionPackageZip(extensionDir);
+      if (built === undefined) throw new WebConsoleError("browser_extension_unavailable", "This console has no mono-agent for Chrome build.", 404);
+      res.status(200)
+        .setHeader("Content-Type", "application/zip")
+        .setHeader("Content-Disposition", `attachment; filename="mono-agent-for-chrome-${built.version.replace(/[^0-9A-Za-z.-]/gu, "")}.zip"`)
+        .setHeader("Cache-Control", "no-store")
+        .send(built.zip);
+    } catch (error) {
+      next(error);
+    }
   });
 
   // The user answers an agent's BrowserHandoff from the console instead of the page banner.
@@ -2872,6 +2905,15 @@ function isMutation(method: string): boolean {
 function normalizePort(value: number): number {
   if (!Number.isInteger(value) || value < 0 || value > 65_535) throw new WebConsoleError("invalid_port", "Web port must be an integer from 0 to 65535.", 400);
   return value;
+}
+
+/** Whether a `thread.changed` payload ends the conversation for shared Chrome, or shows it live again. */
+function sharedBrowserThreadEnd(payload: unknown): "archived" | "deleted" | "live" | undefined {
+  if (typeof payload !== "object" || payload === null) return undefined;
+  if ((payload as { removed?: unknown }).removed === true) return "deleted";
+  const thread = (payload as { thread?: { archivedAt?: unknown } }).thread;
+  if (thread === undefined) return undefined;
+  return typeof thread.archivedAt === "string" ? "archived" : thread.archivedAt === null ? "live" : undefined;
 }
 
 function defaultStaticDir(): string {

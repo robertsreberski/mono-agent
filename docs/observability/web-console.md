@@ -1865,10 +1865,11 @@ Type `/` in an empty composer to open the keyboard-friendly command popover for 
 
 ## Shared Chrome
 
-With the "mono-agent for Chrome" extension connected to this console, a turn
-you type in a web conversation can drive your own Chrome. Each conversation
-gets its own tab group, and the agent's `agent-browser` commands reach it
-through the console.
+With the [mono-agent for Chrome](/observability/chrome-extension/) extension
+connected to this console, a turn you type in a web conversation can drive
+your own Chrome. Each conversation gets its own tab group, and the agent's
+`agent-browser` commands reach it through the console. Install the extension
+from **Settings → Console → Chrome extension**.
 
 The conversation header shows a chip:
 

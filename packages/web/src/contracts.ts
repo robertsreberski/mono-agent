@@ -1283,6 +1283,22 @@ export interface WebBrowserHandoff {
   readonly expiresAt: string;
 }
 
+/**
+ * `GET /api/v1/browser/extension-package`: the unpacked "mono-agent for
+ * Chrome" build this console serves for installing (Settings → Console →
+ * Chrome extension). The download is `GET /api/v1/browser/extension-package/download`.
+ */
+export interface WebBrowserExtensionPackage {
+  /** The pinned extension id the console allows to frame it and to connect. */
+  readonly id: string;
+  /** This console has a build to offer. */
+  readonly available: boolean;
+  /** The build's manifest version; `null` without a build. */
+  readonly version: string | null;
+  /** The build's folder on the console's computer, for Chrome's "Load unpacked"; `null` without a build. */
+  readonly directory: string | null;
+}
+
 /** Shared Chrome ("mono-agent for Chrome") as seen by the console's browser relay. */
 export interface WebBrowserStatus {
   readonly connected: boolean;

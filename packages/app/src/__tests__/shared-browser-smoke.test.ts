@@ -23,16 +23,23 @@ import { createSharedBrowserRuntimeExtension, SHARED_BROWSER_MCP_SERVER_NAME } f
  * through the console's relay. BrowserStatus and BrowserHandoff run over MCP,
  * the handoff is answered through the console API, and cleanup revokes.
  *
- * The extension side is a scripted client that behaves like `chrome.debugger`
- * (the same stand-in as packages/web's relay smoke), not the PR D extension.
+ * The extension side is, by default, a scripted client that behaves like
+ * `chrome.debugger` (the same stand-in as packages/web's relay smoke). With
+ * BROWSER_RELAY_SMOKE_EXTENSION=built it is the real "mono-agent for Chrome"
+ * build (packages/web/extension/dist) loaded unpacked into the same headless
+ * Chromium, pointed at this console through its own storage.
  *
  *   BROWSER_RELAY_SMOKE=1 pnpm --dir packages/app exec vitest run src/__tests__/shared-browser-smoke.test.ts
+ *   BROWSER_RELAY_SMOKE=1 BROWSER_RELAY_SMOKE_EXTENSION=built pnpm --dir packages/app exec vitest run src/__tests__/shared-browser-smoke.test.ts
  *
  * Needs a fresh `pnpm run build`, `agent-browser` on PATH (or AGENT_BROWSER_BIN)
  * and a Chromium (BROWSER_RELAY_SMOKE_CHROME, or Playwright's).
  * BROWSER_RELAY_SMOKE_EVIDENCE=<dir> keeps the step log.
  */
 const enabled = process.env.BROWSER_RELAY_SMOKE === "1";
+const realExtension = process.env.BROWSER_RELAY_SMOKE_EXTENSION === "built"
+  ? new URL("../../../web/extension/dist", import.meta.url).pathname
+  : undefined;
 const { bashToolImpl } = await import(new URL("../../../turn/dist/tools/commands/bash.js", import.meta.url).href) as {
   bashToolImpl: (params: { command: string; timeout_ms?: number }, options: { ctx: unknown }) => Promise<string | { content?: Array<{ text?: string }> }>;
 };
@@ -53,7 +60,7 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
   let site: Server;
   let siteUrl: string;
   let handle: WebServerHandle;
-  let extension: ScriptedExtension;
+  let extension: ScriptedExtension | BuiltExtension;
   const held: ReadableStreamDefaultController<Uint8Array>[] = [];
   const turnBodies: Record<string, unknown>[] = [];
   const log: unknown[] = [];
@@ -72,7 +79,9 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     const profile = join(root, "chrome-profile");
     await mkdir(profile, { recursive: true });
     chrome = spawn(chromeExecutable(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
-      "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "about:blank"], { stdio: "ignore" });
+      "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic",
+      ...(realExtension === undefined ? [] : [`--disable-extensions-except=${realExtension}`, `--load-extension=${realExtension}`]),
+      "about:blank"], { stdio: "ignore" });
     browser = await RealBrowser.connect(profile);
     const staticDir = join(root, "static");
     await mkdir(staticDir, { recursive: true });
@@ -86,7 +95,10 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
       }] as never,
       fetchImpl: operatorFetch(held, turnBodies),
     });
-    extension = await ScriptedExtension.connect(`ws://127.0.0.1:${String(handle.port)}`, browser);
+    extension = realExtension === undefined
+      ? await ScriptedExtension.connect(`ws://127.0.0.1:${String(handle.port)}`, browser)
+      : await BuiltExtension.connect(`http://127.0.0.1:${String(handle.port)}`, browser);
+    log.push({ step: "extension", kind: realExtension === undefined ? "scripted" : "built" });
   }, 60_000);
 
   afterAll(async () => {
@@ -98,7 +110,7 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     if (root !== undefined) await bash(["agent-browser --json close --all"], {}).catch(() => undefined);
     // Daemons finish writing their socket state after `close --all` returns.
     await new Promise((resolve) => setTimeout(resolve, 1_000));
-    extension?.close();
+    await extension?.close();
     for (const stream of held.splice(0)) { try { stream.close(); } catch { /* finished */ } }
     await handle?.stop();
     browser?.close();
@@ -156,7 +168,7 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
 
     expect(await bash([`agent-browser --json open ${siteUrl}/conv-a-page`], environment.values)).toMatchObject({ success: true, data: { title: "fixture convapage" } });
     expect(await bash(["agent-browser --json get title"], environment.values)).toMatchObject({ success: true, data: { title: "fixture convapage" } });
-    expect(extension.tabCount()).toBe(1);
+    expect(await extension.tabCount()).toBe(1);
 
     // D7: a child keeps the endpoint with its own daemon session, in the same group.
     const child = subagentToolEnvironment(environment, 1);
@@ -192,7 +204,7 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     expect(String(revoked.error)).toContain("401");
 
     // Chrome leaves: the next typed turn gets no endpoint and an explicit notice.
-    extension.close();
+    await extension.close();
     await new Promise((resolve) => setTimeout(resolve, 300));
     const away = await shared(await typedTurn("Check the example page again"));
     expect(away.runtimeOptions).not.toHaveProperty("toolEnvironment");
@@ -266,6 +278,65 @@ class RealBrowser {
   close(): void { this.socket.terminate(); }
 }
 
+/**
+ * The built extension in that Chromium, configured the way a user does it:
+ * through its own options page (an extension page with the extension's APIs).
+ */
+class BuiltExtension {
+  private constructor(private readonly browser: RealBrowser, private readonly page: string, private readonly consoleUrl: string) {}
+
+  static async connect(consoleUrl: string, browser: RealBrowser): Promise<BuiltExtension> {
+    const { CHROME_EXTENSION_ID } = await import(new URL("../../../web/dist/browser-extension.js", import.meta.url).href) as { CHROME_EXTENSION_ID: string };
+    const created = await browser.send("Target.createTarget", { url: `chrome-extension://${CHROME_EXTENSION_ID}/options.html` });
+    const attached = await browser.send("Target.attachToTarget", { targetId: String(created.result!.targetId), flatten: true });
+    const extension = new BuiltExtension(browser, String(attached.result!.sessionId), consoleUrl);
+    await extension.setConsoleUrl(consoleUrl);
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      if (((await (await fetch(`${consoleUrl}/api/v1/browser/status`)).json()) as { connected: boolean }).connected) return extension;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error("mono-agent for Chrome did not connect to the console.");
+  }
+
+  /** Tabs in tab groups: the conversation groups' tabs (no other groups exist in this browser). */
+  async tabCount(): Promise<number> {
+    return Number(await this.evaluate("chrome.tabs.query({}).then((tabs) => tabs.filter((tab) => tab.groupId !== -1).length)"));
+  }
+
+  async waitFor(type: "handoff"): Promise<void> {
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      const status = await (await fetch(`${this.consoleUrl}/api/v1/browser/status`)).json() as { handoffs: unknown[] };
+      if (type === "handoff" && status.handoffs.length > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  /** Chrome leaves the console: point the extension at an address nothing listens on. */
+  async close(): Promise<void> {
+    await this.setConsoleUrl("http://127.0.0.1:9").catch(() => undefined);
+  }
+
+  private async setConsoleUrl(url: string): Promise<void> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await this.evaluate(`chrome.storage.local.set({ consoleUrl: ${JSON.stringify(url)} })`);
+        return;
+      } catch (error) {
+        if (attempt >= 100) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+  }
+
+  private async evaluate(expression: string): Promise<unknown> {
+    const response = await this.browser.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, this.page);
+    if (response.error !== undefined) throw new Error(response.error.message);
+    const details = response.result?.exceptionDetails as { exception?: { description?: string }; text?: string } | undefined;
+    if (details !== undefined) throw new Error(details.exception?.description ?? details.text ?? "evaluation failed");
+    return (response.result?.result as { value?: unknown } | undefined)?.value;
+  }
+}
+
 /** `chrome.debugger`-like extension side over real Chromium (as in packages/web's relay smoke). */
 class ScriptedExtension {
   private readonly tabs = new Map<string, { targetId: string; realSession: string; session: string; thread: string }>();
@@ -286,11 +357,11 @@ class ScriptedExtension {
     extension.send({ type: "hello", protocol: 1, extension: { version: "0.0.0-smoke" } });
     return extension;
   }
-  tabCount(): number { return this.tabs.size; }
+  async tabCount(): Promise<number> { return this.tabs.size; }
   async waitFor(type: string): Promise<void> {
     for (let attempt = 0; !this.frames.includes(type) && attempt < 300; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  close(): void { this.socket.close(); }
+  async close(): Promise<void> { this.socket.close(); }
   private send(frame: unknown): void { if (this.socket.readyState === this.socket.OPEN) this.socket.send(JSON.stringify(frame)); }
   private async attached(tab: { targetId: string; session: string; thread: string }): Promise<void> {
     const { result } = await this.browser.send("Target.getTargetInfo", { targetId: tab.targetId });

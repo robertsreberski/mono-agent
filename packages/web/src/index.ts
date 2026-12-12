@@ -130,6 +130,7 @@ export type {
   WebBrowserStatus,
   WebBrowserHandoff,
   WebBrowserHandoffResolution,
+  WebBrowserExtensionPackage,
   WebTypedEvent,
   WebLiveInputReceipt,
   WebSubmissionReceipt,

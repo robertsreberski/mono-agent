@@ -52,7 +52,13 @@ export default defineConfig({
       // observability pages to that list.
       sidebar: [
         { label: 'Getting Started', items: [{ autogenerate: { directory: 'getting-started' } }] },
-        { label: 'Web workspace', items: [{ label: 'Browser console', slug: 'observability/web-console' }] },
+        {
+          label: 'Web workspace',
+          items: [
+            { label: 'Browser console', slug: 'observability/web-console' },
+            { label: 'mono-agent for Chrome', slug: 'observability/chrome-extension' },
+          ],
+        },
         { label: 'Configuration', items: [{ autogenerate: { directory: 'config' } }] },
         { label: 'Runtime & Providers', items: [{ autogenerate: { directory: 'runtime' } }] },
         { label: 'Channels', items: [{ autogenerate: { directory: 'channels' } }] },

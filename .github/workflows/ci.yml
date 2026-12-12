@@ -323,6 +323,49 @@ jobs:
       - name: Test webapp in Chromium
         run: pnpm run test:browser
 
+  extension-browser:
+    name: Extension browser
+    # mono-agent for Chrome end to end: the built extension loaded unpacked into
+    # headless Chromium, the built console and its relay, and the unchanged
+    # agent-browser CLI driving tabs through them. Also PR A's side-panel
+    # embedding regression, which needs the same built server.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install pinned pnpm
+        run: npm install --global pnpm@11.18.0
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the console, its shell and the extension
+        run: pnpm --filter "@mono-agent/web..." run build
+
+      - name: Install Chromium
+        uses: ./.github/actions/install-chromium
+        with:
+          directory: packages/web/webapp
+
+      - name: Install agent-browser
+        # The version the doctor requires (packages/app/src/doctor/web-tools.ts).
+        run: npm install --global agent-browser@0.33.1
+
+      - name: Test the extension and the side panel in Chromium
+        working-directory: packages/web/webapp
+        env:
+          VITE_CHROME_EXTENSION_E2E: "1"
+          VITE_EXTENSION_EMBED_SERVER: "1"
+        run: pnpm run test:browser src/ChromeExtension.browser.test.tsx src/ExtensionEmbed.browser.test.tsx
+
   release-dry-run:
     name: Release dry run
     if: github.event_name == 'pull_request'
@@ -373,6 +416,7 @@ jobs:
       - website
       - marketing
       - webapp-browser
+      - extension-browser
       - release-dry-run
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -387,6 +431,7 @@ jobs:
           WEBSITE_RESULT: ${{ needs.website.result }}
           MARKETING_RESULT: ${{ needs.marketing.result }}
           WEBAPP_BROWSER_RESULT: ${{ needs.webapp-browser.result }}
+          EXTENSION_BROWSER_RESULT: ${{ needs.extension-browser.result }}
           RELEASE_DRY_RUN_RESULT: ${{ needs.release-dry-run.result }}
         run: |
           set -euo pipefail
@@ -399,10 +444,11 @@ jobs:
             echo "- Website: $WEBSITE_RESULT"
             echo "- Marketing: $MARKETING_RESULT"
             echo "- Webapp browser: $WEBAPP_BROWSER_RESULT"
+            echo "- Extension browser: $EXTENSION_BROWSER_RESULT"
             echo "- Release dry run: $RELEASE_DRY_RUN_RESULT"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [[ "$VERIFY_RESULT" != "success" || "$CHECKS_AND_PACKAGING_RESULT" != "success" || "$MACOS_LAUNCHER_RESULT" != "success" || "$WEBSITE_RESULT" != "success" || "$MARKETING_RESULT" != "success" || "$WEBAPP_BROWSER_RESULT" != "success" ]]; then
+          if [[ "$VERIFY_RESULT" != "success" || "$CHECKS_AND_PACKAGING_RESULT" != "success" || "$MACOS_LAUNCHER_RESULT" != "success" || "$WEBSITE_RESULT" != "success" || "$MARKETING_RESULT" != "success" || "$WEBAPP_BROWSER_RESULT" != "success" || "$EXTENSION_BROWSER_RESULT" != "success" ]]; then
             echo "CI VERDICT: FAILED"
             exit 1
           fi

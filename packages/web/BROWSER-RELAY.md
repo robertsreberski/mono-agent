@@ -59,6 +59,7 @@ Relay to extension:
 | `{ type: "activity", session, targetId, kind, method, x?, y? }` | An agent command is about to act on the tab: `kind` is `input` or `navigation`, with the pointer position for mouse and touch input. Drives the overlay and the take-over detector. |
 | `{ type: "handoff", session, handoffId, reason, targetId?, expiresAt }` | An agent needs the user (BrowserHandoff): show a banner with `reason` and Done / Cancel, on `targetId` when given (activate that tab), until `expiresAt`. Re-sent for every waiting request when the extension reconnects. |
 | `{ type: "handoff.ended", session, handoffId, outcome }` | Remove the banner: answered here or in the console (`done`, `cancelled`), `timeout`, or `ended` (its turn ended or the agent stopped waiting). |
+| `{ type: "session.ended", session, reason }` | The conversation was archived or deleted (`reason`): grey its group, keep the tabs, release their debuggers and forget the group (D2). Sent once per conversation; one that ended while the extension was away is reported on its next connection. |
 | `{ type: "error", error: { code, message } }` | Sent before the relay closes the socket for a protocol violation. |
 
 `session` is the console thread id (1 to 128 characters of `A-Z a-z 0-9 . _ : -`).
@@ -175,6 +176,41 @@ contains only the conversation's tab group, with flat sessions.
     new turn.
 - Popups opened by an agent's page are announced at once, so the agent
   follows them, as Chrome does.
+
+## The extension's side
+
+`packages/web/extension` implements the protocol above. Choices the relay
+relies on:
+
+- **Sessions and tabs.** Each tab in a conversation's group is the flat CDP
+  session `tab-<chrome tab id>`, announced with `Target.attachedToTarget` once
+  the relay sent `Target.setAutoAttach`. Announcing does not attach
+  `chrome.debugger`; the first command that needs the tab does, and the
+  debugger detaches after 60 s without commands (D8). After any detach, the
+  next command attaches again and first replays the agent's `*.enable`,
+  `Target.setAutoAttach` and emulation commands; the tab's child sessions are
+  reported detached (R2). `Target.getTargetInfo` on a tab session is answered
+  from `chrome.tabs` without attaching.
+- **Origins.** A tab the user drags in is `tabOrigin: "user"` and names no
+  opener. A tab Chrome adds to the group within a second of the agent's page
+  opening it is `"agent"` and names its opener.
+- **Groups.** The group is created with the first tab, titled and coloured
+  from `session.open` (the first colour no other group uses when `color` is
+  absent). It turns grey while the console is away and gets its colour back on
+  `welcome`. After a browser restart, a stored conversation re-associates with
+  the one group that has its exact title.
+- **Take-over.** The worker opens an "agent input" window from just before
+  each agent `Input.*` command until 400 ms after its answer. Trusted pointer,
+  key, wheel or touch input the page reports outside such a window sends
+  `takeover` with `active: true`, repeated every 5 s while it continues;
+  "Hand back" or 30 s without input sends `active: false`.
+- **Overlay.** A closed shadow root on an element of its own, never an iframe:
+  `chrome.debugger` detaches from a page that contains an extension frame (R3).
+- **Keep-alive.** A `ping` every 15 s while connected, and a 30 s
+  `chrome.alarms` alarm that reconnects a worker Chrome stopped (R9).
+
+The console serves the build at `GET /api/v1/browser/extension-package`
+(description) and `GET /api/v1/browser/extension-package/download` (zip).
 
 ## Status
 

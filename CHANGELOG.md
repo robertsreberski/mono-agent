@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Ship "mono-agent for Chrome", the Chrome extension for the web console.
+  Install it from Settings → Console → Chrome extension (download the zip or
+  use the folder shown, then "Load unpacked"). It opens the console in
+  Chrome's side panel, gives each web conversation's agent its own tab group
+  (`mono · <title>`, in the project's colour), and shows a frame, the agent's
+  pointer and a "Take over" button while the agent works in a tab. Clicking or
+  typing in that tab pauses the agent until you press "Hand back" or stop for
+  30 seconds; an agent's request for help appears as a "needs you" banner with
+  Done and Cancel. Drag a tab into a group to share it with that conversation.
+  Alt/Option-click any element (or use "Pick element" in the panel) to add its
+  screenshot and a note with its selector, text and HTML to your message.
+  Archiving a conversation greys its group and keeps the tabs. The extension
+  lets go of a tab a minute after the agent's last command, so Chrome's
+  "started debugging" bar only shows while an agent works.
+
 - Let web-console turns drive your own Chrome through "mono-agent for
   Chrome". Once the extension has connected, a turn you type gets
   `AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION` for `Bash` and `Exec`, so

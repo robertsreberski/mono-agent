@@ -1,0 +1,76 @@
+import type { ExtensionHost } from "./host.js";
+import {
+  KEEPALIVE_ALARM, KEEPALIVE_PERIOD_MINUTES, SIDE_PANEL_PORT, STORAGE_CONSOLE_URL,
+  type ContentToWorker, type OptionsToWorker,
+} from "./shared.js";
+
+/** Wire Chrome's events to the host. Called once, synchronously, at the top of the worker. */
+export function registerListeners(host: ExtensionHost): void {
+  const start = (): void => {
+    void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: KEEPALIVE_PERIOD_MINUTES });
+    void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
+    void host.ready.then(() => host.connection.ensure());
+  };
+
+  chrome.runtime.onInstalled.addListener(() => {
+    start();
+    // Tabs that were open before the install have no content script yet.
+    void chrome.tabs.query({ url: ["http://*/*", "https://*/*"] }).then((tabs) => {
+      for (const tab of tabs) {
+        if (tab.id !== undefined) void chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => undefined);
+      }
+    });
+  });
+  chrome.runtime.onStartup.addListener(start);
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === KEEPALIVE_ALARM) void host.ready.then(() => host.connection.ensure());
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && STORAGE_CONSOLE_URL in changes) void host.ready.then(() => host.connection.restart());
+  });
+
+  chrome.debugger.onEvent.addListener((source, method, params) => {
+    void host.ready.then(() => host.onDebuggerEvent(source, method, params as Record<string, unknown> | undefined));
+  });
+  chrome.debugger.onDetach.addListener((source, reason) => {
+    void host.ready.then(() => host.onDebuggerDetach(source, reason));
+  });
+  chrome.tabs.onUpdated.addListener((tabId, change) => {
+    if (change.groupId !== undefined) void host.ready.then(() => host.onTabGroupChanged(tabId, change.groupId!));
+  });
+  chrome.tabs.onCreated.addListener((tab) => {
+    void host.ready.then(() => host.onTabCreated(tab));
+  });
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    void host.ready.then(() => host.onTabRemoved(tabId));
+  });
+  chrome.tabGroups.onRemoved.addListener((group) => {
+    void host.ready.then(() => host.onGroupRemoved(group.id));
+  });
+
+  chrome.runtime.onConnect.addListener((port) => {
+    const sender = port.sender;
+    // Only the extension's own side panel page (also when opened as a tab).
+    if (port.name !== SIDE_PANEL_PORT || sender?.id !== chrome.runtime.id || !(sender.url ?? "").startsWith(chrome.runtime.getURL(""))) return;
+    void host.ready.then(() => {
+      host.onPanelConnected(port);
+      void host.connection.ensure();
+    });
+  });
+
+  chrome.runtime.onMessage.addListener((message: ContentToWorker | OptionsToWorker, sender, respond) => {
+    if (sender.id !== chrome.runtime.id) return false;
+    if (message.type === "options.status") {
+      respond(host.connectionState());
+      return false;
+    }
+    if (message.type === "options.reconnect") {
+      void host.ready.then(() => host.connection.restart()).then(() => respond(host.connectionState()));
+      return true;
+    }
+    void host.ready.then(() => host.onContentMessage(message, sender)).then(respond, () => respond(undefined));
+    return true;
+  });
+
+  start();
+}

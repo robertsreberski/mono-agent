@@ -382,7 +382,9 @@ function outputRoots(repo) {
     }
   }
 
-  for (const required of [join(repo, "packages", "web", "webapp", "dist")]) {
+  // Nested build outputs of @mono-agent/web: the console shell and the
+  // "mono-agent for Chrome" extension the console serves.
+  for (const required of [join(repo, "packages", "web", "webapp", "dist"), join(repo, "packages", "web", "extension", "dist")]) {
     assertDirectory(required);
     roots.add(required);
   }

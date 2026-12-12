@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1f1f1f;
+  --muted: #5f6368;
+  --line: #e3e3e3;
+  --accent: #1a73e8;
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1f1f1f; --fg: #e8eaed; --muted: #9aa0a6; --line: #3c4043; --accent: #8ab4f8; }
+}
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
+body { display: flex; flex-direction: column; }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex: none; }
+.connection { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); min-width: 0; flex: 1 1 auto; }
+.connection span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connection i { width: 8px; height: 8px; border-radius: 50%; background: #9aa0a6; flex: none; }
+.connection[data-status="connected"] i { background: #1e8e3e; }
+.connection[data-status="disconnected"] i { background: #d93025; }
+button { font: inherit; cursor: pointer; border-radius: 999px; padding: 5px 12px; border: 1px solid var(--line); background: transparent; color: var(--fg); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pick { flex: none; white-space: nowrap; }
+.pick[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.stage { position: relative; flex: 1; min-height: 0; }
+iframe { border: 0; width: 100%; height: 100%; display: block; }
+.fallback { position: absolute; inset: 0; padding: 24px; background: var(--bg); display: flex; flex-direction: column; gap: 10px; }
+.fallback h1 { font-size: 16px; margin: 0; }
+.fallback p { margin: 0; color: var(--muted); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* Pick feedback stays in the bar: nothing may cover the framed console (its Send button sits at the bottom). */
+.status { flex: 0 0 auto; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.status[data-kind="error"] { color: #d93025; }
+@media (prefers-color-scheme: dark) { .status[data-kind="error"] { color: #f28b82; } }
+form { display: grid; gap: 10px; max-width: 520px; padding: 20px; }
+label { display: grid; gap: 4px; font-weight: 600; }
+input { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
+.hint { color: var(--muted); font-weight: 400; }
+.warning { color: #b3261e; }
