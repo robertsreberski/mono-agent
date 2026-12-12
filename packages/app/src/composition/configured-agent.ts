@@ -327,10 +327,17 @@ async function createConfiguredConversationHarnessInternal(
       ?? (() => configuredRoutesOnlyPiNative(config, model).ok),
   });
   const toolOutputArtifactRoot = resolvePath(config.artifacts.dir, "tool-output");
-  const runtimeOptionsForRequest = createToolOutputArtifactsRuntimeExtension(
+  const protectedRequest = createToolOutputArtifactsRuntimeExtension(
     processJobsRuntimeOptionsForRequest,
     toolOutputArtifactRoot,
   );
+  const browser = internalHooks.browserExtension;
+  const runtimeOptionsForRequest = browser === undefined ? protectedRequest : async (input: Parameters<typeof protectedRequest>[0]) => {
+    const result = await protectedRequest(input);
+    // Compose with the already prepared result so that even a refused browser
+    // dispatch settles every acquired resource, including the generation lease.
+    return composeRuntimeOptionExtensions([() => result, () => browser(input, result)])!(input);
+  };
   const subagents = buildSubagentsOptions(config, subagentDeps);
   const runtimeOptions = mergeStaticRuntimeOptions(
     runtimeOptionsForLocalProvider(model, config.providers?.local),

@@ -203,6 +203,11 @@ confirm exit, the probe retains its socket lifetime and waits for observed group
 absence without further signals. Only then may the caller clean up and release
 its lease. Windows probes fail closed.
 
+Shared browser request values (`AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION`)
+belong to the foreground owner turn only. Bash and Exec remove them before
+preparing a background job; Agent removes them before passing the remaining
+request environment to a child.
+
 Create one runtime for a host, parse a model reference, and run a turn:
 
 ```js

@@ -66,7 +66,7 @@ export async function execToolRun(
   const maxChars = positiveInteger(max_output_chars, DEFAULT_MAX_BASH_OUTPUT_CHARS);
   let prepared;
   try {
-    const requestEnvironment = requestToolProcessEnvironment(resolvedCtx);
+    const requestEnvironment = requestToolProcessEnvironment(resolvedCtx, undefined, background === true);
     prepared = await sandbox.prepareCommand({
       policy,
       engine: sandboxEngine ?? resolvedCtx.sandboxEngine ?? undefined,

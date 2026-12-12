@@ -1,3 +1,4 @@
+import { browserIntentFor } from "../browser-intent.js";
 import { browserReadinessFor } from "../browser-readiness.js";
 import type { TuiChannelOverrides } from "../types.js";
 import { currentProcessJobWakeRecovery } from "../../process-jobs/process-jobs-context.js";
@@ -548,9 +549,11 @@ export function createTuiChannelDriver(
       let revoked: Promise<void> | undefined;
       const revokePreview = () => revoked ??= Promise.all([...previewLeases].map(release => release())).then(() => { previewLeases.clear(); });
       const workspacePath = await canonicalPath(input.coreConfig.runtime.workspace);
+      const browserIntent = browserIntentFor(input.responder, input.sourceId);
       const browserReadiness = browserReadinessFor(input.responder, input.sourceId);
       const adapter = await adapterFactory({
         ...(browserReadiness === undefined ? {} : { browserReadiness }),
+        ...(browserIntent === undefined ? {} : { browserIntent }),
         host: input.config.host,
         port: input.config.port,
         basePath: input.config.basePath,

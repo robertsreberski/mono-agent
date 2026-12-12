@@ -117,6 +117,15 @@ describe("browser prerequisites", () => {
     expect((await check.check(signal)).cli.state).toBe("failed");
     expect(existsSync(join(workspace, "marker"))).toBe(false);
   });
+  it("retains trusted cleanup authority when the turn is cancelled", async () => {
+    await script('echo "$@" > close.log');
+    const turn = new AbortController();
+    const cli = await resolveBrowserCommand({ command, workspace }, turn.signal);
+    const session = await BrowserCliSession.create("isolated", cli!);
+    turn.abort();
+    await session.close();
+    expect(await readFile(join(workspace, "close.log"), "utf8")).toMatch(/ close\n$/u);
+  });
   it("rechecks earlier PATH misses during preparation and before typed launches", async () => {
     const first = join(workspace, "first");
     await mkdir(first);

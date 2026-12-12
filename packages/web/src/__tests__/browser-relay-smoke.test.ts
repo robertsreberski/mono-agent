@@ -167,7 +167,7 @@ describe.skipIf(!enabled)("browser relay smoke with unchanged agent-browser and 
     const gone = await run("A after the extension disconnected", envA, ["get", "title"]);
     expect(gone.json?.success).toBe(false);
     expect(gone.json?.error).toContain("Shared Chrome is not connected");
-    expect(gone.json?.error).toContain("env -u AGENT_BROWSER_CDP");
+    expect(gone.json?.error).toContain("Do not switch browsers");
   }, 180_000);
 
   async function liveTurn(server: WebServerHandle, text: string): Promise<{ threadId: string; endpoint: string; finish: () => void }> {

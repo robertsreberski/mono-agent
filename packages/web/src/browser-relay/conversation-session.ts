@@ -105,8 +105,7 @@ export interface ConversationSessionOptions {
 }
 
 export const SHARED_CHROME_DISCONNECTED = "Shared Chrome is not connected (mono-agent for Chrome is not running or lost its connection to the console). "
-  + "Ask the user to reopen Chrome, or explicitly switch to an isolated browser without the user's logins: "
-  + "env -u AGENT_BROWSER_CDP agent-browser --session \"$AGENT_BROWSER_SESSION-headless\" <command>";
+  + "Stop browsing and ask the user to reconnect Chrome. Do not switch browsers.";
 export const SHARED_CHROME_USER_DRIVING = "The user is driving this tab in shared Chrome: agent input and navigation on it are paused "
   + "until the user hands it back or stops for 30 s. Reads such as snapshot and screenshot still work; wait, or ask the user.";
 export const SHARED_CHROME_TABS_CHANGED = "Shared Chrome tabs changed (the user shared a tab with this conversation); reconnect to refresh the tab list.";

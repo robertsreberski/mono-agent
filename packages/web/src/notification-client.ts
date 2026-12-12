@@ -1,3 +1,4 @@
+import type { BrowserTurnScope } from "@mono-agent/channel-operator/client";
 import { AGENT_LOGO_FORMATS, agentLogoUrl } from "./agent-logo.js";
 import { type ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
 import { constants as fsConstants } from "node:fs";
@@ -316,6 +317,16 @@ export async function createWebAgentLogoClient(
   };
 }
 
+/** Owner-only, one-shot admission followed by a final live binding check.
+ * No tab or CDP capability, including for isolated mode. Old owners refuse. */
+export async function confirmWebBrowserTurn(scope: BrowserTurnScope, phase: "claim" | "bind", options: DeliverWebNotificationOptions = {}): Promise<void> {
+  const reply = await ownerPost("/internal/v2/browser/admission", { ...scope, phase }, options);
+  if (reply.version !== 1 || reply.status !== "confirmed" || reply.mode !== scope.mode || reply.phase !== phase
+    || reply.dispatchId !== scope.dispatchId || Object.keys(reply).length !== 5) {
+    throw new WebConsoleError("browser_turn_refused", "Browser admission was not confirmed.", 409);
+  }
+}
+
 /** How a BrowserHandoff request ended. */
 export type WebBrowserHandoffOutcome = "done" | "cancelled" | "timeout" | "ended";
 
@@ -349,12 +360,18 @@ export async function createWebSharedBrowserClient(
     readonly sourceId: string; readonly threadId: string; readonly turnId: string;
     /** `tool`: the typed Browser tool's own capability, separate from the turn's commands (`commands`, the default). */
     readonly client?: "commands" | "tool";
+    readonly admission?: BrowserTurnScope;
   },
   options: DeliverWebNotificationOptions = {},
 ): Promise<WebSharedBrowserConnection> {
-  const issued = await ownerPost("/internal/v1/browser/turns", {
+  const admission = scope.admission;
+  if (admission && (admission.mode !== "shared" || admission.threadId !== scope.threadId || admission.turnId !== scope.turnId || admission.sourceId !== scope.sourceId)) {
+    throw new WebConsoleError("browser_turn_refused", "Browser dispatch does not match.", 409);
+  }
+  const issued = await ownerPost(admission ? "/internal/v2/browser/turns" : "/internal/v1/browser/turns", {
+    ...(admission ?? {}),
     sourceId: scope.sourceId, threadId: scope.threadId, turnId: scope.turnId,
-    ...(scope.client === "tool" ? { client: "tool" } : {}),
+    ...(admission ? { client: scope.client ?? "commands" } : scope.client === "tool" ? { client: "tool" } : {}),
   }, options);
   if (issued.status === "unavailable") {
     return { status: "unavailable", reason: typeof issued.reason === "string" && /^[a-z_]{1,64}$/u.test(issued.reason) ? issued.reason : "shared_browser_unavailable" };

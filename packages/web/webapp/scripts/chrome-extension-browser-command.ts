@@ -1012,7 +1012,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       download: { available: pkg.available && pkg.id === ID, zipId: chromeExtensionIdFromManifestKey(zipManifest.key), files: unpacked.names.map((name) => name.replace("mono-agent-for-chrome/", "")).sort() },
       connectChrome,
       disconnect: {
-        agentError: !gone.ok && gone.error.includes("Shared Chrome is not connected") && gone.error.includes("env -u AGENT_BROWSER_CDP"),
+        agentError: !gone.ok && gone.error.includes("Shared Chrome is not connected") && gone.error.includes("Do not switch browsers"),
         mint: second.minted.status, reconnected,
       },
       archived: { color: archived.color, tabsKept: archived.tabs === 2 },

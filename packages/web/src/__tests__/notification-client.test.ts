@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 
-import { deliverWebNotification, createWebAgentLogoClient, createWebConsoleToolClient } from "../notification-client.js";
+import { confirmWebBrowserTurn, createWebSharedBrowserClient, deliverWebNotification, createWebAgentLogoClient, createWebConsoleToolClient } from "../notification-client.js";
 import { prepareWebStatePaths } from "../state-paths.js";
 import { fakeProcessJob, temporaryRoot } from "./helpers.js";
 
@@ -29,6 +29,31 @@ async function writeIngressRecord(stateDir: string, overrides: Record<string, un
   }), { mode: 0o600 });
   return paths.notificationIngress;
 }
+
+it("uses only owner v2 browser admission and mint paths, refuses malformed confirmation and never mints for isolated", async () => {
+  const base = await temporaryRoot(); cleanup.push(base);
+  const stateDir = join(base, "state"); await writeIngressRecord(stateDir);
+  const scope = { version: 1, mode: "isolated", sourceId: "agent-one", threadId: "thread-one", turnId: "turn-one", userMessageId: "message-one",
+    instance: "generation-one", dispatchId: "D".repeat(43) } as const;
+  const answer = { version: 1, mode: "isolated", dispatchId: scope.dispatchId, status: "confirmed", phase: "claim" };
+  const fetchImpl = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json(answer));
+  const options = { stateDir, fetchImpl: fetchImpl as typeof fetch };
+  await confirmWebBrowserTurn(scope, "claim", options);
+  expect(fetchImpl).toHaveBeenCalledWith("http://127.0.0.1:45124/internal/v2/browser/admission", expect.objectContaining({
+    headers: expect.objectContaining({ authorization: `Bearer ${"a".repeat(43)}` }), body: JSON.stringify({ ...scope, phase: "claim" }), redirect: "error",
+  }));
+  await expect(createWebSharedBrowserClient({ ...scope, admission: scope }, options)).rejects.toMatchObject({ code: "browser_turn_refused" });
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  for (const patch of [{ phase: "bind" }, { mode: "shared" }, { version: 2 }, { dispatchId: "other" }, { endpoint: "private" }]) {
+    fetchImpl.mockResolvedValueOnce(Response.json({ ...answer, ...patch }));
+    await expect(confirmWebBrowserTurn(scope, "claim", options)).rejects.toMatchObject({ code: "browser_turn_refused" });
+  }
+  fetchImpl.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await expect(createWebSharedBrowserClient({ ...scope, admission: { ...scope, mode: "shared" } }, options)).rejects.toThrow();
+  expect(fetchImpl.mock.calls.at(-1)?.[0]).toBe("http://127.0.0.1:45124/internal/v2/browser/turns");
+  expect(JSON.parse(String(fetchImpl.mock.calls.at(-1)?.[1]?.body))).toEqual({ ...scope, mode: "shared", client: "commands" });
+  expect(fetchImpl).toHaveBeenCalledTimes(7);
+});
 
 describe("deliverWebNotification", () => {
   it("distinguishes a pre-acceptance job validation refusal from other HTTP failures", async () => {

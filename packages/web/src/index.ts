@@ -25,6 +25,7 @@ export {
   createWebConsoleToolClient,
   createWebAgentLogoClient,
   createWebSharedBrowserClient,
+  confirmWebBrowserTurn,
   deliverWebNotification,
   markWebExternalConversationGone,
   resolveWebExternalProjectDestination,

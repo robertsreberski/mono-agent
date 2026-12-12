@@ -39,7 +39,7 @@ export const BROWSER_INPUT_SCHEMA = z.object({
     + "click/check/uncheck: a ref. fill (replace) / type (append): text into a ref. select: option values of a ref. press: a key such as Enter or Control+a. scroll: up/down/left/right.",
   ),
   browser: z.enum(["shared", "isolated"]).optional().describe(
-    "shared (default while the user's Chrome is connected): this conversation's tab group in the user's own Chrome, with their logins. isolated: a fresh browser without the user's logins that closes when this turn ends; use only when shared Chrome is unavailable or explicitly not wanted, and say so.",
+    "Must match the authorized turn. Shared Chrome is the default. For an isolated turn always set browser to isolated.",
   ),
   url: z.string().max(2048).optional().describe("http(s) URL for open, tab_new."),
   ref: z.string().max(8).optional().describe("Element ref from your latest snapshot, such as @e3."),
@@ -235,7 +235,8 @@ export interface BrowserStepResult {
 
 /** Plain-text explanations for the error codes the tool returns (model-facing). */
 export const BROWSER_ERROR_TEXT: Readonly<Record<string, string>> = {
-  shared_chrome_unavailable: "Shared Chrome is not available for this turn. Tell the user; use browser: \"isolated\" only when a browser without their logins will do.",
+  browser_mode_mismatch: "That browser is not authorized for this turn. Do not switch browsers.",
+  shared_chrome_unavailable: "Shared Chrome is not available for this turn. Stop browsing and tell the user.",
   shared_chrome_disconnected: "The user's Chrome disconnected from the console. Stop browsing and tell the user.",
   shared_browser_revoked: "This turn's access to shared Chrome has ended.",
   user_driving: "The user is driving this tab. Wait, or call BrowserHandoff when you need them; never work around it.",

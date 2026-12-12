@@ -98,6 +98,31 @@ contains only the conversation's tab group, with flat sessions.
 
 ## Agent endpoint
 
+The app's [positive operator dispatch](../channel-operator/README.md) requires
+**separate owner verification**. The client contract below is staged: the
+console does not yet send positive turns or implement these v2 routes. An old
+owner, a missing route or a failed verification must stop admission, never
+retry on v1. The schema-1 hint below is ignored by the new app.
+
+- `confirmWebBrowserTurn` sends `POST /internal/v2/browser/admission` to the
+  private loopback ingress with the existing owner bearer. The body is
+  `{ version: 1, sourceId, instance, threadId, turnId, userMessageId, mode,
+  dispatchId, phase }`. The owner must match the immutable, live typed turn,
+  current operator and connection generations and exact mode. A `claim`
+  consumes the dispatch once; `bind` rechecks it after preparation before
+  inference. The only success is `{ version: 1, status: "confirmed", mode,
+  dispatchId, phase }` matching the request. This is the entire isolated
+  exchange; it returns no endpoint or tab information.
+- Shared only: between claim and bind, `createWebSharedBrowserClient` with
+  `admission` uses `POST /internal/v2/browser/turns` with the same scope,
+  replacing `phase` with an explicit `client` (`commands` or `tool`). Each
+  mint must revalidate the claim and live Chrome generation. Each returns a
+  distinct grant in the existing connected format. Normal socket, status,
+  handoff and revoke paths remain unchanged. Revoke partial grants on failure
+  and all grants when the owning turn ends. Never persist a dispatch or grant.
+
+Legacy console behavior (not a fallback for positive dispatch):
+
 - Owner discovery mints a capability with `POST /internal/v1/browser/turns`
   on the loopback ingress, authorized by the ingress token, with body
   `{ sourceId, threadId, turnId, client? }`. `client` is `commands` (the
@@ -164,9 +189,8 @@ contains only the conversation's tab group, with flat sessions.
   - browser-state methods on a tab: the cookie-writing and clear-data family,
     `Browser.*`, `SystemInfo.*`, and the permission methods.
 - Chrome absent or disconnected mid-turn: every command, including in-flight
-  ones, fails with an error that names the explicit fallback
-  (`env -u AGENT_BROWSER_CDP agent-browser --session "$AGENT_BROWSER_SESSION-headless" …`).
-  The relay never switches to a headless browser silently.
+  ones, fails explicitly. Stop browsing and ask the user to reconnect.
+  A different mode needs a separately authorized turn.
 - User take-over (decision D4): while a tab is taken over, the relay fails
   agent `Input.*`, navigation (`Page.navigate`, `Page.reload`, history,
   `Page.close`, dialogs, file inputs) and `Target.closeTarget` on it until the

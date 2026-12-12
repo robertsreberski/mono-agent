@@ -1426,7 +1426,12 @@ endpoint generation, projecting only policy, sandbox and CLI facts. A passing
 check expires after a minute or when the target or connection changes. No
 relay capability is issued. See the [operator setup guide](https://docs.mono-agent.dev/observability/chrome-extension/).
 
-Agents never reach that socket. Once the extension has connected, every turn
+Agents never reach that socket. The following is the legacy console path.
+New agents ignore schema-1 browser hints; the [new verification client](./BROWSER-RELAY.md#agent-endpoint)
+requires a matching console-side dispatch and owner implementation, not yet
+enabled. Ordinary chat does not depend on these checks.
+
+Once the extension has connected, every turn
 the owner types into an ordinary web conversation is dispatched with
 `metadata.web.sharedBrowser: { schema: 1 }`. Cron and webhook threads,
 scheduled wakes and process-job follow-ups never are. For such a live turn,
@@ -1447,9 +1452,8 @@ minutes it times out.
 
 The relay answers the browser-level `Target.*` discovery that
 `chrome.debugger` cannot. It refuses browser-wide and browser-state methods
-explicitly, and fails every command with a message naming the explicit
-isolated-browser fallback when Chrome is absent or disconnects mid-turn. It
-never switches to a headless browser silently.
+explicitly, and fails every command when Chrome is absent or disconnects
+mid-turn. Stop browsing and reconnect; there is no implicit fallback.
 
 While the user drives a tab, it pauses agent input and navigation there (reads
 continue) until the user hands the tab back or stops for 30 s. A tab the user
@@ -2172,6 +2176,7 @@ WebWakeSchedule
 WebWakeScheduleDefinition
 beginWebExternalTurn
 compactWebState
+confirmWebBrowserTurn
 createWebAgentLogoClient
 createWebConsoleToolClient
 createWebSharedBrowserClient

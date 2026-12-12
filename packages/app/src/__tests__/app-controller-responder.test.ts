@@ -1,3 +1,5 @@
+import { trustedTestScratch } from "./trusted-test-scratch.js";
+import { browserIntentFor, browserTurnOperator } from "../channels/browser-intent.js";
 import { browserReadinessFor } from "../channels/browser-readiness.js";
 import { ToolHistoryReader, ToolHistoryWriter } from "@mono-agent/conversation";
 import { createJsonlRunRecorder } from "@mono-agent/observability";
@@ -274,6 +276,7 @@ describe("reply artifact responder composition", () => {
       createBrowser.mockRestore();
     });
     expect(browserReadinessFor(responder, "fixture-private-roots")).toBeUndefined();
+    expect(browserIntentFor(responder, "fixture-private-roots")).toBeUndefined();
     const response = await responder.respond({
       conversationId: "composition-private-roots",
       text: "Try every configured private path.",
@@ -357,12 +360,53 @@ describe("process-job mixed fallback route guard", () => {
     const fixture = await createRouteGuardFixture(PI_ROUTE, undefined, "none", true, false, false, true);
     try {
       const operator = browserReadinessFor(fixture.responder, "browser-agent");
+      expect(browserIntentFor(fixture.responder, "browser-agent")).toBeDefined();
+      expect(browserIntentFor(fixture.responder, "another-agent")).toBeUndefined();
+      expect(browserIntentFor({ ...fixture.responder }, "browser-agent")).toBeUndefined();
       expect(await operator?.check(new AbortController().signal)).toMatchObject({
         cli: { state: "not_checked" }, policy: { browser: false, commands: false },
       });
       expect(browserReadinessFor(fixture.responder, "another-agent")).toBeUndefined();
       expect(browserReadinessFor({ ...fixture.responder }, "browser-agent")).toBeUndefined();
     } finally { await fixture.dispose(); }
+  });
+  it("checks binding before inference through real operator, app and harness; the next plain turn loses browser access", async () => {
+    const dir = trustedTestScratch("browser-app-");
+    tempDirs.push(dir);
+    const command = join(dir, "browser");
+    await writeFile(command, "#!/bin/sh\ntest \"$1\" = --version && echo 'agent-browser 0.33.1'\n", { mode: 0o700 });
+    const fixture = await createRouteGuardFixture(PI_ROUTE, undefined, "none", true, false, true, true, command);
+    const sourceId = "browser-agent";
+    const verify = vi.fn(async (scope: { turnId: string }, phase: string) => {
+      if (scope.turnId === "refused" && phase === "bind") throw new Error("private");
+    });
+    const adapter = await startTuiAdapter({ port: 0, responder: fixture.responder, browserIntent: browserTurnOperator(sourceId, verify) });
+    try {
+      const info = await (await fetch(adapter.infoUrl)).json() as { capabilities: { browserIntent: { instance: string } } };
+      const { instance } = info.capabilities.browserIntent;
+      const send = async (turnId: string) => {
+        const positive = turnId !== "plain";
+        const response = await fetch(positive ? `${adapter.baseUrl}/v1/browser/turns` : adapter.turnsUrl, {
+          method: "POST", headers: { "content-type": "application/json", ...(positive ? { "X-Mono-Browser-Instance": instance } : {}) },
+          body: JSON.stringify({ client: "web", conversationId: "web:thread1abcdef", text: "Check the shop",
+            ...(positive ? { browserIntent: { version: 1, sourceId, instance, mode: "isolated", dispatchId: turnId[0]!.repeat(43) } } : {}),
+            metadata: { web: { threadId: "thread1abcdef", turnId, userMessageId: `message-${turnId}`, ownerText: "Check the shop",
+              sharedBrowser: positive ? { schema: 2, mode: "isolated" } : { schema: 1 } } } }),
+        });
+        return response.text();
+      };
+      const refused = await send("refused");
+      expect(refused).toContain("browser_binding_failed");
+      expect(refused).not.toContain("private");
+      expect(fixture.providerRunCounts).toEqual([0]);
+      expect(await send("positive")).toContain('"kind":"finish"');
+      expect(fixture.routeRunOptions[0]?.mcpServers).toHaveProperty(sharedBrowser.SHARED_BROWSER_MCP_SERVER_NAME);
+      expect(await send("plain")).toContain('"kind":"finish"');
+      expect(fixture.providerRunCounts).toEqual([2]);
+      expect(fixture.routeRunOptions[1]?.mcpServers ?? {}).not.toHaveProperty(sharedBrowser.SHARED_BROWSER_MCP_SERVER_NAME);
+      for (const options of fixture.routeRunOptions) expect(options.toolEnvironment).toBeUndefined();
+      expect(verify.mock.calls.map(call => call[1])).toEqual(["claim", "bind", "claim", "bind"]);
+    } finally { await adapter.stop(); await fixture.dispose(); }
   });
   it("selects the same model-owned endpoint block for promptless compaction as for a web turn", async () => {
     const baseModel = parseMonoRuntimeModelReference("openai:gpt-4.1");
@@ -490,6 +534,7 @@ async function createRouteGuardFixture(
   unsafe = false,
   off = false,
   tui = false,
+  browserCommand?: string,
 ): Promise<{
   readonly responder: Awaited<ReturnType<typeof buildResponder>>;
   readonly providerRunCounts: readonly number[];
@@ -533,7 +578,8 @@ async function createRouteGuardFixture(
       soulPath: "./SOUL.md",
       selectedSkills: [],
     },
-    tools: { allowedTools: [], disallowedTools: [] },
+    tools: browserCommand ? { allowedTools: ["Browser", "Exec"], disallowedTools: [], web: { fetch: { browserCommand } } }
+      : { allowedTools: [], disallowedTools: [] },
     artifacts: { dir: "./artifacts" },
     continuations: { enabled: false },
     processJobs: {

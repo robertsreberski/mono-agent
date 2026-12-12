@@ -211,19 +211,13 @@ function positiveInt(value: any, fallback: number) {
  * Build the `Agent` tool, or null when subagents are unavailable for this run.
  * @param [continuation] Internal AgentManage dispatch; never model supplied.
  */
-/**
- * A child inherits the parent's per-turn tool environment, with its own
- * agent-browser session when the parent has one: in shared Chrome a child
- * drives the same conversation group (same `AGENT_BROWSER_CDP`) through its own
- * daemon, so it never moves the parent's active tab.
- */
+/** A child has no owner browser dispatch, even if its parent has one. */
 export function subagentToolEnvironment(
   environment: { readonly schema: 1; readonly values: Readonly<Record<string, string>>; readonly pathPrepend?: readonly string[] },
-  callIndex: number,
+  _callIndex: number,
 ): { readonly schema: 1; readonly values: Readonly<Record<string, string>>; readonly pathPrepend?: readonly string[] } {
-  const session = environment.values.AGENT_BROWSER_SESSION;
-  if (session === undefined || session.length === 0) return environment;
-  return { ...environment, values: { ...environment.values, AGENT_BROWSER_SESSION: `${session}-sub${String(callIndex)}` } };
+  const { AGENT_BROWSER_SESSION, AGENT_BROWSER_CDP, ...values } = environment.values;
+  return AGENT_BROWSER_SESSION === undefined && AGENT_BROWSER_CDP === undefined ? environment : { ...environment, values };
 }
 
 export function createAgentTool(subagents: RuntimeSubagentsOptions | null | undefined, context: { recoveryAccess?: unknown; instancesEnabled?: boolean; persistentExposure?: boolean; model?: any; effort?: string; cwd?: string; parentRunId?: string; sandboxPolicy?: any; sandboxEngine?: any; skills?: { name: string; description?: string }[]; skillsRoot?: string; toolEnvironment?: any; webSearchConfig?: any; webRequestCoordinator?: any; webFetchConfig?: any; onEvent?: (event: any) => void; persistArtifact?: (artifact: { filename: string; buffer: Buffer; toolName: string; toolUseId: string | null }) => string | null } = {}, continuation?: { record: import("../../contracts/runtime.js").RuntimeSubagentInstance; close?: boolean; acknowledgement?: import("../../contracts/runtime.js").RuntimeSubagentRecoveryRequest; route?: import("../../contracts/runtime.js").RuntimeSubagentRoute }): any | null {

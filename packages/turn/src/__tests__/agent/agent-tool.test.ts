@@ -764,20 +764,17 @@ describe("Agent tool confinement", () => {
     expect((run as any).mock.calls[0][0]).toMatchObject({ toolEnvironment });
   });
 
-  it("gives each child its own agent-browser session on the parent's shared Chrome endpoint", async () => {
+  it("keeps shared Chrome grants out of child environments", async () => {
     const run = okRun();
     const toolEnvironment = { schema: 1, values: { AGENT_BROWSER_CDP: "ws://127.0.0.1:4100/internal/v1/browser/example/cdp", AGENT_BROWSER_SESSION: "mono-1a2b3c4d" } };
     const tool = createAgentTool(subagentOptions({ run }), { toolEnvironment });
     await tool.execute("c1", { prompt: "first" });
     await tool.execute("c2", { prompt: "second" });
 
-    const sessions = (run as any).mock.calls.map((call: any) => call[0].toolEnvironment.values.AGENT_BROWSER_SESSION);
-    expect(sessions).toEqual(["mono-1a2b3c4d-sub1", "mono-1a2b3c4d-sub2"]);
-    for (const call of (run as any).mock.calls) expect(call[0].toolEnvironment.values.AGENT_BROWSER_CDP).toBe(toolEnvironment.values.AGENT_BROWSER_CDP);
-    // The parent's own session is untouched.
+    expect(run).toHaveBeenCalledTimes(2);
+    for (const call of (run as any).mock.calls) expect(call[0].toolEnvironment.values).toEqual({});
     expect(toolEnvironment.values.AGENT_BROWSER_SESSION).toBe("mono-1a2b3c4d");
-    // A grandchild nests, and an environment without a session is passed through as is.
-    expect(subagentToolEnvironment({ schema: 1, values: { AGENT_BROWSER_SESSION: "mono-1a2b3c4d-sub1" } }, 1).values.AGENT_BROWSER_SESSION).toBe("mono-1a2b3c4d-sub1-sub1");
+    expect(subagentToolEnvironment({ schema: 1, values: { AGENT_BROWSER_CDP: "private", OTHER: "1" } }, 1).values).toEqual({ OTHER: "1" });
     const plain = { schema: 1 as const, values: { MULTICA_TASK_ID: "task-1" } };
     expect(subagentToolEnvironment(plain, 3)).toBe(plain);
   });

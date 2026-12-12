@@ -1,3 +1,5 @@
+import { accepted, browserRequest } from "./browser-dispatch-fixture.js";
+import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { spawn } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
@@ -21,6 +23,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const dir = process.env.AGENT_BROWSER_SOCKET_DIR;
 const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("agent-browser 0.33.1"); process.exit(0); }
 const session = args[args.indexOf("--session") + 1];
 const home = path.dirname(process.argv[1]);
 const modeFile = path.join(home, "mode.json");
@@ -78,7 +81,7 @@ let log: string;
 let cleanups: Array<() => Promise<void>> = [];
 
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "browser-tool-"));
+  root = trustedTestScratch("browser-tool-");
   command = join(root, "agent-browser");
   log = join(root, "calls.log");
   await writeFile(command, FAKE);
@@ -108,7 +111,7 @@ function sharedAccess(overrides: Partial<{ connected: boolean; userDriving: bool
 
 function tool(shared?: SharedChromeAccess, extra: { sandboxPolicy?: SandboxPolicy; turn?: AbortController; prepare?: BrowserCliOptions["prepare"] } = {}) {
   const created = createBrowserTool({
-    shared, unavailableReason: "extension_not_connected", turnSignal: (extra.turn ?? new AbortController()).signal,
+    mode: shared ? "shared" : "isolated", shared, unavailableReason: "extension_not_connected", turnSignal: (extra.turn ?? new AbortController()).signal,
     cli: {
       command, workspace: root,
       hostEnv: { PATH: process.env.PATH, HOME: root, AGENT_BROWSER_PROFILE: "/should/not/leak", HTTPS_PROXY: "http://proxy" },
@@ -236,7 +239,7 @@ describe("Browser tool on shared Chrome", () => {
 describe("Browser tool, isolated", () => {
   it("is never the silent default, runs without the user's Chrome, and honours the sandbox network policy", async () => {
     const unavailable = tool(undefined);
-    expect((await unavailable.call({ action: "open", url: "https://shop.example/" })).structuredContent).toMatchObject({ browser: "shared", ok: false, error: { code: "shared_chrome_unavailable" } });
+    expect((await unavailable.call({ action: "open", url: "https://shop.example/" })).structuredContent).toMatchObject({ browser: "shared", ok: false, error: { code: "browser_mode_mismatch" } });
     const isolated = await unavailable.call({ action: "open", url: "https://shop.example/", browser: "isolated" });
     expect(isolated.structuredContent).toMatchObject({ browser: "isolated", ok: true, summary: "Opened “Example Shop”", tab: { title: "Example Shop", host: "shop.example" } });
     const entry = (await calls()).at(-1)!;
@@ -254,7 +257,7 @@ describe("Browser tool, isolated", () => {
   });
 
   it("reports a missing agent-browser plainly", async () => {
-    const missing = createBrowserTool({ shared: undefined, turnSignal: new AbortController().signal, cli: { command: join(root, "absent"), workspace: root } });
+    const missing = createBrowserTool({ mode: "isolated", shared: undefined, turnSignal: new AbortController().signal, cli: { command: join(root, "absent"), workspace: root } });
     cleanups.push(missing.close);
     expect((await missing.call({ action: "open", url: "https://shop.example/", browser: "isolated" })).structuredContent.error).toEqual({ code: "browser_command_missing" });
   });
@@ -452,17 +455,13 @@ describe("Browser outcomes through the real transport to the card", () => {
     const { createSharedBrowserRuntimeExtension } = await import("../request-tools/shared-browser.js");
 
     const shared = sharedAccess();
-    const bound = await createSharedBrowserRuntimeExtension({
+    const extension = createSharedBrowserRuntimeExtension({
       sourceId: "agent-one", policy: { allowedTools: ["*"], disallowedTools: [] },
-      createClient: (async () => ({ status: "connected", group: { title: "mono · Example" }, handoff: vi.fn(), revoke: vi.fn(async () => undefined), ...shared })) as never,
+      createClient: (async ({ client }) => ({ status: "connected", group: { title: "mono · Example" }, handoff: vi.fn(), revoke: vi.fn(async () => undefined), ...shared, endpoint: client === "tool" ? shared.endpoint : shared.endpoint.replace("A".repeat(43), "B".repeat(43)) })),
       browserCommand: command, workspace: root, browserCli: { hostEnv: { PATH: process.env.PATH, HOME: root } },
-    })({
-      request: {
-        conversationId: "web:thread1abcdef", userMessage: "Check the example shop", abortSignal: new AbortController().signal,
-        metadata: { source: "web", web: { threadId: "thread1abcdef", turnId: "turn-1", ownerText: "Check the example shop", sharedBrowser: { schema: 1 } } },
-      },
-      runId: "run", context: {} as never,
     });
+    const input = browserRequest();
+    const bound = await accepted(input, () => extension(input));
     cleanups.push(async () => { await bound.cleanup?.(); });
     const { clients, tools, warnings } = await initPiMcpTools(bound.runtimeOptions?.mcpServers, new Set(), { allowedTools: ["*"], ctx: createToolContext({ workspace: root }) }) as Awaited<ReturnType<typeof initPiMcpTools>> & { warnings: unknown[] };
     expect(warnings).toEqual([]);
@@ -493,7 +492,7 @@ describe("Browser outcomes through the real transport to the card", () => {
     const read = await call("Browser", { action: "snapshot" });
     expect(String(read.result).length).toBeGreaterThan(4_000);
     await writeFile(join(root, "mode.json"), JSON.stringify({ bigImage: true }));
-    const shot = await call("Browser", { action: "screenshot", browser: "isolated" });
+    const shot = await call("Browser", { action: "screenshot" });
     // The agent's own image stays in the conversation's record, as the card says ("kept").
     expect(String(shot.result)).toContain("image/png");
     expect(String(shot.result)).toContain("iVBORw0KGgo");
@@ -504,7 +503,7 @@ describe("Browser outcomes through the real transport to the card", () => {
 
     // Each large answer still carries its own outcome.
     expect(read.structuredResult).toMatchObject({ schema: 1, browser: "shared", action: "snapshot", ok: true, tab: { targetId: "T1" } });
-    expect(shot.structuredResult).toMatchObject({ schema: 1, browser: "isolated", action: "screenshot", ok: true });
+    expect(shot.structuredResult).toMatchObject({ schema: 1, browser: "shared", action: "screenshot", ok: true });
     expect(failed).toMatchObject({ status: "failed", structuredResult: { ok: false, error: { code: "password_field_requires_user" } } });
     expect(JSON.stringify(parts.map((part) => part.structuredResult))).not.toContain("fictional-secret");
 
@@ -513,13 +512,13 @@ describe("Browser outcomes through the real transport to the card", () => {
     expect(model.history.map((item) => [item.text, item.state, item.mode ?? null])).toEqual([
       ["Opened “Checkout”", "done", "shared"],
       ["Read the page", "done", "shared"],
-      ["Took a screenshot", "done", "isolated"],
+      ["Took a screenshot", "done", "shared"],
       ["Left a password or code field for you", "failed", "shared"],
       ["Checked Chrome", "done", null],
       ["Checked Chrome: not connected", "failed", null],
     ]);
     expect(model.history[2]).toMatchObject({ agentScreenshot: true });
-    expect(model.modes).toEqual(["shared", "isolated"]);
+    expect(model.modes).toEqual(["shared"]);
     expect(model.lastTab).toMatchObject({ targetId: "T1" });
   }, 60_000);
 });

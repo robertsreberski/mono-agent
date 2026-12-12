@@ -1016,6 +1016,21 @@ describe("Exec", () => {
     expect(start.mock.calls[0]![0]!).not.toHaveProperty("maxOutputChars");
   });
 
+  it("keeps owner browser grants out of background Bash and Exec before sandbox preparation", async () => {
+    const prepareCommand = vi.fn(async () => { throw new Error("fixture"); });
+    const ctx = { workspace: tempWorkspace(), sandbox: { ...passthroughSandbox, prepareCommand },
+      toolEnvironment: { schema: 1, values: { AGENT_BROWSER_CDP: "private", AGENT_BROWSER_SESSION: "session", OTHER: "ok" } } };
+    const options = { ctx, processJobsController: {} } as never;
+    await bashToolRun({ command: "true", background: true }, options);
+    await execToolRun({ executable: "true", background: true }, options);
+    expect(prepareCommand).toHaveBeenCalledTimes(2);
+    for (const call of prepareCommand.mock.calls as unknown as [{ command: { env: Record<string, string> } }][]) {
+      expect(call[0].command.env).toMatchObject({ OTHER: "ok" });
+      expect(call[0].command.env).not.toHaveProperty("AGENT_BROWSER_CDP");
+      expect(call[0].command.env).not.toHaveProperty("AGENT_BROWSER_SESSION");
+    }
+  });
+
   it("applies a request environment and PATH prepend only to the current tool run", async () => {
     const workspace = tempWorkspace();
     const ctx = {

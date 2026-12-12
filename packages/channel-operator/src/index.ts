@@ -1,3 +1,4 @@
+export type { BrowserTurnScope, BrowserTurnOperator } from "./browser-intent.js";
 export { compactionPreviewCredentialDirectory, compactionPreviewCredentialKeys, publishCompactionPreviewCredential } from "./compaction-preview-credential.js";
 export { TuiAdapterError } from "./tui/index.js";
 export {

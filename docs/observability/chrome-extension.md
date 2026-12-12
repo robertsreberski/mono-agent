@@ -175,7 +175,7 @@ window:
 
 Each turn that uses the browser shows one **Browser** card in the
 conversation: where the agent works (**Chrome on Mac**, an **Isolated
-browser** without your logins, or both), its latest steps such as
+browser** without your logins), its latest steps such as
 `Opened “Checkout” → Selected an option in “Delivery” → Waiting for you`, and
 whether it needs you.
 
@@ -194,17 +194,18 @@ whether it needs you.
   window may not render; show the tab first. Screenshots the agent takes for
   itself stay in the conversation's record and the agent's context like any
   tool image, and are labelled as the agent's.
-- A turn that used both browsers marks every step **Chrome** or **Isolated**,
+- An older turn that used both browsers marks every step **Chrome** or **Isolated**,
   and the buttons say **Show Chrome tab** and **Screenshot Chrome tab**.
 - Typed text never appears on the card: a step reads `Filled “Email”`.
 - Once the turn is over, the card becomes one **Browser** row in the
   conversation's Activity. Opening it shows the group's tabs when Chrome is
   connected; nothing is read until you open it.
 
-Only turns you type in a web conversation use shared Chrome. Scheduled jobs,
-webhooks and other channels never do. When the extension is not connected, the
-agent is told that it has an isolated browser without your logins; it never
-switches silently.
+Only an authorized message you send in a web conversation can use shared
+Chrome. A connection or a prerequisite check does not authorize a message.
+Scheduled jobs, webhooks and other channels never get this access. If Chrome
+disconnects, reconnect it. The agent cannot switch to an isolated browser
+within the same turn.
 
 ## Watching and taking over
 

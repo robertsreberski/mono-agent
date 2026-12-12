@@ -130,6 +130,7 @@ export class BrowserCliSession {
       if (options.sandboxPolicy?.mode === "native" && !prepared.sandboxed) throw new Error("Sandbox unavailable.");
       signal.throwIfAborted();
       if (!await options.unchanged?.()) return { state: "failed" };
+      signal.throwIfAborted();
       const result = await runPreparedProbe({ ...prepared, env: prepared.env ?? env }, signal);
       safeToClean = result.groupExitConfirmed !== false;
       if (result.timedOut || result.aborted) return { state: "timeout" };

@@ -5,14 +5,14 @@ import type { BrowserCliOptions } from "./browser-cli.js";
 
 /** Resolve only the running service's command. An unsafe first match is a
  * failure, never an invitation to try another binary or a host fallback. */
-async function lookup(options: BrowserCliOptions, signal: AbortSignal) {
+async function lookup(options: BrowserCliOptions, signal?: AbortSignal) {
   const trust = settingsPathTrust();
   const { command, workspace } = options;
   const bare = trust.isBareName(command);
   const dirs = bare ? (options.hostEnv ?? process.env).PATH?.split(delimiter) ?? [] : [workspace];
   if (dirs.length > 128 || (!bare && !command.includes("/"))) throw new Error();
   for (const dir of dirs) {
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     if (!isAbsolute(dir) || dir.split("/").includes("..") || command.split("/").includes("..")) throw new Error();
     const path = resolve(dir, command);
     try { await stat(path); } catch (error) {
@@ -34,7 +34,9 @@ export async function resolveBrowserCommand(options: BrowserCliOptions, signal: 
     ...options, command: selected.path,
     async unchanged() {
       try {
-        const current = await lookup(options, signal);
+        // Each launch handles its own cancellation. Closing an aborted turn's
+        // private daemon still needs an independent, fully attested launch.
+        const current = await lookup(options);
         return current?.path === selected.path && current.evidence === selected.evidence;
       } catch { return false; }
     },
