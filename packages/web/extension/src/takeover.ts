@@ -22,6 +22,7 @@ export interface TakeoverOptions {
 interface AgentInput {
   inFlight: number;
   until: number;
+  expiry?: ReturnType<typeof setTimeout>;
 }
 
 interface UserDriving {
@@ -39,6 +40,7 @@ export class TakeoverTracker {
   /** An agent `Input.*` command is about to run on the tab. */
   agentInputStarted(tabId: number): void {
     const entry = this.agentInput.get(tabId) ?? { inFlight: 0, until: 0 };
+    clearTimeout(entry.expiry);
     entry.inFlight += 1;
     this.agentInput.set(tabId, entry);
   }
@@ -49,6 +51,7 @@ export class TakeoverTracker {
     if (entry === undefined) return;
     entry.inFlight = Math.max(0, entry.inFlight - 1);
     entry.until = this.options.now() + AGENT_INPUT_GRACE_MS;
+    if (!entry.inFlight) entry.expiry = setTimeout(() => this.agentInput.delete(tabId), AGENT_INPUT_GRACE_MS);
   }
 
   /** Whether input on the tab right now belongs to the agent. */
@@ -82,7 +85,8 @@ export class TakeoverTracker {
 
   /** The tab left its group or closed: forget it without telling the relay. */
   forget(tabId: number): void {
-    this.agentInput.delete(tabId);
+    // A group change or relay disconnect cannot retract dispatched input.
+    // Let its window run through the last answer and trailing grace.
     this.release(tabId);
   }
 

@@ -14,6 +14,7 @@ interface PendingMark {
   readonly scale: number;
   readonly visualWidth: number | undefined;
   readonly visualHeight: number | undefined;
+  visualChanged: boolean;
 }
 
 function visible(element: Element, box: DOMRect): boolean {
@@ -30,6 +31,7 @@ export class PageNotes {
   private route: (() => boolean) | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private frame = 0;
+  private sequence = 0;
   private paused = false;
   private arm: Arm | undefined;
   private pending: PendingMark | undefined;
@@ -84,7 +86,8 @@ export class PageNotes {
     const navigation = (window as Window & { navigation?: Navigation }).navigation;
     const entry = navigation?.currentEntry?.id;
     if (!navigation || !entry || document.visibilityState !== "visible" || expiresAt <= Date.now()) return false;
-    this.close();
+    if (this.live()) return false;
+    this.sequence = 0;
     const channel = chrome.runtime.connect({ name: NOTES_PORT + session });
     this.channel = channel;
     this.paused = false;
@@ -105,6 +108,10 @@ export class PageNotes {
     });
     channel.onDisconnect.addListener(retire);
     navigation.addEventListener("currententrychange", retire, options);
+    // Even if visual pan or zoom returns to identity between the probes,
+    // an observed viewport change invalidates this capture.
+    const invalidate = () => { if (this.pending) this.pending.visualChanged = true; };
+    for (const name of ["resize", "scroll"]) window.visualViewport?.addEventListener(name, invalidate, options);
     for (const name of ["pagehide", "popstate", "hashchange"]) window.addEventListener(name, retire, options);
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState !== "visible" && !this.paused) {
@@ -120,11 +127,15 @@ export class PageNotes {
     if (message.op === "open") return this.open(message.session, message.expiresAt);
     const channel = this.channel;
     if (!channel || channel.name !== NOTES_PORT + message.session || !this.live()) return;
+    // A delayed arm or reset must not cross a newer pause/resume fence.
+    if (!Number.isSafeInteger(message.sequence) || message.sequence <= this.sequence) return;
+    this.sequence = message.sequence;
     // A pin may have painted just as its acknowledgement was overtaken
     // by a pause or cancellation. Only worker-confirmed marks survive.
     if ("numbers" in message) {
       for (const [number, pin] of this.pins) {
-        if (message.numbers.includes(number)) continue;
+        const detached = !pin.target.isConnected || pin.target.ownerDocument !== document;
+        if (message.numbers.includes(number) && (message.op !== "resume" || !detached)) continue;
         pin.badge.remove();
         this.pins.delete(number);
       }
@@ -139,6 +150,7 @@ export class PageNotes {
       this.paused = false;
       this.reset();
       this.track();
+      return { url: location.href, numbers: [...this.pins.keys()] };
     }
     if (this.paused) return;
     switch (message.op) {
@@ -201,7 +213,7 @@ export class PageNotes {
     const { x, y, width, height } = target.getBoundingClientRect();
     const rect = { x, y, width, height };
     const mark = { arm, target, rect, width: innerWidth, height: innerHeight, scrollX, scrollY, scale: devicePixelRatio,
-      visualWidth: window.visualViewport?.width, visualHeight: window.visualViewport?.height };
+      visualWidth: window.visualViewport?.width, visualHeight: window.visualViewport?.height, visualChanged: false };
     this.arm = undefined;
     this.pending = mark;
     this.clearHighlight();
@@ -232,7 +244,7 @@ export class PageNotes {
     // layout resize. Normal desktop zoom changes DPR, not visual scale.
     const view = window.visualViewport;
     const root = document.compatMode === "BackCompat" ? document.body : document.documentElement;
-    if (!view || !root || view.scale !== 1 || view.offsetLeft !== 0 || view.offsetTop !== 0
+    if (mark.visualChanged || !view || !root || view.scale !== 1 || view.offsetLeft !== 0 || view.offsetTop !== 0
       || view.pageLeft !== scrollX || view.pageTop !== scrollY || view.width !== mark.visualWidth || view.height !== mark.visualHeight
       || !(view.width > 0 && view.height > 0 && view.width <= innerWidth + 0.5 && view.height <= innerHeight + 0.5)
       || !(Math.abs(view.width - root.clientWidth) <= 0.5 && Math.abs(view.height - root.clientHeight) <= 0.5)) return "The visual viewport could not be mapped safely.";

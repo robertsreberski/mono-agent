@@ -293,7 +293,7 @@ async function contentState(page: Page): Promise<{ overlay: { owned: boolean; dr
 
 /** Drive the private panel protocol from the actual extension document, not
  * the page. No test hooks in the worker, content script or shipped panel. */
-async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOrigin: string, threadId: string, shots?: string) {
+async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOrigin: string, threadId: string, agent: AgentDriver, shots?: string) {
   const context = { consoleOrigin, consoleGeneration: 1, sourceId: "example", threadId, title: "Example", shareable: true,
     notes: { peer: "fixture-peer", token: "fixture-selection" } };
   await panel.evaluate(async context => {
@@ -396,6 +396,19 @@ async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOri
     assert.equal(refused.leaked, false, kind);
     await page.evaluate(() => document.getElementById("custom").remove());
   }
+  // Unlike the user driver below, this click traverses the actual relay
+  // and worker. It must receive an explicit error and cannot consume a mark.
+  const exclusive = await arm(true);
+  const refusedInput = await agent.run(["click", "h1"]);
+  assert.equal(refusedInput.ok, false);
+  assert.match(refusedInput.error, /Retry after they finish/u);
+  await page.keyboard.press("Escape");
+  await result(exclusive, "cancelled");
+  const retried = await agent.run(["click", "h1"]);
+  assert.ok(retried.ok, retried.error);
+  const afterAgent = await contentState(page);
+  // In-flight and grace boundary checks use deterministic worker clocks.
+  await page.waitForTimeout(500);
   const gestures = await page.context().newCDPSession(page);
   try {
     await gestures.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1.5 });
@@ -415,16 +428,16 @@ async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOri
     await touch("touchStart", 150);
     await touch("touchEnd");
     await result(tap, "marked");
-    assert.equal((await contentState(page))?.reported, before!.reported);
+    assert.equal((await contentState(page))?.reported, afterAgent!.reported);
     const pan = await arm(false);
     await page.mouse.wheel(0, 60);
-    await until("wheel takeover while armed", async () => (await contentState(page))?.reported === before!.reported + 1);
+    await until("wheel takeover while armed", async () => (await contentState(page))?.reported === afterAgent!.reported + 1);
     await page.waitForTimeout(550); // input report throttle
     await touch("touchStart", 550);
     await touch("touchMove", 400);
     await touch("touchMove", 280);
     await touch("touchEnd");
-    await until("touch pan takeover while armed", async () => (await contentState(page))!.reported > before!.reported + 1);
+    await until("touch pan takeover while armed", async () => (await contentState(page))!.reported > afterAgent!.reported + 1);
     await page.keyboard.press("Escape");
     await result(pan, "cancelled");
     await page.evaluate(() => { document.body.style.minHeight = ""; window.scrollTo(0, 0); });
@@ -457,13 +470,21 @@ async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOri
     await target();
   }
   const last = await start();
+  const original = await arm(false);
+  await page.click("#receipt");
+  await result(original, "marked");
   await arm(true);
   await panel.bringToFront();
   await result(last, "paused");
+  await page.evaluate(() => {
+    const original = document.querySelector("#receipt");
+    original.replaceWith(original.cloneNode(true));
+  });
   await page.bringToFront();
   await result(await send("validate"), "failed");
   const resumed = await result(await send("resume", { context, ...await target() }), "open");
   await result(await send("validate"), "failed"); // no renewed authority for an old grant
+  assert.equal((await result(last, "missing")).number, 1);
   grant = resumed.grant;
   await result(await send("validate"), "validated");
   await arm(true);
@@ -1194,7 +1215,21 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await layoutPage.bringToFront();
     await activate(layoutTab.id);
     await until("the layout page overlay", async () => (await contentState(layoutPage))?.overlay.owned);
-    await checkPageLease(panel, layoutPage, layoutTab.id, base, shareThreadId, shots);
+    const inputTurn = await liveTurnIn(shareThreadId, "Check the heading");
+    const inputDriver = await cdpScriptDriver(inputTurn.minted.endpoint!);
+    try {
+      const tabs = await until("the grouped layout in the scripted client", async () => {
+        const listed = (await inputDriver.run(["tabs"])).data as { tabs?: Array<{ url: string }> } | null;
+        return listed?.tabs?.some(tab => tab.url.startsWith(`${siteUrl}/layout`)) ? listed.tabs : undefined;
+      });
+      const index = tabs.findIndex(tab => tab.url.startsWith(`${siteUrl}/layout`));
+      const selected = await inputDriver.run(["tab", `t${index + 1}`]);
+      assert.ok(selected.ok, selected.error);
+      await checkPageLease(panel, layoutPage, layoutTab.id, base, shareThreadId, inputDriver, shots);
+    } finally {
+      await inputDriver.close();
+      inputTurn.finish();
+    }
     await worker.evaluate(async id => { await chrome.tabs.ungroup([id]); }, layoutTab.id);
 
     // 8. D1: the console serves the build for "Load unpacked"; the zip carries the pinned key.

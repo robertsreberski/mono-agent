@@ -10,9 +10,10 @@ let notes: PageNotes;
 let button: HTMLButtonElement;
 let shadow: ShadowRoot;
 let navigation: EventTarget & { currentEntry: { id: string } };
-const base = { type: "worker.notes", session: "example" } as const;
+let sequence = 0;
+const base = { get sequence() { return ++sequence; }, type: "worker.notes", session: "example" } as const;
 const key = (overrides = {}) => ({ isTrusted: true, key: "Enter", ...overrides } as KeyboardEvent);
-const viewport = () => ({ scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: scrollX, pageTop: scrollY, width: innerWidth, height: innerHeight });
+const viewport = () => Object.assign(new EventTarget(), { scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: scrollX, pageTop: scrollY, width: innerWidth, height: innerHeight });
 const probe = () => notes.command({ ...base, op: "probe", action: "mark", paint: false });
 const arm = () => notes.command({ ...base, op: "arm", action: "mark", screenshot: true });
 
@@ -153,6 +154,13 @@ describe("private editors and viewport mapping", () => {
     expect(await probe()).not.toBe("safe");
   });
 
+  it("invalidates an observed change even when the bounds return to identity between probes", async () => {
+    await arm(); notes.mark(button);
+    expect(await probe()).toBe("safe");
+    window.visualViewport!.dispatchEvent(new Event("resize"));
+    expect(await probe()).not.toBe("safe");
+  });
+
   it.each([null, { scale: 2 }, { offsetLeft: 3 }, { offsetTop: 4 }, { width: 120 }, { height: NaN }, { pageLeft: 1 }, { pageTop: 1 }])(
     "refuses unknown or non-identity visual mapping at mark and probe: %j", async change => {
       const changed = change && { ...viewport(), ...change };
@@ -166,4 +174,31 @@ describe("private editors and viewport mapping", () => {
       vi.stubGlobal("visualViewport", changed);
       expect(await probe()).not.toBe("safe");
     });
+});
+
+
+describe("ordered resets", () => {
+  it("rejects obsolete arm, cancel and pause commands after a fresh resume", async () => {
+    const old = { ...base, op: "arm", action: "old", screenshot: true } as const;
+    const cancel = { ...base, op: "cancel", numbers: [] } as const;
+    const pause = { ...base, op: "pause", numbers: [] } as const;
+    expect(await notes.command(pause)).toBe(true);
+    expect(await notes.command({ ...base, op: "resume", numbers: [] })).toMatchObject({ numbers: [] });
+    expect(await notes.command(old)).toBeUndefined();
+    await arm();
+    expect(await notes.command(cancel)).toBeUndefined();
+    expect(await notes.command(pause)).toBeUndefined();
+    expect(notes.armed).toBe(true);
+    notes.mark(button);
+    expect(channel.received[0]).toMatchObject({ op: "mark", action: "mark" });
+  });
+
+  it("returns only surviving original elements after a hidden replacement", async () => {
+    await arm(); notes.mark(button);
+    await notes.command({ ...base, op: "pin", action: "mark", number: 1 });
+    await notes.command({ ...base, op: "pause", numbers: [1] });
+    button.replaceWith(button.cloneNode(true));
+    expect(await notes.command({ ...base, op: "resume", numbers: [1] })).toMatchObject({ numbers: [] });
+    expect(shadow.querySelector(".note-pin")).toBeNull();
+  });
 });

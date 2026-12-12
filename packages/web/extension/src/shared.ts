@@ -286,25 +286,29 @@ export const NOTES_LIMITS = {
 export type PanelNotesRequest = { type: "panel.notes"; requestId: string } & (
   | { op: "start"; tabId: number; epoch: number; activation: number; context: PanelContext }
   | ({ session: string } & (
-    | { op: "close" | "pause" | "cancel" }
-    | { op: "resume"; activation: number; context: PanelContext }
+    | { op: "close" }
+    | { op: "pause"; grant: string }
+    | { op: "cancel"; grant: string; armRequestId: string }
+    | { op: "resume"; grant: string; activation: number; context: PanelContext }
     | { op: "arm"; grant: string; screenshot: boolean }
     | { op: "remove"; grant: string; number: number }
     | { op: "validate"; grant: string }
   ))
 );
-export type NotesReason = "expired" | "panel" | "page" | "context" | "unavailable" | "busy" | "limit" | "stale";
+export type NotesReason = "expired" | "panel" | "page" | "context" | "unavailable" | "agent" | "busy" | "limit" | "stale";
 export type NotesResult = { type: "worker.notes"; session: string; requestId: string } & (
   | { state: "open"; expiresAt: number; grant: string }
-  | { state: "armed" | "validated" | "cancelled" | "paused" }
+  | { state: "armed" | "validated" | "cancelled" | "pausing" | "paused" }
   | { state: "removed" | "missing"; number: number }
   | { state: "marked"; number: number; pick: PanelPick }
   | { state: "closed" | "failed"; reason: NotesReason }
 );
 /** All but the initial challenge are directed to the Chrome-issued documentId. */
-export type NotesCommand = { type: "worker.notes"; session: string } & NotesOperation;
-export type NotesOperation = (
+export type NotesCommand = { type: "worker.notes"; session: string } & (
   | { op: "open"; expiresAt: number }
+  | ({ sequence: number } & NotesOperation)
+);
+export type NotesOperation = (
   | { op: "check" }
   | { op: "resume" | "pause" | "cancel"; numbers: readonly number[] }
   | { op: "arm"; action: string; screenshot: boolean }

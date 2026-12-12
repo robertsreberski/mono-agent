@@ -8,7 +8,8 @@ import {
 
 type Start = Extract<PanelNotesRequest, { op: "start" }>;
 type Request = Exclude<PanelNotesRequest, Start>;
-type Armed = { requestId: string; action: string; screenshot: boolean; capturing: boolean };
+type Mark = Extract<PageNoteEvent, { op: "mark" }>;
+type Armed = { requestId: string; action: string; screenshot: boolean; admitted: boolean; capturing: boolean; early?: Mark };
 interface Owner {
   readonly windowId: number;
   readonly context: () => PanelContext | null;
@@ -16,13 +17,15 @@ interface Owner {
   /** Fresh tab/window, group, restriction, console origin and navigation checks. */
   readonly page: () => Promise<{ url: string; sharedHere: boolean } | undefined>;
   readonly send: (result: NotesResult) => void;
-  readonly release: () => void;
+  readonly agentInput: () => boolean;
+  readonly admitted: () => void;
+  readonly release: (unconfirmedArm: boolean) => void;
 }
 
-const timeout = async <T>(task: Promise<T>): Promise<T | undefined> => {
+const timeout = async <T>(task: () => Promise<T>): Promise<T | undefined> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([task, new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 1_500); })]);
+    return await Promise.race([task(), new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 1_500); })]);
   } catch { return undefined; } finally { clearTimeout(timer); }
 };
 
@@ -38,8 +41,11 @@ export class NotesLease {
   private renewal: ReturnType<typeof setInterval> | undefined;
   private readonly anchors = new Set<number>();
   private nextNumber = 1;
+  private pinning: number | undefined;
+  private readonly missing = new Set<number>();
+  private sequence = 0;
   private armed: Armed | undefined;
-  private phase: "opening" | "active" | "paused" | "closed" = "opening";
+  private phase: "opening" | "active" | "cancelling" | "pausing" | "paused" | "closed" = "opening";
   private revision = 0;
   private activation: number;
   private token: string;
@@ -75,21 +81,21 @@ export class NotesLease {
 
   private current(revision: number): boolean {
     if (Date.now() >= this.expiresAt) this.close("expired");
-    if (revision !== this.revision || this.phase === "closed" || this.phase === "paused") return false;
+    if (revision !== this.revision || (this.phase !== "opening" && this.phase !== "active")) return false;
     const context = this.owner.context();
     return this.activation === this.owner.activation() && this.matches(context) && context?.notes?.token === this.token;
   }
 
   async open(requestId = this.start.requestId): Promise<void> {
     const revision = this.revision;
-    if (!this.current(revision) || !await timeout(this.owner.page()) || !this.current(revision)) {
+    if (!this.current(revision) || !await timeout(this.owner.page) || !this.current(revision)) {
       if (revision === this.revision) this.close("unavailable", requestId);
       return;
     }
     if (!this.channel) {
       const challenge: NotesCommand = { type: "worker.notes", op: "open", session: this.session, expiresAt: this.expiresAt };
-      const reply = await timeout(chrome.tabs.sendMessage(this.tabId, challenge, { frameId: 0 }));
-      if (reply !== true || !await timeout(this.handshake)) {
+      const reply = await timeout(() => chrome.tabs.sendMessage(this.tabId, challenge, { frameId: 0 }));
+      if (reply !== true || !await timeout(() => this.handshake)) {
         if (revision === this.revision) this.close("unavailable", requestId);
         return;
       }
@@ -100,6 +106,7 @@ export class NotesLease {
     this.phase = "active";
     this.grant = crypto.randomUUID();
     this.owner.send({ ...this.envelope(requestId), state: "open", expiresAt: this.expiresAt, grant: this.grant });
+    this.flushMissing();
   }
 
   accept(port: chrome.runtime.Port): boolean {
@@ -118,30 +125,44 @@ export class NotesLease {
     port.onDisconnect.addListener(() => this.close("page"));
     port.onMessage.addListener((event: PageNoteEvent) => {
       if (event?.op === "hidden") return this.pause();
-      if (this.phase !== "active" || !this.current(this.revision)) return;
-      if (event?.op === "missing" && this.anchors.has(event.number)) {
-        this.owner.send({ ...this.envelope(this.start.requestId), state: "missing", number: event.number });
+      if (event?.op === "missing" && (this.anchors.has(event.number) || this.pinning === event.number)) {
+        this.missing.add(event.number);
+        return this.flushMissing();
       }
+      if (this.phase !== "active" || !this.current(this.revision)) return;
       const arm = this.armed;
       if (!arm || arm.capturing || !(event?.op === "mark" || event?.op === "cancel") || arm.action !== event.action) return;
       if (event.op === "cancel") return this.cancel();
-      arm.capturing = true;
-      void this.mark(event, arm, this.revision).catch(() => { if (this.armed === arm) this.cancel(); });
+      // A trusted click can arrive on the port before sendMessage answers.
+      // Hold at most one; no capture before the matching arm is admitted.
+      if (arm.admitted) this.consume(event, arm);
+      else arm.early ??= event;
     });
     this.connected(true);
     return true;
   }
 
+  // The reverse port and sendMessage replies can arrive in either order.
+  // Hold a loss until the panel has the mark and the original chat is active.
+  private flushMissing(): void {
+    if (this.phase !== "active" || !this.current(this.revision)) return;
+    for (const number of this.missing) {
+      if (!this.anchors.has(number)) continue;
+      this.missing.delete(number);
+      this.owner.send({ ...this.envelope(this.start.requestId), state: "missing", number });
+    }
+  }
+
   private async command(fields: NotesOperation): Promise<unknown> {
     const documentId = this.channel?.sender?.documentId;
     if (!documentId) return undefined;
-    const message: NotesCommand = { ...fields, type: "worker.notes", session: this.session };
-    return await timeout(chrome.tabs.sendMessage(this.tabId, message, { documentId }));
+    const message: NotesCommand = { ...fields, type: "worker.notes", session: this.session, sequence: ++this.sequence };
+    return await timeout(() => chrome.tabs.sendMessage(this.tabId, message, { documentId }));
   }
 
   private async verify(revision: number, fields: NotesOperation = { op: "check" }) {
     if (!this.current(revision)) return;
-    const page = await timeout(this.owner.page());
+    const page = await timeout(this.owner.page);
     if (!this.current(revision)) return;
     const reply = page && await this.command(fields);
     if (!this.current(revision)) return;
@@ -149,11 +170,21 @@ export class NotesLease {
       this.close("page");
       return;
     }
+    if (fields.op === "resume") {
+      if (!("numbers" in reply) || !Array.isArray(reply.numbers) || reply.numbers.some(number => !this.anchors.has(number))) {
+        this.close("page");
+        return;
+      }
+      for (const number of this.anchors) if (!reply.numbers.includes(number)) this.missing.add(number);
+    }
     return page;
   }
 
+  get ownsInput(): boolean { return !!this.armed; }
+
   close(reason: NotesReason, requestId = this.start.requestId): void {
     if (this.phase === "closed") return;
+    const unconfirmedArm = this.ownsInput;
     this.phase = "closed";
     this.revision++;
     this.armed = undefined;
@@ -162,27 +193,36 @@ export class NotesLease {
     this.connected(false);
     this.channel?.disconnect();
     this.channel = undefined;
-    this.owner.release();
+    this.owner.release(unconfirmedArm);
     this.owner.send({ ...this.envelope(requestId), state: "closed", reason });
   }
 
   pause(): void {
-    if (this.phase === "closed" || this.phase === "paused") return;
-    if (!this.channel) return this.close("stale");
-    this.phase = "paused";
-    this.revision++;
-    this.armed = undefined;
-    void this.command({ op: "pause", numbers: [...this.anchors] });
-    this.owner.send({ ...this.envelope(this.start.requestId), state: "paused" });
+    if (this.phase === "closed" || this.phase === "paused" || this.phase === "pausing") return;
+    if (!this.channel || !this.grant) return this.close("stale");
+    void this.stop("pause", this.start.requestId);
   }
 
   cancel(): void {
-    if (!this.armed) return;
-    const { requestId } = this.armed;
-    this.revision++;
+    if (this.phase === "active" && this.armed) void this.stop("cancel", this.armed.requestId);
+  }
+
+  private async stop(op: "pause" | "cancel", requestId: string): Promise<void> {
+    // Invalidate pending captures immediately, but retain exclusive input
+    // until the document acknowledges reset. Pause can supersede cancel.
+    const revision = ++this.revision;
+    this.phase = op === "pause" ? "pausing" : "cancelling";
+    if (this.pinning !== undefined) this.missing.delete(this.pinning);
+    this.pinning = undefined;
+    const result = this.envelope(requestId);
+    if (op === "pause") this.owner.send({ ...result, state: "pausing" });
+    const reply = await this.command({ op, numbers: [...this.anchors] });
+    if (revision !== this.revision) return;
+    if (reply !== true) return this.close("page");
     this.armed = undefined;
-    void this.command({ op: "cancel", numbers: [...this.anchors] });
-    this.owner.send({ ...this.envelope(requestId), state: "cancelled" });
+    this.phase = op === "pause" ? "paused" : "active";
+    this.owner.send({ ...result, state: op === "pause" ? "paused" : "cancelled" });
+    this.flushMissing();
   }
 
   async request(message: Request): Promise<void> {
@@ -190,30 +230,45 @@ export class NotesLease {
     const fail = (reason: NotesReason) => this.owner.send({ ...result, state: "failed", reason });
     if (this.phase === "closed" || message.session !== this.session) return fail("stale");
     if (message.op === "close") return this.close("panel", message.requestId);
-    if (message.op === "pause") return this.pause();
-    if (message.op === "cancel") return this.cancel();
     if (message.op === "resume") {
       const context = this.owner.context();
-      if (this.phase !== "paused" || !this.matches(context) || !context?.notes || !this.matches(message.context) || context.notes.token !== message.context?.notes?.token
-        || message.activation !== this.owner.activation()) return fail("context");
+      if (this.phase !== "paused" || message.grant !== this.grant || message.activation !== this.owner.activation()
+        || !this.matches(context) || !context?.notes || !this.matches(message.context)
+        || context.notes.token !== message.context?.notes?.token) return fail("context");
       this.activation = message.activation;
       this.token = context.notes.token;
       this.phase = "opening";
       return await this.open(message.requestId);
     }
     const revision = this.revision;
-    if (!("grant" in message) || message.grant !== this.grant || this.phase !== "active" || !this.current(revision)) return fail("stale");
+    if (message.grant !== this.grant) return fail("stale");
+    if (message.op === "pause" && this.phase === "cancelling") return this.pause();
+    if (this.phase !== "active" || !this.current(revision)) return fail("stale");
+    if (message.op === "pause") return this.pause();
+    if (message.op === "cancel") {
+      if (!this.armed || this.armed.requestId !== message.armRequestId) return fail("stale");
+      return this.cancel();
+    }
     if (this.armed) return fail("busy");
     if (message.op === "arm") {
       if (this.anchors.size >= NOTES_LIMITS.count) return fail("limit");
-      const arm = this.armed = { requestId: message.requestId, action: crypto.randomUUID(), screenshot: message.screenshot === true, capturing: false };
-      if (await this.verify(revision, { op: "arm", action: arm.action, screenshot: arm.screenshot }) && this.armed === arm) {
+      // Reserve synchronously before any page check. Input.* uses the same
+      // worker event loop and refuses this tab until completion or reset.
+      if (this.owner.agentInput()) return fail("agent");
+      const arm: Armed = { requestId: message.requestId, action: crypto.randomUUID(), screenshot: message.screenshot === true,
+        admitted: false, capturing: false };
+      this.armed = arm;
+      if (await this.verify(revision, { op: "arm", action: arm.action, screenshot: arm.screenshot }) && this.armed === arm && this.current(revision)) {
+        arm.admitted = true;
+        this.owner.admitted();
         this.owner.send({ ...result, state: "armed" });
+        if (arm.early) this.consume(arm.early, arm);
       }
     } else if (message.op === "remove") {
       if (!this.anchors.has(message.number)) return fail("stale");
       if (await this.verify(revision, { op: "remove", number: message.number }) && this.current(revision)) {
         this.anchors.delete(message.number);
+        this.missing.delete(message.number);
         this.owner.send({ ...result, state: "removed", number: message.number });
       }
     } else if (message.op === "validate" && await this.verify(revision) && this.current(revision) && !this.armed) {
@@ -221,7 +276,12 @@ export class NotesLease {
     }
   }
 
-  private async mark(event: Extract<PageNoteEvent, { op: "mark" }>, arm: Armed, revision: number): Promise<void> {
+  private consume(event: Mark, arm: Armed): void {
+    arm.capturing = true;
+    void this.mark(event, arm, this.revision).catch(() => { if (this.armed === arm) this.cancel(); });
+  }
+
+  private async mark(event: Mark, arm: Armed, revision: number): Promise<void> {
     const { element, page } = event;
     if (!bounded(element) || typeof page?.url !== "string" || typeof page.title !== "string") return this.cancel();
     const stillThere = async () => {
@@ -254,7 +314,7 @@ export class NotesLease {
       } else screenshotError = "The crop could not be verified.";
     }
     if (!this.current(revision)) return;
-    const number = this.nextNumber++;
+    const number = this.pinning = this.nextNumber++;
     const verified = await this.verify(revision, { op: "pin", action: arm.action, number });
     if (!verified || !this.current(revision)) return;
     if (verified.url !== page.url) return this.close("page");
@@ -269,9 +329,11 @@ export class NotesLease {
       screenshot, screenshotError, sharedHere: verified.sharedHere,
       redactions: element.redactions + url.redacted + title.redacted + (details?.redactions ?? 0),
     };
+    this.pinning = undefined;
     this.anchors.add(number);
     this.armed = undefined;
     this.owner.send({ ...this.envelope(arm.requestId), state: "marked", number, pick });
+    this.flushMissing();
   }
 }
 

@@ -4,7 +4,7 @@ import { RelayConnection } from "./connection.js";
 import { captureElement, CaptureRefused } from "./capture.js";
 import {
   AGENT_ACTIVE_MS, BROWSER_EXTENSION_FEATURES, DEBUGGER_IDLE_MS, DEFAULT_CONSOLE_URL, firstFreeColor, isGroupColor,
-  normalizeConsoleUrl, restrictedPage, STORAGE_CONSOLE_URL,
+  normalizeConsoleUrl, NOTES_LIMITS, restrictedPage, STORAGE_CONSOLE_URL,
   type BrowserGroupColor, type CdpMessage, type ConnectionState, type ContentHello, type ContentToWorker,
   type OverlayState, type PanelContext, type PanelNotesRequest, type PanelPick, type PanelTab, type PanelTabGroup, type PanelTarget, type PanelToWorker,
   type PickState, type PickTarget, type RelayFrame, type ShareErrorCode, type WorkerToContent, type WorkerToPanel,
@@ -145,6 +145,7 @@ export class ExtensionHost {
   /** When recent tabs were created, to tell an agent's popup from a tab the user drags in. */
   private readonly opened = new Map<number, number>();
   private readonly takeover: TakeoverTracker;
+  private readonly revoking = new Map<number, ReturnType<typeof setTimeout>>();
   /** Every connected panel, and the one panel each window delivers to. */
   private readonly panels = new Set<PanelBinding>();
   private readonly windowPanels = new Map<number, PanelBinding>();
@@ -471,9 +472,12 @@ export class ExtensionHost {
   }
 
   private async tabCommand(tab: TabRecord, child: string | undefined, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const input = method.startsWith("Input.");
+    if (input && (this.revoking.has(tab.tabId) || [...this.panels].some(({ notes }) => notes?.tabId === tab.tabId && notes.ownsInput))) {
+      throw cdpFailure("The user is interacting with this tab. Retry after they finish.");
+    }
     tab.inFlight += 1;
     tab.lastCommand = this.now();
-    const input = method.startsWith("Input.");
     if (input) this.takeover.agentInputStarted(tab.tabId);
     try {
       await this.ensureAttached(tab);
@@ -1138,7 +1142,6 @@ export class ExtensionHost {
       session: request.op === "start" ? "" : request.session, state: "failed", reason: "stale" });
     if (request.op !== "start") {
       if (!binding.notes || binding.notes.session !== request.session) return stale();
-      if (request.op === "arm") this.setPickToggle(binding, false);
       await binding.notes.request(request);
       return;
     }
@@ -1149,11 +1152,20 @@ export class ExtensionHost {
       || !sameContext(binding.context, context) || context.notes.peer !== binding.context?.notes?.peer
       || context.notes.token !== binding.context.notes.token || !Number.isSafeInteger(request.tabId)
       || !Number.isSafeInteger(request.epoch) || request.activation !== activation()) return stale();
-    this.setPickToggle(binding, false);
     const lease = new NotesLease({ ...request, context }, {
       windowId, activation, context: () => binding.context,
       send: result => this.postPanel(binding, result),
-      release: () => { if (binding.notes === lease) delete binding.notes; },
+      agentInput: () => this.takeover.agentWindowOpen(request.tabId),
+      admitted: () => this.setPickToggle(binding, false),
+      release: unconfirmedArm => {
+        if (binding.notes === lease) delete binding.notes;
+        if (unconfirmedArm) {
+          // Disconnect is asynchronous. A hung content script may still
+          // intercept a trusted click up to its last renewal deadline.
+          clearTimeout(this.revoking.get(request.tabId));
+          this.revoking.set(request.tabId, setTimeout(() => this.revoking.delete(request.tabId), NOTES_LIMITS.lease));
+        }
+      },
       page: async () => {
         const origin = await this.consoleUrl().catch(() => undefined);
         const tab = await chrome.tabs.get(request.tabId).catch(() => undefined);
