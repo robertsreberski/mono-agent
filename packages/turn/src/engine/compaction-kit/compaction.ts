@@ -5,7 +5,7 @@ import { createBranchSummaryMessage, createCompactionSummaryMessage } from "./me
 import { buildContextEntries, sessionEntryToContextMessages } from "./context.js";
 import { CompactionError, err, ok } from "./result.js";
 import { historicalTuples, missingHistoricalTuples, omittedHistoricalTuples, planSummaryBudget, planSummaryProtection, protectedHistoricalInput, type PreservationDiagnostics, type SummaryRevisionRejection } from "./historical-preservation.js";
-import { sumKnownSummaryUsage } from "./usage.js";
+import { mergeSplitSummaryUsage, sumKnownSummaryUsage } from "./usage.js";
 import { createFileOps, extractFileOpsFromMessage, serializeSummaryConversation, } from "./utils.js";
 function safeJsonStringify(value: any) {
     try {
@@ -747,7 +747,9 @@ export async function compactWithRequest(preparation: any, options: { model: any
       prefixText = turnPrefixResult.value.text;
       prefixTruncated = turnPrefixResult.value.truncated === true;
       summary = `${historyText}${separator}${prefixText}`;
-      summaryUsage = generateHistory ? sumKnownSummaryUsage(summaryUsage, turnPrefixResult.value.usage) : turnPrefixResult.value.usage;
+      summaryUsage = generateHistory
+        ? mergeSplitSummaryUsage(summaryUsage, turnPrefixResult.value.usage, recoveryAttempted)
+        : turnPrefixResult.value.usage;
     }
     summary += metadata;
     if (warm) {

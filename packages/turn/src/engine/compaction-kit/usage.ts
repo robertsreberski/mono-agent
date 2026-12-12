@@ -14,6 +14,38 @@ interface KnownSummaryUsage {
     partial?: true;
 }
 
+// A fully measured retry need not set `partial`, but a later incomplete
+// receipt still has to merge with that subtotal. Track it in memory only.
+const subtotals = new WeakSet<KnownSummaryUsage>();
+
+export function mergeSplitSummaryUsage(left: KnownSummaryUsage | undefined, right: KnownSummaryUsage | undefined, revisionAttempted: boolean): KnownSummaryUsage {
+    if (revisionAttempted || !left?.cost || !right?.cost || left.partial || right.partial || subtotals.has(left) || subtotals.has(right)) {
+        return sumKnownSummaryUsage(left, right);
+    }
+    // Preserve the established native projection for ordinary splits: absent
+    // cost components remain unknown (NaN serializes as null), not zero.
+    return {
+        input: left.input + right.input,
+        output: left.output + right.output,
+        cacheRead: left.cacheRead + right.cacheRead,
+        cacheWrite: left.cacheWrite + right.cacheWrite,
+        ...(left.cacheWrite1h === undefined && right.cacheWrite1h === undefined
+            ? {}
+            : { cacheWrite1h: (left.cacheWrite1h ?? 0) + (right.cacheWrite1h ?? 0) }),
+        ...(left.reasoning === undefined && right.reasoning === undefined
+            ? {}
+            : { reasoning: (left.reasoning ?? 0) + (right.reasoning ?? 0) }),
+        totalTokens: left.totalTokens + right.totalTokens,
+        cost: {
+            input: left.cost.input + right.cost.input,
+            output: left.cost.output + right.cost.output,
+            cacheRead: left.cost.cacheRead + right.cost.cacheRead,
+            cacheWrite: left.cost.cacheWrite + right.cost.cacheWrite,
+            total: left.cost.total + right.cost.total,
+        },
+    };
+}
+
 /** Preserve the native usage shape after a truncated request with missing usage.
  * Request-row accounting remains authoritative for unknown billing; zeros here
  * are only the known subtotal, explicitly marked partial when anything is absent.
@@ -41,5 +73,6 @@ export function sumKnownSummaryUsage(...parts: unknown[]): KnownSummaryUsage {
             else if (value !== undefined) sum.partial = true;
         }
     }
+    subtotals.add(sum);
     return sum;
 }

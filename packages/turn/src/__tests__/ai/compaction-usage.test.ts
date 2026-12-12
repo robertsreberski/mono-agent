@@ -1,4 +1,4 @@
-import { sumKnownSummaryUsage } from "../../engine/compaction-kit/usage.js";
+import { mergeSplitSummaryUsage, sumKnownSummaryUsage } from "../../engine/compaction-kit/usage.js";
 import { expect, it } from "vitest";
 import { createCompactionUsage, withCompactionUsage, compactionCostEvent, manualCompactionAccounting, withProvisionalCompaction, provisionalCompactionRelay } from "../../telemetry/compaction-usage.js";
 const request = (requestId: string, costUsd: number | null, status = "rejected") => ({ requestId, model: "faux:summary", status,
@@ -65,6 +65,32 @@ it("does not mark complete native usage sums partial", () => {
   const usage = sumKnownSummaryUsage(nativeUsage, nativeUsage);
   expect(usage).toMatchObject({ input: 20, output: 4, totalTokens: 38, cost: { total: 7.4 } });
   expect(usage).not.toHaveProperty("partial");
+});
+
+it("keeps ordinary split totals measured and unreported cost components null on disk", () => {
+  const sparse = { ...nativeUsage, cost: { total: 0.25 } };
+  // Some providers report only a total; exercise the runtime shape even
+  // though Pi's declared interface models all cost components as present.
+  const usage = mergeSplitSummaryUsage(sparse as typeof nativeUsage, sparse as typeof nativeUsage, false);
+  expect(JSON.parse(JSON.stringify(usage))).toEqual({ input: 20, output: 4, cacheRead: 6, cacheWrite: 8, totalTokens: 38,
+    cost: { input: null, output: null, cacheRead: null, cacheWrite: null, total: 0.5 } });
+});
+
+it.each(["history", "prefix"])("keeps known split usage when the %s receipt is missing", part => {
+  const left = part === "history" ? undefined : nativeUsage;
+  const right = part === "prefix" ? undefined : nativeUsage;
+  expect(mergeSplitSummaryUsage(left, right, false)).toEqual({ ...nativeUsage, partial: true });
+});
+
+it("merges a complete retry subtotal with a sparse receipt without losing measured components", () => {
+  const recovered = sumKnownSummaryUsage(nativeUsage, nativeUsage);
+  const sparse = { ...nativeUsage, cost: { total: 0.25 } } as typeof nativeUsage;
+  expect(JSON.parse(JSON.stringify(recovered))).toEqual({ input: 20, output: 4, cacheRead: 6, cacheWrite: 8, totalTokens: 38,
+    cost: { input: 2, output: 4, cacheRead: 0.6, cacheWrite: 0.8, total: 7.4 } });
+  for (const [left, right] of [[recovered, sparse], [sparse, recovered]] as const) {
+    expect(mergeSplitSummaryUsage(left, right, false)).toEqual({ ...recovered, input: 30, output: 6, cacheRead: 9, cacheWrite: 12, totalTokens: 57,
+      cost: { ...recovered.cost, total: 7.65 }, partial: true });
+  }
 });
 
 it("folds observed summary requests into a provisional receipt only, once per snapshot", () => {

@@ -875,9 +875,12 @@ it.each(["ordinary", "protected", "bypassed"])("recovers a strict Codex split hi
     await seedToolHeavySplit(f);
     const replacement = kind === "protected" ? history : "## Goal\nReview the new fictional inventory.";
     const prefix = "## Context for Suffix\nCount the fictional crates.";
+    const measuredRetry = kind === "protected";
+    const historyAnswer = answer(replacement), prefixAnswer = answer(prefix);
     f.completeSimple.mockImplementationOnce(async (_model, _context, options) => ({
       ...answer("DO NOT COMMIT partial draft."), stopReason: "length", usage: { ...answer("").usage, output: options.maxTokens },
-    })).mockResolvedValueOnce({ ...answer(replacement), usage: undefined }).mockResolvedValueOnce(answer(prefix));
+    })).mockResolvedValueOnce(measuredRetry ? historyAnswer : { ...historyAnswer, usage: undefined })
+      .mockResolvedValueOnce(measuredRetry ? { ...prefixAnswer, usage: { ...prefixAnswer.usage, cost: { total: 0 } } } : prefixAnswer);
     const before = await f.raw.getEntries();
     expect((await f.compact("proactive")).applied).toBe(true);
     const terminal = f.events.at(-1);
@@ -888,7 +891,7 @@ it.each(["ordinary", "protected", "bypassed"])("recovers a strict Codex split hi
     expect(terminal.accounting.requests).toHaveLength(3);
     expect(original).toMatchObject({ requestOrdinal: 1, reason: "output_truncated", status: "rejected", providerInvoked: true });
     expect(original.output).toBe(original.textTargetTokens + original.reasoningAllowance);
-    expect(retry).toMatchObject({ requestOrdinal: 2, recoveryReason: "output_truncated", status: "succeeded", costUsd: null,
+    expect(retry).toMatchObject({ requestOrdinal: 2, recoveryReason: "output_truncated", status: "succeeded", costUsd: measuredRetry ? 0 : null,
       providerMaxTokens: original.providerMaxTokens, minimumAnswerTokens: original.minimumAnswerTokens });
     expect(prefixRow).toMatchObject({ requestOrdinal: 3, status: "succeeded", providerInvoked: true });
     expect(new Set(terminal.accounting.requests.map((row: any) => row.requestId)).size).toBe(3);
@@ -903,14 +906,16 @@ it.each(["ordinary", "protected", "bypassed"])("recovers a strict Codex split hi
     if (kind === "protected") expect(terminal.accounting.preservation).toMatchObject({ protectionActive: true, missingTupleCount: 0 });
     const entries = await f.raw.getEntries();
     expect(entries.slice(0, -1)).toEqual(before);
-    expect(entries.at(-1)).toMatchObject({ type: "compaction", usage: { partial: true, output: original.output + prefixRow.output } });
+    expect(entries.at(-1)).toMatchObject({ type: "compaction", usage: { partial: true, output: original.output + (retry.output ?? 0) + prefixRow.output } });
     expect(entries.at(-1).summary).toContain(replacement);
     expect(entries.at(-1).summary).toContain(prefix);
     expect(entries.at(-1).summary).not.toContain("DO NOT COMMIT");
     const usage = createCompactionUsage();
     usage.observe(terminal);
     usage.observe(terminal);
-    expect(usage.slice()).toMatchObject({ output_tokens: original.output + prefixRow.output, cost_usd: null, known_cost_usd: 0, cost_partial: true });
+    expect(usage.slice()).toMatchObject({ output_tokens: original.output + (retry.output ?? 0) + prefixRow.output,
+      ...(measuredRetry ? { cost_usd: 0 } : { cost_usd: null, known_cost_usd: 0, cost_partial: true }) });
+    if (measuredRetry) expect(usage.slice()).not.toHaveProperty("cost_partial");
   } finally { await f.close(); }
 });
 
@@ -1110,7 +1115,7 @@ it.each([false, true])("retries a prefix-only strict cut despite large reused pr
       content: [{ type: "text", text: "Fictional inventory row. ".repeat(3200) }] });
     await f.raw.appendMessage({ ...answer("Fictional evidence retained. ".repeat(350)), timestamp: 5 });
     const before = await f.raw.getEntries();
-    const truncated = { ...answer("Fictional truncated draft."), stopReason: "length" };
+    const truncated = { ...answer("Fictional truncated draft."), stopReason: "length", usage: undefined };
     const prefix = "## Context for Suffix\n- Complete fictional inventory check.";
     f.completeSimple.mockResolvedValueOnce(truncated).mockResolvedValueOnce(exhausted ? truncated : answer(prefix));
     expect((await f.compact("proactive")).applied).toBe(!exhausted);
@@ -1135,6 +1140,7 @@ it.each([false, true])("retries a prefix-only strict cut despite large reused pr
     } else {
       expect(terminal.status).toBe("succeeded");
       expect((await f.raw.getEntries()).at(-1).summary).toContain(reused + "\n\n---\n\n**Turn Context (split turn):**\n\n" + prefix);
+      expect((await f.raw.getEntries()).at(-1).usage).toEqual({ ...answer(prefix).usage, partial: true });
       expect(f.preparing).toHaveBeenCalledOnce();
     }
   } finally { await f.close(); }
