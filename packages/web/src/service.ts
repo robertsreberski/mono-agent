@@ -1,3 +1,4 @@
+import type { WebCompactionPreview } from "./contracts.js";
 import { SETTINGS_V2_FIELDS, type SettingsV2Group, type SettingsV2PreviewInput } from "@mono-agent/channel-operator/client";
 import type { ManagedSettingsStatus, SettingsEligibility, SettingsRestoreReview, SettingsSaveRequest, SettingsV2RestoreReview, SettingsV2SaveRequest, WebManagedSettingsController } from "./managed-settings.js";
 import { AGENT_SETTINGS_ERRORS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "@mono-agent/channel-operator/client";
@@ -25,6 +26,7 @@ import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 
 import {
   AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES,
+  type AgentCompactionProgress,
   AGENT_CONTEXT_IMPORT_SYSTEM_PROVENANCE,
   AGENT_LIVE_INPUT_MAX_CHARACTERS,
   DEFAULT_AGENT_ATTACHMENT_MAX_BYTES,
@@ -595,7 +597,7 @@ export class WebService {
   private readonly activeTurns = new Map<string, ActiveTurn>();
   /** Threads with an in-flight manual compaction; wakes wait on the promise. */
   private readonly activeCompactions = new Map<string, Promise<unknown>>();
-  private readonly manualCompactionStartedAt = new Map<string, string>();
+  private readonly manualCompactionState = new Map<string, { startedAt: string; progress?: AgentCompactionProgress }>();
   private readonly activeLiveInputs = new Map<string, ActiveLiveInput>();
   private readonly drainingLiveInputThreads = new Set<string>();
   private readonly activeUploads = new Map<string, number>();
@@ -896,6 +898,7 @@ export class WebService {
       restart,
       ...(providerAuth ? { supportsProviderAuth: true as const } : {}),
       ...(connection?.info.supportsManualCompaction === true ? { supportsManualCompaction: true as const } : {}),
+      ...(agent.status === "online" && connection?.info.supportsCompactionPreview === true ? { supportsCompactionPreview: true as const } : {}),
       ...(capabilitySetup ? { supportsCapabilitySetup: true as const } : {}),
       ...(connection?.info.supportsCredentialSetup === true ? { supportsCredentialSetup: true as const } : {}),
       ...(agent.status === "online" && connection?.info.agentSettingsVersion === 1 && connection.pid !== undefined
@@ -939,6 +942,7 @@ export class WebService {
       projected.supportsProviderUsageHistoryClear === true ? "providerUsageHistoryClear" : "",
       projected.supportsProviderAuth === true ? "providerAuth" : "",
       projected.supportsManualCompaction === true ? "manualCompaction" : "",
+      projected.supportsCompactionPreview === true ? "compactionPreview" : "",
       projected.supportsProviderAuthChecks === true ? "providerAuthChecks" : "",
     ].join("|");
   }
@@ -2740,13 +2744,40 @@ export class WebService {
     return this.compactIdleThread(threadId, connection);
   }
 
+  async getCompactionPreview(threadId: string, markerId: string): Promise<WebCompactionPreview> {
+    const unavailable = () => new WebConsoleError("compaction_preview_unavailable", "Saved summary is unavailable.", 404);
+    const thread = this.store.getThread(threadId);
+    if (!thread || thread.trigger?.kind === "cron") throw unavailable();
+    const connection = this.connections.get(thread.sourceId);
+    const marker = this.store.compactionPreviewMarker(thread.id, markerId);
+    if (!connection?.info.supportsCompactionPreview || !marker) throw unavailable();
+    const preview = await connection.client.getCompactionPreview(this.conversationIdForThread(thread.id), marker.operationId)
+      .catch(() => undefined);
+    // Deleted/changed ownership or a replaced endpoint cannot deliver an in-flight read.
+    if (!preview || this.store.getThread(thread.id)?.sourceId !== thread.sourceId
+      || this.connections.get(thread.sourceId)?.generation !== connection.generation
+      || this.store.compactionPreviewMarker(thread.id, markerId)?.operationId !== marker.operationId) throw unavailable();
+    return { ...preview,
+      ...(marker.tokensBefore === undefined ? {} : { tokensBefore: marker.tokensBefore }),
+      ...(marker.tokensAfter === undefined ? {} : { tokensAfter: marker.tokensAfter }),
+      ...(marker.tokenCountsExact === undefined ? {} : { tokenCountsExact: marker.tokenCountsExact }),
+    };
+  }
+
   private async compactIdleThread(threadId: string, connection: AgentConnection, drainInputs = true): Promise<import("@mono-agent/contracts").AgentManualCompactionResult> {
     // The model the next turn on this thread would declare (see launchTurn metadata).
     const { model, context1M } = this.resolveTurnSelection(threadId);
+    const state: { startedAt: string; progress?: AgentCompactionProgress } = { startedAt: this.currentDate().toISOString() };
+    this.manualCompactionState.set(threadId, state);
     const operation = (async () => {
       const result = await connection.client.compactConversation(
         this.conversationIdForThread(threadId),
         { ...(model === undefined ? {} : { model }), ...(context1M === undefined ? {} : { context1M }) },
+        connection.info.supportsCompactionProgress === true ? (progress) => {
+          if (this.stopped || this.manualCompactionState.get(threadId) !== state || this.store.getThread(threadId) === undefined) return;
+          state.progress = progress;
+          this.emitStoredThread(threadId, ["thread.changed"]);
+        } : undefined,
       );
       // A thread deleted meanwhile keeps the agent's outcome but records nothing.
       if (this.store.getThread(threadId) !== undefined) {
@@ -2768,7 +2799,6 @@ export class WebService {
       throw error;
     });
     this.activeCompactions.set(threadId, operation.catch(() => undefined));
-    this.manualCompactionStartedAt.set(threadId, this.currentDate().toISOString());
     this.emitStoredThread(threadId, ["thread.changed"]);
     try {
       return await operation;
@@ -2776,7 +2806,7 @@ export class WebService {
       // Service restarts forget the in-memory hint; completed requests now
       // leave a durable outcome (including an explicitly unknown one).
       this.activeCompactions.delete(threadId);
-      this.manualCompactionStartedAt.delete(threadId);
+      this.manualCompactionState.delete(threadId);
       // Preparation keeps its reservation until claim/launch; do not publish
       // an idle boundary (or drain input) before that synchronous handoff.
       if (drainInputs) {
@@ -4360,6 +4390,7 @@ export class WebService {
         baseUrl: agent.baseUrl,
         ...(agent.apiKey === undefined ? {} : { apiKey: agent.apiKey }),
         ...(agent.processJobsBearer === undefined ? {} : { processJobsBearer: agent.processJobsBearer }),
+        ...(agent.compactionPreviewBearer === undefined ? {} : { compactionPreviewBearer: agent.compactionPreviewBearer }),
         ...(this.options.fetchImpl === undefined ? {} : { fetchImpl: this.options.fetchImpl }),
       });
       try {
@@ -4835,15 +4866,15 @@ export class WebService {
   }
 
   private projectThread(thread: WebThread): WebThread {
-    const startedAt = this.manualCompactionStartedAt.get(thread.id);
+    const compaction = this.manualCompactionState.get(thread.id);
     const waiting = this.awaitingInput.get(thread.id);
     const needsInput = thread.runState.status === "running" && waiting !== undefined
       && thread.runState.id === waiting.turnId
       && (waiting.expiresAt === null || waiting.expiresAt > this.currentDate().getTime());
-    if (startedAt === undefined && !needsInput) return thread;
+    if (compaction === undefined && !needsInput) return thread;
     return {
       ...thread,
-      ...(startedAt === undefined ? {} : { compaction: { status: "running", trigger: "manual", startedAt } }),
+      ...(compaction === undefined ? {} : { compaction: { status: "running", trigger: "manual", ...compaction } }),
       ...(needsInput ? { awaitingInput: true } : {}),
     };
   }

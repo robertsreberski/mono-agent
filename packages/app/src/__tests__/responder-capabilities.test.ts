@@ -19,6 +19,7 @@ import { bindProcessJobWakeContextToResponder } from "../process-jobs/process-jo
 const optionalResponderKeys = [
   "liveInputOwnership",
   "compactConversation",
+  "getCompactionPreview",
   "offerLiveInput",
   "cancel",
   "deliverVerbatim",
@@ -33,6 +34,7 @@ void noUnlistedResponderKeys;
 
 describe("app responder decorators", () => {
   it("retains a bound manual compaction capability across posted-reply and process-job wrappers", async () => {
+    const previewId = "abcdef01-2345-4678-89ab-cdef01234567";
     const inner: AgentResponder & { name: string } = {
       name: "inner",
       respond: async () => ({ text: "ok" }),
@@ -40,6 +42,12 @@ describe("app responder decorators", () => {
         expect(this).toBe(inner);
         expect(conversationId).toBe("web:thread");
         return Promise.resolve({ status: "succeeded" as const, operationId: "compact-1", trigger: "manual" as const });
+      }),
+      getCompactionPreview: vi.fn(async function (this: typeof inner, conversationId: string, operationId: string) {
+        expect(this).toBe(inner);
+        expect(conversationId).toBe("web:thread");
+        expect(operationId).toBe(previewId);
+        return { text: "Synthetic retained checkpoint.", redacted: false };
       }),
     };
     const postedReplyHistory = createSlackPostedReplyHistory({ maxMessages: 64 });
@@ -54,12 +62,21 @@ describe("app responder decorators", () => {
     });
     expect(inner.compactConversation).toHaveBeenCalledWith("web:thread", { model: "openai:test" }, signal);
 
-    const operator = await startTuiAdapter({ responder });
+    await expect(responder.getCompactionPreview?.("web:thread", previewId)).resolves.toEqual({ text: "Synthetic retained checkpoint.", redacted: false });
+    const jobBearer = "fixture-jobs-only";
+    const operator = await startTuiAdapter({ responder, processJobsBearer: jobBearer, processJobs: {
+      operatorToken: jobBearer, list: async () => [], get: async () => undefined, cancel: async () => { throw new Error("Unused"); },
+    } });
     try {
       const info = await (await fetch(operator.infoUrl)).json() as {
-        capabilities: { manualCompaction?: { version: number } };
+        capabilities: { manualCompaction?: { version: number }; compactionPreview?: unknown };
       };
-      expect(info.capabilities.manualCompaction).toEqual({ version: 1 });
+      expect(info.capabilities.manualCompaction).toEqual({ version: 1, progress: 1 });
+      expect(info.capabilities.compactionPreview).toBeUndefined();
+      const denied = await fetch(`${operator.baseUrl}/v1/conversations/web%3Athread/compactions/${previewId}/preview`, {
+        headers: { authorization: `Bearer ${jobBearer}` },
+      });
+      expect(denied.status).toBe(404); // Process-job authority never grants preview access.
     } finally {
       await operator.stop();
     }
@@ -111,7 +128,7 @@ it("advertises and executes manual compaction from a configured harness through 
     expect(typeof responder.compactConversation).toBe("function");
     operator = await startTuiAdapter({ host: "127.0.0.1", port: 0, responder });
     const info = await (await fetch(operator.infoUrl)).json() as { capabilities: { manualCompaction?: { version: number } } };
-    expect(info.capabilities.manualCompaction).toEqual({ version: 1 });
+    expect(info.capabilities.manualCompaction).toEqual({ version: 1, progress: 1 });
     const url = `${operator.baseUrl}/v1/conversations/${encodeURIComponent("web:thread")}/compact`;
     const post = () => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     const empty = await post();

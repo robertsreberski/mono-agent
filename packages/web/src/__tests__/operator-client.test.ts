@@ -91,6 +91,22 @@ describe("OperatorClient", () => {
     });
   });
 
+  it("does not replay a streamed compaction when its terminal outcome is lost", async () => {
+    const operationId = "abcdef01-2345-4678-89ab-cdef01234567";
+    const first = { operationId, sequence: 3, stage: "summarize", part: "prefix", attempt: 1 };
+    const fetchImpl = vi.fn(async () => new Response([
+      { kind: "progress", progress: { ...first, summary: "Fictional private summary" } },
+      { kind: "progress", progress: { ...first, sequence: 2 } },
+      { kind: "progress", progress: { ...first, operationId: "abcdef02-2345-4678-89ab-cdef01234567", sequence: 4 } },
+      { kind: "progress", progress: { ...first, stage: "invented", sequence: 4 } },
+    ].map(row => JSON.stringify(row)).join("\n"), { headers: { "content-type": "application/x-ndjson" } }));
+    const observer = vi.fn(async () => { throw new Error("Observer failure"); });
+    const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234", fetchImpl });
+    await expect(client.compactConversation("web:example", {}, observer)).rejects.toMatchObject({ code: "compaction_outcome_unknown" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(observer.mock.calls).toEqual([[first]]);
+  });
+
   it("feature-detects v1 manual compaction and posts only the exact conversation", async () => {
     const calls: Array<{ url: string; body: unknown }> = [];
     const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", apiKey: "fixture", fetchImpl: (async (input, init) => {

@@ -86,7 +86,9 @@ export interface ConversationHarness {
     conversationId: string,
     options?: import("@mono-agent/contracts").AgentManualCompactionOptions,
     signal?: AbortSignal,
+    onProgress?: (progress: import("@mono-agent/contracts").AgentCompactionProgress) => void,
   ): Promise<import("@mono-agent/contracts").AgentManualCompactionResult>;
+  getCompactionPreview?(conversationId: string, operationId: string, daily: boolean): Promise<import("@mono-agent/contracts").AgentCompactionPreview | undefined>;
   readonly liveInputOwnership?: { readonly version: 1 };
   run(request: ConversationHarnessRequest): Promise<ConversationHarnessResponse>;
   /** Offer user guidance to this conversation's active interactive turn. */

@@ -210,6 +210,8 @@ export interface WebAgentSummary {
   readonly restart?: WebAgentRestartSupport;
   readonly supportsProviderAuth?: true;
   readonly supportsManualCompaction?: true;
+  /** Agent and console have the private saved-summary read capability. */
+  readonly supportsCompactionPreview?: true;
   readonly supportsCapabilitySetup?: true;
   readonly supportsCapabilityActions?: true;
   readonly agentSettingsVersion?: 1;
@@ -430,9 +432,15 @@ export interface WebWakeSchedule {
   readonly createdAt: string;
 }
 
+export type WebCompactionPreview = import("@mono-agent/contracts").AgentCompactionPreview & {
+  readonly tokensBefore?: number;
+  readonly tokensAfter?: number;
+  readonly tokenCountsExact?: boolean;
+};
+
 export interface WebThread {
   /** Transient service-owned operation; not part of the stored thread or revision. */
-  readonly compaction?: { readonly status: "running"; readonly trigger: "manual"; readonly startedAt: string };
+  readonly compaction?: { readonly status: "running"; readonly trigger: "manual"; readonly startedAt: string; readonly progress?: import("@mono-agent/contracts").AgentCompactionProgress };
   /** A verified pending AskUser for the running turn. Live projection only; not stored. */
   readonly awaitingInput?: true;
   readonly wakeSchedule?: Pick<WebWakeSchedule, "state" | "revision" | "nextFireAt"> & { readonly kind: WebWakeScheduleDefinition["kind"]; readonly compactFirst?: boolean };
@@ -537,7 +545,7 @@ export type WebConversationMarkerPart = {
   | { readonly kind: "model"; readonly before: WebRouteSelection; readonly after: WebRouteSelection }
   | { readonly kind: "project"; readonly before: WebProjectIdentity | null; readonly after: WebProjectIdentity | null }
   | { readonly kind: "resumed"; readonly previousMessageAt: string; readonly idleMs: number }
-  | { readonly kind: "compaction"; readonly operationId: string; readonly trigger: "manual" | "automatic"; readonly status: "succeeded" | "skipped" | "failed"; readonly tokensBefore?: number; readonly tokensAfter?: number; readonly tokenCountsExact?: boolean; readonly reason?: import("@mono-agent/contracts").AgentManualCompactionReason; readonly httpStatus?: number }
+  | { readonly kind: "compaction"; readonly previewSupported?: true; readonly operationId: string; readonly trigger: "manual" | "automatic"; readonly status: "succeeded" | "skipped" | "failed"; readonly tokensBefore?: number; readonly tokensAfter?: number; readonly tokenCountsExact?: boolean; readonly reason?: import("@mono-agent/contracts").AgentManualCompactionReason; readonly httpStatus?: number }
 );
 
 export interface WebProjectIdentity {

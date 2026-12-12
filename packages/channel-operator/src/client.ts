@@ -38,7 +38,7 @@ export function operatorResponseFromFinishFrame(
   };
 }
 
-async function* readBoundedNdjsonLines(
+export async function* readBoundedNdjsonLines(
   body: ReadableStream<Uint8Array>,
   maxFrameBytes: number,
 ): AsyncGenerator<string> {

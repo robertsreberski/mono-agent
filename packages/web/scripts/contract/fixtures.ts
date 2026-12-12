@@ -376,6 +376,9 @@ export const FIXTURES = [
   fixture("browser-tab-request", "ApiBrowserTabRequest", { targetId: "target-example" }),
   fixture("browser-focus-result", "ApiBrowserFocusResult", { active: true, windowFocused: false }),
   fixture("compaction", "ApiCompaction", { status: "skipped", operationId: "compaction-example", trigger: "manual", reason: "nothing_to_compact" }),
+  fixture("compaction-preview", "ApiCompactionPreview", { text: "A retained fictional summary.", redacted: true, tokensBefore: 12800, tokensAfter: 2400, tokenCountsExact: false }),
+  fixture("compaction-progress-thread", "ApiThread", { thread: { ...thread, compaction: { trigger: "manual", status: "running", startedAt: at,
+    progress: { stage: "summarize", operationId: "abcdef01-2345-4678-89ab-cdef01234567", sequence: 3, part: "prefix", attempt: 1 } } } }),
   fixture("event-threads-invalidation", "ApiEvent", { id: "event-invalidate", version: 1, type: "threads.changed", at }),
   fixture("event-thread-removed", "ApiEvent", { id: "event-remove", version: 1, type: "thread.changed", at, threadId: thread.id, payload: { threadId: thread.id, removed: true } }),
 ];

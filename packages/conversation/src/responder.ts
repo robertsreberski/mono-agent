@@ -1,4 +1,4 @@
-import { parseForwardedUpkeepAccounting } from "@mono-agent/contracts";
+import { parseCompactionProgress, parseForwardedUpkeepAccounting } from "@mono-agent/contracts";
 import { forwardedUpkeepAccounting } from "./harness/external-summary.js";
 import { stripDailyBucketSuffix, hasDailyBucketSuffix } from "./history/conversation-id.js";
 import type { ConversationHarness, ConversationHarnessFailure, ConversationHarnessSessionBoundary } from "./harness/contracts.js";
@@ -6,6 +6,7 @@ import { ConversationHarnessError } from "./harness/error.js";
 import type {
   AgentLiveInputRequest,
   AgentManualCompactionOptions,
+  AgentCompactionProgress,
   AgentMessageStream,
   AgentRequestBase,
   AgentResponder,
@@ -79,7 +80,7 @@ export function createConversationResponder(options: {
   return {
     ...(options.harness.liveInputOwnership === undefined ? {} : { liveInputOwnership: options.harness.liveInputOwnership }),
     ...(options.harness.compactConversation === undefined ? {} : {
-      async compactConversation(conversationId: string, compactionOptions?: AgentManualCompactionOptions, signal?: AbortSignal) {
+      async compactConversation(conversationId: string, compactionOptions?: AgentManualCompactionOptions, signal?: AbortSignal, onProgress?: (progress: AgentCompactionProgress) => void) {
         const key = responseSerializationKey(conversationId, options.rollover);
         // Reject rather than joining the normal turn queue. serializeByKey
         // reserves synchronously before its first await, fencing later turns.
@@ -87,8 +88,12 @@ export function createConversationResponder(options: {
           throw new ConversationHarnessError("compaction_busy", "This conversation has a turn or compaction in progress.");
         }
         return await serializeByKey(responseTailsByBaseConversation, key, async () =>
-          await options.harness.compactConversation!(bucket(conversationId), compactionOptions, signal));
+          await options.harness.compactConversation!(bucket(conversationId), compactionOptions, signal, onProgress));
       },
+    }),
+    ...(options.harness.getCompactionPreview === undefined ? {} : {
+      getCompactionPreview: (conversationId: string, operationId: string) =>
+        options.harness.getCompactionPreview!(conversationId, operationId, options.rollover === "daily"),
     }),
     async dispose(): Promise<void> {
       pendingLiveInputByBaseConversation.clear();
@@ -742,6 +747,13 @@ export function streamEventFromRuntimeEvent(
       ...(source === undefined ? {} : { source }),
       ...(typeof event.bytes === "number" ? { bytes: event.bytes } : {}),
     };
+  }
+  if (event.type === "context_compaction_progress") {
+    const progress = parseCompactionProgress(event.progress);
+    if (!progress || (event.trigger !== "proactive" && event.trigger !== "overflow")) return undefined;
+    return { type: "runtime_telemetry", kind: "context_compaction", data: {
+      operationId: progress.operationId, status: "running", sdk: "pi", trigger: event.trigger, progress,
+    } };
   }
   if (typeof event.type === "string" && RUNTIME_TELEMETRY_KINDS.has(event.type)) {
     if (event.type === "continuity_upkeep" || event.type === "continuity_upkeep_dispatch") {

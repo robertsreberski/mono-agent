@@ -55,6 +55,7 @@ export function createSlackPostedReplyHistory(options: SlackPostedReplyHistoryOp
             ? await responder.respond(request, stream)
             : await scopes.run(scope, async () => await responder.respond(request, stream));
         },
+        ...(responder.getCompactionPreview === undefined ? {} : { getCompactionPreview: responder.getCompactionPreview.bind(responder) }),
         ...(responder.compactConversation === undefined
           ? {}
           : { compactConversation: responder.compactConversation.bind(responder) }),
@@ -88,7 +89,7 @@ export function createSlackPostedReplyHistory(options: SlackPostedReplyHistoryOp
 }
 
 const forwardedResponderKeys = {
-  liveInputOwnership: true, respond: true, compactConversation: true,
+  liveInputOwnership: true, respond: true, compactConversation: true, getCompactionPreview: true,
   offerLiveInput: true, cancel: true, deliverVerbatim: true, importContext: true,
   openReplyArtifact: true, loadMcpApp: true, requestMcpApp: true,
 } satisfies Record<keyof AgentResponder, true>;

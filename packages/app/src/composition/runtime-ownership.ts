@@ -194,7 +194,7 @@ export function wrapOwnedConfiguredRuntime(
 // Deliberately inventory the explicit forwarding boundary. Adding even an
 // optional harness capability must force a review of this wrapper.
 const ownedHarnessKeys = {
-  compactConversation: true,
+  compactConversation: true, getCompactionPreview: true,
   liveInputOwnership: true,
   run: true,
   offerLiveInput: true,
@@ -214,6 +214,7 @@ export function harnessWithAgentRootOwnership(
   let disposePromise: Promise<void> | undefined;
   return {
     ...(harness.liveInputOwnership === undefined ? {} : { liveInputOwnership: harness.liveInputOwnership }),
+    ...(harness.getCompactionPreview === undefined ? {} : { getCompactionPreview: harness.getCompactionPreview.bind(harness) }),
     ...(harness.compactConversation === undefined
       ? {}
       : { compactConversation: harness.compactConversation.bind(harness) }),

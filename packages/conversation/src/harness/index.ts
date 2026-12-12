@@ -1,4 +1,4 @@
-import { manualCompactionDiagnostic } from "@mono-agent/contracts";
+import { isCompactionOperationId, manualCompactionDiagnostic, parseCompactionProgress } from "@mono-agent/contracts";
 import { renderToolHistoryProjection } from "../tool-history/projection.js";
 import { withUpkeepAccounting } from "@mono-agent/observability";
 import { createContinuityPackSupplier } from "../continuity/pack.js";
@@ -16,6 +16,8 @@ import type {
   AgentLiveInputRequest,
   AgentManualCompactionOptions,
   AgentManualCompactionResult,
+  AgentCompactionProgress,
+  AgentCompactionPreview,
 } from "@mono-agent/contracts";
 import { randomUUID } from "node:crypto";
 import { monoRuntimeSupportsSessionResume } from "@mono-agent/turn/host";
@@ -211,6 +213,14 @@ export class ConversationHarnessImpl implements ConversationHarness {
       : undefined;
   }
 
+  async getCompactionPreview(conversationId: string, operationId: string, daily: boolean): Promise<AgentCompactionPreview | undefined> {
+    const history = this.options.toolHistory;
+    if (!history?.continuityEnabled || !isCompactionOperationId(operationId)
+      || history.logicalConversationId(conversationId) !== conversationId) return;
+    try { return history.reader.getCompactionPreview(conversationId, operationId, daily); }
+    catch { return undefined; } // A stale or damaged sidecar has no preview authority.
+  }
+
   /**
    * Promptless provider-history transaction: compact this conversation's
    * durable session through the runtime's guarded driver without a user
@@ -224,6 +234,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
     conversationId: string,
     compactionOptions?: AgentManualCompactionOptions,
     signal?: AbortSignal,
+    onProgress?: (progress: AgentCompactionProgress) => void,
   ): Promise<AgentManualCompactionResult> {
     this.assertAcceptingRuns();
     if (typeof conversationId !== "string" || conversationId.trim().length === 0) {
@@ -357,6 +368,15 @@ export class ConversationHarnessImpl implements ConversationHarness {
       const compactionReconciliation = providerTurn.reconciliation;
       const run = runtime.run(MANUAL_COMPACTION_SYSTEM_PROMPT, {
         ...manualRuntimeOptions,
+        ...(onProgress === undefined ? {} : { onEvent: (event: RuntimeEventLike) => {
+          if (!controller.signal.aborted && event.type === "context_compaction_progress" && event.trigger === "manual") {
+            const progress = parseCompactionProgress(event.progress);
+            if (progress) {
+              try { void Promise.resolve(onProgress(progress)).catch(() => undefined); } catch { /* Observation only. */ }
+            }
+          }
+          if (typeof manualRuntimeOptions.onEvent === "function") manualRuntimeOptions.onEvent(event);
+        } }),
         ...(providerTurn.prepareCompaction && providerTurn.recordCompaction ? { onCompactionPreparing: providerTurn.prepareCompaction, onCompactionRecorded: providerTurn.recordCompaction } : {}),
         ...(compactionReconciliation === undefined ? {} : { onSessionTurnDetached: async (attempt) => {
           assertDetachedTurnDescriptor(attempt.descriptor, compactionReconciliation.descriptor);
@@ -419,6 +439,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
       this.saveSession(conversationId, sessionId, record, revision + 1, undefined, modelKey);
       return {
         status: outcome!.status,
+        ...(outcome!.status === "succeeded" && outcome!.previewSupported === true ? { previewSupported: true } : {}),
         trigger: "manual",
         operationId: outcome!.operationId,
         ...(outcome!.reason === undefined ? {} : manualCompactionDiagnostic(outcome)),

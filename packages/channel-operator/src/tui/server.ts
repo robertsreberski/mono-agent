@@ -13,6 +13,10 @@ import { isAbsolute } from "node:path";
 
 import {
   AGENT_LIVE_INPUT_MAX_CHARACTERS,
+  COMPACTION_PROGRESS_MEDIA_TYPE,
+  MAX_COMPACTION_PREVIEW_BYTES,
+  isCompactionOperationId,
+  parseCompactionProgress,
   AGENT_CONTEXT_IMPORT_MAX_CONVERSATION_ID_BYTES,
   AGENT_CONTEXT_IMPORT_MAX_IDEMPOTENCY_KEY_BYTES,
   AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES,
@@ -331,6 +335,8 @@ export interface TuiAdapterOptions {
   readonly processJobs?: ProcessJobOperator;
   /** Independent owner bearer for process-job routes. Required with processJobs. */
   readonly processJobsBearer?: string;
+  /** Owner-only authorization for private saved-summary reads. No keyless fallback. */
+  readonly compactionPreviewBearer?: string;
   /** Pi credential status/login surface; available without an operator key. */
   readonly providerAuth?: ProviderAuthOperator;
   readonly providerUsage?: ProviderUsageOperator;
@@ -387,6 +393,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   const port = options.port ?? DEFAULT_PORT;
   const basePath = normalizeBasePath(options.basePath ?? DEFAULT_BASE_PATH);
   const processJobsBearer = normalizeOptionalString(options.processJobsBearer);
+  const compactionPreviewBearer = normalizeOptionalString(options.compactionPreviewBearer);
   if ((options.processJobs === undefined) !== (processJobsBearer === undefined)) {
     throw new TuiAdapterError(
       "invalid_config",
@@ -428,6 +435,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   const verbatimPath = `${basePath}/v1/conversations/:conversationId/verbatim`;
   const contextImportPath = `${basePath}/v1/conversations/:conversationId/context-imports`;
   const manualCompactionPath = `${basePath}/v1/conversations/:conversationId/compact`;
+  const compactionPreviewPath = `${basePath}/v1/conversations/:conversationId/compactions/:operationId/preview`;
   const liveInputPath = `${basePath}/v1/conversations/:conversationId/live-input`;
   const replyArtifactPath = `${basePath}/v1/conversations/:conversationId/reply-artifacts/:artifactId`;
   const mcpAppPath = `${basePath}/v1/conversations/:conversationId/mcp-apps/:invocationId`;
@@ -497,7 +505,9 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
             ...(typeof options.responder.importContext === "function"
               ? { contextImport: { version: AGENT_CONTEXT_IMPORT_VERSION, maxTextBytes: AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES } }
               : {}),
-            ...(typeof options.responder.compactConversation === "function" ? { manualCompaction: { version: 1 } } : {}),
+            ...(compactionPreviewBearer !== undefined && typeof options.responder.getCompactionPreview === "function"
+              ? { compactionPreview: { version: 1 } } : {}),
+            ...(typeof options.responder.compactConversation === "function" ? { manualCompaction: { version: 1, progress: 1 } } : {}),
             ...(options.interaction === undefined ? {} : { askUser: true }),
             ...(typeof options.interaction?.getAsk === "function" ? { askById: true } : {}),
             ...(cronState.kind === "absent"
@@ -968,12 +978,34 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
       return;
     }
     const controller = new AbortController();
+    const progressRequested = req.header("accept") === COMPACTION_PROGRESS_MEDIA_TYPE;
+    res.vary("Accept");
     const onClose = () => { if (!res.writableFinished) controller.abort(); };
+    activeTurns.add(controller);
     res.on("close", onClose);
-    void options.responder.compactConversation(id, model === undefined && context1M === undefined ? undefined : { ...(model === undefined ? {} : { model }), ...(context1M === undefined ? {} : { context1M }) }, controller.signal).then((result) => {
+    let observedOperationId: string | undefined;
+    let lastSequence = 0;
+    let settling = false;
+    const onProgress = (value: unknown) => {
+      if (settling || controller.signal.aborted || res.writableNeedDrain) return;
+      const progress = parseCompactionProgress(value);
+      if (!progress || (observedOperationId !== undefined && observedOperationId !== progress.operationId)
+        || progress.sequence <= lastSequence) return;
+      observedOperationId = progress.operationId;
+      lastSequence = progress.sequence;
+      if (!res.headersSent) res.status(200).type(COMPACTION_PROGRESS_MEDIA_TYPE);
+      // Small, bounded frames are best effort. Never await a slow observer.
+      res.write(`${JSON.stringify({ kind: "progress", progress })}\n`);
+    };
+    const compactionOptions = model === undefined && context1M === undefined ? undefined
+      : { ...(model === undefined ? {} : { model }), ...(context1M === undefined ? {} : { context1M }) };
+    void Promise.resolve().then(() => progressRequested
+      ? options.responder.compactConversation!(id, compactionOptions, controller.signal, onProgress)
+      : options.responder.compactConversation!(id, compactionOptions, controller.signal)).then((result) => {
+      settling = true;
       if (controller.signal.aborted) return;
       const status = ["succeeded", "skipped", "failed"].includes(result.status) ? result.status : "failed";
-      res.status(200).json({
+      const outcome = {
         status,
         trigger: "manual",
         operationId: typeof result.operationId === "string" ? result.operationId.slice(0, 128) : "",
@@ -982,8 +1014,14 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
         ...(typeof result.tokensAfter === "number" && Number.isFinite(result.tokensAfter) && result.tokensAfter >= 0 ? { tokensAfter: result.tokensAfter } : {}),
         tokenCountsExact: result.tokenCountsExact === true,
         ...(isAgentCompactionAccounting(result.accounting) ? { accounting: result.accounting } : {}),
-      });
+        ...(status === "succeeded" && isCompactionOperationId(result.operationId) && result.previewSupported === true ? { previewSupported: true } : {}),
+      };
+      if (progressRequested) {
+        if (!res.headersSent) res.status(200).type(COMPACTION_PROGRESS_MEDIA_TYPE);
+        res.end(`${JSON.stringify({ kind: "outcome", outcome })}\n`);
+      } else res.status(200).json(outcome);
     }).catch((error: unknown) => {
+      settling = true;
       if (controller.signal.aborted) return;
       const kind = typeof error === "object" && error !== null && "failureKind" in error ? error.failureKind : undefined;
       const busy = kind === "compaction_busy";
@@ -1005,12 +1043,40 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
         // Host-side diagnostics only; the response stays generic.
         options.logger?.error?.("TUI manual compaction failed.", { reason: "provider_error" });
       }
-      res.status(busy ? 409 : unsupported ? 501 : 500).json({ error: {
+      const httpStatus = busy ? 409 : unsupported ? 501 : 500;
+      const payload = { error: {
         code: busy ? "compaction_busy" : unsupported ? "compaction_unsupported" : "compaction_failed",
         message: busy ? "This conversation is busy; wait for the turn to finish." : unsupported
           ? "Manual compaction is unavailable for this agent." : "Context compaction failed.",
-      } });
-    }).finally(() => res.off("close", onClose));
+      } };
+      if (res.headersSent) res.end(`${JSON.stringify({ kind: "error", httpStatus, ...payload })}\n`);
+      else res.status(httpStatus).json(payload);
+    }).finally(() => {
+      activeTurns.delete(controller);
+      res.off("close", onClose);
+    });
+  });
+
+  app.get(compactionPreviewPath, (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0, no-transform");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    const unavailable = () => res.status(404).json({ error: { code: "compaction_preview_unavailable", message: "Saved summary is unavailable." } });
+    if (compactionPreviewBearer === undefined || options.responder.getCompactionPreview === undefined) {
+      unavailable(); return;
+    }
+    if (!authorize(req, res, compactionPreviewBearer)) return;
+    const id = req.params.conversationId, operationId = req.params.operationId;
+    // The preview capability is scoped to the web conversation plane.
+    if (typeof id !== "string" || !id.startsWith("web:") || id.length <= 4 || id.includes("#") || id.includes("\0")
+      || Buffer.byteLength(id) > AGENT_CONTEXT_IMPORT_MAX_CONVERSATION_ID_BYTES || !isCompactionOperationId(operationId)) {
+      unavailable(); return;
+    }
+    void Promise.resolve().then(() => options.responder.getCompactionPreview!(id, operationId)).then((preview) => {
+      if (!preview || typeof preview.text !== "string" || !preview.text.trim() || typeof preview.redacted !== "boolean"
+        || Buffer.byteLength(preview.text) > MAX_COMPACTION_PREVIEW_BYTES) { unavailable(); return; }
+      // Do not generate an ETag (including one derived from retained text).
+      res.status(200).type("application/json").end(JSON.stringify({ text: preview.text, redacted: preview.redacted }));
+    }).catch(() => { if (!res.headersSent) unavailable(); });
   });
 
   async function offerWakeLiveInput(res: Response, body: Record<string, unknown>, request: AgentLiveInputRequest): Promise<void> {

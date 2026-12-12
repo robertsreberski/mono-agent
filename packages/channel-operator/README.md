@@ -177,6 +177,17 @@ not advertise the capability.
   If the HTTP client disconnects before the response completes, the adapter
   aborts the responder's compaction signal; the harness retires an uncommitted
   provider session fail-closed. An already committed result cannot be undone.
+  When `capabilities.manualCompaction.progress` is `1`, clients may request
+  `Accept: application/x-ndjson` on that same POST. The stream carries
+  `{kind:"progress",progress}` observations before `{kind:"outcome",outcome}`;
+  failures after headers use `{kind:"error",httpStatus,error}`. Clients must
+  not retry an uncertain POST. The default response is still a single JSON body.
+- `GET {basePath}/v1/conversations/:id/compactions/:operationId/preview` is
+  available with `capabilities.compactionPreview: { version: 1 }` and requires
+  a host-supplied preview owner bearer, even on a loopback adapter. It reads
+  one exact committed, retained checkpoint for that `web:` conversation, not
+  the latest checkpoint. Missing/expired evidence returns `404`. The private
+  no-store response contains only sanitized `text` and its `redacted` flag.
 - `POST {basePath}/v1/conversations/:id/context-imports` is present only when
   `capabilities.contextImport = { version: 1, maxTextBytes: 32768 }` is
   advertised. Its exact `{ text, idempotencyKey }` body imports canonical
@@ -843,6 +854,7 @@ parseSettingsV2SaveInput
 parseSettingsV2Saved
 parseSettingsV2Snapshot
 parseSettingsV2Value
+readBoundedNdjsonLines
 readOperatorStreamFrames
 settingsV2CronNegotiated
 settingsV2CronScope

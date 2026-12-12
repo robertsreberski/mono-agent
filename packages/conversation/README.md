@@ -642,6 +642,11 @@ Usage updates preserve inclusive billing totals while carrying optional
 context-eligible token counts for occupancy consumers. Settled failed manual
 compaction results are projected field by field, never returned as raw runtime
 objects.
+An owner-only saved-summary lookup can resolve a new bridge operation in its
+exact logical conversation and physical checkpoint bucket. It proves the
+native operation and journal against the existing committed continuity record,
+validates the retained digest, and never opens a journal or promotes a
+prepared, legacy, truncated, or purged summary.
 
 
 Manual compaction carries optional bounded billing accounting. A known settled

@@ -356,6 +356,8 @@ export {
 
 export type { AgentResponseCancelledErrorOptions } from "./cancellation.js";
 
+export { COMPACTION_PROGRESS_MEDIA_TYPE, MAX_COMPACTION_PREVIEW_BYTES, MAX_COMPACTION_PROGRESS_SEQUENCE, isCompactionOperationId, parseCompactionProgress } from "./compaction-progress.js";
+export type { AgentCompactionPreview, AgentCompactionProgress } from "./compaction-progress.js";
 export { isAgentCompactionAccounting } from "./compaction-accounting.js";
 export type { AgentCompactionAccounting } from "./compaction-accounting.js";
 

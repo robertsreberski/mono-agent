@@ -843,6 +843,16 @@ compaction runs; it survives closing the dialog or switching conversations,
 but not a web service restart. The composer blocks sends until it clears; externally queued live inputs
 still drain afterward. The
 transcript shows a transient running divider and then the persisted result.
+New agents report content-free prepare, summarize, validate, and save stages.
+Actual summary part dispatches include their part and attempt; a stage is not
+proof of commit. Automatic stages use the existing turn stream; manual and
+scheduled stages update the running thread hint. A successful saved marker may
+support `POST /api/v1/threads/:id/compactions/:markerId/preview` with an empty
+JSON object and exact console origin. The agent must have retained verified
+continuity evidence and the console must have the owner bearer. The dedicated
+no-store response includes privacy-filtered text, whether it was redacted, and
+available token counts. Older markers, purged records, and unavailable owners
+return no text; transcript and stream APIs never carry the preview body.
 The console allows up to 15 minutes for the agent's response; when it cannot
 confirm an outcome it persists a failed-status marker explicitly labeled
 **outcome unknown** (a late commit may have succeeded), while an explicit agent
@@ -2027,6 +2037,7 @@ WebCapabilityActionSaveInput
 WebCapabilityActionSaved
 WebCapabilityActionsSnapshot
 WebCapabilitySetupSnapshot
+WebCompactionPreview
 WebConsoleAppearance
 WebConsoleError
 WebConsoleIdentity

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Show real stages during context compaction and let console operators open
+  the saved, privacy-filtered summary and token counts when authorized and
+  the summary is still retained.
+
 - Connect "mono-agent for Chrome" from **Settings → Console → Chrome
   extension** without downloading or unzipping anything. On the console's
   computer, the page walks through copying `chrome://extensions`, turning on

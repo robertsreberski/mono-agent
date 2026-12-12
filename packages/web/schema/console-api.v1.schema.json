@@ -91,6 +91,69 @@
       "additionalProperties": false,
       "description": "Bounded manual-compaction billing receipt. Never carries generated prose."
     },
+    "AgentCompactionProgress": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "stage": {
+              "type": "string",
+              "enum": [
+                "prepare",
+                "validate",
+                "save"
+              ]
+            },
+            "operationId": {
+              "type": "string"
+            },
+            "sequence": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "operationId",
+            "sequence",
+            "stage"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "stage": {
+              "type": "string",
+              "const": "summarize"
+            },
+            "part": {
+              "type": "string",
+              "enum": [
+                "history",
+                "prefix"
+              ]
+            },
+            "attempt": {
+              "type": "number"
+            },
+            "operationId": {
+              "type": "string"
+            },
+            "sequence": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "attempt",
+            "operationId",
+            "part",
+            "sequence",
+            "stage"
+          ]
+        }
+      ],
+      "description": "Content-free observations; ordinal is scoped to one bridge operation."
+    },
     "AgentManualCompactionReason": {
       "type": "string",
       "enum": [
@@ -163,6 +226,11 @@
         },
         "accounting": {
           "$ref": "#/definitions/AgentCompactionAccounting"
+        },
+        "previewSupported": {
+          "type": "boolean",
+          "const": true,
+          "description": "A successful operation can be checked for a retained preview. Retention may have expired."
         },
         "reason": {
           "$ref": "#/definitions/AgentManualCompactionReason"
@@ -4831,6 +4899,9 @@
     },
     "ApiCompaction": {
       "$ref": "#/definitions/AgentManualCompactionResult"
+    },
+    "ApiCompactionPreview": {
+      "$ref": "#/definitions/WebCompactionPreview"
     },
     "ApiConsoleAppearance": {
       "$ref": "#/definitions/WebConsoleAppearance"
@@ -12294,6 +12365,11 @@
           "type": "boolean",
           "const": true
         },
+        "supportsCompactionPreview": {
+          "type": "boolean",
+          "const": true,
+          "description": "Agent and console have the private saved-summary read capability."
+        },
         "supportsCapabilitySetup": {
           "type": "boolean",
           "const": true
@@ -13273,6 +13349,32 @@
       ],
       "additionalProperties": false
     },
+    "WebCompactionPreview": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tokensBefore": {
+          "type": "number"
+        },
+        "tokensAfter": {
+          "type": "number"
+        },
+        "tokenCountsExact": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string",
+          "description": "Sanitized retained checkpoint text. Always treat this as untrusted text."
+        },
+        "redacted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "redacted",
+        "text"
+      ]
+    },
     "WebConsoleAppearance": {
       "type": "object",
       "properties": {
@@ -13440,6 +13542,10 @@
             "kind": {
               "type": "string",
               "const": "compaction"
+            },
+            "previewSupported": {
+              "type": "boolean",
+              "const": true
             },
             "operationId": {
               "type": "string"
@@ -17366,6 +17472,9 @@
             },
             "startedAt": {
               "type": "string"
+            },
+            "progress": {
+              "$ref": "#/definitions/AgentCompactionProgress"
             }
           },
           "required": [

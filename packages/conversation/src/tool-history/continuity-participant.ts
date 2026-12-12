@@ -1,3 +1,4 @@
+import { isCompactionOperationId } from "@mono-agent/contracts";
 import { retryToolHistoryRead } from "./busy-wait.js";
 import { CONTINUITY_GENERATION_MAX_BYTES, CONTINUITY_GENERATION_MAX_RECORDS } from "./continuity-contracts.js";
 import { continuityQuotation } from "./continuity-input.js";
@@ -76,11 +77,13 @@ export function createContinuityParticipant(options: {
         const retained = retainContinuityText(evidence.summary);
         if (retained.truncated) throw Object.assign(new Error("Portable summary cannot be retained completely; compaction continues without retained evidence."), { code: "continuity_summary_unavailable" });
         const proof = { status: "published" as const, journalId: evidence.journalId, operationId: evidence.operationId,
-          sourceDigest: evidence.sourceDigest, summaryDigest: retained.sha256 };
+          sourceDigest: evidence.sourceDigest, summaryDigest: retained.sha256,
+          ...(isCompactionOperationId(evidence.previewOperationId) ? { previewOperationId: evidence.previewOperationId } : {}) };
         const preparation = (generationId: string): ContinuityPreparation => ({ generationId, conversationId: context.conversationId, logicalConversationId,
           action: "checkpoint", beforeDigest: context.current.digest, afterDigest: context.current.digest, latestSummaryRecordId: recordId,
           records: [{ recordId, runId: context.runId, kind: "summary", sequence: 0, provenance: "generated", text: evidence.summary,
             source: { journalId: evidence.journalId, operationId: evidence.operationId,
+              ...(isCompactionOperationId(evidence.previewOperationId) ? { previewOperationId: evidence.previewOperationId } : {}),
               ...(context.current.epoch === undefined ? {} : { epoch: context.current.epoch }),
               ...(context.current.revision === undefined ? {} : { revision: context.current.revision }) },
             summary: { model: evidence.model, operationId: evidence.operationId, trigger: evidence.trigger, coverage: { sourceDigest: evidence.sourceDigest } } }] });
@@ -88,7 +91,8 @@ export function createContinuityParticipant(options: {
         await assertOwned();
         if (known.status === "available") {
           if (known.record?.sha256 !== retained.sha256 || known.record.summary?.coverage.sourceDigest !== evidence.sourceDigest
-            || known.record.summary.model !== evidence.model || known.record.summary.trigger !== evidence.trigger) {
+            || known.record.summary.model !== evidence.model || known.record.summary.trigger !== evidence.trigger
+            || (evidence.previewOperationId !== undefined && known.record.source?.previewOperationId !== evidence.previewOperationId)) {
             // Let the worker durably account for the idempotency conflict too.
             await options.writer.prepareContinuity(preparation(known.record!.generationId));
             throw Object.assign(new Error("Conflicting durable summary identity."), { code: "continuity_conflict" });

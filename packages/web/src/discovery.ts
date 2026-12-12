@@ -36,6 +36,8 @@ export interface DiscoveredOperatorAgent {
   /** @deprecated Legacy forwarding to older agents only; remove after one published release. */
   readonly apiKey?: string;
   readonly processJobsBearer?: string;
+  /** Owner-scoped secret supplied by trusted discovery only, never trace metadata. */
+  readonly compactionPreviewBearer?: string;
 }
 
 export function defaultTraceRegistryDir(env: Readonly<Record<string, string | undefined>> = process.env): string {

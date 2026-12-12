@@ -1,3 +1,4 @@
+import { parseCompactionProgress } from "@mono-agent/contracts";
 import { holdSqliteReadLock } from "./fixtures/sqlite-read-lock.js";
 import { createContinuityPackSupplier } from "../continuity/pack.js";
 import { quote } from "../continuity/ledger.js";
@@ -86,7 +87,14 @@ describe("owned portable summary publication", () => {
       }
       const result = await harness.run({ conversationId: id, userMessage: "Confirm the recorded design.", abortSignal: new AbortController().signal });
       expect(result.failure).toBeUndefined(); expect(result.text).toBe("A completed fictional answer.");
-      const compacted = await harness.compactConversation!(id);
+      const progress: unknown[] = [];
+      const compacted = await harness.compactConversation!(id, undefined, undefined, event => { progress.push(event); });
+      expect(compacted).toMatchObject({ status: "succeeded", previewSupported: true, tokenCountsExact: false });
+      expect(progress.map(event => parseCompactionProgress(event)?.stage)).toEqual(["prepare", "summarize", "validate", "summarize", "validate", "save"]);
+      expect(progress.map((event) => parseCompactionProgress(event)?.operationId)).toEqual(progress.map(() => compacted.operationId));
+      expect(JSON.stringify(progress)).not.toContain("cobalt");
+      await expect(harness.getCompactionPreview!(id, compacted.operationId, false)).resolves.toEqual({ text: hostRecords[0], redacted: false });
+      await expect(harness.getCompactionPreview!("web:other", compacted.operationId, false)).resolves.toBeUndefined();
       expect(hostRecords, JSON.stringify(compacted)).toHaveLength(1);
       const latest = reader.latestContinuitySummary(scope)!;
       expect(latest).toMatchObject({ kind: "summary", provenance: "generated", summary: { trigger: "manual", model: "faux:m" } });
@@ -100,6 +108,7 @@ describe("owned portable summary publication", () => {
       const before = await Promise.all(journals.map(path => readFile(join(sessionsRoot, path))));
       const proof = reader.eligibleRetainedSummary(scope)!;
       expect(proof.text).toBe(hostRecords[0]);
+      expect(proof.binding.publication.operationId).not.toBe(compacted.operationId);
       expect(new ToolHistoryReader(historyRoot).resolveRetainedSummary(scope, proof.binding)).toEqual(proof);
       const supplier = createContinuityPackSupplier({ toolHistory: { reader, continuityEnabled: true, logicalConversationId: () => id } } as unknown as ConversationHarnessOptions,
         { conversationId: id, userMessage: "Current fictional request.", abortSignal: new AbortController().signal }, scope.currentRunId)!;

@@ -19,6 +19,8 @@ import { normalizeWakeTerminalReply, hasWakeReplyContent, wakeReplyText } from "
 
 import {
   AGENT_CONTEXT_IMPORT_SYSTEM_PROVENANCE,
+  isCompactionOperationId,
+  parseCompactionProgress,
   AGENT_LIVE_INPUT_MAX_CHARACTERS,
   AGENT_LIVE_INPUT_MAX_MESSAGES,
   MAX_AGENT_REPLY_PARTS,
@@ -1087,11 +1089,22 @@ export class WebStore {
     });
   }
 
+  compactionPreviewMarker(threadId: string, markerId: string): Extract<WebConversationMarkerPart, { kind: "compaction" }> | undefined {
+    const row = this.database.prepare(`SELECT parts_json FROM messages WHERE id=? AND thread_id=? AND role='system'
+      AND json_extract(parts_json, '$[0].kind')='compaction'`).get(markerId, threadId) as { parts_json: string } | undefined;
+    if (!row) return;
+    const parts = parseParts(row.parts_json), marker = parts[0];
+    if (parts.length !== 1 || !isConversationMarker(marker) || marker.kind !== "compaction"
+      || marker.status !== "succeeded" || marker.previewSupported !== true) return;
+    return marker;
+  }
+
   /** Persist a promptless compaction notice on this thread's last settled answer. */
   recordManualCompaction(threadId: string, result: import("@mono-agent/contracts").AgentManualCompactionResult): string | undefined {
     // Keep telemetry as content-free as the marker, even for older callers.
     result = {
       status: result.status, trigger: "manual", operationId: result.operationId,
+      ...(result.status === "succeeded" && isCompactionOperationId(result.operationId) && result.previewSupported === true ? { previewSupported: true } : {}),
       ...compactionMarkerDiagnostic(result),
       ...(result.tokensBefore === undefined ? {} : { tokensBefore: result.tokensBefore }),
       ...(result.tokensAfter === undefined ? {} : { tokensAfter: result.tokensAfter }),
@@ -4637,12 +4650,13 @@ export class WebStore {
   private insertCompactionMarker(threadId: string, at: string, data: unknown): void {
     if (data === null || typeof data !== "object" || Array.isArray(data)) return;
     const value = data as Record<string, unknown>;
-    if (isBenignAutomaticCompactionSkip(value)) return;
+    if (value.progress !== undefined || isBenignAutomaticCompactionSkip(value)) return;
     const marker: unknown = {
       type: "conversation-marker", kind: "compaction", at,
       operationId: value.operationId,
       trigger: value.trigger === "manual" ? "manual" : "automatic",
       status: value.status,
+      ...(value.status === "succeeded" && isCompactionOperationId(value.operationId) && value.previewSupported === true ? { previewSupported: true } : {}),
       ...(value.tokensBefore === undefined ? {} : { tokensBefore: value.tokensBefore }),
       ...(value.tokensAfter === undefined ? {} : { tokensAfter: value.tokensAfter }),
       ...(value.tokenCountsExact === undefined ? {} : { tokenCountsExact: value.tokenCountsExact }),
@@ -9448,18 +9462,29 @@ function upsertContextCompaction(
   const index = operationId === undefined ? -1 : parts.findIndex(
     part => part.type === "telemetry" && contextCompactionOperationId(part.data) === operationId,
   );
-  // This is also the legacy inline presentation path. Keep its diagnostics
-  // as content-free as the persisted divider (but retain usage accounting).
-  let safeEvent = event;
-  if (event.data !== null && typeof event.data === "object" && !Array.isArray(event.data)) {
-    const value = event.data as Record<string, unknown>;
-    if (isBenignAutomaticCompactionSkip(value)) {
-      if (index >= 0) parts.splice(index, 1); // Clear the transient inline row too.
-      return;
-    }
-    const { message: _message, reason, httpStatus, ...data } = value;
-    safeEvent = { ...event, data: { ...data, ...compactionMarkerDiagnostic({ status: data.status, reason, httpStatus }) } };
+  const value = event.data;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const previous = index < 0 ? undefined : parts[index];
+  const old = previous?.type === "telemetry" ? (previous.data as { data?: Record<string, unknown> } | undefined)?.data : undefined;
+  const { status, reason, httpStatus } = value;
+  if (old && old.status !== "running" && status !== old.status) return; // Terminal wins over stale progress or a conflicting replay.
+  if (isBenignAutomaticCompactionSkip(value)) {
+    if (index >= 0) parts.splice(index, 1);
+    return;
   }
+  const progress = parseCompactionProgress(value.progress);
+  if (value.progress !== undefined && (!progress || progress.operationId !== operationId || status !== "running"
+    || (value.trigger !== "proactive" && value.trigger !== "overflow"))) return;
+  const priorProgress = parseCompactionProgress(old?.progress);
+  if (status === "running" && priorProgress && (!progress || progress.sequence <= priorProgress.sequence)) return;
+  // Keep the existing accounting and token facts, not arbitrary event properties.
+  const data = Object.fromEntries(["operationId", "status", "trigger", "sdk", "timestamp", "model", "tokensBefore", "tokensAfter", "tokenCountsExact", "accounting"]
+    .filter(key => value[key] !== undefined).map(key => [key, value[key]]));
+  const safeEvent = { type: "runtime_telemetry", kind: "context_compaction", data: progress
+    ? { operationId: progress.operationId, status: "running", sdk: "pi", trigger: value.trigger, progress }
+    : { ...data, ...compactionMarkerDiagnostic({ status, reason, httpStatus }),
+        ...(status === "succeeded" && isCompactionOperationId(operationId) && value.previewSupported === true ? { previewSupported: true } : {}) },
+  };
   const next: WebMessagePart = { type: "telemetry", event: event.type, data: safeEvent };
   if (index < 0) parts.push(next);
   else parts[index] = next;

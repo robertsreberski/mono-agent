@@ -933,7 +933,7 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
         runState.removeAbortHandler = () => options.abortSignal!.removeEventListener?.("abort", abortManual);
         if (options.abortSignal.aborted) throw new Error("Manual compaction was cancelled.");
       }
-      let terminal: { status: string; operationId: string; reason?: string; httpStatus?: number; tokensBefore?: number; tokensAfter?: number; tokenCountsExact?: boolean } | undefined = tooSmall
+      let terminal: { status: string; operationId: string; reason?: string; httpStatus?: number; tokensBefore?: number; tokensAfter?: number; tokenCountsExact?: boolean; previewSupported?: true } | undefined = tooSmall
         ? { status: "skipped", operationId: randomUUID(), reason: "nothing_to_compact" }
         : undefined;
       const attempt = tooSmall ? undefined : await tryCompact(harness, {
@@ -991,6 +991,7 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
           ...(terminal!.tokensBefore === undefined ? {} : { tokensBefore: terminal!.tokensBefore }),
           ...(terminal!.tokensAfter === undefined ? {} : { tokensAfter: terminal!.tokensAfter }),
           tokenCountsExact: terminal!.tokenCountsExact === true,
+          ...(committed && terminal!.previewSupported === true ? { previewSupported: true as const } : {}),
         },
         providerSessionId,
       };

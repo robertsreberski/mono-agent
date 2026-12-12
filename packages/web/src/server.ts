@@ -1520,6 +1520,22 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     }
   });
 
+  // POST makes this explicit, non-prefetchable and subject to the console's
+  // existing same-origin checks. Neither the body nor query selects evidence.
+  app.post("/api/v1/threads/:id/compactions/:markerId/preview", (req, res, next) => {
+    setPrivateAppHeaders(res);
+    res.setHeader("Cache-Control", "private, no-store, max-age=0, no-transform");
+    try { exactRequestOrigin(req); } catch (error) { next(error); return; }
+    if (req.body === null || typeof req.body !== "object" || Array.isArray(req.body)
+      || Object.keys(req.body as object).length !== 0 || Object.keys(req.query).length !== 0) {
+      next(new WebConsoleError("invalid_compaction_preview_request", "Preview requires an empty JSON object.", 400));
+      return;
+    }
+    void trackOperation(service.getCompactionPreview(pathParam(req.params.id), pathParam(req.params.markerId)), activeOperations)
+      .then((preview) => res.status(200).type("application/json").end(JSON.stringify(preview)))
+      .catch(next);
+  });
+
   app.post("/api/v1/threads/:id/compact", (req, res, next) => {
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
     if (req.body === null || typeof req.body !== "object" || Array.isArray(req.body)

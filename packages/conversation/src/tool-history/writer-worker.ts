@@ -53,7 +53,7 @@ import { continueToolHistoryOperationTail } from "./worker-queue.js";
 import { TOOL_HISTORY_APPLICATION_ID, TOOL_HISTORY_DATABASE, TOOL_HISTORY_DIRECTORY, TOOL_HISTORY_OWNER_ACQUIRE_CEILING_MS, TOOL_HISTORY_OWNER_DATABASE, TOOL_HISTORY_SCHEMA, TOOL_HISTORY_USER_VERSION, toolHistoryRecordId, type ToolHistoryRetentionOptions, type ToolHistoryRunBinding } from "./contracts.js";
 
 import { CONTINUITY_USER_VERSION, type ContinuityPin, type ContinuityPreparation, type ContinuityPublication, type ContinuityReconciliation } from "./continuity-contracts.js";
-import { assertContinuitySchema, purgeContinuityRows, commitContinuity, continuityRetainedBytes, createContinuitySchema, hasContinuitySchema, pinContinuity, prepareContinuity, reconcileContinuity, resetContinuity, retainContinuity, readContinuityStats, unpinContinuity } from "./continuity-storage.js";
+import { assertContinuitySchema, purgeContinuityRows, commitContinuity, continuityRetainedBytes, createContinuitySchema, ensureCompactionPreviewIndex, hasContinuitySchema, pinContinuity, prepareContinuity, reconcileContinuity, resetContinuity, retainContinuity, readContinuityStats, unpinContinuity } from "./continuity-storage.js";
 
 const DEFAULT_RETENTION: Required<ToolHistoryRetentionOptions> = {
   maxCompletedCalls: 100_000,
@@ -188,6 +188,7 @@ function listenForRequests(port: MessagePort, { owner, database }: WriterResourc
             transaction(database, () => {
               if (pragmaNumber(database, "user_version") >= CONTINUITY_USER_VERSION) assertContinuitySchema(database);
               else createContinuitySchema(database);
+              ensureCompactionPreviewIndex(database);
               database.exec(`PRAGMA user_version=${String(CONTINUITY_USER_VERSION)}`);
             });
             continuityEnabled = true;
@@ -1047,6 +1048,7 @@ function openContentDatabase(
     migrateLegacyIncidentKeys(database);
     if (existingVersion >= CONTINUITY_USER_VERSION) assertContinuitySchema(database);
     else if (continuityEnabled) createContinuitySchema(database);
+    if (continuityEnabled) ensureCompactionPreviewIndex(database);
     database.exec(`PRAGMA user_version=${String(continuityEnabled ? CONTINUITY_USER_VERSION : Math.max(existingVersion, TOOL_HISTORY_USER_VERSION))}`);
     const metadata = database.prepare("INSERT OR REPLACE INTO metadata (key,value) VALUES (?,?)");
     const existingArtifactRoot = database.prepare("SELECT value FROM metadata WHERE key='artifact_root'").get() as Record<string, unknown> | undefined;

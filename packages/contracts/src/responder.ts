@@ -1,3 +1,4 @@
+import type { AgentCompactionPreview, AgentCompactionProgress } from "./compaction-progress.js";
 
 
 import type {
@@ -36,7 +37,9 @@ export interface AgentResponder<
    * to typed outcomes, including status "failed" / reason "cancelled". Callers
    * must inspect status rather than treating every resolution as success.
    */
-  compactConversation?(conversationId: string, options?: AgentManualCompactionOptions, signal?: AbortSignal): Promise<AgentManualCompactionResult>;
+  compactConversation?(conversationId: string, options?: AgentManualCompactionOptions, signal?: AbortSignal, onProgress?: (progress: AgentCompactionProgress) => void): Promise<AgentManualCompactionResult>;
+  /** Owner-scoped, on-demand read of one committed and retained compaction. */
+  getCompactionPreview?(conversationId: string, operationId: string): Promise<AgentCompactionPreview | undefined>;
   /**
    * Optional: offer a text follow-up to the active turn without starting a
    * parallel response. Callers reserve their ordinary queue position first so

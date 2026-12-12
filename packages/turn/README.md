@@ -1894,6 +1894,11 @@ guessing the resulting occupancy from the compaction estimate.
 Persistent overflow is classified as `context_limit`, allowing the fallback router to
 try the next configured model.
 (`docs/reference/feature-registry.md` is the source of truth for this row.)
+Separate `context_compaction_progress` observations name the real preparation,
+provider summary dispatch (part and actual attempt), validation, and native
+save boundaries. They carry no conversation content and do not certify
+completion. The native operation identity in the durable checkpoint remains
+separate from the public compaction operation.
 
 Hosts pass the typed `RuntimeCompactionPolicy` through `runOptions.compaction`; the
 flat `runOptions.settings` inputs are rejected with migration instructions.

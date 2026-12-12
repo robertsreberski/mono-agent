@@ -328,6 +328,8 @@ AGENT_PRECEDING_MESSAGES_MAX_TOTAL_BYTES
 AGENT_PRECEDING_MESSAGE_MAX_TEXT_BYTES
 AgentAttachment
 AgentCompactionAccounting
+AgentCompactionPreview
+AgentCompactionProgress
 AgentContextImportConflictReason
 AgentContextImportRequest
 AgentContextImportResult
@@ -378,6 +380,7 @@ AgentUpkeepAccounting
 BoundedHttpResponseWriter
 BufferedMessageStream
 BuildIdentity
+COMPACTION_PROGRESS_MEDIA_TYPE
 ChannelAskAnswer
 ChannelAskOption
 ChannelAskQuestion
@@ -429,6 +432,8 @@ INLINE_SUBAGENT_UNGRANTABLE
 InternalProcessJobTool
 JsonEnvFieldSpec
 MAX_AGENT_REPLY_PARTS
+MAX_COMPACTION_PREVIEW_BYTES
+MAX_COMPACTION_PROGRESS_SEQUENCE
 MAX_CRON_OPERATOR_CONVERSATION_ID_BYTES
 MAX_CRON_OPERATOR_DEGRADED_REASON_BYTES
 MAX_CRON_OPERATOR_DETAIL_ARTIFACT_ID_BYTES
@@ -563,6 +568,7 @@ isAgentReplyOptions
 isAgentReplyPartDeliveryOutcomes
 isAgentResponseCancelledError
 isChannelUserCancelReason
+isCompactionOperationId
 isDeliverableConversation
 isLoopbackHost
 isManualCompactionReason
@@ -592,6 +598,7 @@ normalizeTrailing
 parseAgentStreamFrame
 parseAgentUpkeepAccounting
 parseBuildIdentity
+parseCompactionProgress
 parseCronOperatorJob
 parseCronOperatorOverview
 parseCronOperatorRunDetail

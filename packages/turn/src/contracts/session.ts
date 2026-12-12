@@ -184,6 +184,8 @@ export interface RuntimeDurableCompactionCheckpoint {
   readonly journalId: string;
   readonly checkpointId: string;
   readonly operationId: string;
+  /** Optional bridge operation; never a substitute for the native identity. */
+  readonly previewOperationId?: string;
   readonly model: string;
   readonly trigger: "manual" | "pre-turn" | "reactive" | "mid-run";
   readonly summary: string;
