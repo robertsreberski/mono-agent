@@ -277,7 +277,8 @@ describe("tryCompact", () => {
       session: fixture.session, policy: { keepRecentTokens: 4_000, summaryMaxTokens: 2_000, compactionMinSavingsTokens: 0 },
       onCompactionRecorded: async () => { throw new Error("Fictional recorder outage"); } });
     expect(result).toMatchObject({ applied: true });
-    expect(warnings).toContainEqual(expect.objectContaining({ warning_kind: "context_compaction_record_failed" }));
+    expect(warnings).toContainEqual({ warning_kind: "context_compaction_record_failed", source: "pi", message: "Compaction was committed, but its recording callback failed." });
+    expect(JSON.stringify(warnings)).not.toContain("Fictional recorder outage");
   });
 
   it("cancels a non-reducing compaction before it is persisted", async () => {

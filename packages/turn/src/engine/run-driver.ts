@@ -11,6 +11,7 @@ import { evidenceDigest } from "./evidence-view.js";
 import { checkHandoffDispatch, estimateHandoffTokens } from "./handoff.js";
 import { convertToLlm } from "./compaction-kit/messages.js";
 import { estimateProjectedContextTokens, shouldCompact } from "./compaction-kit/compaction.js";
+import { CompactionError } from "./compaction-kit/result.js";
 import { recordInterruption, repairInterruptedSession, isExecutableAssistant } from "./interruption.js";
 import { validateSessionTurn } from "./journal-schema.js";
 import { compactionEvidence } from "./compaction-evidence.js";
@@ -303,6 +304,9 @@ export function createRunDriver(store: any, options: any): {
   async function performCompaction(reason: string = "manual", continuityTrigger?: string): Promise<any> {
     publish({ type: "compaction_start", reason });
     const context = { abortSignal: controller?.signal || new AbortController().signal };
+    const assertNotAborted = () => {
+      if (context.abortSignal.aborted) throw new CompactionError("aborted", "Compaction was cancelled before commit.");
+    };
     let entry: any, ended = false, operationOpened = false;
     const operationId = randomUUID();
     const own = await ensureTurn("manual-compaction");
@@ -321,11 +325,11 @@ export function createRunDriver(store: any, options: any): {
         decision = await handler({ reason, branchEntries, ...(retainedPredecessor ? { retainedPredecessor } : {}), nonRetainablePrefixLength, signal: context.abortSignal, context }, context);
         if (decision !== undefined) break;
       }
+      assertNotAborted();
       if (!decision || decision.decline || !decision.compaction) {
         if (reason === "manual") throw new Error("Pi compaction cancelled");
         return;
       }
-      if (context.abortSignal.aborted) throw new Error("Pi compaction aborted");
       // A composed cut must reduce the entire inherited prefix. Retaining its
       // native envelopes as derived current messages would copy predecessor evidence.
       if (inherited && (decision.compaction.retainedTail ?? []).some((message: any) =>
@@ -341,11 +345,11 @@ export function createRunDriver(store: any, options: any): {
           checkpoint: { summaryMessage: { summary: decision.compaction.summary }, coverage: { version: 1, sourceTipId: source.sourceTipId, sourceEntryCount: nativeEntries.length } } },
           store.metadata.journalId, { operationId, cause, model: modelConfig().model });
         try { await options.onCompactionPreparing(Object.freeze(preparing)); }
-        catch (error) {
-          if (context.abortSignal.aborted) throw error;
+        catch {
+          assertNotAborted();
           publish({ type: "warning", code: "context_compaction_prepare_failed", message: "Context reduction continues without retained evidence because its preparation is unavailable." });
         }
-        if (context.abortSignal.aborted) throw new Error("Pi compaction aborted during evidence preparation.");
+        assertNotAborted();
         if (store.tip !== source.sourceTipId) throw new Error("Compaction source advanced during evidence preparation.");
       }
       let retainedSummaryCoverage = retainedPredecessor && decision.retainedAuthorityUsed !== false ? { version: 1, admissionId: retainedPredecessor.admissionId }
@@ -355,6 +359,7 @@ export function createRunDriver(store: any, options: any): {
         const current = await resolveRetained();
         if (current?.admissionId !== retainedPredecessor.admissionId || current.text !== retainedPredecessor.text) retainedSummaryCoverage = undefined;
       }
+      assertNotAborted();
       const id = await store.appendCompaction(decision.compaction, inheritedCoverage, inheritedCoverage || retainedSummaryCoverage ? source : undefined, retainedSummaryCoverage);
       await barrier();
       entry = await store.getEntry(id);
@@ -368,7 +373,8 @@ export function createRunDriver(store: any, options: any): {
       return entry;
     } catch (error) {
       ended = true;
-      publish({ type: "compaction_end", reason, status: "failed", error, cancelled: true });
+      publish({ type: "compaction_end", reason, status: "failed", error,
+        cancelled: error instanceof CompactionError && error.code === "aborted" });
       throw error;
     } finally {
       if (operationOpened) await store.closeOperation(operationId, entry ? "completed" : "failed");

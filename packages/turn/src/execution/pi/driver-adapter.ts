@@ -135,7 +135,8 @@ export async function createHarnessAdapter(session: PiSession, options: PiHarnes
       if (type === "session_before_compact") return driver.hooks.on("before_compaction", async (event: any) => {
         const result = await handler(event);
         if (result?.cancel) return { decline: true };
-        return result?.compaction === undefined ? undefined : { compaction: result.compaction };
+        return result?.compaction === undefined ? undefined : { compaction: result.compaction,
+          ...(typeof result.retainedAuthorityUsed === "boolean" ? { retainedAuthorityUsed: result.retainedAuthorityUsed } : {}) };
       });
       throw new Error(`Unsupported mono-agent harness hook: ${String(type)}`);
     },

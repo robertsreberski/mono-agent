@@ -454,7 +454,7 @@ export function createGuardedCompactionHook({
           // A retained predecessor's request prompt is also derived by the
           // lineage verifier. Keep that cold lane and inherited cuts unchanged.
           guideVisibleSize: !event.retainedPredecessor && !(event.nonRetainablePrefixLength > 0),
-          protectedHistoryFloor: Math.ceil(summaryBudget.protectedText.length / 4) + summaryBudget.budget.minimum,
+          protectedHistoryFloor: summaryBudget.generateHistory ? Math.ceil(summaryBudget.protectedText.length / 4) + summaryBudget.budget.minimum : 0,
           // Ordinary continuity cuts can regenerate a single stopped part.
           // Cold/inherited, manual, reactive and warm paths keep their existing bounds.
           retryTruncated: continuityRecording && trigger === "proactive" && !preservationFallback && !event.retainedPredecessor,
@@ -646,20 +646,26 @@ export function reportGuardedCompactionOutcome({
   const effectiveError = decision?.kind === "failed" && decision.error
     ? decision.error
     : error;
-  const message = effectiveError?.message || String(effectiveError);
+  const accepted = decision?.kind === "accepted";
   const code = effectiveError?.code;
   const tag = effectiveError?._tag;
-  const nothingToCompact = tag === "NothingToCompact"
-    || (code === "compaction" && /nothing to compact/i.test(message));
-  const busy = tag === "LaneBusy" || code === "busy";
+  const nothingToCompact = !accepted && (tag === "NothingToCompact"
+    || (code === "compaction" && /nothing to compact/i.test(effectiveError?.message || "")));
+  const busy = !accepted && (tag === "LaneBusy" || code === "busy");
+  const authentication = !accepted && code === "auth";
   const warningKind = nothingToCompact
     ? "context_compaction_nothing_to_compact"
-    : code === "auth"
+    : authentication
       ? "context_compaction_auth_failed"
       : busy
         ? "context_compaction_busy"
         : "context_compaction_failed";
-  const diagnostic = decision?.diagnostic ?? classifyCompactionFailure(effectiveError);
+  // An accepted candidate has finished summary dispatch. A failure during
+  // native commit is not a provider failure, and only the native abort type
+  // can identify cancellation at this boundary.
+  const diagnostic = decision?.diagnostic ?? (accepted
+    ? { reason: effectiveError instanceof CompactionError && effectiveError.code === "aborted" ? "cancelled" : "commit_failed" }
+    : classifyCompactionFailure(effectiveError));
   const safeMessage = nothingToCompact ? "Nothing to compact."
     : diagnostic.reason === "output_truncated" ? "Summary was cut off; history unchanged."
     : diagnostic.reason === "summary_budget_exceeded" ? "Summary exceeded its text budget; history unchanged."
@@ -674,7 +680,7 @@ export function reportGuardedCompactionOutcome({
     ...(nothingToCompact
       ? {}
       : {
-        message: code === "auth"
+        message: authentication
           ? "Compaction authentication failed."
           : busy
             ? "Context was busy and could not be compacted."
@@ -810,11 +816,11 @@ export async function tryCompact(harness: any, {
           status: "succeeded",
           created_at: Date.now(),
         });
-      } catch (err: any) {
+      } catch {
         runtimeWarnings?.push({
           warning_kind: "context_compaction_record_failed",
           source: "pi",
-          message: err?.message || String(err),
+          message: "Compaction was committed, but its recording callback failed.",
         });
       }
     }

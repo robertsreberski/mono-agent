@@ -78,8 +78,11 @@ complete revision restores more exact occurrences. It never appends missing
 text itself. If the selected candidate omits tuples or exceeds its target, the
 cut reports success with a degradation note. Authenticated predecessor admission,
 strict continuity recording, inherited-prefix recovery, overflow, and reused
-history do not get this warm recovery. Codex receives visible-size instructions
-because its adapter does not put `maxTokens` on the wire.
+history do not get this warm recovery. Pi sends `max_output_tokens` for Codex
+unless model compatibility opts out. That cap covers reasoning as well as visible
+text. Ordinary Codex history and split-prefix requests get separate visible-size
+guidance when it fits without reducing useful answer room. A prefix-only request
+uses its own budget; it does not have to regenerate the reused history.
 
 A strict-path refusal is not permission to pay repeatedly:
 threshold cuts keep their existing fresh-assistant and meaningful-growth vetoes.
@@ -96,7 +99,7 @@ once across both paths until that shared baseline permits another attempt.
 
 | Automatic protected-refusal case | Summary calls (ordinary / generated split / reused split) |
 | --- | --- |
-| First eligible strict attempt in a shared growth step | 1–2 / 1–3 / 1 |
+| First eligible strict attempt in a shared growth step | 1–2 / 1–3 / 1–2 |
 | Further idle and mid-run checks combined, same protected tuples/model/policy and less than the shared transcript growth | **0 additional**, even as split cuts/prefixes advance or controllers change |
 
 Outside warm acceptance, manual, reactive-overflow and inherited-prefix recovery reuse missing/oversized
@@ -107,8 +110,9 @@ Later parts are unprotected. Terminal legacy-cap truncation (zero tuples or the
 retry after bypass) still fails and is cached by the provider failure guard for
 proactive checks. The single reactive attempt per overflowing run ignores that
 cooldown. Protecting truncation is a non-cached refusal.
-Thus ordinary/split-generated/split-reused cuts use 1/2/1 calls normally, at most
-2/3/2 after protected truncation. A warm automatic attempt with a revision
+Ordinary/split-generated/split-reused cuts use 1/2/1 calls normally. A bounded
+retry raises those limits to 2/3/2, including an exhausted retry of a prefix-only
+Codex request under strict recording. A warm automatic attempt with a revision
 adds one call to its original history/prefix requests. Actual inherited-prefix
 compaction runs through idle proactive or in-run threshold (reported as `proactive`), not only
 manual/overflow: `nonRetainablePrefixLength > 0` enables the same legacy bypass

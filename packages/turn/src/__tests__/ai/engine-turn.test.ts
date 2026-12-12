@@ -2870,6 +2870,33 @@ describe("pi-native auto-compaction", () => {
     } finally { await raw.close(); }
   });
 
+  it("keeps a durable manual cut successful when a recorder aborts the caller and throws", async () => {
+    const base = setup(), id = "manual-post-commit", controller = new AbortController();
+    faux!.setResponses([fauxAssistantMessage([fauxText("Fictional completed summary.")])]);
+    const recorded = vi.fn(async () => {
+      controller.abort();
+      throw new Error("Fictional downstream recording marker");
+    });
+    const result = await generateEngineTurnResponse("system", runOptions(base, {
+      manualCompaction: true, messages: bigHistory(60, 2000), abortSignal: controller.signal,
+      sessionId: id, providerSessionId: id, sessionKeepAlive: true, sessionsRoot,
+      sessionTurn: { kind: "host", ownerKey: id, historyBucket: id, turnId: "manual-complete", handleId: id, baseRevision: 0,
+        reconciliation: { version: 1, purpose: "compaction", fenceDigest: "a".repeat(64), initialInputId: null } },
+      onCompactionRecorded: recorded, resolvePiApiKey: async () => "faux-key",
+    }));
+    expect(recorded).toHaveBeenCalledOnce();
+    expect(result.manualCompaction).toMatchObject({ status: "succeeded" });
+    expect(result.cancelled).not.toBe(true);
+    expect(JSON.stringify(result)).not.toContain("Fictional downstream recording marker");
+    await refreshProviderSession(id);
+    const repo = new JsonlSessionRepo({ sessionsRoot }), raw = await repo.open(await repo.find(id), { repair: false });
+    try {
+      const evidence = await readTurnEvidence(raw, "manual-complete");
+      expect(evidence.operations.at(-1)?.status).toBe("completed");
+      expect(evidence.seal.outcome).toBe("completed");
+    } finally { await raw.close(); }
+  });
+
   it("aborts an in-flight manual summary when the host cancels", async () => {
     const base = setup();
     const controller = new AbortController();

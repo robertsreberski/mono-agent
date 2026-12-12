@@ -58,8 +58,9 @@ session authority; delegated runtimes do not inherit outer account defaults.
 Preflight and completion share one 60-second deadline. Unsupported required
 request caps skip before reservation. The named `ContinuityUpkeepBinding` type
 requires matching receipt model and budget operation identity.
-Codex has no wire output cap; selecting it via a conversation switch also selects
-that extraction behavior unless an override or `requireRequestCap` prevents it.
+Continuity upkeep treats Codex as a stream-abort route, not a verified request
+cap. A conversation switch can select that upkeep behavior unless an override
+or `requireRequestCap` prevents it.
 See [ledger bounds](../../docs/runtime/continuity-ledger.md).
 
 Compaction asks for historical events/corrections and pending items as compact
@@ -107,6 +108,9 @@ prefix that did not truncate is not retried. The replacement must complete and
 pass the same protection, composition and savings checks; a partial draft never
 commits. This retry and history revision share a one-extra-request limit. It does
 not extend authenticated cold-admission or inherited-prefix request sequences.
+A split that reuses its previous history buys only the prefix request, plus at
+most one retry for that prefix; its visible target does not reserve space to
+regenerate the reused history.
 
 Outside the warm acceptance path, manual/overflow and inherited-prefix recovery bypass protection,
 issuing `historical_preservation_bypassed`: missing/oversized output is reused;
@@ -302,9 +306,11 @@ its canonical history revision and reports only bounded counts to the operator.
 Compaction recorders may be synchronous or awaitable. Normal, reactive and
 mid-run paths await recording before continuing; mid-run teardown drains any
 outstanding recording. An owned `onCompactionPreparing` callback stages evidence
-before the native cut and may refuse it. The later `onCompactionRecorded` runs
-after checkpoint sync. Its failure is a warning, not a rollback of the native
-cut; owner-held recovery can request the marked durable checkpoint with
+before the native cut. Cancellation during preparation prevents append; other
+preparation failures warn and let compaction proceed without the staged evidence.
+The later `onCompactionRecorded` runs after checkpoint sync. Its failure is a
+content-free warning, not a rollback of the native cut; owner-held recovery can
+request the marked durable checkpoint with
 `includeContinuity`. A request-bound recorder composes with, rather than
 replaces, the runtime host's recorder. No additional provider or summary call
 is made during checkpoint evidence recovery.
