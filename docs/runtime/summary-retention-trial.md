@@ -65,8 +65,11 @@ size target if it meets the existing savings checks, the 1-MiB record limit and
 the model context bound. A warm nonempty truncated draft can also commit with a
 note; abortion of the operation still prevents a commit. Ordinary strict Codex
 pre-turn and threshold cuts can retry a single truncated part with tighter
-visible-size guidance. The part is regenerated from the original evidence, not
-from partial output, and must meet the existing acceptance checks. This does not
+visible-size guidance. When protected blocks nearly fill a generated split
+history, the runtime can shift spare prefix room within the combined 85% target,
+keeping the prefix's useful minimum. It tightens the prose target without
+shrinking protected blocks. The part is regenerated from the original evidence,
+not from partial output, and must meet the existing acceptance checks. This does not
 extend authenticated cold-admission sequences or the standalone trial runner.
 
 For missing protected occurrences, a warm cut can first try one revision of

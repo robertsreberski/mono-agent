@@ -1,7 +1,7 @@
 import type { AgentManualCompactionDiagnostic } from "@mono-agent/contracts";
 import { classifyCompactionFailure } from "./manual-failure.js";
 // Runtime-owned preparation around Pi's public compact(), never its cut rules.
-import { summaryRequestOptions } from "./summary-policy.js";
+import { codexTextCapacity, summaryRequestOptions } from "./summary-policy.js";
 import { estimateTokens, type SummaryRecoveryReason } from "../../../engine/compaction-kit/compaction.js";
 import { CompactionError } from "../../../engine/compaction-kit/result.js";
 import { sumKnownSummaryUsage } from "../../../engine/compaction-kit/usage.js";
@@ -160,10 +160,14 @@ type PreparedRequest = ReturnType<typeof prepareSummaryRequest>;
  * Prompt for a smaller visible answer, in the same units as the summary estimate.
  * Do not change the selected text budget, fallback frame, or useful-answer floor.
  */
-function guideCodexSummary(model: any, prepared: PreparedRequest, options: any, effort: string, protectedFloor: number, retry: boolean) {
+function guideCodexSummary(model: any, prepared: PreparedRequest, options: any, effort: string, protectedFloor: number, retry: boolean, protectedSplit: boolean) {
   const { textTargetTokens, providerMaxTokens, reasoningAllowance, minimumAnswerTokens } = prepared.policy.metadata;
   const visibleRoom = Math.min(textTargetTokens, providerMaxTokens - reasoningAllowance);
-  const visibleTarget = Math.max(protectedFloor, Math.floor(visibleRoom * (retry ? 0.6 : 0.8)));
+  // When both guides would hit the same floor, discount only discretionary
+  // prose. The immutable section and minimum useful prose cannot shrink.
+  const fixed = protectedSplit && protectedFloor >= Math.floor(visibleRoom * 0.8) ? protectedFloor : 0;
+  const round = fixed && !retry ? Math.ceil : Math.floor;
+  const visibleTarget = Math.max(protectedFloor, fixed + round((visibleRoom - fixed) * (retry ? 0.6 : 0.8)));
   if (visibleTarget < 1 || visibleTarget > visibleRoom) return undefined;
   const guidedContext = { ...prepared.context, systemPrompt: `${prepared.context.systemPrompt}\n\n${retry ? "The prior attempt hit the output limit. " : ""}Visible summary target: at most ${visibleTarget * 4} UTF-16 characters. Finish the full summary early. Copy protected blocks exactly; condense all other prose into terse bullets. Combine repeated progress and summarize tool results instead of transcribing them; preserve distinct facts, corrections, constraints and pending work.` };
   const policy = summaryRequestOptions(model, guidedContext, { ...options, maxTokens: textTargetTokens }, effort, minimumAnswerTokens);
@@ -181,7 +185,7 @@ type SummaryRequestRow = {
 };
 
 /** A narrow facade for prepared summary requests. */
-export function summaryModels(models: any, { operationId, focus, evidence = "", requests, effort = "auto", minimumAnswerTokens, unprotected, timeoutMs, onDiagnostic, recoveryReason, guideVisibleSize, protectedHistoryFloor = 0, retryTruncated, allowWarmDegradation, onDispatch }: {
+export function summaryModels(models: any, { operationId, focus, evidence = "", requests, effort = "auto", minimumAnswerTokens, unprotected, timeoutMs, onDiagnostic, recoveryReason, guideVisibleSize, protectedHistoryFloor = 0, protectedSplit, retryTruncated, allowWarmDegradation, onDispatch }: {
     operationId: string;
     focus: string;
     evidence?: string;
@@ -192,6 +196,7 @@ export function summaryModels(models: any, { operationId, focus, evidence = "", 
     recoveryReason?: SummaryRecoveryReason;
     guideVisibleSize?: boolean;
     protectedHistoryFloor?: number;
+    protectedSplit?: { prefixTarget: number; proseMinimum: number };
     retryTruncated?: boolean;
     allowWarmDegradation?: boolean;
     onDispatch?: (part: "history" | "prefix") => void;
@@ -199,6 +204,7 @@ export function summaryModels(models: any, { operationId, focus, evidence = "", 
     unprotected?: { preservation: InputHeadroomFallback["preservation"]; targets: number[]; minimumAnswerTokens: number };
 }): any {
   let part = 0;
+  let prefixLimit: number | undefined;
   return new Proxy(models, {
     get(target: any, key: string | symbol) {
       if (key !== "completeSimple") {
@@ -272,17 +278,40 @@ export function summaryModels(models: any, { operationId, focus, evidence = "", 
         let prepared: PreparedRequest | undefined;
         let initialVisibleTarget: number | undefined;
         const protectedFloor = () => currentPart === 0 && unprotected?.preservation.protectionActive ? protectedHistoryFloor : 0;
+        const guide = (request: PreparedRequest, retry: boolean) => guideCodexSummary(model, request, options, effort, protectedFloor(), retry, !!protectedSplit);
         let { response, row, text } = await dispatch(() => {
-          prepared = prepareSummaryRequest(model, assembleSummaryContext(context, focus, evidence), options, effort, minimumAnswerTokens,
+          // The kit may already have reduced the prefix after a history overrun.
+          const limits = currentPart === 1 && prefixLimit !== undefined ? { ...options, maxTokens: Math.min(options.maxTokens, prefixLimit) } : options;
+          prepared = prepareSummaryRequest(model, assembleSummaryContext(context, focus, evidence), limits, effort, minimumAnswerTokens,
             unprotected ? { preservation: unprotected.preservation, textTargetTokens: unprotected.targets[currentPart]!,
               minimumAnswerTokens: unprotected.minimumAnswerTokens } : undefined);
-          const guided = guidance && prepared.policy.canDispatch ? guideCodexSummary(model, prepared, options, effort, protectedFloor(), false) : undefined;
+          if (!guidance || !prepared.policy.canDispatch) return prepared;
+          // Move only enough for one discretionary prose margin, and only if
+          // the larger request still fits after reasoning and prompt overhead.
+          const floor = protectedFloor();
+          const { availableProviderTokens, reasoningAllowance, textTargetTokens } = prepared.policy.metadata;
+          const borrow = protectedSplit && floor && minimumAnswerTokens !== undefined ? Math.min(
+            protectedSplit.prefixTarget - minimumAnswerTokens,
+            floor + protectedSplit.proseMinimum - textTargetTokens,
+            codexTextCapacity(availableProviderTokens, reasoningAllowance > 0) - textTargetTokens,
+          ) : 0;
+          let guided: ReturnType<typeof guideCodexSummary>;
+          if (protectedSplit && borrow > 0) {
+            const expanded = prepareSummaryRequest(model, prepared.context, { ...options, maxTokens: textTargetTokens + borrow }, effort, minimumAnswerTokens);
+            const candidate = expanded.policy.canDispatch && guide(expanded, false);
+            if (candidate && candidate.visibleTarget > floor) {
+              prepared = expanded;
+              prefixLimit = protectedSplit.prefixTarget - borrow;
+              guided = candidate;
+            }
+          }
+          guided ??= guide(prepared, false);
           initialVisibleTarget = guided?.visibleTarget;
           return guided ?? prepared;
         }, recoveryReason);
         if (row.reason === "output_truncated" && retryTruncated && initialVisibleTarget !== undefined && prepared
           && !options.signal?.aborted && !requests.some(request => request.recoveryReason)) {
-          const tighter = guideCodexSummary(model, prepared, options, effort, protectedFloor(), true);
+          const tighter = guide(prepared, true);
           if (tighter && tighter.visibleTarget < initialVisibleTarget) {
             // Retry just this part from the same authoritative source, never
             // use the partial response as input or return it as a summary.

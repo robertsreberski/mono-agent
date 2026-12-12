@@ -1792,8 +1792,11 @@ guidance only says complete instructions may remain visible.
 
 Summary requests resolve `compaction.effort` independently of conversation effort.
 The default `auto` disables reasoning when supported, otherwise chooses low (or
-the lowest supported level). The combined `summaryMaxTokens` text target retains
-its normal/split-turn division. Adaptive Anthropic requests add 2,048–8,192 tokens
+the lowest supported level). Ordinary strict Codex pre-turn and threshold cuts
+can shift spare split-prefix room to newly generated history when protected
+blocks leave too little room for prose. The combined `summaryMaxTokens` target
+and the prefix's useful minimum stay unchanged.
+Adaptive Anthropic requests add 2,048–8,192 tokens
 of bounded output allowance per summary for shared-ceiling thinking, limited by
 the model and remaining context. Legacy budget-based Anthropic keeps Pi’s native
 answer-room adjustment. Low adaptive effort is not a hard hidden-token cap.

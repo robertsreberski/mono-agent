@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix strict automatic Codex compaction when protected history nearly fills
+  its share of a split summary. Use spare room for a shorter retry without
+  raising the summary budget or crowding out the turn prefix.
+
 - Fix a web console crash that could occur when another process read console
   state after background tool payload cleanup.
 
