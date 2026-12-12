@@ -56,9 +56,9 @@ const PERMISSIONS = ["alarms", "debugger", "scripting", "sidePanel", "storage", 
 const localPackage = (patch: Partial<ExtensionPackage> = {}): ExtensionPackage => ({
   id: "kehghgpcncogfhnhfjcflnclopebgfcj", available: true, version: "0.30.1", directory: FOLDER,
   permissions: PERMISSIONS, hostPermissions: ["<all_urls>"],
-  local: true, consoleUrl: "http://localhost:6060", defaultConsoleUrl: "http://localhost:5050", hostPlatform: "mac", ...patch,
+  local: true, consoleUrl: "http://localhost:6060", defaultConsoleUrl: "http://localhost:5050", hostPlatform: "mac", features: ["focus", "probe"], ...patch,
 });
-const remotePackage = (): ExtensionPackage => localPackage({ directory: null, local: false, consoleUrl: null, hostPlatform: null });
+const remotePackage = (patch: Partial<ExtensionPackage> = {}): ExtensionPackage => localPackage({ directory: null, local: false, hostPlatform: null, ...patch });
 
 const disconnected = (patch: Partial<BrowserStatus> = {}): BrowserStatus => ({ connected: false, extension: null, groups: [], handoffs: [], ...patch });
 const connected = (patch: Partial<NonNullable<BrowserStatus["extension"]>> = {}, status: Partial<BrowserStatus> = {}): BrowserStatus => ({
@@ -125,7 +125,9 @@ describe("Connect Chrome in Settings", () => {
     expect(within(steps).getByText("http://localhost:6060")).toBeVisible();
     await userEvent.click(within(steps).getByRole("button", { name: "Copy the folder path" }));
     expect(calls.clipboard).toHaveBeenCalledWith(FOLDER);
-    await within(section).findByText("Copied the folder path.");
+    // The confirmation sits with the field it copied.
+    const folderField = within(steps).getByRole("button", { name: "Copy the folder path" }).closest<HTMLElement>(".connect-chrome-copy")!;
+    expect(await within(folderField).findByRole("status")).toHaveTextContent("Copied the folder path.");
     await userEvent.click(within(steps).getByRole("button", { name: "Copy the extensions page address" }));
     expect(calls.clipboard).toHaveBeenLastCalledWith("chrome://extensions");
     await capture(`connect-chrome-desktop-setup-${scheme}`);
@@ -141,7 +143,8 @@ describe("Connect Chrome in Settings", () => {
     const checks = await within(section).findByRole("list", { name: "Connection test" });
     expect(calls.test).toHaveBeenCalledTimes(1);
     expect([...checks.querySelectorAll("li")].map((item) => item.textContent)).toEqual([
-      "The extension answered in 6 ms.", "Chrome granted every permission it asks for.", "It can work on all sites.", "Show tab in conversations works.",
+      "The extension answered in 6 ms.", "Chrome granted the 7 permissions its manifest asks for.",
+      "Chrome granted its access to all sites (pages Chrome protects stay off limits).", "This copy supports Show tab in conversations.",
     ]);
     await userEvent.click(within(section).getByText("What it can do in Chrome"));
     for (const permission of PERMISSIONS) expect(within(section).getByText(permission, { selector: "code" })).toBeVisible();
@@ -174,6 +177,13 @@ describe("Connect Chrome in Settings", () => {
     const checks = await within(section).findByRole("list", { name: "Connection test" });
     expect(checks.textContent).toContain("Chrome hasn't granted: debugger.");
     expect(checks.textContent).toContain("Site access → On all sites");
+    // Chrome's permissions API failed: unknown, never reported as missing grants or no site access.
+    calls.test.mockResolvedValueOnce(testResult("2030-01-02T10:05:00.000Z", { permissions: null, hostAccess: "unknown" }));
+    await userEvent.click(within(section).getByRole("button", { name: "Test connection" }));
+    await waitFor(() => expect(within(section).getByRole("list", { name: "Connection test" }).textContent).toContain("couldn't report its permissions"));
+    const unknown = within(section).getByRole("list", { name: "Connection test" }).textContent ?? "";
+    expect(unknown).toContain("Chrome couldn't report its site access, so it wasn't checked.");
+    expect(unknown).not.toMatch(/hasn't granted|no site access|granted the/u);
     calls.test.mockRejectedValueOnce(new ApiError("old", 409, "browser_extension_outdated"));
     await userEvent.click(within(section).getByRole("button", { name: "Test connection" }));
     expect(await within(section).findByRole("alert")).toHaveTextContent("This copy of the extension can't run the test. Reload it");
@@ -186,9 +196,9 @@ describe("Connect Chrome in Settings", () => {
     await waitFor(() => expect(state()).toHaveTextContent("Connected · update"));
     const attention = within(section).getByRole("region", { name: "Needs attention" });
     expect(attention.textContent).toContain("Chrome runs version 0.29.0; this console ships 0.30.1. Press ↻");
-    expect(attention.textContent).toContain("predates Show tab and the connection test");
-    // An extension without the test is told to reload rather than offered a test that cannot run.
-    expect(within(section).getByRole("button", { name: "Test connection" })).toBeDisabled();
+    expect(attention.textContent).toContain("Load unpacked the folder in the set-up steps below");
+    // No test that cannot run: the visible advice is to reload.
+    expect(within(section).queryByRole("button", { name: "Test connection" })).toBeNull();
     await capture("connect-chrome-desktop-update");
     const now = Date.now();
     push(connected({}, { replacedAt: [now - 30_000, now - 20_000, now - 5_000].map((at) => new Date(at).toISOString()) }));
@@ -198,7 +208,61 @@ describe("Connect Chrome in Settings", () => {
     expect(within(section).getByRole("region", { name: "Needs attention" }).textContent).toContain("speaks protocol 2, and this console speaks protocol 1");
   });
 
-  it("a console on the default address needs no address step; one bound elsewhere says Chrome can't reach it", async () => {
+  it("the same version from before the test (Show tab only) is not up to date: reload, then load the shown folder", async () => {
+    await page.viewport(1280, 900);
+    mockConsole(localPackage(), connected({ features: ["focus"] }));
+    const section = await openSection();
+    await waitFor(() => expect(state()).toHaveTextContent("Connected · reload needed"));
+    expect(section.textContent).not.toContain("Up to date");
+    expect(within(section).getByText("Lacks the connection test: reload it (see below).")).toBeVisible();
+    const attention = within(section).getByRole("region", { name: "Needs attention" });
+    expect(attention).toHaveTextContent("has the same version number as this console's, but is an earlier build: it lacks the connection test.");
+    expect(attention).toHaveTextContent("Press ↻ on its card in chrome://extensions. If this page still says so afterwards, Chrome loads it from another folder: Remove it and Load unpacked the folder in the set-up steps below.");
+    expect(within(section).queryByRole("button", { name: "Test connection" })).toBeNull();
+    await capture("connect-chrome-desktop-reload-needed");
+    // Reloaded from the shown folder: up to date, and the test is offered.
+    push(connected({ connectedAt: "2030-01-02T10:09:00.000Z" }));
+    await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));
+    expect(within(section).queryByRole("region", { name: "Needs attention" })).toBeNull();
+    expect(within(section).getByRole("button", { name: "Test connection" })).toBeEnabled();
+  });
+
+  it("failed reads say so and recover; set-up and the test wait for a known local build", async () => {
+    await page.viewport(1280, 900);
+    let pkgAnswer = (): Promise<ExtensionPackage> => Promise.reject(new Error("offline"));
+    let statusAnswer = (): Promise<BrowserStatus> => Promise.reject(new Error("offline"));
+    vi.spyOn(api, "browserExtensionPackage").mockImplementation(() => pkgAnswer());
+    vi.spyOn(api, "browserStatus").mockImplementation(() => statusAnswer());
+    vi.spyOn(api, "browserTest").mockResolvedValue(testResult());
+    const section = await openSection();
+    await waitFor(() => expect(state()).toHaveTextContent("Couldn't check"));
+    expect(within(section).getByText(/Couldn't read whether Chrome is connected/u)).toBeVisible();
+    expect(within(section).getByText(/Couldn't read this console's extension build/u)).toBeVisible();
+    statusAnswer = () => Promise.resolve(connected());
+    await userEvent.click(within(section).getByText(/Couldn't read whether Chrome/u).querySelector("button")!);
+    await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));
+    // Without the build, nothing says it is up to date, and neither set-up nor the test is offered.
+    expect(section.textContent).not.toContain("Up to date");
+    expect(within(section).queryByRole("button", { name: "Test connection" })).toBeNull();
+    expect(within(section).queryByText("Set-up steps")).toBeNull();
+    pkgAnswer = () => Promise.resolve(localPackage());
+    await userEvent.click(within(section).getByText(/Couldn't read this console's extension build/u).querySelector("button")!);
+    await within(section).findByText("Up to date with this console.");
+    expect(within(section).getByRole("button", { name: "Test connection" })).toBeEnabled();
+  });
+
+  it("without a build: no set-up, no test, no waiting", async () => {
+    await page.viewport(1280, 900);
+    mockConsole(localPackage({ available: false, version: null, directory: null, permissions: [], hostPermissions: [], features: [] }), connected());
+    const section = await openSection();
+    await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));
+    expect(within(section).getByText(/This console has no extension build/u)).toBeVisible();
+    expect(section.textContent).not.toContain("Up to date");
+    expect(within(section).queryByRole("button", { name: "Test connection" })).toBeNull();
+    expect(within(section).queryByText("Set-up steps")).toBeNull();
+  });
+
+  it("a console on the default address needs no address step; one not on localhost says so without widening its address", async () => {
     await page.viewport(1280, 900);
     mockConsole(localPackage({ consoleUrl: "http://localhost:5050", hostPlatform: "linux" }), disconnected());
     const section = await openSection();
@@ -206,12 +270,35 @@ describe("Connect Chrome in Settings", () => {
     expect([...section.querySelectorAll(".connect-chrome-tip")].some((tip) => tip.textContent?.includes("press Ctrl L, paste the path"))).toBe(true);
   });
 
+  it("a console not listening on localhost: explains it on this computer and elsewhere, never suggesting 0.0.0.0", async () => {
+    await page.viewport(1280, 900);
+    mockConsole(localPackage({ consoleUrl: null }), disconnected());
+    const section = await openSection();
+    const steps = await within(section).findByRole("list", { name: "Connect Chrome on this computer" });
+    expect(within(steps).getByRole("note")).toHaveTextContent("This console doesn't listen on this computer's own address (localhost), so the extension can't reach it.");
+    expect(document.body.textContent).not.toContain("0.0.0.0");
+  });
+
+  it("a remote viewer of a console not on localhost is told set-up can't be finished, not where to open it", async () => {
+    await page.viewport(390, 844);
+    mockConsole(remotePackage({ consoleUrl: null }), disconnected());
+    const section = await openSection();
+    const remote = await within(section).findByRole("region", { name: "Set up on the console's computer" });
+    expect(remote).toHaveTextContent("this console doesn't listen there, so set-up can't be finished");
+    expect(remote.querySelector("ol")).toBeNull();
+    expect(document.body.textContent).not.toContain("0.0.0.0");
+  });
+
   it("phone or another device: read-only status and where to set up, never a local path", async () => {
     await page.viewport(390, 844);
     mockConsole(remotePackage(), disconnected());
     const section = await openSection();
     const remote = await within(section).findByRole("region", { name: "Set up on the console's computer" });
-    expect(remote).toHaveTextContent("Chrome can connect only on the computer that runs this console.");
+    // Not "open this same page there": that address doesn't offer set-up, even on the console's computer.
+    expect(remote).toHaveTextContent("Chrome connects only on the computer that runs this console, through that computer's own address.");
+    expect(remote).toHaveTextContent("Open http://localhost:6060 in Chrome.");
+    expect(remote).toHaveTextContent("This page's address doesn't offer set-up, even on that computer.");
+    expect(within(section).queryByRole("button", { name: "Try again" })).toBeNull();
     await waitFor(() => expect(state()).toHaveTextContent(/^Not connected$/u));
     expect(within(section).queryByRole("list", { name: "Connect Chrome on this computer" })).toBeNull();
     expect(document.body.textContent).not.toContain("/Users/");
@@ -222,6 +309,7 @@ describe("Connect Chrome in Settings", () => {
     await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));
     expect(within(section).queryByRole("button", { name: "Test connection" })).toBeNull();
     expect(within(section).getByRole("region", { name: "On the console's computer" })).toHaveTextContent("is connected");
+    expect(within(section).getByRole("region", { name: "On the console's computer" })).toHaveTextContent("Open http://localhost:6060 in Chrome.");
     await capture("connect-chrome-phone-remote-connected");
   });
 
@@ -235,6 +323,15 @@ describe("Connect Chrome in Settings", () => {
       const box = button.getBoundingClientRect();
       expect(box.right).toBeLessThanOrEqual(360);
     }
+    // The copy confirmation shows next to the button pressed, on screen.
+    const copyFolder = within(steps).getByRole("button", { name: "Copy the folder path" });
+    copyFolder.scrollIntoView({ block: "center" });
+    await userEvent.click(copyFolder);
+    const confirmation = await within(copyFolder.closest<HTMLElement>(".connect-chrome-copy")!).findByText("Copied the folder path.");
+    const note = confirmation.getBoundingClientRect();
+    expect(note.top).toBeGreaterThanOrEqual(0);
+    expect(note.bottom).toBeLessThanOrEqual(780);
+    expect(note.top - copyFolder.getBoundingClientRect().bottom).toBeLessThan(40);
     await capture("connect-chrome-narrow-setup");
     push(connected());
     await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));

@@ -33,7 +33,13 @@ const PERMISSION_LABEL: Readonly<Record<string, string>> = {
   tabs: "Tabs", tabGroups: "Tab groups", debugger: "Debugger", scripting: "Page scripts", sidePanel: "Side panel", storage: "Storage", alarms: "Alarms",
 };
 const HOST_PERMISSION_TEXT: Readonly<Record<string, string>> = {
-  "<all_urls>": "On all sites: an agent can work on whatever site its conversation's tabs open. A small page script runs on every http and https page; it shows the agent's frame and notices your input only in a conversation's tabs, and picks an element only while the side panel is open and you Alt/Option-click.",
+  "<all_urls>": "Asks for every site, so an agent can use the sites its conversation's tabs open; pages Chrome protects, such as chrome:// pages and the Chrome Web Store, stay off limits, and you can narrow it in Chrome. A small script runs in every http and https page: it shows the agent's frame and notices your input only in a conversation's tabs, and picks an element only while the side panel is open, when you Alt/Option-click or press Pick element first.",
+};
+/** What each optional ability a connected copy announces is for, in the user's words. */
+const FEATURE_NAME: Readonly<Record<string, string>> = { focus: "Show tab", probe: "the connection test" };
+const featureNames = (features: readonly string[]): string => {
+  const names = features.map((feature) => FEATURE_NAME[feature] ?? feature);
+  return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)!}`;
 };
 
 function compareVersions(left: string, right: string): number {
@@ -75,20 +81,28 @@ function useChurn(status: BrowserStatus | null): boolean {
   return churning;
 }
 
-function CopyField({ value, label, onCopied, mono = true }: { readonly value: string; readonly label: string; readonly onCopied: (text: string) => void; readonly mono?: boolean }) {
+/** A value to copy, with its own confirmation right next to it (visible on a narrow screen too). */
+function CopyField({ value, label }: { readonly value: string; readonly label: string }) {
   const id = useId();
+  const [note, setNote] = useState("");
+  useEffect(() => {
+    if (note === "") return undefined;
+    const timer = setTimeout(() => setNote(""), 4_000);
+    return () => clearTimeout(timer);
+  }, [note]);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(value);
-      onCopied(`Copied ${label}.`);
+      setNote(`Copied ${label}.`);
     } catch {
-      onCopied(`Couldn't copy. Select the ${label} and copy it.`);
+      setNote(`Couldn't copy. Select the ${label} and copy it.`);
     }
   };
   return (
     <span className="connect-chrome-copy">
-      <code id={id} className={mono ? "connect-chrome-value" : undefined}>{value}</code>
+      <code id={id} className="connect-chrome-value">{value}</code>
       <button type="button" className="settings-button" aria-describedby={id} aria-label={`Copy ${label}`} onClick={() => void copy()}>Copy</button>
+      <span className="connect-chrome-copied" role="status">{note}</span>
     </span>
   );
 }
@@ -162,21 +176,28 @@ function useConnectionTest(connectedAt: string | undefined): {
   return { result, error, busy, run };
 }
 
-function TestResultList({ result, pkg }: { readonly result: TestResult; readonly pkg: ExtensionPackage | null }) {
-  const missing = (pkg?.permissions ?? []).filter((permission) => !result.permissions.includes(permission));
+/** The test's answer, compared with the manifest of the build this console ships (known whenever the test is offered). */
+function TestResultList({ result, build }: { readonly result: TestResult; readonly build: ExtensionPackage }) {
+  const granted = result.permissions;
+  const missing = granted === null ? [] : build.permissions.filter((permission) => !granted.includes(permission));
+  const site = "Details on its card in chrome://extensions → Site access → On all sites";
+  const lacking = build.features.filter((feature) => !result.extension.features.includes(feature));
   return (
     <ul className="connect-chrome-checks" aria-label="Connection test">
       <li className="is-ok">{`The extension answered in ${String(result.roundTripMs)} ms.`}</li>
-      <li className={missing.length === 0 ? "is-ok" : "is-warn"}>
-        {missing.length === 0 ? "Chrome granted every permission it asks for." : `Chrome hasn't granted: ${missing.join(", ")}. Reload the extension and accept its permissions.`}
+      <li className={granted !== null && missing.length === 0 ? "is-ok" : "is-warn"}>
+        {granted === null ? "Chrome couldn't report its permissions, so they weren't checked. Run the test again; if this stays, reload the extension (↻ on its card)."
+          : missing.length === 0 ? `Chrome granted the ${String(build.permissions.length)} permissions its manifest asks for.`
+            : `Chrome hasn't granted: ${missing.join(", ")}. Reload the extension and accept its permissions.`}
       </li>
       <li className={result.hostAccess === "all" ? "is-ok" : "is-warn"}>
-        {result.hostAccess === "all" ? "It can work on all sites."
-          : result.hostAccess === "some" ? "Its site access is limited to some sites, so agents and Pick work only there. To change it: Details on its card in chrome://extensions → Site access → On all sites."
-            : "It has no site access, so agents and Pick can't work in pages. To change it: Details on its card in chrome://extensions → Site access → On all sites."}
+        {result.hostAccess === "all" ? "Chrome granted its access to all sites (pages Chrome protects stay off limits)."
+          : result.hostAccess === "some" ? `Its site access is limited to some sites, so agents and Pick work only there. To change it: ${site}.`
+            : result.hostAccess === "none" ? `It has no site access, so agents and Pick can't work in pages. To change it: ${site}.`
+              : "Chrome couldn't report its site access, so it wasn't checked. Run the test again."}
       </li>
-      <li className={result.extension.features.includes("focus") ? "is-ok" : "is-warn"}>
-        {result.extension.features.includes("focus") ? "Show tab in conversations works." : "Reload the extension to use Show tab in conversations."}
+      <li className={lacking.length === 0 ? "is-ok" : "is-warn"}>
+        {lacking.length === 0 ? "This copy supports Show tab in conversations." : `This copy doesn't support ${featureNames(lacking)}. Reload it (↻ on its card).`}
       </li>
     </ul>
   );
@@ -191,34 +212,42 @@ function TestResultList({ result, pkg }: { readonly result: TestResult; readonly
  */
 export function ChromeExtensionSection() {
   const id = useId();
-  const { status } = useSharedChromeStatus();
+  const { status, failed: statusFailed, retry: retryStatus } = useSharedChromeStatus();
   const [pkg, setPkg] = useState<ExtensionPackage | null | "failed">(null);
-  const [copied, setCopied] = useState("");
-  useEffect(() => {
-    if (copied === "") return undefined;
-    const timer = setTimeout(() => setCopied(""), 4_000);
-    return () => clearTimeout(timer);
-  }, [copied]);
+  const [pkgAttempt, setPkgAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     void Promise.resolve().then(() => api.browserExtensionPackage(controller.signal))
       .then(setPkg, () => { if (!controller.signal.aborted) setPkg("failed"); });
     return () => controller.abort();
-  }, []);
+  }, [pkgAttempt]);
   const build = pkg === null || pkg === "failed" ? null : pkg;
   const connected = status?.connected === true && status.extension !== null;
   const extension = connected ? status.extension : null;
   const compat = compatibility(status, build);
+  // Abilities this console's copy has and the connected copy lacks: an older
+  // build even when the version number matches (versions only change on release).
+  const lacking = extension === null || build === null || !build.available ? [] : build.features.filter((feature) => !(extension.features ?? []).includes(feature));
   const churning = useChurn(status);
   const test = useConnectionTest(extension?.connectedAt);
+  // Set-up and the test are offered only where the console positively said: this computer, with a usable build.
   const local = build?.local === true;
+  const usable = build !== null && build.local && build.available;
   const remote = build !== null && !build.local;
+  const testable = usable && extension !== null && (extension.features ?? []).includes("probe");
   const refused = !connected ? status?.refused : undefined;
-  const stateLabel = status === null || pkg === null ? "Checking…"
-    : connected ? compat === "older" ? "Connected · update" : "Connected"
-      : refused !== undefined ? "Not connected · reload needed"
-        : local && build.available ? "Waiting for Chrome…" : "Not connected";
-  const stateClass = connected ? compat === "older" ? "is-warn" : "is-connected" : refused !== undefined ? "is-warn" : local && build?.available === true ? "is-waiting" : "";
+  const stateLabel = status === null ? statusFailed ? "Couldn't check" : "Checking…"
+    : pkg === null ? "Checking…"
+      : connected ? compat === "older" ? "Connected · update" : lacking.length > 0 ? "Connected · reload needed" : "Connected"
+        : refused !== undefined ? "Not connected · reload needed"
+          : usable ? "Waiting for Chrome…" : "Not connected";
+  const stateClass = status === null ? statusFailed ? "is-warn" : ""
+    : connected ? compat === "older" || lacking.length > 0 ? "is-warn" : "is-connected"
+      : refused !== undefined ? "is-warn" : usable ? "is-waiting" : "";
+  /** Where set-up lives, for words that point there. */
+  const setupThere = local ? "in the set-up steps below"
+    : build?.consoleUrl == null ? "Settings shows on the console's computer"
+      : <>Settings shows at <code>{build.consoleUrl}</code> on the console's computer</>;
 
   const summary = extension === null ? null : [
     `mono-agent for Chrome ${extension.version}`,
@@ -232,29 +261,29 @@ export function ChromeExtensionSection() {
       : build?.hostPlatform === "linux" ? <>In the folder dialog, press <kbd>Ctrl</kbd> <kbd>L</kbd>, paste the path and press <kbd>Enter</kbd>, then choose <b>Select</b>.</>
         : <>In the folder dialog, go to the path above and choose that folder.</>;
 
-  const steps = build === null || !local || !build.available ? null : (
+  const steps = build === null || !usable ? null : (
     <ol className="connect-chrome-steps" aria-label="Connect Chrome on this computer">
       <Step number={1} title="Open Chrome's extensions page">
         <p>Paste this into the address bar of Chrome on this computer. (Pages can't open it for you.)</p>
-        <CopyField value={EXTENSIONS_PAGE} label="the extensions page address" onCopied={setCopied} />
+        <CopyField value={EXTENSIONS_PAGE} label="the extensions page address" />
       </Step>
       <Step number={2} title="Turn on Developer mode">
         <p>The switch is at the top right of the extensions page. It lets Chrome load an extension from a folder.</p>
       </Step>
       <Step number={3} title="Load unpacked, and choose this folder">
         <p>Choose <b>Load unpacked</b>, then select the extension folder this console ships with:</p>
-        {build.directory !== null && <CopyField value={build.directory} label="the folder path" onCopied={setCopied} />}
+        {build.directory !== null && <CopyField value={build.directory} label="the folder path" />}
         <p className="connect-chrome-tip">{folderTip}</p>
         <p className="connect-chrome-tip">Then pin <b>mono-agent for Chrome</b> from the puzzle-piece menu; its icon opens this console in Chrome's side panel.</p>
       </Step>
-      <Step number={4} title={build.consoleUrl === build.defaultConsoleUrl ? "Nothing to set: the address matches" : "Tell it this console's address"}>
+      <Step number={4} title={build.consoleUrl === build.defaultConsoleUrl ? "Nothing to set: the address matches" : build.consoleUrl === null ? "This console's address" : "Tell it this console's address"}>
         {build.consoleUrl === null
-          ? <p className="connect-chrome-warning" role="note">This console doesn't listen on this computer's own address, so Chrome can't reach it. Start the console on <code>0.0.0.0</code> or <code>127.0.0.1</code> (the web console's host setting), then reload this page.</p>
+          ? <p className="connect-chrome-warning" role="note">This console doesn't listen on this computer's own address (localhost), so the extension can't reach it. The extension connects only to a console listening on <code>127.0.0.1</code> on this computer.</p>
           : build.consoleUrl === build.defaultConsoleUrl
             ? <p>The extension looks for this console at <code>{build.defaultConsoleUrl}</code>, which is where it runs.</p>
             : <>
               <p>The extension looks for <code>{build.defaultConsoleUrl}</code>; this console runs on another port. On its card choose <b>Details</b> → <b>Extension options</b>, enter this address and choose <b>Save</b>:</p>
-              <CopyField value={build.consoleUrl} label="the console address" onCopied={setCopied} />
+              <CopyField value={build.consoleUrl} label="the console address" />
             </>}
       </Step>
       <Step number={5} title={connected ? "Connected" : "Wait for Chrome to connect"} done={connected}>
@@ -267,13 +296,15 @@ export function ChromeExtensionSection() {
 
   const problems: Array<{ key: string; text: ReactNode }> = [];
   if (refused !== undefined) {
-    problems.push({ key: "refused", text: <>An extension (version {refused.version}) tried to connect at {timeOf(refused.at)} but speaks protocol {String(refused.protocol)}, and this console speaks protocol 1. Remove it in <code>chrome://extensions</code> and Load unpacked the folder {local ? "in the steps below" : "this page shows on the console's computer"}.</> });
+    problems.push({ key: "refused", text: <>An extension (version {refused.version}) tried to connect at {timeOf(refused.at)} but speaks protocol {String(refused.protocol)}, and this console speaks protocol 1. Remove it in <code>chrome://extensions</code> and Load unpacked the folder {setupThere}.</> });
   }
   if (connected && compat === "older") {
-    problems.push({ key: "older", text: <>Chrome runs version {extension!.version}; this console ships {build!.version}. Press ↻ on the extension's card in <code>chrome://extensions</code>. If Chrome says the folder is missing (an update moved it), Remove the extension and Load unpacked the folder {local ? "in the set-up steps below" : "this page shows on the console's computer"}.</> });
-  }
-  if (connected && !(extension!.features ?? []).includes("focus")) {
-    problems.push({ key: "features", text: <>This copy of the extension predates Show tab and the connection test. Reload it (↻ on its card) to get them.</> });
+    problems.push({ key: "older", text: <>Chrome runs version {extension!.version}; this console ships {build!.version}. Press ↻ on the extension's card in <code>chrome://extensions</code>. If Chrome says the folder is missing (an update moved it), Remove the extension and Load unpacked the folder {setupThere}.</> });
+  } else if (lacking.length > 0) {
+    problems.push({ key: "features", text: <>
+      The connected copy {compat === "current" ? "has the same version number as this console's, but is an earlier build" : "is an earlier build than this console's"}: it lacks {featureNames(lacking)}.
+      Press ↻ on its card in <code>chrome://extensions</code>. If this page still says so afterwards, Chrome loads it from another folder: Remove it and Load unpacked the folder {setupThere}.
+    </> });
   }
   if (churning) {
     problems.push({ key: "churn", text: <>Connections keep replacing each other: the extension is probably loaded in two Chrome profiles, or twice. Keep it in one profile and remove the other copy.</> });
@@ -288,29 +319,41 @@ export function ChromeExtensionSection() {
       </div>
       {connected && summary !== null && <div className="settings-row connect-chrome-summary">
         <span className="settings-row-copy"><span className="settings-row-title">{summary}</span>
-          <span className="settings-row-note">{compat === "current" ? "Up to date with this console."
-            : compat === "older" ? `Older than the version this console ships (${build!.version}).`
-              : compat === "newer" ? `Newer than this console's copy (${build!.version}); it works while both speak protocol ${String(extension!.protocol)}.`
-                : "Connected to this console."}</span></span>
-        {!remote && <button type="button" className="settings-button" disabled={test.busy || !(extension!.features ?? []).includes("probe")}
-          title={(extension!.features ?? []).includes("probe") ? undefined : "Reload the extension to use the test"} onClick={test.run}>{test.busy ? "Testing…" : "Test connection"}</button>}
+          <span className="settings-row-note">{compat === "older" ? `Older than the version this console ships (${build!.version}).`
+            : lacking.length > 0 ? `Lacks ${featureNames(lacking)}: reload it (see below).`
+              : compat === "current" ? "Up to date with this console."
+                : compat === "newer" ? `Newer than this console's copy (${build!.version}); it works while both speak protocol ${String(extension!.protocol)}.`
+                  : "Connected to this console."}</span></span>
+        {testable && <button type="button" className="settings-button" disabled={test.busy} onClick={test.run}>{test.busy ? "Testing…" : "Test connection"}</button>}
       </div>}
     </div>
-    {connected && (test.result !== null || test.error !== null) && <div className="connect-chrome-test" aria-live="polite">
+    {status === null && statusFailed && <p className="connect-chrome-warning connect-chrome-retry" role="alert">
+      Couldn't read whether Chrome is connected. <button type="button" className="settings-button" onClick={retryStatus}>Try again</button>
+    </p>}
+    {testable && (test.result !== null || test.error !== null) && <div className="connect-chrome-test" aria-live="polite">
       {test.error !== null && <p className="connect-chrome-warning" role="alert">{test.error}</p>}
-      {test.result !== null && <TestResultList result={test.result} pkg={build} />}
+      {test.result !== null && build !== null && <TestResultList result={test.result} build={build} />}
     </div>}
     {problems.length > 0 && <section className="connect-chrome-problems" aria-labelledby={`${id}-problems`}>
       <h3 className="dashboard-section-label" id={`${id}-problems`}>Needs attention</h3>
       <ul>{problems.map((problem) => <li key={problem.key}>{problem.text}</li>)}</ul>
     </section>}
-    {pkg === "failed" && <p className="settings-row-note">Couldn't read this console's extension build. Reload the page to try again.</p>}
+    {pkg === "failed" && <p className="connect-chrome-warning connect-chrome-retry" role="alert">
+      Couldn't read this console's extension build, so set-up isn't shown. <button type="button" className="settings-button" onClick={() => { setPkg(null); setPkgAttempt((value) => value + 1); }}>Try again</button>
+    </p>}
     {build !== null && !build.available && <p className="settings-row-note">This console has no extension build. It comes with the published console; a console run from source includes it after <code>pnpm run build</code>.</p>}
     {remote && <section className="connect-chrome-remote" aria-labelledby={`${id}-remote`}>
       <h3 className="dashboard-section-label" id={`${id}-remote`}>{connected ? "On the console's computer" : "Set up on the console's computer"}</h3>
-      {connected
-        ? <p>Chrome on the computer that runs this console is connected. Set-up and the connection test are in this same Settings page there.</p>
-        : <p>Chrome can connect only on the computer that runs this console. Open <b>Settings → Console → Chrome extension</b> there, in Chrome, to connect it. This page shows when it connects.</p>}
+      {build.consoleUrl === null
+        ? <p>{connected ? "Chrome on the console's computer is connected. " : ""}The extension connects only to a console listening on its computer's own address (localhost), and this console doesn't listen there, so set-up can't be finished. The extension needs a console listening on <code>127.0.0.1</code> on its computer.</p>
+        : <>
+          <p>{connected ? "Chrome on the computer that runs this console is connected. Set-up and the connection test are on that computer:" : "Chrome connects only on the computer that runs this console, through that computer's own address. To set it up, on that computer:"}</p>
+          <ol className="connect-chrome-remote-steps">
+            <li>Open <code>{build.consoleUrl}</code> in Chrome.</li>
+            <li>Go to <b>Settings → Console → Chrome extension</b>.</li>
+          </ol>
+          <p>{`This page's address doesn't offer set-up, even on that computer.${connected ? "" : " This page shows when Chrome connects."}`}</p>
+        </>}
     </section>}
     {steps !== null && (connected
       ? <details className="connect-chrome-disclosure"><summary>Set-up steps</summary>{steps}</details>
@@ -330,9 +373,9 @@ export function ChromeExtensionSection() {
           <span>{HOST_PERMISSION_TEXT[host] ?? "Listed in its manifest; this console has no description for it."}</span>
         </li>)}
       </ul>
-      <p className="settings-row-note">It connects only to this console, at an address on this computer.</p>
+      <p className="settings-row-note">It connects to the console address in its options, and this console accepts it only from its own computer.</p>
     </details>}
-    {local && build?.available === true && <details className="connect-chrome-disclosure">
+    {usable && <details className="connect-chrome-disclosure">
       <summary>Troubleshooting</summary>
       <ul className="connect-chrome-troubleshooting">
         <li><b>It stays on “Waiting for Chrome…”.</b> Check that Chrome is open on this computer, Developer mode is on, and the extension is turned on in <code>chrome://extensions</code>. Then open its options and choose <b>Reconnect</b>.</li>
@@ -342,6 +385,5 @@ export function ChromeExtensionSection() {
         <li><b>Its card shows Errors.</b> Press ↻ to reload it. If the errors stay, Remove it and load the folder again.</li>
       </ul>
     </details>}
-    <p className="settings-field-note connect-chrome-copied" role="status">{copied}</p>
   </>;
 }

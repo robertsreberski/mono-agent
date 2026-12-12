@@ -14,9 +14,9 @@ does three things:
 - **Shared Chrome for agents.** A conversation's agent can open and use tabs in
   your Chrome, with your logins. Each conversation gets its own tab group, and
   you can watch, take over, or hand a tab back at any time.
-- **Pick & comment.** Alt/Option-click any element on a page, and a screenshot
-  of it plus its selector, text and HTML land in your message as two
-  attachments.
+- **Pick & comment.** Alt/Option-click any element on a page (or press **Pick
+  element** in the side panel, then click it), and a screenshot of it plus its
+  selector, text and HTML land in your message as two attachments.
 
 ## Requirements
 
@@ -53,14 +53,20 @@ download or unzip.
    nothing.
 
 Settings also says when the connected extension is older than the console's
-copy, when an extension of another protocol was refused, and when two Chrome
+copy, or an earlier build of the same version that lacks **Show tab** or the
+connection test (press ↻ on its card; if that does not help, Chrome loads it
+from another folder, so remove it and load the folder Settings shows), when an
+extension of another protocol was refused, and when two Chrome
 profiles (or two copies) keep replacing each other's connection, with what to
 do. **What it can do in Chrome** lists every permission in the extension's
 manifest and what it is used for.
 
-Opened on a phone or another device, the page shows whether Chrome is
-connected and where to set it up; it never shows a folder on the console's
-computer.
+Opened on a phone, another device, or through an address other than
+`localhost` (such as a Tailscale name), the page shows whether Chrome is
+connected and says to open `http://localhost:5050` (or the console's own port)
+in Chrome on the console's computer for set-up; it never shows a folder there.
+A console that listens only on another address cannot be reached by the
+extension; it needs the console listening on `127.0.0.1` on its computer.
 
 To update after the console updates, press ↻ on the extension's card in
 `chrome://extensions`. If Chrome says the folder is missing (an update moved
@@ -175,6 +181,8 @@ so in red until your next pick, and the Markdown note is still attached.
 | Settings stays on **Waiting for Chrome…** | Check that Chrome runs on the console's computer, Developer mode is on and the extension is turned on. Its options must name the address Settings shows; press **Reconnect** there. |
 | Settings says an extension of another protocol was refused | Remove that extension and load the folder Settings shows. |
 | Settings says **Connected · update** | Press ↻ on the extension's card. If Chrome says the folder is missing, remove it and load the folder again. |
+| Settings says **Connected · reload needed** | The extension is an earlier build without Show tab or the test. Press ↻ on its card; if Settings still says so, remove it and load the folder Settings shows. |
+| **Test connection** says Chrome couldn't report permissions or site access | Run it again; if it stays, press ↻ on the extension's card. |
 | **Test connection** warns about site access | On the extension's card choose **Details → Site access → On all sites**. |
 | Settings says connections keep replacing each other | Keep the extension in one Chrome profile and remove the other copy. |
 | The side panel stays empty or says **Open the console in a tab** | Open the console once in a normal tab, then reopen the side panel. |

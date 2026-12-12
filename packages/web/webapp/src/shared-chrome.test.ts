@@ -52,4 +52,23 @@ describe("the relay status the console follows", () => {
     await act(async () => { answer(status({ connected: false, extension: null })); await Promise.resolve(); });
     expect(result.current.status).toEqual(newer);
   });
+
+  it("says a failed first read failed, and recovers on retry or on the next pushed change", async () => {
+    const read = vi.spyOn(api, "browserStatus").mockRejectedValueOnce(new Error("offline"));
+    const { result } = renderHook(() => useSharedChromeStatus());
+    await waitFor(() => expect(result.current.failed).toBe(true));
+    expect(result.current.status).toBeNull();
+    read.mockResolvedValueOnce(status());
+    act(() => result.current.retry());
+    expect(result.current.failed).toBe(false);
+    await waitFor(() => expect(result.current.status?.connected).toBe(true));
+    expect(result.current.failed).toBe(false);
+
+    read.mockRejectedValueOnce(new Error("offline"));
+    const second = renderHook(() => useSharedChromeStatus());
+    await waitFor(() => expect(second.result.current.failed).toBe(true));
+    act(() => { window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: status({ connected: false, extension: null }) })); });
+    expect(second.result.current.failed).toBe(false);
+    expect(second.result.current.status?.connected).toBe(false);
+  });
 });
