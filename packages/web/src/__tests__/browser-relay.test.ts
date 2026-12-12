@@ -393,7 +393,7 @@ describe("browser relay Target.* adapter", () => {
     h.live.add(scopeA.turnId);
     h.connectExtension();
     await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(h.statuses.at(-1)).toEqual({ connected: true, extension: { version: "0.0.0-test", protocol: 1, connectedAt: new Date(1_000_000).toISOString() }, groups: [] });
+    expect(h.statuses.at(-1)).toEqual({ connected: true, extension: { version: "0.0.0-test", protocol: 1, connectedAt: new Date(1_000_000).toISOString() }, groups: [], handoffs: [] });
     const agent = await h.agent(scopeA);
     await agentBrowserConnect(agent);
     await new Promise((resolve) => setTimeout(resolve, 80));
@@ -404,12 +404,107 @@ describe("browser relay Target.* adapter", () => {
   });
 });
 
+describe("browser relay handoffs and status for the agent's tools", () => {
+  it("asks the user, re-announces on reconnect, and resolves from the page or the console", async () => {
+    const h = harness();
+    h.live.add(scopeA.turnId);
+    const extension = h.connectExtension();
+    const minted = h.relay.mint(scopeA);
+    const capability = minted.status === "connected" ? minted.capability : "";
+    const agent = new CdpClient().attach(h.relay.attachAgent(capability, new CdpClient().link));
+    void agent;
+    const client = new CdpClient();
+    client.attach(h.relay.attachAgent(capability, client.link));
+    const { pages } = await agentBrowserConnect(client);
+
+    const fromPage = h.relay.handoff(capability, { reason: "Sign in to the example site, then press Done.", targetId: pages[0]!.targetId });
+    const asked = extension.received.find((frame) => frame.type === "handoff");
+    expect(asked).toEqual({ type: "handoff", session: "thread-a", handoffId: expect.any(String), reason: "Sign in to the example site, then press Done.",
+      targetId: pages[0]!.targetId, expiresAt: new Date(1_000_000 + 600_000).toISOString() });
+    const handoffId = asked?.type === "handoff" ? asked.handoffId : "";
+    expect(h.relay.status().handoffs).toEqual([{ handoffId, threadId: "thread-a", reason: "Sign in to the example site, then press Done.", targetId: pages[0]!.targetId, expiresAt: expect.any(String) }]);
+    expect(() => h.relay.handoff(capability, { reason: "Another one" })).toThrow(expect.objectContaining({ code: "browser_handoff_pending" }));
+    await expect(h.relay.describe(capability)).resolves.toMatchObject({ connected: true, handoff: { handoffId } });
+
+    // A restarted service worker gets the pending request again.
+    h.disconnectExtension();
+    const restarted = h.connectExtension();
+    expect(restarted.received.filter((frame) => frame.type === "handoff")).toHaveLength(1);
+    h.handle!.receive({ type: "handoff.resolve", session: "thread-b", handoffId, outcome: "done" });
+    h.handle!.receive({ type: "handoff.resolve", session: "thread-a", handoffId, outcome: "done" });
+    await expect(fromPage).resolves.toBe("done");
+    expect(restarted.received.filter((frame) => frame.type === "handoff.ended")).toEqual([{ type: "handoff.ended", session: "thread-a", handoffId, outcome: "done" }]);
+    expect(h.relay.status().handoffs).toEqual([]);
+
+    const fromConsole = h.relay.handoff(capability, { reason: "Approve the second factor on the example site." });
+    const second = restarted.received.filter((frame) => frame.type === "handoff").at(-1);
+    expect(h.relay.resolveHandoff("not-a-request", "done")).toBe(false);
+    expect(h.relay.resolveHandoff(second?.type === "handoff" ? second.handoffId : "", "cancelled")).toBe(true);
+    await expect(fromConsole).resolves.toBe("cancelled");
+  });
+
+  it("times out after its limit, ends with its turn or its caller, and refuses what it cannot show", async () => {
+    const h = harness();
+    h.live.add(scopeA.turnId);
+    expect(() => h.relay.handoff("unknown-capability", { reason: "x" })).toThrow(expect.objectContaining({ code: "shared_browser_revoked" }));
+    h.connectExtension();
+    const minted = h.relay.mint(scopeA);
+    const capability = minted.status === "connected" ? minted.capability : "";
+    await expect(h.relay.handoff(capability, { reason: "Wait briefly" }, { timeoutMs: 20 })).resolves.toBe("timeout");
+    expect(() => h.relay.handoff(capability, { reason: " " })).toThrow(expect.objectContaining({ code: "invalid_browser_handoff" }));
+    expect(() => h.relay.handoff(capability, { reason: "Look", targetId: "not-in-the-group" })).toThrow(expect.objectContaining({ code: "invalid_browser_handoff" }));
+    const caller = new AbortController();
+    const abandoned = h.relay.handoff(capability, { reason: "Caller goes away" }, { signal: caller.signal });
+    caller.abort();
+    await expect(abandoned).resolves.toBe("ended");
+    const turnEnds = h.relay.handoff(capability, { reason: "Turn ends" });
+    h.live.delete(scopeA.turnId);
+    h.relay.revalidate("thread-a");
+    await expect(turnEnds).resolves.toBe("ended");
+    expect(() => h.relay.handoff(capability, { reason: "Too late" })).toThrow(expect.objectContaining({ code: "shared_browser_revoked" }));
+
+    h.live.add(scopeB.turnId);
+    const other = h.relay.mint(scopeB);
+    h.disconnectExtension();
+    expect(() => h.relay.handoff(other.status === "connected" ? other.capability : "", { reason: "Chrome is away" }))
+      .toThrow(expect.objectContaining({ code: "shared_browser_unavailable" }));
+  });
+
+  it("describes the group's tabs as they are now, marking shared and user-driven ones", async () => {
+    const h = harness();
+    h.live.add(scopeA.turnId);
+    const extension = h.connectExtension();
+    const minted = h.relay.mint(scopeA);
+    const capability = minted.status === "connected" ? minted.capability : "";
+    await expect(h.relay.describe(capability)).resolves.toEqual({ connected: true, group: { title: "mono · thread-a" }, tabs: [], driver: "idle", handoff: null });
+    const client = new CdpClient();
+    client.attach(h.relay.attachAgent(capability, client.link));
+    const { pages } = await agentBrowserConnect(client);
+    await client.ok("Page.navigate", { url: "http://127.0.0.1:4000/conv-a-page" }, pages[0]!.sessionId);
+    const shared = extension.shareUserTab("thread-a", "http://127.0.0.1:4000/user-shared");
+    extension.tab("thread-a", shared.targetId).title = "Shared page";
+    await settle();
+    extension.takeover("thread-a", shared.targetId, true);
+    await settle();
+    await expect(h.relay.describe(capability)).resolves.toEqual({
+      connected: true, group: { title: "mono · thread-a" }, driver: "user", handoff: null,
+      tabs: [
+        { targetId: pages[0]!.targetId, title: "fixture convapage", url: "http://127.0.0.1:4000/conv-a-page", shared: false, userDriving: false },
+        { targetId: shared.targetId, title: "Shared page", url: "http://127.0.0.1:4000/user-shared", shared: true, userDriving: true },
+      ],
+    });
+  });
+});
+
 describe("extension frame parsing", () => {
   it("accepts the v1 vocabulary strictly and ignores unknown frame types", () => {
     expect(parseExtensionFrame(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "1.0.0" } })))
       .toEqual({ type: "hello", protocol: 1, extension: { version: "1.0.0" } });
     expect(parseExtensionFrame(JSON.stringify({ type: "takeover", session: "thread-a", targetId: "T", active: true })))
       .toEqual({ type: "takeover", session: "thread-a", targetId: "T", active: true });
+    expect(parseExtensionFrame(JSON.stringify({ type: "handoff.resolve", session: "thread-a", handoffId: "H", outcome: "cancelled" })))
+      .toEqual({ type: "handoff.resolve", session: "thread-a", handoffId: "H", outcome: "cancelled" });
+    expect(() => parseExtensionFrame(JSON.stringify({ type: "handoff.resolve", session: "thread-a", handoffId: "H", outcome: "timeout" }))).toThrow(BrowserProtocolError);
     expect(parseExtensionFrame(JSON.stringify({ type: "future.feature", anything: 1 }))).toBeUndefined();
     for (const bad of [
       "not json",

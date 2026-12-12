@@ -5005,10 +5005,18 @@
               "agentConnected": true,
               "driver": "agent"
             }
+          ],
+          "handoffs": [
+            {
+              "handoffId": "handoff-example",
+              "threadId": "thread-example",
+              "reason": "Sign in to the example site, then press Done.",
+              "expiresAt": "2030-01-02T12:00:00.000Z"
+            }
           ]
         }
       },
-      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\"},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}]}}\n\n"
+      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\"},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
     },
     {
       "name": "event-agent-pin",
@@ -5088,6 +5096,14 @@
             "agentConnected": true,
             "driver": "agent"
           }
+        ],
+        "handoffs": [
+          {
+            "handoffId": "handoff-example",
+            "threadId": "thread-example",
+            "reason": "Sign in to the example site, then press Done.",
+            "expiresAt": "2030-01-02T12:00:00.000Z"
+          }
         ]
       }
     },
@@ -5097,7 +5113,15 @@
       "value": {
         "connected": false,
         "extension": null,
-        "groups": []
+        "groups": [],
+        "handoffs": []
+      }
+    },
+    {
+      "name": "browser-handoff-resolution",
+      "type": "ApiBrowserHandoffResolution",
+      "value": {
+        "outcome": "done"
       }
     },
     {

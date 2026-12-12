@@ -70,6 +70,16 @@ export interface AgentHandle {
   readonly closed: boolean;
 }
 
+/** One tab in a conversation's group, as the agent's BrowserStatus tool reports it. */
+export interface SharedBrowserTab {
+  readonly targetId: string;
+  readonly title: string;
+  readonly url: string;
+  /** Shared by the user and not yet selected by the agent. */
+  readonly shared: boolean;
+  readonly userDriving: boolean;
+}
+
 export interface ConversationSessionStatus {
   readonly threadId: string;
   readonly tabCount: number;
@@ -219,7 +229,24 @@ export class ConversationSession {
     this.options.onChange();
   }
 
-  fromExtension(frame: Exclude<ExtensionFrame, { type: "hello" } | { type: "ping" }>): void {
+  hasTarget(targetId: string): boolean {
+    return this.targets.has(targetId);
+  }
+
+  /** The group's tabs as they are now (refreshed from the extension when the session is open). */
+  describeTabs(): Promise<SharedBrowserTab[]> {
+    const snapshot = (): SharedBrowserTab[] => [...this.targets.values()].map((target) => ({
+      targetId: target.targetId,
+      title: typeof target.info.title === "string" ? target.info.title : "",
+      url: typeof target.info.url === "string" ? target.info.url : "",
+      shared: target.origin === "user" && !target.selected,
+      userDriving: this.userDriving(target.targetId),
+    }));
+    if (this.state !== "open" || this.extension === undefined) return Promise.resolve(snapshot());
+    return new Promise((resolve) => this.refreshTargets(() => resolve(snapshot())));
+  }
+
+  fromExtension(frame: Exclude<ExtensionFrame, { type: "hello" } | { type: "ping" } | { type: "handoff.resolve" }>): void {
     switch (frame.type) {
       case "session.opened":
         if (this.state !== "opening") return;

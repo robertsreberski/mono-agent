@@ -89,7 +89,7 @@ The example above keeps allow-all (every tool stays available) but denies `Bash`
 
 ## Deny enforcement
 
-`disallowedTools` filters the built-in tools (`Read`, `Bash`, …), the progressive-disclosure `ReadSkill` tool, and every policy-gated app-owned tool: `History`, `MemoryJournal`, `Remember`, `ProviderUsage`, `SetConversationTitle`, `SetAgentLogo`, `SuggestReplies`, `PublishReplyFile`, `ProposeRestart`, `PeerAgent`, `AskUser`, adapter send tools (`SlackSendMessage`, `TelegramSendMessage`, `TelegramSendFile`), and console project/tag/conversation/wake tools. The Pi runtime honors the effective merged request/run policy for all of those on every route, including authoritative request overrides and global `"*"` denies. Denied app-owned tools are not offered to the model and cannot be invoked through the runtime.
+`disallowedTools` filters the built-in tools (`Read`, `Bash`, …), the progressive-disclosure `ReadSkill` tool, and every policy-gated app-owned tool: `History`, `MemoryJournal`, `Remember`, `ProviderUsage`, `SetConversationTitle`, `SetAgentLogo`, `SuggestReplies`, `PublishReplyFile`, `ProposeRestart`, `PeerAgent`, `AskUser`, adapter send tools (`SlackSendMessage`, `TelegramSendMessage`, `TelegramSendFile`), console project/tag/conversation/wake tools, and the shared Chrome tools (`BrowserStatus`, `BrowserHandoff`). The Pi runtime honors the effective merged request/run policy for all of those on every route, including authoritative request overrides and global `"*"` denies. Denied app-owned tools are not offered to the model and cannot be invoked through the runtime.
 
 `MemoryRecall` is deliberately exempt from both `allowedTools` and `disallowedTools`, including request overrides that preserve its configured endpoint. Its off switch is `memory.recallTool.enabled: false`; this does not disable automatic memory context. See [Tools not gated by allowedTools](#tools-not-gated-by-allowedtools).
 
@@ -185,6 +185,29 @@ restrictive `tools.allowedTools` must include the name, and deny wins.
 It adds non-blocking choices rather than waiting for a response. Use `AskUser`
 when the run must wait. See [web-only quick replies](./rich-replies.md#web-only-quick-replies)
 for label limits, persistence, and unsupported-destination behavior.
+
+## BrowserStatus and BrowserHandoff
+
+`BrowserStatus` and `BrowserHandoff` are app-owned, request-scoped tools. They
+are offered only on turns the owner typed in the web console once the
+"mono-agent for Chrome" extension has connected; cron, webhook and channel
+turns never get them.
+
+- `BrowserStatus` reports the conversation's Chrome tab group: its tabs, which
+  ones the user shared, and who is driving.
+- `BrowserHandoff({ reason, targetId? })` asks the user to sign in, solve a
+  CAPTCHA or approve a second factor in their Chrome. It blocks until the user
+  presses Done or Cancel (in the page or the console), ten minutes pass, or the
+  turn ends.
+
+Allow-all permits both. A restrictive `tools.allowedTools` must name them
+(qualified names `mcp__mono-agent-shared-browser__BrowserStatus` and
+`mcp__mono-agent-shared-browser__BrowserHandoff` also match), and deny wins.
+
+On those same turns the app sets `AGENT_BROWSER_CDP` and
+`AGENT_BROWSER_SESSION` for `Bash` and `Exec`, so `agent-browser` drives the
+user's Chrome. It does this when at least one of `Bash` or `Exec` is allowed,
+even if both shared Chrome tools are denied.
 
 ## SetAgentLogo
 

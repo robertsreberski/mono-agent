@@ -197,9 +197,10 @@ describe("browser relay over the console's real sockets", () => {
 
   it("runs a turn-bound agent CDP session end to end and revokes it when the turn ends", async () => {
     const { handle, baseUrl, finishTurn } = await start();
-    const turn = await startTurn(baseUrl);
-    const scope = { sourceId: "agent-one", ...turn };
-    await expect(mint(handle, scope)).resolves.toEqual({ httpStatus: 200, status: "unavailable", reason: "extension_not_connected" });
+    // Before the extension has ever connected, turns are not offered shared Chrome at all.
+    const early = await startTurn(baseUrl);
+    await expect(mint(handle, { sourceId: "agent-one", ...early })).resolves.toMatchObject({ httpStatus: 403, error: { code: "console_tool_revoked" } });
+    finishTurn();
 
     const events: string[] = [];
     const sse = await fetch(`${baseUrl}/api/v1/events`);
@@ -216,6 +217,8 @@ describe("browser relay over the console's real sockets", () => {
     const { fake, frames } = await connectExtension(baseUrl);
     await waitFor(() => frames.some((frame) => frame.type === "welcome"));
     expect(frames[0]).toEqual({ type: "welcome", protocol: 1, heartbeatMs: 20_000 });
+    const turn = await startTurn(baseUrl);
+    const scope = { sourceId: "agent-one", ...turn };
     const minted = await mint(handle, scope);
     expect(minted).toMatchObject({ httpStatus: 200, status: "connected", capability: expect.any(String), group: { title: "mono · Use the shared browser" } });
     const { origin } = await ingress(handle);
@@ -240,6 +243,7 @@ describe("browser relay over the console's real sockets", () => {
       connected: true,
       extension: { version: "0.0.0-test", protocol: 1, connectedAt: expect.any(String) },
       groups: [{ threadId: turn.threadId, tabCount: 1, sharedTabCount: 0, agentConnected: true, driver: "agent" }],
+      handoffs: [],
     });
     await waitFor(() => events.join("").includes("event: browser.changed"));
     expect(events.join("")).toMatch(/event: browser\.changed\ndata: .*"connected":true/u);
@@ -253,9 +257,9 @@ describe("browser relay over the console's real sockets", () => {
 
   it("keeps agent sockets on the loopback ingress only and fails explicitly when Chrome leaves mid-turn", async () => {
     const { handle, baseUrl } = await start();
-    const turn = await startTurn(baseUrl);
     const { socket } = await connectExtension(baseUrl);
     await waitFor(async () => ((await (await fetch(`${baseUrl}/api/v1/browser/status`)).json()) as WebBrowserStatus).connected);
+    const turn = await startTurn(baseUrl);
     const minted = await mint(handle, { sourceId: "agent-one", ...turn });
     const endpoint = String(minted.endpoint);
     const http = endpoint.replace("ws", "http");

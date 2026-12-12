@@ -1322,6 +1322,16 @@ export const api = {
     return result.subscription;
   },
 
+  /** Shared Chrome ("mono-agent for Chrome") as the console's browser relay sees it. */
+  browserStatus: (signal?: AbortSignal) =>
+    request<import("../../src/contracts.js").WebBrowserStatus>("/api/v1/browser/status", { ...(signal ? { signal } : {}), cache: "no-store" }),
+
+  /** Answer an agent's BrowserHandoff request from the console. */
+  answerBrowserHandoff: (handoffId: string, outcome: "done" | "cancelled") =>
+    request<import("../../src/contracts.js").WebBrowserStatus>(`/api/v1/browser/handoffs/${encodeURIComponent(handoffId)}`, {
+      method: "POST", body: JSON.stringify({ outcome }),
+    }),
+
   acknowledgePushEvent: async (eventId: string, subscriptionId: string, ackToken: string) => {
     const response = await fetch(`/api/v1/push/events/${encodeURIComponent(eventId)}/ack`, {
       method: "POST",

@@ -19,6 +19,7 @@ import {
 } from "./Messages";
 import { Composer } from "./Composer";
 import { CronChannelHeader } from "./CronChannelHeader";
+import { SharedChromeChip } from "./SharedChromeChip";
 import { Icon } from "./Icon";
 import { ProcessJobStack } from "./ProcessJobStack";
 import { WakeScheduleEditor } from "./WakeScheduleEditor";
@@ -638,6 +639,7 @@ export function Chat({ onBack }: { readonly onBack: () => void }) {
           <div className="chat-metadata-row">
             <ProjectBadge />
             <ConversationTags />
+            <SharedChromeChip />
           </div>
           <div className="chat-title-row">
             <ConversationTitle />

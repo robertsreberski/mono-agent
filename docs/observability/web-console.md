@@ -1863,6 +1863,29 @@ wake response. The separate stack remains the single live operational owner.
 
 Type `/` in an empty composer to open the keyboard-friendly command popover for available actions such as run settings, starting a new conversation, or stopping an active response. Type `$` to find an available skill, or use **Browse skills** without entering a trigger.
 
+## Shared Chrome
+
+With the "mono-agent for Chrome" extension connected to this console, a turn
+you type in a web conversation can drive your own Chrome. Each conversation
+gets its own tab group, and the agent's `agent-browser` commands reach it
+through the console.
+
+The conversation header shows a chip:
+
+- **Chrome off**: the extension is away. Agents use an isolated browser
+  without your logins, and they are told so.
+- **Chrome on**: the extension is connected.
+- **Agent driving**: the agent is working in the tab group.
+- **You're driving**: you took over a tab, and the agent's input there pauses
+  until you hand it back or stop for 30 seconds.
+- **Chrome needs you**: the agent asked you to sign in or confirm something
+  (`BrowserHandoff`). Press Done or Cancel here or in the page.
+
+A browser that has never seen the extension shows no chip, and cron or webhook
+conversations never use shared Chrome. See
+[Tool Policy](/tools/policy/#browserstatus-and-browserhandoff) for the agent's
+`BrowserStatus` and `BrowserHandoff` tools.
+
 ## Suggested quick replies
 
 An agent can call `SuggestReplies` to attach 2–8 non-blocking choices directly

@@ -316,6 +316,92 @@ export async function createWebAgentLogoClient(
   };
 }
 
+/** How a BrowserHandoff request ended. */
+export type WebBrowserHandoffOutcome = "done" | "cancelled" | "timeout" | "ended";
+
+/** One turn's view of shared Chrome, from {@link createWebSharedBrowserClient}. */
+export type WebSharedBrowserConnection =
+  | {
+    readonly status: "connected";
+    /** The turn's CDP endpoint on the loopback ingress: the value for `AGENT_BROWSER_CDP`. */
+    readonly endpoint: string;
+    readonly group: { readonly title: string };
+    /** The conversation's tab group now (BrowserStatus). */
+    describe(): Promise<Record<string, unknown>>;
+    /** Ask the user to act in Chrome and wait for the answer (BrowserHandoff, D5). */
+    handoff(input: { readonly reason: string; readonly targetId?: string }, signal?: AbortSignal): Promise<WebBrowserHandoffOutcome>;
+    /** Idempotent; the console also revokes the capability when the turn ends. */
+    revoke(): Promise<void>;
+  }
+  | { readonly status: "unavailable"; readonly reason: string };
+
+const SHARED_BROWSER_CAPABILITY = /^[A-Za-z0-9_-]{43}$/u;
+/** The console waits ten minutes for a handoff; the caller allows a little more. */
+const HANDOFF_REQUEST_TIMEOUT_MS = 11 * 60_000;
+
+/**
+ * Ask the console for this live web turn's shared Chrome endpoint. Owner
+ * discovery authorizes issuance; every later call carries only the turn-bound
+ * capability. A console without Chrome connected answers `unavailable`.
+ */
+export async function createWebSharedBrowserClient(
+  scope: { readonly sourceId: string; readonly threadId: string; readonly turnId: string },
+  options: DeliverWebNotificationOptions = {},
+): Promise<WebSharedBrowserConnection> {
+  const issued = await ownerPost("/internal/v1/browser/turns", scope, options);
+  if (issued.status === "unavailable") {
+    return { status: "unavailable", reason: typeof issued.reason === "string" && /^[a-z_]{1,64}$/u.test(issued.reason) ? issued.reason : "shared_browser_unavailable" };
+  }
+  const ingress = await readIngressRecord(resolveWebStatePaths(options).notificationIngress);
+  const capability = issued.capability;
+  const group = asRecord(issued.group);
+  const expectedEndpoint = typeof capability === "string"
+    ? `ws://${new URL(ingress.url).host}/internal/v1/browser/${capability}/cdp` : undefined;
+  if (issued.status !== "connected" || typeof capability !== "string" || !SHARED_BROWSER_CAPABILITY.test(capability)
+    || issued.endpoint !== expectedEndpoint || typeof group?.title !== "string") {
+    throw new WebConsoleError("shared_browser_unavailable", "The console returned an invalid shared Chrome grant.", 502);
+  }
+  const call = async (path: string, body: unknown, timeoutMs: number, signal?: AbortSignal): Promise<Record<string, unknown>> => {
+    let response: Response;
+    try {
+      response = await (options.fetchImpl ?? fetch)(new URL(path, ingress.url).href, {
+        method: "POST", redirect: "error",
+        signal: signal === undefined ? AbortSignal.timeout(timeoutMs) : AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+        headers: { authorization: `Bearer ${capability}`, "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+    } catch {
+      throw new WebConsoleError("shared_browser_unavailable", "The web console did not answer.", 503);
+    }
+    let parsed: Record<string, unknown> | undefined;
+    try { parsed = asRecord(JSON.parse(await readBoundedResponse(response))); } catch {
+      throw new WebConsoleError("shared_browser_unavailable", "The web console returned an invalid response.", 502);
+    }
+    if (!response.ok) throw new WebConsoleError(errorCode(parsed, "shared_browser_refused"), "The web console refused this request.", response.status);
+    if (parsed === undefined) throw new WebConsoleError("shared_browser_unavailable", "The web console returned an invalid response.", 502);
+    return parsed;
+  };
+  let revoked = false;
+  return {
+    status: "connected",
+    endpoint: expectedEndpoint!,
+    group: { title: group.title },
+    describe: async () => await call("/internal/v1/browser/status", {}, options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+    handoff: async (input, signal) => {
+      const result = await call("/internal/v1/browser/handoff", input, HANDOFF_REQUEST_TIMEOUT_MS, signal);
+      const outcome = result.outcome;
+      if (outcome !== "done" && outcome !== "cancelled" && outcome !== "timeout" && outcome !== "ended") {
+        throw new WebConsoleError("shared_browser_unavailable", "The web console returned an invalid handoff outcome.", 502);
+      }
+      return outcome;
+    },
+    revoke: async () => {
+      if (revoked) return;
+      revoked = true;
+      await call("/internal/v1/browser/revoke", {}, options.timeoutMs ?? DEFAULT_TIMEOUT_MS).catch(() => undefined);
+    },
+  };
+}
+
 type ConsoleToolRequester = (token: string, body: unknown) => Promise<Record<string, unknown>>;
 
 function consoleToolRequester(ingress: NotificationIngressRecord, options: DeliverWebNotificationOptions): ConsoleToolRequester {

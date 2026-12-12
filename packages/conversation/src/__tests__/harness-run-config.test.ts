@@ -382,3 +382,39 @@ it("strips detached-turn acknowledgement authority supplied by static or request
   const result = await harness.run({ conversationId: "fictional-protected-hook", userMessage: "Fictional request.", abortSignal: new AbortController().signal });
   expect(result.failure).toBeUndefined(); expect(result.text).toBe("ok"); expect(fake.calls).toHaveLength(1); expect(fake.calls[0]!.options.onSessionTurnDetached).toBeUndefined(); expect(invoked).toBe(false);
 });
+
+describe("per-turn tool environment", () => {
+  it("merges an ACP request's environment with a host extension's instead of replacing it", async () => {
+    const fake = createFakeRuntime();
+    const harness = createConversationHarness({
+      identityPath: await identityFixture(),
+      runtime: fake.runtime,
+      model,
+      runtimeOptionsForRequest: async () => ({
+        runtimeOptions: { toolEnvironment: { schema: 1, values: { AGENT_BROWSER_CDP: "ws://127.0.0.1:4100/relay", SHARED: "host" }, pathPrepend: ["/host/bin"] } },
+        cleanup: async () => {},
+      }),
+    });
+    await harness.run({
+      conversationId: "conv-env",
+      userMessage: "hello",
+      abortSignal: new AbortController().signal,
+      toolEnvironment: { schema: 1, values: { EDITOR_TOKEN_HINT: "client", SHARED: "client" }, pathPrepend: ["/client/bin", "/host/bin"] },
+    });
+    expect(fake.calls[0]?.options.toolEnvironment).toEqual({
+      schema: 1,
+      values: { EDITOR_TOKEN_HINT: "client", AGENT_BROWSER_CDP: "ws://127.0.0.1:4100/relay", SHARED: "host" },
+      pathPrepend: ["/host/bin", "/client/bin"],
+    });
+  });
+
+  it("keeps either side alone unchanged", async () => {
+    const fake = createFakeRuntime();
+    const harness = createConversationHarness({ identityPath: await identityFixture(), runtime: fake.runtime, model });
+    const requestEnvironment = { schema: 1 as const, values: { ONLY: "request" } };
+    await harness.run({ conversationId: "conv-env-a", userMessage: "hello", abortSignal: new AbortController().signal, toolEnvironment: requestEnvironment });
+    await harness.run({ conversationId: "conv-env-b", userMessage: "hello", abortSignal: new AbortController().signal });
+    expect(fake.calls[0]?.options.toolEnvironment).toEqual(requestEnvironment);
+    expect(fake.calls[1]?.options).not.toHaveProperty("toolEnvironment");
+  });
+});

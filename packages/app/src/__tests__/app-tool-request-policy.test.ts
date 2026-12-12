@@ -29,6 +29,7 @@ import { isProposeRestartToolAllowed, PROPOSE_RESTART_SERVER_NAME } from "../ser
 import { createReplyArtifactService, isPublishReplyFileToolAllowed, REPLY_ARTIFACT_MCP_SERVER_NAME } from "../artifacts/reply-artifacts.js";
 import { CONSOLE_PROJECT_SCHEMAS, isConsoleProjectToolAllowed, SERVER as CONSOLE_PROJECT_MCP_SERVER_NAME } from "../request-tools/console-projects.js";
 import { isAdapterSendToolAllowed } from "../delivery/send-tools/adapter-send-tools.js";
+import { isSharedBrowserToolAllowed, SHARED_BROWSER_MCP_SERVER_NAME, SHARED_BROWSER_TOOL_NAMES } from "../request-tools/shared-browser.js";
 import { SERVER as PEER_AGENT_MCP_SERVER_NAME } from "../peers/peer-agent.js";
 import { ADAPTER_SEND_TOOLS_MCP_SERVER_NAME } from "../delivery/send-tools/child-config.js";
 const { adapterSendToolsMcpServerSpec } = await import("../../dist/delivery/send-tools/host-extension.js");
@@ -48,6 +49,7 @@ const toolsByServer: Record<string, string[]> = {
   [SUGGEST_REPLIES_SERVER_NAME]: ["SuggestReplies"], [PROPOSE_RESTART_SERVER_NAME]: ["ProposeRestart"],
   [REPLY_ARTIFACT_MCP_SERVER_NAME]: ["PublishReplyFile"], [PEER_AGENT_MCP_SERVER_NAME]: ["PeerAgent"],
   [CONSOLE_PROJECT_MCP_SERVER_NAME]: Object.keys(CONSOLE_PROJECT_SCHEMAS),
+  [SHARED_BROWSER_MCP_SERVER_NAME]: [...SHARED_BROWSER_TOOL_NAMES],
   [ADAPTER_SEND_TOOLS_MCP_SERVER_NAME]: ["SlackSendMessage", "TelegramSendMessage", "TelegramSendFile", "AskUser"],
 };
 const predicates: Record<string, (policy: { allowedTools: string[]; disallowedTools: string[] }) => boolean> = {
@@ -63,6 +65,7 @@ const predicates: Record<string, (policy: { allowedTools: string[]; disallowedTo
       && (allowedTools.includes("*") || names.some((name) => allowedTools.includes(name)));
   },
   ...Object.fromEntries(Object.keys(CONSOLE_PROJECT_SCHEMAS).map((name) => [name, (policy: Parameters<typeof isConsoleProjectToolAllowed>[1]) => isConsoleProjectToolAllowed(name as keyof typeof CONSOLE_PROJECT_SCHEMAS, policy)])),
+  ...Object.fromEntries(SHARED_BROWSER_TOOL_NAMES.map((name) => [name, (policy: Parameters<typeof isSharedBrowserToolAllowed>[1]) => isSharedBrowserToolAllowed(name, policy)])),
   ...Object.fromEntries(toolsByServer["mono-agent-adapter-send"]!.map((name) => [name, (policy: Parameters<typeof isAdapterSendToolAllowed>[1]) => isAdapterSendToolAllowed(name, policy)])),
 };
 async function fixture() {

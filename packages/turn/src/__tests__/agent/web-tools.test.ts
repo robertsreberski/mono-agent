@@ -2655,6 +2655,35 @@ describe("run-scoped web controller and browser isolation", () => {
     expect(readdirSync(workspace).filter((name: any) => name.startsWith(".mono-agent-web-"))).toEqual([]);
   });
 
+  it("keeps WebFetch's render anonymous when the turn carries the shared Chrome environment", async () => {
+    const workspace = tempWorkspace();
+    const preparedCommands: any[] = [];
+    const sandbox: any = {
+      mergePolicies: (_configured: any, request: any) => request,
+      networkAllowsUrl: () => true,
+      async prepareCommand({ command }: any) {
+        preparedCommands.push(command);
+        const output = command.args.includes("read") ? "process.stdout.write(JSON.stringify({text:'Safe page'}))"
+          : command.args.includes("get") ? "process.stdout.write(JSON.stringify({text:'https://example.com/page'}))" : "";
+        return { command: process.execPath, args: ["--eval", output], cwd: workspace, env: command.env, cleanup: async () => {} };
+      },
+    };
+    const rendered = await renderWithAgentBrowser("https://example.com/page", {
+      namespace: "shared-env",
+      ctx: {
+        workspace, sandbox,
+        // What a connected shared-Chrome turn hands Bash/Exec; WebFetch must never inherit it.
+        toolEnvironment: { schema: 1, values: { AGENT_BROWSER_CDP: "ws://127.0.0.1:4100/internal/v1/browser/example/cdp", AGENT_BROWSER_SESSION: "mono-1a2b3c4d" } },
+      } as unknown as import("../../tools/shared/tool-context.js").ToolContext,
+    });
+    expect(rendered.text).toContain("Safe page");
+    expect(preparedCommands.length).toBeGreaterThan(0);
+    for (const command of preparedCommands) {
+      expect(command.env).toMatchObject({ AGENT_BROWSER_CDP: undefined, AGENT_BROWSER_SESSION: undefined });
+      expect(command.args[command.args.indexOf("--session") + 1]).not.toBe("mono-1a2b3c4d");
+    }
+  });
+
   it("removes inherited browser routing and security overrides from the effective child environment", async () => {
     const blockedKeys = [
       "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",

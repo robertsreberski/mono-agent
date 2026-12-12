@@ -13,6 +13,7 @@ export const APP_OWNED_MCP_SERVERS: Readonly<Record<string, readonly string[]>> 
   "mono-agent-reply-artifacts": [],
   "mono-agent-peer-agent": [],
   "mono-agent-console-projects": [],
+  "mono-agent-shared-browser": [],
   "mono-agent-adapter-send": ["SlackSendMessage", "TelegramSendMessage", "TelegramSendFile"],
 }).map(([name, aliases]) => [name, Object.freeze(aliases)])));
 

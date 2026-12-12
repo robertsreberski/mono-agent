@@ -27,6 +27,28 @@ export function withoutToolPolicyOptions(
   );
 }
 
+interface ToolEnvironment {
+  readonly schema: 1;
+  readonly values: Readonly<Record<string, string>>;
+  readonly pathPrepend?: readonly string[];
+}
+
+/**
+ * Combine two per-turn tool environments instead of letting one replace the
+ * other. `next` wins a key both set; its PATH prefixes come first.
+ */
+export function mergeToolEnvironments(base: unknown, next: unknown): ToolEnvironment | undefined {
+  const a = asToolEnvironment(base);
+  const b = asToolEnvironment(next);
+  if (a === undefined || b === undefined) return b ?? a;
+  const pathPrepend = [...new Set([...(b.pathPrepend ?? []), ...(a.pathPrepend ?? [])])];
+  return { schema: 1, values: { ...a.values, ...b.values }, ...(pathPrepend.length === 0 ? {} : { pathPrepend }) };
+}
+
+function asToolEnvironment(value: unknown): ToolEnvironment | undefined {
+  return isRecord(value) && value.schema === 1 && isRecord(value.values) ? value as unknown as ToolEnvironment : undefined;
+}
+
 export function mergeRuntimeOptions(
   ...optionsList: readonly (ConversationHarnessRuntimeOptionsExtension["runtimeOptions"] | Record<string, unknown> | undefined)[]
 ): Record<string, unknown> {
@@ -56,6 +78,10 @@ export function mergeRuntimeOptions(
       }
       if (key === "sandboxPolicy") {
         merged[key] = mergeSandboxPolicies(asSandboxPolicy(merged[key]), asSandboxPolicy(value));
+        continue;
+      }
+      if (key === "toolEnvironment") {
+        merged[key] = mergeToolEnvironments(merged[key], value);
         continue;
       }
       merged[key] = value;

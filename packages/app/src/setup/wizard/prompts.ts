@@ -138,6 +138,8 @@ const APP_TOOL_HINTS: Readonly<Record<string, string>> = {
   SearchConversations: "search historical untrusted conversation evidence; optional BuJo owner-web dated matches when enabled",
   ReadConversation: "read bounded prose from another same-agent web conversation; requires owner-web opt-in",
   CreateConversation: "create an idle console conversation",
+  BrowserStatus: "report this web conversation's shared Chrome tab group and who is driving",
+  BrowserHandoff: "ask the user to sign in or confirm something in their Chrome, and wait",
   SetConversationProject: "join, move, or leave a project at the turn boundary",
   MemoryJournal: "browse bounded curated memory over an explicit calendar-date range",
   Remember: "durably save specific facts the user asks you to remember",

@@ -24,6 +24,7 @@ export {
   beginWebExternalTurn,
   createWebConsoleToolClient,
   createWebAgentLogoClient,
+  createWebSharedBrowserClient,
   deliverWebNotification,
   markWebExternalConversationGone,
   resolveWebExternalProjectDestination,
@@ -41,6 +42,8 @@ export type {
   DeliverWebNotificationResult,
   DeliverWebProcessJobNotificationInput,
   DeliverWebThreadNotificationInput,
+  WebBrowserHandoffOutcome,
+  WebSharedBrowserConnection,
 } from "./notification-client.js";
 
 export {
@@ -125,6 +128,8 @@ export type {
   WebEventPayloadMap,
   WebBrowserGroupStatus,
   WebBrowserStatus,
+  WebBrowserHandoff,
+  WebBrowserHandoffResolution,
   WebTypedEvent,
   WebLiveInputReceipt,
   WebSubmissionReceipt,

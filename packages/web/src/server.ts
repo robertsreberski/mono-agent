@@ -265,6 +265,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     group: (threadId) => service.sharedBrowserGroup(threadId),
     onStatus: (status) => service.emitBrowserChanged(status),
   });
+  service.setSharedBrowserOffered(() => browserRelay.extensionSeen);
   const unsubscribeBrowserRelay = service.subscribe((event) => {
     if (event.threadId !== undefined && (event.type === "turn.changed" || event.type === "thread.changed")) browserRelay.revalidate(event.threadId);
   });
@@ -432,6 +433,24 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
 
   app.get("/api/v1/browser/status", (_req, res) => {
     res.status(200).json(browserRelay.status());
+  });
+
+  // The user answers an agent's BrowserHandoff from the console instead of the page banner.
+  app.post("/api/v1/browser/handoffs/:handoffId", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      const body = req.body as Record<string, unknown> | undefined;
+      if (typeof body !== "object" || body === null || Array.isArray(body) || Object.keys(body).some((key) => key !== "outcome")
+        || (body.outcome !== "done" && body.outcome !== "cancelled")) {
+        throw new WebConsoleError("invalid_browser_handoff", "Answer with outcome done or cancelled.", 400);
+      }
+      if (!browserRelay.resolveHandoff(String(req.params.handoffId), body.outcome)) {
+        throw new WebConsoleError("browser_handoff_not_found", "That request is no longer waiting.", 404);
+      }
+      res.status(200).json(browserRelay.status());
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.get("/api/v1/bootstrap", (req, res, next) => {

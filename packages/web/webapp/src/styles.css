@@ -2175,6 +2175,28 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 [data-tag-color="teal"] { --project-ink: light-dark(#196467, #91d6d8); --project-tint: light-dark(#dff1f1, #203d3e); }
 [data-tag-color="red"] { --project-ink: light-dark(#a23832, #f4aaa3); --project-tint: light-dark(#fbe6e3, #492a28); }
 .chat-metadata-row { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+/* Shared Chrome: a quiet status beside the tags, louder only when the agent waits for the user. */
+.shared-chrome-chip { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 0; padding: 3px 8px; border-radius: 999px; background: var(--surface-subtle); color: var(--text-soft); font-size: 10px; font-weight: 600; line-height: 1.4; white-space: nowrap; }
+.shared-chrome-chip i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); }
+.shared-chrome-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.shared-chrome-chip.is-off { color: var(--text-muted); }
+.shared-chrome-chip.is-off i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-muted); }
+.shared-chrome-chip.is-agent-driving i { box-shadow: 0 0 0 3px var(--accent-glow); animation: pulse 1.2s ease infinite; }
+.shared-chrome-chip.is-user-driving { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, var(--surface-subtle)); }
+.shared-chrome-chip.is-user-driving i { background: var(--warning); }
+.shared-chrome-chip.is-needs-you { gap: 6px; padding: 2px 3px 2px 8px; color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, var(--surface-subtle)); }
+.shared-chrome-chip.is-needs-you i { background: var(--warning); animation: pulse 1.4s ease infinite; }
+.shared-chrome-label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; }
+.shared-chrome-label > span { white-space: nowrap; }
+.shared-chrome-title { flex: none; }
+.shared-chrome-short { display: none; }
+.shared-chrome-reason { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-soft); font-weight: 500; }
+.shared-chrome-answer { flex: none; min-height: 22px; padding: 2px 8px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface-raised); color: var(--text); font: inherit; cursor: pointer; }
+.shared-chrome-answer.is-done { border-color: transparent; background: var(--accent); color: var(--on-accent); }
+.shared-chrome-answer:disabled { cursor: default; opacity: .6; }
+.shared-chrome-answer:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.shared-chrome-error { flex: none; color: var(--danger); font-weight: 500; }
+@media (max-width: 640px) { .shared-chrome-reason, .shared-chrome-long { display: none; } .shared-chrome-short { display: inline; } }
 .chat-metadata-row .chat-project-identity { flex: 0 0 auto; max-width: 45%; }
 .conversation-tags > .tag-separator { display: none; }
 .chat-project-identity + .conversation-tags > .tag-separator { display: inline; }

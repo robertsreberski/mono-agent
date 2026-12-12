@@ -234,6 +234,12 @@ importers:
       '@mono-agent/channel-whatsapp':
         specifier: workspace:0.30.1
         version: link:../../extras/channel-whatsapp
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.1
+      ws:
+        specifier: 8.23.1
+        version: 8.23.1
 
   packages/channel-openai-api:
     dependencies:

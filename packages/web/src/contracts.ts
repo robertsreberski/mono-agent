@@ -1274,11 +1274,27 @@ export interface WebBrowserGroupStatus {
   readonly driver: "agent" | "user" | "idle";
 }
 
+/** An agent's open request for the user to act in shared Chrome (BrowserHandoff). */
+export interface WebBrowserHandoff {
+  readonly handoffId: string;
+  readonly threadId: string;
+  readonly reason: string;
+  readonly targetId?: string;
+  readonly expiresAt: string;
+}
+
 /** Shared Chrome ("mono-agent for Chrome") as seen by the console's browser relay. */
 export interface WebBrowserStatus {
   readonly connected: boolean;
   readonly extension: { readonly version: string; readonly protocol: number; readonly connectedAt: string } | null;
   readonly groups: readonly WebBrowserGroupStatus[];
+  /** Requests waiting for the user; the console can answer them even while Chrome is away. */
+  readonly handoffs: readonly WebBrowserHandoff[];
+}
+
+/** The console's answer to a pending handoff. */
+export interface WebBrowserHandoffResolution {
+  readonly outcome: "done" | "cancelled";
 }
 
 /**

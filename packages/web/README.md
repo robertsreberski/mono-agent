@@ -1378,13 +1378,21 @@ It is admitted only from a loopback peer, with a loopback Host and an allowed
 versioned JSON frames. Inside each conversation it speaks plain CDP with flat
 sessions.
 
-Agents never reach that socket. For a live, non-trigger web turn, owner
-discovery mints a capability on the loopback ingress
-(`POST /internal/v1/browser/turns`). The agent's CDP client then connects to
+Agents never reach that socket. Once the extension has connected, every turn
+the owner types into an ordinary web conversation is dispatched with
+`metadata.web.sharedBrowser: { schema: 1 }`. Cron and webhook threads,
+scheduled wakes and process-job follow-ups never are. For such a live turn,
+owner discovery mints a capability on the loopback ingress
+(`createWebSharedBrowserClient`, `POST /internal/v1/browser/turns`). The
+agent's CDP client then connects to
 `ws://127.0.0.1:<ingress port>/internal/v1/browser/<capability>/cdp`. Setting
 `AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION` is enough for an unchanged
 `agent-browser` CLI. When the turn ends, is cancelled or its conversation is
-archived, the capability is revoked and its sockets close.
+archived, the capability is revoked and its sockets close. The same
+capability serves the agent's `BrowserStatus` tool and its blocking
+`BrowserHandoff` request. The user answers a handoff from the page banner or
+from the console (`POST /api/v1/browser/handoffs/:handoffId`); after ten
+minutes it times out.
 
 The relay answers the browser-level `Target.*` discovery that
 `chrome.debugger` cannot. It refuses browser-wide and browser-state methods
@@ -1398,10 +1406,20 @@ shares into a conversation never becomes the agent's active tab: the agent
 reconnects to list it behind its own tabs and selects it explicitly.
 
 `GET /api/v1/browser/status` and the `browser.changed` event report the
-connection and each group's tab counts and driver. See
+connection, each group's tab counts and driver, and waiting handoffs. The
+conversation header shows them as a chip:
+
+- Chrome off;
+- Chrome on;
+- Agent driving;
+- You're driving;
+- Chrome needs you, with Done and Cancel.
+
+A browser that has never seen the extension shows no chip, and cron or
+webhook conversations never show one. See
 [BROWSER-RELAY.md](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/BROWSER-RELAY.md)
-for the extension protocol, the CDP rules and the agent endpoint. The extension
-itself and the agent-side wiring that injects these variables ship separately.
+for the extension protocol, the CDP rules and the agent endpoints. The
+extension itself ships separately.
 
 ### Reply files and MCP Apps
 
@@ -1891,6 +1909,9 @@ WebAttachment
 WebBootstrap
 WebBootstrapScope
 WebBrowserGroupStatus
+WebBrowserHandoff
+WebBrowserHandoffOutcome
+WebBrowserHandoffResolution
 WebBrowserStatus
 WebCapabilityActionInput
 WebCapabilityActionPreview
@@ -1960,6 +1981,7 @@ WebRunState
 WebRunStatus
 WebRunTransition
 WebServerHandle
+WebSharedBrowserConnection
 WebSkillAvailability
 WebSkillInfo
 WebSkillRegistry
@@ -1991,6 +2013,7 @@ beginWebExternalTurn
 compactWebState
 createWebAgentLogoClient
 createWebConsoleToolClient
+createWebSharedBrowserClient
 defaultTraceRegistryDir
 defaultWebStateDir
 deliverWebNotification
@@ -2237,6 +2260,19 @@ It covers two conversations by environment routing alone:
 Add `BROWSER_RELAY_SMOKE_EVIDENCE=<directory>` to keep the step log and the
 screenshot, and `BROWSER_RELAY_SMOKE_TRACE=1` for an extension-side frame
 trace.
+
+The app-side turn path has its own opt-in smoke in `@mono-agent/app`, with the
+same prerequisites. A turn typed in a real console carries the real
+`metadata.web.sharedBrowser`, and the app's shared-browser extension mints the
+turn's capability. The real `Bash` tool then runs `agent-browser` with no
+routing flags. The smoke also covers a subagent's own session, `BrowserStatus`,
+a `BrowserHandoff` answered from the console, the 401 after cleanup revokes,
+and the notice once Chrome leaves:
+
+```bash
+pnpm run build
+BROWSER_RELAY_SMOKE=1 pnpm --dir packages/app exec vitest run src/__tests__/shared-browser-smoke.test.ts
+```
 
 `pnpm --filter @mono-agent/web run generate:api-contract` refreshes the four
 committed JSON artifacts. `check:api-contract` validates fixtures and rejects

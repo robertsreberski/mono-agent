@@ -59,7 +59,12 @@ export type ExtensionFrame =
    * The user is driving `targetId` (`active: true`, re-sent while input
    * continues) or handed it back (`active: false`).
    */
-  | { readonly type: "takeover"; readonly session: string; readonly targetId: string; readonly active: boolean };
+  | { readonly type: "takeover"; readonly session: string; readonly targetId: string; readonly active: boolean }
+  /** The user answered an agent's handoff request in the page banner. */
+  | { readonly type: "handoff.resolve"; readonly session: string; readonly handoffId: string; readonly outcome: "done" | "cancelled" };
+
+/** How a handoff ended: the user's answer, its 10-minute limit, or its turn ending first. */
+export type BrowserHandoffOutcome = "done" | "cancelled" | "timeout" | "ended";
 
 /** Frames the relay sends. */
 export type RelayFrame =
@@ -72,6 +77,17 @@ export type RelayFrame =
     readonly type: "activity"; readonly session: string; readonly targetId: string;
     readonly kind: "input" | "navigation"; readonly method: string; readonly x?: number; readonly y?: number;
   }
+  /**
+   * An agent needs the user in this conversation's group (a login, a CAPTCHA,
+   * a second factor): show a banner with Done and Cancel, on `targetId` when
+   * given. Re-sent for every pending request when the extension reconnects.
+   */
+  | {
+    readonly type: "handoff"; readonly session: string; readonly handoffId: string;
+    readonly reason: string; readonly targetId?: string; readonly expiresAt: string;
+  }
+  /** The request ended (answered here or in the console, timed out, or its turn ended): remove the banner. */
+  | { readonly type: "handoff.ended"; readonly session: string; readonly handoffId: string; readonly outcome: BrowserHandoffOutcome }
   /** Sent before the relay closes the socket for a protocol violation. */
   | { readonly type: "error"; readonly error: { readonly code: string; readonly message: string } };
 
@@ -117,6 +133,11 @@ export function parseExtensionFrame(text: string): ExtensionFrame | undefined {
     case "takeover":
       if (!boundedString(frame.targetId, 128) || typeof frame.active !== "boolean") throw new BrowserProtocolError("invalid_frame", "Invalid takeover.");
       return { type: "takeover", session: sessionField(frame.session), targetId: frame.targetId as string, active: frame.active };
+    case "handoff.resolve":
+      if (!boundedString(frame.handoffId, 64) || (frame.outcome !== "done" && frame.outcome !== "cancelled")) {
+        throw new BrowserProtocolError("invalid_frame", "Invalid handoff.resolve.");
+      }
+      return { type: "handoff.resolve", session: sessionField(frame.session), handoffId: frame.handoffId as string, outcome: frame.outcome };
     default:
       return undefined;
   }

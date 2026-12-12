@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Let web-console turns drive your own Chrome through "mono-agent for
+  Chrome". Once the extension has connected, a turn you type gets
+  `AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION` for `Bash` and `Exec`, so
+  `agent-browser` works in that conversation's tab group with no flags. The
+  model gets a short note on shared tabs, take-over and cookies. When Chrome
+  is away, the console refuses, or the agent's sandbox blocks the loopback
+  relay, the turn says shared Chrome is not available and that agent-browser
+  will use an isolated browser; it never switches silently. Add
+  `BrowserStatus` (the group's tabs and who is driving) and `BrowserHandoff`
+  (ask the user to sign in or confirm, and wait up to ten minutes for Done or
+  Cancel in the page or the console). Subagents get their own agent-browser
+  session in the same group, and cron, webhook, wake and channel turns never
+  get shared Chrome. The conversation header shows Chrome off, on, agent or
+  you driving, or "Chrome needs you" with Done and Cancel. Per-turn tool
+  environments from an ACP client and from host extensions now combine
+  instead of replacing each other.
+
 - Add a shared Chrome relay to the web console. The "mono-agent for Chrome"
   extension connects to `ws://localhost:5050/api/v1/browser/extension`, only
   from the same machine and from an allowed extension origin; each console

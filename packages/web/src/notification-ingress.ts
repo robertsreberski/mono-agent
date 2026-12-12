@@ -260,6 +260,45 @@ export async function startWebNotificationIngress(
     res.json({ revoked: true });
   });
 
+  // The agent's BrowserStatus and BrowserHandoff tools, authorized by the
+  // turn's capability alone (never the owner token).
+  const browserCapability = (req: Request): string => {
+    if (browserRelay === undefined) throw new WebConsoleError("shared_browser_unavailable", "Shared Chrome is not available in this console.", 404);
+    const presented = readAuthorizationBearer(req.header("authorization"));
+    if (presented === undefined || bearerTokensEqual(presented, token)) {
+      throw new WebConsoleError("shared_browser_revoked", "The turn that opened shared Chrome has ended.", 403);
+    }
+    return presented;
+  };
+  app.post("/internal/v1/browser/status", (req, res, next) => {
+    if (!localOnly(req, res)) return;
+    try {
+      void browserRelay!.describe(browserCapability(req)).then((description) => res.json(description), next);
+    } catch (error) { next(error); }
+  });
+  // Blocks until the user answers, the request times out, or its turn ends; a
+  // caller that goes away (its tool call was cancelled) ends it.
+  app.post("/internal/v1/browser/handoff", (req, res, next) => {
+    if (!localOnly(req, res)) return;
+    next();
+  }, express.json({ limit: 16 * 1024, strict: true }), (req, res, next) => {
+    try {
+      const capability = browserCapability(req);
+      const body = asRecord(req.body);
+      if (body === undefined || Object.keys(body).some((key) => !["reason", "targetId"].includes(key))
+        || typeof body.reason !== "string" || (body.targetId !== undefined && (typeof body.targetId !== "string" || body.targetId.length === 0 || body.targetId.length > 128))) {
+        throw new WebConsoleError("invalid_browser_handoff", "Invalid handoff request.", 400);
+      }
+      const caller = new AbortController();
+      res.once("close", () => { if (!res.writableFinished) caller.abort(); });
+      void browserRelay!.handoff(capability, {
+        reason: body.reason, ...(typeof body.targetId === "string" ? { targetId: body.targetId } : {}),
+      }, { signal: caller.signal }).then((outcome) => {
+        if (!res.writableEnded) res.json({ outcome });
+      }, next);
+    } catch (error) { next(error); }
+  });
+
   const agentUpgrade = browserRelay === undefined ? undefined : createAgentUpgradeHandler(browserRelay, () => {
     const bound = server.address();
     return stopPromise !== undefined || bound === null || typeof bound === "string" ? undefined : bound.port;
