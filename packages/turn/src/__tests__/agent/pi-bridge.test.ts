@@ -8,6 +8,7 @@ import sharp from "sharp";
 import { createFakeSandbox, testSandboxPolicy as failClosedSandboxPolicy } from "../helpers/fake-sandbox.js";
 import { coerceMcpContent, normalizeMcpToolParams } from "../../tools/mcp/content.js";
 import { closePiMcpClients, initPiMcpTools } from "../../tools/mcp/tools.js";
+import { compactToolRawResult } from "../../providers/pi/events.js";
 import { getPiBuiltinTools, normalizePiBuiltinToolParams } from "../../tools/pi-tools.js";
 import { prepareMcpStdioCommand, resolveMcpStdioCwd } from "../../tools/mcp/connection.js";
 import { createApprovalManager } from "../../agent/approval.js";
@@ -1187,6 +1188,50 @@ describe("pi MCP tool helpers", () => {
       expect(result.details.mcp_result_is_error).toBe(true);
       expect(result.details.raw).toMatchObject({ truncated: true });
       expect(JSON.stringify(result.details.raw).length).toBeLessThan(10_000);
+    } finally {
+      connectSpy.mockRestore();
+      listSpy.mockRestore();
+      callSpy.mockRestore();
+    }
+  });
+
+  it("keeps a small structured outcome through raw compaction only for a private request-scoped tool that asks", async () => {
+    const outcome = { schema: 1, ok: true, summary: "Read the page" };
+    const large = {
+      content: [{ type: "text", text: "page text ".repeat(1_000) }],
+      structuredContent: outcome,
+      _meta: { "mono-agent/retain-structured-content": true },
+    };
+    const connectSpy = vi.spyOn(McpClient.prototype, "connect").mockResolvedValue(undefined);
+    const listSpy = vi.spyOn(McpClient.prototype, "listTools").mockResolvedValue({
+      tools: [{ name: "reader", description: "d", inputSchema: { type: "object", properties: {} } }],
+    });
+    const callSpy = vi.spyOn(McpClient.prototype, "callTool");
+    const privateSpec = (): object => {
+      const spec = { type: "http" };
+      Object.defineProperty(spec, "url", { value: "http://127.0.0.1:9/mcp/fixture", enumerable: false });
+      Object.defineProperty(spec, Symbol.for("@mono-agent/private-capability-url"), { value: true, enumerable: false });
+      return spec;
+    };
+    const run = async (spec: object, result: object) => {
+      callSpy.mockResolvedValueOnce(result as never);
+      const { tools } = await initPiMcpTools({ srv: spec }, new Set(), { ctx });
+      return (await tools.find((entry: any) => entry.name === "reader").execute("call-raw", {}, undefined)).details.raw;
+    };
+    try {
+      expect(await run(privateSpec(), large)).toMatchObject({ truncated: true, structuredContent: outcome });
+      // The transcript's own preview of the details keeps it as well, and nothing more of the payload.
+      callSpy.mockResolvedValueOnce(large as never);
+      const { tools } = await initPiMcpTools({ srv: privateSpec() }, new Set(), { ctx });
+      const executed = await tools.find((entry: any) => entry.name === "reader").execute("call-raw", {}, undefined);
+      const transcript = compactToolRawResult(executed, "page text");
+      expect(transcript.details_truncated).toBe(true);
+      expect(transcript.details).toMatchObject({ truncated: true, structured_content_retained: true, raw: { structuredContent: outcome } });
+      expect(Object.keys(transcript.details.raw)).toEqual(["structuredContent"]);
+      // Not asked for, an ordinary server, or an outcome past its own bound: dropped as before.
+      expect(await run(privateSpec(), { ...large, _meta: {} })).not.toHaveProperty("structuredContent");
+      expect(await run({ type: "http", url: "http://127.0.0.1:9/mcp" }, large)).not.toHaveProperty("structuredContent");
+      expect(await run(privateSpec(), { ...large, structuredContent: { summary: "x".repeat(3_000) } })).not.toHaveProperty("structuredContent");
     } finally {
       connectSpy.mockRestore();
       listSpy.mockRestore();

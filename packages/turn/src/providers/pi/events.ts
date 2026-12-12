@@ -1,4 +1,5 @@
 import { normalizePiBuiltinToolParams } from "../../tools/pi-tools.js";
+import { retainedStructuredContent } from "../../tools/mcp/content.js";
 
 export function streamContentKey(streamEvent: any, fallback: any): any {
   return streamEvent?.contentIndex ?? fallback;
@@ -46,6 +47,10 @@ export function compactToolRawResult(result: any, resultContent: any): {
 } {
   const raw = compactJsonPreview(result);
   const details = compactJsonPreview(result?.details || {});
+  // A structured outcome the MCP bridge retained on an app-owned tool's
+  // request survives this preview too; nothing else of the details does.
+  const retained = details.truncated && result?.details?.structured_content_retained === true
+    ? retainedStructuredContent(result.details.raw) : {};
   return {
     ...(raw.truncated ? {
       truncated: true,
@@ -57,7 +62,8 @@ export function compactToolRawResult(result: any, resultContent: any): {
       reason: "already represented by tool_result.content",
       original_length: String(resultContent || "").length,
     },
-    details: details.value,
+    details: retained.structuredContent === undefined ? details.value
+      : { ...details.value, structured_content_retained: true, raw: { structuredContent: retained.structuredContent } },
     ...(details.truncated ? { details_truncated: true } : {}),
   };
 }
