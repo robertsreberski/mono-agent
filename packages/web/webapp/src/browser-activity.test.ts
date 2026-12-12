@@ -76,10 +76,41 @@ describe("browser card model", () => {
       ["You finished", "done"],
       ["Opened “Docs”", "done"],
       // A call its ended turn never finished is not shown as still working.
-      ["Browser step failed", "failed"],
+      ["Click: didn't finish", "failed"],
     ]);
     expect(whereLabel(model)).toBe("Chrome on Mac + isolated browser");
     expect(whereLabel(browserCardModel(data([browserCallView(browser("i", { action: "open", browser: "isolated" }, step("open", "Opened", { browser: "isolated", platform: undefined })))]), false))).toBe("Isolated browser");
+  });
+
+  it("shows every status check and every call without an outcome for what it was, never as a success it cannot know", () => {
+    const status = (id: string, result: unknown, callStatus = "complete") => browserCallView({ toolCallId: id, toolName: "BrowserStatus", args: {}, status: callStatus, result });
+    const model = browserCardModel(data([
+      status("s1", [{ type: "text", text: JSON.stringify({ connected: true, tabs: [] }) }]),
+      status("s2", [{ type: "text", text: JSON.stringify({ connected: false, reason: "extension_not_connected" }) }]),
+      status("s3", [{ type: "text", text: JSON.stringify({ error: "shared_browser_revoked" }) }], "failed"),
+      browserCallView(browser("b1", { action: "snapshot" })),
+      browserCallView(browser("b2", { action: "click" }, undefined, "failed")),
+    ]), false);
+    expect(model.history.map((item) => [item.text, item.state])).toEqual([
+      ["Checked Chrome", "done"],
+      ["Checked Chrome: not connected", "failed"],
+      ["Couldn't check Chrome", "failed"],
+      ["Read the page: finished", "done"],
+      ["Click: failed", "failed"],
+    ]);
+    // A status-only turn still has a card with its steps.
+    expect(browserCardModel(data([status("s1", [{ type: "text", text: "{\"connected\":true}" }], "running")]), true).history)
+      .toEqual([expect.objectContaining({ text: "Checking Chrome…", state: "running" })]);
+  });
+
+  it("keeps the tab a waiting request names, and only a bounded id", () => {
+    const waiting = browserCardModel(data([
+      browserCallView(browser("b1", { action: "open" }, step("open", "Opened “Checkout”"))),
+      browserCallView({ toolCallId: "h1", toolName: "BrowserHandoff", args: { reason: "Approve the code on the second tab.", targetId: "T2" }, status: "running" }),
+    ]), true);
+    expect(waiting.waiting).toEqual({ toolCallId: "h1", reason: "Approve the code on the second tab.", targetId: "T2" });
+    expect(waiting.lastTab?.targetId).toBe("T1");
+    expect(browserCallView({ toolCallId: "h2", toolName: "BrowserHandoff", args: { reason: "x", targetId: "T".repeat(200) }, status: "running" })?.targetId).toBeUndefined();
   });
 
   it("ignores structured results that are not the Browser tool's schema", () => {

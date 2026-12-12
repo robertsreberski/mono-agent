@@ -1874,7 +1874,7 @@ Install the extension from **Settings → Console → Chrome extension**.
 Each turn's browser work shows as one **Browser** card: where (Chrome on your
 computer, or an isolated browser), its latest steps, and whether the agent
 needs you, with Done and Cancel, **Show tab** on a computer, and an
-on-demand live view that is never saved. See
+on-demand, timestamped screenshot of that tab that is never saved. See
 [the Browser card](/observability/chrome-extension/#the-browser-card).
 
 The conversation header shows a chip:

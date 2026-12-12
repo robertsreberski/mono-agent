@@ -1349,9 +1349,9 @@ export const api = {
    * A JPEG of exactly this tab, taken now for this request. Never cached or
    * stored: the caller shows it and lets it go.
    */
-  browserScreenshot: async (threadId: string, targetId: string): Promise<Blob> => {
+  browserScreenshot: async (threadId: string, targetId: string, signal?: AbortSignal): Promise<Blob> => {
     const response = await send(`/api/v1/browser/threads/${encodeURIComponent(threadId)}/screenshot`, {
-      method: "POST", body: JSON.stringify({ targetId }), cache: "no-store", headers: { Accept: "image/jpeg" },
+      method: "POST", body: JSON.stringify({ targetId }), cache: "no-store", headers: { Accept: "image/jpeg" }, ...(signal ? { signal } : {}),
     });
     const blob = await response.blob();
     if (blob.type !== "image/jpeg" || blob.size === 0) throw new ApiError("The console did not return an image.", 502);

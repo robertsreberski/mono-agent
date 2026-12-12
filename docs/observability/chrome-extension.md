@@ -73,14 +73,21 @@ whether it needs you.
 
 - **Needs you** shows the agent's whole request with **Done** and **Cancel**.
   On a phone, **Details** opens a sheet with the full request, the group's
-  tabs, recent steps and a live view.
-- **Show tab** (on a computer, and in the side panel) brings exactly the
-  agent's tab to the front in Chrome.
-- **View latest screenshot** takes a picture of that one tab now, for you
-  only. It is not saved: closing it, or leaving the conversation, lets it go.
-  A tab in the background or a minimized window may not render; show the tab
-  first. Screenshots the agent takes for itself are kept in the conversation
-  like any tool image and are labelled as the agent's.
+  tabs, recent steps and screenshots.
+- **Show tab** (on a computer, and in the side panel) brings exactly one tab
+  to the front in Chrome: the tab the agent's request names while it waits
+  for you, otherwise the tab it acted on last. A request about the whole group
+  names no tab, so the card offers none; the tabs are in **Details**. When
+  the tab has left the group, the card says so and never shows another one.
+  Chrome may take a moment to bring it forward.
+- **Screenshot tab** takes a timestamped picture of that one tab now, for you
+  only. It is not saved: closing it, leaving the conversation, or the card
+  moving on to another tab lets it go. A tab in the background or a minimized
+  window may not render; show the tab first. Screenshots the agent takes for
+  itself stay in the conversation's record and the agent's context like any
+  tool image, and are labelled as the agent's.
+- A turn that used both browsers marks every step **Chrome** or **Isolated**,
+  and the buttons say **Show Chrome tab** and **Screenshot Chrome tab**.
 - Typed text never appears on the card: a step reads `Filled “Email”`.
 - Once the turn is over, the card becomes one **Browser** row in the
   conversation's Activity. Opening it shows the group's tabs when Chrome is

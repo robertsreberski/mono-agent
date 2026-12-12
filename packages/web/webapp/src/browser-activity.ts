@@ -27,6 +27,10 @@ export interface BrowserCallView {
   readonly host?: string;
   /** BrowserHandoff: the agent's request to the user, whole. */
   readonly reason?: string;
+  /** BrowserHandoff: the tab the request is about, when the agent named one. */
+  readonly targetId?: string;
+  /** BrowserStatus: whether it found Chrome connected (absent when it failed or is still running). */
+  readonly chromeConnected?: boolean;
   /** BrowserHandoff: how it ended. */
   readonly outcome?: "done" | "cancelled" | "timeout" | "ended";
   /** Browser: the validated structured result. */
@@ -85,17 +89,24 @@ export function browserStep(value: unknown): BrowserStepView | undefined {
   };
 }
 
-function handoffOutcome(result: unknown): BrowserCallView["outcome"] {
+/** The first JSON object a small app-owned tool answered with (BrowserHandoff, BrowserStatus). */
+function answerJson(result: unknown): Record<string, unknown> | undefined {
   const texts: string[] = [];
   if (typeof result === "string") texts.push(result);
   else if (Array.isArray(result)) for (const part of result) { const text = record(part)?.text; if (typeof text === "string") texts.push(text); }
   for (const text of texts) {
+    if (text.length > 64_000) continue;
     try {
-      const outcome = record(JSON.parse(text))?.outcome;
-      if (outcome === "done" || outcome === "cancelled" || outcome === "timeout" || outcome === "ended") return outcome;
-    } catch { /* not the handoff's JSON answer */ }
+      const value = record(JSON.parse(text));
+      if (value !== undefined) return value;
+    } catch { /* not a JSON answer */ }
   }
   return undefined;
+}
+
+function handoffOutcome(result: unknown): BrowserCallView["outcome"] {
+  const outcome = answerJson(result)?.outcome;
+  return outcome === "done" || outcome === "cancelled" || outcome === "timeout" || outcome === "ended" ? outcome : undefined;
 }
 
 /** A store tool call reduced to the card's view; `undefined` for anything that is not a shared-browser tool. */
@@ -111,9 +122,15 @@ export function browserCallView(part: {
   const base = { toolCallId: part.toolCallId, tool, status, ...(executionMs === undefined ? {} : { executionMs }) };
   if (tool === "BrowserHandoff") {
     const outcome = handoffOutcome(part.result);
-    return { ...base, ...(typeof args.reason === "string" ? { reason: args.reason.slice(0, 500) } : {}), ...(outcome === undefined ? {} : { outcome }) };
+    return {
+      ...base, ...(typeof args.reason === "string" ? { reason: args.reason.slice(0, 500) } : {}), ...(outcome === undefined ? {} : { outcome }),
+      ...(typeof args.targetId === "string" && args.targetId.length > 0 && args.targetId.length <= 128 ? { targetId: args.targetId } : {}),
+    };
   }
-  if (tool === "BrowserStatus") return base;
+  if (tool === "BrowserStatus") {
+    const connected = status === "complete" ? answerJson(part.result)?.connected : undefined;
+    return { ...base, ...(typeof connected === "boolean" ? { chromeConnected: connected } : {}) };
+  }
   const step = browserStep(part.structuredResult);
   const host = hostOf(args.url);
   return {
@@ -197,6 +214,14 @@ const RUNNING_VERB: Readonly<Record<string, string>> = {
   uncheck: "Unchecking", press: "Pressing a key", scroll: "Scrolling",
 };
 
+/** A step named by its action alone, for a call whose outcome the console never received. */
+const ACTION_LABEL: Readonly<Record<string, string>> = {
+  open: "Open a page", tab_new: "Open a tab", back: "Go back", forward: "Go forward", reload: "Reload", tabs: "List tabs",
+  tab_select: "Switch tabs", snapshot: "Read the page", read: "Read the page text", get_text: "Read an element", wait: "Wait",
+  screenshot: "Take a screenshot", click: "Click", fill: "Fill a field", type: "Type into a field", select: "Select an option",
+  check: "Check a box", uncheck: "Uncheck a box", press: "Press a key", scroll: "Scroll",
+};
+
 /** One line of the card's history. */
 export interface BrowserHistoryItem {
   readonly id: string;
@@ -214,8 +239,8 @@ export interface BrowserCardModel {
   readonly platform?: string;
   readonly tabCount?: number;
   readonly history: readonly BrowserHistoryItem[];
-  /** The waiting BrowserHandoff, while the turn runs. */
-  readonly waiting?: { readonly toolCallId: string; readonly reason: string };
+  /** The waiting BrowserHandoff, while the turn runs, with the tab it names (if any). */
+  readonly waiting?: { readonly toolCallId: string; readonly reason: string; readonly targetId?: string };
   /** The tab the agent acted on last, when shared Chrome named it. */
   readonly lastTab?: { readonly targetId: string; readonly title: string; readonly host: string };
   readonly running: boolean;
@@ -236,14 +261,26 @@ export function browserCardModel(data: BrowserActivityData, messageRunning: bool
     // A call left running by a turn that ended never finished: not "working".
     const status: BrowserCallStatus = call.status === "running" && !messageRunning ? "failed" : call.status;
     if (call.tool === "BrowserStatus") {
-      readCount += 1;
+      // A status check is a step like any other: running, failed, or what it found.
+      if (status === "running") {
+        history.push({ id: call.toolCallId, text: "Checking Chrome…", state: "running", kind: "read" });
+      } else if (status === "failed" || call.chromeConnected === undefined) {
+        failedCount += 1;
+        history.push({ id: call.toolCallId, text: "Couldn't check Chrome", state: "failed", kind: "read" });
+      } else if (!call.chromeConnected) {
+        failedCount += 1;
+        history.push({ id: call.toolCallId, text: "Checked Chrome: not connected", state: "failed", kind: "read" });
+      } else {
+        readCount += 1;
+        history.push({ id: call.toolCallId, text: "Checked Chrome", state: "done", kind: "read" });
+      }
       continue;
     }
     if (call.tool === "BrowserHandoff") {
       modes.add("shared");
       const reason = call.reason ?? "";
       if (status === "running") {
-        waiting = { toolCallId: call.toolCallId, reason };
+        waiting = { toolCallId: call.toolCallId, reason, ...(call.targetId === undefined ? {} : { targetId: call.targetId }) };
         history.push({ id: call.toolCallId, text: "Waiting for you", state: "waiting", kind: "handoff" });
         continue;
       }
@@ -267,8 +304,11 @@ export function browserCardModel(data: BrowserActivityData, messageRunning: bool
       continue;
     }
     if (step === undefined) {
+      // No outcome reached the console: say only what the call itself shows.
+      const label = ACTION_LABEL[call.action ?? ""] ?? "A browser step";
       failedCount += status === "failed" ? 1 : 0;
-      history.push({ id: call.toolCallId, text: status === "failed" ? "Browser step failed" : "Browser step", state: status === "failed" ? "failed" : "done", kind: "act", mode });
+      const text = call.status === "running" ? `${label}: didn't finish` : status === "failed" ? `${label}: failed` : `${label}: finished`;
+      history.push({ id: call.toolCallId, text, state: status === "failed" ? "failed" : "done", kind: "act", mode });
       continue;
     }
     if (!step.ok) {

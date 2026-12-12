@@ -21,10 +21,13 @@
   agent works ("Chrome on Mac", "Isolated browser"), its latest steps
   ("Opened “Checkout” → Selected an option in “Delivery” → Waiting for you"),
   and, when it needs you, the whole request with Done and Cancel. On a
-  computer and in the side panel, **Show tab** brings exactly the agent's tab
-  to the front; **View latest screenshot** shows that one tab now and is never
-  saved. On a phone, **Details** opens the full request, the group's tabs,
-  recent steps and the live view. Typed text never appears on the card. After
+  computer and in the side panel, **Show tab** brings exactly the tab the
+  agent is on, or the tab its request names, to the front; **Screenshot tab**
+  takes a timestamped picture of that one tab now that is never saved. On a
+  phone, **Details** opens the full request, the group's tabs, recent steps
+  and screenshots. Every step, including status checks and failures, keeps
+  its outcome on the card even when the page text or image it returned is
+  large. Typed text never appears on the card. After
   the turn the card is one Browser row in Activity. "mono-agent for Chrome"
   now reports its platform and abilities when it connects, and a waiting
   handoff marks the conversation as asking. `agent-browser` sessions for

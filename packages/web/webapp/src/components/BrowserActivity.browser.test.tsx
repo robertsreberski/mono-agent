@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { setSidePanelEmbedForTests } from "../extension-bridge";
 import { convertWebMessage } from "../runtime";
 import { BROWSER_CHANGED_EVENT } from "../shared-chrome";
@@ -47,7 +47,7 @@ const browserCall = (id: string, args: Record<string, unknown>, structuredResult
   ...(structuredResult === undefined ? {} : { structuredResult }), executionMs: 900,
 });
 
-function turn(status: "running" | "complete", options: { readonly handoff?: boolean; readonly isolated?: boolean } = {}): WebMessage {
+function turn(status: "running" | "complete", options: { readonly handoff?: boolean; readonly isolated?: boolean; readonly handoffTarget?: string } = {}): WebMessage {
   const startedAt = new Date(Date.now() - 42_000).toISOString();
   return {
     id: `fictional-${status}`, threadId, role: "assistant", status,
@@ -63,7 +63,8 @@ function turn(status: "running" | "complete", options: { readonly handoff?: bool
       browserCall("b-pass", { action: "fill", ref: "@e3", text: "not-a-real-password" }, { ...step("fill", "Fill a field"), ok: false, error: { code: "password_field_requires_user" } }, "failed"),
       ...(options.isolated === true ? [browserCall("b-iso", { action: "open", url: "https://docs.example/delivery", browser: "isolated" },
         step("open", "Opened “Delivery options”", { browser: "isolated", tab: { title: "Delivery options", host: "docs.example" }, tabCount: undefined, platform: undefined }))] : []),
-      ...(options.handoff === true ? [{ type: "tool-call" as const, toolCallId: "b-handoff", toolName: "mcp__mono-agent-shared-browser__BrowserHandoff", args: { reason: REASON },
+      ...(options.handoff === true ? [{ type: "tool-call" as const, toolCallId: "b-handoff", toolName: "mcp__mono-agent-shared-browser__BrowserHandoff",
+        args: { reason: REASON, ...(options.handoffTarget === undefined ? {} : { targetId: options.handoffTarget }) },
         status: status === "running" ? "running" as const : "complete" as const,
         ...(status === "complete" ? { result: [{ type: "text", text: "{\"outcome\":\"done\"}" }] } : {}) }] : []),
       ...(status === "complete" ? [{ type: "text" as const, text: "Done: the order is ready for you to confirm." }] : []),
@@ -92,7 +93,7 @@ const status = (patch: Partial<BrowserStatus> = {}): BrowserStatus => ({
   connected: true,
   extension: { version: "0.0.0-test", protocol: 1, connectedAt: "2030-01-02T12:00:00.000Z", platform: "mac", features: ["focus"] },
   groups: [{ threadId, tabCount: 2, sharedTabCount: 1, agentConnected: true, driver: "agent" }],
-  handoffs: [{ handoffId: "handoff-fictional", threadId, reason: REASON, expiresAt: "2030-01-02T12:10:00.000Z" }],
+  handoffs: [{ handoffId: "handoff-fictional", threadId, reason: REASON, expiresAt: "2030-01-02T12:10:00.000Z", targetId: "TARGET-RECEIPT" }],
   ...patch,
 });
 
@@ -105,7 +106,8 @@ const detail: ThreadDetail = {
 };
 
 /** A synthetic page image drawn here: never a real screenshot. */
-async function syntheticJpeg(): Promise<Blob> {
+async function syntheticJpeg(targetId = "TARGET-CHECKOUT"): Promise<Blob> {
+  const receipts = targetId === "TARGET-RECEIPT";
   const canvas = new OffscreenCanvas(640, 400);
   const context = canvas.getContext("2d")!;
   context.fillStyle = "#f4f1ea";
@@ -114,10 +116,10 @@ async function syntheticJpeg(): Promise<Blob> {
   context.fillRect(0, 0, 640, 56);
   context.fillStyle = "#ffffff";
   context.font = "bold 24px sans-serif";
-  context.fillText("Example Shop · Checkout (synthetic)", 20, 36);
+  context.fillText(receipts ? "Example Mail · Receipts (synthetic)" : "Example Shop · Checkout (synthetic)", 20, 36);
   context.fillStyle = "#191d1a";
   context.font = "18px sans-serif";
-  context.fillText("Delivery: Express", 20, 110);
+  context.fillText(receipts ? "Sign-in code request (fictional)" : "Delivery: Express", 20, 110);
   context.strokeStyle = "#cfd4cc";
   context.strokeRect(20, 140, 360, 44);
   return await canvas.convertToBlob({ type: "image/jpeg", quality: 0.8 });
@@ -127,7 +129,7 @@ function mockConsole(current: BrowserStatus = status()) {
   vi.spyOn(api, "browserStatus").mockResolvedValue(current);
   const thread = vi.spyOn(api, "browserThread").mockResolvedValue(detail);
   const focus = vi.spyOn(api, "focusBrowserTab").mockResolvedValue({ active: true, windowFocused: true });
-  const shot = vi.spyOn(api, "browserScreenshot").mockImplementation(async () => await syntheticJpeg());
+  const shot = vi.spyOn(api, "browserScreenshot").mockImplementation(async (_thread, targetId) => await syntheticJpeg(targetId));
   const answer = vi.spyOn(api, "answerBrowserHandoff").mockResolvedValue(status({ handoffs: [] }));
   return { thread, focus, shot, answer };
 }
@@ -147,13 +149,14 @@ const noTypedText = () => {
 };
 
 describe("Browser activity card in Chromium", () => {
-  it.each([["light"], ["dark"]] as const)("desktop: one live card says where, what and that the agent needs you; Show tab and live view are exact (%s)", async (scheme) => {
+  it.each([["light"], ["dark"]] as const)("desktop: one live card says where, what and that the agent needs you; Show tab and the screenshot are of the tab the request names (%s)", async (scheme) => {
     await page.viewport(1280, 860);
     await commands.emulateColorScheme(scheme);
     themed = true;
     const calls = mockConsole();
     const revoke = vi.spyOn(URL, "revokeObjectURL");
-    render(<Transcript messages={[turn("running", { handoff: true })]} />);
+    // The agent acted last on the checkout tab, and asks about the receipts tab.
+    render(<Transcript messages={[turn("running", { handoff: true, handoffTarget: "TARGET-RECEIPT" })]} />);
 
     const card = await screen.findByRole("region", { name: "Chrome on Mac" });
     expect(screen.getAllByRole("region", { name: "Chrome on Mac" })).toHaveLength(1);
@@ -175,13 +178,15 @@ describe("Browser activity card in Chromium", () => {
 
     await userEvent.click(within(card).getByRole("button", { name: "Show tab" }));
     await within(card).findByText("Shown in Chrome.");
-    expect(calls.focus).toHaveBeenCalledWith(threadId, "TARGET-CHECKOUT");
+    expect(calls.focus).toHaveBeenCalledWith(threadId, "TARGET-RECEIPT");
+    expect(calls.focus).not.toHaveBeenCalledWith(threadId, "TARGET-CHECKOUT");
 
-    await userEvent.click(within(card).getByRole("button", { name: "View latest screenshot" }));
-    const image = await within(card).findByRole("img", { name: "Live view of “Example Shop checkout”" });
+    await userEvent.click(within(card).getByRole("button", { name: "Screenshot tab" }));
+    const image = await within(card).findByRole("img", { name: /^Screenshot of the tab, taken at \d/u });
     expect(image.getAttribute("src")).toMatch(/^blob:/u);
-    expect(calls.shot).toHaveBeenCalledWith(threadId, "TARGET-CHECKOUT");
-    expect(within(card).getByText(/not saved/u)).toBeVisible();
+    expect(calls.shot).toHaveBeenCalledWith(threadId, "TARGET-RECEIPT", expect.any(AbortSignal));
+    expect(within(card).getByText(/^Screenshot of the tab · \d.* · not saved$/u)).toBeVisible();
+    expect(document.body.textContent).not.toContain("Live view");
 
     await userEvent.click(within(card).getByRole("button", { name: "Details" }));
     const tabs = await within(card).findByRole("list", { name: "Tabs in this conversation's group" });
@@ -196,7 +201,7 @@ describe("Browser activity card in Chromium", () => {
     expect(calls.answer).toHaveBeenCalledWith("handoff-fictional", "done");
   });
 
-  it("phone: the compact card keeps Done and Cancel in reach and a sheet carries the full reason, tabs, steps and a live view", async () => {
+  it("phone: the compact card keeps Done and Cancel in reach and a modal sheet carries the full reason, tabs, steps, a screenshot and answer errors", async () => {
     await page.viewport(390, 844);
     const calls = mockConsole();
     render(<Transcript messages={[turn("running", { handoff: true })]} />);
@@ -206,20 +211,33 @@ describe("Browser activity card in Chromium", () => {
     expect(within(card).queryByRole("button", { name: "Show tab" })).toBeNull();
     for (const name of ["Done", "Cancel"]) expect(within(card).getByRole("button", { name }).getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     await capture("browser-card-phone-390");
-    await userEvent.click(within(card).getByRole("button", { name: "Details" }));
+    const details = within(card).getByRole("button", { name: "Details" });
+    await userEvent.click(details);
     const sheet = await screen.findByRole("dialog", { name: "Chrome on Mac: details" });
+    // A modal sheet: focus moves in and stays in.
+    await waitFor(() => expect(sheet.contains(document.activeElement)).toBe(true));
+    for (let index = 0; index < 12; index += 1) await userEvent.tab();
+    expect(sheet.contains(document.activeElement)).toBe(true);
     const reason = within(sheet).getByText(REASON);
     expect(reason.scrollHeight).toBeLessThanOrEqual(reason.clientHeight + 1);
     await within(sheet).findByText("Example Mail · receipts");
     expect(within(sheet).getByText("Filled “Email”")).toBeVisible();
-    await userEvent.click(within(sheet).getAllByRole("button", { name: "View" })[0]!);
-    await within(sheet).findByRole("img", { name: "Live view of “Example Shop checkout”" });
-    expect(calls.shot).toHaveBeenCalledWith(threadId, "TARGET-CHECKOUT");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Take a screenshot of Example Shop checkout" }));
+    await within(sheet).findByRole("img", { name: /^Screenshot of “Example Shop checkout”, taken at \d/u });
+    expect(calls.shot).toHaveBeenCalledWith(threadId, "TARGET-CHECKOUT", expect.any(AbortSignal));
     noTypedText();
     await capture("browser-card-phone-390-sheet");
     await page.viewport(360, 740);
     await waitFor(() => expect(within(sheet).getByText(REASON)).toBeVisible());
     await capture("browser-card-phone-360-sheet");
+    // An answer that did not reach the console says so inside the sheet.
+    calls.answer.mockRejectedValueOnce(new Error("offline"));
+    await userEvent.click(within(sheet).getByRole("button", { name: "Done" }));
+    expect(await within(sheet).findByRole("alert")).toHaveTextContent("Not sent. Try again.");
+    // Escape closes it and gives focus back to Details.
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(details));
   });
 
   it("side panel: narrow, but Chrome is right there, so Show tab stays", async () => {
@@ -228,9 +246,15 @@ describe("Browser activity card in Chromium", () => {
     const calls = mockConsole(status({ handoffs: [] }));
     render(<Transcript messages={[turn("running", { isolated: true })]} />);
     const card = await screen.findByRole("region", { name: "Chrome on Mac + isolated browser" });
-    expect(within(card).getByText(/Isolated browser: no logins/u)).toBeVisible();
-    await userEvent.click(await within(card).findByRole("button", { name: "Show tab" }));
+    expect(within(card).getByText(/Steps marked Isolated ran in a separate browser/u)).toBeVisible();
+    // Both browsers in one turn: every step says which, and the controls say Chrome.
+    const chain = within(card).getByRole("list", { name: "Latest steps" });
+    expect([...chain.querySelectorAll("li")].map((item) => item.textContent)).toEqual([
+      "ChromeSelected an option in “Delivery”", "ChromeLeft a password or code field for you", "IsolatedOpened “Delivery options”",
+    ]);
+    await userEvent.click(await within(card).findByRole("button", { name: "Show Chrome tab" }));
     expect(calls.focus).toHaveBeenCalledWith(threadId, "TARGET-CHECKOUT");
+    expect(within(card).getByRole("button", { name: "Screenshot Chrome tab" })).toBeVisible();
     await capture("browser-card-sidepanel-360");
   });
 
@@ -240,7 +264,7 @@ describe("Browser activity card in Chromium", () => {
     const { unmount } = render(<Transcript messages={[turn("running")]} />);
     const card = await screen.findByRole("region", { name: "Chrome on Mac" });
     await within(card).findByText("Chrome disconnected");
-    expect(within(card).queryByRole("button", { name: "View latest screenshot" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Screenshot tab" })).toBeNull();
     expect(disconnected.thread).not.toHaveBeenCalled();
     unmount();
     vi.restoreAllMocks();
@@ -253,6 +277,56 @@ describe("Browser activity card in Chromium", () => {
     await waitFor(() => expect(driving.thread).toHaveBeenCalledTimes(1));
     window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: status() }));
     await waitFor(() => expect(driving.thread).toHaveBeenCalledTimes(2));
+  });
+
+  it("a request about one tab never falls back to another: a standalone request, a stale tab, a request about the whole group", async () => {
+    await page.viewport(1280, 860);
+    const calls = mockConsole();
+    const standalone: WebMessage = {
+      ...turn("running"), id: "fictional-standalone",
+      parts: [{ type: "tool-call", toolCallId: "b-handoff", toolName: "mcp__mono-agent-shared-browser__BrowserHandoff", args: { reason: REASON, targetId: "TARGET-RECEIPT" }, status: "running" }],
+    } as WebMessage;
+    const { unmount } = render(<Transcript messages={[standalone]} />);
+    const card = await screen.findByRole("region", { name: "Chrome on Mac" });
+    calls.focus.mockRejectedValueOnce(new ApiError("gone", 404, "browser_tab_gone"));
+    await userEvent.click(await within(card).findByRole("button", { name: "Show tab" }));
+    await within(card).findByText("That tab is no longer in this conversation's group.");
+    expect(calls.focus.mock.calls).toEqual([[threadId, "TARGET-RECEIPT"]]);
+    unmount();
+    vi.restoreAllMocks();
+
+    mockConsole(status({ handoffs: [{ handoffId: "handoff-fictional", threadId, reason: REASON, expiresAt: "2030-01-02T12:10:00.000Z" }] }));
+    render(<Transcript messages={[turn("running", { handoff: true })]} />);
+    const group = await screen.findByRole("region", { name: "Chrome on Mac" });
+    await within(group).findByText(REASON);
+    expect(within(group).queryByRole("button", { name: "Show tab" })).toBeNull();
+    expect(within(group).queryByRole("button", { name: "Screenshot tab" })).toBeNull();
+  });
+
+  it("a screenshot answer that arrives after its view closed, or its tab changed, never becomes a picture", async () => {
+    await page.viewport(1280, 860);
+    const calls = mockConsole(status({ handoffs: [] }));
+    const create = vi.spyOn(URL, "createObjectURL");
+    const pending: Array<{ readonly signal: AbortSignal | undefined; readonly resolve: (blob: Blob) => void }> = [];
+    calls.shot.mockImplementation((_thread, _target, signal) => new Promise<Blob>((resolve) => { pending.push({ signal, resolve }); }));
+    const { rerender, unmount } = render(<Transcript messages={[turn("running")]} />);
+    const card = await screen.findByRole("region", { name: "Chrome on Mac" });
+    await userEvent.click(await within(card).findByRole("button", { name: "Screenshot tab" }));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    // The agent now asks about the receipts tab: the checkout picture is no longer what the card is about.
+    rerender(<Transcript messages={[turn("running", { handoff: true, handoffTarget: "TARGET-RECEIPT" })]} />);
+    vi.mocked(api.browserStatus).mockResolvedValue(status());
+    window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: status() }));
+    await waitFor(() => expect(pending[0]!.signal?.aborted).toBe(true));
+    pending[0]!.resolve(await syntheticJpeg());
+    await userEvent.click(await within(card).findByRole("button", { name: "Screenshot tab" }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    unmount();
+    expect(pending[1]!.signal?.aborted).toBe(true);
+    pending[1]!.resolve(await syntheticJpeg());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(create).not.toHaveBeenCalled();
+    expect(document.querySelector("img[src^='blob:']")).toBeNull();
   });
 
   it("settled: one quiet Activity row with the whole history, and nothing is read until it is opened", async () => {
