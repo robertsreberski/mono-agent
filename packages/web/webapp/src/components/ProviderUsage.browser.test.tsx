@@ -11,7 +11,9 @@ vi.mock("../console-store", () => ({ useConsoleStore: () => store }));
 vi.mock("../api", async (importOriginal) => ({ ...await importOriginal<typeof import("../api")>(), api: mocks }));
 import { AgentSettingsScreen } from "./agent-settings/AgentSettingsScreen";
 function SettingsHarness({ open }: { readonly open: boolean; readonly onClose?: () => void; readonly dialogRef?: ReturnType<typeof createRef<HTMLElement>> }) {
-  return open ? <AgentSettingsScreen layout={window.matchMedia("(max-width: 900px)").matches ? "stacked" : "split"} section="providers" onClose={() => undefined} onNotice={() => undefined} /> : null;
+  return open ? <div style={{ height: "100dvh" }}>
+    <AgentSettingsScreen layout={window.matchMedia("(max-width: 900px)").matches ? "stacked" : "split"} section="providers" onClose={() => undefined} onNotice={() => undefined} />
+  </div> : null;
 }
 declare module "vitest" {
   export interface ProvidedContext { providerUsageTouch: boolean }
@@ -24,6 +26,7 @@ const viewport = touch ? { width: 390, height: 844 } : { width: 1280, height: 80
  */
 const shotDirectory = import.meta.env.VITE_PROVIDER_USAGE_SHOTS as string | undefined;
 const reset = new Date(Date.now() + 3_600_000).toISOString();
+const copilotPercent = 42.07999999999999;
 const snapshot: ProviderUsageSnapshot = { schema: "mono-agent.provider-usage.v1", providers: [
   { providerId: "anthropic", label: "Claude", fetchedAt: new Date().toISOString(), stale: false, windows: [
     { kind: "session", label: "Session", usedPercent: 38, periodMs: 18000000, resetsAt: reset },
@@ -39,7 +42,7 @@ const snapshot: ProviderUsageSnapshot = { schema: "mono-agent.provider-usage.v1"
     { kind: "monthly", label: "Monthly", usedPercent: 17, periodMs: 2592000000, resetsAt: reset },
   ] },
   { providerId: "github-copilot", label: "GitHub Copilot", plan: "Individual", fetchedAt: new Date().toISOString(), stale: false, windows: [
-    { kind: "credits", label: "Credits", usedPercent: 42.1, periodMs: 2592000000, resetsAt: reset },
+    { kind: "credits", label: "Credits", usedPercent: copilotPercent, periodMs: 2592000000, resetsAt: reset },
   ] },
 ] };
 beforeEach(() => {
@@ -100,7 +103,12 @@ describe("compact Agent settings subscription meters", () => {
     expect(screen.queryByText("Usage only")).toBeNull();
     expect(copilot.querySelector(".provider-auth-state")).not.toBeNull();
     expect([...document.querySelectorAll(".settings-provider b")].map((element) => element.textContent)).toEqual(["Claude", "Codex", "OpenCode Go", "GitHub Copilot"]);
-    expect(screen.getByRole("progressbar", { name: /GitHub Copilot Credits used/ })).toHaveAttribute("value", "42.1");
+    const scroller = copilot.closest(".settings-content")!;
+    expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth);
+    const percent = screen.getByText("42.1%");
+    expect(copilot).toContainElement(percent);
+    expect(percent.scrollWidth).toBeLessThanOrEqual(percent.clientWidth);
+    expect(screen.getByRole("progressbar", { name: /GitHub Copilot Credits used, 42\.1 %,/ })).toHaveAttribute("value", String(copilotPercent));
     const refreshButton = screen.getByRole("button", { name: "Refresh usage" });
     expect(refreshButton).toHaveAttribute("title", "Refresh usage");
     const runButton = screen.getByRole("button", { name: "Check access" });
@@ -121,6 +129,10 @@ describe("compact Agent settings subscription meters", () => {
     expect(settings.scrollWidth).toBeLessThanOrEqual(settings.clientWidth);
     expect(settings.getBoundingClientRect().width).toBeLessThanOrEqual(width);
     await waitFor(() => expect(screen.getByRole("progressbar", { name: /OpenCode Go Monthly used/ })).toBeVisible());
+    scroller.scrollTop = scroller.scrollHeight;
+    expect(percent).toBeVisible();
+    expect(percent.getBoundingClientRect().right).toBeLessThanOrEqual(width);
+    expect(percent.getBoundingClientRect().bottom).toBeLessThanOrEqual(height);
     expect(screen.getByRole("progressbar", { name: /GitHub Copilot Credits used/ })).toBeVisible();
     const directory = import.meta.env.VITE_PROVIDER_USAGE_SHOTS;
     if (directory) await page.screenshot({ path: `${directory}/synthetic-agent-settings-${width}x${height}-${touch ? "coarse-touch" : "fine-desktop"}-${theme}.png` });
@@ -146,7 +158,7 @@ describe("compact Agent settings subscription meters", () => {
     expect(button).toBeEnabled();
     expect(screen.getByRole("progressbar", { name: /Codex Weekly used/ })).toHaveAttribute("value", "48");
     expect(document.body.textContent).not.toContain("PRIVATE_VENDOR_DETAIL");
-    expect(screen.getByRole("progressbar", { name: /GitHub Copilot Credits used/ })).toHaveAttribute("value", "42.1");
+    expect(screen.getByRole("progressbar", { name: /GitHub Copilot Credits used/ })).toHaveAttribute("value", String(copilotPercent));
     expect(screen.queryByText("Usage only")).toBeNull();
     const failed = screen.getByText(/Usage refresh failed/);
     expect(failed.closest(".settings-section-actions")).not.toBeNull();

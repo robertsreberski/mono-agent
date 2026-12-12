@@ -134,8 +134,9 @@ export function ProviderUsageMeters({ usage, density = "default" }: { readonly u
       // Where an on-track window would be, drawn in the meter's own palette: a
       // small rounded cap in the accent family, not a foreign line across the bar.
       const expected = projection === undefined ? undefined : Math.min(100, Math.max(0, projection.elapsedFraction * 100));
+      const displayedPercent = Number(window.usedPercent.toFixed(1));
       const name = projection === undefined ? `${usage.label} ${window.label} used`
-        : `${usage.label} ${window.label} used, ${window.usedPercent} %, ${Math.round(projection.elapsedFraction * 100)} % of the window elapsed, pace ${projection.pace.toFixed(1)}x`
+        : `${usage.label} ${window.label} used, ${displayedPercent} %, ${Math.round(projection.elapsedFraction * 100)} % of the window elapsed, pace ${projection.pace.toFixed(1)}x`
           + (alert === undefined ? "" : `, projected to run out before reset (${alert.severity})`);
       if (density === "compact") return <div className="context-display-plan-window" key={window.kind}>
         <span className="context-display-plan-label">{window.label}</span>
@@ -144,7 +145,7 @@ export function ProviderUsageMeters({ usage, density = "default" }: { readonly u
           {expected !== undefined && <span className={`provider-usage-tick${window.usedPercent > expected ? " is-passed" : ""}`}
             aria-hidden="true" style={{ left: `${expected}%` }} />}
         </span>
-        <span className="context-display-plan-percent">{window.usedPercent}%</span>
+        <span className="context-display-plan-percent">{displayedPercent}%</span>
         {window.resetsAt && <div className="context-display-plan-detail">
           <time dateTime={window.resetsAt} title={new Date(window.resetsAt).toLocaleString()}>{countdown(window.resetsAt, now, true)}</time>
           {chip !== undefined && <span className={chip.tier}> · {chip.text}</span>}
@@ -156,7 +157,7 @@ export function ProviderUsageMeters({ usage, density = "default" }: { readonly u
         </div>}
       </div>;
       return <div className="provider-usage-window" key={window.kind}>
-        <div className="provider-usage-label"><span>{window.label}</span><span>{window.usedPercent}%{chip !== undefined && <> <span className={`provider-usage-pace ${chip.tier}`}>{chip.text}</span></>}</span></div>
+        <div className="provider-usage-label"><span>{window.label}</span><span>{displayedPercent}%{chip !== undefined && <> <span className={`provider-usage-pace ${chip.tier}`}>{chip.text}</span></>}</span></div>
         <span className="provider-usage-bar">
           <progress aria-label={name} max={100} value={window.usedPercent} />
           {expected !== undefined && <span className={`provider-usage-tick${window.usedPercent > expected ? " is-passed" : ""}`}
