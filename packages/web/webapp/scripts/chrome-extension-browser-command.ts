@@ -291,6 +291,145 @@ async function contentState(page: Page): Promise<{ overlay: { owned: boolean; dr
   }
 }
 
+/** Drive the private panel protocol from the actual extension document, not
+ * the page. No test hooks in the worker, content script or shipped panel. */
+async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOrigin: string, threadId: string, shots?: string) {
+  const context = { consoleOrigin, consoleGeneration: 1, sourceId: "example", threadId, title: "Example", shareable: true,
+    notes: { peer: "fixture-peer", token: "fixture-selection" } };
+  await panel.evaluate(async context => {
+    const port = chrome.runtime.connect({ name: "sidepanel" });
+    const events: any[] = [];
+    window.fixtureNotes = { port, events };
+    port.onMessage.addListener((message: any) => {
+      if (message.type === "worker.target") window.fixtureNotes.tab = message.target.tab;
+      if (message.type === "worker.notes") {
+        const { pick, ...event } = message;
+        events.push({ ...event, hasImage: pick?.screenshot?.startsWith("data:image/png;base64,") === true,
+          omitted: pick?.screenshotError, redacted: pick?.element?.selector === "[redacted]" });
+      }
+    });
+    port.postMessage({ type: "panel.hello", windowId: (await chrome.windows.getCurrent()).id });
+    port.postMessage({ type: "panel.context", context });
+  }, context);
+  const target = () => until("the page under review", async () => await panel.evaluate(id => {
+    const tab = window.fixtureNotes.tab;
+    return tab?.tabId === id ? { epoch: tab.epoch, activation: tab.activation } : undefined;
+  }, tabId));
+  let sequence = 0;
+  let session = "";
+  let grant = "";
+  const send = async (op: string, fields: Record<string, unknown> = {}) => {
+    const requestId = `operation-${++sequence}`;
+    await panel.evaluate(message => window.fixtureNotes.port.postMessage(message), {
+      type: "panel.notes", session, requestId, op, grant, ...fields,
+    });
+    return requestId;
+  };
+  const result = async (requestId: string, state: string) => {
+    const event = await until(`notes ${requestId} ${state}`, async () => await panel.evaluate(({ requestId, state }) =>
+      window.fixtureNotes.events.find((event: any) => event.requestId === requestId && [state, "closed", "failed"].includes(event.state)), { requestId, state }), 5000);
+    assert.equal(event.state, state, `notes ${requestId}: ${event.state} ${event.reason ?? ""}`);
+    return event;
+  };
+  const start = async () => {
+    const id = await send("start", { context, tabId, ...await target() });
+    ({ session, grant } = await result(id, "open"));
+    return id;
+  };
+  const arm = async (screenshot: boolean) => {
+    const id = await send("arm", { screenshot });
+    await result(id, "armed");
+    return id;
+  };
+  const first = await start();
+  const before = await contentState(page);
+  assert.equal(before?.overlay.owned, true);
+  const a = await arm(true);
+  await page.evaluate(() => {
+    const field = document.querySelector("#buyer");
+    field.click(); // a synthetic click must not consume the arm
+    field.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await page.click("h1");
+  const heading = await result(a, "marked");
+  assert.equal(heading.hasImage, true, heading.omitted);
+  const b = await arm(false);
+  await page.focus("#receipt");
+  await page.keyboard.press("Enter");
+  const receipt = await result(b, "marked");
+  assert.equal(receipt.hasImage, false);
+  assert.equal(receipt.omitted, "Screenshot not requested.");
+  assert.equal((await contentState(page))?.reported, before?.reported);
+  const c = await arm(true);
+  await page.click("#buyer");
+  const privateField = await result(c, "marked");
+  assert.equal(privateField.hasImage, false);
+  assert.equal(privateField.redacted, true);
+  assert.deepEqual([heading.number, receipt.number, privateField.number], [1, 2, 3]);
+  await page.evaluate(() => { document.querySelector("main").style.paddingTop = "72px"; });
+  await page.waitForTimeout(200);
+  if (shots) await page.screenshot({ path: join(shots, "synthetic-design-note-pins.png") });
+  await page.evaluate(() => {
+    const host = document.querySelector("mono-agent-overlay");
+    if (!host || host.shadowRoot || host.textContent) throw new Error("Overlay contents visible to the page");
+    document.querySelector("h1").replaceWith(document.querySelector("h1").cloneNode(true));
+  });
+  assert.equal((await result(first, "missing")).number, 1);
+  await page.focus("#buyer");
+  await arm(false);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Escape");
+  assert.equal((await contentState(page))?.reported, before!.reported + 1);
+  await result(await send("validate"), "validated");
+  const address = page.url();
+  for (const op of ["pushState", "replaceState", "back", "forward"]) {
+    const id = op === "pushState" ? first : await start();
+    await arm(true);
+    await page.evaluate(op => {
+      if (op === "back" || op === "forward") window.history[op]();
+      else window.history[op]({ step: op }, "", window.location.href);
+    }, op);
+    await result(id, "closed");
+    assert.equal(page.url(), address);
+    await result(await send("validate"), "failed");
+    // Chrome can also emit tabs.onUpdated for an unchanged URL. Wait for a
+    // fresh, coalesced worker target rather than using the previous row.
+    await panel.evaluate(context => {
+      window.fixtureNotes.tab = undefined;
+      window.fixtureNotes.port.postMessage({ type: "panel.context", context });
+    }, context);
+    await target();
+  }
+  const last = await start();
+  await arm(true);
+  await panel.bringToFront();
+  await result(last, "paused");
+  await page.bringToFront();
+  await result(await send("validate"), "failed");
+  const resumed = await result(await send("resume", { context, ...await target() }), "open");
+  await result(await send("validate"), "failed"); // no renewed authority for an old grant
+  grant = resumed.grant;
+  await result(await send("validate"), "validated");
+  await arm(true);
+  await page.goto(`${address}?step=next`);
+  await result(last, "closed");
+  await page.goBack();
+  assert.equal(page.url(), address);
+  await result(await send("validate"), "failed");
+  await panel.evaluate(context => {
+    window.fixtureNotes.tab = undefined;
+    window.fixtureNotes.port.postMessage({ type: "panel.context", context });
+  }, context);
+  await start();
+  await arm(true);
+  await panel.evaluate(() => window.fixtureNotes.port.disconnect());
+  await page.waitForTimeout(200);
+  await page.click("#receipt");
+  await page.waitForURL("**/receipt?*");
+  await page.goBack();
+  assert.equal(page.url(), address);
+}
+
 /** Click a button inside the closed overlay: find the overlay's hit box with elementFromPoint, then click at a fixed offset from its edge. */
 async function clickOverlay(page: Page, where: "pill" | "banner", fromRight: number): Promise<void> {
   const box = await page.evaluate(([area]) => {
@@ -992,6 +1131,15 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       restricted: { row: restrictedRow, action: restrictedAction },
       stopped: { ungrouped: ungrouped === true, agentTabKept: ownTab !== null && ownTab.groupId === layoutTab.groupId, sharedTabCount: relayAfterStop?.sharedTabCount ?? -1 },
     };
+
+    // 7e. A fresh panel port and an explicitly grouped fixture page.
+    await worker.evaluate(async ({ id, groupId }) => { await chrome.tabs.group({ tabIds: [id], groupId }); },
+      { id: layoutTab.id, groupId: layoutTab.groupId });
+    await layoutPage.bringToFront();
+    await activate(layoutTab.id);
+    await until("the layout page overlay", async () => (await contentState(layoutPage))?.overlay.owned);
+    await checkPageLease(panel, layoutPage, layoutTab.id, base, shareThreadId, shots);
+    await worker.evaluate(async id => { await chrome.tabs.ungroup([id]); }, layoutTab.id);
 
     // 8. D1: the console serves the build for "Load unpacked"; the zip carries the pinned key.
     const pkg = await (await fetch(`${base}/api/v1/browser/extension-package`)).json() as { available: boolean; id: string };

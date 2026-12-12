@@ -507,3 +507,41 @@ describe("picks belong to one window's panel and one conversation", () => {
     expect(host.snapshot().panels).toEqual([expect.objectContaining({ windowId: 1, current: false })]);
   });
 });
+
+
+describe("panel document supersession", () => {
+  it("ignores a delayed older hello even after the winning port disconnects", async () => {
+    await boot();
+    const read = fake.chrome.windows.get;
+    let release!: () => void;
+    const paused = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(fake.chrome.windows, "get").mockImplementationOnce(async id => { await paused; return read(id); });
+    const older = fake.connectPanel();
+    older.send({ type: "panel.hello", windowId: 1 });
+    await settle(2);
+    const current = await panelFor(1);
+    current.disconnect();
+    release();
+    await settle(3);
+    expect(older.messages("worker.superseded")).toHaveLength(1);
+    older.send({ type: "panel.hello", windowId: 1 });
+    older.send({ type: "panel.pick-toggle", on: true });
+    await settle(2);
+    expect(host.pickState(1)).toEqual({ armed: false, toggle: false });
+    expect(older.messages("worker.target")).toEqual([]);
+  });
+
+  it("never reattaches a retired panel tab after moving windows", async () => {
+    await boot();
+    const id = await openTab(fake.chrome.runtime.getURL("sidepanel.html"));
+    const older = fake.connectPanel({ tab: { id, windowId: 1 } });
+    older.send({ type: "panel.hello", windowId: 2 });
+    await settle(2);
+    expect(host.pickState(1).armed).toBe(true);
+    await panelFor(1);
+    fake.events.tabsAttached.emit(id, { newWindowId: 2, newPosition: 0 });
+    await settle(2);
+    expect(older.last("worker.superseded")).toBeDefined();
+    expect(host.pickState(2).armed).toBe(false);
+  });
+});

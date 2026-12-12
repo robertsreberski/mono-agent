@@ -149,6 +149,7 @@ export type ContentToWorker =
   | { readonly type: "content.pick-cancel" };
 
 export type WorkerToContent =
+  | NotesCommand
   | { readonly type: "worker.pick-check"; readonly crop: PickRect; readonly paint: boolean }
   | { readonly type: "worker.state"; readonly overlay: OverlayState; readonly pick: PickState };
 
@@ -175,6 +176,8 @@ export interface PanelContext {
   readonly title: string | null;
   /** The console says the conversation may share tabs (ordinary, unarchived); null from an older console. */
   readonly shareable: boolean | null;
+  /** Present only for an open chat in a notes-capable console. */
+  readonly notes?: { readonly peer: string; readonly token: string };
 }
 
 /** Where a pick must land: frozen when the click arrives, before any capture. */
@@ -202,6 +205,7 @@ export interface PanelTab {
   readonly tabId: number;
   /** Changes on every load or navigation of the tab, so a request for an older page is refused. */
   readonly epoch: number;
+  readonly activation?: number;
   readonly host: string;
   readonly title: string;
   readonly restricted: RestrictedReason | null;
@@ -220,6 +224,7 @@ export type ShareErrorCode =
   | "timeout" | "group_edit_failed" | "not_shared" | "panel_replaced";
 
 export type PanelToWorker =
+  | PanelNotesRequest
   | { readonly type: "panel.hello"; readonly windowId: number }
   | { readonly type: "panel.context"; readonly context: PanelContext | null }
   | { readonly type: "panel.pick-toggle"; readonly on: boolean }
@@ -245,6 +250,7 @@ export interface PanelPick {
 }
 
 export type WorkerToPanel =
+  | NotesResult
   | { readonly type: "worker.pick"; readonly pick: PanelPick }
   | { readonly type: "worker.pick-state"; readonly pick: PickState }
   | { readonly type: "worker.connection"; readonly connection: ConnectionState }
@@ -270,3 +276,45 @@ export type OptionsToWorker =
   | { readonly type: "options.reconnect" };
 
 export const STORAGE_CONSOLE_URL = "consoleUrl";
+
+// Design notes are never part of worker.state, the relay or the Quick Pick queue.
+export const NOTES_PORT = "design-notes:";
+export const NOTES_LIMITS = {
+  lifetime: 10 * 60_000, lease: 30_000, count: 8, comment: 1_000, strokes: 64, points: 512,
+  pixels: 4_000_000, screenshot: 8 * 1024 * 1024, images: 16 * 1024 * 1024, markdown: 512 * 1024,
+} as const;
+export type PanelNotesRequest = { type: "panel.notes"; requestId: string } & (
+  | { op: "start"; tabId: number; epoch: number; activation: number; context: PanelContext }
+  | ({ session: string } & (
+    | { op: "close" | "pause" | "cancel" }
+    | { op: "resume"; activation: number; context: PanelContext }
+    | { op: "arm"; grant: string; screenshot: boolean }
+    | { op: "remove"; grant: string; number: number }
+    | { op: "validate"; grant: string }
+  ))
+);
+export type NotesReason = "expired" | "panel" | "page" | "context" | "unavailable" | "busy" | "limit" | "stale";
+export type NotesResult = { type: "worker.notes"; session: string; requestId: string } & (
+  | { state: "open"; expiresAt: number; grant: string }
+  | { state: "armed" | "validated" | "cancelled" | "paused" }
+  | { state: "removed" | "missing"; number: number }
+  | { state: "marked"; number: number; pick: PanelPick }
+  | { state: "closed" | "failed"; reason: NotesReason }
+);
+/** All but the initial challenge are directed to the Chrome-issued documentId. */
+export type NotesCommand = { type: "worker.notes"; session: string } & NotesOperation;
+export type NotesOperation = (
+  | { op: "open"; expiresAt: number }
+  | { op: "check" }
+  | { op: "resume" | "pause" | "cancel"; numbers: readonly number[] }
+  | { op: "arm"; action: string; screenshot: boolean }
+  | { op: "probe"; action: string; paint: boolean }
+  | { op: "pin"; action: string; number: number }
+  | { op: "remove"; number: number }
+);
+/** Content → worker, only on the opened document's dedicated port. */
+export type PageNoteEvent =
+  | { op: "hidden" }
+  | { op: "missing"; number: number }
+  | { op: "cancel"; action: string }
+  | { op: "mark"; action: string; page: { url: string; title: string }; element: PickedElement };

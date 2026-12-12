@@ -41,6 +41,8 @@ export function createChromeFake() {
   const events = {
     tabsUpdated: new FakeEvent<(tabId: number, change: { groupId?: number; status?: string; url?: string; pinned?: boolean }, tab: Tab) => void>(),
     tabsActivated: new FakeEvent<(info: { tabId: number; windowId: number }) => void>(),
+    tabsDetached: new FakeEvent<(tabId: number) => void>(),
+    tabsReplaced: new FakeEvent<(added: number, removed: number) => void>(),
     tabsAttached: new FakeEvent<(tabId: number, info: { newWindowId: number; newPosition: number }) => void>(),
     tabsCreated: new FakeEvent<(tab: Tab) => void>(),
     tabsRemoved: new FakeEvent<(tabId: number) => void>(),
@@ -118,7 +120,7 @@ export function createChromeFake() {
     },
     tabs: {
       onUpdated: events.tabsUpdated, onCreated: events.tabsCreated, onRemoved: events.tabsRemoved,
-      onActivated: events.tabsActivated, onAttached: events.tabsAttached,
+      onActivated: events.tabsActivated, onAttached: events.tabsAttached, onDetached: events.tabsDetached, onReplaced: events.tabsReplaced,
       create: async (options: { url?: string; active?: boolean; windowId?: number; openerTabId?: number }) => {
         const tab: Tab = { id: nextTab++, windowId: options.windowId ?? 1, groupId: -1, url: options.url ?? "about:blank", title: "", active: options.active !== false };
         if (options.openerTabId !== undefined) tab.openerTabId = options.openerTabId;
@@ -162,7 +164,7 @@ export function createChromeFake() {
         return groupId;
       },
       ungroup: async (tabIds: number[]) => { for (const tabId of tabIds) setGroup(tabs.get(tabId)!, -1); },
-      sendMessage: async (tabId: number, message: unknown, options?: { documentId?: string }) => {
+      sendMessage: async (tabId: number, message: unknown, options?: { documentId?: string; frameId?: number }): Promise<unknown> => {
         contentMessages.push({ tabId, message });
         return options?.documentId === `doc-${String(tabId)}` ? "safe" : undefined;
       },

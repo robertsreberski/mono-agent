@@ -271,17 +271,17 @@ export function isSensitiveField(element: Element): boolean {
  */
 type Crop = { x: number; y: number; width: number; height: number };
 
-export function screenshotRefusal(element: Element, crop: Crop, overlay?: Element): string | null {
+export function screenshotRefusal(element: Element, crop: Crop, overlay?: Element, notes = false): string | null {
   if (inPrivateContent(element) || element.querySelector("[contenteditable]")) return "The element contains editable or private content.";
   if (isSensitiveField(element)) return "The element is a password, payment or one-time-code field.";
   if ([...element.querySelectorAll("input, textarea, select")].some(isSensitiveField)) return "The element contains a password, payment or one-time-code field.";
   if (element.getRootNode() !== element.ownerDocument) return "The element is inside a shadow root.";
-  return cropRefusal(element.ownerDocument, crop, overlay);
+  return cropRefusal(element.ownerDocument, crop, overlay, notes);
 }
 
 /** Inspect the actual document, including nested open and closed component
  * roots. Never read field values. Repeat before and after the capture. */
-export function cropRefusal(doc: Document, crop: Crop, overlay?: Element): string | null {
+export function cropRefusal(doc: Document, crop: Crop, overlay?: Element, notes = false): string | null {
   const uncertain = "The page could not be checked safely for private fields.";
   if (doc.designMode === "on") return uncertain;
   // The device-pixel crop rounds outwards, so allow a pixel on each edge.
@@ -290,6 +290,7 @@ export function cropRefusal(doc: Document, crop: Crop, overlay?: Element): strin
   let count = 0;
   let fields = 0;
   try {
+    if (notes && doc.getSelection()?.isCollapsed !== true) return "The page may contain a selection.";
     const dom = globalThis.chrome?.dom;
     if (overlay !== undefined && !dom?.openOrClosedShadowRoot) return uncertain;
     for (const root of roots) {
@@ -302,7 +303,7 @@ export function cropRefusal(doc: Document, crop: Crop, overlay?: Element): strin
         if (!node.matches("input, textarea, select, iframe, object, embed, [contenteditable]") && !node.isContentEditable) continue;
         if (++fields > 500) return "Too many fields to check this screenshot safely.";
         const embedded = node.matches("iframe, object, embed");
-        const privateContent = node.localName === "select" || inPrivateContent(node);
+        const privateContent = notes || node.localName === "select" || inPrivateContent(node);
         if (!embedded && !privateContent && !isSensitiveField(node)) continue;
         const box = node.getBoundingClientRect();
         if (box.width <= 0 || box.height <= 0) continue;

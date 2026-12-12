@@ -12,6 +12,7 @@
  *   The page never sees those clicks (capture-phase suppression), which also
  *   stops Chrome's Option-click download of a link.
  */
+import { PageNotes } from "./notes-page.js";
 import { cropRect, cropRefusal, pickMetadata, screenshotRefusal } from "./pick-dom.js";
 import {
   AGENT_ACTIVE_MS, GROUP_CSS_COLORS,
@@ -50,6 +51,8 @@ button:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
 .banner .reason { overflow-wrap: anywhere; }
 .banner .done { background: var(--group); color: #fff; }
 .banner .cancel { background: #f1f3f4; color: #1f1f1f; }
+.note-pin { position: fixed; top: 0; left: 0; z-index: 3; min-width: 24px; height: 24px; text-align: center; pointer-events: none;
+  border-radius: 12px; background: #184dbd; color: white; font: bold 13px/24px system-ui; box-shadow: 0 0 0 2px white, 0 1px 5px #0008; }
 .highlight { position: fixed; pointer-events: none; z-index: 2; border: 2px solid #1a73e8; background: rgba(26,115,232,.12); border-radius: 3px; }
 .hint { position: fixed; right: 12px; bottom: 12px; z-index: 4; pointer-events: none; padding: 6px 10px; border-radius: 8px;
   background: #1a73e8; color: #fff; font: 500 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -101,6 +104,13 @@ function start(): void {
     if (!host.isConnected) document.documentElement.append(host);
   };
 
+  const notes = new PageNotes(host, shadow, mount, () => { highlight.hidden = true; },
+    crop => [pill, banner, cursor, hint, highlight].some(item => {
+      if (item.hidden) return false;
+      const box = item.getBoundingClientRect();
+      return box.right > crop.x - 2 && box.left < crop.x + crop.width + 2 && box.bottom > crop.y - 2 && box.top < crop.y + crop.height + 2;
+    }));
+
   const render = (): void => {
     host.style.setProperty("--group", GROUP_CSS_COLORS[overlay.color]);
     const driver = overlay.owned ? overlay.driver : null;
@@ -136,6 +146,10 @@ function start(): void {
   };
 
   chrome.runtime.onMessage.addListener((message: WorkerToContent, _sender, respond) => {
+    if (message.type === "worker.notes") {
+      void notes.command(message).then(respond, () => respond(undefined));
+      return true;
+    }
     if (message.type === "worker.state") apply(message);
     if (message.type !== "worker.pick-check") return false;
     // Chrome routes this only to the clicked document. Let its highlight
@@ -161,16 +175,25 @@ function start(): void {
   }
 
   const fromOverlay = (event: Event): boolean => event.composedPath().includes(host);
-  const picking = (event: MouseEvent | PointerEvent): boolean => pick.armed && (pick.toggle || event.altKey);
+  const picking = (event: MouseEvent | PointerEvent): boolean => notes.armed || (pick.armed && (pick.toggle || event.altKey));
   const pickTarget = (event: Event): Element | undefined => {
     const target = event.composedPath().find((node): node is Element => node instanceof Element);
     return target === undefined || target === host ? undefined : target;
   };
 
+  // Classify consumed gestures before the passive takeover listener.
+  window.addEventListener("keydown", (event) => {
+    if (notes.armed && !fromOverlay(event) && notes.keyboard(event, pickTarget(event))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, { capture: true });
+
   // D4: the user's own input in a tab of a conversation group.
   const reportInput = (event: Event): void => {
     if (!event.isTrusted || !overlay.owned || fromOverlay(event)) return;
     if (event instanceof MouseEvent && picking(event)) return;
+    if (event.type === "touchstart" && notes.armed) return;
     // A modifier alone (Alt held to pick, Shift, Ctrl, Cmd) is not the user driving the page.
     if (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key)) return;
     // Discrete input is always reported (the worker decides whose it was);
@@ -193,7 +216,7 @@ function start(): void {
     mount();
   };
   window.addEventListener("mousemove", (event) => {
-    if (!event.isTrusted || !picking(event) || fromOverlay(event)) {
+    if (!event.isTrusted || !picking(event) || fromOverlay(event) || notes.capturing) {
       if (!highlight.hidden && !(pick.armed && (pick.toggle || event.altKey))) highlight.hidden = true;
       return;
     }
@@ -202,12 +225,18 @@ function start(): void {
   }, { capture: true, passive: true });
   const suppress = (event: MouseEvent): void => {
     if (!event.isTrusted || !picking(event) || fromOverlay(event)) return;
+    // Keyboard activation (including a modified Enter) is classified by keydown.
+    if (notes.armed && event.type === "click" && event.detail === 0) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.type !== "click") return;
     const target = pickTarget(event);
     if (target === undefined) return;
     highlight.hidden = true;
+    if (notes.armed) {
+      notes.mark(target);
+      return;
+    }
     const bounds = target.getBoundingClientRect();
     const rect = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
     const crop = cropRect(rect);

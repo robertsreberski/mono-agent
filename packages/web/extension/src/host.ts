@@ -1,11 +1,12 @@
 import { parsePickDetails, redactText, redactUrl } from "../../src/browser-pick.js";
+import { NotesLease } from "./notes-lease.js";
 import { RelayConnection } from "./connection.js";
-import { cropBox } from "./pick-dom.js";
+import { captureElement, CaptureRefused } from "./capture.js";
 import {
   AGENT_ACTIVE_MS, BROWSER_EXTENSION_FEATURES, DEBUGGER_IDLE_MS, DEFAULT_CONSOLE_URL, firstFreeColor, isGroupColor,
   normalizeConsoleUrl, restrictedPage, STORAGE_CONSOLE_URL,
   type BrowserGroupColor, type CdpMessage, type ConnectionState, type ContentHello, type ContentToWorker,
-  type OverlayState, type PanelContext, type PanelPick, type PanelTab, type PanelTabGroup, type PanelTarget, type PanelToWorker,
+  type OverlayState, type PanelContext, type PanelNotesRequest, type PanelPick, type PanelTab, type PanelTabGroup, type PanelTarget, type PanelToWorker,
   type PickState, type PickTarget, type RelayFrame, type ShareErrorCode, type WorkerToContent, type WorkerToPanel,
 } from "./shared.js";
 import { TakeoverTracker } from "./takeover.js";
@@ -86,16 +87,14 @@ interface PanelBinding {
   context: PanelContext | null;
   toggle: boolean;
   closed: boolean;
+  superseded: boolean;
+  hello: boolean;
+  notes?: NotesLease;
   targetTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
 /** How long a side-panel share waits for the console to open the conversation's session. */
 const SHARE_PREPARE_TIMEOUT_MS = 12_000;
-/** Lets Chrome deliver tab events that happened during a capture before the capture is trusted. */
-const CAPTURE_SETTLE_MS = 30;
-/** Chrome's `captureVisibleTab` quota is two calls a second. */
-const CAPTURE_QUOTA_WAIT_MS = 1_100;
-
 const SHARE_MESSAGES: Readonly<Record<ShareErrorCode, string>> = {
   not_connected: "Not connected to the console.",
   console_outdated: "This console cannot share tabs from the side panel yet. Update it, or drag the tab into the conversation's group.",
@@ -150,6 +149,8 @@ export class ExtensionHost {
   private readonly panels = new Set<PanelBinding>();
   private readonly windowPanels = new Map<number, PanelBinding>();
   private nextPanelId = 1;
+  /** Keep a winner's rank even after it closes: an older hello may still be awaiting Chrome. */
+  private readonly panelRank = new Map<number, number>();
   /** The relay answers `share.prepare` (its `welcome` named the feature). */
   private relayShare = false;
   private relayGeneration = 0;
@@ -740,6 +741,7 @@ export class ExtensionHost {
   }
 
   onTabRemoved(tabId: number): void {
+    this.retirePage(tabId);
     this.opened.delete(tabId);
     if (this.unconfirmed.delete(tabId)) void this.save();
     this.removeTab(tabId);
@@ -956,7 +958,7 @@ export class ExtensionHost {
     let screenshotError: string | null = element.screenshotRefusal ?? (checked === "safe" ? null : checked);
     if (screenshotError === null) {
       try {
-        screenshot = await this.captureElement(windowId, element, stillThere, () => probe(false));
+        screenshot = await captureElement(windowId, element, stillThere, () => probe(false));
       } catch (error) {
         screenshotError = error instanceof CaptureRefused ? error.message : "Chrome could not take the screenshot.";
       }
@@ -979,45 +981,17 @@ export class ExtensionHost {
     this.postPanel(binding, { type: "worker.pick", pick });
   }
 
-  /**
-   * Capture the picked tab's window and crop it to the element, but only
-   * when that tab stayed the active tab of its window, on the same page and
-   * load, from before the capture until after it; and only when the image
-   * has the page's size. Anything uncertain is a refusal, not a guess.
-   */
-  private async captureElement(
-    windowId: number, element: Extract<ContentToWorker, { type: "content.pick" }>["element"],
-    stillThere: () => Promise<boolean>, probe: () => Promise<string | undefined>,
-  ): Promise<string | null> {
-    let capture: string;
-    try {
-      capture = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
-    } catch (error) {
-      // Chrome allows two captures a second: picks in quick succession wait for the next slot, once.
-      if (!/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/u.test(String(error))) throw error;
-      await new Promise((resolve) => setTimeout(resolve, CAPTURE_QUOTA_WAIT_MS));
-      if (await probe() !== "safe" || !await stillThere()) throw new CaptureRefused("The tab changed before the screenshot could be taken.");
-      try {
-        capture = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
-      } catch {
-        throw new CaptureRefused("Chrome allows only a few screenshots a second. Pick again in a moment.");
-      }
-    }
-    await new Promise((resolve) => setTimeout(resolve, CAPTURE_SETTLE_MS));
-    if (await probe() !== "safe" || !await stillThere()) throw new CaptureRefused("The tab changed while the screenshot was taken.");
-    return await cropPng(capture, element.crop, element.devicePixelRatio, element.viewport);
-  }
-
   // ---- side panels ------------------------------------------------------------
 
   onPanelConnected(port: chrome.runtime.Port): void {
     const binding: PanelBinding = {
-      id: this.nextPanelId++, port, windowId: null, ownTabId: port.sender?.tab?.id ?? null, context: null, toggle: false, closed: false, targetTimer: undefined,
+      id: this.nextPanelId++, port, windowId: null, ownTabId: port.sender?.tab?.id ?? null, context: null, toggle: false, closed: false, superseded: false, hello: false, targetTimer: undefined,
     };
     this.panels.add(binding);
     port.onMessage.addListener((message: PanelToWorker) => void this.onPanelMessage(binding, message));
     port.onDisconnect.addListener(() => {
       binding.closed = true;
+      binding.notes?.close("panel");
       this.panels.delete(binding);
       if (binding.targetTimer !== undefined) clearTimeout(binding.targetTimer);
       if (binding.windowId !== null && this.windowPanels.get(binding.windowId) === binding) {
@@ -1030,16 +1004,23 @@ export class ExtensionHost {
 
   private async onPanelMessage(binding: PanelBinding, message: PanelToWorker): Promise<void> {
     await this.ready;
-    if (binding.closed || typeof message !== "object" || message === null) return;
+    if (binding.closed || binding.superseded || typeof message !== "object" || message === null) return;
     switch (message.type) {
       case "panel.hello":
+        if (binding.hello) return;
+        binding.hello = true;
         await this.bindPanel(binding, message.windowId);
         return;
       case "panel.context":
         binding.context = parsePanelContext(message.context);
+        binding.notes?.contextChanged();
         this.scheduleTarget(binding.windowId ?? undefined);
         return;
+      case "panel.notes":
+        if (this.isCurrent(binding)) await this.onNotes(binding, message);
+        return;
       case "panel.pick-toggle":
+        if (message.on === true) binding.notes?.cancel();
         if (this.isCurrent(binding)) this.setPickToggle(binding, message.on === true);
         return;
       case "panel.share":
@@ -1065,22 +1046,25 @@ export class ExtensionHost {
     } else if (typeof claimed === "number" && Number.isSafeInteger(claimed)) {
       windowId = (await chrome.windows.get(claimed).catch(() => undefined))?.id;
     }
-    if (windowId === undefined || binding.closed) return;
+    if (windowId === undefined || binding.closed || binding.windowId !== null || binding.superseded) return;
     this.attachPanel(binding, windowId);
   }
 
   private attachPanel(binding: PanelBinding, windowId: number): void {
+    if (binding.superseded || binding.closed) return;
     const before = binding.windowId;
     if (before !== null && before !== windowId && this.windowPanels.get(before) === binding) {
+      binding.notes?.close("panel");
       this.windowPanels.delete(before);
       void this.broadcastPickState(before);
     }
     binding.windowId = windowId;
     binding.toggle = false;
+    if ((this.panelRank.get(windowId) ?? 0) > binding.id) return this.supersede(binding);
+    this.panelRank.set(windowId, binding.id);
     const previous = this.windowPanels.get(windowId);
     if (previous !== undefined && previous !== binding) {
-      previous.toggle = false;
-      this.postPanel(previous, { type: "worker.superseded" });
+      this.supersede(previous);
     }
     this.windowPanels.set(windowId, binding);
     this.postPanel(binding, { type: "worker.pick-state", pick: this.pickState(windowId) });
@@ -1088,8 +1072,17 @@ export class ExtensionHost {
     this.scheduleTarget(windowId);
   }
 
+  private supersede(binding: PanelBinding): void {
+    binding.notes?.close("panel");
+    binding.superseded = true;
+    binding.toggle = false;
+    binding.context = null;
+    clearTimeout(binding.targetTimer);
+    this.postPanel(binding, { type: "worker.superseded" });
+  }
+
   private isCurrent(binding: PanelBinding): boolean {
-    return !binding.closed && binding.windowId !== null && this.windowPanels.get(binding.windowId) === binding;
+    return !binding.superseded && !binding.closed && binding.windowId !== null && this.windowPanels.get(binding.windowId) === binding;
   }
 
   private setPickToggle(binding: PanelBinding, on: boolean): void {
@@ -1108,7 +1101,8 @@ export class ExtensionHost {
   }
 
   private postPanel(binding: PanelBinding, message: WorkerToPanel): void {
-    if (binding.closed) return;
+    if (binding.closed || (binding.superseded && message.type !== "worker.superseded"
+      && !(message.type === "worker.share-result" && !message.ok))) return;
     try { binding.port.postMessage(message); } catch { /* the panel closed */ }
   }
 
@@ -1117,12 +1111,69 @@ export class ExtensionHost {
     for (const binding of this.panels) this.postPanel(binding, message);
   }
 
+  // ---- document-bound design notes --------------------------------------------
+
+  onNotesConnected(port: chrome.runtime.Port): void {
+    const windowId = port.sender?.tab?.windowId;
+    if (windowId === undefined || !this.windowPanels.get(windowId)?.notes?.accept(port)) port.disconnect();
+  }
+
+  retirePage(tabId: number): void {
+    for (const binding of this.panels) {
+      if (binding.notes?.tabId === tabId || binding.ownTabId === tabId) binding.notes?.close("page");
+    }
+  }
+
+  retireNotes(): void {
+    for (const binding of this.panels) binding.notes?.close("context");
+  }
+
+  private async onNotes(binding: PanelBinding, request: PanelNotesRequest): Promise<void> {
+    if (typeof request.requestId !== "string" || !/^[\w:-]{1,128}$/u.test(request.requestId)) return;
+    const stale = () => this.postPanel(binding, { type: "worker.notes", requestId: request.requestId,
+      session: request.op === "start" ? "" : request.session, state: "failed", reason: "stale" });
+    if (request.op !== "start") {
+      if (!binding.notes || binding.notes.session !== request.session) return stale();
+      if (request.op === "arm") this.setPickToggle(binding, false);
+      await binding.notes.request(request);
+      return;
+    }
+    const context = parsePanelContext(request.context);
+    const windowId = binding.windowId!;
+    const activation = () => this.activeEpochs.get(windowId) ?? 0;
+    if (binding.notes || !context?.notes || !context.shareable || !context.threadId || !context.sourceId
+      || !sameContext(binding.context, context) || context.notes.peer !== binding.context?.notes?.peer
+      || context.notes.token !== binding.context.notes.token || !Number.isSafeInteger(request.tabId)
+      || !Number.isSafeInteger(request.epoch) || request.activation !== activation()) return stale();
+    this.setPickToggle(binding, false);
+    const lease = new NotesLease({ ...request, context }, {
+      windowId, activation, context: () => binding.context,
+      send: result => this.postPanel(binding, result),
+      release: () => { if (binding.notes === lease) delete binding.notes; },
+      page: async () => {
+        const origin = await this.consoleUrl().catch(() => undefined);
+        const tab = await chrome.tabs.get(request.tabId).catch(() => undefined);
+        if (!this.isCurrent(binding) || binding.windowId !== windowId || origin !== context.consoleOrigin
+          || !tab || tab.windowId !== windowId || !tab.url || tab.pendingUrl !== undefined || tab.incognito
+          || restrictedPage(tab.url, origin) !== null || (this.navEpochs.get(request.tabId) ?? 0) !== request.epoch) return;
+        if (!tab.active || tab.pinned) { lease.pause(); return; }
+        const group = await this.groupOf(request.tabId, tab.groupId);
+        const sharedHere = group.kind === "conversation" && group.thread === context.threadId;
+        if (sharedHere || group.kind === "none") return { url: tab.url, sharedHere };
+        lease.pause();
+        return;
+      },
+    });
+    binding.notes = lease;
+    await lease.open();
+  }
+
   // ---- the panel's tab row ----------------------------------------------------
 
   /** Refresh what a window's panel shows about its active tab (all windows when none is named), coalesced. */
   scheduleTarget(windowId?: number): void {
     for (const binding of this.panels) {
-      if (binding.windowId === null || (windowId !== undefined && binding.windowId !== windowId) || binding.targetTimer !== undefined) continue;
+      if (binding.superseded || binding.windowId === null || (windowId !== undefined && binding.windowId !== windowId) || binding.targetTimer !== undefined) continue;
       binding.targetTimer = setTimeout(() => {
         binding.targetTimer = undefined;
         void this.pushTarget(binding);
@@ -1156,7 +1207,7 @@ export class ExtensionHost {
     return {
       windowId, relay,
       tab: {
-        tabId: tab.id, epoch, host, title: (tab.title ?? "").slice(0, 120), restricted, group,
+        tabId: tab.id, epoch, activation: this.activeEpochs.get(windowId) ?? 0, host, title: (tab.title ?? "").slice(0, 120), restricted, group,
       } satisfies PanelTab,
     };
   }
@@ -1177,7 +1228,12 @@ export class ExtensionHost {
 
   /** A tab started loading or navigated: requests and captures made for its previous page are stale. */
   onTabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo, tab?: chrome.tabs.Tab): void {
-    if (change.status === "loading" || change.url !== undefined) this.navEpochs.set(tabId, ++this.epochCounter);
+    if (change.status === "loading" || change.url !== undefined) {
+      this.navEpochs.set(tabId, ++this.epochCounter);
+      this.retirePage(tabId);
+    } else if (change.pinned || change.groupId !== undefined) {
+      for (const binding of this.panels) if (binding.notes?.tabId === tabId) binding.notes.pause();
+    }
     if (change.groupId !== undefined) this.onTabGroupChanged(tabId, change.groupId);
     if (change.url !== undefined || change.title !== undefined || change.status !== undefined || change.groupId !== undefined || change.pinned !== undefined) {
       this.scheduleTarget(tab?.windowId);
@@ -1186,11 +1242,13 @@ export class ExtensionHost {
 
   onTabActivated(info: { tabId: number; windowId: number }): void {
     this.activeEpochs.set(info.windowId, ++this.epochCounter);
+    this.windowPanels.get(info.windowId)?.notes?.pause();
     this.scheduleTarget(info.windowId);
   }
 
   /** A tab moved between windows; a panel page open as that tab follows it. */
   onTabAttached(tabId: number, windowId: number): void {
+    this.retirePage(tabId);
     this.navEpochs.set(tabId, ++this.epochCounter);
     for (const binding of this.panels) if (binding.ownTabId === tabId && !binding.closed) this.attachPanel(binding, windowId);
     void this.pushOverlay(tabId);
@@ -1438,9 +1496,6 @@ export async function sendToTab(tabId: number, message: WorkerToContent): Promis
   }
 }
 
-/** A screenshot that must not be attached, with the reason the panel shows. */
-class CaptureRefused extends Error {}
-
 /** A panel context from the panel page, strictly shaped, or null. */
 function parsePanelContext(value: unknown): PanelContext | null {
   if (typeof value !== "object" || value === null) return null;
@@ -1451,39 +1506,13 @@ function parsePanelContext(value: unknown): PanelContext | null {
   const title = record.title === null ? null : typeof record.title === "string" ? record.title.slice(0, 300) : undefined;
   const shareable = record.shareable === null || record.shareable === undefined ? null : typeof record.shareable === "boolean" ? record.shareable : undefined;
   if (typeof record.consoleOrigin !== "string" || !Number.isSafeInteger(record.consoleGeneration) || sourceId === undefined || threadId === undefined || title === undefined || shareable === undefined) return null;
-  return { consoleOrigin: record.consoleOrigin, consoleGeneration: record.consoleGeneration as number, sourceId, threadId, title, shareable };
+  const notes = record.notes as Record<string, unknown> | undefined;
+  const peer = id(notes?.peer);
+  const token = id(notes?.token);
+  return { consoleOrigin: record.consoleOrigin, consoleGeneration: record.consoleGeneration as number, sourceId, threadId, title, shareable,
+    ...(peer && token ? { notes: { peer, token } } : {}) };
 }
 
 function sameContext(current: PanelContext | null, expected: PanelContext): boolean {
   return current !== null && current.consoleOrigin === expected.consoleOrigin && current.shareable === expected.shareable && current.consoleGeneration === expected.consoleGeneration && current.sourceId === expected.sourceId && current.threadId === expected.threadId;
-}
-
-/**
- * Crop a visible-tab PNG to the element's crop rectangle and return it as a
- * PNG data URL. Refuses an image whose size is not the page's viewport at its
- * device pixel ratio: then it is not a picture of this page as measured.
- */
-async function cropPng(
-  capture: string,
-  crop: { x: number; y: number; width: number; height: number },
-  devicePixelRatio: number,
-  viewport: { width: number; height: number },
-): Promise<string | null> {
-  const blob = await (await fetch(capture)).blob();
-  const bitmap = await createImageBitmap(blob);
-  const scale = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
-  if (Math.abs(bitmap.width - viewport.width * scale) > 2 || Math.abs(bitmap.height - viewport.height * scale) > 2) {
-    throw new CaptureRefused("The screenshot did not match the page's size (zoom or a resize during the pick).");
-  }
-  const box = cropBox(crop, scale, bitmap);
-  if (box === undefined) return null;
-  const canvas = new OffscreenCanvas(box.width, box.height);
-  const context = canvas.getContext("2d");
-  if (context === null) return null;
-  context.drawImage(bitmap, box.x, box.y, box.width, box.height, 0, 0, box.width, box.height);
-  const png = await canvas.convertToBlob({ type: "image/png" });
-  const bytes = new Uint8Array(await png.arrayBuffer());
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  return `data:image/png;base64,${btoa(binary)}`;
 }

@@ -307,7 +307,7 @@ const idOrNull = (value: unknown): string | null | undefined =>
   value === null ? null : typeof value === "string" && /^[A-Za-z0-9._:-]{1,128}$/u.test(value) ? value : undefined;
 
 window.addEventListener("message", (event: MessageEvent) => {
-  if (event.source !== frame.contentWindow || event.origin !== consoleOrigin()) return;
+  if (row.superseded || event.source !== frame.contentWindow || event.origin !== consoleOrigin()) return;
   const data = event.data as unknown;
   if (!isRecord(data) || data.version !== 1) return;
   if (data.type === "mono-agent/ready") {
@@ -375,6 +375,7 @@ function clearResult(): void {
 let port: chrome.runtime.Port | undefined;
 
 function post(message: PanelToWorker): void {
+  if (row.superseded) return;
   try { port?.postMessage(message); } catch { /* reconnecting */ }
 }
 
@@ -383,13 +384,14 @@ async function windowOfPanel(): Promise<number | undefined> {
 }
 
 function connect(): void {
+  if (row.superseded) return;
   const next = chrome.runtime.connect({ name: SIDE_PANEL_PORT });
   port = next;
   next.onMessage.addListener((message: WorkerToPanel) => {
-    if (port !== next) return;
+    if (port !== next || row.superseded) return;
     switch (message.type) {
       case "worker.pick":
-        if (row.superseded || message.pick.target.consoleGeneration !== generation) {
+        if (message.pick.target.consoleGeneration !== generation) {
           showStatus("Not added: the panel changed", "error");
           return;
         }
@@ -411,12 +413,22 @@ function connect(): void {
         // A result belongs to the tab it was about: another tab, or the same tab after a load, starts clean.
         if (row.result !== null && (before?.tabId !== after?.tabId || before?.epoch !== after?.epoch)) clearResult();
         row.target = message.target as PanelTarget;
-        row.superseded = false;
         renderRow();
         return;
       }
       case "worker.superseded":
         row.superseded = true;
+        ready = false;
+        context = null;
+        pendingRequest = undefined;
+        row.target = null;
+        clearTimeout(resultTimer);
+        clearTimeout(queueTimer);
+        queued.length = 0;
+        for (const delivery of inFlight.values()) clearTimeout(delivery.timer);
+        inFlight.clear();
+        clearStatus();
+        pickButton.disabled = true;
         pickButton.setAttribute("aria-pressed", "false");
         renderRow();
         return;
@@ -439,15 +451,16 @@ function connect(): void {
     }
   });
   next.onDisconnect.addListener(() => {
-    if (port !== next) return;
+    if (port !== next || row.superseded) return;
     port = undefined;
+    pickButton.setAttribute("aria-pressed", "false");
     pendingRequest = undefined;
     row.target = null;
     renderRow();
     setTimeout(connect, 500);
   });
   void windowOfPanel().then((windowId) => {
-    if (port !== next || windowId === undefined) return;
+    if (port !== next || row.superseded || windowId === undefined) return;
     post({ type: "panel.hello", windowId });
     post({ type: "panel.context", context });
   });
