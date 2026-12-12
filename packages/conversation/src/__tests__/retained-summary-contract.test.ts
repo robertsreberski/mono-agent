@@ -68,7 +68,7 @@ it("reads the exact retained cut, not the current pin, only for the owning logic
     checkpoint: { status: "published", journalId: "fiction-journal", operationId: "native-first", sourceDigest: hash("coverage"),
       summaryDigest: hash(first.records[0]!.text), previewOperationId: previewTwo } })).rejects.toMatchObject({ code: "continuity_publication_mismatch" });
   await publish(f, first);
-  const redacted = "Fictional file: /Users/fictional/private-design.txt";
+  const redacted = "Fictional file: /Users/example/private-design.txt";
   await publish(f, previewPreparation("native-second", previewTwo, redacted));
   expect(preview(previewOne)).toEqual({ text: first.records[0]!.text, redacted: false });
   expect(retainContinuityText(redacted).redacted).toBe(true);

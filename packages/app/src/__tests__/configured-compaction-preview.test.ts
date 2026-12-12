@@ -38,7 +38,7 @@ it.skipIf(process.getuid === undefined)("discovers the configured preview owner 
   const trace = await registerTraceSource({ registryDir, artifactDir, sourceId, label: "Fixture source", pid: process.pid, startedAt });
   const faux = fauxProvider({ models: [{ id: "base", contextWindow: 100_000, maxTokens: 16_000 }], tokensPerSecond: 1000000 });
   const models = createModels(); models.setProvider(faux.provider);
-  const saved = "Fictional checkpoint for /Users/fictional/private-design.txt";
+  const saved = "Fictional checkpoint for /Users/example/private-design.txt";
   const bulk = "Fictional cobalt rectangle proposal. ".repeat(900);
   faux.setResponses([() => fauxAssistantMessage(bulk), () => fauxAssistantMessage(bulk),
     () => fauxAssistantMessage("Fictional confirmation."), () => fauxAssistantMessage(saved), () => fauxAssistantMessage(saved)]);
@@ -134,7 +134,7 @@ it.skipIf(process.getuid === undefined)("discovers the configured preview owner 
     const result = await preview.json() as { text: string };
     expect(result).toMatchObject({ redacted: true, tokenCountsExact: false, tokensBefore: expect.any(Number), tokensAfter: expect.any(Number) });
     expect(result.text).toContain("Fictional checkpoint for [host-path]");
-    expect(result.text).not.toContain("/Users/fictional/");
+    expect(result.text).not.toContain("/Users/example/");
     const operatorPreview = `${proof.endpoint}/v1/conversations/${encodeURIComponent(`web:${created.thread.id}`)}/compactions/${outcome.operationId}/preview`;
     expect((await fetch(operatorPreview)).status).toBe(401);
     expect((await fetch(operatorPreview, { headers: { authorization: "Bearer incorrect-fixture" } })).status).toBe(401);
