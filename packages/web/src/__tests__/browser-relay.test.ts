@@ -500,7 +500,7 @@ describe("browser relay: each agent client's own tab", () => {
   it("marks as active the tab each capability's own connections drove, never another client's", async () => {
     const h = harness();
     h.live.add(scopeA.turnId);
-    h.connectExtension();
+    const extension = h.connectExtension();
     const tool = h.relay.mint(scopeA, "tool");
     const commands = h.relay.mint(scopeA);
     if (tool.status !== "connected" || commands.status !== "connected") throw new Error("unavailable");
@@ -534,6 +534,19 @@ describe("browser relay: each agent client's own tab", () => {
     const { pages: relisted } = await agentBrowserConnect(reconnected);
     expect(relisted.map((page) => page.targetId)).toEqual([pages[0]!.targetId, second]);
     expect(await active(tool.capability)).toEqual([pages[0]!.targetId]);
+    // Both clients must rediscover the newly shared tab. Interleave the probes
+    // before either replacement connects: their preferred tabs must not cross.
+    extension.shareUserTab("thread-a", "http://127.0.0.1:4000/user-shared");
+    await settle();
+    expect((await reconnected.command("Browser.getVersion")).error?.message).toBe(SHARED_CHROME_TABS_CHANGED);
+    expect((await commandClient.command("Browser.getVersion")).error?.message).toBe(SHARED_CHROME_TABS_CHANGED);
+    const reconnect = async (capability: string) => {
+      const client = new CdpClient();
+      client.attach(h.relay.attachAgent(capability, client.link));
+      return (await agentBrowserConnect(client)).pages[0]!.targetId;
+    };
+    expect(await reconnect(tool.capability)).toBe(pages[0]!.targetId);
+    expect(await reconnect(commands.capability)).toBe(second);
     // Revoking one client's capability leaves the other's.
     h.relay.revoke(commands.capability);
     expect(commandClient.closed).toMatchObject({ code: BROWSER_CLOSE_REVOKED });

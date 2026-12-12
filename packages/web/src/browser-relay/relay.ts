@@ -314,7 +314,7 @@ export class BrowserRelay {
       drove: (targetId) => { entry.lastTarget = targetId; },
     };
     entry.links.add(tracked);
-    const handle = session.addAgent(tracked);
+    const handle = session.addAgent(tracked, entry.lastTarget);
     // Refused at the session's connection limit (and already closed).
     if (handle.closed) entry.links.delete(tracked);
     return {

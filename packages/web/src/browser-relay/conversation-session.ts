@@ -158,7 +158,6 @@ export class ConversationSession {
   private extension: ExtensionPort | undefined;
   private state: "closed" | "opening" | "open" = "closed";
   private openTimer: ReturnType<typeof setTimeout> | undefined;
-  private reconnectHint: string | undefined;
   private lastAgentActivity = -Infinity;
   private activityTimer: ReturnType<typeof setTimeout> | undefined;
   private takeoverTimer: ReturnType<typeof setTimeout> | undefined;
@@ -191,12 +190,15 @@ export class ConversationSession {
     this.options.onChange();
   }
 
-  addAgent(link: AgentLink): AgentHandle {
+  addAgent(link: AgentLink, previousTarget?: string): AgentHandle {
     if (this.agents.size >= MAX_AGENTS) {
       link.close(1013, "Too many shared Chrome connections for this conversation.");
       return { receive: () => undefined, close: () => undefined, closed: true };
     }
     const agent: AgentConnection = { link, discover: false, announced: new Set(), rediscover: false, closed: false };
+    // A replacement may connect before the old socket closes. Restore only
+    // this capability's tab, even if several clients rediscover at once.
+    if (previousTarget !== undefined && this.targets.has(previousTarget)) agent.lastTarget = previousTarget;
     this.agents.add(agent);
     if (this.extension !== undefined && this.state === "closed") this.open();
     this.options.onChange();
@@ -672,9 +674,6 @@ export class ConversationSession {
         // refusal makes it reconnect and list targets again, at a point where
         // no command is half done.
         if (agent.rediscover) {
-          // Set now, not on close: the replacement connection can list targets
-          // before this socket's close reaches the relay.
-          if (agent.lastTarget !== undefined) this.reconnectHint = agent.lastTarget;
           fail(SHARED_CHROME_TABS_CHANGED);
           return;
         }
@@ -684,7 +683,7 @@ export class ConversationSession {
         agent.discover = params.discover === true;
         reply({});
         if (agent.discover) {
-          for (const target of this.targetsFor(agent, false)) {
+          for (const target of this.targetsFor(agent)) {
             agent.announced.add(target.targetId);
             agent.link.send({ method: "Target.targetCreated", params: { targetInfo: { ...target.info, attached: false } } });
           }
@@ -698,7 +697,7 @@ export class ConversationSession {
             fail(this.extension === undefined ? SHARED_CHROME_DISCONNECTED : "Shared Chrome closed this conversation's tab group.");
             return;
           }
-          const visible = this.targetsFor(agent, true);
+          const visible = this.targetsFor(agent);
           for (const target of visible) agent.announced.add(target.targetId);
           reply({ targetInfos: visible.map((target) => ({ ...target.info, attached: false })) });
         });
@@ -772,7 +771,7 @@ export class ConversationSession {
    * user shared. With no tab of its own, nothing is listed: the agent opens
    * one, and a later reconnect lists the shared tabs behind it.
    */
-  private targetsFor(agent: AgentConnection, consumeHint: boolean): Target[] {
+  private targetsFor(agent: AgentConnection): Target[] {
     const all = [...this.targets.values()];
     const own = all.filter((target) => target.origin === "agent" || target.selected);
     const shared = all.filter((target) => !own.includes(target));
@@ -781,8 +780,7 @@ export class ConversationSession {
       if (shared.length > 0) agent.rediscover = true;
       return [];
     }
-    const hinted = this.reconnectHint === undefined ? undefined : own.find((target) => target.targetId === this.reconnectHint);
-    if (consumeHint) this.reconnectHint = undefined;
+    const hinted = own.find((target) => target.targetId === agent.lastTarget);
     const first = hinted ?? own.reduce((latest, target) => target.drivenAt > latest.drivenAt ? target : latest, own[0]!);
     return [first, ...own.filter((target) => target !== first), ...shared];
   }
