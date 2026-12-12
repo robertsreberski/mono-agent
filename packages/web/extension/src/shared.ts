@@ -286,7 +286,7 @@ export type PanelNotesRequest = { type: "panel.notes"; requestId: string } & (
     | { op: "close" }
     | { op: "pause"; grant: string }
     | { op: "cancel"; grant: string; armRequestId: string }
-    | { op: "resume"; grant: string; activation: number; context: PanelContext }
+    | { op: "resume"; grant: string; activation: number; context: PanelContext; retained: readonly number[] }
     | { op: "arm"; grant: string; screenshot: boolean }
     | { op: "remove"; grant: string; number: number }
     | { op: "validate"; grant: string }

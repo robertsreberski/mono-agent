@@ -291,6 +291,176 @@ async function contentState(page: Page): Promise<{ overlay: { owned: boolean; dr
   }
 }
 
+/** The console does not advertise notes yet. Only this fixture, running
+ * inside the actual embedded frame, offers the new context handshake.
+ * Everything from the panel entry through review uses the unpacked build. */
+async function checkNotesPanel(panel: Page, page: Page, threadId: string, shots?: string) {
+  const entry = panel.locator("#design-notes");
+  const tray = panel.locator("#notes-panel");
+  const frame = panel.frameLocator("#console");
+  const frameBody = frame.locator("body");
+  const chips = await frame.locator(".attachment-chip").count();
+  const uploads: string[] = [];
+  const onUpload = (req: { method(): string; url(): string }) => {
+    if (["POST", "PUT"].includes(req.method()) && req.url().includes("/uploads")) uploads.push(req.method());
+  };
+  panel.on("request", onUpload);
+  assert.equal(await entry.isVisible(), false);
+  await panel.setViewportSize({ width: 320, height: 720 });
+  await panel.emulateMedia({ colorScheme: "light" });
+  await frameBody.evaluate((_body, { origin, threadId }) => {
+    const post = (type: string, fields: object) => window.parent.postMessage({ version: 1, type: `mono-agent/${type}`, peer: "fixture", ...fields }, origin);
+    window.addEventListener("message", (event: any) => {
+      if (event.origin !== origin || event.source !== window.parent || event.data.type !== "mono-agent/design-notes-context") return;
+      window.fixtureContext = (visible: boolean) => post("context", { threadId, sourceId: "example", title: "Checkout layout", shareable: true,
+        chatVisible: visible, contextToken: window.crypto.randomUUID(), challenge: event.data.challenge });
+      window.fixtureContext(true);
+    });
+    post("ready", { features: ["pick-target", "pick-ack", "design-notes-v1"] });
+  }, { origin: `chrome-extension://${ID}`, threadId });
+  const button = (name: string) => tray.getByRole("button", { name, exact: true });
+  const mark = async (target: string, image: boolean) => {
+    const check = tray.getByRole("checkbox");
+    assert.equal(await check.isChecked(), false);
+    if (image) await check.check();
+    await button("Mark element").click();
+    await tray.getByText("Choose an element").waitFor();
+    await page.click(target);
+  };
+  const snapshot = async (name: string) => {
+    await tray.locator('[aria-busy="true"]').first().waitFor({ state: "hidden" });
+    assert.ok(await tray.evaluate((node: any) => {
+      const frame = document.querySelector("#console").getBoundingClientRect();
+      return document.documentElement.scrollWidth <= window.innerWidth && node.scrollWidth <= node.clientWidth
+        && node.getBoundingClientRect().bottom <= frame.top && frame.height >= 268 && frame.bottom <= window.innerHeight + 1;
+    }), `notes layout: ${name}`);
+    await until(`Send fits in ${name}`, async () => {
+      const visible = await panel.locator("#console").boundingBox();
+      return !!visible && await frame.getByRole("button", { name: "Send message", exact: true }).evaluate((node: any, bounds) => {
+        const rect = node.getBoundingClientRect();
+        return Math.abs(bounds.width - window.innerWidth) < 1 && Math.abs(bounds.height - window.innerHeight) < 1
+          && rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight;
+      }, visible);
+    }, 3000);
+    if (shots) {
+      // A background extension tab can still have the previous iframe
+      // surface composited for one frame after a theme/viewport change.
+      await panel.screenshot({ animations: "disabled" });
+      await panel.waitForTimeout(150);
+      await panel.screenshot({ path: join(shots, `synthetic-notes-${name}.png`), animations: "disabled" });
+    }
+  };
+  await entry.click();
+  await button("Mark element").waitFor();
+  await snapshot("start-320");
+  await page.evaluate(() => { document.querySelector("h1").style.width = "fit-content"; });
+  await mark("h1", true);
+  const comment = tray.getByRole("textbox");
+  await comment.fill("Align the heading with the fields below.");
+  await button("Draw").waitFor();
+  await snapshot("edit-320");
+  await button("Draw").click();
+  const canvas = tray.locator("canvas");
+  await tray.getByText("0 of 64 strokes").waitFor();
+  const box = (await canvas.boundingBox())!;
+  await panel.mouse.move(box.x + box.width * 0.1, box.y + box.height * 0.8);
+  await panel.mouse.down();
+  await panel.mouse.move(box.x + box.width * 0.56, box.y + box.height * 0.72, { steps: 12 });
+  await panel.mouse.up();
+  await tray.getByText("1 of 64 strokes").waitFor();
+  await button("Undo").click();
+  await tray.getByText("0 of 64 strokes").waitFor();
+  await canvas.focus();
+  for (const key of ["Shift+ArrowLeft", "Shift+ArrowDown", "Shift+ArrowDown", "Space", "Shift+ArrowLeft", "Shift+ArrowLeft", "Shift+ArrowLeft", "Space"]) {
+    await panel.keyboard.press(key);
+  }
+  await tray.getByText("1 of 64 strokes").waitFor();
+  await snapshot("draw-320");
+  await panel.keyboard.press("Space");
+  await panel.keyboard.press("ArrowUp");
+  await panel.keyboard.press("Escape");
+  await tray.getByText("1 of 64 strokes").waitFor();
+  await button("Done").click();
+  await mark("#buyer", true);
+  await tray.getByLabel("Comment for note 2").fill("Give the name field a clearer label.");
+  assert.equal(await button("Draw").count(), 0);
+  await snapshot("omitted-320");
+  await mark("#receipt", false);
+  await tray.getByLabel("Comment for note 3").fill("Make the receipt link easier to find.");
+  if (shots) await page.screenshot({ path: join(shots, "synthetic-notes-page.png") });
+  await button("Delete note 3").click();
+  await button("Delete").click();
+  await button("Edit note 1").click();
+  await comment.fill("Align the heading with the name field.");
+  await button("Review").click();
+  await button("Back to edit").waitFor();
+  assert.equal(await button("Add to message").isDisabled(), true);
+  const markdown = await tray.locator("pre").textContent();
+  assert.match(markdown!, /## Note 1[\s\S]*Align the heading[\s\S]*-1\.png[\s\S]*## Note 2[\s\S]*Untrusted/u);
+  assert.doesNotMatch(markdown!, /## Note 3|receipt link easier|-2\.png/u);
+  await snapshot("review-320");
+  const annotated = () => tray.locator("canvas").evaluate((node: any) => {
+    const data = node.getContext("2d").getImageData(0, 0, node.width, node.height).data;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] > 170 && data[i + 1] < 60 && data[i + 2] < 100) return true;
+    }
+    return false;
+  });
+  assert.ok(await annotated(), "review decodes the annotated PNG");
+  await tray.locator("summary").click();
+  await tray.locator("pre").evaluate((node: any) => node.scrollIntoView({ block: "start" }));
+  await snapshot("markdown-320");
+  await panel.setViewportSize({ width: 360, height: 800 });
+  await panel.emulateMedia({ colorScheme: "dark" });
+  await button("Back to edit").click();
+  await snapshot("edit-dark-360");
+  await button("Draw").click();
+  await tray.getByText("1 of 64 strokes").waitFor();
+  await snapshot("draw-dark-360");
+  await button("Undo").click();
+  await button("Cancel").click();
+  await entry.click();
+  assert.equal(await tray.isVisible(), false);
+  await entry.click();
+  await button("Resume").click();
+  await button("Review").click();
+  await button("Back to edit").waitFor();
+  await snapshot("review-dark-360");
+  assert.ok(await annotated(), "cancelled edits never replace the saved drawing");
+  await frameBody.evaluate(() => window.fixtureContext(false));
+  await tray.getByText("Notes paused").waitFor();
+  assert.equal(await tray.locator("canvas, textarea, pre").count(), 0);
+  assert.equal(await button("Resume").isDisabled(), true);
+  await snapshot("paused-dark-360");
+  await frameBody.evaluate(() => window.fixtureContext(true));
+  await button("Resume").click();
+  await button("Edit note 1").click();
+  assert.equal(await comment.inputValue(), "Align the heading with the name field.");
+  await panel.setViewportSize({ width: 320, height: 540 });
+  await snapshot("short-dark-320");
+  await tray.evaluate((node: any) => { node.scrollTop = node.scrollHeight; });
+  await snapshot("short-actions-dark-320");
+  await button("Remove image").click();
+  await button("Discard all").click();
+  await button("Discard").click();
+  await tray.waitFor({ state: "hidden" });
+  assert.equal(await frame.locator(".attachment-chip").count(), chips);
+  assert.equal(uploads.length, 0);
+  await panel.setViewportSize({ width: 360, height: 800 });
+  await entry.click();
+  await mark("h1", false);
+  await comment.fill("This mark must be cleared on navigation.");
+  await page.evaluate(() => window.history.replaceState({}, "", window.location.href));
+  await tray.getByText(/Notes cleared/).waitFor();
+  await snapshot("cleared-dark-360");
+  assert.equal(await tray.locator("textarea, canvas, pre").count(), 0);
+  await button("Dismiss").click();
+  assert.equal(uploads.length, 0);
+  panel.off("request", onUpload);
+  await page.evaluate(() => { document.querySelector("h1").style.width = ""; });
+  await panel.emulateMedia({ colorScheme: "light" });
+}
+
 /** Drive the private panel protocol from the actual extension document, not
  * the page. No test hooks in the worker, content script or shipped panel. */
 async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOrigin: string, threadId: string, agent: AgentDriver, shots?: string) {
@@ -482,7 +652,7 @@ async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOri
   });
   await page.bringToFront();
   await result(await send("validate"), "failed");
-  const resumed = await result(await send("resume", { context, ...await target() }), "open");
+  const resumed = await result(await send("resume", { context, retained: [1], ...await target() }), "open");
   await result(await send("validate"), "failed"); // no renewed authority for an old grant
   assert.equal((await result(last, "missing")).number, 1);
   grant = resumed.grant;
@@ -1208,6 +1378,9 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       restricted: { row: restrictedRow, action: restrictedAction },
       stopped: { ungrouped: ungrouped === true, agentTabKept: ownTab !== null && ownTab.groupId === layoutTab.groupId, sharedTabCount: relayAfterStop?.sharedTabCount ?? -1 },
     };
+
+    await checkNotesPanel(panel, layoutPage, shareThreadId, shots);
+    assert.equal((await findTab(`${siteUrl}/layout`))?.groupId, -1);
 
     // 7e. A fresh panel port and an explicitly grouped fixture page.
     await worker.evaluate(async ({ id, groupId }) => { await chrome.tabs.group({ tabIds: [id], groupId }); },

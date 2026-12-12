@@ -74,6 +74,16 @@ describe("isolated marks", () => {
     expect(await notes.command({ ...base, op: "resume", numbers: [4] })).toBeUndefined();
   });
 
+  it("positions each new pin before the first frame, even when tracking other pins", async () => {
+    for (const number of [1, 2]) {
+      await arm();
+      notes.mark(button);
+      await notes.command({ ...base, op: "pin", action: "mark", number });
+    }
+    const pins = [...shadow.querySelectorAll<HTMLElement>(".note-pin")];
+    expect(pins.map(pin => pin.style.transform)).toEqual(["translate(71px, 96px)", "translate(71px, 123px)"]);
+  });
+
   it("fails closed if the worker vanishes without delivering a disconnect or a fresh lease", async () => {
     await arm();
     vi.advanceTimersByTime(15_000);

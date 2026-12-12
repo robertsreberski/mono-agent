@@ -54,6 +54,19 @@ describe("private notes tray", () => {
     expect(tray.notes.at(-1)?.image).toBeNull();
   });
 
+  it("owns a bounded copy of committed strokes and releases them on image removal", () => {
+    tray.beginMark("1", true); tray.accept(result(1));
+    const line = [{ x: 0.1, y: 1 }];
+    tray.draw(1, [line]);
+    line[0]!.x = 0.5;
+    for (const bad of [[{ x: 1.01, y: 0 }], [{ x: NaN, y: 1 }], [], Array(513).fill(line[0])]) tray.draw(1, [bad]);
+    tray.draw(1, Array(65).fill(line));
+    expect(tray.notes[0]?.strokes).toEqual([[{ x: 0.1, y: 1 }]]);
+    tray.removeImage(1);
+    tray.draw(1, [line]);
+    expect(tray.notes[0]?.strokes).toEqual([]);
+  });
+
   it("hides before explicit verified resume; neither resume nor late results extend expiry", () => {
     tray.beginMark("1", true); tray.accept(result(1));
     tray.beginMark("2", true);

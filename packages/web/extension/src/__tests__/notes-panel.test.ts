@@ -1,0 +1,218 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NotesPanel } from "../notes-panel.js";
+import { NOTES_LIMITS, type NotesResult, type PanelContext, type PanelNotesRequest, type PanelTarget } from "../shared.js";
+
+const context: PanelContext = { consoleOrigin: "https://console.example.test", consoleGeneration: 1, sourceId: "example", threadId: "layout",
+  notes: { peer: "console", token: "one" }, title: "Sample page", shareable: true };
+const target: PanelTarget = { windowId: 1, relay: { connected: false, share: false }, tab: { tabId: 1, epoch: 0, activation: 3,
+  title: "Shop", host: "example.test", group: { kind: "none" }, restricted: null } };
+const base = { type: "worker.notes", session: "session" } as const;
+const sent: PanelNotesRequest[] = [];
+let control: NotesPanel;
+let entry: HTMLButtonElement;
+let region: HTMLElement;
+let expiresAt: number;
+const field = () => region.querySelector("textarea")!;
+const check = () => region.querySelector("input")!;
+const button = (text: string) => [...region.querySelectorAll("button")].find(node => node.textContent === text)!;
+function last(op: PanelNotesRequest["op"]) {
+  const request = sent.at(-1)!;
+  expect(request.op).toBe(op);
+  return request.requestId;
+}
+function start() {
+  entry.click();
+  control.receive({ ...base, requestId: last("start"), state: "open", grant: "grant", expiresAt });
+}
+function arm() {
+  button("Mark element").click();
+  const requestId = last("arm");
+  control.receive({ ...base, requestId, state: "armed" });
+  return requestId;
+}
+function marked(requestId: string, number: number): NotesResult {
+  return { ...base, requestId, number, state: "marked", pick: {
+    id: "capture", target: { consoleGeneration: 1, sourceId: "example", threadId: "layout", title: null },
+    page: { url: "https://example.test/shop", title: "", documentId: "document" }, sharedHere: false,
+    element: { selector: "<img src=never>", text: "Order", html: "<script>invalid</script>", details: null, rect: { x: 1, y: 1, width: 5, height: 5 } },
+    redactions: 1, screenshot: null, screenshotError: "Private field nearby.",
+  } };
+}
+function comment(value: string) {
+  field().value = value;
+  field().dispatchEvent(new Event("input"));
+}
+function paused() {
+  control.receive({ ...base, requestId: "start", state: "pausing" });
+  control.receive({ ...base, requestId: "start", state: "paused" });
+}
+function resume() {
+  button("Resume").click();
+  control.receive({ ...base, requestId: last("resume"), state: "open", grant: "new", expiresAt });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  expiresAt = Date.now() + NOTES_LIMITS.lifetime;
+  sent.length = 0;
+  entry = document.createElement("button");
+  region = document.createElement("section");
+  region.hidden = true;
+  document.body.replaceChildren(entry, region);
+  control = new NotesPanel(entry, region, message => sent.push(message));
+  control.update(context, target);
+});
+afterEach(() => {
+  control.invalidate();
+  vi.useRealTimers();
+});
+
+describe("panel notes controller", () => {
+  it("needs a visible chat and compatible target; opening alone never arms or shares", () => {
+    for (const change of [{ threadId: null }, { sourceId: null }, { shareable: false }]) {
+      control.update({ ...context, ...change }, target);
+      expect(entry.hidden).toBe(true);
+    }
+    for (const tab of [null, { ...target.tab!, restricted: "pinned" as const }, { ...target.tab!, group: { kind: "unconfirmed" as const } }]) {
+      control.update(context, { ...target, tab });
+      expect(entry.hidden).toBe(true);
+    }
+    control.update(context, target);
+    start();
+    expect(sent).toHaveLength(1);
+    expect(check().checked).toBe(false);
+    expect(entry.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("preserves edits on unrelated updates, keeps evidence inert and separates exact Markdown from chat", async () => {
+    start();
+    check().checked = true;
+    control.receive(marked(arm(), 2));
+    expect(sent.at(-1)).toMatchObject({ screenshot: true });
+    expect(check().checked).toBe(false);
+    const editor = field();
+    editor.focus();
+    comment("Line one\nLine two");
+    editor.selectionStart = 2;
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }));
+    control.update(context, { ...target });
+    control.receive({ ...base, state: "missing", requestId: "start", number: 2 });
+    expect(field()).toBe(editor);
+    expect(field().selectionStart).toBe(2);
+    expect(region.querySelector("img")).toBeNull();
+    button("Review").click();
+    control.receive({ ...base, requestId: last("validate"), state: "validated" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(region.querySelector("pre")).toBeNull();
+    control.receive({ ...base, requestId: last("validate"), state: "validated" });
+    const text = region.querySelector("pre")!.textContent;
+    expect(text).toContain("Line one\nLine two");
+    expect(text).toContain("Element no longer");
+    expect(text).toContain("Private field nearby.");
+    expect(region.querySelector("img,script")).toBeNull();
+    expect(button("Add to message").disabled).toBe(true);
+    button("Back to edit").click();
+    expect(field().value).toBe("Line one\nLine two");
+    expect(JSON.stringify(sent)).not.toContain("Line one");
+    button("Delete").click();
+    button("Keep note").click();
+    expect(field().value).toBe("Line one\nLine two");
+    button("Discard all").click();
+    button("Discard").click();
+    expect(region.textContent).toBe("");
+    expect(last("close")).toBeTruthy();
+  });
+
+  it("cancels the exact arm, removes a late pin, resets consent and allows retry after agent conflict", () => {
+    start();
+    check().checked = true;
+    const id = arm();
+    button("Cancel").click();
+    expect(sent.at(-1)).toMatchObject({ op: "cancel", grant: "grant", armRequestId: id });
+    const cancel = last("cancel");
+    control.receive(marked(id, 1));
+    expect(sent.at(-1)).toMatchObject({ op: "remove", number: 1 });
+    control.receive({ ...base, requestId: cancel, state: "failed", reason: "stale" });
+    control.receive({ ...base, requestId: last("remove"), state: "removed", number: 1 });
+    expect(check().checked).toBe(false);
+    expect(field()).toBeNull();
+    button("Mark element").click();
+    control.receive({ ...base, requestId: last("arm"), state: "failed", reason: "agent" });
+    expect(region.textContent).toContain("agent is using this tab");
+    control.receive(marked(arm(), 2));
+    expect(field().getAttribute("aria-label")).toContain("2");
+  });
+
+  it("keeps earlier work if Cancel races a refused arm, and can exit discard while paused", () => {
+    start();
+    control.receive(marked(arm(), 1));
+    comment("Keep this edit");
+    button("Mark element").click();
+    const requestId = last("arm");
+    button("Cancel").click();
+    const cancel = last("cancel");
+    control.receive({ ...base, requestId, state: "failed", reason: "agent" });
+    control.receive({ ...base, requestId: cancel, state: "failed", reason: "stale" });
+    expect(field().value).toBe("Keep this edit");
+    paused();
+    button("Discard all").click();
+    button("Keep notes").click();
+    expect(field()).toBeNull();
+    resume();
+    expect(field().value).toBe("Keep this edit");
+  });
+
+  it("hides before the worker ACK, fences stale controls and sheds a pin racing a chat switch", () => {
+    start();
+    control.receive(marked(arm(), 1));
+    comment("Keep this edit");
+    const id = arm();
+    const stale = button("Cancel");
+    control.update({ ...context, threadId: "other" }, target);
+    stale.click();
+    last("pause");
+    expect(region.querySelector("textarea")).toBeNull();
+    expect(region.textContent).not.toContain("example.test");
+    control.receive(marked(id, 2));
+    paused();
+    expect(button("Resume").disabled).toBe(true);
+    control.update({ ...context, notes: { peer: "console", token: "new-selection" } }, target);
+    expect(field()).toBeNull();
+    resume();
+    expect(sent.at(-1)).toMatchObject({ retained: [1], grant: "grant", context: { notes: { token: "new-selection" } } });
+    expect(field().value).toBe("Keep this edit");
+    arm();
+    expect(sent.at(-1)).toMatchObject({ grant: "new" });
+  });
+
+  it("collapsing an outstanding start pauses its eventual grant and requires explicit Resume", () => {
+    entry.click();
+    const requestId = last("start");
+    entry.click();
+    control.receive({ ...base, requestId, state: "open", grant: "grant", expiresAt });
+    last("pause");
+    paused();
+    expect(region.hidden).toBe(true);
+    entry.click();
+    resume();
+    expect(check().checked).toBe(false);
+  });
+
+  it.each(["expire", "invalidate", "pause"])("never recreates a pending review after %s", async event => {
+    start();
+    control.receive(marked(arm(), 1));
+    comment("Private draft");
+    const old = field();
+    button("Review").click();
+    control.receive({ ...base, requestId: last("validate"), state: "validated" });
+    if (event === "expire") vi.advanceTimersByTime(NOTES_LIMITS.lifetime);
+    else if (event === "invalidate") control.invalidate();
+    else paused();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(region.querySelector("pre, textarea, canvas")).toBeNull();
+    expect(old.value).toBe("");
+    expect(region.textContent).not.toContain("Private draft");
+    if (event !== "pause") last("close");
+  });
+});

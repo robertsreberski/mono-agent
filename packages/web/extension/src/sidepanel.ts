@@ -10,6 +10,8 @@
  * confirmed. Consoles without pick targeting must be updated before they
  * can receive picks.
  */
+import { DESIGN_NOTES_FEATURE } from "../../src/browser-design-notes.js";
+import { NotesPanel } from "./notes-panel.js";
 import { tabRowView, type TabRowState } from "./panel-model.js";
 import {
   CONSOLE_READY_TIMEOUT_MS, DEFAULT_CONSOLE_URL, normalizeConsoleUrl, SIDE_PANEL_PORT, STORAGE_CONSOLE_URL,
@@ -40,6 +42,9 @@ const tabText = document.querySelector<HTMLElement>("#tab-text")!;
 const tabSwatch = document.querySelector<HTMLElement>("#tab-swatch")!;
 const tabAction = document.querySelector<HTMLButtonElement>("#tab-action")!;
 
+const notes = new NotesPanel(document.querySelector<HTMLButtonElement>("#design-notes")!, document.querySelector("#notes-panel")!, post);
+let notesPeer: string | undefined;
+let challenge: string | undefined;
 let consoleUrl = DEFAULT_CONSOLE_URL;
 let ready = false;
 /** Counts console documents: each `mono-agent/ready` starts a new one. */
@@ -123,6 +128,8 @@ function renderRow(): void {
 }
 
 function load(): void {
+  notesPeer = challenge = undefined;
+  notes.invalidate();
   ready = false;
   setContext(null);
   fallback.hidden = true;
@@ -138,6 +145,7 @@ function load(): void {
 function setContext(next: PanelContext | null): void {
   context = next;
   post({ type: "panel.context", context });
+  notes.update(context, row.target);
   renderRow();
 }
 
@@ -306,6 +314,24 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const idOrNull = (value: unknown): string | null | undefined =>
   value === null ? null : typeof value === "string" && /^[A-Za-z0-9._:-]{1,128}$/u.test(value) ? value : undefined;
 
+// The iframe WindowProxy survives navigation. Bind a ready document to
+// the current load, even if its first ready arrived before the load event.
+function challengePeer(): void {
+  if (!notesPeer || row.superseded) return;
+  challenge = crypto.randomUUID();
+  frame.contentWindow?.postMessage({ type: "mono-agent/design-notes-context", version: 1, peer: notesPeer, challenge }, consoleOrigin());
+}
+frame.addEventListener("load", () => {
+  if (!notesPeer) return;
+  notes.invalidate();
+  if (context?.notes) {
+    const { notes: _old, ...base } = context;
+    setContext(base);
+  }
+  challengePeer();
+});
+window.addEventListener("pagehide", () => notes.invalidate());
+
 window.addEventListener("message", (event: MessageEvent) => {
   if (row.superseded || event.source !== frame.contentWindow || event.origin !== consoleOrigin()) return;
   const data = event.data as unknown;
@@ -315,18 +341,28 @@ window.addEventListener("message", (event: MessageEvent) => {
     generation += 1;
     fallback.hidden = true;
     consoleFeatures = new Set(Array.isArray(data.features) ? data.features.filter((item): item is string => typeof item === "string").slice(0, 16) : []);
+    notes.invalidate();
+    notesPeer = consoleFeatures.has(DESIGN_NOTES_FEATURE) ? idOrNull(data.peer) ?? undefined : undefined;
+    challenge = undefined;
+    challengePeer();
     for (const [id] of [...inFlight]) uncertain(id, "The console reloaded.");
     setContext(null);
     // Even legacy consoles send context *after* ready. Never flush against null.
     return;
   }
   if (data.type === "mono-agent/context") {
+    if (notesPeer && (data.peer !== notesPeer || !challenge || data.challenge !== challenge)) return;
     const threadId = idOrNull(data.threadId);
     const sourceId = data.sourceId === null ? null : typeof data.sourceId === "string" && data.sourceId.length > 0 && data.sourceId.length <= 256 ? data.sourceId : undefined;
     const title = data.title === null ? null : typeof data.title === "string" ? data.title.slice(0, 300) : undefined;
-    if (!ready || threadId === undefined || sourceId === undefined || title === undefined) return;
+    if (!ready || threadId === undefined || sourceId === undefined || title === undefined) {
+      if (notesPeer) setContext(null);
+      return;
+    }
     const shareable = typeof data.shareable === "boolean" ? data.shareable : null;
-    setContext({ consoleOrigin: consoleOrigin(), consoleGeneration: generation, sourceId, threadId, title, shareable });
+    const token = idOrNull(data.contextToken);
+    setContext({ consoleOrigin: consoleOrigin(), consoleGeneration: generation, sourceId, threadId, title, shareable,
+      ...(notesPeer && token && data.chatVisible === true ? { notes: { peer: notesPeer, token } } : {}) });
     if (row.result !== null) clearResult();
     flushQueue();
     return;
@@ -390,6 +426,9 @@ function connect(): void {
   next.onMessage.addListener((message: WorkerToPanel) => {
     if (port !== next || row.superseded) return;
     switch (message.type) {
+      case "worker.notes":
+        notes.receive(message);
+        return;
       case "worker.pick":
         if (message.pick.target.consoleGeneration !== generation) {
           showStatus("Not added: the panel changed", "error");
@@ -413,11 +452,13 @@ function connect(): void {
         // A result belongs to the tab it was about: another tab, or the same tab after a load, starts clean.
         if (row.result !== null && (before?.tabId !== after?.tabId || before?.epoch !== after?.epoch)) clearResult();
         row.target = message.target as PanelTarget;
+        notes.update(context, row.target);
         renderRow();
         return;
       }
       case "worker.superseded":
         row.superseded = true;
+        notes.invalidate();
         ready = false;
         context = null;
         pendingRequest = undefined;
@@ -453,6 +494,7 @@ function connect(): void {
   next.onDisconnect.addListener(() => {
     if (port !== next || row.superseded) return;
     port = undefined;
+    notes.invalidate();
     pickButton.setAttribute("aria-pressed", "false");
     pendingRequest = undefined;
     row.target = null;

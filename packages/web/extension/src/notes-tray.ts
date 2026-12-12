@@ -1,6 +1,9 @@
 import { NOTES_LIMITS, type NotesResult, type PanelPick } from "./shared.js";
 
+export interface Point { readonly x: number; readonly y: number }
+export type Stroke = readonly Point[];
 export interface DesignNote {
+  readonly strokes: readonly Stroke[];
   readonly number: number;
   readonly evidence: Omit<PanelPick, "screenshot">;
   readonly image: Blob | null;
@@ -39,6 +42,10 @@ export class NotesTray {
     return this.active() ? this.items : [];
   }
 
+  /** Only numbers cross back to the worker, to shed late pins that never
+   * reached this tray before pause. No access to hidden content. */
+  retained(): number[] { return this.items.map(item => item.number); }
+
   private expire(): void {
     if (this.phase === "closed") return;
     this.close();
@@ -74,14 +81,14 @@ export class NotesTray {
 
   accept(result: Extract<NotesResult, { state: "marked" }>): boolean {
     if (!this.active() || result.session !== this.session || !this.arm || this.arm.id !== result.requestId
-      || !Number.isSafeInteger(result.number) || result.number <= this.highWater) return false;
+      || this.items.length >= NOTES_LIMITS.count || !Number.isSafeInteger(result.number) || result.number <= this.highWater) return false;
     const { screenshot, ...evidence } = result.pick;
     const remaining = NOTES_LIMITS.images - this.items.reduce((sum, item) => sum + (item.image?.size ?? 0), 0);
     const image = this.arm.screenshot && screenshot && !evidence.screenshotError ? decodeCrop(screenshot, remaining) : null;
     const screenshotError = image ? null : evidence.screenshotError ?? "The image was not included or exceeded the tray limit.";
     this.cancel();
     this.highWater = result.number;
-    this.items = [...this.items, { number: result.number, evidence: { ...evidence, screenshotError }, image, missing: false, comment: "" }];
+    this.items = [...this.items, { number: result.number, evidence: { ...evidence, screenshotError }, image, missing: false, comment: "", strokes: [] }];
     return true;
   }
 
@@ -89,12 +96,17 @@ export class NotesTray {
     if (!this.active() || comment.length > NOTES_LIMITS.comment || comment.includes("\0")) return;
     this.items = this.items.map(item => item.number === number ? { ...item, comment } : item);
   }
+  draw(number: number, strokes: readonly Stroke[]): void {
+    if (!this.active() || strokes.length > NOTES_LIMITS.strokes || strokes.some(stroke => !stroke.length || stroke.length > NOTES_LIMITS.points
+      || stroke.some(({ x, y }) => !(x >= 0 && x <= 1 && y >= 0 && y <= 1)))) return;
+    this.items = this.items.map(item => item.number === number && item.image ? { ...item, strokes: structuredClone(strokes) } : item);
+  }
   missing(number: number): void {
     this.items = this.items.map(item => item.number === number ? { ...item, missing: true } : item);
   }
   removeImage(number: number): void {
     if (this.active()) this.items = this.items.map(item => item.number === number ? {
-      ...item, image: null, evidence: { ...item.evidence, screenshotError: "Image removed." },
+      ...item, image: null, strokes: [], evidence: { ...item.evidence, screenshotError: "Image removed." },
     } : item);
   }
   remove(number: number): void {

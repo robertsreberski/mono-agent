@@ -253,7 +253,9 @@ export class PageNotes {
   }
 
   private track(): void {
-    if (this.frame || !this.pins.size) return;
+    // Place every new or resumed badge before it can paint. Waiting for
+    // the throttled reflow loop briefly showed new pins at the origin.
+    cancelAnimationFrame(this.frame);
     let last = -Infinity;
     const update = (now: number) => {
       this.frame = 0;
@@ -279,6 +281,6 @@ export class PageNotes {
         badge.style.transform = `translate(${x}px, ${y}px)`;
       }
     };
-    this.frame = requestAnimationFrame(update);
+    update(performance.now());
   }
 }

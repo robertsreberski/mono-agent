@@ -235,6 +235,16 @@ export class NotesLease {
       if (this.phase !== "paused" || message.grant !== this.grant || message.activation !== this.owner.activation()
         || !this.matches(context) || !context?.notes || !this.matches(message.context)
         || context.notes.token !== message.context?.notes?.token) return fail("context");
+      // A completed pin can race panel-side concealment. Drop anchors
+      // absent from the paused tray before restoring the overlay. Never
+      // allow the panel to mint a number or retarget an existing pin.
+      if (!Array.isArray(message.retained) || message.retained.length > NOTES_LIMITS.count
+        || message.retained.some(number => !this.anchors.has(number))) return fail("stale");
+      for (const number of this.anchors) {
+        if (message.retained.includes(number)) continue;
+        this.anchors.delete(number);
+        this.missing.delete(number);
+      }
       this.activation = message.activation;
       this.token = context.notes.token;
       this.phase = "opening";
@@ -243,6 +253,9 @@ export class NotesLease {
     const revision = this.revision;
     if (message.grant !== this.grant) return fail("stale");
     if (message.op === "pause" && this.phase === "cancelling") return this.pause();
+    // Quick Pick and the explicit Cancel control may request the same
+    // reset. Its original ACK remains authoritative for both.
+    if (message.op === "cancel" && this.phase === "cancelling" && this.armed?.requestId === message.armRequestId) return;
     if (this.phase !== "active" || !this.current(revision)) return fail("stale");
     if (message.op === "pause") return this.pause();
     if (message.op === "cancel") {

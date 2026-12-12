@@ -173,8 +173,8 @@ describe("document-bound marks", () => {
     mark(); await vi.advanceTimersByTimeAsync(60);
     expect(marked()).toEqual([]);
     expect((await request("validate"))?.state).toBe("failed");
-    expect((await request("resume", { context, activation: 0 }))?.state).toBe("failed");
-    const resume = await request("resume", { context, activation: 2 });
+    expect((await request("resume", { context, retained: [], activation: 0 }))?.state).toBe("failed");
+    const resume = await request("resume", { context, retained: [], activation: 2 });
     expect(resume?.state).toBe("open");
     grant = String(resume?.grant);
     expect((await request("validate", { grant: old }))?.state).toBe("failed");
@@ -251,7 +251,7 @@ describe("lease reset barriers", () => {
     expect(page.disconnected).toBe(false);
     mark();
     expect((await request("arm"))?.state).toBe("failed");
-    expect((await request("resume", { context, activation: 0 }))?.state).toBe("failed");
+    expect((await request("resume", { context, retained: [], activation: 0 }))?.state).toBe("failed");
     await vi.advanceTimersByTimeAsync(1_501);
     expect(page.disconnected).toBe(true);
     release(true);
@@ -259,6 +259,19 @@ describe("lease reset barriers", () => {
     expect(panel.last("worker.notes")).toMatchObject({ state: "closed", reason: "page" });
     expect(marked()).toEqual([]);
     expect(capture).not.toHaveBeenCalled();
+  });
+
+  it("Quick Pick and panel cancellation wait for the same document reset", async () => {
+    await start();
+    const arm = await request("arm");
+    const release = stall("cancel");
+    panel.send({ type: "panel.pick-toggle", on: true });
+    await request("cancel", { armRequestId: arm!.requestId });
+    expect(panel.last("worker.notes")?.state).toBe("armed");
+    expect(commands.filter(command => command.op === "cancel")).toHaveLength(1);
+    release(true); await flush();
+    expect(panel.last("worker.notes")).toMatchObject({ state: "cancelled", requestId: arm!.requestId });
+    expect(host.pickState(1).toggle).toBe(true);
   });
 
   it("a confirmed pause can supersede an unacknowledged cancel without affecting a new grant", async () => {
@@ -269,7 +282,7 @@ describe("lease reset barriers", () => {
     await request("cancel", { armRequestId: first!.requestId });
     await request("pause");
     expect(panel.last("worker.notes")?.state).toBe("paused");
-    grant = String((await request("resume", { context, activation: 0 }))?.grant);
+    grant = String((await request("resume", { context, retained: [], activation: 0 }))?.grant);
     expect(grant).not.toBe(old);
     panel.send({ type: "panel.pick-toggle", on: true });
     expect(await request("arm", { grant: old })).toMatchObject({ state: "failed", reason: "stale" });
@@ -288,6 +301,21 @@ describe("lease reset barriers", () => {
     mark();
     await flush();
     expect(marked()).toHaveLength(1);
+  });
+
+  it("drops a late successful pin absent from the paused tray and never creates anchors on resume", async () => {
+    await start();
+    for (let i = 0; i < NOTES_LIMITS.count; i++) {
+      await request("arm"); mark(); await flush();
+    }
+    await request("pause");
+    expect((await request("resume", { context, activation: 0, retained: [99] }))?.state).toBe("failed");
+    const retained = [1, 2, 3, 4, 5, 6, 7];
+    grant = String((await request("resume", { context, activation: 0, retained }))?.grant);
+    expect(commands.at(-1)).toMatchObject({ op: "resume", numbers: retained });
+    expect((await request("arm"))?.state).toBe("armed");
+    mark(); await flush();
+    expect(marked().at(-1)?.number).toBe(9);
   });
 
   it("orders a disappearance before pin acknowledgement after the mark, and reconciles missing pins on resume", async () => {
@@ -310,7 +338,7 @@ describe("lease reset barriers", () => {
     expect(panel.last("worker.notes")?.state).toBe("paused");
     panel.send({ type: "panel.context", context });
     replies.set("resume", () => ({ url: site, numbers: [4] })); // lost notification for 3
-    await request("resume", { context, activation: 0 });
+    await request("resume", { context, retained: [2, 3, 4], activation: 0 });
     expect(panel.messages("worker.notes").slice(-3)).toMatchObject([
       { state: "open" }, { state: "missing", number: 2 }, { state: "missing", number: 3 },
     ]);
