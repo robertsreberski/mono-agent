@@ -614,7 +614,19 @@ flag or non-TTY invocation remains scaffold-only and never starts a process.
 ### Managed skills and documentation companion
 
 Every scaffold selects the versioned `mono-agent-memory` skill from `./skills`
-with index disclosure. `ReadSkill` remains separate from action-tool policy.
+with index disclosure. The selected memory body is inlined. Bundle `2.1.0`
+adds `mono-agent-browser` **unselected**: the skill index and `ReadSkill`
+name list grow by one entry. Choosing a browser does not inline a workflow;
+reading it does not confer browser access. A retired selector forces full
+disclosure for the harness and console picker until removed. Full disclosure
+or denied `ReadSkill` leaves unselected instructions unavailable.
+
+Existing folders do not acquire a skill or permissions on binary upgrade.
+Review `mono-agent install-skill --project --check` in the agent folder before
+explicitly updating. The project updater leaves custom roots and selections
+alone and keeps the original `2.0.0` memory bytes. Update an incomplete
+managed bundle before rerunning init: init cannot replace its manifest.
+
 `mono-agent install-skill --project --check|--update` reports version/hash drift
 and refreshes only unchanged managed copies with backups; a canonical owner-only
 non-symlink parent chain, per-project owner lock, and compare-and-swap activation
@@ -1353,6 +1365,11 @@ environment and the agent's sandbox. There is no unsafe host fallback. The
 five-second check admits one probe at a time; the slot stays occupied through
 cleanup. It does not install software, grant browser access or launch Chrome.
 See [private CLI setup](https://docs.mono-agent.dev/observability/chrome-extension/).
+
+In web chat choose **+ → Use Chrome**, then ask in ordinary language. The
+verified side panel starts selected. Share an existing tab separately; use
+**+ → Browser options** for isolated mode. Neither skill installation nor
+the `$mono-agent-browser` reference is required for the typed tool.
 
 A diagnostic is not permission. This agent ignores legacy automatic schema-1
 browser hints. Without the new [operator dispatch](../channel-operator/README.md)

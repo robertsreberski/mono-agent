@@ -1,5 +1,5 @@
-import { join } from "node:path";
-import { writeFile, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { mkdir, writeFile, rm } from "node:fs/promises";
 import { afterEach, beforeEach } from "vitest";
 import { failClosedSandboxPolicy, protectSandboxRoots } from "@mono-agent/turn/host/sandbox";
 import { accepted, browserRequest, scope } from "./browser-dispatch-fixture.js";
@@ -7,7 +7,8 @@ import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { browserTurnOperator } from "../channels/browser-intent.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { ConversationHarnessRuntimeOptionsInput } from "@mono-agent/conversation";
+import { managedProjectSkillFiles } from "../skills/project-skills.js";
+import { createConversationHarness, type ConversationHarnessRuntimeOptionsInput } from "@mono-agent/conversation";
 import type { SandboxPolicy } from "@mono-agent/turn/host/types";
 import type { WebSharedBrowserConnection } from "@mono-agent/web";
 import { describe, expect, it, vi } from "vitest";
@@ -132,6 +133,57 @@ describe("shared Chrome turn wiring", () => {
     await bound.cleanup?.();
     expect(connection.revoke).toHaveBeenCalledTimes(1);
     expect(toolConnection.revoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds only an index entry across off, shared, isolated and off turns, never the workflow or a lasting grant", async () => {
+    const identityPath = join(workspace, "IDENTITY.md");
+    const skillsRoot = join(workspace, "skills");
+    await writeFile(identityPath, "Example agent.");
+    const files = managedProjectSkillFiles();
+    const install = async (name: string) => {
+      const skill = files.find(item => item.path === `skills/${name}/SKILL.md`)!;
+      const path = join(workspace, skill.path);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, skill.contents);
+    };
+    await install("mono-agent-memory");
+    const { createClient } = grants();
+    const extension = createSharedBrowserRuntimeExtension({ ...options(), createClient });
+    const calls: { prompt: string; envelope: string; names: string[]; tools: string[]; environment: boolean }[] = [];
+    const harness = createConversationHarness({
+      identityPath, skillsRoot, selectedSkills: ["mono-agent-memory"], skillDisclosure: "index",
+      model: { provider: "openai-codex", model: "example", reference: "openai-codex:example" },
+      toolPolicy: allowAll, runtimeOptionsForRequest: extension,
+      runtime: { async run(prompt, runtimeOptions) {
+        const tools = runtimeOptions.mcpServers?.[SHARED_BROWSER_MCP_SERVER_NAME]
+          ? await withTools({ runtimeOptions }, async client => (await client.listTools()).tools.map(tool => tool.name)) : [];
+        calls.push({ prompt, envelope: String(runtimeOptions.messages.at(-1)?.content), tools,
+          names: (runtimeOptions.skills as { name: string }[]).map(item => item.name),
+          environment: Boolean(runtimeOptions.toolEnvironment?.values?.AGENT_BROWSER_CDP) });
+        return { text: "ok" };
+      } },
+    });
+    const plain = (userMessage: string) => harness.run({ conversationId: `web:${scope.threadId}`, userMessage, abortSignal: new AbortController().signal });
+    await plain("Hello"); // Existing memory-only agent.
+    await install("mono-agent-browser");
+    await plain("Use Chrome $mono-agent-browser");
+    expect(createClient).not.toHaveBeenCalled();
+    for (const mode of ["shared", "isolated"] as const) {
+      const input = browserRequest(mode);
+      await accepted(input, () => harness.run(input.request), mode);
+    }
+    await plain("Thanks");
+    expect(calls.map(call => call.tools)).toEqual([[], [], ["Browser", "BrowserStatus", "BrowserHandoff"], ["Browser"], []]);
+    expect(calls.map(call => call.environment)).toEqual([false, false, true, false, false]);
+    expect(calls.map(call => call.envelope.includes('"Browser":{"available":true}'))).toEqual([false, false, true, true, false]);
+    expect(calls[0]!.names).toEqual(["mono-agent-memory"]);
+    for (const { prompt, names, envelope } of calls.slice(1)) {
+      expect(names).toContain("mono-agent-browser");
+      expect(prompt).toContain("# Configure memory");
+      expect(prompt.replace(/^- \*\*mono-agent-browser\*\* — [^\n]+\n/mu, "")).toBe(calls[0]!.prompt);
+      expect(prompt.length - calls[0]!.prompt.length).toBeLessThan(120);
+      expect(prompt + envelope).not.toMatch(/tab_select|Working with a browser|AGENT_BROWSER_CDP|127\.0\.0\.1/u);
+    }
   });
 
   it("ends a waiting handoff with the turn", async () => {

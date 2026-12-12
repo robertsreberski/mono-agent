@@ -83,7 +83,7 @@ import {
   processJobsProtectionPolicyRoots,
   registerProcessJobsRoot,
 } from "../process-jobs/process-jobs-root-registry.js";
-import { activeProjectSkillSelections, isRetiredProjectSkillName } from "../skills/project-skills.js";
+import { effectiveProjectSkills } from "../skills/project-skills.js";
 
 import type {
   ConfiguredAgentInternalHooks,
@@ -439,19 +439,7 @@ async function createConfiguredConversationHarnessInternal(
     ...(config.context.soulPath === undefined ? {} : { soulPath: config.context.soulPath }),
     ...(config.context.skillsRoot === undefined ? {} : { skillsRoot: config.context.skillsRoot }),
     ...(config.context.skillMaxBytes === undefined ? {} : { skillMaxBytes: config.context.skillMaxBytes }),
-    ...(config.context.skillDisclosure === undefined
-      ? {}
-      : {
-          // Index disclosure inventories every installed skill, not only selected
-          // ones. Until the explicit updater retires the legacy file, fall back
-          // to selected-body loading so that stale configure instructions cannot
-          // re-enter through ReadSkill.
-          skillDisclosure: config.context.skillDisclosure === "index"
-            && config.context.selectedSkills.some(isRetiredProjectSkillName)
-            ? "full"
-            : config.context.skillDisclosure,
-        }),
-    selectedSkills: activeProjectSkillSelections(config.context.selectedSkills),
+    ...effectiveProjectSkills(config.context),
     runtime,
     model,
     cwd: config.runtime.workspace,

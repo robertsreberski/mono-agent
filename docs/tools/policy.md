@@ -191,8 +191,10 @@ for label limits, persistence, and unsupported-destination behavior.
 `Browser`, `BrowserStatus` and `BrowserHandoff` are app-owned, request-scoped
 tools. Only an independently confirmed owner turn in the web console can
 receive them. An extension connection, a successful prerequisite check, or a
-legacy console hint is not permission. Cron, webhook and channel turns never
-receive them.
+legacy console hint is not permission. Neither reading `mono-agent-browser`
+nor naming the skill grants a tool. Choose **+ → Use Chrome** in web chat or
+select an isolated browser in **Browser options**. Cron, webhook and channel
+turns never receive these tools.
 
 - `Browser({ action, … })` uses a web browser, one typed action per call
   (`open`, `snapshot`, `click`, `fill`, `select`, `press`, `tabs`, …). By

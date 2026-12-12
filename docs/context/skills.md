@@ -28,9 +28,9 @@ For each entry `name` in `selectedSkills`, mono-agent reads `<skillsRoot>/<name>
 | Key | Purpose | Default | Env var |
 | --- | --- | --- | --- |
 | `context.skillsRoot` | Directory that contains one subdirectory per skill | — | — |
-| `context.selectedSkills` | Exact skill names to load (each `<root>/<name>/SKILL.md`) | `[]` at loader level; init selects the two project skills | — |
+| `context.selectedSkills` | Exact skill names to load (each `<root>/<name>/SKILL.md`) | `[]` at loader level; init selects only `mono-agent-memory` | — |
 | `context.skillMaxBytes` | Per-skill instruction byte cap | `48000` | — |
-| `context.skillDisclosure` | `index` exposes names plus `ReadSkill`; `full` inlines every selected body | `full`; generated agents use `index` | `MONO_AGENT_SKILL_DISCLOSURE` |
+| `context.skillDisclosure` | Both inline selected bodies; `index` also enables `ReadSkill` | `full`; generated agents use `index` | `MONO_AGENT_SKILL_DISCLOSURE` |
 
 Set `context.selectedSkills` to a JSON array of exact skill names, for example `["research", "incident-response"]`.
 
@@ -38,11 +38,25 @@ The folder convention is part of the standard [agent folder layout](/config/fold
 
 ## Skills generated with every agent
 
-`mono-agent init` creates and selects one versioned project-local skill:
+`mono-agent init` creates two versioned project-local skills and selects only memory:
 
 - `mono-agent-memory` explains the built-in memory tiers, prerequisites, and cost/quality tradeoffs. Configuration changes are made by editing `mono-agent.config.json` or `IDENTITY.md`, then running `validate` and restarting.
+- `mono-agent-browser` explains shared tabs, isolated sessions and human handoffs. It is installed **unselected**. In the console choose [**+ → Use Chrome**](/observability/chrome-extension/#choose-a-browser-for-your-message) and ask normally. `$mono-agent-browser` requests the instructions, not access. Neither the file nor the token is required to use browser tools.
 
-Generated agents use `skillDisclosure: "index"`, so their names/descriptions enter the prompt while the bodies load on demand through `ReadSkill`. `ReadSkill` is shown separately from action-tool allowlists because disabling file/shell/web actions does not disable skill disclosure.
+Generated agents use `skillDisclosure: "index"`. The selected memory body
+is inlined. Browser guidance costs one index line (name and short description)
+and one `ReadSkill` name, not a workflow in each prompt. The model may request
+the body as needed. Selecting Chrome does not load it automatically. Full
+disclosure or denied `ReadSkill` can still show an index description but
+cannot load the unselected body. Disabling file, shell or web actions does
+not itself disable skill disclosure.
+
+Bundle `2.1.0` adds the browser skill without changing memory's `2.0.0`
+contents. Upgrading binaries alone doesn't change an existing agent. Check
+managed drift in its folder and review before explicitly updating as shown
+below. Do this before rerunning init against an older incomplete bundle.
+The project updater does not edit your selections, custom skill roots, tool
+policy or executable setup. A missing unselected skill isn't a startup error.
 
 Bundle version `2.0.0` retires the former `mono-agent-configure` skill. A stale
 selector is reported as nonfatal `waiting` and ignored at startup; unrelated

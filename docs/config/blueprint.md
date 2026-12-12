@@ -165,7 +165,7 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
     "skillsRoot": "./skills",
     "selectedSkills": ["research"],        // exact names; no auto-selection
     "skillMaxBytes": 48000,                // per-skill byte cap (256-1,000,000)
-    "skillDisclosure": "index"             // index = disclose on demand; full = inline selected skill bodies
+    "skillDisclosure": "index"             // both inline selected bodies; index also enables on-demand reads
   },
 
   // Memory strategy. Omit the section for no memory.

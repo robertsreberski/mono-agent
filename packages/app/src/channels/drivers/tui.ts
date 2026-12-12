@@ -35,6 +35,7 @@ import { processBuildIdentity } from "../../provenance/build-identity.js";
 import { appPackageVersion } from "../../host/package-version.js";
 import { buildProviderModelCatalog, type ProviderModelCatalog } from "../../providers/provider-model-catalog.js";
 import { configuredRuntimeModels } from "../../composition/runtime-routes.js";
+import { effectiveProjectSkills } from "../../skills/project-skills.js";
 import { createSkillRegistryMonitor, MAX_SKILL_REGISTRY_BYTES } from "../../skills/skill-registry.js";
 import type { CronOperatorRegistry } from "../../cron/cron-operator-service.js";
 
@@ -355,10 +356,7 @@ export function createTuiChannelDriver(
         ...(input.coreConfig.context.skillsRoot === undefined
           ? {}
           : { skillsRoot: input.coreConfig.context.skillsRoot }),
-        selectedSkills: input.coreConfig.context.selectedSkills,
-        ...(input.coreConfig.context.skillDisclosure === undefined
-          ? {}
-          : { skillDisclosure: input.coreConfig.context.skillDisclosure }),
+        ...effectiveProjectSkills(input.coreConfig.context),
         disallowedTools: input.coreConfig.tools.disallowedTools,
         ...(input.logger === undefined ? {} : { logger: input.logger }),
       });

@@ -2,8 +2,12 @@
 
 ## Unreleased
 
-- If a message may already have arrived, the web console checks its receipt
-  before sending another draft, even after reload. **Close if unsent** blocks
+- Add `mono-agent-browser` to new agents as an on-demand skill, not a
+  selected prompt or permission. For existing managed skills, review
+  `mono-agent install-skill --project --check` before using `--update`.
+
+- Check unconfirmed web sends before accepting a new draft, even after
+  reload. **Close if unsent** blocks
   a delayed request without stopping one already accepted. Recorded retries
   keep their original message and browser choice when an agent restarts.
 
@@ -11,9 +15,8 @@
   Remove the Chrome indicator to chat without browser tools.
   Chrome is on by default in the side panel. **Browser options** shows
   shared tab counts and offers an isolated browser without your logins.
-  The conversation title now shows
-  only driving and handoffs. Failed picks no longer put duplicate upload
-  notices over Send.
+  The conversation title now shows only driving and handoffs. Failed
+  picks no longer put duplicate upload notices over Send.
 
 - Keep browser requests separate from ordinary follow-ups. A queued browser
   request needs its original connection; after a console restart, send it

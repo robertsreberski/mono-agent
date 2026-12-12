@@ -263,6 +263,18 @@ minutes.
 **Boundary:** local SearXNG and Ollama search are private infrastructure, not offline indexes; they contact public services and WebFetch contacts result sites. Hosted Ollama credentials are bound to the exact official origin. `localhost` permits a local companion but blocks public fetches. Rendering does not bypass authentication or access challenges.
 **Smoke:** ask for one broad query and one official-page fetch; require canonical ranked URLs, request-budget metadata, untrusted-content boundaries, bounded timing metadata without query/URL leakage, and no duplicate network work for an identical call in the run. The researcher must not sleep or retry after a cooldown.
 
+### Interactive Chrome in web chat
+
+For signed-in tabs use **+ → Use Chrome** in the web console (on by default
+in the verified extension panel). Sharing a tab is a separate gesture. Use
+**Browser options** for explicit isolated mode; never switch on failure.
+WebFetch rendering is independent. Check the selected agent and the extension
+separately in Chrome settings. Browser requires explicit policy permission
+and Bash or Exec; do not broaden access to work around a failed check.
+`mono-agent-browser` is guidance, not a grant. New agents install it unselected;
+review `mono-agent install-skill --project --check` before an explicit project
+update on older agents. Keep existing selections and custom roots.
+
 ### Detached persistent delegation
 
 Enable persistent Agent/AgentManage and ProcessJobs on an exact-conversation Pi
