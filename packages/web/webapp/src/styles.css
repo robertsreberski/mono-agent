@@ -2198,7 +2198,13 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
    of a project's colour, a spark instead of a folder, and the route it left
    handed over to the route it runs on now. */
 .model-transition { display: flex; align-items: center; gap: 12px; margin: 30px 0; color: var(--text-muted); font-size: 10.5px; font-weight: 600; letter-spacing: 0.02em; line-height: 1.3; }
-.model-transition::before, .model-transition::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--text-muted) 20%, transparent); }
+.model-transition::before, .model-transition::after,
+.context-compaction-row.is-succeeded::before, .context-compaction-row.is-succeeded::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--text-muted) 20%, transparent); }
+.context-compaction-row.is-succeeded { flex-direction: row; }
+/* Clip the inner 12px instead of reserving gap space: the rules can shrink
+   away while the live card's full-width contour folds into the pill. */
+.context-compaction-row.is-succeeded:dir(ltr)::before, .context-compaction-row.is-succeeded:dir(rtl)::after { clip-path: inset(0 12px 0 0); }
+.context-compaction-row.is-succeeded:dir(ltr)::after, .context-compaction-row.is-succeeded:dir(rtl)::before { clip-path: inset(0 0 0 12px); }
 .model-transition-label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 80%; overflow-wrap: anywhere; }
 .model-transition-label svg { flex: none; opacity: .75; }
 /* What changed is the word that stays quiet; the routes either side of the

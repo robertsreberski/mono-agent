@@ -239,6 +239,25 @@ const layouts: [scheme: "light" | "dark", width: number, height: number][] = tou
   ? [["light", 320, 720], ["dark", 320, 720], ["light", 390, 844], ["dark", 390, 844]]
   : [["light", 1440, 1000], ["dark", 1440, 1000]];
 
+function expectBalancedSavedRules(row: HTMLElement) {
+  const pill = row.querySelector(".compaction-pill")!.getBoundingClientRect();
+  const before = getComputedStyle(row, "::before");
+  const after = getComputedStyle(row, "::after");
+  const divider = getComputedStyle(row);
+  expect(divider.flexDirection).toBe("row");
+  expect(divider.alignItems).toBe("center");
+  expect(before.height).toBe("1px");
+  expect(after.height).toBe("1px");
+  expect(before.backgroundColor).toBe(after.backgroundColor);
+  expect(before.clipPath).toBe("inset(0px 12px 0px 0px)");
+  expect(after.clipPath).toBe("inset(0px 0px 0px 12px)");
+  const left = Number.parseFloat(before.width), right = Number.parseFloat(after.width);
+  expect(left).toBeGreaterThan(12);
+  expect(left).toBeCloseTo(right, 1);
+  expect(left + right + pill.width).toBeCloseTo(row.getBoundingClientRect().width, 1);
+  expect(row.getBoundingClientRect().height).toBe(26);
+}
+
 it.each(layouts)("keeps both inline variants legible and within bounds in %s at %ipx", async (scheme, width, height) => {
   await page.viewport(width, height);
   await commands.emulateColorScheme(scheme);
@@ -271,6 +290,8 @@ it.each(layouts)("keeps both inline variants legible and within bounds in %s at 
     const active = await screen.findByRole("note", { name: `Compacting context… · ${kind}` });
     expect(screen.getAllByRole("note")).toHaveLength(1);
     assertLayout(active);
+    expect(getComputedStyle(active, "::before").content).toBe("none");
+    expect(getComputedStyle(active, "::after").content).toBe("none");
     const bar = within(active).getByRole("progressbar");
     expect(contrast(getComputedStyle(bar.firstElementChild!).backgroundColor, getComputedStyle(bar).backgroundColor)).toBeGreaterThanOrEqual(3);
     assertContrast([within(active).getByText("Retrying this turn’s summary"), within(active).getByText("≈80%"), within(active).getByText(manual ? "Manual compaction" : "Automatic compaction")]);
@@ -280,6 +301,7 @@ it.each(layouts)("keeps both inline variants legible and within bounds in %s at 
     const saved = await screen.findByRole("note", { name: `Context compacted · ≈110k → ≈28k tokens · ${kind}` });
     expect(screen.getAllByRole("note")).toHaveLength(1);
     assertLayout(saved);
+    expectBalancedSavedRules(saved);
     const action = within(saved).getByRole("button", { name: "Context compacted — view saved summary" });
     expect(action.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     expect(action.getBoundingClientRect().width).toBeGreaterThanOrEqual(44);
@@ -292,12 +314,18 @@ it.each(layouts)("keeps both inline variants legible and within bounds in %s at 
     expect(saved).toHaveTextContent(/^Context compacted$/);
     expect(action).toHaveAttribute("title", expect.stringContaining("≈110k → ≈28k tokens"));
     assertContrast([pill]);
-    if (progressShots && scheme === "dark") await page.screenshot({ path: `${progressShots}/compaction-${kind}-saved-${shotDevice}-dark.png` });
+    if (progressShots && (scheme === "dark" || width === 320)) {
+      await page.screenshot({ path: `${progressShots}/compaction-${kind}-saved-${shotDevice}-${scheme}.png` });
+    }
   }
 });
 
-it.each([true, false])("folds a live card once without delaying the saved pill (manual=%s)", async manual => {
-  await page.viewport(touch ? 320 : 1440, touch ? 720 : 1000);
+const foldLayouts = layouts.flatMap(([scheme, width, height]) =>
+  [true, false].map((manual): [typeof scheme, number, number, boolean] => [scheme, width, height, manual]));
+
+it.each(foldLayouts)("folds a live card once in %s at %ipx (%ipx high, manual=%s)", async (scheme, width, height, manual) => {
+  await page.viewport(width, height);
+  await commands.emulateColorScheme(scheme);
   await commands.emulateReducedMotion("no-preference");
   const animate = vi.spyOn(Element.prototype, "animate");
   const active = { operationId: fixtureOperation, sequence: 6, stage: "save" } as const;
@@ -310,7 +338,9 @@ it.each([true, false])("folds a live card once without delaying the saved pill (
     expect(screen.getAllByRole("note")).toHaveLength(1);
     expect(within(saved).getByRole("button", { name: "Context compacted — view saved summary" })).toBeVisible();
     expect(animate).toHaveBeenCalledWith([{ height: `${Math.round(from)}px` }, { height: "26px" }], expect.objectContaining({ duration: 220 }));
+    expect(saved.scrollWidth).toBe(saved.clientWidth);
     await waitFor(() => expect(saved.getBoundingClientRect().height).toBe(26));
+    await waitFor(() => expectBalancedSavedRules(saved));
     const calls = animate.mock.calls.length;
     unmount();
     render(<StagedConversation manual={manual} succeeded />);
