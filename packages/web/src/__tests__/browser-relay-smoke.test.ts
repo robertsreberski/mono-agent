@@ -85,6 +85,8 @@ describe.skipIf(!enabled)("browser relay smoke with unchanged agent-browser and 
       if (existsSync(join(root, "relay-shot.png"))) await writeFile(join(evidence, "browser-relay-smoke-screenshot.png"), await readFile(join(root, "relay-shot.png")));
     }
     if (root !== undefined) await agentBrowser(root, socketDir, ["close", "--all"], {}).catch(() => undefined);
+    // Daemons finish writing their socket state after `close --all` returns.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
     extension?.close();
     for (const stream of heldTurns.splice(0)) {
       try { stream.close(); } catch { /* finished */ }

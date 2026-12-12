@@ -10,6 +10,7 @@ import { createProviderUsageRuntimeExtension } from "../providers/provider-usage
 import { readJsonSection, readSettingsJson, type ProviderUsageOperator } from "@mono-agent/contracts";
 import { createSetAgentLogoRuntimeExtension, isSetAgentLogoToolAllowed } from "../request-tools/agent-logo.js";
 import { createConsoleProjectsRuntimeExtension } from "../request-tools/console-projects.js";
+import { createSharedBrowserRuntimeExtension } from "../request-tools/shared-browser.js";
 import { resolve } from "node:path";
 
 import type { MonoAgentConfig } from "@mono-agent/config";
@@ -306,6 +307,12 @@ export async function buildResponder(
     readConversation: coreConfig.tools.conversationRead?.enabled === true,
     onUnavailable: () => { controller.logger?.warn?.(datedConversationSearch ? "conversation_search_unavailable" : "Console project tools could not authenticate the active turn; tools are unavailable."); },
   });
+  // Shared Chrome (mono-agent for Chrome) for owner web turns the console marked.
+  const sharedBrowserExtension = observabilityContext.sourceId === undefined ? undefined : createSharedBrowserRuntimeExtension({
+    sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
+    ...(boundary.policy === undefined ? {} : { sandboxPolicy: boundary.policy }),
+    onUnavailable: (reason) => { controller.logger?.warn?.("Shared Chrome is unavailable for this web turn.", { reason }); },
+  });
   const conversationTitleExtension = conversationTitleBase;
   const mcpAppsExtension = mcpAppsBase;
   const replyArtifactsExtension = replyArtifactsBase;
@@ -319,6 +326,7 @@ export async function buildResponder(
     restartProposals?.extension,
     suggestedReplies?.extension,
     consoleProjectsExtension,
+    sharedBrowserExtension,
     mcpAppsExtension,
     replyArtifactsExtension,
     adapterSendToolsExtension,

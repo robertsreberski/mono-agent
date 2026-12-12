@@ -46,6 +46,7 @@ Extension to relay:
 | `{ type: "session.closed", session, reason? }` | The user closed or ungrouped the conversation's group. A later command opens a new session. |
 | `{ type: "cdp", session, message }` | A CDP response or event for that session. |
 | `{ type: "takeover", session, targetId, active }` | The user is driving the tab (`active: true`, repeated while input continues) or handed it back (`active: false`). |
+| `{ type: "handoff.resolve", session, handoffId, outcome }` | The user answered a `handoff` banner: `outcome` is `done` or `cancelled`. |
 
 Relay to extension:
 
@@ -56,6 +57,8 @@ Relay to extension:
 | `{ type: "session.open", session, group: { title, color? } }` | Create or resume the conversation's group. `title` is `mono · <conversation title>`; `color` is a `chrome.tabGroups.Color` from the conversation's project, absent when the extension should pick the first free colour. |
 | `{ type: "cdp", session, message }` | A CDP command for that session. |
 | `{ type: "activity", session, targetId, kind, method, x?, y? }` | An agent command is about to act on the tab: `kind` is `input` or `navigation`, with the pointer position for mouse and touch input. Drives the overlay and the take-over detector. |
+| `{ type: "handoff", session, handoffId, reason, targetId?, expiresAt }` | An agent needs the user (BrowserHandoff): show a banner with `reason` and Done / Cancel, on `targetId` when given (activate that tab), until `expiresAt`. Re-sent for every waiting request when the extension reconnects. |
+| `{ type: "handoff.ended", session, handoffId, outcome }` | Remove the banner: answered here or in the console (`done`, `cancelled`), `timeout`, or `ended` (its turn ended or the agent stopped waiting). |
 | `{ type: "error", error: { code, message } }` | Sent before the relay closes the socket for a protocol violation. |
 
 `session` is the console thread id (1 to 128 characters of `A-Z a-z 0-9 . _ : -`).
@@ -90,8 +93,11 @@ contains only the conversation's tab group, with flat sessions.
 
 - Owner discovery mints a capability with `POST /internal/v1/browser/turns`
   on the loopback ingress, authorized by the ingress token, with body
-  `{ sourceId, threadId, turnId }` for a live, non-trigger web turn (the same
-  eligibility as console tools).
+  `{ sourceId, threadId, turnId }`. Only a live turn the owner typed into an
+  ordinary web conversation is eligible (D10): the console marks those turns
+  with `metadata.web.sharedBrowser: { schema: 1 }`, and only once the extension
+  has connected since the console started. Cron and webhook threads, scheduled
+  wakes and process-job follow-ups are refused with `console_tool_revoked`.
   - With Chrome connected, the answer is
     `{ status: "connected", endpoint, capability, group: { title } }`.
   - Otherwise it is `{ status: "unavailable", reason: "extension_not_connected" }`.
@@ -105,6 +111,23 @@ contains only the conversation's tab group, with flat sessions.
   socket opened with it, with code 4403. Reconnects are then refused with HTTP 401.
 - Setting `AGENT_BROWSER_CDP=<endpoint>` and `AGENT_BROWSER_SESSION=<name>` is
   enough for an unchanged agent-browser CLI to drive the group.
+- The agent's tools call two more ingress routes with the capability as bearer
+  (never the ingress token):
+  - `POST /internal/v1/browser/status` returns
+    `{ connected, group: { title }, tabs: [{ targetId, title, url, shared, userDriving }], driver, handoff }`.
+    `shared` means the user shared the tab and the agent has not selected it.
+  - `POST /internal/v1/browser/handoff` with `{ reason, targetId? }` blocks
+    until the user answers and returns `{ outcome }`: `done` or `cancelled`,
+    `timeout` after 10 minutes, or `ended` when the turn ends or the caller
+    disconnects. One request per conversation at a time
+    (`browser_handoff_pending`). It needs Chrome connected
+    (`shared_browser_unavailable`), and a `targetId` must be a tab in the group.
+- The console answers a request with `POST /api/v1/browser/handoffs/:handoffId`
+  and `{ outcome: "done" | "cancelled" }` (exact Origin; 404 once it stopped
+  waiting). A request survives the extension disconnecting, so the console can
+  still answer it.
+- `@mono-agent/web` exports `createWebSharedBrowserClient(scope)` for all of
+  this; `@mono-agent/app` uses it for owner web turns (see the app README).
 
 ## What the relay does
 
@@ -162,9 +185,15 @@ contains only the conversation's tab group, with flat sessions.
 {
   "connected": true,
   "extension": { "version": "0.1.0", "protocol": 1, "connectedAt": "2030-01-02T12:00:00.000Z" },
-  "groups": [{ "threadId": "thread-example", "tabCount": 2, "sharedTabCount": 1, "agentConnected": true, "driver": "agent" }]
+  "groups": [{ "threadId": "thread-example", "tabCount": 2, "sharedTabCount": 1, "agentConnected": true, "driver": "agent" }],
+  "handoffs": [{ "handoffId": "handoff-example", "threadId": "thread-example", "reason": "Sign in to the example site, then press Done.", "expiresAt": "2030-01-02T12:10:00.000Z" }]
 }
 ```
+
+The console shows this as a chip in the conversation header: off, on, agent
+driving, you driving, or "Chrome needs you" with Done and Cancel. It shows no
+chip until the browser has once seen the extension connected, and none on
+cron or webhook conversations.
 
 `driver` is `user` during a take-over, `agent` within 10 s of agent input or
 navigation, and `idle` otherwise.

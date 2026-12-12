@@ -157,8 +157,24 @@ function mergeRuntimeOptions(
       target[key] = mergeSandboxPolicies(asSandboxPolicy(target[key]), asSandboxPolicy(value));
       continue;
     }
+    if (key === "toolEnvironment") {
+      target[key] = mergeToolEnvironment(target[key], value);
+      continue;
+    }
     target[key] = value;
   }
+}
+
+/** Two extensions' per-turn environments combine; the later one wins a key both set. */
+function mergeToolEnvironment(current: unknown, next: unknown): unknown {
+  if (!isRecord(current) || !isRecord(current.values)) return next;
+  if (!isRecord(next) || !isRecord(next.values)) return current;
+  const pathPrepend = [...new Set([...stringArray(next.pathPrepend), ...stringArray(current.pathPrepend)])];
+  return { schema: 1, values: { ...current.values, ...next.values }, ...(pathPrepend.length === 0 ? {} : { pathPrepend }) };
+}
+
+function stringArray(value: unknown): readonly string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
 function mergeStringLists(current: unknown, next: unknown): readonly string[] {

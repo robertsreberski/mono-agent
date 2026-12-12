@@ -61,6 +61,17 @@
       "originPolicy": "host"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/browser/handoffs/:handoffId",
+      "requestType": "ApiBrowserHandoffResolution",
+      "responseType": "ApiBrowserStatus",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
       "method": "PATCH",
       "path": "/api/v1/agents/:id",
       "requestType": "ApiPatchAgent",

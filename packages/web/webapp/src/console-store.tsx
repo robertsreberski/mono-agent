@@ -78,6 +78,7 @@ import {
   type ThreadPersistence,
   type CacheClearResult,
 } from "./thread-persistence";
+import { BROWSER_CHANGED_EVENT } from "./shared-chrome";
 import { threadPresentation } from "./thread-presentation";
 import { notifyThreadUsageChanged } from "./thread-usage-events";
 import { createUnreadMarker, unreadCountsBySource } from "./unread";
@@ -4659,6 +4660,11 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
           );
           return;
 
+        case "browser.changed":
+          // The shared Chrome chip owns this state; the store only relays it.
+          window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: webEvent.payload }));
+          return;
+
         case "ready": {
           // The stream does not replay, so a connection that has just been
           // established has to re-establish what is running as well.
@@ -4991,6 +4997,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       "turn.changed",
       "attachment.changed",
       "push.pending",
+      "browser.changed",
     ];
     events.onopen = () => {
       errored = false;

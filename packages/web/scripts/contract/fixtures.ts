@@ -87,7 +87,8 @@ const payloads = {
   "push.pending": { eventId: "push-example", threadId: thread.id, ackToken: "fictional-ack-token" },
   "console.appearance.changed": undefined,
   "browser.changed": { connected: true, extension: { version: "0.1.0", protocol: 1, connectedAt: at },
-    groups: [{ threadId: thread.id, tabCount: 2, sharedTabCount: 1, agentConnected: true, driver: "agent" }] },
+    groups: [{ threadId: thread.id, tabCount: 2, sharedTabCount: 1, agentConnected: true, driver: "agent" }],
+    handoffs: [{ handoffId: "handoff-example", threadId: thread.id, reason: "Sign in to the example site, then press Done.", expiresAt: at }] },
 } satisfies W.WebEventPayloadMap;
 
 const hostUpdateStatus = {
@@ -334,7 +335,8 @@ export const FIXTURES = [
   fixture("event-project-removed", "ApiEvent", { id: "event-project-remove", version: 1, type: "projects.changed", at, payload: { projectId: project.id, removed: true } }),
   fixture("event-attachment-removed", "ApiEvent", { id: "event-upload-remove", version: 1, type: "attachment.changed", at, payload: { attachmentId: attachment.id, removed: true } }),
   fixture("browser-status", "ApiBrowserStatus", payloads["browser.changed"]),
-  fixture("browser-status-disconnected", "ApiBrowserStatus", { connected: false, extension: null, groups: [] }),
+  fixture("browser-status-disconnected", "ApiBrowserStatus", { connected: false, extension: null, groups: [], handoffs: [] }),
+  fixture("browser-handoff-resolution", "ApiBrowserHandoffResolution", { outcome: "done" }),
   fixture("compaction", "ApiCompaction", { status: "skipped", operationId: "compaction-example", trigger: "manual", reason: "nothing_to_compact" }),
   fixture("event-threads-invalidation", "ApiEvent", { id: "event-invalidate", version: 1, type: "threads.changed", at }),
   fixture("event-thread-removed", "ApiEvent", { id: "event-remove", version: 1, type: "thread.changed", at, threadId: thread.id, payload: { threadId: thread.id, removed: true } }),

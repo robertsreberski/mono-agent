@@ -971,6 +971,9 @@ export class WebService {
    * Unknown agents 404 from the store, like the conversation listing.
    */
   private readonly consoleToolTurns = new Set<string>();
+  /** Owner-typed web turns dispatched with `metadata.web.sharedBrowser` (D10). */
+  private readonly sharedBrowserTurns = new Set<string>();
+  private sharedBrowserOffered: () => boolean = () => false;
   private readonly agentLogoTurns = new Set<string>();
 
   assertConsoleToolTurn(scope: ConsoleToolScope): void {
@@ -994,7 +997,18 @@ export class WebService {
    * turn of an unarchived conversation. Cron and webhook threads never get it.
    */
   assertSharedBrowserTurn(scope: { readonly sourceId: string; readonly threadId: string; readonly turnId: string }): void {
+    // D10: only a turn the owner typed into an ordinary web conversation, the
+    // ones dispatched with `metadata.web.sharedBrowser`. Wakes, process-job
+    // follow-ups, cron and webhook threads never drive the owner's Chrome.
+    if (!this.sharedBrowserTurns.has(scope.turnId) || !this.store.isOwnerConsoleTurn(scope.threadId, scope.turnId)) {
+      throw new WebConsoleError("console_tool_revoked", "The originating turn is no longer writable.", 403);
+    }
     this.assertConsoleToolTurn({ sourceId: scope.sourceId, threadId: scope.threadId, turnId: scope.turnId });
+  }
+
+  /** Whether shared Chrome is worth offering a turn at all: the extension has connected since the console started. */
+  setSharedBrowserOffered(offered: () => boolean): void {
+    this.sharedBrowserOffered = offered;
   }
 
   /** The tab group a conversation drives in shared Chrome: `mono · <title>`, in its project's colour when it has one. */
@@ -2991,6 +3005,7 @@ export class WebService {
     if (stored === undefined) throw new WebConsoleError("no_active_turn", "This conversation has no active turn.", 409);
     this.consoleToolTurns.delete(stored.id);
     this.agentLogoTurns.delete(stored.id);
+    this.sharedBrowserTurns.delete(stored.id);
     this.store.recordCancelOrigin(stored.id, origin);
     this.retireTurnAsk(threadId, stored.id, true);
     const reason = createChannelUserCancelReason("Web");
@@ -3230,6 +3245,7 @@ export class WebService {
       if (consoleTools && !scheduledWake && hostWakeDeliveryKey === undefined
         && ownerText !== undefined && "userMessageId" in started) {
         this.agentLogoTurns.add(started.turnId);
+        if (this.sharedBrowserOffered()) this.sharedBrowserTurns.add(started.turnId);
       }
       if (hostWakeDeliveryKey !== undefined && !scheduledWake) {
         // Attachment preparation yields: re-check the exact wake claim and
@@ -3268,6 +3284,9 @@ export class WebService {
             ...modelMetadata,
             ...(consoleTools ? { consoleProjects: { schema: 1 } } : {}),
             ...(this.agentLogoTurns.has(started.turnId) ? { agentLogo: { schema: 1 } } : {}),
+            // An availability hint, never authorization: the agent still has to
+            // obtain a capability, which the console grants to this turn only.
+            ...(this.sharedBrowserTurns.has(started.turnId) ? { sharedBrowser: { schema: 1 } } : {}),
             ...(!scheduledWake && hostWakeDeliveryKey === undefined && this.store.canApplyAgentTitle(started.thread.id)
               ? { conversationTitle: { schema: 1, writable: true } }
               : {}),
@@ -3359,6 +3378,7 @@ export class WebService {
     } finally {
       this.consoleToolTurns.delete(started.turnId);
       this.agentLogoTurns.delete(started.turnId);
+      this.sharedBrowserTurns.delete(started.turnId);
       // The terminal summary above already removes the projection (by run id
       // and status). Drop the timer and any in-flight discovery here as well.
       this.retireTurnAsk(started.thread.id, started.turnId, false);

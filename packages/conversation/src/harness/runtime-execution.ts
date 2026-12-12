@@ -28,6 +28,7 @@ import { injectMcpContinuationContext, injectMcpRequestContext } from "./mcp-con
 import {
   isRuntimeModelReference,
   mergeRuntimeOptions,
+  mergeToolEnvironments,
   withoutToolPolicyOptions,
 } from "./runtime-options.js";
 import {
@@ -615,6 +616,9 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
         }
       } : undefined;
       if (!coldContext) publishResolvedContext();
+      // The request's environment (an ACP client's) and the host extensions'
+      // (shared Chrome's AGENT_BROWSER_*) combine; host values win a key both set.
+      const toolEnvironment = mergeToolEnvironments(request.toolEnvironment, merged.toolEnvironment);
       let runtimeOptions: RuntimeRunOptions = {
         ...merged,
         ...(routing.turnRevision !== undefined && sessionsEnabled && !sessionIsolated
@@ -637,7 +641,7 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
           currentUserMessage,
         ],
         abortSignal: request.abortSignal,
-        ...(request.toolEnvironment === undefined ? {} : { toolEnvironment: request.toolEnvironment }),
+        ...(toolEnvironment === undefined ? {} : { toolEnvironment }),
         ...(useManagedLiveInput && supportsLiveInput && liveInputMailbox !== undefined
           ? { liveInput: liveInputMailbox }
           : {}),

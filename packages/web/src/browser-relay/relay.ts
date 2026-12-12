@@ -2,8 +2,8 @@ import { randomBytes } from "node:crypto";
 
 import type { WebBrowserStatus } from "../contracts.js";
 import { WebConsoleError } from "../errors.js";
-import { ConversationSession, type AgentHandle, type AgentLink } from "./conversation-session.js";
-import { BROWSER_RELAY_PROTOCOL, type BrowserGroupColor, type ExtensionFrame, type RelayFrame } from "./protocol.js";
+import { ConversationSession, type AgentHandle, type AgentLink, type SharedBrowserTab } from "./conversation-session.js";
+import { BROWSER_RELAY_PROTOCOL, type BrowserGroupColor, type BrowserHandoffOutcome, type ExtensionFrame, type RelayFrame } from "./protocol.js";
 
 /** The live web turn a shared-browser capability is bound to. */
 export interface BrowserTurnScope {
@@ -35,6 +35,28 @@ export interface BrowserRelayOptions {
   readonly now?: () => number;
 }
 
+/** What the agent's BrowserStatus tool reports about its conversation's group. */
+export interface SharedBrowserDescription {
+  readonly connected: boolean;
+  readonly group: { readonly title: string };
+  readonly tabs: readonly SharedBrowserTab[];
+  readonly driver: "agent" | "user" | "idle";
+  readonly handoff: { readonly handoffId: string; readonly reason: string; readonly expiresAt: string } | null;
+}
+
+interface PendingHandoff {
+  readonly handoffId: string;
+  readonly threadId: string;
+  readonly capability: string;
+  readonly reason: string;
+  readonly targetId?: string;
+  readonly expiresAt: string;
+  readonly settle: (outcome: BrowserHandoffOutcome) => void;
+}
+
+/** D5: a handoff waits for the user at most this long. */
+export const BROWSER_HANDOFF_TIMEOUT_MS = 10 * 60_000;
+const MAX_HANDOFF_REASON = 500;
 const MAX_CAPABILITIES = 256;
 const MAX_SESSIONS = 64;
 /** WebSocket close codes in the private 4000-4999 range. */
@@ -52,14 +74,18 @@ export class BrowserRelay {
   private readonly sessions = new Map<string, ConversationSession>();
   private readonly capabilities = new Map<string, { readonly scope: BrowserTurnScope; readonly links: Set<AgentLink> }>();
   private extension: { readonly link: ExtensionLink; readonly version: string; readonly connectedAt: string } | undefined;
+  private readonly handoffs = new Map<string, PendingHandoff>();
   private statusTimer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
+  private seen = false;
 
   constructor(options: BrowserRelayOptions) {
     this.options = options;
   }
 
   get extensionConnected(): boolean { return this.extension !== undefined; }
+  /** The extension has connected at least once since the console started. */
+  get extensionSeen(): boolean { return this.seen; }
 
   /** A newer extension connection replaces the current one (a restarted service worker). */
   attachExtension(link: ExtensionLink, version: string): ExtensionHandle {
@@ -70,6 +96,7 @@ export class BrowserRelay {
     const previous = this.extension;
     const current = { link, version, connectedAt: new Date(this.options.now?.() ?? Date.now()).toISOString() };
     this.extension = current;
+    this.seen = true;
     if (previous !== undefined) {
       for (const session of this.sessions.values()) session.extensionLost();
       previous.link.close(BROWSER_CLOSE_REPLACED, "Replaced by a newer mono-agent for Chrome connection.");
@@ -77,6 +104,8 @@ export class BrowserRelay {
     link.send({ type: "welcome", protocol: BROWSER_RELAY_PROTOCOL, heartbeatMs: 20_000 });
     const port = { send: (frame: RelayFrame) => { if (this.extension === current) link.send(frame); } };
     for (const session of this.sessions.values()) session.attachExtension(port);
+    // A restarted service worker restores the banners of requests still waiting.
+    for (const handoff of this.handoffs.values()) port.send(handoffFrame(handoff));
     this.changed();
     let closed = false;
     return {
@@ -87,6 +116,11 @@ export class BrowserRelay {
           return;
         }
         if (frame.type === "hello") return;
+        if (frame.type === "handoff.resolve") {
+          const handoff = this.handoffs.get(frame.handoffId);
+          if (handoff?.threadId === frame.session) handoff.settle(frame.outcome);
+          return;
+        }
         this.sessions.get(frame.session)?.fromExtension(frame);
       },
       closed: () => {
@@ -127,11 +161,12 @@ export class BrowserRelay {
     return { status: "connected", capability, group };
   }
 
-  /** Revoking also disconnects every agent socket opened with the capability. Unknown capabilities are a no-op. */
+  /** Revoking also disconnects every agent socket opened with the capability and ends its handoff. Unknown capabilities are a no-op. */
   revoke(capability: string): void {
     const entry = this.capabilities.get(capability);
     if (entry === undefined) return;
     this.capabilities.delete(capability);
+    for (const handoff of [...this.handoffs.values()]) if (handoff.capability === capability) handoff.settle("ended");
     if (entry.links.size > 0) this.sessions.get(entry.scope.threadId)?.closeAgents(BROWSER_CLOSE_REVOKED, "The turn that opened shared Chrome has ended.", entry.links);
   }
 
@@ -187,6 +222,84 @@ export class BrowserRelay {
     };
   }
 
+  /** The capability's conversation group, for the agent's BrowserStatus tool. */
+  async describe(capability: string): Promise<SharedBrowserDescription> {
+    const scope = this.liveScope(capability);
+    const session = this.sessions.get(scope.threadId);
+    const handoff = [...this.handoffs.values()].find((item) => item.threadId === scope.threadId);
+    return {
+      connected: this.extension !== undefined,
+      group: { title: this.options.group(scope.threadId).title },
+      tabs: session === undefined ? [] : await session.describeTabs(),
+      driver: session?.status().driver ?? "idle",
+      handoff: handoff === undefined ? null : { handoffId: handoff.handoffId, reason: handoff.reason, expiresAt: handoff.expiresAt },
+    };
+  }
+
+  /**
+   * Ask the user to act in the conversation's group (D5). Resolves with the
+   * user's answer from the page banner or the console, `timeout` after
+   * `timeoutMs`, or `ended` when the turn ends or the caller goes away first.
+   * One request per conversation at a time.
+   */
+  handoff(
+    capability: string,
+    input: { readonly reason: string; readonly targetId?: string },
+    options: { readonly timeoutMs?: number; readonly signal?: AbortSignal } = {},
+  ): Promise<BrowserHandoffOutcome> {
+    const scope = this.liveScope(capability);
+    const reason = input.reason.trim();
+    if (reason.length === 0 || reason.length > MAX_HANDOFF_REASON || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(reason)) {
+      throw new WebConsoleError("invalid_browser_handoff", "Give a reason of 1 to 500 characters.", 400);
+    }
+    if (this.extension === undefined) throw new WebConsoleError("shared_browser_unavailable", "Shared Chrome is not connected.", 409);
+    if (input.targetId !== undefined && this.sessions.get(scope.threadId)?.hasTarget(input.targetId) !== true) {
+      throw new WebConsoleError("invalid_browser_handoff", "That tab is not in this conversation's group.", 400);
+    }
+    if ([...this.handoffs.values()].some((item) => item.threadId === scope.threadId)) {
+      throw new WebConsoleError("browser_handoff_pending", "This conversation already waits for the user.", 409);
+    }
+    const timeoutMs = options.timeoutMs ?? BROWSER_HANDOFF_TIMEOUT_MS;
+    const handoffId = randomBytes(12).toString("base64url");
+    const expiresAt = new Date((this.options.now?.() ?? Date.now()) + timeoutMs).toISOString();
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => settle("timeout"), timeoutMs);
+      timer.unref?.();
+      const onAbort = (): void => settle("ended");
+      const settle = (outcome: BrowserHandoffOutcome): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        options.signal?.removeEventListener("abort", onAbort);
+        this.handoffs.delete(handoffId);
+        this.extension?.link.send({ type: "handoff.ended", session: scope.threadId, handoffId, outcome });
+        this.changed();
+        resolve(outcome);
+      };
+      const pending: PendingHandoff = {
+        handoffId, threadId: scope.threadId, capability, reason, expiresAt, settle,
+        ...(input.targetId === undefined ? {} : { targetId: input.targetId }),
+      };
+      this.handoffs.set(handoffId, pending);
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      if (options.signal?.aborted === true) {
+        settle("ended");
+        return;
+      }
+      this.extension?.link.send(handoffFrame(pending));
+      this.changed();
+    });
+  }
+
+  /** The user answered from the console. `false` when no such request is waiting. */
+  resolveHandoff(handoffId: string, outcome: "done" | "cancelled"): boolean {
+    const handoff = this.handoffs.get(handoffId);
+    if (handoff === undefined) return false;
+    handoff.settle(outcome);
+    return true;
+  }
+
   status(): WebBrowserStatus {
     const extension = this.extension;
     return {
@@ -202,11 +315,19 @@ export class BrowserRelay {
           driver: status.driver,
         };
       }),
+      handoffs: [...this.handoffs.values()].map((handoff) => ({
+        handoffId: handoff.handoffId,
+        threadId: handoff.threadId,
+        reason: handoff.reason,
+        expiresAt: handoff.expiresAt,
+        ...(handoff.targetId === undefined ? {} : { targetId: handoff.targetId }),
+      })),
     };
   }
 
   /** The ingress is stopping: drop agent sockets and every capability. */
   closeAgents(): void {
+    for (const handoff of [...this.handoffs.values()]) handoff.settle("ended");
     for (const session of this.sessions.values()) session.closeAgents(BROWSER_CLOSE_STOPPING, "The console is stopping.");
     this.capabilities.clear();
   }
@@ -245,6 +366,19 @@ export class BrowserRelay {
     return session;
   }
 
+  /** The scope of a capability whose turn is still live; a stale one is revoked and refused. */
+  private liveScope(capability: string): BrowserTurnScope {
+    const entry = this.stopped ? undefined : this.capabilities.get(capability);
+    if (entry === undefined) throw new WebConsoleError("shared_browser_revoked", "The turn that opened shared Chrome has ended.", 403);
+    try {
+      this.options.assertTurn(entry.scope);
+    } catch {
+      this.revoke(capability);
+      throw new WebConsoleError("shared_browser_revoked", "The turn that opened shared Chrome has ended.", 403);
+    }
+    return entry.scope;
+  }
+
   private prune(): void {
     this.revalidate();
   }
@@ -258,4 +392,11 @@ export class BrowserRelay {
     }, 50);
     this.statusTimer.unref?.();
   }
+}
+
+function handoffFrame(handoff: PendingHandoff): RelayFrame {
+  return {
+    type: "handoff", session: handoff.threadId, handoffId: handoff.handoffId, reason: handoff.reason, expiresAt: handoff.expiresAt,
+    ...(handoff.targetId === undefined ? {} : { targetId: handoff.targetId }),
+  };
 }
