@@ -598,6 +598,15 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const attachedAgain = (await snapshot()).tabs.find((tab) => tab.tabId === agentTab.tabId)?.attached === true;
 
     // 7. D6: Alt/Option-click in the page reaches the side panel's console as two attachments.
+    // Seed both conversations before the panel bootstraps. The navigation in
+    // 7b should not depend on a background iframe receiving a live rename.
+    const shareCreated = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "example" }) });
+    assert.equal(shareCreated.status, 201);
+    const shareThreadId = ((await shareCreated.json()) as { thread: { id: string } }).thread.id;
+    const renamed = await fetch(`${base}/api/v1/threads/${shareThreadId}`, {
+      method: "PATCH", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ title: "Fix the example checkout layout" }),
+    });
+    assert.equal(renamed.status, 200, await renamed.clone().text());
     const pickThread = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "example" }) });
     assert.equal(pickThread.status, 201);
     const panel = await browser.newPage();
@@ -692,12 +701,11 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const relayGroup = async (threadId: string) => (await (await fetch(`${base}/api/v1/browser/status`)).json() as {
       groups: Array<{ threadId: string; tabCount: number; sharedTabCount: number; agentConnected: boolean }>;
     }).groups.find((item) => item.threadId === threadId);
-    const shareCreated = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "example" }) });
-    const shareThreadId = ((await shareCreated.json()) as { thread: { id: string } }).thread.id;
-    const renamed = await fetch(`${base}/api/v1/threads/${shareThreadId}`, {
-      method: "PATCH", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ title: "Fix the example checkout layout" }),
-    });
-    assert.equal(renamed.status, 200, await renamed.clone().text());
+    // Finish switching conversations while the panel is still in front.
+    await panel.setViewportSize({ width: 360, height: 800 });
+    await frame.getByRole("button", { name: "Back to dashboard" }).click();
+    await frame.getByRole("button", { name: "Open Fix the example checkout layout" }).click();
+    await frame.getByRole("combobox", { name: "Message" }).waitFor();
     const layoutPage = await browser.newPage();
     await layoutPage.goto(`${siteUrl}/layout`);
     const panelTab = (await findTab(`chrome-extension://${ID}/sidepanel.html`))!;
@@ -706,11 +714,6 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     if (layoutTab.windowId !== panelTab.windowId) {
       await worker.evaluate(async ({ tabId, windowId }: { tabId: number; windowId: number }) => { await chrome.tabs.move(tabId, { windowId, index: -1 }); }, { tabId: layoutTab.id, windowId: panelTab.windowId });
     }
-    await panel.setViewportSize({ width: 360, height: 800 });
-    const back = frame.getByRole("button", { name: "Back to dashboard" });
-    if (await back.isVisible().catch(() => false)) await back.click();
-    await frame.getByRole("button", { name: "Open Fix the example checkout layout" }).click();
-    await frame.getByRole("combobox", { name: "Message" }).waitFor();
     await activate(layoutTab.id);
     const tabAction = panel.locator("#tab-action");
     const tabText = panel.locator("#tab-text");
