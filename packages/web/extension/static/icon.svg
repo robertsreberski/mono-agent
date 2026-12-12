@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 16 16">
+  <title>mono-agent for Chrome</title>
+  <!-- Draw on the toolbar grid. Export transparent PNGs at 16, 32, 48 and 128 px. -->
+  <rect width="16" height="16" rx="4.8" fill="#121411"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 5v6.5M11 6.05v5.45" stroke="#85897f" stroke-width="2"/>
+    <path d="M1.95 11.5C3.85 11.15 3.95 7.24 5.8 7.65S7.58 10.1 9.35 8.44C10.8 7.08 11.53 7.92 13.5 5.62C15.49 3.28 12.7 2.16 12.04 3.9C11.78 4.59 12.38 5.29 13.21 5.96" stroke="#d3f53d" stroke-width="1.24"/>
+    <path d="M8 5v6.5" stroke="#85897f" stroke-width="2"/>
+  </g>
+</svg>

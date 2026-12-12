@@ -33,8 +33,10 @@ export async function buildExtension({ manifestKey, version, outDir }) {
   await build({ ...common, format: "esm", entryPoints: { background: "src/background.ts", sidepanel: "src/sidepanel.ts", options: "src/options.ts" } });
   // Content scripts are classic scripts.
   await build({ ...common, format: "iife", entryPoints: { content: "src/content.ts" } });
-  for (const file of ["sidepanel.html", "options.html", "panel.css"]) await copyFile(join(here, "static", file), join(outDir, file));
-  await copyFile(join(here, "..", "webapp", "public", "icon-192.png"), join(outDir, "icon.png"));
+  const icons = { 16: "icon-16.png", 32: "icon-32.png", 48: "icon-48.png", 128: "icon-128.png" };
+  for (const file of ["sidepanel.html", "options.html", "panel.css", ...Object.values(icons)]) {
+    await copyFile(join(here, "static", file), join(outDir, file));
+  }
   const manifest = {
     manifest_version: 3,
     name: "mono-agent for Chrome",
@@ -48,8 +50,8 @@ export async function buildExtension({ manifestKey, version, outDir }) {
     background: { service_worker: "background.js", type: "module" },
     side_panel: { default_path: "sidepanel.html" },
     options_ui: { page: "options.html", open_in_tab: true },
-    action: { default_title: "Open mono-agent", default_icon: { 16: "icon.png", 32: "icon.png" } },
-    icons: { 16: "icon.png", 48: "icon.png", 128: "icon.png" },
+    action: { default_title: "Open mono-agent", default_icon: icons },
+    icons,
     content_scripts: [{ matches: ["http://*/*", "https://*/*"], js: ["content.js"], run_at: "document_idle", all_frames: false }],
   };
   await writeFile(join(outDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);

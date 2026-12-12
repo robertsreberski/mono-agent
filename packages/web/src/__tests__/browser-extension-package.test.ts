@@ -94,7 +94,7 @@ describe("the mono-agent for Chrome build", () => {
       content_scripts: [{ matches: ["http://*/*", "https://*/*"], js: ["content.js"], run_at: "document_idle", all_frames: false }],
     });
     expect(manifest.permissions).toEqual([...EXTENSION_PERMISSIONS]);
-    expect((await readdir(dir)).sort()).toEqual(["background.js", "content.js", "icon.png", "manifest.json", "options.html", "options.js", "panel.css", "sidepanel.html", "sidepanel.js"]);
+    expect((await readdir(dir)).sort()).toEqual(["background.js", "content.js", "icon-128.png", "icon-16.png", "icon-32.png", "icon-48.png", "manifest.json", "options.html", "options.js", "panel.css", "sidepanel.html", "sidepanel.js"]);
     // The content script is a classic script; the worker and pages are modules.
     expect(await readFile(join(dir, "content.js"), "utf8")).not.toMatch(/^\s*(?:import|export)\s/mu);
     const panel = await readFile(join(dir, "sidepanel.html"), "utf8");
@@ -102,6 +102,19 @@ describe("the mono-agent for Chrome build", () => {
     // Pick feedback sits in the panel's own bar; nothing is laid over the framed console's composer.
     expect(panel).toMatch(/<header class="bar">(?:(?!<\/header>)[\s\S])*id="status"[\s\S]*<\/header>/u);
     expect(panel.slice(panel.indexOf("</main>"))).not.toMatch(/<(?!\/main>|script\b|\/body>|\/html>)[a-z]/u);
+  });
+
+  it("ships a matching PNG for each toolbar and extension icon size", async () => {
+    const dir = await built();
+    const manifest = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8"));
+    for (const size of [16, 32, 48, 128]) {
+      const file = `icon-${size}.png`;
+      expect(manifest.action.default_icon[size]).toBe(file);
+      expect(manifest.icons[size]).toBe(file);
+      const png = await readFile(join(dir, file));
+      expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([size, size]);
+    }
   });
 
   it("is deterministic", async () => {
