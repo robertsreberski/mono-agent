@@ -318,7 +318,7 @@ export async function buildResponder(
   // Shared Chrome (mono-agent for Chrome) for owner web turns the console marked.
   const sharedBrowserExtension = observabilityContext.sourceId === undefined ? undefined : createSharedBrowserRuntimeExtension({
     sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
-    ...(boundary.policy === undefined ? {} : { sandboxPolicy: boundary.policy }),
+    ...(policy === undefined ? {} : { sandboxPolicy: policy }),
     ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
     browserCommand: coreConfig.tools.web?.fetch?.browserCommand ?? "agent-browser",
     workspace: coreConfig.runtime.workspace,
