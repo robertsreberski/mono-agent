@@ -122,7 +122,7 @@ import {
   type WebPushSubscriptionStatus,
 } from "./contracts.js";
 import {
-  discoverOperatorAgents,
+  discoverWebOperatorAgents,
   type DiscoverOperatorAgentsOptions,
   type DiscoveredOperatorAgent,
 } from "./discovery.js";
@@ -488,9 +488,28 @@ interface AgentConnection {
   readonly pid: number | undefined;
   /** Process-only identity, never the endpoint-plus-process connection digest. */
   readonly processGeneration: string;
+  readonly preview?: { readonly owner: PreviewOwner; readonly client: OperatorClient };
   readonly startedAt: string;
   /** Process plus endpoint identity; unlike a summary generation, an endpoint move retires this client. */
   readonly generation: string;
+}
+
+interface PreviewOwner {
+  readonly endpoint: string;
+  readonly bearer: string;
+  readonly instance?: string;
+  readonly receiptKey?: string;
+  readonly isCurrent?: () => Promise<boolean>;
+}
+
+function previewOwner(agent: DiscoveredOperatorAgent): PreviewOwner | undefined {
+  if (agent.source.status !== "running" || agent.source.health !== "running" || agent.baseUrl === undefined) return;
+  return agent.compactionPreviewCredential ?? (agent.compactionPreviewBearer === undefined ? undefined
+    : { endpoint: agent.baseUrl, bearer: agent.compactionPreviewBearer });
+}
+
+function samePreviewOwner(owner: PreviewOwner, other: PreviewOwner | undefined): boolean {
+  return other !== undefined && owner.endpoint === other.endpoint && owner.instance === other.instance && owner.bearer === other.bearer && owner.receiptKey === other.receiptKey;
 }
 
 interface AskWatch {
@@ -898,7 +917,7 @@ export class WebService {
       restart,
       ...(providerAuth ? { supportsProviderAuth: true as const } : {}),
       ...(connection?.info.supportsManualCompaction === true ? { supportsManualCompaction: true as const } : {}),
-      ...(agent.status === "online" && connection?.info.supportsCompactionPreview === true ? { supportsCompactionPreview: true as const } : {}),
+      ...(agent.status === "online" && connection?.preview !== undefined ? { supportsCompactionPreview: true as const } : {}),
       ...(capabilitySetup ? { supportsCapabilitySetup: true as const } : {}),
       ...(connection?.info.supportsCredentialSetup === true ? { supportsCredentialSetup: true as const } : {}),
       ...(agent.status === "online" && connection?.info.agentSettingsVersion === 1 && connection.pid !== undefined
@@ -2750,12 +2769,19 @@ export class WebService {
     if (!thread || thread.trigger?.kind === "cron") throw unavailable();
     const connection = this.connections.get(thread.sourceId);
     const marker = this.store.compactionPreviewMarker(thread.id, markerId);
-    if (!connection?.info.supportsCompactionPreview || !marker) throw unavailable();
-    const preview = await connection.client.getCompactionPreview(this.conversationIdForThread(thread.id), marker.operationId)
+    if (!connection?.preview || !marker) throw unavailable();
+    const authority = connection.preview;
+    const currentAuthority = async () => {
+      if (authority.owner.isCurrent && !await authority.owner.isCurrent().catch(() => false)) return false;
+      const current = this.connections.get(thread.sourceId);
+      return !this.stopped && current?.generation === connection.generation
+        && samePreviewOwner(authority.owner, current.preview?.owner);
+    };
+    if (!await currentAuthority()) throw unavailable();
+    const preview = await authority.client.getCompactionPreview(this.conversationIdForThread(thread.id), marker.operationId)
       .catch(() => undefined);
-    // Deleted/changed ownership or a replaced endpoint cannot deliver an in-flight read.
-    if (!preview || this.store.getThread(thread.id)?.sourceId !== thread.sourceId
-      || this.connections.get(thread.sourceId)?.generation !== connection.generation
+    // Revocation, ownership changes and replaced endpoints discard an in-flight read.
+    if (!preview || !await currentAuthority() || this.store.getThread(thread.id)?.sourceId !== thread.sourceId
       || this.store.compactionPreviewMarker(thread.id, markerId)?.operationId !== marker.operationId) throw unavailable();
     return { ...preview,
       ...(marker.tokensBefore === undefined ? {} : { tokensBefore: marker.tokensBefore }),
@@ -4305,7 +4331,7 @@ export class WebService {
   }
 
   private async refreshAgentsOnce(signal: AbortSignal): Promise<void> {
-    const discover = this.options.discoverImpl ?? discoverOperatorAgents;
+    const discover = this.options.discoverImpl ?? discoverWebOperatorAgents;
     let discovered: readonly DiscoveredOperatorAgent[];
     try {
       discovered = await discover({
@@ -4353,6 +4379,15 @@ export class WebService {
         || retained.has(agent.source.sourceId));
     }
 
+    // Drop a revoked preview as soon as discovery disproves its binding, even
+    // while ordinary probes are still pending. Retention tolerance is not authority.
+    const discoveredById = new Map(discovered.map(agent => [agent.source.sourceId, agent]));
+    for (const [sourceId, { preview, ...connection }] of this.connections) {
+      const agent = discoveredById.get(sourceId);
+      if (preview && (!agent?.baseUrl || connection.generation !== agentConnectionGeneration(agent, agent.baseUrl)
+        || !samePreviewOwner(preview.owner, previewOwner(agent)))) this.connections.set(sourceId, connection);
+    }
+
     const nextConnections = new Map<string, AgentConnection>();
     // Summary/catalog identity belongs to the process, not the endpoint string:
     // live metadata can temporarily omit or move that endpoint without replacing
@@ -4390,7 +4425,6 @@ export class WebService {
         baseUrl: agent.baseUrl,
         ...(agent.apiKey === undefined ? {} : { apiKey: agent.apiKey }),
         ...(agent.processJobsBearer === undefined ? {} : { processJobsBearer: agent.processJobsBearer }),
-        ...(agent.compactionPreviewBearer === undefined ? {} : { compactionPreviewBearer: agent.compactionPreviewBearer }),
         ...(this.options.fetchImpl === undefined ? {} : { fetchImpl: this.options.fetchImpl }),
       });
       try {
@@ -4399,7 +4433,14 @@ export class WebService {
         // so the next failure starts a fresh count rather than resuming one
         // from a stall that this pass has just disproved.
         this.probeFailures.delete(agent.source.sourceId);
-        nextConnections.set(agent.source.sourceId, { client, info, pid: agent.source.pid, startedAt: agent.source.startedAt, generation: connectionGeneration, processGeneration: generation });
+        const owner = previewOwner(agent);
+        const preview = owner && info.supportsCompactionPreview === true && info.compactionPreviewInstance === owner.instance
+          && (owner.instance === undefined || (owner.receiptKey !== undefined && info.pid === agent.source.pid && info.startedAt === agent.source.startedAt))
+          ? { owner, client: new OperatorClient({ baseUrl: owner.endpoint, compactionPreviewBearer: owner.bearer,
+              ...(owner.instance !== undefined && owner.receiptKey !== undefined ? { compactionPreviewProof: { instance: owner.instance, receiptKey: owner.receiptKey } } : {}),
+              ...(this.options.fetchImpl === undefined ? {} : { fetchImpl: this.options.fetchImpl }) }) } : undefined;
+        nextConnections.set(agent.source.sourceId, { client, info, pid: agent.source.pid, startedAt: agent.source.startedAt,
+          generation: connectionGeneration, processGeneration: generation, ...(preview === undefined ? {} : { preview }) });
         this.clientProcessGeneration.set(client, generation);
         this.clientConnectionGeneration.set(client, connectionGeneration);
         this.seedModelCatalogFromOptions(agent.source.sourceId, generation, info.modelOptions);
@@ -4531,7 +4572,8 @@ export class WebService {
     if (connectionGeneration !== undefined
       && connection !== undefined
       && connection.generation === connectionGeneration) {
-      nextConnections.set(sourceId, connection);
+      const { preview: _preview, ...ordinaryConnection } = connection;
+      nextConnections.set(sourceId, ordinaryConnection);
     }
     return previous;
   }

@@ -1,3 +1,4 @@
+import { COMPACTION_PREVIEW_CHALLENGE_HEADER, COMPACTION_PREVIEW_RECEIPT_HEADER, compactionPreviewReceipt } from "@mono-agent/channel-operator/client";
 import { createServer } from "node:http";
 
 import { describe, expect, it, vi } from "vitest";
@@ -72,6 +73,27 @@ describe("OperatorClient", () => {
     await expect(client.restart()).rejects.toMatchObject({ code: "restart_unconfirmed" });
     expect(calls).toEqual(Array(5).fill("http://127.0.0.1:1234/gui/v1/restart"));
   });
+  it("requires a fresh exact-instance response receipt on credential-discovered previews", async () => {
+    const instance = "abcdef01-2345-4678-89ab-cdef01234567", operationId = "abcdef02-2345-4678-89ab-cdef01234567";
+    const receiptKey = Buffer.alloc(32, 2).toString("base64url");
+    const text = JSON.stringify({ text: "Synthetic retained checkpoint.", redacted: false });
+    let mode = "valid", prior: string | undefined;
+    const client = new OperatorClient({ baseUrl: "http://127.0.0.1:45678/gui", compactionPreviewBearer: "fixture-bearer",
+      compactionPreviewProof: { instance, receiptKey }, fetchImpl: (async (_input, init) => {
+        expect(init?.redirect).toBe("error");
+        const challenge = new Headers(init?.headers).get(COMPACTION_PREVIEW_CHALLENGE_HEADER)!;
+        let receipt = compactionPreviewReceipt(receiptKey, instance, challenge, mode === "other-owner" ? "web:other" : "web:fixture", operationId, text);
+        if (mode === "replay") receipt = prior!;
+        if (mode === "valid") prior = receipt;
+        return new Response(mode === "changed" ? JSON.stringify({ text: "Replacement listener text", redacted: false }) : text,
+          { headers: mode === "unsigned" ? {} : { [COMPACTION_PREVIEW_RECEIPT_HEADER]: receipt } });
+      }) as typeof fetch });
+    await expect(client.getCompactionPreview("web:fixture", operationId)).resolves.toEqual(JSON.parse(text));
+    for (mode of ["replay", "unsigned", "other-owner", "changed"]) {
+      await expect(client.getCompactionPreview("web:fixture", operationId)).resolves.toBeUndefined();
+    }
+  });
+
   it("carries bounded settled manual failure accounting and rejects prose fields", async () => {
     const accounting = { version: 2, usageIncluded: false, requests: [{ requestId: "fictional:1", model: "faux:summary", status: "rejected", providerInvoked: false, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 }] };
     let invalid = false;

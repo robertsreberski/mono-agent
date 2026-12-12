@@ -1,3 +1,4 @@
+import { COMPACTION_PREVIEW_CHALLENGE_HEADER, COMPACTION_PREVIEW_RECEIPT_HEADER, compactionPreviewReceipt } from "../compaction-preview-credential.js";
 import { registerAgentSettingsRoutes } from "./agent-settings-routes.js";
 import { AGENT_SETTINGS_CLAIM, type AgentSettingsService } from "../agent-settings.js";
 import { manualCompactionDiagnostic } from "@mono-agent/contracts";
@@ -337,6 +338,8 @@ export interface TuiAdapterOptions {
   readonly processJobsBearer?: string;
   /** Owner-only authorization for private saved-summary reads. No keyless fallback. */
   readonly compactionPreviewBearer?: string;
+  /** App-owned response attestation for the discovered operator incarnation. */
+  readonly compactionPreviewProof?: { readonly instance: string; readonly receiptKey: string };
   /** Pi credential status/login surface; available without an operator key. */
   readonly providerAuth?: ProviderAuthOperator;
   readonly providerUsage?: ProviderUsageOperator;
@@ -348,6 +351,8 @@ export interface TuiAdapterStartResult {
   readonly url: string;
   readonly baseUrl: string;
   readonly infoUrl: string;
+  /** Literal bound endpoint for the private preview capability, never a DNS name. */
+  readonly compactionPreviewBaseUrl?: string;
   readonly turnsUrl: string;
   readonly host: string;
   readonly port: number;
@@ -394,6 +399,10 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   const basePath = normalizeBasePath(options.basePath ?? DEFAULT_BASE_PATH);
   const processJobsBearer = normalizeOptionalString(options.processJobsBearer);
   const compactionPreviewBearer = normalizeOptionalString(options.compactionPreviewBearer);
+  const compactionPreviewProof = options.compactionPreviewProof;
+  const validPreviewProof = compactionPreviewProof === undefined || (isCompactionOperationId(compactionPreviewProof.instance)
+    && /^[A-Za-z0-9_-]{43}$/u.test(compactionPreviewProof.receiptKey));
+  let previewOnLoopback = false;
   if ((options.processJobs === undefined) !== (processJobsBearer === undefined)) {
     throw new TuiAdapterError(
       "invalid_config",
@@ -505,8 +514,8 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
             ...(typeof options.responder.importContext === "function"
               ? { contextImport: { version: AGENT_CONTEXT_IMPORT_VERSION, maxTextBytes: AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES } }
               : {}),
-            ...(compactionPreviewBearer !== undefined && typeof options.responder.getCompactionPreview === "function"
-              ? { compactionPreview: { version: 1 } } : {}),
+            ...(previewOnLoopback && !stopping
+              ? { compactionPreview: { version: 1, ...(compactionPreviewProof === undefined ? {} : { instance: compactionPreviewProof.instance }) } } : {}),
             ...(typeof options.responder.compactConversation === "function" ? { manualCompaction: { version: 1, progress: 1 } } : {}),
             ...(options.interaction === undefined ? {} : { askUser: true }),
             ...(typeof options.interaction?.getAsk === "function" ? { askById: true } : {}),
@@ -1061,7 +1070,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
     res.setHeader("Cache-Control", "private, no-store, max-age=0, no-transform");
     res.setHeader("X-Content-Type-Options", "nosniff");
     const unavailable = () => res.status(404).json({ error: { code: "compaction_preview_unavailable", message: "Saved summary is unavailable." } });
-    if (compactionPreviewBearer === undefined || options.responder.getCompactionPreview === undefined) {
+    if (!previewOnLoopback || stopping || compactionPreviewBearer === undefined || options.responder.getCompactionPreview === undefined) {
       unavailable(); return;
     }
     if (!authorize(req, res, compactionPreviewBearer)) return;
@@ -1071,11 +1080,16 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
       || Buffer.byteLength(id) > AGENT_CONTEXT_IMPORT_MAX_CONVERSATION_ID_BYTES || !isCompactionOperationId(operationId)) {
       unavailable(); return;
     }
+    const challenge = req.header(COMPACTION_PREVIEW_CHALLENGE_HEADER);
+    if (compactionPreviewProof !== undefined && !isCompactionOperationId(challenge)) { unavailable(); return; }
     void Promise.resolve().then(() => options.responder.getCompactionPreview!(id, operationId)).then((preview) => {
-      if (!preview || typeof preview.text !== "string" || !preview.text.trim() || typeof preview.redacted !== "boolean"
+      if (!previewOnLoopback || stopping || !preview || typeof preview.text !== "string" || !preview.text.trim() || typeof preview.redacted !== "boolean"
         || Buffer.byteLength(preview.text) > MAX_COMPACTION_PREVIEW_BYTES) { unavailable(); return; }
       // Do not generate an ETag (including one derived from retained text).
-      res.status(200).type("application/json").end(JSON.stringify({ text: preview.text, redacted: preview.redacted }));
+      const body = JSON.stringify({ text: preview.text, redacted: preview.redacted });
+      if (compactionPreviewProof && challenge) res.setHeader(COMPACTION_PREVIEW_RECEIPT_HEADER,
+        compactionPreviewReceipt(compactionPreviewProof.receiptKey, compactionPreviewProof.instance, challenge, id, operationId, body));
+      res.status(200).type("application/json").end(body);
     }).catch(() => { if (!res.headersSent) unavailable(); });
   });
 
@@ -1644,8 +1658,11 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   }
 
   server.on("error", (error) => {
+    previewOnLoopback = false;
     options.onServerError?.(errorToMessage(error));
   });
+  previewOnLoopback = !boundNonLoopback && validPreviewProof && compactionPreviewBearer !== undefined
+    && typeof options.responder.getCompactionPreview === "function";
   const boundPort = address.port;
   const url = `http://${hostForUrl(host)}:${boundPort}`;
 
@@ -1751,6 +1768,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
     url,
     baseUrl: `${url}${basePath}`,
     infoUrl: `${url}${infoPath}`,
+    ...(previewOnLoopback ? { compactionPreviewBaseUrl: `http://${hostForUrl(address.address)}:${boundPort}${basePath}` } : {}),
     turnsUrl: `${url}${turnsPath}`,
     host,
     port: boundPort,

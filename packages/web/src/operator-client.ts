@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { parseSettingsV2Groups, parseSettingsV2Preview, parseSettingsV2RestartResult, parseSettingsV2Saved, parseSettingsV2Snapshot,
   SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_RESPONSE_BYTES, SETTINGS_V2_CRON_HEADER, SETTINGS_V2_CRON_HEADER_VALUE, SETTINGS_V2_ENDPOINTS_HEADER, SETTINGS_V2_ENDPOINTS_HEADER_VALUE, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2RestartInput, type SettingsV2SaveInput,
 } from "@mono-agent/channel-operator/client";
@@ -13,6 +14,7 @@ import { parseCapabilitySetupSnapshot, MAX_CAPABILITY_SETUP_BYTES, type Capabili
 import { isAgentCompactionAccounting, parseProviderUsageSnapshot, parseProviderUsageHistory, type ProviderUsageHistory, type ProviderUsageHistoryQuery, type ProviderUsageId, type ProviderUsageSnapshot } from "@mono-agent/contracts";
 import {
   AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES,
+  bearerTokensEqual,
   COMPACTION_PROGRESS_MEDIA_TYPE,
   MAX_COMPACTION_PROGRESS_SEQUENCE,
   MAX_COMPACTION_PREVIEW_BYTES,
@@ -83,6 +85,9 @@ import {
   OperatorStreamFrameTooLargeError,
   readOperatorStreamFrames,
   readBoundedNdjsonLines,
+  COMPACTION_PREVIEW_CHALLENGE_HEADER,
+  COMPACTION_PREVIEW_RECEIPT_HEADER,
+  compactionPreviewReceipt,
 } from "@mono-agent/channel-operator/client";
 
 const OPERATOR_WIRE_SCHEMA = 1;
@@ -159,6 +164,7 @@ export interface OperatorConnection {
   readonly processJobsBearer?: string;
   /** Owner-only bearer for the private saved-summary route. */
   readonly compactionPreviewBearer?: string;
+  readonly compactionPreviewProof?: { readonly instance: string; readonly receiptKey: string };
 }
 
 export interface OperatorRestartSupport {
@@ -198,6 +204,7 @@ export interface OperatorInfo {
   readonly supportsManualCompaction?: true;
   readonly supportsCompactionProgress?: true;
   readonly supportsCompactionPreview?: true;
+  readonly compactionPreviewInstance?: string;
   readonly contextImport?: {
     readonly version: typeof AGENT_CONTEXT_IMPORT_VERSION;
     readonly maxTextBytes: number;
@@ -277,6 +284,7 @@ export class OperatorClient {
   private readonly apiKey: string | undefined;
   private readonly processJobsBearer: string | undefined;
   private readonly compactionPreviewBearer: string | undefined;
+  private readonly compactionPreviewProof: OperatorConnection["compactionPreviewProof"];
   private readonly fetchImpl: typeof fetch;
   private readonly turnFetchImpl: typeof fetch;
   private readonly liveInputFetchImpl: typeof fetch;
@@ -289,6 +297,7 @@ export class OperatorClient {
     this.apiKey = options.apiKey;
     this.processJobsBearer = options.processJobsBearer;
     this.compactionPreviewBearer = options.compactionPreviewBearer;
+    this.compactionPreviewProof = options.compactionPreviewProof;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.turnFetchImpl = options.fetchImpl ?? fetchLongLivedTurn;
     // The agent settles this response only when the run consumes the steer.
@@ -333,6 +342,7 @@ export class OperatorClient {
     const replyAttachments = parseReplyAttachmentsCapability(capabilities?.replyAttachments);
     const mcpApps = parseMcpAppsCapability(capabilities?.mcpApps);
     const contextImport = parseContextImportCapability(capabilities?.contextImport);
+    const preview = record(capabilities?.compactionPreview);
     return {
       schema: body.schema,
       ...(build === undefined ? {} : { build }),
@@ -352,7 +362,8 @@ export class OperatorClient {
       supportsHistoryAppend: capabilities?.historyAppend === true,
       ...(record(capabilities?.manualCompaction)?.version === 1 ? { supportsManualCompaction: true,
         ...(record(capabilities?.manualCompaction)?.progress === 1 ? { supportsCompactionProgress: true } : {}) } : {}),
-      ...(record(capabilities?.compactionPreview)?.version === 1 && this.compactionPreviewBearer !== undefined ? { supportsCompactionPreview: true } : {}),
+      ...(preview?.version === 1 ? { supportsCompactionPreview: true,
+        ...(isCompactionOperationId(preview.instance) ? { compactionPreviewInstance: preview.instance } : {}) } : {}),
       ...(contextImport === undefined ? {} : { contextImport }),
       supportsAskUser: capabilities?.askUser === true,
       ...(capabilities?.askById === true ? { supportsAskById: true } : {}),
@@ -845,11 +856,18 @@ export class OperatorClient {
 
   async getCompactionPreview(conversationId: string, operationId: string): Promise<AgentCompactionPreview | undefined> {
     if (!isCompactionOperationId(operationId) || this.compactionPreviewBearer === undefined) return;
+    const proof = this.compactionPreviewProof, challenge = proof ? randomUUID() : undefined;
     const response = await this.request(
       `${this.baseUrl}/v1/conversations/${encodeURIComponent(conversationId)}/compactions/${operationId}/preview`,
-      { method: "GET", headers: { authorization: `Bearer ${this.compactionPreviewBearer}`, "cache-control": "no-store" }, signal: AbortSignal.timeout(5_000) },
+      { method: "GET", headers: { authorization: `Bearer ${this.compactionPreviewBearer}`, "cache-control": "no-store",
+        ...(challenge === undefined ? {} : { [COMPACTION_PREVIEW_CHALLENGE_HEADER]: challenge }) }, signal: AbortSignal.timeout(5_000) },
     );
-    const body = record(JSON.parse(await readBoundedBody(response, 6 * MAX_COMPACTION_PREVIEW_BYTES + 128, "compaction_preview_too_large")));
+    const text = await readBoundedBody(response, 6 * MAX_COMPACTION_PREVIEW_BYTES + 128, "compaction_preview_too_large");
+    if (proof && challenge) {
+      const receipt = response.headers.get(COMPACTION_PREVIEW_RECEIPT_HEADER);
+      if (receipt === null || !bearerTokensEqual(receipt, compactionPreviewReceipt(proof.receiptKey, proof.instance, challenge, conversationId, operationId, text))) return;
+    }
+    const body = record(JSON.parse(text));
     return typeof body?.text === "string" && body.text.trim() && typeof body.redacted === "boolean"
       && Buffer.byteLength(body.text) <= MAX_COMPACTION_PREVIEW_BYTES ? { text: body.text, redacted: body.redacted } : undefined;
   }

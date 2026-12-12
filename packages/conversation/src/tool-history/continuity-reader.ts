@@ -160,7 +160,7 @@ export function readCompactionPreview(database: DatabaseSync, logicalConversatio
   if (physical !== logicalConversationId && (!daily || !belongsToLogicalConversation(physical, logicalConversationId))) return;
   const row = retainedSummaryRow(database, logicalConversationId, physical, recordId, MAX_COMPACTION_PREVIEW_BYTES);
   if (!row) return;
-  const proof = verifiedRetainedSummary(row, logicalConversationId);
+  const proof = verifiedRetainedSummary(row, logicalConversationId, operationId);
   if (!proof || !proof.text.trim() || (row.redacted !== 0 && row.redacted !== 1)
     || !Number.isSafeInteger(row.original_bytes) || Number(row.original_bytes) > CONTINUITY_RECORD_MAX_BYTES
     || Number(row.original_bytes) < 1 || (row.redacted === 0 && row.original_bytes !== row.retained_bytes)) return;
@@ -186,11 +186,12 @@ function retainedSummary(database: DatabaseSync, input: ContinuitySnapshotInput,
   return verifiedRetainedSummary(row, input.logicalConversationId);
 }
 
-function verifiedRetainedSummary(row: Row, logicalConversationId: string): RetainedSummaryProof | undefined {
+function verifiedRetainedSummary(row: Row, logicalConversationId: string, previewOperationId?: string): RetainedSummaryProof | undefined {
   try {
     const record = metadata(row), retained = text(row), source = record.source, summary = record.summary;
     // Legacy summaries without source identity remain ordinary pack evidence.
     if (!source || typeof source.epoch !== "string" || !source.epoch || !Number.isSafeInteger(source.revision) || source.revision! < 0
+      || (previewOperationId !== undefined && source.previewOperationId !== previewOperationId)
       || typeof source.journalId !== "string" || !source.journalId || typeof source.operationId !== "string" || !source.operationId
       || !summary || summary.operationId !== source.operationId || !/^[a-f0-9]{64}$/u.test(summary.coverage?.sourceDigest)
       || record.recordId !== continuityRecordId(record.conversationId, `summary:${source.journalId}:${source.operationId}`)

@@ -848,8 +848,13 @@ Actual summary part dispatches include their part and attempt; a stage is not
 proof of commit. Automatic stages use the existing turn stream; manual and
 scheduled stages update the running thread hint. A successful saved marker may
 support `POST /api/v1/threads/:id/compactions/:markerId/preview` with an empty
-JSON object and exact console origin. The agent must have retained verified
-continuity evidence and the console must have the owner bearer. The dedicated
+JSON object and exact console origin. Exact origin protects the browser
+request; it is not user authentication. Like other console APIs, this route
+assumes the configured local/LAN console network is trusted. The agent must
+have retained verified continuity evidence, and local discovery must prove the
+current preview-only owner credential. The credential never reaches the
+browser, is independent of ProcessJobs, and is not required for compaction.
+Old, non-loopback or unsafe operator hosts do not enable preview. The dedicated
 no-store response includes privacy-filtered text, whether it was redacted, and
 available token counts. Older markers, purged records, and unavailable owners
 return no text; transcript and stream APIs never carry the preview body.

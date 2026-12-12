@@ -1,3 +1,4 @@
+import { readCompactionPreview } from "../tool-history/continuity-reader.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -93,6 +94,31 @@ it.each([
   await publish(f, previewPreparation("native-first", previewOne, "Fictional retained summary."));
   alter(f, sql);
   expect(f.reader.getCompactionPreview("fictional", previewOne, true)).toBeUndefined();
+});
+
+it("rechecks the selected record alias even when a caller does not hold a read transaction", async () => {
+  const f = await fixture();
+  await publish(f, previewPreparation("native-first", previewOne, "Fictional checkpoint."));
+  const database = new DatabaseSync(f.reader.databasePath);
+  try {
+    const interposed = new Proxy(database, {
+      get(target, key) {
+        if (key === "prepare") return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes("LIMIT 2")) return statement;
+          return { all: (...args: Parameters<typeof statement.all>) => {
+            const candidates = statement.all(...args);
+            target.prepare("UPDATE continuity_records SET source_json=json_set(source_json,'$.previewOperationId',?)").run(previewTwo);
+            return candidates;
+          } };
+        };
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    expect(readCompactionPreview(interposed, "fictional", previewOne, true)).toBeUndefined();
+    expect(readCompactionPreview(database, "fictional", previewTwo, true)?.text).toBe("Fictional checkpoint.");
+  } finally { database.close(); }
 });
 
 it("rejects a mis-scoped bucket and duplicate committed aliases rather than choosing a row", async () => {

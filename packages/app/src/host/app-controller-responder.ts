@@ -1,4 +1,6 @@
 import { messagingConfig, messagingToolConfig } from "../channels/loaded-messaging.js";
+import { protectSandboxRoots } from "@mono-agent/turn/host/sandbox";
+import { compactionPreviewCredentialDirectory } from "@mono-agent/channel-operator";
 import { observeMonoToolRosterDuring } from "@mono-agent/turn/host";
 import { observeSettingsToolRoster } from "../tools/settings-tool-roster.js";
 import { createHistoryRuntimeExtension } from "../request-tools/history.js";
@@ -20,7 +22,7 @@ import type { MonoRuntimeLike, RuntimeModelReference, SandboxEngine } from "@mon
 
 import type { BackgroundSnapshot } from "../service/background/background-snapshot.js";
 
-import { resolveAppArtifactDir } from "../composition/app-config.js";
+import { resolveAppArtifactDir, resolveAppTraceRegistryDir, resolveGlobalTraceRegistryDir } from "../composition/app-config.js";
 import type { MonoAgentAppConfigInput } from "../composition/app-config.js";
 import {
   createConfiguredAgentResponderForApp,
@@ -202,11 +204,16 @@ export async function buildResponder(
   const processJobsProtectedRoots = processJobsProtectionPolicyRoots(processJobsRegistry);
   const boundary = effectiveSandboxBoundary({ config: coreConfig,
     posture: processJobsProtectionPosture, protectedRoots: processJobsProtectedRoots, registeredRootCount: processJobsRegistry.kind === "ready" ? processJobsRegistry.roots.length : 0 });
-  const modelBoundaryConfig = boundary.policy === undefined ? coreConfig : { ...coreConfig, sandbox: boundary.policy };
+  // Private handoff bytes are not reply payloads or model inputs. Protect the
+  // active registry and its machine-wide rendezvous under existing native policy.
+  const traceRegistry = await resolveAppTraceRegistryDir({ cwd: controller.cwd, configPath: controller.configReadPath, env: controller.env });
+  const previewPrivateRoots = [...new Set([traceRegistry, resolveGlobalTraceRegistryDir(controller.env)].map(compactionPreviewCredentialDirectory))];
+  const policy = boundary.policy?.mode === "native" ? protectSandboxRoots(boundary.policy, previewPrivateRoots) : boundary.policy;
+  const modelBoundaryConfig = policy === undefined ? coreConfig : { ...coreConfig, sandbox: policy };
   const sandboxEngine = boundary.requiresEngine ? controller.sandboxEngineFor(modelBoundaryConfig) : undefined;
   const sessionRollover = sessionRolloverForChannel(channelId, coreConfig.runtime.session.rollover);
   const runtime = controller.runtime ?? createConfiguredAgentRuntimeForApp({
-    config: coreConfig,
+    config: modelBoundaryConfig,
     cwd: controller.cwd,
     ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
   }, {
@@ -254,6 +261,7 @@ export async function buildResponder(
     coreConfig.providers?.piAuthPath,
     coreConfig.runtime.session.root,
     coreConfig.traceability.registryDir,
+    ...previewPrivateRoots,
     continuationStateDir,
     ...processJobsProtectedRoots,
     artifactDerivedRoots.history,
@@ -343,7 +351,7 @@ export async function buildResponder(
   // on the chain primary instead of the requested model. Only a genuinely
   // unrouted runtime honors the per-run model directly.
   const runtimeForModel = runtimeUsesFallbackRouter(coreConfig.runtime)
-    ? controller.buildRuntimeForModel(coreConfig)
+    ? controller.buildRuntimeForModel(modelBoundaryConfig)
     : undefined;
   const retiredSelectedSkills = coreConfig.context.selectedSkills.filter(isRetiredProjectSkillName);
   if (retiredSelectedSkills.length > 0) {
@@ -363,7 +371,7 @@ export async function buildResponder(
   });
   const responder = await createConfiguredAgentResponderForApp({
 
-    config: coreConfig,
+    config: modelBoundaryConfig,
     cwd: controller.cwd,
     // The host's resolved environment is authoritative for credential checks;
     // falling back to process.env would hide a secret supplied only here.

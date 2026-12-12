@@ -1,3 +1,5 @@
+export { readCompactionPreviewCredential, COMPACTION_PREVIEW_CHALLENGE_HEADER, COMPACTION_PREVIEW_RECEIPT_HEADER, compactionPreviewReceipt } from "./compaction-preview-credential.js";
+export type { CompactionPreviewCredentialScope, DiscoveredCompactionPreviewCredential } from "./compaction-preview-credential.js";
 import {
   parseAgentStreamFrame,
   type AgentResponse,

@@ -1,3 +1,4 @@
+export { compactionPreviewCredentialDirectory, compactionPreviewCredentialKeys, publishCompactionPreviewCredential } from "./compaction-preview-credential.js";
 export { TuiAdapterError } from "./tui/index.js";
 export {
   CronOperatorError,
