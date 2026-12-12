@@ -14,6 +14,7 @@
     "moduleResolution": "bundler",
     "paths": {
       "@mono-agent/channel-operator/agent-settings": ["../../channel-operator/src/agent-settings.ts"],
+      "@mono-agent/contracts/compaction-progress": ["../../contracts/src/compaction-progress.ts"],
       "@mono-agent/contracts/provider-usage": ["../../contracts/src/provider-usage.ts"],
       "@mono-agent/contracts/upkeep-accounting": ["../../contracts/src/upkeep-accounting.ts"]
     },
@@ -46,6 +47,7 @@
 
         "../../channel-operator/src/agent-settings.ts",
         "../../channel-operator/src/agent-settings-v2.ts",
+        "../../contracts/src/compaction-progress.ts",
         "../../contracts/src/provider-usage.ts",
         "../../contracts/src/subagent-tools.ts",
         "../../contracts/src/upkeep-accounting.ts"

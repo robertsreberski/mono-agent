@@ -235,6 +235,7 @@ export function bindProcessJobWakeContextToResponder(responder: AgentResponder):
         }
       }
     },
+    ...(responder.getCompactionPreview === undefined ? {} : { getCompactionPreview: responder.getCompactionPreview.bind(responder) }),
     ...(responder.compactConversation === undefined
       ? {}
       : { compactConversation: responder.compactConversation.bind(responder) }),

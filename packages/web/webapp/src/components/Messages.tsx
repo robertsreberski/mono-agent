@@ -1,4 +1,5 @@
-import { compactionFailureDetail, compactionSuccessDetail } from "../manual-compaction";
+import { compactionPayload } from "../compaction-presentation";
+import { ContextCompactionRow } from "./ContextCompactionRow";
 import { dismissThreadNotifications } from "../notification-dismissal";
 import { shortModelName } from "./route-label";
 import { ModelMarkers } from "./ModelMarkers";
@@ -28,7 +29,7 @@ import { api } from "../api";
 import { useConsoleStore } from "../console-store";
 import { currentDataMode, useDataMode } from "../data-mode";
 import { useDocumentVisible } from "../document-visibility";
-import { formatTokenCount, usageCostText } from "../usage";
+import { usageCostText } from "../usage";
 import { CostFigure } from "./CostFigure";
 import type {
   AskAnswer,
@@ -720,25 +721,6 @@ function sessionToolHistory(value: unknown): Record<string, unknown> | undefined
 }
 
 
-type CompactionDisplayStatus = "running" | "succeeded" | "skipped" | "failed" | "interrupted";
-
-const finiteCount = (value: unknown): number | undefined =>
-  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
-
-const compactionPayload = (value: unknown): Record<string, unknown> => {
-  let current = value;
-  let best: Record<string, unknown> = {};
-  const seen = new Set<object>();
-  for (let depth = 0; depth < 8; depth += 1) {
-    if (current === null || typeof current !== "object" || Array.isArray(current) || seen.has(current)) break;
-    seen.add(current);
-    const record = current as Record<string, unknown>;
-    if (typeof record.status === "string") best = record;
-    current = record.data;
-  }
-  return best;
-};
-
 function ScheduledWakePart({ data }: DataMessagePartProps) {
   const message = typeof data.message === "string" ? data.message : "";
   return <section className="scheduled-wake-item" aria-label="Scheduled wake-up">
@@ -752,42 +734,7 @@ function ContextCompactionPart({ data }: DataMessagePartProps) {
   // A part followed by more prose is complete even while the whole turn runs.
   // Compaction remains running until the message itself settles.
   const isMessageRunning = useAuiState((state) => state.message.status?.type === "running");
-  return <ContextCompactionDisplay payload={compactionPayload(data)} isMessageRunning={isMessageRunning} />;
-}
-
-function ContextCompactionDisplay({ payload, isMessageRunning = false }: { readonly payload: Record<string, unknown>; readonly isMessageRunning?: boolean }) {
-  const reported = ["running", "succeeded", "skipped", "failed"].includes(String(payload.status))
-    ? payload.status as Exclude<CompactionDisplayStatus, "interrupted">
-    : "failed";
-  const status: CompactionDisplayStatus = reported === "running" && !isMessageRunning
-    ? "interrupted"
-    : reported;
-  const label = {
-    running: "Compacting context…",
-    succeeded: "Context compacted",
-    skipped: "Context compaction skipped",
-    failed: payload.reason === "outcome_unknown" ? "Context compaction outcome unknown" : "Context compaction failed",
-    interrupted: "Context compaction interrupted",
-  }[status];
-  const triggerLabel = payload.trigger === "manual" ? "manual" : "automatic";
-  const before = finiteCount(payload.tokensBefore);
-  const after = finiteCount(payload.tokensAfter);
-  const count = (tokens: number) => `${payload.tokenCountsExact === true ? "" : "≈"}${formatTokenCount(tokens)}`;
-  const counts = status === "succeeded" && before !== undefined && after !== undefined
-    ? `${formatTokenCount(before)} → ${count(after)} tokens`
-    : status === "succeeded" && before !== undefined ? `${count(before)} tokens before`
-      : status === "succeeded" && after !== undefined ? `${count(after)} tokens after` : undefined;
-  const detail = status === "succeeded" ? compactionSuccessDetail(payload.reason) : compactionFailureDetail(payload);
-
-  return <div className={`context-compaction-row is-${status}`} role="note"
-    aria-label={[label, counts, detail, triggerLabel].filter(Boolean).join(" · ")}>
-    <span className="context-compaction-content">
-      <span className="context-compaction-label">{label}</span>
-      {counts !== undefined && <span className="context-compaction-counts"> · {counts}</span>}
-      {detail !== undefined && <span className="context-compaction-detail"> · {detail}</span>}
-      <span className="context-compaction-trigger"> · {triggerLabel}</span>
-    </span>
-  </div>;
+  return <ContextCompactionRow payload={compactionPayload(data)} isRunning={isMessageRunning} />;
 }
 
 export function CronRunPart({ data }: DataMessagePartProps) {
@@ -1452,8 +1399,8 @@ export function AssistantMessage() {
 }
 
 /** Reuse the settled telemetry divider while older conversations await no backfill. */
-export function CompactionMarkerRow({ marker }: { readonly marker: Extract<import("../types").ConversationMarkerPart, { kind: "compaction" }> }) {
-  return <ContextCompactionDisplay payload={marker} />;
+export function CompactionMarkerRow({ marker, messageId }: { readonly marker: Extract<import("../types").ConversationMarkerPart, { kind: "compaction" }>; readonly messageId?: string }) {
+  return <ContextCompactionRow payload={marker} markerId={messageId} />;
 }
 
 export function SystemMessage() {
@@ -1461,7 +1408,8 @@ export function SystemMessage() {
     const part = state.message.metadata.custom?.conversationMarker as { data?: unknown } | undefined;
     return isConversationMarker(part?.data) ? part.data : undefined;
   });
-  if (marker?.kind === "compaction") return <CompactionMarkerRow marker={marker} />;
+  const messageId = useAuiState(state => state.message.id);
+  if (marker?.kind === "compaction") return <CompactionMarkerRow marker={marker} messageId={messageId} />;
   if (marker?.kind === "model") return <ModelMarkers transitions={[marker]} />;
   if (marker?.kind === "project") return <ProjectMarkers transitions={[marker]} />;
   if (marker?.kind === "resumed") {

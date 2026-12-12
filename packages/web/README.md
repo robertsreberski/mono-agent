@@ -843,6 +843,33 @@ compaction runs; it survives closing the dialog or switching conversations,
 but not a web service restart. The composer blocks sends until it clears; externally queued live inputs
 still drain afterward. The
 transcript shows a transient running divider and then the persisted result.
+New agents report content-free prepare, summarize, validate, and save stages.
+The divider labels the current stage, distinguishes summary parts and actual
+retries, and shows a clearly estimated percentage and bar when the agent reports
+a stage. There is no timer or ETA. Older agents show indeterminate progress.
+Automatic stages use the existing turn stream; manual and scheduled stages update
+the running thread hint. The final divider distinguishes success, skips,
+failures, interruptions, and explicitly unknown outcomes.
+During work, a compact card leads with the current stage. On success it folds
+into a small, centered **Context compacted** pill; replayed history and reduced
+motion show the pill immediately. Only an eligible pill has a chevron and opens
+the read-only, scrollable preview with token savings. Other outcomes stay
+distinct, and older hosts can show an inert pill without offering a read. The
+console reads the summary only on request,
+shows retained text as literal text, and discards it on close or when the
+selected conversation or its authority changes. **Try again** rereads the saved
+checkpoint without running compaction again. A successful saved marker may
+support `POST /api/v1/threads/:id/compactions/:markerId/preview` with an empty
+JSON object and exact console origin. Exact origin protects the browser
+request; it is not user authentication. Like other console APIs, this route
+assumes the configured local/LAN console network is trusted. The agent must
+have retained verified continuity evidence, and local discovery must prove the
+current preview-only owner credential. The credential never reaches the
+browser, is independent of ProcessJobs, and is not required for compaction.
+Old, non-loopback or unsafe operator hosts do not enable preview. The dedicated
+no-store response includes privacy-filtered text, whether it was redacted, and
+available token counts. Older markers, purged records, and unavailable owners
+return no text; transcript and stream APIs never carry the preview body.
 The console allows up to 15 minutes for the agent's response; when it cannot
 confirm an outcome it persists a failed-status marker explicitly labeled
 **outcome unknown** (a late commit may have succeeded), while an explicit agent
@@ -2027,6 +2054,7 @@ WebCapabilityActionSaveInput
 WebCapabilityActionSaved
 WebCapabilityActionsSnapshot
 WebCapabilitySetupSnapshot
+WebCompactionPreview
 WebConsoleAppearance
 WebConsoleError
 WebConsoleIdentity
@@ -2433,9 +2461,11 @@ The contract tests cover route registration/origin-policy parity, SSE envelopes,
 all rendered message part kinds and the shared delta conformance vectors.
 
 The frontend's standalone install does not depend on ancestor workspace
-`node_modules` or built framework packages. Both Vite configs resolve only
-`@mono-agent/contracts/provider-usage` to its canonical, dependency-free
-TypeScript source; the app's TypeScript path mapping uses that same file.
+`node_modules` or built framework packages. Both Vite configs and the app's
+TypeScript paths map `@mono-agent/contracts/compaction-progress`,
+`@mono-agent/contracts/provider-usage` and `@mono-agent/contracts/upkeep-accounting`
+to their canonical, dependency-free TypeScript sources. Outside the standalone
+build, the same imports resolve through the contracts package's explicit exports.
 Keep runtime imports off the Node-only contracts barrel. The standalone
 manifest declares the Node types needed by its config/test tooling.
 
@@ -2448,7 +2478,7 @@ pnpm --dir packages/web/webapp run test:standalone
 It creates and removes an OS-temp source fixture with no ancestor dependencies,
 installs only the frozen webapp dependencies and Chromium into that fixture,
 then runs focused unit checks, typecheck, production build and the full browser
-suite. It copies the canonical contract source and the existing pure web helpers,
+suite. It copies the canonical contract sources and the existing pure web helpers,
 not a contracts package install or dist tree. Normal local browser tests still use
 `pnpm --dir packages/web/webapp run test:browser`.
 

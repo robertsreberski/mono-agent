@@ -27,7 +27,8 @@ import {
   REPLY_ARTIFACT_MCP_SERVER_NAME,
 } from "../artifacts/reply-artifacts.js";
 import { createSeenNotifyDestinationCache } from "../delivery/seen-conversations.js";
-import { startTuiAdapter } from "@mono-agent/channel-operator";
+import { compactionPreviewCredentialDirectory, startTuiAdapter } from "@mono-agent/channel-operator";
+import * as sharedBrowser from "../request-tools/shared-browser.js";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import {
   agentRootLeasePath,
@@ -98,6 +99,7 @@ describe("reply artifact responder composition", () => {
     const piAuthPath = join(workspace, "host-f", "provider-access.json");
     const sessionsRoot = join(workspace, "host-g");
     const traceRegistryDir = join(workspace, "host-h");
+    const globalTraceRegistryDir = join(workspace, "fixture-global-registry");
     const continuationStateDir = join(workspace, "host-i");
     const processJobsStateDir = join(workspace, "host-l");
     const historyCandidate = join(historyRoot, "host-data.txt");
@@ -230,7 +232,7 @@ describe("reply artifact responder composition", () => {
       cwd: workspace,
       configPath: canonicalConfigPath,
       configReadPath,
-      env: {},
+      env: { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: globalTraceRegistryDir },
       logger: undefined,
       runtime,
       activeRuntimes: [],
@@ -258,11 +260,18 @@ describe("reply artifact responder composition", () => {
         targetsProcessJobsPiNative: () => true,
       }),
       buildRuntimeForModel: () => () => runtime,
-      observabilityContext: async () => ({}),
+      observabilityContext: async () => ({ sourceId: "fixture-private-roots" }),
       recordSessionEvent() {},
     };
 
-    const responder = await buildResponder(controller, coreConfig, "telegram");
+    // Observe the policy at the Browser extension boundary of real responder
+    // composition. This Telegram fixture never opens a browser session.
+    const createBrowser = vi.spyOn(sharedBrowser, "createSharedBrowserRuntimeExtension");
+    let browserOptions: Parameters<typeof sharedBrowser.createSharedBrowserRuntimeExtension>[0] | undefined;
+    const responder = await buildResponder(controller, coreConfig, "telegram").finally(() => {
+      browserOptions = createBrowser.mock.lastCall?.[0];
+      createBrowser.mockRestore();
+    });
     const response = await responder.respond({
       conversationId: "composition-private-roots",
       text: "Try every configured private path.",
@@ -272,6 +281,19 @@ describe("reply artifact responder composition", () => {
     });
     const canonicalProcessJobsStateDir = await realpath(processJobsStateDir);
 
+    expect(browserOptions).toMatchObject({
+      sandboxEngine,
+      sandboxPolicy: {
+        mode: "native",
+        network: { mode: "all", allowlist: [] },
+        fallback: "fail-closed",
+        protectedRoots: expect.arrayContaining([
+          canonicalProcessJobsStateDir,
+          compactionPreviewCredentialDirectory(traceRegistryDir),
+          compactionPreviewCredentialDirectory(globalTraceRegistryDir),
+        ]),
+      },
+    });
     expect(publicationResults.map(({ label }) => label)).toEqual(candidates.map(({ label }) => label));
     expect(observedRuntimeOptions?.sandboxEngine).toBe(sandboxEngine);
     expect(observedRuntimeOptions?.sandboxPolicy).toMatchObject({

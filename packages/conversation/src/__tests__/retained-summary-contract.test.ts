@@ -1,3 +1,4 @@
+import { readCompactionPreview } from "../tool-history/continuity-reader.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -40,13 +41,94 @@ async function publish(f: Awaited<ReturnType<typeof fixture>>, input = preparati
   const record = input.records[0]!;
   await f.writer.commitContinuity({ conversationId: input.conversationId, generationId: input.generationId, canonicalDigest: input.afterDigest,
     checkpoint: { status: "published", journalId: record.source!.journalId!, operationId: record.source!.operationId!,
-      sourceDigest: record.summary!.coverage.sourceDigest, summaryDigest: retainContinuityText(record.text).sha256 } });
+      sourceDigest: record.summary!.coverage.sourceDigest, summaryDigest: retainContinuityText(record.text).sha256,
+      ...(record.source?.previewOperationId === undefined ? {} : { previewOperationId: record.source.previewOperationId }) } });
   return input;
 }
 function alter(f: Awaited<ReturnType<typeof fixture>>, sql: string) {
   const db = new DatabaseSync(f.reader.databasePath);
   try { db.exec(sql); } finally { db.close(); }
 }
+
+const previewOne = "abcdef01-2345-4678-89ab-cdef01234567", previewTwo = "abcdef02-2345-4678-89ab-cdef01234567";
+function previewPreparation(native: string, operationId: string | undefined, text: string, physical = "fictional#2030-01-02"): ContinuityPreparation {
+  const base = preparation(native, text), record = base.records[0]!;
+  const recordId = continuityRecordId(physical, `summary:fiction-journal:${native}`);
+  return { ...base, conversationId: physical, latestSummaryRecordId: recordId, records: [{ ...record, recordId,
+    source: { ...record.source, ...(operationId === undefined ? {} : { previewOperationId: operationId }) } }] };
+}
+
+it("reads the exact retained cut, not the current pin, only for the owning logical and physical bucket", async () => {
+  const f = await fixture();
+  const first = previewPreparation("native-first", previewOne, "The fictional color is cobalt.");
+  await f.writer.prepareContinuity(first);
+  const preview = (id: string, logical = "fictional", daily = true) => f.reader.getCompactionPreview(logical, id, daily);
+  expect(preview(previewOne)).toBeUndefined();
+  await expect(f.writer.commitContinuity({ conversationId: first.conversationId, generationId: first.generationId, canonicalDigest: first.afterDigest,
+    checkpoint: { status: "published", journalId: "fiction-journal", operationId: "native-first", sourceDigest: hash("coverage"),
+      summaryDigest: hash(first.records[0]!.text), previewOperationId: previewTwo } })).rejects.toMatchObject({ code: "continuity_publication_mismatch" });
+  await publish(f, first);
+  const redacted = "Fictional file: /Users/example/private-design.txt";
+  await publish(f, previewPreparation("native-second", previewTwo, redacted));
+  expect(preview(previewOne)).toEqual({ text: first.records[0]!.text, redacted: false });
+  expect(retainContinuityText(redacted).redacted).toBe(true);
+  expect(preview(previewTwo)).toEqual({ text: retainContinuityText(redacted).text, redacted: true });
+  expect(preview(previewOne, "other")).toBeUndefined();
+  expect(preview(previewOne, "fictional", false)).toBeUndefined();
+  expect(preview(first.records[0]!.recordId)).toBeUndefined();
+  await publish(f, previewPreparation("native-legacy", undefined, "Legacy fictional cut."));
+  expect(preview("native-legacy")).toBeUndefined();
+  await f.writer.resetConversation("fictional");
+  expect(preview(previewOne)).toBeUndefined();
+  expect(preview(previewTwo)).toBeUndefined();
+});
+
+it.each([
+  "UPDATE continuity_records SET truncated=1",
+  "UPDATE continuity_records SET retained_text=NULL",
+  "UPDATE continuity_records SET retained_text='Changed fictional text'",
+  "UPDATE continuity_records SET source_json=json_set(source_json,'$.journalId','other-journal')",
+  "UPDATE continuity_generations SET action='publish'",
+])("refuses unverifiable preview evidence after %s", async sql => {
+  const f = await fixture();
+  await publish(f, previewPreparation("native-first", previewOne, "Fictional retained summary."));
+  alter(f, sql);
+  expect(f.reader.getCompactionPreview("fictional", previewOne, true)).toBeUndefined();
+});
+
+it("rechecks the selected record alias even when a caller does not hold a read transaction", async () => {
+  const f = await fixture();
+  await publish(f, previewPreparation("native-first", previewOne, "Fictional checkpoint."));
+  const database = new DatabaseSync(f.reader.databasePath);
+  try {
+    const interposed = new Proxy(database, {
+      get(target, key) {
+        if (key === "prepare") return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes("LIMIT 2")) return statement;
+          return { all: (...args: Parameters<typeof statement.all>) => {
+            const candidates = statement.all(...args);
+            target.prepare("UPDATE continuity_records SET source_json=json_set(source_json,'$.previewOperationId',?)").run(previewTwo);
+            return candidates;
+          } };
+        };
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    expect(readCompactionPreview(interposed, "fictional", previewOne, true)).toBeUndefined();
+    expect(readCompactionPreview(database, "fictional", previewTwo, true)?.text).toBe("Fictional checkpoint.");
+  } finally { database.close(); }
+});
+
+it("rejects a mis-scoped bucket and duplicate committed aliases rather than choosing a row", async () => {
+  const f = await fixture();
+  await publish(f, previewPreparation("native-first", previewOne, "Fictional summary.", "unrelated#2030-01-02"));
+  expect(f.reader.getCompactionPreview("fictional", previewOne, true)).toBeUndefined();
+  await publish(f, previewPreparation("native-second", previewTwo, "Second fictional summary."));
+  await publish(f, previewPreparation("native-third", previewTwo, "Third fictional summary."));
+  expect(f.reader.getCompactionPreview("fictional", previewTwo, true)).toBeUndefined();
+});
 
 it("requires committed checkpoint publication, then resolves exact retained bytes after reader restart without writing", async () => {
   const f = await fixture(), input = preparation();

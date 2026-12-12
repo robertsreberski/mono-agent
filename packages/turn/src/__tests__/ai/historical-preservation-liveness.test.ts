@@ -1,3 +1,4 @@
+import { parseCompactionProgress } from "@mono-agent/contracts";
 import { estimateContextTokens as estimateProviderContext } from "@earendil-works/pi-ai/utils/estimate";
 import { summaryRequestOptions } from "../../execution/pi/compaction/summary-policy.js";
 import { resolveAgentCompactionPolicy } from "../../agent/compaction.js";
@@ -884,7 +885,7 @@ it.each(["ordinary", "protected", "bypassed"])("recovers a strict Codex split hi
     const before = await f.raw.getEntries();
     expect((await f.compact("proactive")).applied).toBe(true);
     const terminal = f.events.at(-1);
-    expect(f.events.map(event => event.status)).toEqual(["running", "succeeded"]);
+    expect(f.events.filter(event => event.type === "context_compaction").map(event => event.status)).toEqual(["running", "succeeded"]);
     expect(terminal.accounting).toMatchObject({ splitTurn: true, afterSource: "persisted", usageIncluded: true });
     expect(f.preparing).toHaveBeenCalledOnce();
     const [original, retry, prefixRow] = terminal.accounting.requests;
@@ -947,6 +948,12 @@ it.each(["history length", "prefix length", "missing tuples", "savings veto", "c
     const expectedCalls = failure === "cancelled" ? 1 : failure === "history length" || protection ? 2 : 3;
     expect(f.completeSimple).toHaveBeenCalledTimes(expectedCalls);
     expect(terminal.accounting.requests).toHaveLength(expectedCalls);
+    const progress = f.events.filter(event => event.type === "context_compaction_progress").map(event => parseCompactionProgress(event.progress));
+    const dispatched = progress.filter(stage => stage?.stage === "summarize");
+    expect(dispatched).toHaveLength(expectedCalls);
+    if (failure === "history length") expect(dispatched).toMatchObject([{ part: "history", attempt: 1 }, { part: "history", attempt: 2 }]);
+    if (failure === "prefix length") expect(dispatched).toMatchObject([{ part: "history", attempt: 1 }, { part: "history", attempt: 2 }, { part: "prefix", attempt: 1 }]);
+    expect(progress.some(stage => stage?.stage === "save")).toBe(false);
     expect(terminal.accounting.requests.filter((row: any) => row.recoveryReason)).toHaveLength(failure === "cancelled" ? 0 : 1);
     expect(JSON.stringify([...f.events, ...f.warnings])).not.toContain("must not be shared");
     if (failure.endsWith("length")) {
@@ -1043,7 +1050,13 @@ it.each(["recording failed", "cancelled", "commit_failed"])("retries only the st
     if (accepted) await expect(prompt).resolves.toMatchObject({ status: "completed" });
     else await expect(prompt).rejects.toMatchObject(outcome === "cancelled" ? { code: "aborted" } : { name: "AbortError" });
     expect(f.completeSimple).toHaveBeenCalledTimes(3);
-    expect(f.events.map(event => event.status)).toEqual(["running", accepted ? "succeeded" : "failed"]);
+    expect(f.events.filter(event => event.type === "context_compaction").map(event => event.status)).toEqual(["running", accepted ? "succeeded" : "failed"]);
+    const stages = f.events.filter(event => event.type === "context_compaction_progress").map(event => parseCompactionProgress(event.progress));
+    expect(stages.filter(stage => stage?.stage === "summarize")).toMatchObject([
+      { part: "history", attempt: 1 }, { part: "prefix", attempt: 1 }, { part: "prefix", attempt: 2 },
+    ]);
+    expect(stages.at(-1)).toMatchObject({ stage: "save" });
+    expect(f.events.at(-1).previewSupported).toBe(accepted ? true : undefined);
     expect((await f.raw.getEntries()).filter((entry: any) => entry.type === "compaction")).toHaveLength(accepted ? 2 : 1);
     if (accepted) expect(f.warnings).toContainEqual(expect.objectContaining({ warning_kind: "context_compaction_record_failed" }));
     else expect(f.events.at(-1).reason).toBe(outcome);
@@ -1173,7 +1186,7 @@ it.each(["prepare returned", "prepare threw", "append failed"])("reports the act
       continuityRecording: true, runtimeWarnings: f.warnings, session: adapter.session, policy: f.policy });
     expect(result.applied).toBe(false);
     expect(f.preparing).toHaveBeenCalledOnce();
-    expect(f.events.map(event => event.status)).toEqual(["running", "failed"]);
+    expect(f.events.filter(event => event.type === "context_compaction").map(event => event.status)).toEqual(["running", "failed"]);
     expect(f.events.at(-1)).toMatchObject({ reason: mode === "append failed" ? "commit_failed" : "cancelled" });
     expect(f.events.at(-1).accounting.requests).toHaveLength(3);
     expect(JSON.stringify(f.warnings)).not.toMatch(/abort marker|prepare marker|append error/);

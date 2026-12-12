@@ -2558,6 +2558,43 @@ describe("WebStore", () => {
     store.close();
   });
 
+  it("keeps first inline and durable compaction facts, and never revives a benign skip across flushes", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state") });
+    try {
+      store.replaceAgents([agent()]);
+      const thread = store.createThread("agent-one");
+      const turn = store.beginTurn({ threadId: thread.id, text: "Check the fictional inventory", attachmentIds: [] });
+      const success = "abcdef01-2345-4678-89ab-cdef01234567", skip = "abcdef02-2345-4678-89ab-cdef01234567";
+      const write = (operationId: string, data: object) => store.applyStreamFrames(turn.turnId, [{ kind: "event", event: {
+        type: "runtime_telemetry", kind: "context_compaction", data: { operationId, trigger: "overflow", ...data },
+      } }]);
+      const prepare = (operationId: string) => ({ status: "running", progress: { stage: "prepare", operationId, sequence: 1 } });
+      write(success, prepare(success));
+      const accounting = { requests: [{ providerInvoked: true }] };
+      write(success, { status: "succeeded", tokensBefore: 13_579, tokensAfter: 502, previewSupported: true, accounting });
+      write(success, { status: "succeeded", tokensBefore: 99_999, tokensAfter: 99 });
+      write(success, prepare(success));
+      write(skip, prepare(skip));
+      write(skip, { status: "skipped", reason: "nothing_to_compact", accounting: { requests: [] } });
+      const replay = write(skip, prepare(skip));
+      expect(replay.delta?.ops).toEqual([]);
+      write(skip, { status: "succeeded", tokensBefore: 999, tokensAfter: 1 });
+      const messages = store.getThreadDetail(thread.id)!.messages;
+      expect(JSON.stringify(messages)).not.toContain(skip);
+      expect(messages.find(message => message.id === turn.assistantMessageId)?.parts).toContainEqual(expect.objectContaining({
+        data: expect.objectContaining({ data: expect.objectContaining({ operationId: success, status: "succeeded", tokensBefore: 13_579,
+          tokensAfter: 502, previewSupported: true, accounting }) }),
+      }));
+      const markers = messages.filter(message => message.role === "system");
+      expect(markers).toHaveLength(1);
+      expect(markers[0]?.parts[0]).toMatchObject({ operationId: success, tokensBefore: 13_579, tokensAfter: 502, previewSupported: true });
+      store.completeTurn(turn.turnId, "Done");
+      expect(write(skip, prepare(skip)).delta).toBeUndefined();
+    } finally { store.close(); }
+  });
+
   it("hides unknown future marker kinds from persisted messages and snapshots", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);

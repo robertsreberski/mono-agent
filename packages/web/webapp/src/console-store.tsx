@@ -52,7 +52,7 @@ import {
   type CronReplyRecoveryReference,
 } from "./cron-reply-recovery";
 import { currentDataMode } from "./data-mode";
-import { createManualCompactionOrder, manualCompactionResultTimestamp } from "./manual-compaction-order";
+import { createManualCompactionOrder, manualCompactionResults } from "./manual-compaction-order";
 import { runningManualCompaction } from "./manual-compaction";
 import { recordDataUsage } from "./data-usage";
 import { recordServerTime } from "./server-clock";
@@ -2491,15 +2491,12 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
    * BEFORE that event, so without the fence it walks an older set of cards --
    * and older per-agent counts -- back over the newer ones.
    */
-  const acceptActiveThreads = useCallback((incoming: ActiveThreads | undefined, seq: number) => {
-    const next = incoming === undefined ? undefined : { ...incoming,
-      threads: incoming.threads.map((row) => compactionOrderRef.current.accept(row)),
-    };
+  const acceptActiveThreads = useCallback((incoming: ActiveThreads | undefined, seq: number, compactionStamp: number) => {
     // A server that predates this listing has no opinion about what is running.
     // Keeping the last known answer is honest; replacing it with nothing is
     // an authoritative zero this console was never given.
-    if (next === undefined) return;
-    if (seq <= acceptedActiveThreadsSeqRef.current) return;
+    if (incoming === undefined || seq <= acceptedActiveThreadsSeqRef.current) return;
+    const next = { ...incoming, threads: incoming.threads.map(row => compactionOrderRef.current.accept(row, compactionStamp)) };
     acceptedActiveThreadsSeqRef.current = seq;
     setActiveThreadsStale(false);
     if (sameActiveThreads(activeThreadsRef.current, next)) return;
@@ -2517,6 +2514,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     activeRefreshDirtyRef.current = false;
     activeRefreshedAtRef.current = Date.now();
     const seq = ++activeThreadsSeqRef.current;
+    const compactionStamp = compactionOrderRef.current.issue();
     // OWNED, so teardown can abandon it. This read has no queue and no
     // conversation behind it, so what it settles into is a state publication
     // and a `finally` that arms the next one -- and both of those outlived the
@@ -2529,7 +2527,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         THREAD_READ_TIMEOUT_MS,
       );
       if (!mountedRef.current || controller.signal.aborted) return;
-      acceptActiveThreads(next, seq);
+      acceptActiveThreads(next, seq, compactionStamp);
     } catch {
       if (!mountedRef.current || controller.signal.aborted) return;
       // The one read whose FAILURE is itself information. The section keeps
@@ -2952,7 +2950,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     });
   }, []);
 
-  const applyBootstrap = useCallback((rawNext: Bootstrap, issuedAt: number, archived: boolean, observedProjects: typeof projectsByAgent, observedTags: typeof tagsByAgent) => {
+  const applyBootstrap = useCallback((rawNext: Bootstrap, issuedAt: number, archived: boolean, observedProjects: typeof projectsByAgent, observedTags: typeof tagsByAgent, compactionStamp: number) => {
     // BEFORE anything is read off the current selection: what a different
     // console left behind is not a selection to keep.
     discardOtherHostData(rawNext.console.hostName);
@@ -2965,9 +2963,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     const next: Bootstrap = {
       ...rawNext,
       threads: admitThreads(removedThreadsRef.current,
-        rawNext.threads.map((row) => compactionOrderRef.current.accept(row)), issuedAt),
-      ...(rawNext.activeThreads === undefined ? {} : { activeThreads: { ...rawNext.activeThreads,
-        threads: rawNext.activeThreads.threads.map((row) => compactionOrderRef.current.accept(row)) } }),
+        rawNext.threads, issuedAt).map(row => compactionOrderRef.current.accept(row, compactionStamp)),
     };
     // REPLACED, not added to. A bootstrap answers with one bucket and the
     // projection it lands in is a wholesale replacement, so every other bucket
@@ -3184,6 +3180,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       // the responses themselves have one.
       const issuedAt = removedThreadsRef.current.epoch();
       const scope = bootstrapScope();
+      const compactionStamp = compactionOrderRef.current.issue();
       // Claimed BEFORE the request, like every other fenced read: what this
       // answer says is running describes the fleet as of now, not as of
       // whenever it happens to land.
@@ -3191,8 +3188,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       const observedTags = tagsByAgentRef.current;
       const observedProjects = projectsByAgentRef.current;
       const next = await boundedRequest((signal) => api.bootstrap(signal, scope), THREAD_READ_TIMEOUT_MS);
-      applyBootstrap(next, issuedAt, scope.archived === true, observedProjects, observedTags);
-      acceptActiveThreads(next.activeThreads, projectionSeq);
+      applyBootstrap(next, issuedAt, scope.archived === true, observedProjects, observedTags, compactionStamp);
+      acceptActiveThreads(next.activeThreads, projectionSeq, compactionStamp);
       applyConnection("live");
     } catch (loadError) {
       setError(errorMessage(loadError));
@@ -3246,12 +3243,13 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     const key = threadBucketKey(sourceId, archived);
     const read = async (): Promise<readonly ThreadSummary[]> => {
       const issuedAt = removedThreadsRef.current.epoch();
+      const compactionStamp = compactionOrderRef.current.issue();
       const page = await boundedRequest(
         (signal) => api.threads(sourceId, archived, before, signal, threadPageLimit()),
         THREAD_READ_TIMEOUT_MS,
       );
       const admitted = admitThreads(removedThreadsRef.current,
-        page.threads.map((row) => compactionOrderRef.current.accept(row)), issuedAt);
+        page.threads, issuedAt).map(row => compactionOrderRef.current.accept(row, compactionStamp));
       // A page is a server summary for every row in it, exactly as a bootstrap's
       // listing is -- and a bootstrap carries ONE bucket, so a conversation held
       // for any other agent is confirmed by nothing until that agent's bucket is
@@ -3489,15 +3487,14 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   }, [reconcileSelectedListing]);
 
   const noteManualCompactionResult = useCallback((threadId: string, messages: readonly WebMessage[]) => {
-    const timestamps = messages.map(manualCompactionResultTimestamp)
-      .filter((value): value is number => value !== undefined);
-    if (!timestamps.some((at) => compactionOrderRef.current.clear(threadId, at))) return;
+    const results = messages.flatMap(manualCompactionResults);
+    if (!results.some(result => compactionOrderRef.current.clear(threadId, result.at, result.operationId))) return;
     const held = threadCacheRef.current.get(threadId);
     if (held !== undefined && threadCacheRef.current.patchThread(threadId,
-      compactionOrderRef.current.accept(held.thread))) publishDetail(threadId);
+      compactionOrderRef.current.overlay(held.thread))) publishDetail(threadId);
     setBootstrap((current) => current === null ? current : { ...current,
       threads: current.threads.map((row) => row.id === threadId
-        ? compactionOrderRef.current.accept(row) : row),
+        ? compactionOrderRef.current.overlay(row) : row),
     });
   }, [publishDetail]);
 
@@ -3513,11 +3510,12 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     next: ReadThreadDetail,
     observedAt: number,
     reconcileListing: boolean,
+    compactionStamp: number,
   ) => {
     if (selectedThreadRef.current !== next.thread.id) return;
     noteManualCompactionResult(next.thread.id, next.messages);
     const entry = threadCacheRef.current.upsertFull({ ...next,
-      thread: compactionOrderRef.current.accept(next.thread) }, {
+      thread: compactionOrderRef.current.accept(next.thread, compactionStamp) }, {
       reset: true,
       issuedAt: observedAt,
       ...(next.etag === undefined ? {} : { etag: next.etag }),
@@ -3554,6 +3552,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       // The cache's own clock, quoted the same way: anything observed while
       // this read is on the wire is something it cannot have seen.
       const observedAt = threadCacheRef.current.clock();
+      const compactionStamp = compactionOrderRef.current.issue();
       // CONDITIONAL when this tab already holds a copy and a validator for it.
       // Reopening a conversation a gap made suspect is the ordinary case now --
       // a gap stales everything held -- and the server answers most of them
@@ -3589,7 +3588,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       // A WINDOW read: it carries the newest page of the transcript, so the
       // pages this tab walked back to survive it and anything inside the window
       // it no longer carries was deleted. See `mergeMessages`.
-      applySelectedThreadDetail(next, observedAt, false);
+      applySelectedThreadDetail(next, observedAt, false, compactionStamp);
     } catch (loadError) {
       if (signal.aborted || !ownsSelection()) return;
       if (loadError instanceof ApiError
@@ -3690,6 +3689,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     try {
       const issuedAt = removedThreadsRef.current.epoch();
       const observedAt = threadCacheRef.current.clock();
+      const compactionStamp = compactionOrderRef.current.issue();
       selectedForRefresh = scope.detail ? selectedThreadRef.current : null;
       const refreshThreadId = selectedForRefresh;
       const bucket = bootstrapScope();
@@ -3716,8 +3716,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
           : Promise.resolve(null),
       ]);
       if (nextBootstrap !== null) {
-        applyBootstrap(nextBootstrap, issuedAt, bucket.archived === true, observedProjects, observedTags);
-        acceptActiveThreads(nextBootstrap.activeThreads, projectionSeq);
+        applyBootstrap(nextBootstrap, issuedAt, bucket.archived === true, observedProjects, observedTags, compactionStamp);
+        acceptActiveThreads(nextBootstrap.activeThreads, projectionSeq, compactionStamp);
       }
       if (nextDetail === NOT_MODIFIED) {
         if (selectedForRefresh !== null) {
@@ -3731,7 +3731,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         // A detail read paired with a bootstrap cannot order its summary
         // against that snapshot, so only a detail-only synchronization repair
         // may reconcile the existing listing row too.
-        applySelectedThreadDetail(nextDetail, observedAt, !scope.bootstrap);
+        applySelectedThreadDetail(nextDetail, observedAt, !scope.bootstrap, compactionStamp);
       }
     } catch (refreshError) {
       if (refreshError instanceof ApiError
@@ -4135,8 +4135,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     }
   }, [flushDeltaPublishes, noteTranscriptWrite, publishDetail, repairMessage]);
 
-  const applyThreadUpdate = useCallback((incoming: ThreadSummary, issuedAt: number) => {
-    const nextThread = compactionOrderRef.current.accept(incoming);
+  const applyThreadUpdate = useCallback((incoming: ThreadSummary, issuedAt: number, live = false) => {
     // A response can outlive the conversation it describes: the migration's
     // read, an optimistic rollback, any write already in flight when the
     // operator deleted the thread. `mergeThreads` would re-add it, so the
@@ -4145,7 +4144,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     // `issuedAt` is the admission epoch the producing request went out under.
     // A LOCAL decision -- an optimistic edit, a rollback, the repair a refused
     // delete owes -- is being made now and quotes the current epoch.
-    if (!admitThread(removedThreadsRef.current, nextThread, issuedAt)) return;
+    if (!admitThread(removedThreadsRef.current, incoming, issuedAt)) return;
+    const nextThread = live ? compactionOrderRef.current.accept(incoming) : compactionOrderRef.current.overlay(incoming);
     const held = threadCacheRef.current.get(nextThread.id);
     const membershipChanged = held !== undefined && nextThread.revision >= held.thread.revision
       && held.thread.projectId !== nextThread.projectId;
@@ -4353,15 +4353,16 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     setProjectMembersLoading(true);
     try {
       const before = reset ? undefined : projectMembersCursorRef.current ?? undefined;
+      const compactionStamp = compactionOrderRef.current.issue();
+      const issuedAt = removedThreadsRef.current.epoch();
       const page = await boundedRequest(
         (signal) => api.projectThreads(project.sourceId, projectId, before, signal, threadPageLimit()),
         THREAD_READ_TIMEOUT_MS,
       );
       if (projectMembersGenerationRef.current !== generation
         || openProjectIdRef.current !== projectId) return;
-      const issuedAt = removedThreadsRef.current.epoch();
       const admitted = admitThreads(removedThreadsRef.current,
-        page.threads.map((row) => compactionOrderRef.current.accept(row)), issuedAt);
+        page.threads, issuedAt).map(row => compactionOrderRef.current.accept(row, compactionStamp));
       for (const row of admitted) {
         reconcileCronRevision(row);
         threadCacheRef.current.confirmListed(row.id, row);
@@ -4766,7 +4767,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
           // this event is a separate question from what the listing does.
           invalidateActiveThreadsRef.current();
           if (payload.thread !== undefined) {
-            applyThreadUpdate(payload.thread, removedThreadsRef.current.epoch());
+            applyThreadUpdate(payload.thread, removedThreadsRef.current.epoch(), true);
             syncProjectMember(payload.thread);
             // The summary is applied above at no cost; the MESSAGES are not in
             // it. A turn that started, a cron page that reconciled and a
@@ -4823,7 +4824,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
             // a `message.changed` -- so the transcript arrives through the
             // paths built for it, and a turn finish costs no conversation read
             // at all.
-            applyThreadUpdate(payload.thread, removedThreadsRef.current.epoch());
+            applyThreadUpdate(payload.thread, removedThreadsRef.current.epoch(), true);
             syncProjectMember(payload.thread);
             if (payload.thread.id !== selectedThreadRef.current) {
               threadCacheRef.current.markStale(payload.thread.id);
@@ -5327,8 +5328,10 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       setAdoptedSeenEpoch((epoch) => epoch + 1);
     });
   }, []);
-  const selectedThread =
-    threads.find((thread) => thread.id === selectedThreadId) ?? detail?.thread ?? null;
+  const selectedSummary = threads.find((thread) => thread.id === selectedThreadId) ?? detail?.thread ?? null;
+  // Detail can settle a same-revision hint without replacing unrelated sidebar
+  // fields. Use the ordered hint even if this bucket still holds the old row.
+  const selectedThread = selectedSummary === null ? null : compactionOrderRef.current.overlay(selectedSummary);
   const selectedCronOverview = cronOverviewSourceId === selectedAgentId
     ? cronOverview
     : null;
@@ -5898,6 +5901,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         // effect -- so without this it was the one read a write landing during
         // it could overtake silently.
         const observedAt = threadCacheRef.current.clock();
+        const compactionStamp = compactionOrderRef.current.issue();
         // Claimed BEFORE the request, so the selection effect this commit is
         // about to run sees it: the two used to read the same conversation
         // twice on every deep link and every search hit.
@@ -5909,15 +5913,15 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         ).then((next) => {
           if (operatorSelectionRef.current !== generation
             || selectionRequestRef.current !== request) return;
-          const canonical = next.thread;
           // Deleted while this fetch was outstanding: selecting it now would
           // re-add it, route to it, and persist it as this agent's selection.
-          if (!admitThread(removedThreadsRef.current, canonical, issuedAt)) return;
+          if (!admitThread(removedThreadsRef.current, next.thread, issuedAt)) return;
+          const canonical = compactionOrderRef.current.accept(next.thread, compactionStamp);
           setBootstrap((current) => current === null
             ? current
             : { ...current, threads: mergeThreads(current.threads, [canonical]) });
           const entry = threadCacheRef.current.upsertFull(
-            next,
+            { ...next, thread: canonical },
             {
               reset: true,
               issuedAt: observedAt,

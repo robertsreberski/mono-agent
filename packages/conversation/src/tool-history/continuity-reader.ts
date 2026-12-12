@@ -1,3 +1,5 @@
+import { MAX_COMPACTION_PREVIEW_BYTES, isCompactionOperationId, type AgentCompactionPreview } from "@mono-agent/contracts";
+import { belongsToLogicalConversation } from "../history/conversation-id.js";
 import { searchRelevantContinuity } from "./relevance-scan.js";
 import { readProgress, offeredKeys } from "../continuity/progress.js";
 import { createHash } from "node:crypto";
@@ -9,7 +11,7 @@ import {
   type ContinuityScope, type ContinuitySearchInput, type ContinuitySearchPage,
   type ContinuitySnapshotInput, type ContinuitySnapshot, type ContinuitySnapshotRecord,
 } from "./continuity-contracts.js";
-import { continuityRecordId, hasContinuitySchema } from "./continuity-storage.js";
+import { continuityRecordId, hasContinuitySchema, PREVIEW_OPERATION_SQL } from "./continuity-storage.js";
 import { normalizeId } from "./paths.js";
 import { utf8Prefix } from "./payload.js";
 import { continuityRecordColumns, sqliteText } from "./sqlite-text.js";
@@ -144,27 +146,57 @@ function historyBoundaryOrdinal(database: DatabaseSync, input: ContinuitySnapsho
   return boundary.ordinal === null ? null : Number(boundary.ordinal);
 }
 
-function retainedSummary(database: DatabaseSync, input: ContinuitySnapshotInput, recordId: string): RetainedSummaryProof | undefined {
+/** Resolve only the bridge alias bound by the recorder to its exact native checkpoint.
+ * The caller supplies owner scope, not a row ID or native journal selector. */
+export function readCompactionPreview(database: DatabaseSync, logicalConversationId: string, operationId: string, daily: boolean): AgentCompactionPreview | undefined {
+  normalizeId(logicalConversationId, "logicalConversationId");
+  if (!isCompactionOperationId(operationId) || !hasContinuitySchema(database)) return;
+  const rows = database.prepare(`SELECT r.record_id,g.conversation_id FROM continuity_records r
+    JOIN continuity_generations g USING(generation_id) WHERE g.logical_id=? AND r.kind='summary'
+    AND g.state IN ('prepared','committed') AND (${PREVIEW_OPERATION_SQL})=? LIMIT 2`)
+    .all(logicalConversationId, operationId) as { record_id: string; conversation_id: string }[];
+  if (rows.length !== 1) return;
+  const { record_id: recordId, conversation_id: physical } = rows[0]!;
+  if (physical !== logicalConversationId && (!daily || !belongsToLogicalConversation(physical, logicalConversationId))) return;
+  const row = retainedSummaryRow(database, logicalConversationId, physical, recordId, MAX_COMPACTION_PREVIEW_BYTES);
+  if (!row) return;
+  const proof = verifiedRetainedSummary(row, logicalConversationId, operationId);
+  if (!proof || !proof.text.trim() || (row.redacted !== 0 && row.redacted !== 1)
+    || !Number.isSafeInteger(row.original_bytes) || Number(row.original_bytes) > CONTINUITY_RECORD_MAX_BYTES
+    || Number(row.original_bytes) < 1 || (row.redacted === 0 && row.original_bytes !== row.retained_bytes)) return;
+  return { text: proof.text, redacted: row.redacted === 1 };
+}
+
+function retainedSummaryRow(database: DatabaseSync, logical: string, physical: string, recordId: string, maxBytes: number): Row | undefined {
   if (typeof recordId !== "string" || !/^chr1_[A-Za-z0-9_-]{43}$/u.test(recordId)) return undefined;
-  const row = database.prepare(`SELECT ${continuityRecordColumns()},g.conversation_id FROM continuity_records r
-    JOIN continuity_generations g USING(generation_id) WHERE ${VISIBLE} AND g.conversation_id=? AND r.run_id<>?
+  return database.prepare(`SELECT ${continuityRecordColumns()},g.conversation_id FROM continuity_records r
+    JOIN continuity_generations g USING(generation_id) WHERE ${VISIBLE} AND g.conversation_id=?
     AND g.action='checkpoint' AND g.committed_at_ms IS NOT NULL AND g.before_digest IS g.after_digest
     AND g.latest_summary_record_id=r.record_id
     AND r.kind='summary' AND r.provenance='generated' AND r.truncated=0 AND r.record_id=?
     AND r.retained_text IS NOT NULL AND length(CAST(r.retained_text AS BLOB))<=?`)
-    .get(input.logicalConversationId, input.currentConversationId, input.currentRunId, recordId, CONTINUITY_RECORD_MAX_BYTES) as Row | undefined;
-  if (!row) return undefined;
+    .get(logical, physical, recordId, maxBytes) as Row | undefined;
+}
+
+function retainedSummary(database: DatabaseSync, input: ContinuitySnapshotInput, recordId: string): RetainedSummaryProof | undefined {
+  const row = retainedSummaryRow(database, input.logicalConversationId, input.currentConversationId, recordId, CONTINUITY_RECORD_MAX_BYTES);
+  if (!row || row.run_id === input.currentRunId) return undefined;
   const boundary = historyBoundaryOrdinal(database, input);
   if (boundary === null || boundary !== undefined && Number(row.ordinal) > boundary) return undefined;
+  return verifiedRetainedSummary(row, input.logicalConversationId);
+}
+
+function verifiedRetainedSummary(row: Row, logicalConversationId: string, previewOperationId?: string): RetainedSummaryProof | undefined {
   try {
     const record = metadata(row), retained = text(row), source = record.source, summary = record.summary;
     // Legacy summaries without source identity remain ordinary pack evidence.
     if (!source || typeof source.epoch !== "string" || !source.epoch || !Number.isSafeInteger(source.revision) || source.revision! < 0
+      || (previewOperationId !== undefined && source.previewOperationId !== previewOperationId)
       || typeof source.journalId !== "string" || !source.journalId || typeof source.operationId !== "string" || !source.operationId
       || !summary || summary.operationId !== source.operationId || !/^[a-f0-9]{64}$/u.test(summary.coverage?.sourceDigest)
       || record.recordId !== continuityRecordId(record.conversationId, `summary:${source.journalId}:${source.operationId}`)
       || Buffer.byteLength(retained) !== record.retainedBytes) return undefined;
-    return { text: retained, binding: { version: 1, logicalConversationId: input.logicalConversationId,
+    return { text: retained, binding: { version: 1, logicalConversationId,
       conversationId: record.conversationId, generationId: record.generationId, recordId: record.recordId,
       sha256: record.sha256, retainedBytes: record.retainedBytes, sourceEpoch: source.epoch, sourceRevision: source.revision!,
       publication: { journalId: source.journalId, operationId: source.operationId,

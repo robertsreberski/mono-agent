@@ -126,6 +126,7 @@ export interface WebApiDtos {
   readonly ApiPatchThread: W.PatchWebThreadInput;
   readonly ApiDeleteThreadQuery: { readonly emptyOnly?: true };
   readonly ApiCompaction: C.AgentManualCompactionResult;
+  readonly ApiCompactionPreview: W.WebCompactionPreview;
   readonly ApiStartTurn: W.StartWebTurnInput;
   readonly ApiStartedTurn: { readonly thread: W.WebThread; readonly turn: W.WebRunState };
   readonly ApiStartSubmission: W.StartWebSubmissionInput;

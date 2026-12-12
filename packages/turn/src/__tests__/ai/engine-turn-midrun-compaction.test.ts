@@ -1,3 +1,4 @@
+import { parseCompactionProgress } from "@mono-agent/contracts";
 // Mid-run (checkpoint) compaction on the pi-native bridge.
 //
 // The first block drives the REAL AgentHarness through pi-ai's `fauxProvider`,
@@ -17,7 +18,7 @@ type FixtureMessage = UserMessage | ReturnType<typeof assistantMessage>;
 type FixtureEntry = { type: string; id: string; parentId: string | null; timestamp: number; message: FixtureMessage };
 type FixtureCompaction = { summary: string; tokensBefore: number; retainedTail: FixtureMessage[] };
 type FixtureHook = (event: { reason: string; branchEntries: FixtureEntry[]; signal: AbortSignal }) => Promise<{ cancel?: boolean; compaction?: FixtureCompaction } | undefined>;
-type CompactionEvent = { type: string; status: string; trigger: string; reason?: string; tokensAfter: number; tokensBefore: number; accounting: { midRun: boolean } };
+type CompactionEvent = { type: string; progress?: unknown; status: string; trigger: string; reason?: string; tokensAfter: number; tokensBefore: number; accounting: { midRun: boolean } };
 type Warning = { warning_kind: string };
 type CompactionSettings = { enabled: boolean; reserveTokens: number; keepRecentTokens: number };
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -104,6 +105,9 @@ describe("pi-native mid-run compaction (real harness)", () => {
       const compactionEvents = events.filter((event) => event?.type === "context_compaction");
       expect(compactionEvents.map((event) => event.status)).toEqual(["running", "succeeded"]);
       expect(compactionEvents[0]!.trigger).toBe("proactive");
+      const progress = events.filter(event => event.type === "context_compaction_progress");
+      expect(progress.map(event => parseCompactionProgress(event.progress)?.stage)).toEqual(["prepare", "summarize", "validate", "save"]);
+      expect(events.indexOf(progress.at(-1)!)).toBeLessThan(events.indexOf(compactionEvents[1]!));
       expect(compactionEvents[1]!.accounting.midRun).toBe(true);
       expect(compactionEvents[1]!.tokensAfter).toBeLessThan(compactionEvents[1]!.tokensBefore);
       expect(summaryPrompts).toHaveLength(1);
@@ -449,7 +453,7 @@ describe("mid-run compaction guards", () => {
     expect(fixture.summaryRequests()).toBeGreaterThan(0);
     expect(fixture.runState.compaction.applied).toBe(true);
     expect(fixture.runState.compaction.compactedThisRun).toBe(true);
-    expect(fixture.events.map((event) => event.status)).toEqual(["running", "succeeded"]);
+    expect(fixture.events.filter(event => event.type === "context_compaction").map((event) => event.status)).toEqual(["running", "succeeded"]);
     expect(fixture.recorded).toHaveLength(1);
     const afterFirst = fixture.summaryRequests();
 
@@ -560,7 +564,7 @@ describe("mid-run compaction guards", () => {
     expect(fixture.runState.compaction.applied).toBe(false);
     expect(fixture.runtimeWarnings.map((warning: Warning) => warning.warning_kind))
       .toEqual(["context_compaction_not_reducible"]);
-    expect(fixture.events.map((event) => event.status)).toEqual(["running", "skipped"]);
+    expect(fixture.events.filter(event => event.type === "context_compaction").map((event) => event.status)).toEqual(["running", "skipped"]);
 
     fixture.append(assistantMessage("nothing much"));
     await fixture.checkpoint();
@@ -605,7 +609,7 @@ describe("mid-run compaction guards", () => {
     expect(fixture.runState.sessionBaselineCount).toBe(0);
     expect(fixture.runState.compaction.carriedUsage).toBeNull();
     expect(carriedBillingFor(fixture.runState)).toBeNull();
-    expect(fixture.events.map((event) => event.status)).toEqual(["running", "failed"]);
+    expect(fixture.events.filter(event => event.type === "context_compaction").map((event) => event.status)).toEqual(["running", "failed"]);
   });
 
   it("disarms back to Pi's compaction-disabled default", async () => {

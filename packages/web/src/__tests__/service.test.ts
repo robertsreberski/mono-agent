@@ -1,3 +1,4 @@
+import { COMPACTION_PREVIEW_CHALLENGE_HEADER, COMPACTION_PREVIEW_RECEIPT_HEADER, compactionPreviewReceipt } from "@mono-agent/channel-operator/client";
 import { request as httpRequest } from "node:http";
 import { logoPng } from "./agent-logo-fixture.js";
 import { parseNotificationRequest } from "../notification-ingress.js";
@@ -717,6 +718,129 @@ describe("operator probe failure tolerance", () => {
 });
 
 describe("WebService", () => {
+  it("does not inherit preview authority through ordinary connection tolerance or an in-flight read", async () => {
+    const op = "abcdef01-2345-4678-89ab-cdef01234567";
+    let bearer: string | undefined = "fixture-preview", infoWorks = true, previewReads = 0;
+    let entered!: () => void, unblock!: () => void;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { unblock = resolve; });
+    const service = await createService({
+      discoverImpl: async () => [fakeDiscoveredAgent(bearer === undefined ? {} : { compactionPreviewBearer: bearer })],
+      fetchImpl: (async input => {
+        if (String(input).endsWith("/v1/info")) {
+          if (!infoWorks) throw new Error("Fixture probe failure");
+          return Response.json({ schema: 1, capabilities: { compactionPreview: { version: 1 }, manualCompaction: { version: 1 } } });
+        }
+        if (String(input).endsWith("/preview")) {
+          previewReads++; entered(); await gate;
+          return Response.json({ text: "Synthetic retained checkpoint.", redacted: false });
+        }
+        return new Response(null, { status: 404 });
+      }) as typeof fetch,
+    });
+    try {
+      const thread = service.createThread("agent-one");
+      service.store.recordManualCompaction(thread.id, { status: "succeeded", trigger: "manual", operationId: op, previewSupported: true });
+      const marker = service.store.getThreadDetail(thread.id)!.messages[0]!.id;
+      expect((await service.bootstrap()).agents[0]?.supportsCompactionPreview).toBe(true);
+      const pending = service.getCompactionPreview(thread.id, marker);
+      const outcome = expect(pending).rejects.toMatchObject({ code: "compaction_preview_unavailable" });
+      await reading;
+      infoWorks = false;
+      await service.refreshAgents();
+      const current = (await service.bootstrap()).agents[0];
+      expect(current?.status).toBe("online");
+      expect(current?.supportsManualCompaction).toBe(true);
+      expect(current?.supportsCompactionPreview).toBeUndefined();
+      unblock(); await outcome;
+      await expect(service.getCompactionPreview(thread.id, marker)).rejects.toMatchObject({ code: "compaction_preview_unavailable" });
+      bearer = undefined; infoWorks = true;
+      await service.refreshAgents();
+      await expect(service.getCompactionPreview(thread.id, marker)).rejects.toMatchObject({ code: "compaction_preview_unavailable" });
+      expect(previewReads).toBe(1);
+    } finally { unblock(); await service.stop(); }
+  });
+
+  it("publishes a stable independent preview generation until a same-process owner rotates", async () => {
+    const operationId = randomUUID();
+    const base = fakeDiscoveredAgent();
+    const newOwner = () => ({ instance: randomUUID(), bearer: `fixture-bearer-${randomUUID()}`, receiptKey: `fixture-sign-${randomUUID()}`,
+      endpoint: "http://127.0.0.1:45123/gui", async isCurrent() { return true; } });
+    let owner = newOwner(), conversationId = "";
+    let enter!: () => void, release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let calls = 0;
+    const service = await createService({
+      discoverImpl: async () => [{ ...base, compactionPreviewCredential: { ...owner } }],
+      fetchImpl: (async (input, init) => {
+        const servedBy = owner;
+        if (String(input).endsWith("/v1/info")) return Response.json({ schema: 1, pid: base.source.pid, startedAt: base.source.startedAt,
+          capabilities: { compactionPreview: { version: 1, instance: servedBy.instance } } });
+        const challenge = new Headers(init?.headers).get(COMPACTION_PREVIEW_CHALLENGE_HEADER)!;
+        const text = JSON.stringify({ text: "A fictional retained cut.", redacted: false });
+        if (++calls === 1) { enter(); await gate; }
+        return new Response(text, { headers: { [COMPACTION_PREVIEW_RECEIPT_HEADER]:
+          compactionPreviewReceipt(servedBy.receiptKey, servedBy.instance, challenge, conversationId, operationId, text) } });
+      }) as typeof fetch,
+    });
+    const events: WebEvent[] = [];
+    const unsubscribe = service.subscribe(event => { if (event.type === "agents.changed") events.push(event); });
+    const projected = async () => (await service.bootstrap()).agents[0]!;
+    try {
+      const original = await projected();
+      expect(original.compactionPreviewGeneration).toEqual(expect.any(String));
+      await service.refreshAgents();
+      expect((await projected()).compactionPreviewGeneration).toBe(original.compactionPreviewGeneration);
+      expect(events).toHaveLength(0);
+      const thread = service.createThread("agent-one");
+      conversationId = `web:${thread.id}`;
+      service.store.recordManualCompaction(thread.id, { status: "succeeded", trigger: "manual", operationId, previewSupported: true });
+      const marker = service.store.getThreadDetail(thread.id)!.messages[0]!.id;
+      const denied = expect(service.getCompactionPreview(thread.id, marker)).rejects.toMatchObject({ code: "compaction_preview_unavailable" });
+      await entered;
+      const previousOwner = owner;
+      owner = newOwner();
+      await service.refreshAgents();
+      const updated = await projected();
+      expect(updated).toMatchObject({ generation: original.generation, supportsCompactionPreview: true });
+      expect(updated.compactionPreviewGeneration).not.toBe(original.compactionPreviewGeneration);
+      expect(events).toHaveLength(1);
+      for (const { instance, receiptKey, bearer } of [owner, previousOwner]) {
+        expect(JSON.stringify({ original, updated, events })).not.toContain(instance);
+        expect(JSON.stringify({ original, updated, events })).not.toContain(receiptKey);
+        expect(JSON.stringify({ original, updated, events })).not.toContain(bearer);
+      }
+      release(); await denied;
+      await expect(service.getCompactionPreview(thread.id, marker)).resolves.toMatchObject({ text: "A fictional retained cut." });
+    } finally { release(); unsubscribe(); await service.stop(); }
+  });
+
+  it("does not give a discovered preview credential to an operator with a different process or incarnation", async () => {
+    const instance = "abcdef01-2345-4678-89ab-cdef01234567";
+    const agent = fakeDiscoveredAgent({ compactionPreviewCredential: { instance, endpoint: "http://127.0.0.1:45123/gui",
+      bearer: "synthetic-preview-bearer", receiptKey: "synthetic-receipt-key", async isCurrent() { return true; } } });
+    const boundInfo = { schema: 1, pid: agent.source.pid, startedAt: agent.source.startedAt,
+      capabilities: { compactionPreview: { version: 1, instance } } };
+    let info: unknown = { ...boundInfo, pid: 987 };
+    const service = await createService({ discoverImpl: async () => [agent], fetchImpl: (async (_input, init) => {
+      expect(new Headers(init?.headers).get("authorization")).toBeNull();
+      return Response.json(info);
+    }) as typeof fetch });
+    try {
+      for (const candidate of [{ ...boundInfo, startedAt: "2030-01-02T03:04:05.000Z" },
+        { ...boundInfo, capabilities: { compactionPreview: { version: 1 } } }, { ...boundInfo, pid: 987 }]) {
+        info = candidate;
+        await service.refreshAgents();
+        const projected = (await service.bootstrap()).agents[0];
+        expect(projected?.status).toBe("online");
+        expect(projected?.supportsCompactionPreview).toBeUndefined();
+      }
+      info = boundInfo; await service.refreshAgents();
+      expect((await service.bootstrap()).agents[0]?.supportsCompactionPreview).toBe(true);
+    } finally { await service.stop(); }
+  });
+
   it("only compacts an owned idle thread and rejects concurrent actions", async () => {
     let release!: () => void;
     let started!: () => void;

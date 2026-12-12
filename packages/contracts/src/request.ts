@@ -301,6 +301,8 @@ export type AgentManualCompactionResult = {
   readonly tokensAfter?: number;
   readonly tokenCountsExact?: boolean;
   readonly accounting?: import("./compaction-accounting.js").AgentCompactionAccounting;
+  /** A successful operation can be checked for a retained preview. Retention may have expired. */
+  readonly previewSupported?: true;
   readonly reason?: import("./manual-compaction.js").AgentManualCompactionReason;
   readonly httpStatus?: number;
 };

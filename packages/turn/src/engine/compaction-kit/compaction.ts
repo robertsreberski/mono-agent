@@ -68,10 +68,11 @@ function createSummaryRequestOptions(options: any, context: any) {
         sessionId: options.sessionId ?? uuidv7(),
     };
 }
-async function completeSimpleWithRetries(models: any, model: any, aiContext: any, options: any, retry: any, callbacks: any, context: any) {
+async function completeSimpleWithRetries(models: any, model: any, aiContext: any, options: any, retry: any, callbacks: any, context: any, observedPart?: "history" | "prefix") {
     // Summaries are standalone requests, so isolate routing and avoid cache writes that cannot be reused.
     const requestOptions = createSummaryRequestOptions(options, context);
-    return retryAssistantCall(() => models.completeSimple(model, aiContext, requestOptions), retry, requestOptions.signal, callbacks);
+    return retryAssistantCall(() => observedPart === undefined ? models.completeSimple(model, aiContext, requestOptions)
+      : models.completeSimple(model, aiContext, requestOptions, observedPart), retry, requestOptions.signal, callbacks);
 }
 
 /** Calculate total context tokens from provider usage. */
@@ -557,7 +558,7 @@ export type SummaryRecoveryReason = "protected_tuples_missing" | "summary_budget
 export type RecoverHistorySummary = (reason: SummaryRecoveryReason, context: Context, options: SimpleStreamOptions) => Promise<AssistantMessage>;
 
 /** Generate compaction summary data from prepared session history. */
-export function compact(preparation: any, models: any, model: any, customInstructions: any, thinkingLevel: any, retry: any, callbacks: any, context: any, recoverHistory?: RecoverHistorySummary): Promise<{
+export function compact(preparation: any, models: any, model: any, customInstructions: any, thinkingLevel: any, retry: any, callbacks: any, context: any, recoverHistory?: RecoverHistorySummary, onValidate?: () => void): Promise<{
   ok: false;
   error: CompactionError;
   value?: never;
@@ -575,10 +576,10 @@ export function compact(preparation: any, models: any, model: any, customInstruc
   };
   error?: never;
 }> {
-    return compactWithRequest(preparation, { model, customInstructions, thinkingLevel, recoverHistory }, (aiContext: any, options: any, requestContext: any) => completeSimpleWithRetries(models, model, aiContext, options, retry, callbacks, requestContext), context);
+    return compactWithRequest(preparation, { model, customInstructions, thinkingLevel, recoverHistory, onValidate }, (aiContext: any, options: any, requestContext: any, part: "history" | "prefix") => completeSimpleWithRetries(models, model, aiContext, options, retry, callbacks, requestContext, onValidate ? part : undefined), context);
 }
 /** Generate compaction data through a caller-owned boundary for each provider request. */
-export async function compactWithRequest(preparation: any, options: { model: any; customInstructions?: any; thinkingLevel?: any; recoverHistory?: RecoverHistorySummary | undefined }, request: any, context: any): Promise<{
+export async function compactWithRequest(preparation: any, options: { model: any; customInstructions?: any; thinkingLevel?: any; recoverHistory?: RecoverHistorySummary | undefined; onValidate?: (() => void) | undefined }, request: any, context: any): Promise<{
   ok: false;
   error: CompactionError;
   value?: never;
@@ -597,6 +598,7 @@ export async function compactWithRequest(preparation: any, options: { model: any
   error?: never;
 }> {
     const { model, customInstructions, thinkingLevel, recoverHistory } = options;
+    const observeValidation = () => { try { options.onValidate?.(); } catch { /* Observations cannot veto compaction. */ } };
     const { messagesToSummarize, turnPrefixMessages, retainedTail, tokensBefore, previousSummary, settings } = preparation;
     const plan = planSummaryBudget(preparation, estimateTokens);
     const { budget, split, generateHistory, tuples, protectedText, readFiles, modifiedFiles, metadata, separator,
@@ -620,6 +622,7 @@ export async function compactWithRequest(preparation: any, options: { model: any
       return err(new CompactionError("summary_refused", `Compaction refused: ${reason}. Raise summaryMaxTokens, compact manually, or start a new session.`));
     };
     const validate = (text: string, complete = false): SummaryRecoveryReason | null => {
+      observeValidation();
       if (protecting && diagnostics.bypassReason) bypass(diagnostics.bypassReason);
       if (complete) {
         diagnostics.finalSummaryBytes = Buffer.byteLength(text);
@@ -710,11 +713,14 @@ export async function compactWithRequest(preparation: any, options: { model: any
       historyText = replacement;
       return true;
     };
+    const requestPart = (part: "history" | "prefix") => options.onValidate
+      ? (candidate: unknown, limits: unknown, requestContext: unknown) => request(candidate, limits, requestContext, part)
+      : request;
     let historyTruncated = false;
     let prefixTruncated = false;
     let prefixText = "";
     if (generateHistory) {
-      const history = () => generateSummaryWithRequest(messagesToSummarize, { model, reserveTokens: settings.reserveTokens, textTargetTokens: targets.history, protectHistory: protecting, customInstructions, previousSummary, thinkingLevel, acceptTruncated: warm }, request, context);
+      const history = () => generateSummaryWithRequest(messagesToSummarize, { model, reserveTokens: settings.reserveTokens, textTargetTokens: targets.history, protectHistory: protecting, customInstructions, previousSummary, thinkingLevel, acceptTruncated: warm }, requestPart("history"), context);
       const historyResult = await generate(history, history);
       if (!historyResult.ok) return err(historyResult.error);
       historyText = historyResult.value.text;
@@ -741,8 +747,8 @@ export async function compactWithRequest(preparation: any, options: { model: any
       const prefixTarget = protecting ? Math.max(plan.minimumAnswerTokens,
         Math.min(targets.prefix, budget.limit - budget.estimate(`${historyText}${separator}${metadata}`))) : targets.prefix;
       const turnPrefixResult = await generate(
-        () => generateTurnPrefixSummary(turnPrefixMessages, model, settings.reserveTokens, thinkingLevel, request, context, prefixTarget, protecting, warm),
-        () => generateTurnPrefixSummary(turnPrefixMessages, model, settings.reserveTokens, thinkingLevel, request, context, targets.prefix, false));
+        () => generateTurnPrefixSummary(turnPrefixMessages, model, settings.reserveTokens, thinkingLevel, requestPart("prefix"), context, prefixTarget, protecting, warm),
+        () => generateTurnPrefixSummary(turnPrefixMessages, model, settings.reserveTokens, thinkingLevel, requestPart("prefix"), context, targets.prefix, false));
       if (!turnPrefixResult.ok) return err(turnPrefixResult.error);
       prefixText = turnPrefixResult.value.text;
       prefixTruncated = turnPrefixResult.value.truncated === true;
@@ -753,12 +759,14 @@ export async function compactWithRequest(preparation: any, options: { model: any
     }
     summary += metadata;
     if (warm) {
+      observeValidation();
       const suffix = separator + prefixText + metadata;
       if (tuples.length && missingHistoricalTuples(tuples, summary) && await recover("protected_tuples_missing", suffix, { prefixGenerated: split })) {
         summary = historyText + suffix;
         historyTruncated = false;
       }
       if (context.abortSignal?.aborted) return err(new CompactionError("aborted", "Compaction aborted"));
+      observeValidation();
       diagnostics.missingTupleCount = missingHistoricalTuples(tuples, summary);
       diagnostics.finalSummaryBytes = Buffer.byteLength(summary);
       diagnostics.finalSummaryEstimateTokens = budget.estimate(summary);

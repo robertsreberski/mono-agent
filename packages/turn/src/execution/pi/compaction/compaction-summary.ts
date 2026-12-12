@@ -181,7 +181,7 @@ type SummaryRequestRow = {
 };
 
 /** A narrow facade for prepared summary requests. */
-export function summaryModels(models: any, { operationId, focus, evidence = "", requests, effort = "auto", minimumAnswerTokens, unprotected, timeoutMs, onDiagnostic, recoveryReason, guideVisibleSize, protectedHistoryFloor = 0, retryTruncated, allowWarmDegradation }: {
+export function summaryModels(models: any, { operationId, focus, evidence = "", requests, effort = "auto", minimumAnswerTokens, unprotected, timeoutMs, onDiagnostic, recoveryReason, guideVisibleSize, protectedHistoryFloor = 0, retryTruncated, allowWarmDegradation, onDispatch }: {
     operationId: string;
     focus: string;
     evidence?: string;
@@ -194,6 +194,7 @@ export function summaryModels(models: any, { operationId, focus, evidence = "", 
     protectedHistoryFloor?: number;
     retryTruncated?: boolean;
     allowWarmDegradation?: boolean;
+    onDispatch?: (part: "history" | "prefix") => void;
     onDiagnostic?: (diagnostic: AgentManualCompactionDiagnostic | undefined) => void;
     unprotected?: { preservation: InputHeadroomFallback["preservation"]; targets: number[]; minimumAnswerTokens: number };
 }): any {
@@ -228,7 +229,11 @@ export function summaryModels(models: any, { operationId, focus, evidence = "", 
             }
             // Codex auto can resend on websocket failure independently of retries.
             row.providerInvoked = true;
-            const response = await target.completeSimple(model, preparedContext, timeoutMs === undefined ? policy.options : { ...policy.options, timeoutMs }, ...rest);
+            if (onDispatch) {
+              const observedPart = rest[0] === "prefix" ? "prefix" : "history";
+              try { onDispatch(observedPart); } catch { /* A progress observer cannot veto dispatch. */ }
+            }
+            const response = await target.completeSimple(model, preparedContext, timeoutMs === undefined ? policy.options : { ...policy.options, timeoutMs }, ...(onDispatch ? rest.slice(1) : rest));
             for (const key of ["input", "cacheRead", "cacheWrite", "output"] as const) row[key] = finite(response?.usage?.[key]);
             row.costUsd = finite(response?.usage?.cost?.total);
             if (["error", "aborted"].includes(response?.stopReason) && ![row.input, row.output, row.cacheRead, row.cacheWrite, row.costUsd].some(value => value !== null && value > 0)) {

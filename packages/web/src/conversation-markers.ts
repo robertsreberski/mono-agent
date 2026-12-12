@@ -1,4 +1,4 @@
-import { isManualCompactionReason, manualCompactionDiagnostic } from "@mono-agent/contracts";
+import { isCompactionOperationId, isManualCompactionReason, manualCompactionDiagnostic } from "@mono-agent/contracts";
 import type { WebConversationMarkerPart } from "./contracts.js";
 
 /** Validate marker payloads at storage/cache boundaries. */
@@ -22,6 +22,7 @@ export function isConversationMarker(value: unknown): value is WebConversationMa
   const compaction = (): boolean => typeof part.operationId === "string" && part.operationId.length > 0
     && (part.trigger === "manual" || part.trigger === "automatic")
     && (part.status === "succeeded" || part.status === "skipped" || part.status === "failed")
+    && (part.previewSupported === undefined || (part.previewSupported === true && part.status === "succeeded" && isCompactionOperationId(part.operationId)))
     && count(part.tokensBefore) && count(part.tokensAfter)
     && (part.tokenCountsExact === undefined || typeof part.tokenCountsExact === "boolean")
     && (part.reason === undefined || isManualCompactionReason(part.reason))

@@ -8,7 +8,7 @@ describe("persisted compaction marker divider", () => {
     trigger: "manual" as const, tokensBefore: 183_400, tokensAfter: 41_300 };
   it("renders the established outcome copy for manual and automatic outcomes", () => {
     const { rerender } = render(<CompactionMarkerRow marker={marker} />);
-    expect(screen.getByRole("note", { name: "Context compacted · 183.4k → ≈41.3k tokens · manual" })).toBeVisible();
+    expect(screen.getByRole("note", { name: "Context compacted · ≈183.4k → ≈41.3k tokens · manual" })).toBeVisible();
     rerender(<CompactionMarkerRow marker={{ ...marker, status: "skipped", trigger: "automatic", reason: "model_changed" }} />);
     expect(screen.getByRole("note", { name: "Context compaction skipped · Model changed. · automatic" })).toBeVisible();
     rerender(<CompactionMarkerRow marker={{ ...marker, status: "skipped", trigger: "automatic", reason: "summary_budget_exceeded" }} />);

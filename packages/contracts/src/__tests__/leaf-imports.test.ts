@@ -25,6 +25,17 @@ describe("contracts leaf ownership", () => {
     }
   });
 
+  it.each(["compaction-progress", "provider-usage", "upkeep-accounting"])(
+    "exposes the browser-safe %s leaf to package consumers without source aliases",
+    (leaf) => {
+      const manifest = JSON.parse(readFileSync(new URL("../package.json", source), "utf8"));
+      expect(manifest.exports[`./${leaf}`]).toMatchObject({
+        types: `./dist/${leaf}.d.ts`,
+        import: `./dist/${leaf}.js`,
+      });
+    },
+  );
+
   it("re-exports the same runtime identities rather than wrappers", () => {
     expect(root.AgentResponseCancelledError).toBe(AgentResponseCancelledError);
     expect(root.ChannelUserCancelReason).toBe(ChannelUserCancelReason);

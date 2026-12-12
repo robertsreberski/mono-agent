@@ -1,3 +1,5 @@
+import { startTuiAdapter } from "@mono-agent/channel-operator";
+import type { AgentCompactionProgress } from "@mono-agent/contracts";
 import { AGENT_LOGO_MAX_BYTES } from "../agent-logo.js";
 import { logoJpeg, logoPng, pngChunk } from "./agent-logo-fixture.js";
 import { createHash } from "node:crypto";
@@ -324,6 +326,103 @@ describe("web HTTP server", () => {
     expect(response.headers.get("cache-control")).toContain("no-store");
     expect(await json(response)).toMatchObject({ status: "succeeded", trigger: "manual" });
     expect(compacted).toHaveLength(1);
+  });
+  it("round-trips manual and automatic stages and serves private previews only from this thread's successful marker", async () => {
+    const bearer = "synthetic-owner-only";
+    const manualId = "abcdef01-2345-4678-89ab-cdef01234567", autoId = "abcdef02-2345-4678-89ab-cdef01234567";
+    const failedId = "abcdef03-2345-4678-89ab-cdef01234567";
+    const retained = new Map<string, { text: string; redacted: boolean }>();
+    const reads: string[] = [];
+    const manualText = "Fictional preserved cobalt proposal", automaticText = "Fictional retained revised proposal";
+    let releaseSummary!: () => void, releaseAuto!: () => void;
+    const summaryGate = new Promise<void>(resolve => { releaseSummary = resolve; });
+    const autoGate = new Promise<void>(resolve => { releaseAuto = resolve; });
+    let submissions = 0;
+    const operator = await startTuiAdapter({ port: 0, compactionPreviewBearer: bearer, responder: {
+      async respond(request, stream) {
+        const emit = async (data: Record<string, unknown>) => stream.event?.({ type: "runtime_telemetry", kind: "context_compaction",
+          data: { operationId: autoId, trigger: "overflow", ...data } });
+        const progress = { operationId: autoId, sequence: 3, stage: "summarize", part: "prefix", attempt: 2 };
+        await emit({ status: "running", progress: { ...progress, summary: automaticText } });
+        await emit({ status: "running", progress: { operationId: autoId, stage: "prepare", sequence: 1 } });
+        await autoGate;
+        retained.set(`${request.conversationId}:${autoId}`, { text: automaticText, redacted: false });
+        await emit({ status: "succeeded", previewSupported: true, tokensBefore: 2000, tokensAfter: 500, tokenCountsExact: true });
+        await emit({ status: "running", progress: { operationId: autoId, stage: "save", sequence: 4 } });
+        await stream.append("Ordinary synthetic response");
+        return { text: "Ordinary synthetic response" };
+      },
+      async compactConversation(id, _options, _signal, onProgress) {
+        const invocation = ++submissions;
+        if (invocation === 3) return { status: "skipped", operationId: "old-agent", trigger: "manual", reason: "nothing_to_compact" };
+        if (invocation !== 1) return { status: "failed", operationId: failedId, trigger: "manual", previewSupported: true };
+        const sample = { operationId: manualId, sequence: 2, stage: "summarize", part: "history", attempt: 1, summary: manualText } as const;
+        onProgress?.(sample);
+        onProgress?.({ operationId: manualId, sequence: 1, stage: "prepare" });
+        onProgress?.({ ...sample, operationId: failedId, sequence: 3 });
+        await summaryGate;
+        retained.set(`${id}:${manualId}`, { text: manualText, redacted: true });
+        onProgress?.({ operationId: manualId, sequence: 4, stage: "save" } satisfies AgentCompactionProgress);
+        return { status: "succeeded", operationId: manualId, trigger: "manual", previewSupported: true, tokensBefore: 1000, tokensAfter: 200 };
+      },
+      getCompactionPreview: async (id, operationId) => {
+        reads.push(`${id}:${operationId}`);
+        return retained.get(`${id}:${operationId}`);
+      },
+    } });
+    try {
+      const { baseUrl } = await start({ discoverImpl: async () => [fakeDiscoveredAgent({ baseUrl: operator.baseUrl, compactionPreviewBearer: bearer })], fetchImpl: fetch });
+      const bootstrap = await json(await fetch(`${baseUrl}/api/v1/bootstrap`));
+      expect(bootstrap.agents).toEqual([expect.objectContaining({ sourceId: "agent-one", supportsCompactionPreview: true })]);
+      expect(JSON.stringify(bootstrap)).not.toContain(bearer);
+      const threadId = await createThread(baseUrl, "agent-one"), other = await createThread(baseUrl, "agent-one");
+      const threadPath = (id: string) => `${baseUrl}/api/v1/threads/${id}`;
+      const detail = async () => json(await fetch(`${threadPath(threadId)}?full=1`));
+      const post = (url: string, origin = baseUrl, body = "{}") => fetch(url, { method: "POST", headers: { "content-type": "application/json", origin }, body });
+      const runningCompaction = post(`${threadPath(threadId)}/compact`);
+      await waitFor(async () => JSON.stringify((await detail()).thread).includes('"stage":"summarize"'));
+      expect((await detail()).thread).toMatchObject({ compaction: { progress: { operationId: manualId, sequence: 2 } } });
+      expect(JSON.stringify(await detail())).not.toContain(manualText);
+      expect((await post(`${threadPath(threadId)}/compact`)).status).toBe(409);
+      releaseSummary();
+      expect(await json(await runningCompaction)).toMatchObject({ status: "succeeded", previewSupported: true });
+      await post(`${threadPath(threadId)}/compact`);
+      await post(`${threadPath(threadId)}/compact`);
+      const turn = await post(`${threadPath(threadId)}/turns`, baseUrl, JSON.stringify({ text: "Synthetic next turn" }));
+      expect(turn.status).toBe(202);
+      await waitFor(async () => JSON.stringify((await detail()).messages).includes('"attempt":2'));
+      expect(JSON.stringify(await detail())).not.toContain(automaticText);
+      releaseAuto();
+      await waitFor(async () => ((await detail()).thread as { runState: { status: string } }).runState.status !== "running");
+      const settled = await detail();
+      expect(JSON.stringify(settled)).not.toContain(manualText);
+      expect(JSON.stringify(settled)).not.toContain(automaticText);
+      expect(JSON.stringify(settled)).not.toContain('"stage":"save"');
+      expect((settled.thread as { compaction?: unknown }).compaction).toBeUndefined();
+      const markers = (settled.messages as Array<{ id: string; parts: Array<{ kind?: string; operationId?: string }> }>);
+      const marker = (id: string) => markers.find(row => row.parts.some(part => part.kind === "compaction" && part.operationId === id))!.id;
+      const preview = (id: string, markerId: string) => `${threadPath(id)}/compactions/${markerId}/preview`;
+      expect((await post(preview(other, marker(manualId)))).status).toBe(404);
+      expect((await post(preview(threadId, manualId))).status).toBe(404);
+      expect((await post(preview(threadId, marker(failedId)))).status).toBe(404);
+      expect((await post(preview(threadId, marker("old-agent")))).status).toBe(404);
+      expect((await post(preview(threadId, marker(manualId)), "https://elsewhere.example")).status).toBe(403);
+      expect((await post(preview(threadId, marker(manualId)), baseUrl, '{"recordId":"other"}')).status).toBe(400);
+      expect(reads).toEqual([]);
+      const first = await post(preview(threadId, marker(manualId)));
+      expect(first.headers.get("cache-control")).toContain("private, no-store");
+      expect(first.headers.get("etag")).toBeNull();
+      expect(await json(first)).toEqual({ text: manualText, redacted: true, tokensBefore: 1000, tokensAfter: 200, tokenCountsExact: false });
+      expect(await json(await post(preview(threadId, marker(autoId))))).toEqual({ text: automaticText, redacted: false, tokensBefore: 2000, tokensAfter: 500, tokenCountsExact: true });
+      const endpoint = (id: string) => `${operator.baseUrl}/v1/conversations/${encodeURIComponent(id)}/compactions/${manualId}/preview`;
+      expect((await fetch(endpoint(`web:${threadId}`))).status).toBe(401);
+      expect((await fetch(endpoint(`telegram:${threadId}`), { headers: { authorization: `Bearer ${bearer}` } })).status).toBe(404);
+      expect((await fetch(endpoint(`web:${other}`), { headers: { authorization: `Bearer ${bearer}` } })).status).toBe(404);
+      expect(reads).toEqual([`web:${threadId}:${manualId}`, `web:${threadId}:${autoId}`, `web:${other}:${manualId}`]);
+      retained.clear();
+      expect((await post(preview(threadId, marker(manualId)))).status).toBe(404);
+      expect(submissions).toBe(3);
+    } finally { releaseSummary(); releaseAuto(); await operator.stop(); }
   });
   it("persists, applies, validates, and reverts web-only new-conversation defaults", async () => {
     const { baseUrl } = await start({ host: "127.0.0.1" });

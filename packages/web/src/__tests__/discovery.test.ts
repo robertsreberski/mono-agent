@@ -1,3 +1,4 @@
+import { publishCompactionPreviewCredential } from "@mono-agent/channel-operator";
 import { createHmac } from "node:crypto";
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   discoverAcpBridgeAgents,
   discoverOperatorAgents,
+  discoverWebOperatorAgents,
   isTrustedOperatorBaseUrl,
   operatorBaseUrlFromMetadata,
 } from "../discovery.js";
@@ -21,6 +23,35 @@ afterEach(async () => {
 });
 
 describe("operator discovery", () => {
+  it.skipIf(process.getuid === undefined)("never routes private preview authority by a manifest-provided path, wrong source, or stale endpoint", async () => {
+    const root = await temporaryRoot(); cleanup.push(root);
+    const registryDir = join(root, "registry"), mirror = join(root, "mirror");
+    await mkdir(registryDir); await mkdir(mirror);
+    const baseUrl = "http://127.0.0.1:45678/gui", now = new Date().toISOString();
+    const scope = { sourceId: "fixture-primary", pid: process.pid, startedAt: now, baseUrl,
+      instance: "abcdef01-2345-4678-89ab-cdef01234567" };
+    const content = (override: Record<string, unknown> = {}, url = baseUrl) => JSON.stringify({
+      schema: "agent-runtime.trace-source.v1", sourceId: scope.sourceId, label: "Fixture source", artifactDir: root,
+      pid: scope.pid, startedAt: now, updatedAt: now, status: "running",
+      metadata: { channels: { tui: { kind: "running", baseUrl: url, compactionPreviewInstance: scope.instance, compactionPreviewPath: registryDir } } },
+      ...override,
+    });
+    const release = await publishCompactionPreviewCredential(registryDir, scope, baseUrl, Buffer.alloc(32, 7).toString("base64url"));
+    try {
+      await writeFile(join(mirror, "fixture-primary.json"), content());
+      expect((await discoverWebOperatorAgents({ registryDirs: [mirror] }))[0]?.compactionPreviewCredential).toBeUndefined();
+      const path = join(registryDir, "fixture-primary.json");
+      await writeFile(path, content());
+      expect((await discoverWebOperatorAgents({ registryDirs: [mirror, registryDir] }))[0]?.compactionPreviewCredential?.endpoint).toBe(baseUrl);
+      expect((await discoverOperatorAgents({ registryDirs: [registryDir] }))[0]?.compactionPreviewCredential).toBeUndefined();
+      for (const raw of [content({ sourceId: "fixture-other" }), content({ pid: scope.pid + 1 }), content({}, "http://127.0.0.1:45679/gui"),
+        content({ updatedAt: "2000-01-01T00:00:00.000Z" }), content({ status: "stopped" })]) {
+        await writeFile(path, raw);
+        expect((await discoverWebOperatorAgents({ registryDirs: [registryDir], includeStopped: true }))[0]?.compactionPreviewCredential).toBeUndefined();
+      }
+    } finally { await release?.(); }
+  });
+
   it("includes stopped identities only when the web console opts in", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);

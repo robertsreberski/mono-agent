@@ -5,7 +5,8 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { parseEnv } from "node:util";
 
-import { isLoopbackHost } from "@mono-agent/contracts";
+import { readCompactionPreviewCredential, type DiscoveredCompactionPreviewCredential } from "@mono-agent/channel-operator/client";
+import { isCompactionOperationId, isLoopbackHost } from "@mono-agent/contracts";
 import { listTraceSources, mergeTraceSources, type TraceSourceListItem } from "@mono-agent/observability";
 
 import {
@@ -36,6 +37,9 @@ export interface DiscoveredOperatorAgent {
   /** @deprecated Legacy forwarding to older agents only; remove after one published release. */
   readonly apiKey?: string;
   readonly processJobsBearer?: string;
+  /** For explicitly bound custom hosts; built-in discovery uses the instance proof below. */
+  readonly compactionPreviewBearer?: string;
+  readonly compactionPreviewCredential?: DiscoveredCompactionPreviewCredential;
 }
 
 export function defaultTraceRegistryDir(env: Readonly<Record<string, string | undefined>> = process.env): string {
@@ -48,8 +52,18 @@ export function defaultTraceRegistryDir(env: Readonly<Record<string, string | un
 export async function discoverOperatorAgents(
   options: DiscoverOperatorAgentsOptions = {},
 ): Promise<readonly DiscoveredOperatorAgent[]> {
+  return await discoverOperators(options, false);
+}
+
+/** Browser-console server only; ACP, peer tools and CLI discovery never read this credential. */
+export async function discoverWebOperatorAgents(options: DiscoverOperatorAgentsOptions): Promise<readonly DiscoveredOperatorAgent[]> {
+  return await discoverOperators(options, true);
+}
+
+async function discoverOperators(options: DiscoverOperatorAgentsOptions, includePrivatePreview: boolean): Promise<readonly DiscoveredOperatorAgent[]> {
   const env = options.env ?? process.env;
-  const sources = await discoverTraceSources(options, env);
+  const registries = await listDiscoveryRegistries(options, env);
+  const sources = mergeTraceSources(...registries.map(registry => registry.sources));
   return Promise.all(sources
     .filter((source) => options.includeStopped === true || source.health !== "stopped")
     .map(async (source): Promise<DiscoveredOperatorAgent> => {
@@ -58,13 +72,33 @@ export async function discoverOperatorAgents(
       const baseUrl = operatorBaseUrlFromMetadata(source.metadata);
       const apiKey = baseUrl === undefined ? undefined : await resolveOperatorApiKey(source, env);
       const processJobsBearer = baseUrl === undefined ? undefined : await resolveOwnerBearer(source, "processJobs");
+      const compactionPreviewCredential = !includePrivatePreview || baseUrl === undefined ? undefined : await discoverPreviewCredential(registries, source, baseUrl);
       return {
         source,
         ...(baseUrl === undefined ? {} : { baseUrl }),
         ...(apiKey === undefined ? {} : { apiKey }),
         ...(processJobsBearer === undefined ? {} : { processJobsBearer }),
+        ...(compactionPreviewCredential === undefined ? {} : { compactionPreviewCredential }),
       };
     }));
+}
+
+function previewInstance(source: TraceSourceListItem): unknown {
+  return record(record(source.metadata?.channels)?.tui)?.compactionPreviewInstance;
+}
+
+async function discoverPreviewCredential(registries: Awaited<ReturnType<typeof listDiscoveryRegistries>>, source: TraceSourceListItem, baseUrl: string) {
+  const instance = previewInstance(source), { pid, startedAt, sourceId } = source;
+  if (source.health !== "running" || !isCompactionOperationId(instance) || pid === undefined) return;
+  for (const registry of registries) {
+    // Never use a location supplied by trace metadata. A mirror is an authority
+    // only for exactly the selected live source, instance and endpoint.
+    if (!registry.sources.some(candidate => candidate.health === "running" && candidate.sourceId === sourceId
+      && candidate.pid === pid && candidate.startedAt === startedAt && previewInstance(candidate) === instance
+      && operatorBaseUrlFromMetadata(candidate.metadata) === baseUrl)) continue;
+    const proof = await readCompactionPreviewCredential(registry.registryDir, { sourceId, pid, startedAt, baseUrl, instance });
+    if (proof) return proof;
+  }
 }
 
 async function resolveOwnerBearer(source: TraceSourceListItem, kind: "processJobs"): Promise<string | undefined> {
@@ -239,12 +273,14 @@ async function discoverTraceSources(
   options: DiscoverOperatorAgentsOptions,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<readonly TraceSourceListItem[]> {
-  const registryDirs = normalizeRegistryDirs(options.registryDirs, env);
-  const results = await Promise.all(registryDirs.map(async (registryDir) => listTraceSources({
+  return mergeTraceSources(...(await listDiscoveryRegistries(options, env)).map(registry => registry.sources));
+}
+
+async function listDiscoveryRegistries(options: DiscoverOperatorAgentsOptions, env: Readonly<Record<string, string | undefined>>) {
+  return await Promise.all(normalizeRegistryDirs(options.registryDirs, env).map(async (registryDir) => listTraceSources({
     registryDir,
     ...(options.staleAfterMs === undefined ? {} : { staleAfterMs: options.staleAfterMs }),
   })));
-  return mergeTraceSources(...results.map((result) => result.sources));
 }
 
 export function operatorBaseUrlFromMetadata(metadata: Record<string, unknown> | undefined): string | undefined {

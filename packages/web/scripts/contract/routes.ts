@@ -133,6 +133,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("PATCH", "/threads/:id", "ApiPatchThread", "ApiThread"),
   route("DELETE", "/threads/:id", "NoBody", "NoBody", [204], "host", { queryType: "ApiDeleteThreadQuery" }),
   route("POST", "/threads/:id/compact", "ApiEmpty", "ApiCompaction"),
+  route("POST", "/threads/:id/compactions/:markerId/preview", "ApiEmpty", "ApiCompactionPreview", [200], "exact"),
   route("POST", "/threads/:id/turns", "ApiStartTurn", "ApiStartedTurn", [202]),
   route("POST", "/threads/:id/submissions", "ApiStartSubmission", "ApiSubmissionReceipt", [202], "host", { resultStatuses: [202, 409] }),
   route("GET", "/threads/:id/submissions/:submissionId", "NoBody", "ApiSubmissionReceipt"),

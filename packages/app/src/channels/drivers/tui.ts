@@ -1,6 +1,7 @@
 import type { TuiChannelOverrides } from "../types.js";
 import { currentProcessJobWakeRecovery } from "../../process-jobs/process-jobs-context.js";
 import type { BuildIdentity, ProviderUsageOperator } from "@mono-agent/contracts";
+import { randomBytes, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -270,6 +271,7 @@ interface AppOwnedTuiChannelDriver extends ChannelDriver<TuiAdapterConfig> {
     credentialSetup?: TuiAdapterOptions["credentialSetup"],
     buildIdentity?: BuildIdentity,
     settingsOwner?: AgentSettingsOwner,
+    previewRegistryDirs?: readonly string[],
   ): Promise<RunningChannel>;
 }
 
@@ -292,6 +294,7 @@ export function startAppOwnedTuiChannel(
   credentialSetup?: TuiAdapterOptions["credentialSetup"],
   buildIdentity?: BuildIdentity,
   settingsOwner?: AgentSettingsOwner,
+  previewRegistryDirs?: readonly string[],
 ): Promise<RunningChannel> | undefined {
   if (!appOwnedTuiDrivers.has(driver)) return undefined;
   return (driver as AppOwnedTuiChannelDriver)[APP_OWNED_TUI_START](
@@ -305,6 +308,7 @@ export function startAppOwnedTuiChannel(
     credentialSetup,
     buildIdentity,
     settingsOwner,
+    previewRegistryDirs,
   );
 }
 
@@ -338,7 +342,7 @@ export function createTuiChannelDriver(
     async start(input) {
       return await this[APP_OWNED_TUI_START](input, undefined, undefined, undefined);
     },
-    async [APP_OWNED_TUI_START](input, processJobs, providerAuth, providerUsage, restart, capabilitySetup, capabilityActions, credentialSetup, buildIdentity, settingsOwner) {
+    async [APP_OWNED_TUI_START](input, processJobs, providerAuth, providerUsage, restart, capabilitySetup, capabilityActions, credentialSetup, buildIdentity, settingsOwner, previewRegistryDirs) {
       const adapterModule = await loadTuiModule();
       const adapterFactory = overrides.adapterFactory ?? adapterModule.startTuiAdapter;
       const deliverNotification = overrides.deliverNotification ?? deliverWebNotification;
@@ -534,6 +538,15 @@ export function createTuiChannelDriver(
           postStatus: async () => undefined,
         });
       }
+      const preview = previewRegistryDirs?.length && input.sourceId !== undefined
+        && input.coreConfig.runtime.session.continuity?.enabled !== false
+        && typeof input.responder.getCompactionPreview === "function"
+        ? { secret: randomBytes(32).toString("base64url"), instance: randomUUID(), sourceId: input.sourceId } : undefined;
+      const previewKeys = preview && adapterModule.compactionPreviewCredentialKeys(preview.secret);
+      const previewLeases = new Set<() => Promise<void>>();
+      let revoked: Promise<void> | undefined;
+      const revokePreview = () => revoked ??= Promise.all([...previewLeases].map(release => release())).then(() => { previewLeases.clear(); });
+      const workspacePath = await canonicalPath(input.coreConfig.runtime.workspace);
       const adapter = await adapterFactory({
         host: input.config.host,
         port: input.config.port,
@@ -543,6 +556,8 @@ export function createTuiChannelDriver(
           ? {}
           : { requestToolEnvironment: input.config.requestToolEnvironment }),
         responder: input.responder,
+        ...(preview && previewKeys ? { compactionPreviewBearer: previewKeys.bearer,
+          compactionPreviewProof: { instance: preview.instance, receiptKey: previewKeys.receiptKey } } : {}),
         ...(processJobs === undefined
           ? {}
           : { processJobs, processJobsBearer: processJobs.operatorToken,
@@ -558,14 +573,30 @@ export function createTuiChannelDriver(
         ...(cronOperator?.configured === true ? { cron: cronOperator } : {}),
         info: buildInfo,
         modelCatalog,
-        onServerError: (reason) => input.onFailure(reason),
+        onServerError: (reason) => { void revokePreview(); input.onFailure(reason); },
         ...(input.logger === undefined ? {} : { logger: input.logger }),
       });
-      skillRegistry.start();
-      const workspacePath = await canonicalPath(input.coreConfig.runtime.workspace);
+      try {
+        if (preview && adapter.compactionPreviewBaseUrl && !revoked) {
+          const scope = { sourceId: preview.sourceId, instance: preview.instance, pid: process.pid,
+            startedAt: new Date(performance.timeOrigin).toISOString(), baseUrl: adapter.baseUrl };
+          for (const registry of new Set(previewRegistryDirs)) {
+            const release = await adapterModule.publishCompactionPreviewCredential(registry, scope, adapter.compactionPreviewBaseUrl, preview.secret);
+            if (release !== undefined) {
+              if (revoked) await release();
+              else previewLeases.add(release);
+            }
+          }
+        }
+        skillRegistry.start();
+      } catch (error) {
+        await Promise.allSettled([revokePreview(), adapter.stop()]);
+        throw error;
+      }
       return {
         summary: {
           baseUrl: adapter.baseUrl,
+          ...(preview && !revoked && previewLeases.size ? { compactionPreviewInstance: preview.instance } : {}),
           acpBridge: {
             schema: ACP_BRIDGE_SOURCE_SCHEMA,
             bridgeVersion: ACP_BRIDGE_VERSION,
@@ -575,8 +606,8 @@ export function createTuiChannelDriver(
           },
         },
         stop: async () => {
-          skillRegistry.stop();
-          await adapter.stop();
+          try { skillRegistry.stop(); }
+          finally { await Promise.all([revokePreview(), adapter.stop()]); }
         },
         processJobs: {
           update: async ({ conversationId, deliveryKey, processJob }) => {

@@ -13,6 +13,7 @@ export interface ContinuitySource {
   readonly revision?: number;
   readonly journalId?: string;
   readonly operationId?: string;
+  readonly previewOperationId?: string;
   /** Host-attested identity, staged before the corresponding input is admitted. */
   readonly attestation?: { readonly inputId: string; readonly requestDigest: string };
 }
@@ -54,7 +55,7 @@ export interface ContinuityPreparation {
   readonly latestSummaryRecordId?: string;
 }
 
-export type ContinuityCheckpointProof = { readonly status: "published"; readonly journalId: string; readonly operationId: string; readonly sourceDigest: string; readonly summaryDigest: string } | { readonly status: "absent" };
+export type ContinuityCheckpointProof = { readonly status: "published"; readonly journalId: string; readonly operationId: string; readonly sourceDigest: string; readonly summaryDigest: string; readonly previewOperationId?: string } | { readonly status: "absent" };
 
 export interface ContinuityPublication {
   readonly checkpoint?: ContinuityCheckpointProof;

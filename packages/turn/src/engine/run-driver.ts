@@ -340,10 +340,12 @@ export function createRunDriver(store: any, options: any): {
       // prefix. Every later checkpoint must carry its coverage, not revert to v2.
       const inheritedCoverage = inherited?.coverage ?? nativeEntries.filter((prior: any) => prior.type === "compaction"
         && prior.checkpoint?.inheritedCoverage).at(-1)?.checkpoint.inheritedCoverage;
+      const previewOperationId = decision.observation?.operationId;
+      try { decision.observation?.saving(); } catch { /* Observations do not own persistence. */ }
       if (options.continuityRecording) {
         const preparing = compactionEvidence({ type: "compaction", id: operationId, summary: decision.compaction.summary,
           checkpoint: { summaryMessage: { summary: decision.compaction.summary }, coverage: { version: 1, sourceTipId: source.sourceTipId, sourceEntryCount: nativeEntries.length } } },
-          store.metadata.journalId, { operationId, cause, model: modelConfig().model });
+          store.metadata.journalId, { operationId, cause, model: modelConfig().model }, previewOperationId);
         try { await options.onCompactionPreparing(Object.freeze(preparing)); }
         catch {
           assertNotAborted();
@@ -368,7 +370,7 @@ export function createRunDriver(store: any, options: any): {
       await store.closeOperation(operationId, "completed"); operationOpened = false; await barrier();
       ended = true;
       if (options.continuityRecording) entry = { ...entry, continuityCheckpoint: compactionEvidence(entry, store.metadata.journalId,
-        { operationId, cause, model: modelConfig().model }) };
+        { operationId, cause, model: modelConfig().model }, previewOperationId) };
       await publish({ type: "compaction_end", reason, status: "completed", entry, compaction: entry });
       return entry;
     } catch (error) {

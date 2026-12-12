@@ -1,3 +1,4 @@
+import { isCompactionOperationId } from "@mono-agent/contracts";
 import { purgeUpkeepProgress, upkeepBytes, reclaimUpkeepQuota } from "../continuity/progress.js";
 import { ledgerBytes } from "../continuity/ledger-storage.js";
 import { createHash, randomBytes } from "node:crypto";
@@ -83,6 +84,13 @@ export function createContinuitySchema(database: DatabaseSync): void {
       PRIMARY KEY(record_id,owner_kind,owner_id)
     );
   `);
+}
+
+// Additive index: legacy v3 records lack this field and remain ineligible.
+export const PREVIEW_OPERATION_SQL = "CASE WHEN json_valid(r.source_json) THEN json_extract(r.source_json, '$.previewOperationId') END";
+export function ensureCompactionPreviewIndex(database: DatabaseSync): void {
+  database.exec(`CREATE INDEX IF NOT EXISTS continuity_compaction_preview_idx ON continuity_records(
+    ${PREVIEW_OPERATION_SQL.replaceAll("r.", "")}) WHERE kind='summary'`);
 }
 
 export function assertContinuitySchema(database: DatabaseSync): void {
@@ -250,7 +258,8 @@ function matchesCheckpoint(database: DatabaseSync, generationId: string, proof: 
   return records.length === 1 && records.every((record) => {
     if (record.source_json === null || record.summary_json === null) return false;
     const source = JSON.parse(record.source_json as string), summary = JSON.parse(record.summary_json as string);
-    return source.journalId === proof.journalId && source.operationId === proof.operationId && summary?.coverage?.sourceDigest === proof.sourceDigest && record.text_sha256 === proof.summaryDigest;
+    return source.journalId === proof.journalId && source.operationId === proof.operationId
+      && (proof.previewOperationId === undefined || source.previewOperationId === proof.previewOperationId) && summary?.coverage?.sourceDigest === proof.sourceDigest && record.text_sha256 === proof.summaryDigest;
   });
 }
 
@@ -357,9 +366,12 @@ export function validateContinuityPublication(input: ContinuityReconciliation | 
   const proof = input.checkpoint;
   if (proof === undefined) return;
   if (!proof || !["absent", "published"].includes(proof.status)) fail("continuity_invalid_preparation", "Invalid checkpoint proof.");
-  const keys = proof.status === "absent" ? ["status"] : ["status", "journalId", "operationId", "sourceDigest", "summaryDigest"];
+  const keys = proof.status === "absent" ? ["status"] : ["status", "journalId", "operationId", "sourceDigest", "summaryDigest", "previewOperationId"];
   if (Object.keys(proof).some((key) => !keys.includes(key))) fail("continuity_invalid_preparation", "Unsupported checkpoint proof fields.");
-  if (proof.status === "published") { safeMetadata(proof.journalId); safeMetadata(proof.operationId); validateDigest(proof.sourceDigest); validateDigest(proof.summaryDigest); }
+  if (proof.status === "published") {
+    safeMetadata(proof.journalId); safeMetadata(proof.operationId); validateDigest(proof.sourceDigest); validateDigest(proof.summaryDigest);
+    if (proof.previewOperationId !== undefined && !isCompactionOperationId(proof.previewOperationId)) fail("continuity_invalid_preparation", "Invalid checkpoint preview operation.");
+  }
 }
 
 export function validateContinuityPreparation(input: ContinuityPreparation): void {
@@ -397,8 +409,11 @@ function validateRecord(r: ContinuityRecordInput): void {
   if (!(r.kind in allowed) || !allowed[r.kind].includes(r.provenance)) fail("continuity_invalid_provenance", "Continuity source kind and provenance disagree.");
   const source = r.source ?? {};
   const keys = Object.keys(source);
-  if (keys.some((k) => !["epoch", "revision", "journalId", "operationId", "attestation"].includes(k))) fail("continuity_invalid_provenance", "Unsupported continuity source metadata.");
+  if (keys.some((k) => !["epoch", "revision", "journalId", "operationId", "previewOperationId", "attestation"].includes(k))) fail("continuity_invalid_provenance", "Unsupported continuity source metadata.");
   for (const key of ["epoch", "journalId", "operationId"] as const) if (source[key] !== undefined) safeMetadata(source[key]!);
+  if (source.previewOperationId !== undefined && (r.kind !== "summary" || !isCompactionOperationId(source.previewOperationId))) {
+    fail("continuity_invalid_provenance", "Invalid compaction preview operation.");
+  }
   if (source.revision !== undefined && (!Number.isSafeInteger(source.revision) || source.revision < 0)) fail("continuity_invalid_provenance", "Invalid continuity source revision.");
   if (r.kind === "owner" || r.kind === "other-user") {
     if (!source.attestation || source.attestation.inputId !== r.inputId || !r.inputId) fail("continuity_invalid_provenance", "Owner evidence requires the exact staged input attestation.");

@@ -1,10 +1,11 @@
+import { parseCompactionProgress } from "@mono-agent/contracts";
 import type { AssistantMessage, Context, SimpleStreamOptions, UserMessage } from "@earendil-works/pi-ai";
 import type { CompactionRecordedPayload } from "../../contracts/runtime.js";
 type FixtureMessage = UserMessage | AssistantMessage;
 type FixtureEntry = { type: string; id: string; parentId: string | null; message: FixtureMessage; timestamp?: string };
 type FixtureCompaction = { summary: string; tokensBefore: number; retainedTail: FixtureMessage[]; details?: unknown; usage?: unknown };
 type FixtureHook = (event: { type: string; preparation: object; branchEntries: FixtureEntry[]; signal: AbortSignal }) => Promise<{ cancel?: boolean; compaction?: FixtureCompaction }>;
-type CompactionEvent = { type: string; status: string; operationId: string; reason?: string; accounting: { requests: Array<{ costUsd: number | null }>; fullRequestBefore: number; transcriptBefore: number; policy: { summaryMaxTokens: number }; afterSource: string | null } };
+type CompactionEvent = { type: string; progress?: unknown; status: string; operationId: string; reason?: string; accounting: { requests: Array<{ costUsd: number | null }>; fullRequestBefore: number; transcriptBefore: number; policy: { summaryMaxTokens: number }; afterSource: string | null } };
 type SummaryAnswer = { role: string; content: AssistantMessage["content"]; stopReason: string; usage?: { cost: { total: number } } };
 type Warning = { warning_kind: string };
 type Policy = { enabled?: boolean; keepRecentTokens?: number; summaryMaxTokens?: number; compactionMinSavingsTokens?: number };
@@ -236,17 +237,20 @@ describe("tryCompact", () => {
     });
     expect(res).toMatchObject({ applied: true, reduced: true, nothingToCompact: false });
     expect(res.tokensAfter).toBeGreaterThan(0);
-    expect(events).toHaveLength(2);
-    expect(events[0]!).toMatchObject({
+    const lifecycle = events.filter(event => event.type === "context_compaction");
+    expect(lifecycle).toHaveLength(2);
+    expect(events.filter(event => event.type === "context_compaction_progress").map(event => parseCompactionProgress(event.progress)?.stage))
+      .toEqual(["prepare", "summarize", "validate"]); // The fake harness never enters native save.
+    expect(lifecycle[0]!).toMatchObject({
       type: "context_compaction",
       status: "running",
       sdk: "pi",
       trigger: "proactive",
       model: "faux:m",
     });
-    expect(events[1]!).toMatchObject({
+    expect(lifecycle[1]!).toMatchObject({
       type: "context_compaction",
-      operationId: events[0]!.operationId,
+      operationId: lifecycle[0]!.operationId,
       status: "succeeded",
       sdk: "pi",
       trigger: "proactive",
@@ -303,8 +307,8 @@ describe("tryCompact", () => {
     expect(fixture.persistedCount()).toBe(0);
     expect(fixture.handlerCount()).toBe(0);
     expect(fixture.messages).toHaveLength(1);
-    expect(events.map(({ status }) => status)).toEqual(["running", "skipped"]);
-    expect(events[1]!).toMatchObject({
+    expect(events.filter(event => event.type === "context_compaction").map(({ status }) => status)).toEqual(["running", "skipped"]);
+    expect(events.at(-1)).toMatchObject({
       operationId: events[0]!.operationId,
       trigger: "overflow",
       reason: "not_reducible",
@@ -378,7 +382,7 @@ describe("tryCompact", () => {
         runtimeWarnings: warnings,
       });
       kinds.push(warnings[0]!.warning_kind);
-      lifecycles.push(events);
+      lifecycles.push(events.filter(event => event.type === "context_compaction"));
     }
     expect(kinds).toEqual([
       "context_compaction_auth_failed",
@@ -889,8 +893,8 @@ describe("terminal compaction accounting", () => {
     await (tryCompact as TryCompact)(fixture.harness, { trigger: "proactive", session: fixture.session, onEvent: (event) => events.push(event), runtimeWarnings: [], fixedOverheadTokens: 321,
       policy: { keepRecentTokens: 4000, summaryMaxTokens: 2000, compactionMinSavingsTokens: mode === "no_savings" ? 500000 : 0 } });
     const applied = mode === "success" || mode === "length";
-    expect(events.map((event) => event.status)).toEqual(["running", applied ? "succeeded" : mode === "no_savings" ? "skipped" : "failed"]);
-    const terminal = events[1]!;
+    expect(events.filter(event => event.type === "context_compaction").map((event) => event.status)).toEqual(["running", applied ? "succeeded" : mode === "no_savings" ? "skipped" : "failed"]);
+    const terminal = events.at(-1)!;
     expect(terminal.accounting.requests).toHaveLength(1);
     expect(terminal.accounting.requests[0]!.costUsd).toBe(mode === "throw" ? null : 0.03);
     expect(terminal.accounting.fullRequestBefore - terminal.accounting.transcriptBefore).toBe(321);

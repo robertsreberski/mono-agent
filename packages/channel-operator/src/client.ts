@@ -1,3 +1,5 @@
+export { readCompactionPreviewCredential, COMPACTION_PREVIEW_CHALLENGE_HEADER, COMPACTION_PREVIEW_RECEIPT_HEADER, compactionPreviewReceipt } from "./compaction-preview-credential.js";
+export type { CompactionPreviewCredentialScope, DiscoveredCompactionPreviewCredential } from "./compaction-preview-credential.js";
 import {
   parseAgentStreamFrame,
   type AgentResponse,
@@ -38,7 +40,7 @@ export function operatorResponseFromFinishFrame(
   };
 }
 
-async function* readBoundedNdjsonLines(
+export async function* readBoundedNdjsonLines(
   body: ReadableStream<Uint8Array>,
   maxFrameBytes: number,
 ): AsyncGenerator<string> {

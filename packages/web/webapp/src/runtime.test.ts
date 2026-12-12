@@ -1,3 +1,4 @@
+import { compactionPreviewMarkersForMessages } from "./compaction-presentation";
 import { interimResponseFixture } from "./test/interim-response-fixture";
 import { describe, expect, it } from "vitest";
 import {
@@ -1491,4 +1492,19 @@ it("keeps nullable upkeep telemetry out of the legacy message-content renderer",
   const accounting = { version: 1, usageIncluded: false, operationId: "fictional-operation", runId: "r", conversationId: "c", model: "fictional:extractor", budget: "bootstrap", phase: "dispatch", invocation: "uncertain", outcome: "uncertain", inputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, outputTokens: null, costUsd: null };
   const converted = convertWebMessage(message({ parts: [{ type: "text", text: "Fictional answer" }, { type: "telemetry", event: "runtime_telemetry", data: { kind: "continuity_upkeep", data: { accounting } } }] }));
   expect(converted.content).toEqual([{ type: "text", text: "Fictional answer" }]);
+});
+
+
+it("binds automatic preview to one exact persisted marker in the loaded conversation", () => {
+  const operationId = "abcdef01-2345-4678-89ab-cdef01234567";
+  const part = { type: "conversation-marker" as const, kind: "compaction" as const, at: "2030-01-02T03:04:05.000Z",
+    operationId, trigger: "automatic" as const, status: "succeeded" as const, previewSupported: true as const };
+  const marker = message({ id: "saved-marker", threadId: "thread", role: "system", status: "complete", parts: [part] });
+  const inline = message({ threadId: "thread", role: "assistant", parts: [{ type: "telemetry", event: "runtime_telemetry",
+    data: { kind: "context_compaction", data: { ...part, previewSupported: true, nativeRecordId: "untrusted" } } }] });
+  expect(compactionPreviewMarkersForMessages([inline], "thread").size).toBe(0);
+  expect(visibleCompactionMessages([marker, inline])).toEqual([inline]);
+  expect(compactionPreviewMarkersForMessages([marker, inline], "thread").get(operationId)).toEqual({ trigger: "automatic", messageId: "saved-marker" });
+  expect(compactionPreviewMarkersForMessages([marker], "unrelated").size).toBe(0);
+  expect(compactionPreviewMarkersForMessages([marker, { ...marker, id: "ambiguous" }], "thread").size).toBe(0);
 });

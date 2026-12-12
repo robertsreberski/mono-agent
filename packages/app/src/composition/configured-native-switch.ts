@@ -42,7 +42,7 @@ function enqueue<T>(key: string, signal: AbortSignal, action: () => Promise<T>):
 }
 
 const forwardedKeys = {
-  compactConversation: true, liveInputOwnership: true, run: true, submit: true,
+  compactConversation: true, getCompactionPreview: true, liveInputOwnership: true, run: true, submit: true,
   offerLiveInput: true, cancel: true, resetConversation: true,
   appendVerbatimTurn: true, importContext: true, dispose: true,
 } satisfies Record<keyof ConversationHarness, true>;
@@ -105,6 +105,7 @@ export function serializeNativeSwitchHarness(harness: ConversationHarness, root:
       for (const [controller, id] of turns) if (id === conversationId) controller.abort(reason);
       harness.cancel?.(conversationId, reason);
     },
+    ...(harness.getCompactionPreview === undefined ? {} : { getCompactionPreview: harness.getCompactionPreview.bind(harness) }),
     ...(harness.compactConversation === undefined ? {} : { compactConversation: (...args: Parameters<NonNullable<ConversationHarness["compactConversation"]>>) => mutation(args[0], () => harness.compactConversation!(...args), args[2]) }),
     ...(harness.resetConversation === undefined ? {} : { resetConversation: (id: string) => mutation(id, () => harness.resetConversation!(id)) }),
     ...(harness.appendVerbatimTurn === undefined ? {} : { appendVerbatimTurn: (...args: Parameters<NonNullable<ConversationHarness["appendVerbatimTurn"]>>) => mutation(args[0], () => harness.appendVerbatimTurn!(...args)) }),

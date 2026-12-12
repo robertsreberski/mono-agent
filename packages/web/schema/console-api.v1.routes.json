@@ -1196,6 +1196,17 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/threads/:id/compactions/:markerId/preview",
+      "requestType": "ApiEmpty",
+      "responseType": "ApiCompactionPreview",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/threads/:id/turns",
       "requestType": "ApiStartTurn",
       "responseType": "ApiStartedTurn",

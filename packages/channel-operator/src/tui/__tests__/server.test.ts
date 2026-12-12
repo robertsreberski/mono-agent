@@ -94,7 +94,7 @@ describe("startTuiAdapter", () => {
     });
     const headers = { authorization: "Bearer test-owner", "content-type": "application/json" };
     const path = `${running.baseUrl}/v1/conversations/web%3Aone/compact`;
-    expect(((await (await fetch(running.infoUrl, { headers })).json()) as { capabilities: { manualCompaction?: unknown } }).capabilities.manualCompaction).toEqual({ version: 1 });
+    expect(((await (await fetch(running.infoUrl, { headers })).json()) as { capabilities: { manualCompaction?: unknown } }).capabilities.manualCompaction).toEqual({ version: 1, progress: 1 });
     expect((await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(200);
     expect((await fetch(path, { method: "POST", headers, body: '{"unexpected":true}' })).status).toBe(400);
     const response = await fetch(path, { method: "POST", headers, body: "{}" });

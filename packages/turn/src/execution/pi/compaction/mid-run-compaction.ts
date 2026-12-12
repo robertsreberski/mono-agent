@@ -10,6 +10,7 @@ import { projectContext } from "../../../engine/request-projection.js";
 import {
   createCompactionAccounting,
   createCompactionEmitter,
+  createCompactionProgressReporter,
   createGuardedCompactionHook,
   piCompactionSettings,
   piSummaryReserveTokens,
@@ -323,6 +324,7 @@ export function createMidRunCompaction(runState: any, { harness, options, refere
       abortSignal: options.abortSignal,
       allowWarmDegradation: !options.continuityRecording,
       continuityRecording: options.continuityRecording,
+      progress: createCompactionProgressReporter(onEvent, operationId, MID_RUN_TRIGGER),
       beforeAttempt: (hookEvent: any) => {
         const contextBefore = projectContext(hookEvent.branchEntries || [], { includeFailed: true }).messages!;
         measured = {
@@ -502,6 +504,7 @@ export function createMidRunCompaction(runState: any, { harness, options, refere
       tokensBefore: decision.tokensBefore,
       tokensAfter: decision.tokensAfter,
       reason: decision.reason,
+      previewSupported: event.entry?.continuityCheckpoint?.previewOperationId === operationId,
     });
     // The next attempt measures growth from the compacted transcript.
     lastAttempt = {

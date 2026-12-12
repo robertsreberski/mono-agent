@@ -1,9 +1,12 @@
 import { fileURLToPath } from "node:url";
 
 // The webapp is installed independently of the framework workspace. Resolve
-// only this dependency-free browser contract to its authoritative source, not
+// dependency-free browser contracts to its authoritative source, not
 // to an incidental ancestor node_modules or a prebuilt contracts barrel.
 export const sharedSourceAliases = [{
+  find: /^@mono-agent\/contracts\/compaction-progress$/,
+  replacement: fileURLToPath(new URL("../../contracts/src/compaction-progress.ts", import.meta.url)),
+}, {
   find: /^@mono-agent\/contracts\/provider-usage$/,
   replacement: fileURLToPath(new URL("../../contracts/src/provider-usage.ts", import.meta.url)),
 }, {

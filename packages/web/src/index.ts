@@ -118,6 +118,7 @@ export type {
   WebBootstrapScope,
   WebThreadListScope,
   PatchWebConsoleAppearance,
+  WebCompactionPreview,
   WebConsoleAppearance,
   WebConsoleIdentity,
   WebCronReplyReceipt,

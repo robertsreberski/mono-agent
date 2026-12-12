@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { parseSettingsV2Groups, parseSettingsV2Preview, parseSettingsV2RestartResult, parseSettingsV2Saved, parseSettingsV2Snapshot,
   SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_RESPONSE_BYTES, SETTINGS_V2_CRON_HEADER, SETTINGS_V2_CRON_HEADER_VALUE, SETTINGS_V2_ENDPOINTS_HEADER, SETTINGS_V2_ENDPOINTS_HEADER_VALUE, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2RestartInput, type SettingsV2SaveInput,
 } from "@mono-agent/channel-operator/client";
@@ -13,6 +14,14 @@ import { parseCapabilitySetupSnapshot, MAX_CAPABILITY_SETUP_BYTES, type Capabili
 import { isAgentCompactionAccounting, parseProviderUsageSnapshot, parseProviderUsageHistory, type ProviderUsageHistory, type ProviderUsageHistoryQuery, type ProviderUsageId, type ProviderUsageSnapshot } from "@mono-agent/contracts";
 import {
   AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES,
+  bearerTokensEqual,
+  COMPACTION_PROGRESS_MEDIA_TYPE,
+  MAX_COMPACTION_PROGRESS_SEQUENCE,
+  MAX_COMPACTION_PREVIEW_BYTES,
+  isCompactionOperationId,
+  parseCompactionProgress,
+  type AgentCompactionProgress,
+  type AgentCompactionPreview,
   AGENT_CONTEXT_IMPORT_VERSION,
   CronOperatorWireError,
   MCP_APP_SUPPORTED_VERSIONS,
@@ -75,6 +84,10 @@ import {
   operatorResponseFromFinishFrame,
   OperatorStreamFrameTooLargeError,
   readOperatorStreamFrames,
+  readBoundedNdjsonLines,
+  COMPACTION_PREVIEW_CHALLENGE_HEADER,
+  COMPACTION_PREVIEW_RECEIPT_HEADER,
+  compactionPreviewReceipt,
 } from "@mono-agent/channel-operator/client";
 
 const OPERATOR_WIRE_SCHEMA = 1;
@@ -149,6 +162,9 @@ export interface OperatorConnection {
   readonly apiKey?: string;
   /** Independent owner-only bearer for process-job routes. */
   readonly processJobsBearer?: string;
+  /** Owner-only bearer for the private saved-summary route. */
+  readonly compactionPreviewBearer?: string;
+  readonly compactionPreviewProof?: { readonly instance: string; readonly receiptKey: string };
 }
 
 export interface OperatorRestartSupport {
@@ -186,6 +202,9 @@ export interface OperatorInfo {
   readonly supportsAttachments: boolean;
   readonly supportsHistoryAppend: boolean;
   readonly supportsManualCompaction?: true;
+  readonly supportsCompactionProgress?: true;
+  readonly supportsCompactionPreview?: true;
+  readonly compactionPreviewInstance?: string;
   readonly contextImport?: {
     readonly version: typeof AGENT_CONTEXT_IMPORT_VERSION;
     readonly maxTextBytes: number;
@@ -264,6 +283,8 @@ export class OperatorClient {
   private readonly baseUrl: string;
   private readonly apiKey: string | undefined;
   private readonly processJobsBearer: string | undefined;
+  private readonly compactionPreviewBearer: string | undefined;
+  private readonly compactionPreviewProof: OperatorConnection["compactionPreviewProof"];
   private readonly fetchImpl: typeof fetch;
   private readonly turnFetchImpl: typeof fetch;
   private readonly liveInputFetchImpl: typeof fetch;
@@ -275,6 +296,8 @@ export class OperatorClient {
     this.baseUrl = options.baseUrl.replace(/\/+$/u, "");
     this.apiKey = options.apiKey;
     this.processJobsBearer = options.processJobsBearer;
+    this.compactionPreviewBearer = options.compactionPreviewBearer;
+    this.compactionPreviewProof = options.compactionPreviewProof;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.turnFetchImpl = options.fetchImpl ?? fetchLongLivedTurn;
     // The agent settles this response only when the run consumes the steer.
@@ -319,6 +342,7 @@ export class OperatorClient {
     const replyAttachments = parseReplyAttachmentsCapability(capabilities?.replyAttachments);
     const mcpApps = parseMcpAppsCapability(capabilities?.mcpApps);
     const contextImport = parseContextImportCapability(capabilities?.contextImport);
+    const preview = record(capabilities?.compactionPreview);
     return {
       schema: body.schema,
       ...(build === undefined ? {} : { build }),
@@ -336,7 +360,10 @@ export class OperatorClient {
       ...(skills === undefined ? {} : { skills }),
       supportsAttachments: capabilities?.attachments === true,
       supportsHistoryAppend: capabilities?.historyAppend === true,
-      ...(record(capabilities?.manualCompaction)?.version === 1 ? { supportsManualCompaction: true } : {}),
+      ...(record(capabilities?.manualCompaction)?.version === 1 ? { supportsManualCompaction: true,
+        ...(record(capabilities?.manualCompaction)?.progress === 1 ? { supportsCompactionProgress: true } : {}) } : {}),
+      ...(preview?.version === 1 ? { supportsCompactionPreview: true,
+        ...(isCompactionOperationId(preview.instance) ? { compactionPreviewInstance: preview.instance } : {}) } : {}),
       ...(contextImport === undefined ? {} : { contextImport }),
       supportsAskUser: capabilities?.askUser === true,
       ...(capabilities?.askById === true ? { supportsAskById: true } : {}),
@@ -780,33 +807,32 @@ export class OperatorClient {
     throw new WebConsoleError("invalid_operator_live_input", "The agent returned an invalid live-input settlement.", 502);
   }
 
-  async compactConversation(conversationId: string, options?: { readonly model?: string; readonly context1M?: boolean }): Promise<AgentManualCompactionResult> {
-    let response: Response;
+  async compactConversation(conversationId: string, options?: { readonly model?: string; readonly context1M?: boolean },
+    onProgress?: (progress: AgentCompactionProgress) => void): Promise<AgentManualCompactionResult> {
+    const signal = AbortSignal.timeout(MANUAL_COMPACTION_TIMEOUT_MS);
+    let raw: unknown;
     try {
-      response = await this.request(
+      const response = await this.request(
         `${this.baseUrl}/v1/conversations/${encodeURIComponent(conversationId)}/compact`,
         {
           method: "POST",
-          headers: this.headers(true),
+          headers: { ...this.headers(true), ...(onProgress === undefined ? {} : { accept: COMPACTION_PROGRESS_MEDIA_TYPE }) },
           // The same model selection the next turn would declare; {} means the agent default.
           body: JSON.stringify(options ?? {}),
-          signal: AbortSignal.timeout(MANUAL_COMPACTION_TIMEOUT_MS),
+          signal,
         },
         PRESERVED_COMPACTION_ERRORS,
         this.liveInputFetchImpl,
       );
+      raw = response.headers.get("content-type")?.split(";", 1)[0] === COMPACTION_PROGRESS_MEDIA_TYPE
+        ? await readCompactionOutcome(response, onProgress)
+        : JSON.parse(await readBoundedBody(response, 8192, "compaction_response_too_large")) as unknown;
     } catch (error) {
-      if ((error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name))
-        || (error instanceof WebConsoleError && error.code === "agent_unreachable")) {
-        throw new WebConsoleError("compaction_outcome_unknown", "The compaction response was lost; its outcome is unknown. Refresh this conversation.", 504);
-      }
-      throw error;
-    }
-    let raw: unknown;
-    try {
-      raw = JSON.parse(await readBoundedBody(response, 8192, "compaction_response_too_large")) as unknown;
-    } catch {
-      throw new WebConsoleError("invalid_compaction_response", "The agent returned invalid compaction data.", 502);
+      if (signal.aborted || error instanceof TypeError || (error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name))
+        || (error instanceof WebConsoleError && error.code === "agent_unreachable")) throw lostCompactionOutcome();
+      if (error instanceof WebConsoleError && PRESERVED_COMPACTION_ERRORS.has(error.code)) throw error;
+      if (error instanceof WebConsoleError && (error.code === "agent_http_error" || error.code === "agent_unauthorized" || error.code === "compaction_outcome_unknown")) throw error;
+      throw invalidCompactionResponse();
     }
     const body = record(raw);
     if (body === undefined || !["succeeded", "skipped", "failed"].includes(String(body.status))
@@ -824,7 +850,26 @@ export class OperatorClient {
       ...(typeof body.tokensBefore === "number" ? { tokensBefore: body.tokensBefore } : {}),
       ...(typeof body.tokensAfter === "number" ? { tokensAfter: body.tokensAfter } : {}),
       tokenCountsExact: body.tokenCountsExact === true,
+      ...(body.status === "succeeded" && isCompactionOperationId(body.operationId) && body.previewSupported === true ? { previewSupported: true } : {}),
     };
+  }
+
+  async getCompactionPreview(conversationId: string, operationId: string): Promise<AgentCompactionPreview | undefined> {
+    if (!isCompactionOperationId(operationId) || this.compactionPreviewBearer === undefined) return;
+    const proof = this.compactionPreviewProof, challenge = proof ? randomUUID() : undefined;
+    const response = await this.request(
+      `${this.baseUrl}/v1/conversations/${encodeURIComponent(conversationId)}/compactions/${operationId}/preview`,
+      { method: "GET", headers: { authorization: `Bearer ${this.compactionPreviewBearer}`, "cache-control": "no-store",
+        ...(challenge === undefined ? {} : { [COMPACTION_PREVIEW_CHALLENGE_HEADER]: challenge }) }, signal: AbortSignal.timeout(5_000) },
+    );
+    const text = await readBoundedBody(response, 6 * MAX_COMPACTION_PREVIEW_BYTES + 128, "compaction_preview_too_large");
+    if (proof && challenge) {
+      const receipt = response.headers.get(COMPACTION_PREVIEW_RECEIPT_HEADER);
+      if (receipt === null || !bearerTokensEqual(receipt, compactionPreviewReceipt(proof.receiptKey, proof.instance, challenge, conversationId, operationId, text))) return;
+    }
+    const body = record(JSON.parse(text));
+    return typeof body?.text === "string" && body.text.trim() && typeof body.redacted === "boolean"
+      && Buffer.byteLength(body.text) <= MAX_COMPACTION_PREVIEW_BYTES ? { text: body.text, redacted: body.redacted } : undefined;
   }
 
   async recordVerbatim(conversationId: string, text: string, idempotencyKey: string): Promise<void> {
@@ -1557,6 +1602,39 @@ function parseSkillInfo(value: unknown): WebSkillInfo | undefined {
     availability: "unavailable",
     unavailableReason: item.unavailableReason as NonNullable<WebSkillInfo["unavailableReason"]>,
   };
+}
+
+function invalidCompactionResponse(): WebConsoleError {
+  return new WebConsoleError("invalid_compaction_response", "The agent returned invalid compaction data.", 502);
+}
+
+function lostCompactionOutcome(): WebConsoleError {
+  return new WebConsoleError("compaction_outcome_unknown", "The compaction response was lost; its outcome is unknown. Refresh this conversation.", 504);
+}
+
+async function readCompactionOutcome(response: Response, observe?: (progress: AgentCompactionProgress) => void): Promise<unknown> {
+  if (!response.ok || response.body === null) throw invalidCompactionResponse();
+  let frameCount = 0, sequence = 0, operationId: string | undefined;
+  for await (const line of readBoundedNdjsonLines(response.body, 8192)) {
+    if (++frameCount > MAX_COMPACTION_PROGRESS_SEQUENCE + 1) throw invalidCompactionResponse();
+    const frame = record(JSON.parse(line));
+    if (frame?.kind === "progress") {
+      const progress = parseCompactionProgress(frame.progress);
+      if (!progress || (operationId !== undefined && operationId !== progress.operationId) || progress.sequence <= sequence) continue;
+      operationId = progress.operationId;
+      sequence = progress.sequence;
+      try { void Promise.resolve(observe?.(progress)).catch(() => undefined); } catch { /* An observer never settles the request. */ }
+    } else if (frame?.kind === "outcome") {
+      const outcome = record(frame.outcome);
+      if (outcome?.status === "succeeded" && operationId !== undefined && outcome.operationId !== operationId) throw invalidCompactionResponse();
+      return outcome;
+    } else if (frame?.kind === "error" && typeof frame.httpStatus === "number") {
+      const error = preservedOperatorError(line, frame.httpStatus, PRESERVED_COMPACTION_ERRORS);
+      if (error) throw new WebConsoleError(error.code, error.message, frame.httpStatus);
+      throw invalidCompactionResponse();
+    } else throw invalidCompactionResponse();
+  }
+  throw lostCompactionOutcome();
 }
 
 async function readBoundedBody(response: Response, maxBytes: number, code: string): Promise<string> {

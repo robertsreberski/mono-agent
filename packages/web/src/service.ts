@@ -1,3 +1,4 @@
+import type { WebCompactionPreview } from "./contracts.js";
 import { SETTINGS_V2_FIELDS, type SettingsV2Group, type SettingsV2PreviewInput } from "@mono-agent/channel-operator/client";
 import type { ManagedSettingsStatus, SettingsEligibility, SettingsRestoreReview, SettingsSaveRequest, SettingsV2RestoreReview, SettingsV2SaveRequest, WebManagedSettingsController } from "./managed-settings.js";
 import { AGENT_SETTINGS_ERRORS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "@mono-agent/channel-operator/client";
@@ -25,6 +26,7 @@ import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 
 import {
   AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES,
+  type AgentCompactionProgress,
   AGENT_CONTEXT_IMPORT_SYSTEM_PROVENANCE,
   AGENT_LIVE_INPUT_MAX_CHARACTERS,
   DEFAULT_AGENT_ATTACHMENT_MAX_BYTES,
@@ -120,7 +122,7 @@ import {
   type WebPushSubscriptionStatus,
 } from "./contracts.js";
 import {
-  discoverOperatorAgents,
+  discoverWebOperatorAgents,
   type DiscoverOperatorAgentsOptions,
   type DiscoveredOperatorAgent,
 } from "./discovery.js";
@@ -486,9 +488,28 @@ interface AgentConnection {
   readonly pid: number | undefined;
   /** Process-only identity, never the endpoint-plus-process connection digest. */
   readonly processGeneration: string;
+  readonly preview?: { readonly owner: PreviewOwner; readonly client: OperatorClient; readonly uiGeneration: string };
   readonly startedAt: string;
   /** Process plus endpoint identity; unlike a summary generation, an endpoint move retires this client. */
   readonly generation: string;
+}
+
+interface PreviewOwner {
+  readonly endpoint: string;
+  readonly bearer: string;
+  readonly instance?: string;
+  readonly receiptKey?: string;
+  readonly isCurrent?: () => Promise<boolean>;
+}
+
+function previewOwner(agent: DiscoveredOperatorAgent): PreviewOwner | undefined {
+  if (agent.source.status !== "running" || agent.source.health !== "running" || agent.baseUrl === undefined) return;
+  return agent.compactionPreviewCredential ?? (agent.compactionPreviewBearer === undefined ? undefined
+    : { endpoint: agent.baseUrl, bearer: agent.compactionPreviewBearer });
+}
+
+function samePreviewOwner(owner: PreviewOwner, other: PreviewOwner | undefined): boolean {
+  return other !== undefined && owner.endpoint === other.endpoint && owner.instance === other.instance && owner.bearer === other.bearer && owner.receiptKey === other.receiptKey;
 }
 
 interface AskWatch {
@@ -595,7 +616,7 @@ export class WebService {
   private readonly activeTurns = new Map<string, ActiveTurn>();
   /** Threads with an in-flight manual compaction; wakes wait on the promise. */
   private readonly activeCompactions = new Map<string, Promise<unknown>>();
-  private readonly manualCompactionStartedAt = new Map<string, string>();
+  private readonly manualCompactionState = new Map<string, { startedAt: string; progress?: AgentCompactionProgress }>();
   private readonly activeLiveInputs = new Map<string, ActiveLiveInput>();
   private readonly drainingLiveInputThreads = new Set<string>();
   private readonly activeUploads = new Map<string, number>();
@@ -896,6 +917,7 @@ export class WebService {
       restart,
       ...(providerAuth ? { supportsProviderAuth: true as const } : {}),
       ...(connection?.info.supportsManualCompaction === true ? { supportsManualCompaction: true as const } : {}),
+      ...(agent.status === "online" && connection?.preview !== undefined ? { supportsCompactionPreview: true as const, compactionPreviewGeneration: connection.preview.uiGeneration } : {}),
       ...(capabilitySetup ? { supportsCapabilitySetup: true as const } : {}),
       ...(connection?.info.supportsCredentialSetup === true ? { supportsCredentialSetup: true as const } : {}),
       ...(agent.status === "online" && connection?.info.agentSettingsVersion === 1 && connection.pid !== undefined
@@ -939,6 +961,7 @@ export class WebService {
       projected.supportsProviderUsageHistoryClear === true ? "providerUsageHistoryClear" : "",
       projected.supportsProviderAuth === true ? "providerAuth" : "",
       projected.supportsManualCompaction === true ? "manualCompaction" : "",
+      projected.compactionPreviewGeneration ?? "",
       projected.supportsProviderAuthChecks === true ? "providerAuthChecks" : "",
     ].join("|");
   }
@@ -2740,13 +2763,48 @@ export class WebService {
     return this.compactIdleThread(threadId, connection);
   }
 
+  async getCompactionPreview(threadId: string, markerId: string): Promise<WebCompactionPreview> {
+    const unavailable = () => new WebConsoleError("compaction_preview_unavailable", "Saved summary is unavailable.", 404);
+    const thread = this.store.getThread(threadId);
+    if (!thread || thread.trigger?.kind === "cron") throw unavailable();
+    const connection = this.connections.get(thread.sourceId);
+    const marker = this.store.compactionPreviewMarker(thread.id, markerId);
+    if (!connection?.preview || !marker) throw unavailable();
+    const authority = connection.preview;
+    const currentAuthority = async () => {
+      if (authority.owner.isCurrent && !await authority.owner.isCurrent().catch(() => false)) return false;
+      const current = this.connections.get(thread.sourceId);
+      return !this.stopped && current?.generation === connection.generation
+        && current.preview?.uiGeneration === authority.uiGeneration
+        && samePreviewOwner(authority.owner, current.preview.owner);
+    };
+    if (!await currentAuthority()) throw unavailable();
+    const preview = await authority.client.getCompactionPreview(this.conversationIdForThread(thread.id), marker.operationId)
+      .catch(() => undefined);
+    // Revocation, ownership changes and replaced endpoints discard an in-flight read.
+    if (!preview || !await currentAuthority() || this.store.getThread(thread.id)?.sourceId !== thread.sourceId
+      || this.store.compactionPreviewMarker(thread.id, markerId)?.operationId !== marker.operationId) throw unavailable();
+    return { ...preview,
+      ...(marker.tokensBefore === undefined ? {} : { tokensBefore: marker.tokensBefore }),
+      ...(marker.tokensAfter === undefined ? {} : { tokensAfter: marker.tokensAfter }),
+      ...(marker.tokenCountsExact === undefined ? {} : { tokenCountsExact: marker.tokenCountsExact }),
+    };
+  }
+
   private async compactIdleThread(threadId: string, connection: AgentConnection, drainInputs = true): Promise<import("@mono-agent/contracts").AgentManualCompactionResult> {
     // The model the next turn on this thread would declare (see launchTurn metadata).
     const { model, context1M } = this.resolveTurnSelection(threadId);
+    const state: { startedAt: string; progress?: AgentCompactionProgress } = { startedAt: this.currentDate().toISOString() };
+    this.manualCompactionState.set(threadId, state);
     const operation = (async () => {
       const result = await connection.client.compactConversation(
         this.conversationIdForThread(threadId),
         { ...(model === undefined ? {} : { model }), ...(context1M === undefined ? {} : { context1M }) },
+        connection.info.supportsCompactionProgress === true ? (progress) => {
+          if (this.stopped || this.manualCompactionState.get(threadId) !== state || this.store.getThread(threadId) === undefined) return;
+          state.progress = progress;
+          this.emitStoredThread(threadId, ["thread.changed"]);
+        } : undefined,
       );
       // A thread deleted meanwhile keeps the agent's outcome but records nothing.
       if (this.store.getThread(threadId) !== undefined) {
@@ -2768,7 +2826,6 @@ export class WebService {
       throw error;
     });
     this.activeCompactions.set(threadId, operation.catch(() => undefined));
-    this.manualCompactionStartedAt.set(threadId, this.currentDate().toISOString());
     this.emitStoredThread(threadId, ["thread.changed"]);
     try {
       return await operation;
@@ -2776,7 +2833,7 @@ export class WebService {
       // Service restarts forget the in-memory hint; completed requests now
       // leave a durable outcome (including an explicitly unknown one).
       this.activeCompactions.delete(threadId);
-      this.manualCompactionStartedAt.delete(threadId);
+      this.manualCompactionState.delete(threadId);
       // Preparation keeps its reservation until claim/launch; do not publish
       // an idle boundary (or drain input) before that synchronous handoff.
       if (drainInputs) {
@@ -4275,7 +4332,7 @@ export class WebService {
   }
 
   private async refreshAgentsOnce(signal: AbortSignal): Promise<void> {
-    const discover = this.options.discoverImpl ?? discoverOperatorAgents;
+    const discover = this.options.discoverImpl ?? discoverWebOperatorAgents;
     let discovered: readonly DiscoveredOperatorAgent[];
     try {
       discovered = await discover({
@@ -4323,6 +4380,15 @@ export class WebService {
         || retained.has(agent.source.sourceId));
     }
 
+    // Drop a revoked preview as soon as discovery disproves its binding, even
+    // while ordinary probes are still pending. Retention tolerance is not authority.
+    const discoveredById = new Map(discovered.map(agent => [agent.source.sourceId, agent]));
+    for (const [sourceId, { preview, ...connection }] of this.connections) {
+      const agent = discoveredById.get(sourceId);
+      if (preview && (!agent?.baseUrl || connection.generation !== agentConnectionGeneration(agent, agent.baseUrl)
+        || !samePreviewOwner(preview.owner, previewOwner(agent)))) this.connections.set(sourceId, connection);
+    }
+
     const nextConnections = new Map<string, AgentConnection>();
     // Summary/catalog identity belongs to the process, not the endpoint string:
     // live metadata can temporarily omit or move that endpoint without replacing
@@ -4368,7 +4434,16 @@ export class WebService {
         // so the next failure starts a fresh count rather than resuming one
         // from a stall that this pass has just disproved.
         this.probeFailures.delete(agent.source.sourceId);
-        nextConnections.set(agent.source.sourceId, { client, info, pid: agent.source.pid, startedAt: agent.source.startedAt, generation: connectionGeneration, processGeneration: generation });
+        const owner = previewOwner(agent);
+        const previousPreview = this.connections.get(agent.source.sourceId)?.preview;
+        const preview = owner && info.supportsCompactionPreview === true && info.compactionPreviewInstance === owner.instance
+          && (owner.instance === undefined || (owner.receiptKey !== undefined && info.pid === agent.source.pid && info.startedAt === agent.source.startedAt))
+          ? { owner, uiGeneration: previousPreview && samePreviewOwner(previousPreview.owner, owner) ? previousPreview.uiGeneration : randomUUID(),
+              client: new OperatorClient({ baseUrl: owner.endpoint, compactionPreviewBearer: owner.bearer,
+              ...(owner.instance !== undefined && owner.receiptKey !== undefined ? { compactionPreviewProof: { instance: owner.instance, receiptKey: owner.receiptKey } } : {}),
+              ...(this.options.fetchImpl === undefined ? {} : { fetchImpl: this.options.fetchImpl }) }) } : undefined;
+        nextConnections.set(agent.source.sourceId, { client, info, pid: agent.source.pid, startedAt: agent.source.startedAt,
+          generation: connectionGeneration, processGeneration: generation, ...(preview === undefined ? {} : { preview }) });
         this.clientProcessGeneration.set(client, generation);
         this.clientConnectionGeneration.set(client, connectionGeneration);
         this.seedModelCatalogFromOptions(agent.source.sourceId, generation, info.modelOptions);
@@ -4500,7 +4575,8 @@ export class WebService {
     if (connectionGeneration !== undefined
       && connection !== undefined
       && connection.generation === connectionGeneration) {
-      nextConnections.set(sourceId, connection);
+      const { preview: _preview, ...ordinaryConnection } = connection;
+      nextConnections.set(sourceId, ordinaryConnection);
     }
     return previous;
   }
@@ -4835,15 +4911,15 @@ export class WebService {
   }
 
   private projectThread(thread: WebThread): WebThread {
-    const startedAt = this.manualCompactionStartedAt.get(thread.id);
+    const compaction = this.manualCompactionState.get(thread.id);
     const waiting = this.awaitingInput.get(thread.id);
     const needsInput = thread.runState.status === "running" && waiting !== undefined
       && thread.runState.id === waiting.turnId
       && (waiting.expiresAt === null || waiting.expiresAt > this.currentDate().getTime());
-    if (startedAt === undefined && !needsInput) return thread;
+    if (compaction === undefined && !needsInput) return thread;
     return {
       ...thread,
-      ...(startedAt === undefined ? {} : { compaction: { status: "running", trigger: "manual", startedAt } }),
+      ...(compaction === undefined ? {} : { compaction: { status: "running", trigger: "manual", ...compaction } }),
       ...(needsInput ? { awaitingInput: true } : {}),
     };
   }

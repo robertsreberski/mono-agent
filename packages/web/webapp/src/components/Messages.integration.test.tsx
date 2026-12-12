@@ -766,7 +766,7 @@ describe("AssistantMessage grouped parts", () => {
       "aria-expanded",
       "false",
     );
-    expect(screen.getByRole("note", { name: /Context compacted · 80k → ≈20k tokens · automatic/u })).toBeVisible();
+    expect(screen.getByRole("note", { name: /Context compacted · ≈80k → ≈20k tokens · automatic/u })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Activity" }));
     // A thought is a row like any other: its own preview, with no label
     // competing with the text that says what the model was working out.
@@ -774,7 +774,7 @@ describe("AssistantMessage grouped parts", () => {
       selector: ".activity-row-summary",
     })).toBeVisible();
     expect(screen.getByText("Inspect workspace")).toBeVisible();
-    expect(screen.getByRole("note", { name: /Context compacted · 80k → ≈20k tokens · automatic/u })).toBeVisible();
+    expect(screen.getByRole("note", { name: /Context compacted · ≈80k → ≈20k tokens · automatic/u })).toBeVisible();
     expect(screen.queryByText("Telemetry")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Token usage and cost")).not.toBeInTheDocument();
     expect(screen.getByText("The workspace is ready.")).toBeVisible();
@@ -1081,15 +1081,18 @@ describe("AssistantMessage grouped parts", () => {
     ]} />);
     const rows = screen.getAllByRole("note");
     expect(rows).toHaveLength(4);
-    expect(rows[0]).toHaveTextContent("Context compacted · 183.4k → ≈41.3k tokens · manual");
+    expect(rows[0]).toHaveAccessibleName("Context compacted · ≈183.4k → ≈41.3k tokens · manual");
+    expect(within(rows[0]!).getByText("Context compacted")).toHaveAttribute("title", expect.stringContaining("≈183.4k → ≈41.3k tokens"));
+    expect(rows[0]).toHaveTextContent(/^Context compacted$/);
     expect(screen.getByText("The answer is ready.").compareDocumentPosition(rows[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(rows[1]).toHaveTextContent("Context compaction skipped · automatic");
+    expect(rows[1]).toHaveAccessibleName("Context compaction skipped · automatic");
     expect(rows[1]!.compareDocumentPosition(screen.getByText("After.")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // Automatic compaction before the final answer stays in place; manual stays after.
-    expect(rows[2]).toHaveTextContent("Context compaction failed · automatic");
+    expect(rows[2]).toHaveAccessibleName("Context compaction failed · automatic");
     expect(rows[2]).not.toHaveTextContent("tokens");
     expect(rows[2]).not.toHaveTextContent("synthetic-provider-detail");
-    expect(rows[3]).toHaveTextContent("Context compaction skipped · Model changed. · manual");
+    expect(rows[3]).toHaveAccessibleName("Context compaction skipped · Model changed. · manual");
+    expect(within(rows[3]!).getByText("Model changed.")).toBeVisible();
     expect(rows[3]).not.toHaveTextContent("tokens");
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });

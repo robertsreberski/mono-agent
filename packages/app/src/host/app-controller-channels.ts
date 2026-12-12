@@ -67,6 +67,7 @@ export interface ChannelsControllerPort {
   readonly startsInFlight: Map<ChannelId, Promise<ChannelStatus>>;
   readonly stopped: boolean;
   readonly traceabilityStatusValue: TraceabilityStatus;
+  readonly globalTraceSource?: import("@mono-agent/observability").TraceSourceHandle | undefined;
   readonly processJobsService: ProcessJobsServiceHandle | undefined;
   readonly processJobsDegradation: { readonly stateDir: string; readonly reason: string } | undefined;
   readonly processJobsProtectionPosture?: ProcessJobsProtectionPosture | undefined;
@@ -378,6 +379,10 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         ...(controller.canWriteCredentials === undefined ? {} : { canWrite: controller.canWriteCredentials }),
         ...(controller.dotenvPath === undefined ? {} : { dotenvPath: controller.dotenvPath }),
       }, { runtimeProvenanceDetail }) : undefined;
+    const trace = controller.traceabilityStatusValue;
+    const previewRegistryDirs = driver.id === "tui" && trace.kind === "running" && trace.sourceId === observability.sourceId
+      ? [trace.registryDir, ...(controller.globalTraceSource?.manifest.sourceId === trace.sourceId
+        ? [resolveGlobalTraceRegistryDir(controller.env)] : [])] : undefined;
     const appOwnedTuiStart = startAppOwnedTuiChannel(
       driver,
       channelStartInput,
@@ -434,6 +439,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
           else console.info(message);
         },
       }) : undefined,
+      previewRegistryDirs,
     );
     if (listener !== undefined) {
       const intended = config as ListenerConfig;

@@ -1,4 +1,4 @@
-import type { AgentManualCompactionDiagnostic } from "@mono-agent/contracts";
+import { MAX_COMPACTION_PROGRESS_SEQUENCE, type AgentCompactionProgress, type AgentManualCompactionDiagnostic } from "@mono-agent/contracts";
 import { classifyCompactionFailure } from "./manual-failure.js";
 // @ts-check
 // Runtime compaction policy and guards for the engine turn adapter.
@@ -197,7 +197,8 @@ function emitCompactionEvent(onEvent: (event: any) => void, {
   reason,
   httpStatus,
   message,
-}: { operationId: string; status: string; trigger: string; model?: string; tokensBefore?: number | null; tokensAfter?: number | null; reason?: string | undefined; httpStatus?: number; message?: string; }) {
+  previewSupported,
+}: { previewSupported?: boolean; operationId: string; status: string; trigger: string; model?: string; tokensBefore?: number | null; tokensAfter?: number | null; reason?: string | undefined; httpStatus?: number; message?: string; }) {
   const before = finiteTokenCount(tokensBefore);
   const after = finiteTokenCount(tokensAfter);
   try {
@@ -215,6 +216,7 @@ function emitCompactionEvent(onEvent: (event: any) => void, {
       ...(reason ? { reason } : {}),
       ...(httpStatus === undefined ? {} : { httpStatus }),
       ...(message ? { message } : {}),
+      ...(status === "succeeded" && previewSupported ? { previewSupported: true } : {}),
     });
   } catch {
     // Observability must never change whether compaction itself succeeds.
@@ -259,6 +261,23 @@ export function createCompactionEmitter(accounting: any, started: number): (obse
       generatedSummaryTokens: accounting.requests.length && accounting.requests.every((row: any) => row.generatedSummaryTokens !== null) ? accounting.requests.reduce((sum: any, row: any) => sum + row.generatedSummaryTokens, 0) : null } }), event);
 }
 
+/** Progress is separate from billing/lifecycle; publish only real stage changes. */
+export function createCompactionProgressReporter(onEvent: (event: unknown) => unknown, operationId: string, trigger: string) {
+  let sequence = 0;
+  let previous: AgentCompactionProgress["stage"] | undefined;
+  const attempts = { history: 0, prefix: 0 };
+  return (stage: AgentCompactionProgress["stage"], part?: "history" | "prefix") => {
+    if (sequence >= MAX_COMPACTION_PROGRESS_SEQUENCE || (stage !== "summarize" && stage === previous)) return;
+    const identity = { operationId, sequence: ++sequence };
+    const progress: AgentCompactionProgress = stage === "summarize"
+      ? { ...identity, stage, part: part!, attempt: ++attempts[part!] }
+      : { ...identity, stage };
+    previous = stage;
+    try { void Promise.resolve(onEvent?.({ type: "context_compaction_progress", trigger: canonicalCompactionTrigger(trigger), progress })).catch(() => undefined); }
+    catch { /* Never await or let an observer change the outcome. */ }
+  };
+}
+
 /**
  * The bridge's guarded `session_before_compact` decision, shared by the
  * idle-harness path (`tryCompact` → `harness.compact()`) and the mid-run
@@ -291,9 +310,10 @@ export function createGuardedCompactionHook({
   abortSignal = undefined,
   allowWarmDegradation = false,
   continuityRecording = false,
+  progress,
 }: any) {
   let decision: { kind: string; reason?: string; tokensBefore?: number | null; tokensAfter?: number | null; savings?: number | null; firstKeptEntryId?: string | null; retainedTailLength?: number; compaction?: any; error?: any; diagnostic?: AgentManualCompactionDiagnostic; warn?: boolean; retryAfterMs?: number; growthRequiredTokens?: number; } | null = null;
-  const handler = async (event: any): Promise<{ cancel?: boolean; compaction?: any; retainedAuthorityUsed?: boolean }> => {
+  const handler = async (event: any): Promise<{ cancel?: boolean; compaction?: any; retainedAuthorityUsed?: boolean; observation?: { operationId: string; saving: () => void } }> => {
     decision = null;
     let summaryDiagnostic: AgentManualCompactionDiagnostic | undefined;
     let failureGuard = null;
@@ -347,6 +367,7 @@ export function createGuardedCompactionHook({
           return { cancel: true };
         }
       }
+      progress?.("prepare");
       accounting.splitTurn = prepared.value.isSplitTurn;
       accounting.transcriptBefore = await estimateBuiltContextTokens(event.branchEntries);
       accounting.fullRequestBefore = fixedOverheadTokens === null || accounting.transcriptBefore === null ? null : accounting.transcriptBefore + fixedOverheadTokens;
@@ -445,7 +466,8 @@ export function createGuardedCompactionHook({
         if (accounting.requests.some((row: { recoveryReason?: string }) => row.recoveryReason === "output_truncated")) {
           throw new CompactionError("summary_revision_ineligible", "Summary recovery already used for this cut");
         }
-        return summaryModels(harness.models, { operationId, focus: "", requests: accounting.requests, recoveryReason: reason, effort: "none" })
+        return summaryModels(harness.models, { operationId, focus: "", requests: accounting.requests, recoveryReason: reason, effort: "none",
+          onDispatch: (part) => progress?.("summarize", part) })
           .completeSimple(model, context, options);
       } : undefined;
       const compacted = await compactPreparedContext(
@@ -460,6 +482,7 @@ export function createGuardedCompactionHook({
           retryTruncated: continuityRecording && trigger === "proactive" && !preservationFallback && !event.retainedPredecessor,
           allowWarmDegradation: warm,
           onDiagnostic: (diagnostic) => { summaryDiagnostic = diagnostic; },
+          onDispatch: (part) => progress?.("summarize", part),
           // Manual work shares the host response budget, not an SDK's shorter default.
           ...(trigger === "manual" ? { timeoutMs: 15 * 60_000 } : {}),
           // Derive the useful minimum before the kit clamps requests to model.maxTokens.
@@ -474,6 +497,7 @@ export function createGuardedCompactionHook({
         undefined,
         requestContext,
         recoverHistory,
+        () => progress?.("validate"),
       );
       if (requestContext.abortSignal?.aborted) throw new CompactionError("aborted", "Compaction aborted");
       if (warm && accounting.preservation === undefined && input.preparation.preservation.bypassReason) {
@@ -487,6 +511,7 @@ export function createGuardedCompactionHook({
         decision = { kind: compacted.error.code === "summary_refused" ? "summary_refused" : accounting.requests.at(-1)?.reason === "insufficient_summary_headroom" ? "headroom_unavailable" : "failed", reason: accounting.preservation?.refusalReason, error: compacted.error, ...(summaryDiagnostic ? { diagnostic: summaryDiagnostic } : {}) };
         return { cancel: true };
       }
+      progress?.("validate");
       const tokensBefore = await estimateBuiltContextTokens(event.branchEntries);
       const tokensAfter = await previewCompactedContext(event.branchEntries, compacted.value);
       accounting.transcriptAfter = tokensAfter;
@@ -526,7 +551,8 @@ export function createGuardedCompactionHook({
         retainedTailLength: compacted.value.retainedTail.length,
         compaction: compacted.value,
       };
-      return { compaction: compacted.value, ...(event.retainedPredecessor ? { retainedAuthorityUsed } : {}) };
+      return { compaction: compacted.value, observation: { operationId, saving: () => progress?.("save") },
+        ...(event.retainedPredecessor ? { retainedAuthorityUsed } : {}) };
     } catch (error) {
       decision = { kind: accounting.requests.at(-1)?.reason === "insufficient_summary_headroom" ? "headroom_unavailable" : "failed", error, ...(summaryDiagnostic ? { diagnostic: summaryDiagnostic } : {}) };
       return { cancel: true };
@@ -733,6 +759,8 @@ export async function tryCompact(harness: any, {
     trigger,
     model,
   });
+  const progress = createCompactionProgressReporter(onEvent, operationId, trigger);
+  progress("prepare");
   let effectivePolicy = policy || {};
   let hookDecision: { kind: string; reason?: string; tokensBefore?: number | null; tokensAfter?: number | null; savings?: number | null; firstKeptEntryId?: string | null; error?: any; } | null = null;
   let removeHook = null;
@@ -766,6 +794,7 @@ export async function tryCompact(harness: any, {
       abortSignal,
       allowWarmDegradation: !continuityRecording,
       continuityRecording,
+      progress,
     });
     readDecision = guarded.getDecision;
     removeHook = harness.on("session_before_compact", guarded.handler);
@@ -783,6 +812,8 @@ export async function tryCompact(harness: any, {
     const reduced = measuredTokensBefore === null || tokensAfter === null
       ? null
       : tokensAfter < measuredTokensBefore;
+    // Native completion and billing do not wait on a host recorder. The
+    // preview reader separately proves retained publication when requested.
     emit(onEvent, {
       operationId,
       status: "succeeded",
@@ -791,6 +822,7 @@ export async function tryCompact(harness: any, {
       tokensBefore,
       tokensAfter,
       reason: hookDecision?.reason,
+      previewSupported: result?.continuityCheckpoint?.previewOperationId === operationId,
     });
     if (reduced === false) {
       runtimeWarnings?.push({

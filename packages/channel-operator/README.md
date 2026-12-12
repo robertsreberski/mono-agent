@@ -177,6 +177,26 @@ not advertise the capability.
   If the HTTP client disconnects before the response completes, the adapter
   aborts the responder's compaction signal; the harness retires an uncommitted
   provider session fail-closed. An already committed result cannot be undone.
+  When `capabilities.manualCompaction.progress` is `1`, clients may request
+  `Accept: application/x-ndjson` on that same POST. The stream carries
+  `{kind:"progress",progress}` observations before `{kind:"outcome",outcome}`;
+  failures after headers use `{kind:"error",httpStatus,error}`. Clients must
+  not retry an uncertain POST. The default response is still a single JSON body.
+- `GET {basePath}/v1/conversations/:id/compactions/:operationId/preview` is
+  available with `capabilities.compactionPreview: { version: 1 }` and requires
+  a separate preview owner bearer and an actual loopback bind. It reads
+  one exact committed, retained checkpoint for that `web:` conversation, not
+  the latest checkpoint. Missing/expired evidence returns `404`. The private
+  no-store response contains only sanitized `text` and its `redacted` flag.
+  Configured hosts provision a separate credential per operator start, under
+  an owner-only directory in their trusted trace registries. Discovery binds
+  it to the source, process, literal bound loopback endpoint and a random
+  incarnation. A fresh challenge authenticates the exact response without
+  granting signing authority to a listener that only sees a request bearer.
+  Regular teardown removes only the file identity written by that incarnation;
+  a crash remnant cannot authorize another start. No credential is advertised
+  in `/v1/info`, manifests, or the browser. A missing or unsafe proof leaves
+  ordinary keyless operator routes, including compaction, unchanged.
 - `POST {basePath}/v1/conversations/:id/context-imports` is present only when
   `capabilities.contextImport = { version: 1, maxTextBytes: 32768 }` is
   advertised. Its exact `{ text, idempotencyKey }` body imports canonical
@@ -621,6 +641,8 @@ TuiSkillInfo
 TuiSkillRegistry
 TuiSkillUnavailableReason
 ValueByFieldV1
+compactionPreviewCredentialDirectory
+compactionPreviewCredentialKeys
 isAgentSettingsOperationId
 isSettingsV2Listener
 loadTuiAdapterConfig
@@ -653,6 +675,7 @@ parseSettingsV2SaveInput
 parseSettingsV2Saved
 parseSettingsV2Snapshot
 parseSettingsV2Value
+publishCompactionPreviewCredential
 redactTuiAdapterConfig
 settingsV2CronNegotiated
 settingsV2CronScope
@@ -703,6 +726,8 @@ AgentSettingsService
 AgentSettingsSnapshot
 AgentSettingsUndoReason
 AgentSettingsValue
+COMPACTION_PREVIEW_CHALLENGE_HEADER
+COMPACTION_PREVIEW_RECEIPT_HEADER
 CREDENTIAL_CARDS
 CREDENTIAL_LISTENERS_HEADER
 CapabilityActionError
@@ -721,6 +746,7 @@ CapabilityEvidence
 CapabilitySetupService
 CapabilitySetupSnapshot
 CapabilityStatus
+CompactionPreviewCredentialScope
 CredentialCardId
 CredentialCardStatus
 CredentialFieldId
@@ -730,6 +756,7 @@ CredentialSaved
 CredentialSetupError
 CredentialSetupService
 CredentialSnapshot
+DiscoveredCompactionPreviewCredential
 FieldIdV1
 LEGACY_CREDENTIAL_CARDS
 MAX_CAPABILITY_ACTION_BYTES
@@ -809,6 +836,7 @@ SettingsV2Snapshot
 SettingsV2Unavailable
 SettingsV2Value
 ValueByFieldV1
+compactionPreviewReceipt
 fetchLongLivedHostWake
 fetchLongLivedTurn
 isAgentSettingsOperationId
@@ -843,6 +871,8 @@ parseSettingsV2SaveInput
 parseSettingsV2Saved
 parseSettingsV2Snapshot
 parseSettingsV2Value
+readBoundedNdjsonLines
+readCompactionPreviewCredential
 readOperatorStreamFrames
 settingsV2CronNegotiated
 settingsV2CronScope

@@ -1,3 +1,6 @@
+import { compactionPayload, compactionPreviewMarkersForMessages } from "./compaction-presentation";
+import { CompactionPreviewScope } from "./components/CompactionPreview";
+import { CompactionMotionScope } from "./components/compaction-motion";
 import { hasUpkeepTelemetry, messageUsageRollup } from "../../src/message-cost.js";
 import { sumThreadUsage } from "../../src/thread-usage.js";
 import { isLegacySilentCronMessage } from "./cron-visibility";
@@ -358,9 +361,7 @@ export const compactionMarkerIdsForMessages = (messages: readonly WebMessage[]):
 
 const inlineCompactionId = (part: WebMessage["parts"][number]): string | undefined => {
   if (part.type !== "telemetry" || !isContextCompactionPart(part)) return undefined;
-  const outer = part.data as { data?: unknown; operationId?: unknown; status?: unknown; trigger?: unknown } | undefined;
-  const payload = outer?.data !== null && typeof outer?.data === "object"
-    ? outer.data as { operationId?: unknown; status?: unknown; trigger?: unknown } : outer;
+  const payload = compactionPayload(part.data);
   return typeof payload?.operationId === "string" && payload.trigger !== "manual"
     && ["succeeded", "skipped", "failed"].includes(String(payload.status)) ? payload.operationId : undefined;
 };
@@ -387,8 +388,7 @@ export const convertWebMessage = (
   }
   const joined = joinAdjacentText(message.parts.flatMap((part) => {
     if (part.type === "telemetry" && isContextCompactionPart(part)) {
-      const outer = part.data as { data?: { operationId?: unknown; status?: unknown } } | undefined;
-      const { operationId, status } = outer?.data ?? {};
+      const { operationId, status } = compactionPayload(part.data);
       if (status !== "running" && typeof operationId === "string" && options.compactionMarkerIds?.has(operationId)) return [];
     }
     if (part.type === "cron-reply-context") {
@@ -945,6 +945,18 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
     [onNew, store.selectedThread],
   );
 
+  // Establish authority from the unfiltered transcript, not the visible rows.
+  const selectedDetail = store.detail?.thread.id === store.selectedThreadId ? store.detail : null;
+  const previewMarkers = useMemo(() => selectedDetail
+    ? compactionPreviewMarkersForMessages(selectedDetail.messages, selectedDetail.thread.id) : undefined, [selectedDetail?.messages, selectedDetail?.thread.id]);
+  const previewAgent = store.selectedAgent;
+  const previewScope = useMemo(() => selectedDetail && previewMarkers?.size && store.connection === "live"
+    && selectedDetail.thread.trigger?.kind !== "cron" && previewAgent?.sourceId === selectedDetail.thread.sourceId
+    && previewAgent.status === "online" && previewAgent.supportsCompactionPreview === true
+    ? { threadId: selectedDetail.thread.id, markers: previewMarkers,
+        scopeKey: JSON.stringify([selectedDetail.thread.id, previewAgent.sourceId, previewAgent.generation, previewAgent.compactionPreviewGeneration]) }
+    : null, [selectedDetail, previewMarkers, previewAgent, store.connection]);
+
   const presentation = useMemo(
     () => projectProcessJobPresentation(
         visibleCompactionMessages(store.detail?.messages ?? []).filter((message) =>
@@ -1082,7 +1094,9 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
                 files: recordedState ? attachmentAdapter.snapshotFiles(recordedState.attempt.attachments) : [],
                 retry: () => { if (recordedState) void runRecorded(recordedState); },
                 remove: () => { if (recordedState) void removeRecorded(recordedState); } }}>
-                {children}
+                <CompactionMotionScope threadId={store.selectedThreadId} live={store.connection === "live"}>
+                  <CompactionPreviewScope value={previewScope}>{children}</CompactionPreviewScope>
+                </CompactionMotionScope>
               </RecordedAudioContext.Provider>
             </ReplyAccessProvider>
           </RouteCapabilitiesProvider>

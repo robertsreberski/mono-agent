@@ -1,3 +1,4 @@
+import type { AgentCompactionPreview } from "@mono-agent/contracts";
 import { hasToolHistoryReadWindow, isToolHistorySqliteBusy, ToolHistoryReadDeadlineError, toolHistoryReadConnectionTimeout } from "./busy-wait.js";
 import { scanLedgerHistory } from "./ranked-scan.js";
 import { readLedger } from "../continuity/ledger-storage.js";
@@ -15,7 +16,7 @@ import { assertSecureReadableDirectory, assertSecureReadableFile, normalizeId } 
 import { reasonOf } from "./writer.js";
 
 import { CONTINUITY_USER_VERSION, type RetainedSummaryBinding, type RetainedSummaryProof, type ContinuitySnapshotInput, type ContinuitySnapshot, type ContinuityCoverageGap, type ContinuityGapReason, type ContinuityGetInput, type ContinuityGetResult, type ContinuityRecordMetadata, type ContinuityScope, type ContinuitySearchInput, type ContinuitySearchPage } from "./continuity-contracts.js";
-import { eligibleRetainedSummary, resolveRetainedSummary, snapshotContinuity, continuitySnapshotVisible, getContinuity, latestContinuitySummary, searchContinuity } from "./continuity-reader.js";
+import { eligibleRetainedSummary, readCompactionPreview, resolveRetainedSummary, snapshotContinuity, continuitySnapshotVisible, getContinuity, latestContinuitySummary, searchContinuity } from "./continuity-reader.js";
 import { assertContinuitySchema, hasContinuitySchema, readContinuityStats } from "./continuity-storage.js";
 
 /** Read-only bounded query surface used by projection, scoped History, purge, and doctor. */
@@ -140,7 +141,13 @@ export class ToolHistoryReader {
     return this.readRetainedSummary(input, database => resolveRetainedSummary(database, input, binding));
   }
 
-  private readRetainedSummary(input: ContinuitySnapshotInput, read: (database: DatabaseSync) => RetainedSummaryProof | undefined): RetainedSummaryProof | undefined {
+  /** Operator-only; not exposed as a History query. */
+  getCompactionPreview(logicalConversationId: string, operationId: string, daily: boolean): AgentCompactionPreview | undefined {
+    return this.readRetainedSummary({ logicalConversationId, currentConversationId: logicalConversationId },
+      database => readCompactionPreview(database, logicalConversationId, operationId, daily));
+  }
+
+  private readRetainedSummary<T>(input: Pick<ContinuityScope, "logicalConversationId" | "currentConversationId">, read: (database: DatabaseSync) => T | undefined): T | undefined {
     if (this.continuityPurgePending(input)) return undefined;
     const database = this.openReadOnly();
     if (!database) return undefined;
@@ -152,7 +159,7 @@ export class ToolHistoryReader {
     } finally { database.close(); }
   }
 
-  private continuityPurgePending(scope: ContinuityScope): boolean {
+  private continuityPurgePending(scope: Pick<ContinuityScope, "logicalConversationId" | "currentConversationId">): boolean {
     try {
       const purges = pendingContinuityPurges(this.root);
       if (purges.some(purge => purge.conversationId === (purge.scope === "logical" ? scope.logicalConversationId : scope.currentConversationId))) return true;
