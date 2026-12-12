@@ -18,7 +18,7 @@ const details = (overrides: Record<string, unknown> = {}) => ({
 
 describe("credentials in values", () => {
   it("recognises tokens, keys and JWTs, not words, ids or class names", () => {
-    for (const secret of ["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJleGFtcGxlIn0.c2ln", "sk_live_exampleexample12", "ghp_exampleExample1234", "a3f9c2e1b7d84f6a9c0e2b4d6f8a1c3e"]) {
+    for (const secret of ["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJleGFtcGxlIn0.c2ln", "sk-fictional-example", "ghp_exampleExample1234", "a3f9c2e1b7d84f6a9c0e2b4d6f8a1c3e"]) {
       expect(looksSecret(secret), secret).toBe(true);
     }
     for (const plain of ["Save changes", "order-summary", "btn-primary-large", "checkout_page_title", "2030-01-02"]) expect(looksSecret(plain), plain).toBe(false);

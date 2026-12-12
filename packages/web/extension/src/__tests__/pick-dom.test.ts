@@ -137,7 +137,7 @@ describe("redaction", () => {
 
   it("does not build selectors from credential-looking names", () => {
     const tokenized = document.createElement("button");
-    tokenized.id = "a3f9c2e1b7d84f6a9c0e2b4d6f8a1c3e";
+    tokenized.id = "a1".repeat(16);
     tokenized.textContent = "Go";
     document.body.append(tokenized);
     const selector = uniqueSelector(tokenized);
