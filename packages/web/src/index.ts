@@ -104,6 +104,7 @@ export type {
   PutWebAgentRunSettingsInput,
   StartWebLiveInputInput,
   StartWebSubmissionInput,
+  StartWebComposerSubmissionInput,
   StartWebTurnInput,
   WebAgentsChangedPayload,
   WebAgentStatus,

@@ -1355,7 +1355,7 @@ cleanup. It does not install software, grant browser access or launch Chrome.
 See [private CLI setup](https://docs.mono-agent.dev/observability/chrome-extension/).
 
 A diagnostic is not permission. This agent ignores legacy automatic schema-1
-browser hints. Until the console supports the new [operator dispatch](../channel-operator/README.md)
+browser hints. Without the new [operator dispatch](../channel-operator/README.md)
 and [owner verification](../web/BROWSER-RELAY.md#agent-endpoint), ordinary web
 chat works but cannot grant these tools. Upgrade both ends together.
 

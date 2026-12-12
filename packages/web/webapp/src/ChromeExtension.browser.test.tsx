@@ -67,7 +67,7 @@ it.skipIf(import.meta.env.VITE_CHROME_EXTENSION_E2E !== "1")(
         ],
         tabsUnchanged: true, debuggerUnchanged: true, remoteHidesFolder: true,
       },
-      disconnect: { agentError: true, mint: "unavailable", reconnected: true },
+      disconnect: { agentError: true, mint: "browser_binding_failed", reconnected: true },
       archived: { color: "grey", tabsKept: true },
       readyFallback: true,
     });

@@ -218,6 +218,8 @@ export interface WebAgentSummary {
   readonly supportsCapabilitySetup?: true;
   /** Freshness fence of the live, verified loopback adapter; not a credential. */
   readonly browserCheckInstance?: string;
+  /** Public operator freshness fence, never a dispatch credential. */
+  readonly browserIntentInstance?: string;
   readonly supportsCapabilityActions?: true;
   readonly agentSettingsVersion?: 1;
   readonly agentSettingsV2Groups?: readonly import("@mono-agent/channel-operator/client").SettingsV2Group[];
@@ -1211,6 +1213,7 @@ export interface WebBootstrapScope {
 
 export interface WebBrowserExtensionBootstrap {
   readonly agentCheckVersion?: 1;
+  readonly composerSubmissionVersion?: 1;
   /** Extension ids (`chrome-extension://<id>`), the pinned production id first. */
   readonly ids: readonly string[];
 }
@@ -1654,6 +1657,10 @@ export interface StartWebLiveInputInput {
 
 export interface StartWebSubmissionInput extends StartWebTurnInput {
   readonly submissionId: string;
+}
+
+export interface StartWebComposerSubmissionInput extends StartWebSubmissionInput {
+  readonly browserMode: "off" | "shared" | "isolated";
 }
 
 export interface WebSubmissionReceipt {

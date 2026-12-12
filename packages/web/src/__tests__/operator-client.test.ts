@@ -46,6 +46,39 @@ const replyPartOutcomes = [{
 }];
 
 describe("OperatorClient", () => {
+  it("never admits by headers or falls back from positive dispatch, and rejects echoed proofs", async () => {
+    const baseUrl = "http://127.0.0.1:1234/gui";
+    const intent = { version: 1, mode: "shared", instance: crypto.randomUUID(), sourceId: "agent-one", dispatchId: "D".repeat(43) } as const;
+    for (const status of [200, 404]) {
+      const onAdmitted = vi.fn();
+      const onFrame = vi.fn();
+      const fetchImpl = vi.fn(async (_url: string | Request | URL, _init?: RequestInit) => new Response(
+        JSON.stringify({ kind: "append", delta: intent.dispatchId }) + "\n", { status,
+          headers: { "content-type": status === 200 ? "application/x-ndjson" : "text/plain" } }));
+      const client = new OperatorClient({ baseUrl, fetchImpl });
+      await expect(client.turn({ ...turnInput(), browserIntent: intent, onAdmitted, onFrame }))
+        .rejects.toMatchObject({ code: status === 200 ? "invalid_operator_frame" : "agent_http_error" });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      const [url, init] = fetchImpl.mock.calls[0]!;
+      expect(url).toBe(`${baseUrl}/v1/browser/turns`);
+      expect(init?.redirect).toBe("error");
+      expect(new Headers(init?.headers).get("X-Mono-Browser-Instance")).toBe(intent.instance);
+      expect(JSON.parse(String(init?.body))).toMatchObject({ browserIntent: intent, metadata: {} });
+      expect(onFrame).not.toHaveBeenCalled();
+      expect(onAdmitted).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not infer browser intent from older or malformed capabilities", async () => {
+    const valid = { version: 1, instance: crypto.randomUUID(), sourceId: "agent-one" };
+    for (const browserIntent of [undefined, null, {}, { ...valid, version: 2 }, { ...valid, instance: "old" },
+      { ...valid, sourceId: "" }, { ...valid, extra: true }]) {
+      const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui",
+        fetchImpl: async () => Response.json({ schema: 1, capabilities: { browserReadiness: valid, browserIntent } }) });
+      expect(await client.info()).not.toHaveProperty("browserIntent");
+    }
+  });
+
   it("fails closed on missing/malformed restart capability and preserves verified keyless support", async () => {
     for (const capability of [undefined, null, {}, { supported: "true" }, { supported: true, reason: "unexpected" }, { supported: true, url: "http://elsewhere" }]) {
       const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui",

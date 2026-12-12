@@ -710,7 +710,7 @@ describe("web HTTP server", () => {
     expect(proxy.headers.get("content-security-policy")).toContain(`frame-ancestors 'self' ${origins}`);
     expect(proxy.headers.get("x-frame-options")).toBeNull();
     const bootstrap = await json(await fetch(`${baseUrl}/api/v1/bootstrap`));
-    expect(bootstrap.browserExtension).toEqual({ agentCheckVersion: 1, ids: [CHROME_EXTENSION_ID, otherDevId, devId] });
+    expect(bootstrap.browserExtension).toEqual({ composerSubmissionVersion: 1, agentCheckVersion: 1, ids: [CHROME_EXTENSION_ID, otherDevId, devId] });
     expect(chromeExtensionIdFromManifestKey(CHROME_EXTENSION_MANIFEST_KEY)).toBe(CHROME_EXTENSION_ID);
   });
 

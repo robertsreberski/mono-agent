@@ -1,3 +1,4 @@
+import { verifyBrowserJson } from "./browser-admission.js";
 import { registerAgentSettingsRoutes } from "./agent-settings-routes.js";
 import { applyConsoleAppearancePatch, parseConsoleAppearance, resolveWebConsoleName, resolveWebMonogram, resolveWebTheme, selectStartupAppearance, type WebConsoleStartupMode } from "./console-appearance.js";
 import { consoleIconVersion, createConsoleIcons, ICON_TYPES, type ConsoleIcon } from "./console-icons.js";
@@ -266,11 +267,13 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   // loopback ingress with a capability bound to one live web turn.
   const browserRelay = new BrowserRelay({
     assertTurn: (scope) => service.assertSharedBrowserTurn(scope),
+    assertBound: (scope) => service.assertSharedBrowserTurn(scope, true),
+    onGenerationChanged: () => service.revalidateBrowserTurns(),
     assertShare: (threadId, sourceId) => service.assertSharedBrowserShare(threadId, sourceId),
     group: (threadId) => service.sharedBrowserGroup(threadId),
     onStatus: (status) => service.emitBrowserChanged(status),
   });
-  service.setSharedBrowserOffered(() => browserRelay.extensionSeen);
+  service.setBrowserRelay(browserRelay);
   const unsubscribeBrowserRelay = service.subscribe((event) => {
     if (event.threadId === undefined || (event.type !== "turn.changed" && event.type !== "thread.changed")) return;
     browserRelay.revalidate(event.threadId);
@@ -345,7 +348,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     if (!res.hasHeader("Cache-Control")) res.setHeader("Cache-Control", "private, no-cache");
     next();
   });
-  app.use("/api/v1/threads/:id/submissions", (_req, res, next) => {
+  app.use(["/api/v1/threads/:id/submissions", "/api/v1/threads/:id/composer-submissions"], (_req, res, next) => {
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
     next();
   });
@@ -450,6 +453,9 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     strict: true,
     type: () => true,
     verify: (req, _res, body) => { hostUpdateBodyBytes.set(req as Request, body.length); },
+  }));
+  app.use("/api/v1/threads/:id/composer-submissions", express.json({
+    limit: "256kb", strict: true, inflate: false, verify: verifyBrowserJson,
   }));
   app.use("/api/v1", express.json({ limit: "256kb", strict: true }));
 
@@ -588,7 +594,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         .then((bootstrap) => res.status(200).json({
           ...bootstrap,
           console: consoleIdentity(),
-          browserExtension: { ids: extensionIds, agentCheckVersion: 1 },
+          browserExtension: { ids: extensionIds, agentCheckVersion: 1, composerSubmissionVersion: 1 },
         }))
         .catch(next);
     } catch (error) {
@@ -1582,6 +1588,20 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       .catch(next);
   });
 
+  app.post("/api/v1/threads/:id/composer-submissions", (req, res, next) => {
+    try {
+      if (!req.headers.origin) throw new WebConsoleError("origin_required", "An exact console Origin is required.", 403);
+      exactRequestOrigin(req);
+      const { browserMode, ...body } = requireRecord(req.body);
+      if (req.originalUrl.includes("?") || (browserMode !== "off" && browserMode !== "shared" && browserMode !== "isolated")
+        || Object.keys(body).some(key => !["submissionId", "text", "quote", "attachmentIds", "model", "effort", "context1M", "inheritRunSettings"].includes(key))) {
+        throw invalidBody("A composer submission requires one explicit browser mode.");
+      }
+      const receipt = service.submit(pathParam(req.params.id), { ...parseSubmission(body), browserMode }, req.header("X-Mono-Browser-Instance"));
+      res.status(receipt.outcome === "rejected" ? 409 : 202).json(receipt);
+    } catch (error) { next(error); }
+  });
+
   app.post("/api/v1/threads/:id/submissions", (req, res, next) => {
     try {
       const input = parseSubmission(req.body);
@@ -2406,8 +2426,15 @@ function parsePatchThread(value: unknown): PatchWebThreadInput {
   };
 }
 
+function rejectBrowserFields(body: Record<string, unknown>): void {
+  if (["browser", "browserMode", "browserIntent", "sharedBrowser", "dispatchId"].some(key => Object.hasOwn(body, key))) {
+    throw invalidBody("Browser mode requires a composer submission.");
+  }
+}
+
 function parseTurn(value: unknown): StartWebTurnInput {
   const body = requireRecord(value);
+  rejectBrowserFields(body);
   if (body.inheritRunSettings !== undefined && typeof body.inheritRunSettings !== "boolean") throw invalidBody("inheritRunSettings must be boolean.");
   const context1M = optionalNullableBoolean(body.context1M, "context1M");
   const text = body.text === undefined
@@ -2469,6 +2496,7 @@ function parseCronReply(value: unknown): { readonly operationId: string; readonl
 
 function parseLiveInput(value: unknown): StartWebLiveInputInput {
   const body = requireRecord(value);
+  rejectBrowserFields(body);
   return {
     text: requireString(body.text, "text", AGENT_LIVE_INPUT_MAX_CHARACTERS),
   };

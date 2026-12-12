@@ -28,6 +28,16 @@ describe("published console API v1", () => {
     }
   });
 
+  it("requires exactly one explicit supported browser mode on composer submissions only", () => {
+    const shared = byName("composer-shared").value;
+    const { browserMode: _mode, ...off } = shared;
+    expect(validate("ApiComposerSubmission", off)).toBe(false);
+    expect(validate("ApiComposerSubmission", { ...shared, browserMode: "yes" })).toBe(false);
+    expect(validate("ApiComposerSubmission", { ...shared, dispatchId: "unexpected" })).toBe(false);
+    expect(validate("ApiStartSubmission", shared)).toBe(false);
+    expect(validate("ApiStartSubmission", off)).toBe(true);
+  });
+
   it("covers every message role, rendered part kind and SSE event name", () => {
     const messages = byName("message-page").value.messages;
     expect(new Set(messages.map((message) => message.role))).toEqual(new Set(["user", "assistant", "system"]));

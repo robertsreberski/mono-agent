@@ -1426,18 +1426,29 @@ endpoint generation, projecting only policy, sandbox and CLI facts. A passing
 check expires after a minute or when the target or connection changes. No
 relay capability is issued. See the [operator setup guide](https://docs.mono-agent.dev/observability/chrome-extension/).
 
-Agents never reach that socket. The following is the legacy console path.
-New agents ignore schema-1 browser hints; the [new verification client](./BROWSER-RELAY.md#agent-endpoint)
-requires a matching console-side dispatch and owner implementation, not yet
-enabled. Ordinary chat does not depend on these checks.
+Agents never reach that socket. Bootstrap advertises
+`browserExtension.composerSubmissionVersion: 1`; the selected online agent
+separately advertises `browserIntentInstance` only after process verification.
+`POST /api/v1/threads/:id/composer-submissions` takes the ordinary submission
+plus mandatory `browserMode: "off" | "shared" | "isolated"`, an exact Origin
+and, for a new positive submission, `X-Mono-Browser-Instance` matching the
+selected agent. Old routes are off only. Never retry a positive send through
+an old route. Off keeps its previous submission hash; changing mode conflicts
+with an existing UUID. Resolve receipt uncertainty through the existing
+`GET /api/v1/threads/:id/submissions/:submissionId` before sending again.
 
-Once the extension has connected, every turn
-the owner types into an ordinary web conversation is dispatched with
-`metadata.web.sharedBrowser: { schema: 1 }`. Cron and webhook threads,
-scheduled wakes and process-job follow-ups never are. For such a live turn,
-owner discovery mints a capability on the loopback ingress
-(`createWebSharedBrowserClient`, `POST /internal/v1/browser/turns`). The
-agent's CDP client then connects to
+Positive turns require a human send in an ordinary web conversation and a
+[one-use operator dispatch and owner check](./BROWSER-RELAY.md#agent-endpoint).
+`metadata.web.sharedBrowser: { schema: 2, mode }` is only a hint. Shared needs
+live Chrome; isolated needs the extension to have connected since startup
+and mints no Chrome grants. Connection, previous turns, uploads, wakes and
+text never grant access. If either the active turn or the new text is a
+browser request, the follow-up queues as a separate turn, not steering. See
+[queue recovery](#queued-browser-intent-schema-48). Ordinary chat needs no
+browser support. Upgrade both ends for positive sends.
+
+A bound shared turn gets separate commands and typed tool capabilities on the
+loopback ingress. The agent's CDP client connects to
 `ws://127.0.0.1:<ingress port>/internal/v1/browser/<capability>/cdp`. Setting
 `AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION` is enough for an unchanged
 `agent-browser` CLI. When the turn ends, is cancelled or its conversation is
@@ -2036,6 +2047,7 @@ SettingsRestoreReview
 SettingsSaveRequest
 SettingsV2RestoreReview
 SettingsV2SaveRequest
+StartWebComposerSubmissionInput
 StartWebLiveInputInput
 StartWebServerOptions
 StartWebSubmissionInput
@@ -2474,7 +2486,7 @@ It checks:
   and the shipped folder, and **Test connection** answering from the real
   extension without opening a tab or attaching a debugger; a request naming
   another host gets no folder path;
-- the explicit error and an `unavailable` mint once the extension leaves;
+- revoked access and a rejected positive send once the extension leaves;
 - the grey, still-open group of an archived conversation.
 
 Add `VITE_CHROME_EXTENSION_SHOTS=<ignored absolute directory>` to keep the
@@ -2486,12 +2498,12 @@ bar does not appear in headless Chromium. The worker's unit tests (a
 `chrome.*` fake, `extension/src/__tests__`) run with the package tests.
 
 The app-side turn path has its own opt-in smoke in `@mono-agent/app`, with the
-same prerequisites. A turn typed in a real console carries the real
-`metadata.web.sharedBrowser`, and the app's shared-browser extension mints the
-turn's capability. The real `Bash` tool then runs `agent-browser` with no
-routing flags. The smoke also covers a subagent's own session, `BrowserStatus`,
+same prerequisites. A positive submission to a real console uses a synthetic
+operator transport; the app claims the dispatch, mints both shared grants
+and confirms binding with the real owner. The real `Bash` tool then runs `agent-browser` with no
+routing flags. The smoke also covers subagent exclusion, `BrowserStatus`,
 a `BrowserHandoff` answered from the console, the 401 after cleanup revokes,
-and the notice once Chrome leaves:
+and refusal once Chrome leaves:
 
 ```bash
 pnpm run build

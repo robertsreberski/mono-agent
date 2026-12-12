@@ -1230,6 +1230,23 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/threads/:id/composer-submissions",
+      "requestType": "ApiComposerSubmission",
+      "responseType": "ApiSubmissionReceipt",
+      "successStatus": [
+        202
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact",
+      "resultStatuses": [
+        202,
+        409
+      ],
+      "requiresOriginHeader": true,
+      "requiresPositiveBrowserInstanceHeader": true
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/threads/:id/submissions",
       "requestType": "ApiStartSubmission",
       "responseType": "ApiSubmissionReceipt",

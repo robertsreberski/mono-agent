@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { ConversationHarnessRuntimeOptionsInput } from "@mono-agent/conversation";
-import { createWebSharedBrowserClient, startWebServer, type WebServerHandle } from "@mono-agent/web";
+import { confirmWebBrowserTurn, createWebSharedBrowserClient, startWebServer, type WebServerHandle } from "@mono-agent/web";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 
@@ -37,6 +37,7 @@ import { createSharedBrowserRuntimeExtension, SHARED_BROWSER_MCP_SERVER_NAME } f
  * and a Chromium (BROWSER_RELAY_SMOKE_CHROME, or Playwright's).
  * BROWSER_RELAY_SMOKE_EVIDENCE=<dir> keeps the step log.
  */
+const instance = crypto.randomUUID();
 const enabled = process.env.BROWSER_RELAY_SMOKE === "1";
 const realExtension = process.env.BROWSER_RELAY_SMOKE_EXTENSION === "built"
   ? new URL("../../../web/extension/dist", import.meta.url).pathname
@@ -146,14 +147,15 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     return parsed;
   }
 
-  async function typedTurn(text: string): Promise<ConversationHarnessRuntimeOptionsInput> {
+  async function typedTurn(text: string, browserMode: "shared" | "isolated" = "shared"): Promise<ConversationHarnessRuntimeOptionsInput> {
     const base = `http://127.0.0.1:${String(handle.port)}`;
     const created = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "agent-one" }) });
     const threadId = ((await created.json()) as { thread: { id: string } }).thread.id;
     const before = turnBodies.length;
-    await fetch(`${base}/api/v1/threads/${threadId}/submissions`, {
-      method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ submissionId: crypto.randomUUID(), text }),
+    const submitted = await fetch(`${base}/api/v1/threads/${threadId}/composer-submissions`, {
+      method: "POST", headers: { "content-type": "application/json", origin: base, "X-Mono-Browser-Instance": instance }, body: JSON.stringify({ submissionId: crypto.randomUUID(), text, browserMode }),
     });
+    if (!submitted.ok) throw (await submitted.json() as { error: { code: string } }).error;
     for (let attempt = 0; turnBodies.length === before && attempt < 300; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 10));
     const body = turnBodies[before]!;
     // channel-operator's web request metadata: the console's metadata plus the source.
@@ -164,26 +166,28 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     };
   }
 
-  // This fixture owns the console and supplies an independent synthetic
-  // dispatch. No production client retries a v2 refusal on the v1 route.
-  async function bind(input: ConversationHarnessRuntimeOptionsInput, mode: "shared" | "isolated" = "shared") {
+  // Only the operator transport is synthetic. Use the console's actual owner
+  // dispatch, both grants and the final admission callback.
+  async function bind(input: ConversationHarnessRuntimeOptionsInput) {
     const metadata = input.request.metadata!;
-    const web = metadata.web as { threadId: string; turnId: string; userMessageId: string; sharedBrowser: unknown };
-    web.sharedBrowser = { schema: 2, mode };
+    const web = metadata.web as { threadId: string; turnId: string; userMessageId: string };
     const sourceId = "agent-one";
-    const operator = browserTurnOperator(sourceId, async () => {});
+    const intent = turnBodies.find(body => body.conversationId === input.request.conversationId)!.browserIntent as {
+      version: 1; instance: string; mode: "shared" | "isolated"; dispatchId: string; sourceId: string;
+    };
+    const operator = browserTurnOperator(sourceId, (scope, phase) => confirmWebBrowserTurn(scope, phase, { stateDir: handle.stateDir }));
     const tools = createSharedBrowserRuntimeExtension({ sourceId, policy: { allowedTools: ["*"] }, workspace: root,
-      createClient: ({ admission: _testScope, ...legacy }) => createWebSharedBrowserClient(legacy, { stateDir: handle.stateDir }),
+      createClient: scope => createWebSharedBrowserClient(scope, { stateDir: handle.stateDir }),
       ...(process.env.AGENT_BROWSER_BIN === undefined ? {} : { browserCommand: process.env.AGENT_BROWSER_BIN }),
     });
-    return operator.run({ version: 1, sourceId, instance: "fixture", dispatchId: "D".repeat(43), mode,
+    return operator.run({ ...intent,
       threadId: web.threadId, turnId: web.turnId, userMessageId: web.userMessageId }, metadata, async () => tools(input));
   }
 
   it("drives shared Chrome and a separately authorized isolated turn, leaving the user's tabs at cleanup", async () => {
     const [turnA, turnB] = [await typedTurn("Check out at the example shop"), await typedTurn("Look at the example shop too")];
     const [boundA, boundB] = [await bind(turnA), await bind(turnB)];
-    const isolatedTurn = await bind(await typedTurn("Check the public page"), "isolated");
+    const isolatedTurn = await bind(await typedTurn("Check the public page", "isolated"));
     const connect = async (bound: typeof boundA): Promise<Client> => {
       const spec = (bound.runtimeOptions!.mcpServers as Record<string, { url: string }>)[SHARED_BROWSER_MCP_SERVER_NAME]!;
       const client = new Client({ name: "smoke", version: "1" });
@@ -307,7 +311,7 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     // Chrome leaves: fail before the next browser turn, without fallback.
     await extension.close();
     await new Promise((resolve) => setTimeout(resolve, 300));
-    await expect(bind(await typedTurn("Check the example page again"))).rejects.toMatchObject({ code: "browser_binding_failed" });
+    await expect(typedTurn("Check the example page again")).rejects.toMatchObject({ code: "browser_binding_failed" });
     log.push({ step: "unavailable turn refused" });
   }, 180_000);
 });
@@ -316,10 +320,10 @@ function operatorFetch(held: ReadableStreamDefaultController<Uint8Array>[], bodi
   return (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.endsWith("/v1/info")) {
-      return Response.json({ schema: 1, label: "Agent One", model: "provider/default", effort: "medium", models: ["provider/default"],
-        modelOptions: { "provider/default": { effortLevels: ["medium"], reasoning: true } }, capabilities: { attachments: true, askUser: false, liveInput: false } });
+      return Response.json({ schema: 1, pid: 123, startedAt: "2030-01-02T12:00:00.000Z", label: "Agent One", model: "provider/default", effort: "medium", models: ["provider/default"],
+        modelOptions: { "provider/default": { effortLevels: ["medium"], reasoning: true } }, capabilities: { browserIntent: { version: 1, instance, sourceId: "agent-one" }, attachments: true, askUser: false, liveInput: false } });
     }
-    if (url.endsWith("/v1/turns")) {
+    if (url.endsWith("/v1/browser/turns")) {
       bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       return new Response(new ReadableStream<Uint8Array>({ start(controller) { held.push(controller); } }), { status: 200, headers: { "content-type": "application/x-ndjson" } });
     }

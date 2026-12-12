@@ -99,10 +99,18 @@ contains only the conversation's tab group, with flat sessions.
 ## Agent endpoint
 
 The app's [positive operator dispatch](../channel-operator/README.md) requires
-**separate owner verification**. The client contract below is staged: the
-console does not yet send positive turns or implement these v2 routes. An old
-owner, a missing route or a failed verification must stop admission, never
-retry on v1. The schema-1 hint below is ignored by the new app.
+**separate owner verification**. A new console grants nothing to legacy
+requests, even from the owner. An old owner, missing route or failed
+verification stops admission, never retries on v1. The schema-1 hint is
+ignored by the new app. Upgrade both ends together.
+
+Only an accepted positive [composer submission](./README.md#queued-browser-intent-schema-48)
+can start this exchange. The console sends its fresh, single-use, random
+32-byte `dispatchId` only to the verified operator, outside request metadata.
+Neither an HTTP streaming response nor a queued receipt confirms binding.
+The 15-second pre-bind deadline covers attachment preparation, operator and
+owner calls and the agent's CLI probe. If the probe still needs cleanup,
+that remains with the agent; the console fails the turn independently.
 
 - `confirmWebBrowserTurn` sends `POST /internal/v2/browser/admission` to the
   private loopback ingress with the existing owner bearer. The body is
@@ -121,22 +129,18 @@ retry on v1. The schema-1 hint below is ignored by the new app.
   handoff and revoke paths remain unchanged. Revoke partial grants on failure
   and all grants when the owning turn ends. Never persist a dispatch or grant.
 
-Legacy console behavior (not a fallback for positive dispatch):
+Shared capability use:
 
-- Owner discovery mints a capability with `POST /internal/v1/browser/turns`
-  on the loopback ingress, authorized by the ingress token, with body
-  `{ sourceId, threadId, turnId, client? }`. `client` is `commands` (the
-  default: the turn's Bash/Exec `agent-browser`) or `tool` (the typed
-  `Browser` tool); each client of a turn gets its own capability, so neither
-  sees the other's tab as its own. Only a live turn the owner typed into an
-  ordinary web conversation is eligible (D10): the console marks those turns
-  with `metadata.web.sharedBrowser: { schema: 1 }`, and only once the extension
-  has connected since the console started. Cron and webhook threads, scheduled
-  wakes and process-job follow-ups are refused with `console_tool_revoked`.
-  - With Chrome connected, the answer is
-    `{ status: "connected", endpoint, capability, group: { title } }`.
-  - Otherwise it is `{ status: "unavailable", reason: "extension_not_connected" }`.
-    There is no endpoint; the agent is told shared Chrome is off.
+- `POST /internal/v1/browser/turns` is retired and refuses issuance even with
+  an owner bearer. V2 grants are issued in order (`commands`, then `tool`),
+  once each, as `{ status: "connected", endpoint, capability, group: { title } }`.
+  Neither endpoint is usable until `bind` confirms both grants are live.
+  Only a live human web turn in an ordinary conversation is eligible. Cron,
+  webhook, scheduled wakes, process-job follow-ups and ordinary chat are not.
+- Losing or replacing the extension connection revokes shared grants and
+  invalidates queued shared intent. A restored connection needs a new send.
+  Isolated mode has no Chrome grant and remains limited to consoles where
+  the extension has connected since startup. Connection alone grants nothing.
 - `endpoint` is `ws://127.0.0.1:<ingress port>/internal/v1/browser/<capability>/cdp`.
   Admission: loopback peer, exact `127.0.0.1:<port>` Host, no `Origin` header,
   a live capability. Otherwise HTTP 403 or 401. The endpoint is never on the

@@ -92,6 +92,7 @@ export function fakeProcessJob(options: {
 }
 
 export function operatorFetch(options: {
+  readonly browserInstance?: string;
   /** A promise defers the RESPONSE itself, which is what admission timing turns on. */
   readonly turns?: (body: Record<string, unknown>) =>
     string | ReadableStream<Uint8Array> | Promise<string | ReadableStream<Uint8Array>>;
@@ -151,6 +152,7 @@ export function operatorFetch(options: {
     if (url.endsWith("/v1/info")) {
       return Response.json({
         schema: 1,
+        ...(options.browserInstance ? { pid: 123, startedAt: fakeDiscoveredAgent().source.startedAt } : {}),
         label: "Agent One",
         model: "provider/default",
         effort: "medium",
@@ -165,6 +167,7 @@ export function operatorFetch(options: {
         },
         ...(options.skills === undefined ? {} : { skills: options.skills }),
         capabilities: {
+          ...(options.browserInstance ? { browserIntent: { version: 1, instance: options.browserInstance, sourceId: "agent-one" } } : {}),
           attachments: options.supportsAttachments ?? true,
           ...(options.supportsHistoryAppend === true ? { historyAppend: true } : {}),
           ...(options.supportsContextImport === true
@@ -248,7 +251,7 @@ export function operatorFetch(options: {
         ? Response.json({ error: { code: "process_job_not_found", message: "Process job was not found." } }, { status: 404 })
         : Response.json(job);
     }
-    if (url.endsWith("/v1/turns")) {
+    if (url.endsWith("/v1/turns") || (options.browserInstance && url.endsWith("/v1/browser/turns") && new Headers(init?.headers).get("X-Mono-Browser-Instance") === options.browserInstance)) {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       options.onTurn?.(body);
       const responseBody = await (options.turns?.(body) ?? [

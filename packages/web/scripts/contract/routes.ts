@@ -13,6 +13,7 @@ export interface ContractRoute {
   /** This route requires the actual Origin header, not the native claimed-origin alternative. */
   readonly requiresOriginHeader?: true;
   readonly requiresBrowserInstanceHeader?: true;
+  readonly requiresPositiveBrowserInstanceHeader?: true;
   readonly queryType?: keyof WebApiDtos;
   readonly resultStatuses?: readonly number[];
   readonly responseContentType?: string;
@@ -21,7 +22,7 @@ export interface ContractRoute {
 function route(
   method: ContractRoute["method"], path: string, requestType: Dto, responseType: Dto,
   successStatus: readonly number[] = [200], originPolicy: ContractRoute["originPolicy"] = "host",
-  extra: Pick<ContractRoute, "queryType" | "resultStatuses" | "responseContentType" | "requiresOriginHeader" | "requiresBrowserInstanceHeader"> = {},
+  extra: Pick<ContractRoute, "queryType" | "resultStatuses" | "responseContentType" | "requiresOriginHeader" | "requiresBrowserInstanceHeader" | "requiresPositiveBrowserInstanceHeader"> = {},
 ): ContractRoute {
   return { method, path: path === "/healthz" ? path : `/api/v1${path}`, requestType, responseType,
     successStatus, requiresClaimedOrigin: originPolicy !== "host", originPolicy, ...extra };
@@ -137,6 +138,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("POST", "/threads/:id/compact", "ApiEmpty", "ApiCompaction"),
   route("POST", "/threads/:id/compactions/:markerId/preview", "ApiEmpty", "ApiCompactionPreview", [200], "exact"),
   route("POST", "/threads/:id/turns", "ApiStartTurn", "ApiStartedTurn", [202]),
+  route("POST", "/threads/:id/composer-submissions", "ApiComposerSubmission", "ApiSubmissionReceipt", [202], "exact", { resultStatuses: [202, 409], requiresOriginHeader: true, requiresPositiveBrowserInstanceHeader: true }),
   route("POST", "/threads/:id/submissions", "ApiStartSubmission", "ApiSubmissionReceipt", [202], "host", { resultStatuses: [202, 409] }),
   route("GET", "/threads/:id/submissions/:submissionId", "NoBody", "ApiSubmissionReceipt"),
   route("POST", "/threads/:id/live-input", "ApiLiveInput", "ApiLiveInputReceipt", [202]),

@@ -1,0 +1,132 @@
+import { rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BrowserDispatch } from "../browser-admission.js";
+import { BrowserRelay } from "../browser-relay/relay.js";
+import { WebService } from "../service.js";
+import { browserInstance, browserScope } from "./browser-dispatch.js";
+import { fakeDiscoveredAgent, operatorFetch, temporaryRoot } from "./helpers.js";
+
+const roots: string[] = [];
+const services: WebService[] = [];
+const relays: BrowserRelay[] = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  for (const service of services.splice(0)) await service.stop();
+  for (const relay of relays.splice(0)) relay.stop();
+  for (const path of roots.splice(0)) await rm(path, { recursive: true, force: true });
+});
+function connected() {
+  const relay = new BrowserRelay({ assertTurn() {}, assertShare() {}, group: () => ({ title: "Example" }), onStatus() {} });
+  relays.push(relay);
+  relay.attachExtension({ send() {}, close() {} }, "0.0.0-test");
+  return relay;
+}
+const sourceId = "agent-one";
+const positive = () => ({ text: "Review the example", browserMode: "shared" as const, submissionId: crypto.randomUUID() });
+async function setup() {
+  const root = await temporaryRoot();
+  roots.push(root);
+  const turns: Record<string, unknown>[] = [];
+  let agent = fakeDiscoveredAgent();
+  const options = {
+    stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
+    discoverImpl: async () => [agent],
+    fetchImpl: operatorFetch({ browserInstance, onTurn: body => turns.push(body),
+      turns: () => new ReadableStream<Uint8Array>() }),
+  };
+  const open = async () => {
+    const service = await WebService.create(options);
+    services.push(service);
+    service.setBrowserRelay(connected());
+    return service;
+  };
+  const service = await open();
+  const thread = service.createThread(sourceId);
+  return { service, thread, turns, open, replace: (replacement: typeof agent) => { agent = replacement; } };
+}
+
+describe("positive browser lifecycle", () => {
+  it("bounds a hung pre-bind operation independently of its eventual settlement and revokes partial grants", async () => {
+    vi.useFakeTimers();
+    const relay = connected();
+    const controller = new AbortController();
+    const dispatch = new BrowserDispatch({ sourceId, threadId: "thread", mode: "shared", generation: "one", instance: browserInstance },
+      "turn", "message", controller, relay);
+    const scope = { ...dispatch.send(), threadId: "thread", turnId: "turn", userMessageId: "message" };
+    dispatch.confirm({ ...scope, phase: "claim" });
+    const grant = dispatch.mint({ ...scope, client: "commands" });
+    let release!: () => void;
+    const admission = dispatch.wait(new Promise<void>(resolve => { release = resolve; }));
+    const refused = expect(admission).rejects.toMatchObject({ code: "browser_binding_failed" });
+    await vi.advanceTimersByTimeAsync(15_001);
+    await refused;
+    expect(controller.signal.aborted).toBe(true);
+    expect(relay.hasGrant(grant.capability)).toBe(false);
+    release();
+    expect(() => dispatch.mint({ ...scope, client: "tool" })).toThrow();
+    expect(() => dispatch.confirm({ ...scope, phase: "bind" })).toThrow();
+  });
+
+  it("does not run the admission deadline against an already bound turn", async () => {
+    vi.useFakeTimers();
+    const dispatch = new BrowserDispatch({ sourceId, threadId: "thread", mode: "isolated", generation: "one", instance: browserInstance },
+      "turn", "message", new AbortController(), connected());
+    const scope = { ...dispatch.send(), threadId: "thread", turnId: "turn", userMessageId: "message" };
+    dispatch.confirm({ ...scope, phase: "claim" });
+    dispatch.confirm({ ...scope, phase: "bind" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(dispatch.live).toBe(true);
+    dispatch.close();
+  });
+
+  it("revalidates after asynchronous preparation and never sends to a replaced process", async () => {
+    const { service, thread, turns, replace } = await setup();
+    const file = service.createUpload({ name: "example.txt", contentType: "text/plain", sizeBytes: 3 });
+    await writeFile(service.store.attachmentPath(service.storedAttachment(file.id)), "abc", { mode: 0o600 });
+    service.completeUpload(file.id, 3);
+    let release!: () => void;
+    const preparation = new Promise<void>(resolve => { release = resolve; });
+    const prepare = vi.spyOn(service as unknown as { toAgentAttachment(): Promise<unknown> }, "toAgentAttachment")
+      .mockImplementationOnce(async () => { await preparation; return {}; });
+    service.submit(thread.id, { ...positive(), attachmentIds: [file.id] }, browserInstance);
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalled());
+    replace(fakeDiscoveredAgent({ source: { ...fakeDiscoveredAgent().source, pid: 987 } }));
+    await service.refreshAgents();
+    release();
+    await vi.waitFor(() => expect(service.store.activeTurn(thread.id)).toBeUndefined());
+    expect(turns).toEqual([]);
+    expect(JSON.stringify(service.thread(thread.id))).toContain("browser_binding_failed");
+    expect(() => service.submit(thread.id, positive(), browserInstance)).toThrow();
+  });
+
+  it("invalidates a claimed turn and its queue when the endpoint changes even with matching public ids", async () => {
+    const { service, thread, turns, replace } = await setup();
+    service.submit(thread.id, positive(), browserInstance);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const scope = browserScope(turns[0]!);
+    const dispatch = service.browserDispatch({ ...scope });
+    dispatch.confirm({ ...scope, phase: "claim" });
+    service.submit(thread.id, positive(), browserInstance);
+    replace(fakeDiscoveredAgent({ baseUrl: "http://127.0.0.1:45010/gui" }));
+    await service.refreshAgents();
+    expect(() => dispatch.mint({ ...scope, client: "commands" })).toThrow();
+    await vi.waitFor(() => expect(JSON.stringify(service.thread(thread.id))).toContain("browser_generation_changed"));
+    expect(turns).toHaveLength(1);
+  });
+
+  it("fails a durable queued positive once after restart; replay returns only its original receipt", async () => {
+    const { service, thread, turns, open } = await setup();
+    service.submit(thread.id, positive(), browserInstance);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const queued = positive();
+    const receipt = service.submit(thread.id, queued, browserInstance);
+    await service.stop();
+    const restarted = await open();
+    await vi.waitFor(() => expect(JSON.stringify(restarted.thread(thread.id))).toContain("browser_generation_changed"));
+    expect(restarted.submit(thread.id, queued, browserInstance)).toMatchObject({ submissionId: receipt.submissionId, outcome: receipt.outcome });
+    expect(turns).toHaveLength(1);
+    expect(restarted.store.activeTurn(thread.id)).toBeUndefined();
+  });
+});

@@ -401,10 +401,14 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
   let capture = async (_name: string): Promise<void> => undefined;
 
   const held: ReadableStreamDefaultController<Uint8Array>[] = [];
-  const fetchImpl = async (input: string) => {
+  const instance = crypto.randomUUID();
+  const dispatches: { browserIntent: object; metadata: { web: { userMessageId: string } } }[] = [];
+  const fetchImpl = async (input: string, init?: RequestInit) => {
     const url = new URL(input);
-    if (url.pathname === "/v1/info") return Response.json({ schema: 1, label: "Example Agent", model: "fixture/olive", capabilities: { attachments: true } });
-    if (url.pathname === "/v1/turns") {
+    if (url.pathname === "/v1/info") return Response.json({ schema: 1, label: "Example Agent", model: "fixture/olive", pid: process.pid, startedAt: agentRecord.source.startedAt,
+      capabilities: { browserIntent: { version: 1, instance, sourceId: "example" }, attachments: true } });
+    if (url.pathname === "/v1/browser/turns") {
+      dispatches.push(JSON.parse(String(init?.body)) as typeof dispatches[number]);
       return new Response(new ReadableStream<Uint8Array>({ start(controller) { held.push(controller); } }), { headers: { "content-type": "application/x-ndjson" } });
     }
     return new Response(null, { status: 404 });
@@ -413,7 +417,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     baseUrl: "http://127.0.0.1:44012",
     source: { schema: "agent-runtime.trace-source.v1", sourceId: "example", label: "Example Agent",
       artifactDir: join(root, "example"), pid: process.pid, status: "running", health: "running",
-      startedAt: "2030-01-02T12:00:00Z", updatedAt: "2030-01-02T12:00:00Z", warnings: [] },
+      startedAt: "2030-01-02T12:00:00.000Z", updatedAt: "2030-01-02T12:00:00.000Z", warnings: [] },
   };
   const site = fixtureSite();
   await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
@@ -466,17 +470,28 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     };
     const liveTurnIn = async (threadId: string, text: string) => {
       const before = held.length;
-      const submitted = await fetch(`${base}/api/v1/threads/${threadId}/submissions`, {
-        method: "POST", headers: { "content-type": "application/json", origin: base },
-        body: JSON.stringify({ submissionId: crypto.randomUUID(), text }),
+      const submitted = await fetch(`${base}/api/v1/threads/${threadId}/composer-submissions`, {
+        method: "POST", headers: { "content-type": "application/json", origin: base, "X-Mono-Browser-Instance": instance },
+        body: JSON.stringify({ browserMode: "shared", submissionId: crypto.randomUUID(), text }),
       });
+      assert.equal(submitted.status, 202);
       const turnId = ((await submitted.json()) as { turn: { id: string } }).turn.id;
       await until("the turn to reach the agent", async () => held.length > before);
       const stream = held[before]!;
-      const minted = await (await fetch(new URL("/internal/v1/browser/turns", ingress.url), {
-        method: "POST", headers: { authorization: `Bearer ${ingress.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ sourceId: "example", threadId, turnId }),
-      })).json() as { status: string; endpoint?: string; capability?: string };
+      const { browserIntent, metadata } = dispatches[before]!;
+      const owner = async (action: { phase: "claim" | "bind" } | { client: "commands" | "tool" }) => {
+        const route = "phase" in action ? "admission" : "turns";
+        const response = await fetch(new URL(`/internal/v2/browser/${route}`, ingress.url), {
+          method: "POST", headers: { authorization: `Bearer ${ingress.token}`, "content-type": "application/json" },
+          body: JSON.stringify({ ...browserIntent, threadId, turnId, userMessageId: metadata.web.userMessageId, ...action }),
+        });
+        assert.equal(response.status, 200);
+        return await response.json() as { status: string; endpoint?: string; capability?: string };
+      };
+      await owner({ phase: "claim" });
+      const minted = await owner({ client: "commands" });
+      await owner({ client: "tool" });
+      await owner({ phase: "bind" });
       return {
         threadId, minted,
         finish: () => {
@@ -954,10 +969,14 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await worker.evaluate(() => (globalThis as unknown as { monoAgentHost: { connection: { stop(): void } } }).monoAgentHost.connection.stop());
     await until("the relay to see Chrome leave", async () => !(await status()).connected);
     const gone = await agent.run(["title"]);
-    const second = await liveTurn("Check the example order page");
+    const second = await fetch(`${base}/api/v1/threads/${turn.threadId}/composer-submissions`, {
+      method: "POST", headers: { "content-type": "application/json", origin: base, "X-Mono-Browser-Instance": instance },
+      body: JSON.stringify({ browserMode: "shared", submissionId: crypto.randomUUID(), text: "Check the example order page" }),
+    });
+    assert.equal(second.status, 409);
+    const refusal = (await second.json() as { error: { code: string } }).error.code;
     await worker.evaluate(() => (globalThis as unknown as { monoAgentHost: { connection: { ensure(): Promise<void> } } }).monoAgentHost.connection.ensure());
     const reconnected = await until("the extension to reconnect", async () => (await status()).connected);
-    second.finish();
 
     // 10. D2: archiving the conversation greys its group and keeps the tabs.
     turn.finish();
@@ -1012,8 +1031,8 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       download: { available: pkg.available && pkg.id === ID, zipId: chromeExtensionIdFromManifestKey(zipManifest.key), files: unpacked.names.map((name) => name.replace("mono-agent-for-chrome/", "")).sort() },
       connectChrome,
       disconnect: {
-        agentError: !gone.ok && gone.error.includes("Shared Chrome is not connected") && gone.error.includes("Do not switch browsers"),
-        mint: second.minted.status, reconnected,
+        agentError: !gone.ok && /401|closed|disconnect|revoked|CDP connect failed/iu.test(gone.error),
+        mint: refusal, reconnected,
       },
       archived: { color: archived.color, tabsKept: archived.tabs === 2 },
       readyFallback: fallbackAfterMs >= 4_500 && fallbackAfterMs < 10_000,

@@ -1,3 +1,4 @@
+import { browserInstance, browserScope, grantBrowser } from "./browser-dispatch.js";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
@@ -7,7 +8,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 
 import { CHROME_EXTENSION_ID } from "../browser-extension.js";
-import { SHARED_CHROME_DISCONNECTED } from "../browser-relay/conversation-session.js";
 import type { CdpMessage, ExtensionFrame, RelayFrame } from "../browser-relay/protocol.js";
 import type { WebBrowserStatus } from "../contracts.js";
 import { startWebServer, type WebServerHandle } from "../server.js";
@@ -15,12 +15,14 @@ import { prepareWebStatePaths } from "../state-paths.js";
 import { FakeExtension } from "./browser-relay-fixtures.js";
 import { fakeDiscoveredAgent, operatorFetch, temporaryRoot } from "./helpers.js";
 
+const dispatches = new Map<string, Record<string, unknown>>();
 const cleanup: string[] = [];
 const servers: WebServerHandle[] = [];
 const sockets: WebSocket[] = [];
 const heldTurns: ReadableStreamDefaultController<Uint8Array>[] = [];
 
 afterEach(async () => {
+  dispatches.clear();
   for (const socket of sockets.splice(0)) socket.terminate();
   // A held operator stream would keep the service's turn (and its stop) open.
   for (const stream of heldTurns.splice(0)) {
@@ -53,7 +55,11 @@ async function start(): Promise<Started> {
     discoveryIntervalMs: 0,
     purgeIntervalMs: 0,
     discoverImpl: async () => [fakeDiscoveredAgent()],
-    fetchImpl: operatorFetch({ turns: () => new ReadableStream<Uint8Array>({ start(controller) { streams.push(controller); heldTurns.push(controller); } }) }),
+    fetchImpl: operatorFetch({
+      browserInstance,
+      onTurn: body => { if (body.browserIntent) dispatches.set(browserScope(body).turnId, body); },
+      turns: () => new ReadableStream<Uint8Array>({ start(controller) { streams.push(controller); heldTurns.push(controller); } }),
+    }),
   });
   servers.push(handle);
   return {
@@ -68,13 +74,13 @@ async function start(): Promise<Started> {
 }
 
 /** A live web turn, started the way the console starts one. */
-async function startTurn(baseUrl: string): Promise<{ threadId: string; turnId: string }> {
+async function startTurn(baseUrl: string, shared = false): Promise<{ threadId: string; turnId: string }> {
   const created = await fetch(`${baseUrl}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "agent-one" }) });
   const threadId = ((await created.json()) as { thread: { id: string } }).thread.id;
-  const submitted = await fetch(`${baseUrl}/api/v1/threads/${threadId}/submissions`, {
+  const submitted = await fetch(`${baseUrl}/api/v1/threads/${threadId}/${shared ? "composer-submissions" : "submissions"}`, {
     method: "POST",
-    headers: { "content-type": "application/json", origin: baseUrl },
-    body: JSON.stringify({ submissionId: crypto.randomUUID(), text: "Use the shared browser" }),
+    headers: { "content-type": "application/json", origin: baseUrl, ...(shared ? { "X-Mono-Browser-Instance": browserInstance } : {}) },
+    body: JSON.stringify({ ...(shared ? { browserMode: "shared" } : {}), submissionId: crypto.randomUUID(), text: "Use the shared browser" }),
   });
   expect(submitted.status).toBe(202);
   const turnId = ((await submitted.json()) as { turn: { id: string } }).turn.id;
@@ -88,6 +94,11 @@ async function ingress(handle: WebServerHandle): Promise<{ origin: string; token
 }
 
 async function mint(handle: WebServerHandle, scope: { sourceId: string; threadId: string; turnId: string }): Promise<Record<string, unknown>> {
+  const body = dispatches.get(scope.turnId);
+  if (body) {
+    const { commands } = await grantBrowser(browserScope(body), handle.stateDir);
+    return { httpStatus: 200, ...commands, capability: new URL(commands.endpoint).pathname.split("/").at(-2) };
+  }
   const { origin, token } = await ingress(handle);
   const response = await fetch(`${origin}/internal/v1/browser/turns`, {
     method: "POST",
@@ -176,6 +187,29 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 
 }
 
 describe("browser relay over the console's real sockets", () => {
+  it("requires owner authorization on exact ingress routes and never accepts a legacy mint for a live positive turn", async () => {
+    const { handle, baseUrl } = await start();
+    const { frames } = await connectExtension(baseUrl);
+    await waitFor(() => frames.some(frame => frame.type === "welcome"));
+    const turn = await startTurn(baseUrl, true);
+    const scope = browserScope(dispatches.get(turn.turnId)!);
+    const { origin, token } = await ingress(handle);
+    const call = (path: string, patch: Record<string, string> = {}, body = JSON.stringify({ ...scope, phase: "claim" })) =>
+      fetch(`${origin}${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...patch }, body });
+    for (const path of ["/internal/v2/browser/admission", "/internal/v2/browser/turns"]) {
+      expect((await call(path, { authorization: "" })).status).toBe(401);
+      expect((await call(path, { origin: baseUrl })).status).toBe(403);
+      expect((await call(`${path}?unused=1`)).status).toBe(400);
+      const malformed = await call(path, {}, `{"broken":${scope.dispatchId}`);
+      expect(malformed.status).toBe(403);
+      expect(await malformed.text()).not.toContain(scope.dispatchId);
+    }
+    expect((await call("/internal/v1/browser/turns", {}, JSON.stringify({ ...turn, sourceId: "agent-one" }))).status).toBe(403);
+    const claim = await call("/internal/v2/browser/admission");
+    expect(claim.status).toBe(200);
+    expect(claim.headers.get("cache-control")).toContain("no-store");
+  });
+
   it("admits only the pinned extension origin from a loopback Host on the public server", async () => {
     const { baseUrl } = await start();
     const path = `${baseUrl}/api/v1/browser/extension`;
@@ -249,7 +283,7 @@ describe("browser relay over the console's real sockets", () => {
     const { fake, frames } = await connectExtension(baseUrl);
     await waitFor(() => frames.some((frame) => frame.type === "welcome"));
     expect(frames[0]).toEqual({ type: "welcome", protocol: 1, heartbeatMs: 20_000, features: ["share"] });
-    const turn = await startTurn(baseUrl);
+    const turn = await startTurn(baseUrl, true);
     const scope = { sourceId: "agent-one", ...turn };
     const minted = await mint(handle, scope);
     expect(minted).toMatchObject({ httpStatus: 200, status: "connected", capability: expect.any(String), group: { title: "mono · Use the shared browser" } });
@@ -316,7 +350,7 @@ describe("browser relay over the console's real sockets", () => {
     const { handle, baseUrl } = await start();
     const { socket } = await connectExtension(baseUrl);
     await waitFor(async () => ((await (await fetch(`${baseUrl}/api/v1/browser/status`)).json()) as WebBrowserStatus).connected);
-    const turn = await startTurn(baseUrl);
+    const turn = await startTurn(baseUrl, true);
     const minted = await mint(handle, { sourceId: "agent-one", ...turn });
     const endpoint = String(minted.endpoint);
     const http = endpoint.replace("ws", "http");
@@ -330,9 +364,10 @@ describe("browser relay over the console's real sockets", () => {
     await agent.ok("Target.setDiscoverTargets", { discover: true });
     socket.close();
     await waitFor(async () => !((await (await fetch(`${baseUrl}/api/v1/browser/status`)).json()) as WebBrowserStatus).connected);
-    await expect(agent.command("Browser.getVersion")).resolves.toMatchObject({ error: { message: SHARED_CHROME_DISCONNECTED } });
-    // A new turn while Chrome is away gets no endpoint at all.
-    expect(await mint(handle, { sourceId: "agent-one", ...turn })).toMatchObject({ status: "unavailable" });
+    await expect(agent.closed).resolves.toMatchObject({ code: 4403 });
+    await waitFor(async () => (await (await fetch(`${baseUrl}/api/v1/threads/${turn.threadId}`)).text()).includes("browser_session_ended"));
+    // Neither the old dispatch nor its revoked socket can be reused.
+    await expect(mint(handle, { sourceId: "agent-one", ...turn })).rejects.toMatchObject({ code: "browser_turn_refused" });
   });
 
   it("tells the extension when a conversation is archived or deleted (D2)", async () => {

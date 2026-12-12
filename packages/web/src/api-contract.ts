@@ -129,6 +129,7 @@ export interface WebApiDtos {
   readonly ApiCompactionPreview: W.WebCompactionPreview;
   readonly ApiStartTurn: W.StartWebTurnInput;
   readonly ApiStartedTurn: { readonly thread: W.WebThread; readonly turn: W.WebRunState };
+  readonly ApiComposerSubmission: W.StartWebComposerSubmissionInput;
   readonly ApiStartSubmission: W.StartWebSubmissionInput;
   readonly ApiTranscription: { readonly text: string };
   readonly ApiSubmissionReceipt: W.WebSubmissionReceipt;
