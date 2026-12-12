@@ -101,11 +101,23 @@ it.skipIf(process.getuid === undefined)("discovers the configured preview owner 
     const created = await (await post(`${base}/threads`, { sourceId })).json() as { thread: { id: string } };
     const thread = `${base}/threads/${created.thread.id}`;
     const detail = async () => await (await fetch(`${thread}?full=1`)).json() as {
-      thread: { runState: { status: string } }; messages: { id: string; parts: { kind?: string; operationId?: string }[] }[];
+      thread: { runState: { id?: string; status: string } }; messages: { id: string; parts: { kind?: string; operationId?: string }[] }[];
     };
     for (const text of ["Synthetic round one", "Synthetic round two", "Synthetic confirmation"]) {
-      expect((await post(`${thread}/turns`, { text })).status).toBe(202);
-      await vi.waitFor(async () => { expect((await detail()).thread.runState.status).not.toBe("running"); }, { timeout: 5000 });
+      const admitted = await post(`${thread}/turns`, { text });
+      expect(admitted.status).toBe(202);
+      const { turn } = await admitted.json() as { turn: { id: string } };
+      expect(turn.id).toEqual(expect.any(String));
+      // Cold subprocess and SQLite startup under CI load may take longer than
+      // a unit-test timeout. Wait for this specific turn, not any idle result.
+      let settled: string | undefined;
+      await vi.waitFor(async () => {
+        const { runState } = (await detail()).thread;
+        expect(runState.id).toBe(turn.id);
+        expect(runState.status).not.toBe("running");
+        settled = runState.status;
+      }, { timeout: 15_000, interval: 100 });
+      expect(settled).toBe("complete");
     }
     const outcome = await (await post(`${thread}/compact`, {})).json() as { operationId: string };
     expect(outcome).toMatchObject({ status: "succeeded", previewSupported: true });
@@ -177,4 +189,4 @@ it.skipIf(process.getuid === undefined)("discovers the configured preview owner 
     await runtime.disposeAllSessions?.();
     await rm(root, { recursive: true, force: true });
   }
-}, 30_000);
+}, 65_000);
