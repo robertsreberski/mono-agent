@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { crc32, deflateRawSync } from "node:zlib";
 
 import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "./browser-extension.js";
+import { BROWSER_EXTENSION_DEFAULT_CONSOLE_URL } from "./browser-relay/protocol.js";
 import type { WebBrowserExtensionPackage } from "./contracts.js";
 
 /**
@@ -23,18 +24,35 @@ export function defaultExtensionDir(): string {
 
 interface ExtensionBuild {
   readonly version: string;
+  readonly permissions: readonly string[];
+  readonly hostPermissions: readonly string[];
   readonly files: ReadonlyArray<{ readonly name: string; readonly data: Buffer }>;
 }
 
+/** What the build itself says about the extension, independent of who asks. */
+export interface ExtensionPackageBuild {
+  readonly id: string;
+  readonly available: boolean;
+  readonly version: string | null;
+  readonly directory: string | null;
+  readonly permissions: readonly string[];
+  readonly hostPermissions: readonly string[];
+}
+
+const stringList = (value: unknown): string[] | undefined =>
+  Array.isArray(value) && value.length <= 64 && value.every((item) => typeof item === "string" && item.length > 0 && item.length <= 256) ? [...value as string[]] : undefined;
+
 /** The built extension when it exists and carries the pinned id's key, else `undefined`. */
 async function readBuild(directory: string): Promise<ExtensionBuild | undefined> {
-  let manifest: { key?: unknown; version?: unknown };
+  let manifest: { key?: unknown; version?: unknown; permissions?: unknown; host_permissions?: unknown };
   try {
     manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8")) as typeof manifest;
   } catch {
     return undefined;
   }
-  if (typeof manifest.key !== "string" || typeof manifest.version !== "string"
+  const permissions = stringList(manifest.permissions ?? []);
+  const hostPermissions = stringList(manifest.host_permissions ?? []);
+  if (typeof manifest.key !== "string" || typeof manifest.version !== "string" || permissions === undefined || hostPermissions === undefined
     || chromeExtensionIdFromManifestKey(manifest.key) !== CHROME_EXTENSION_ID) return undefined;
   const entries = (await readdir(directory, { withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => entry.name).sort();
   if (entries.length > MAX_FILES) return undefined;
@@ -46,14 +64,50 @@ async function readBuild(directory: string): Promise<ExtensionBuild | undefined>
     if (total > MAX_BYTES) return undefined;
     files.push({ name, data });
   }
-  return { version: manifest.version, files };
+  return { version: manifest.version, permissions, hostPermissions, files };
 }
 
-export async function describeExtensionPackage(directory: string): Promise<WebBrowserExtensionPackage> {
+/** The build in `directory`: its version and the permissions its manifest asks for. */
+export async function describeExtensionPackage(directory: string): Promise<ExtensionPackageBuild> {
   const build = await readBuild(directory);
   return build === undefined
-    ? { id: CHROME_EXTENSION_ID, available: false, version: null, directory: null }
-    : { id: CHROME_EXTENSION_ID, available: true, version: build.version, directory };
+    ? { id: CHROME_EXTENSION_ID, available: false, version: null, directory: null, permissions: [], hostPermissions: [] }
+    : { id: CHROME_EXTENSION_ID, available: true, version: build.version, directory, permissions: build.permissions, hostPermissions: build.hostPermissions };
+}
+
+/**
+ * What Settings shows one viewer. Chrome connects only from the console's
+ * own computer, so set-up (the folder, the address, the OS's folder
+ * shortcut) is offered only to a viewer on that computer; another device
+ * gets the build's version and permissions, never a local path.
+ */
+export function extensionPackageForViewer(build: ExtensionPackageBuild, viewer: {
+  readonly local: boolean;
+  /** The console's own listening address and port, as the server bound them. */
+  readonly bound: { readonly address: string; readonly port: number } | undefined;
+  readonly platform: NodeJS.Platform;
+}): WebBrowserExtensionPackage {
+  const hostPlatform = viewer.platform === "darwin" ? "mac" : viewer.platform === "win32" ? "win" : viewer.platform === "linux" ? "linux" : null;
+  return {
+    ...build,
+    directory: viewer.local ? build.directory : null,
+    local: viewer.local,
+    consoleUrl: viewer.local ? loopbackConsoleUrl(viewer.bound) : null,
+    defaultConsoleUrl: BROWSER_EXTENSION_DEFAULT_CONSOLE_URL,
+    hostPlatform: viewer.local ? hostPlatform : null,
+  };
+}
+
+/**
+ * The address Chrome on this computer reaches the console at: the default
+ * `localhost` name the extension already uses, with the console's port, when
+ * the console listens on every interface or on a loopback one. A console
+ * bound only to another interface cannot be reached that way (`null`).
+ */
+export function loopbackConsoleUrl(bound: { readonly address: string; readonly port: number } | undefined): string | null {
+  if (bound === undefined) return null;
+  const reachable = ["0.0.0.0", "::", "127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(bound.address) || bound.address.startsWith("127.");
+  return reachable ? `http://localhost:${String(bound.port)}` : null;
 }
 
 /** The build as a zip with one top-level folder, or `undefined` when there is no valid build. */

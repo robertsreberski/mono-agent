@@ -4719,7 +4719,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7799-7831-src_api-contract.ts-7773-7832-src_api-contract.ts-7758-7832-src_api-contract.ts-7756-7834-src_api-contract.ts-7724-7835-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7799-7831-src_api-contract.ts-7773-7832-src_api-contract.ts-7758-7832-src_api-contract.ts-7756-7834-src_api-contract.ts-7724-7835-src_api-contract.ts-495-11453-src_api-contract.ts-0-11454%3E"
         }
       },
       "required": [
@@ -4762,6 +4762,9 @@
     },
     "ApiBrowserTabRequest": {
       "$ref": "#/definitions/WebBrowserTabRequest"
+    },
+    "ApiBrowserTestResult": {
+      "$ref": "#/definitions/WebBrowserTestResult"
     },
     "ApiBrowserThreadDetail": {
       "$ref": "#/definitions/WebBrowserThreadDetail"
@@ -4909,7 +4912,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6077-6107-src_api-contract.ts-6052-6108-src_api-contract.ts-6020-6109-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6077-6107-src_api-contract.ts-6052-6108-src_api-contract.ts-6020-6109-src_api-contract.ts-495-11453-src_api-contract.ts-0-11454%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -4933,7 +4936,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-5981-6018-src_api-contract.ts-5956-6019-src_api-contract.ts-5927-6020-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-5981-6018-src_api-contract.ts-5956-6019-src_api-contract.ts-5927-6020-src_api-contract.ts-495-11453-src_api-contract.ts-0-11454%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5253,7 +5256,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7991-8020-src_api-contract.ts-7965-8021-src_api-contract.ts-7950-8021-src_api-contract.ts-7948-8023-src_api-contract.ts-7920-8024-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7991-8020-src_api-contract.ts-7965-8021-src_api-contract.ts-7950-8021-src_api-contract.ts-7948-8023-src_api-contract.ts-7920-8024-src_api-contract.ts-495-11453-src_api-contract.ts-0-11454%3E"
         }
       },
       "required": [
@@ -5819,7 +5822,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7287-7331-src_api-contract.ts-7261-7332-src_api-contract.ts-7246-7332-src_api-contract.ts-7244-7334-src_api-contract.ts-7220-7335-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7287-7331-src_api-contract.ts-7261-7332-src_api-contract.ts-7246-7332-src_api-contract.ts-7244-7334-src_api-contract.ts-7220-7335-src_api-contract.ts-495-11453-src_api-contract.ts-0-11454%3E"
         }
       },
       "required": [
@@ -7095,7 +7098,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7287-7331-src_api-contract.ts-7261-7332-src_api-contract.ts-7246-7332-src_api-contract.ts-7244-7334-src_api-contract.ts-7220-7335-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7287-7331-src_api-contract.ts-7261-7332-src_api-contract.ts-7246-7332-src_api-contract.ts-7244-7334-src_api-contract.ts-7220-7335-src_api-contract.ts-495-11453-src_api-contract.ts-0-11454>": {
       "anyOf": [
         {
           "type": "object",
@@ -7250,7 +7253,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7799-7831-src_api-contract.ts-7773-7832-src_api-contract.ts-7758-7832-src_api-contract.ts-7756-7834-src_api-contract.ts-7724-7835-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7799-7831-src_api-contract.ts-7773-7832-src_api-contract.ts-7758-7832-src_api-contract.ts-7756-7834-src_api-contract.ts-7724-7835-src_api-contract.ts-495-11453-src_api-contract.ts-0-11454>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7298,7 +7301,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7991-8020-src_api-contract.ts-7965-8021-src_api-contract.ts-7950-8021-src_api-contract.ts-7948-8023-src_api-contract.ts-7920-8024-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7991-8020-src_api-contract.ts-7965-8021-src_api-contract.ts-7950-8021-src_api-contract.ts-7948-8023-src_api-contract.ts-7920-8024-src_api-contract.ts-495-11453-src_api-contract.ts-0-11454>": {
       "type": "object",
       "properties": {
         "type": {
@@ -12650,14 +12653,62 @@
             "string",
             "null"
           ],
-          "description": "The build's folder on the console's computer, for Chrome's \"Load unpacked\"; `null` without a build."
+          "description": "The build's folder on the console's computer, for Chrome's \"Load unpacked\"; `null` without a build, and for a viewer on another device (a folder path is no use there and stays on this computer)."
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The API permissions the build's manifest asks for (`[]` without a build)."
+        },
+        "hostPermissions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The host permissions the build's manifest asks for (`[]` without a build)."
+        },
+        "local": {
+          "type": "boolean",
+          "description": "The request came from this computer (a loopback peer naming a loopback host): the only place Chrome can connect from, so the only place set-up is offered. Other devices see the connection status only."
+        },
+        "consoleUrl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The address to enter in the extension's options to reach this console from Chrome on this computer, or `null` for another device or when the console does not listen on this computer's loopback address."
+        },
+        "defaultConsoleUrl": {
+          "type": "string",
+          "description": "The address the extension uses until it is told another."
+        },
+        "hostPlatform": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "mac",
+            "win",
+            "linux",
+            null
+          ],
+          "description": "The console computer's operating system, for this-computer viewers only (`null` otherwise or when unknown)."
         }
       },
       "required": [
         "id",
         "available",
         "version",
-        "directory"
+        "directory",
+        "permissions",
+        "hostPermissions",
+        "local",
+        "consoleUrl",
+        "defaultConsoleUrl",
+        "hostPlatform"
       ],
       "additionalProperties": false,
       "description": "`GET /api/v1/browser/extension-package`: the unpacked \"mono-agent for Chrome\" build this console serves for installing (Settings → Console → Chrome extension). The download is `GET /api/v1/browser/extension-package/download`."
@@ -12850,6 +12901,34 @@
             "$ref": "#/definitions/WebBrowserHandoff"
           },
           "description": "Requests waiting for the user; the console can answer them even while Chrome is away."
+        },
+        "refused": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string"
+            },
+            "protocol": {
+              "type": "number"
+            },
+            "at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version",
+            "protocol",
+            "at"
+          ],
+          "additionalProperties": false,
+          "description": "The last extension refused for speaking another protocol, until one that speaks this console's protocol connects. Absent otherwise."
+        },
+        "replacedAt": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "When recent connections replaced the one before them (at most five, oldest first): several within a minute mean two Chrome profiles, or two copies of the extension, take turns. Absent when there were none."
         }
       },
       "required": [
@@ -12913,6 +12992,69 @@
       ],
       "additionalProperties": false,
       "description": "`POST /api/v1/browser/threads/:threadId/focus` body; the answer is  {@link  WebBrowserFocusResult } . `POST …/screenshot` takes the same body and answers with an `image/jpeg` that is never stored."
+    },
+    "WebBrowserTestResult": {
+      "type": "object",
+      "properties": {
+        "extension": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string"
+            },
+            "protocol": {
+              "type": "number"
+            },
+            "connectedAt": {
+              "type": "string"
+            },
+            "platform": {
+              "$ref": "#/definitions/WebBrowserPlatform"
+            },
+            "features": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "version",
+            "protocol",
+            "connectedAt",
+            "features"
+          ],
+          "additionalProperties": false,
+          "description": "The connection that answered (its `connectedAt` matches `WebBrowserStatus.extension`)."
+        },
+        "roundTripMs": {
+          "type": "number"
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The API permissions Chrome has granted the extension."
+        },
+        "hostAccess": {
+          "type": "string",
+          "enum": [
+            "all",
+            "some",
+            "none"
+          ],
+          "description": "All sites, only some (the user limited site access in Chrome), or none."
+        }
+      },
+      "required": [
+        "extension",
+        "roundTripMs",
+        "permissions",
+        "hostAccess"
+      ],
+      "additionalProperties": false,
+      "description": "`POST /api/v1/browser/test`: one round trip to the connected extension, started by the user. Opens no tab and attaches no debugger."
     },
     "WebBrowserThreadDetail": {
       "type": "object",
@@ -13423,7 +13565,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-5981-6018-src_api-contract.ts-5956-6019-src_api-contract.ts-5927-6020-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-5981-6018-src_api-contract.ts-5956-6019-src_api-contract.ts-5927-6020-src_api-contract.ts-495-11453-src_api-contract.ts-0-11454>": {
       "anyOf": [
         {
           "type": "object",
@@ -13474,7 +13616,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6077-6107-src_api-contract.ts-6052-6108-src_api-contract.ts-6020-6109-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6077-6107-src_api-contract.ts-6052-6108-src_api-contract.ts-6020-6109-src_api-contract.ts-495-11453-src_api-contract.ts-0-11454>": {
       "anyOf": [
         {
           "type": "object",

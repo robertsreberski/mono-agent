@@ -5,11 +5,11 @@
  */
 
 export type { BrowserGroupColor, CdpMessage, ExtensionFrame, RelayFrame } from "../../src/browser-relay/protocol.js";
-import type { BrowserGroupColor } from "../../src/browser-relay/protocol.js";
+import { BROWSER_EXTENSION_DEFAULT_CONSOLE_URL, type BrowserGroupColor } from "../../src/browser-relay/protocol.js";
 
 export const RELAY_PROTOCOL = 1;
 export const EXTENSION_SOCKET_PATH = "/api/v1/browser/extension";
-export const DEFAULT_CONSOLE_URL = "http://localhost:5050";
+export const DEFAULT_CONSOLE_URL = BROWSER_EXTENSION_DEFAULT_CONSOLE_URL;
 /** The relay closes a socket that misses a pong after 20 s; the worker also needs traffic well inside Chrome's 30 s idle limit. */
 export const PING_INTERVAL_MS = 15_000;
 /** `chrome.alarms` floor in current Chrome: the alarm revives a stopped worker and its connection. */

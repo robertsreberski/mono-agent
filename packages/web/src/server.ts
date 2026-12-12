@@ -83,9 +83,9 @@ import {
   mcpAppProxyContentSecurityPolicy,
 } from "./mcp-app-proxy.js";
 import { browserExtensionOrigins, resolveBrowserExtensionIds } from "./browser-extension.js";
-import { defaultExtensionDir, describeExtensionPackage, extensionPackageZip } from "./browser-extension-package.js";
+import { defaultExtensionDir, describeExtensionPackage, extensionPackageForViewer, extensionPackageZip } from "./browser-extension-package.js";
 import { BrowserRelay } from "./browser-relay/relay.js";
-import { createExtensionUpgradeHandler } from "./browser-relay/upgrade.js";
+import { createExtensionUpgradeHandler, isLoopbackRequest } from "./browser-relay/upgrade.js";
 import {
   startWebNotificationIngress,
   type WebNotificationIngressHandle,
@@ -447,9 +447,25 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   });
 
   // D1: the unpacked extension this console was built with, for "Load unpacked".
-  app.get("/api/v1/browser/extension-package", async (_req, res, next) => {
+  app.get("/api/v1/browser/extension-package", async (req, res, next) => {
     try {
-      res.status(200).setHeader("Cache-Control", "no-store").json(await describeExtensionPackage(extensionDir));
+      const bound = server.address();
+      res.status(200).setHeader("Cache-Control", "no-store").json(extensionPackageForViewer(await describeExtensionPackage(extensionDir), {
+        local: isLoopbackRequest(req),
+        bound: bound === null || typeof bound === "string" ? undefined : { address: bound.address, port: bound.port },
+        platform: process.platform,
+      }));
+    } catch (error) {
+      next(error);
+    }
+  });
+  // The user's connection test: one round trip to the extension, no tab, no debugger.
+  app.post("/api/v1/browser/test", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      void browserRelay.probe().then((result) => {
+        res.status(200).setHeader("Cache-Control", "no-store").json(result);
+      }, next);
     } catch (error) {
       next(error);
     }

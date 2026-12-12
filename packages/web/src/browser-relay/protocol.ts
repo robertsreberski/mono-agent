@@ -16,6 +16,8 @@ export const BROWSER_RELAY_PROTOCOL = 1;
 export const BROWSER_EXTENSION_SOCKET_PATH = "/api/v1/browser/extension";
 /** Loopback ingress path an agent's CDP client connects to: `/internal/v1/browser/<capability>/cdp`. */
 export const BROWSER_AGENT_SOCKET_PATTERN = /^\/internal\/v1\/browser\/([A-Za-z0-9_-]{43})\/cdp$/u;
+/** The console address "mono-agent for Chrome" uses until the user enters another in its options. */
+export const BROWSER_EXTENSION_DEFAULT_CONSOLE_URL = "http://localhost:5050";
 export const BROWSER_HEARTBEAT_MS = 20_000;
 /** The first frame must be `hello`, within this window. */
 export const BROWSER_HELLO_TIMEOUT_MS = 10_000;
@@ -51,9 +53,13 @@ export const BROWSER_PLATFORMS: readonly BrowserPlatform[] = ["mac", "win", "lin
  * Optional abilities an extension announces in `hello`. Protocol 1 stays
  * additive: an extension without a feature simply never receives its frames.
  * - `focus`: answers `focus` with `focus.result`.
+ * - `probe`: answers `probe` with `probe.result` (the console's connection test).
  */
-export type BrowserExtensionFeature = "focus";
-export const BROWSER_EXTENSION_FEATURES: readonly BrowserExtensionFeature[] = ["focus"];
+export type BrowserExtensionFeature = "focus" | "probe";
+export const BROWSER_EXTENSION_FEATURES: readonly BrowserExtensionFeature[] = ["focus", "probe"];
+
+/** How much of the web the extension may reach, as Chrome reports its granted host access. */
+export type BrowserHostAccess = "all" | "some" | "none";
 
 /** What the extension says about itself in `hello`. */
 export interface BrowserExtensionInfo {
@@ -88,6 +94,15 @@ export type ExtensionFrame =
   | {
     readonly type: "focus.result"; readonly session: string; readonly requestId: string; readonly ok: boolean;
     readonly active?: boolean; readonly windowFocused?: boolean; readonly error?: { readonly code: string };
+  }
+  /**
+   * Answer to `probe` (feature `probe`): the API permissions Chrome has
+   * granted the extension and how much of the web it may reach. Reading them
+   * opens no tab and attaches no debugger.
+   */
+  | {
+    readonly type: "probe.result"; readonly requestId: string;
+    readonly permissions: readonly string[]; readonly hostAccess: BrowserHostAccess;
   };
 
 /** How a handoff ended: the user's answer, its 10-minute limit, or its turn ending first. */
@@ -126,6 +141,11 @@ export type RelayFrame =
    * session's group, focus its window, and answer with `focus.result`.
    */
   | { readonly type: "focus"; readonly session: string; readonly requestId: string; readonly targetId: string }
+  /**
+   * The user asked the console to test the connection (feature `probe`):
+   * answer `probe.result` at once. Belongs to no conversation.
+   */
+  | { readonly type: "probe"; readonly requestId: string }
   /** Sent before the relay closes the socket for a protocol violation. */
   | { readonly type: "error"; readonly error: { readonly code: string; readonly message: string } };
 
@@ -198,6 +218,15 @@ export function parseExtensionFrame(text: string): ExtensionFrame | undefined {
         ...(frame.windowFocused === undefined ? {} : { windowFocused: frame.windowFocused as boolean }),
         ...(error === undefined ? {} : { error: { code: String(error.code) } }),
       };
+    }
+    case "probe.result": {
+      const permissions = frame.permissions;
+      if (!boundedString(frame.requestId, 64) || !Array.isArray(permissions) || permissions.length > 32
+        || !permissions.every((item) => typeof item === "string" && /^[A-Za-z][A-Za-z0-9._-]{0,63}$/u.test(item))
+        || (frame.hostAccess !== "all" && frame.hostAccess !== "some" && frame.hostAccess !== "none")) {
+        throw new BrowserProtocolError("invalid_frame", "Invalid probe.result.");
+      }
+      return { type: "probe.result", requestId: frame.requestId as string, permissions: [...permissions as string[]], hostAccess: frame.hostAccess };
     }
     default:
       return undefined;

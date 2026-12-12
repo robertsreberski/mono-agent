@@ -121,7 +121,7 @@ export class ExtensionHost {
       consoleUrl: () => this.consoleUrl(),
       version: options.version,
       platform: async () => typeof chrome.runtime.getPlatformInfo === "function" ? (await chrome.runtime.getPlatformInfo()).os : undefined,
-      features: ["focus"],
+      features: ["focus", "probe"],
       onFrame: (frame) => void this.ready.then(() => this.onFrame(frame)),
       onWelcome: () => void this.ready.then(() => this.onWelcome()),
       onLost: () => void this.ready.then(() => this.onLost()),
@@ -250,6 +250,9 @@ export class ExtensionHost {
         return;
       case "focus":
         void this.onFocus(frame.session, frame.requestId, frame.targetId);
+        return;
+      case "probe":
+        void this.onProbe(frame.requestId);
         return;
       default:
     }
@@ -714,6 +717,20 @@ export class ExtensionHost {
     } catch {
       answer({ ok: false, error: { code: "focus_failed" } });
     }
+  }
+
+  /**
+   * The console's connection test: what Chrome has granted this extension,
+   * read from `chrome.permissions`. Opens no tab and attaches no debugger.
+   */
+  private async onProbe(requestId: string): Promise<void> {
+    const granted = await chrome.permissions.getAll().catch(() => ({ permissions: [] as string[], origins: [] as string[] }));
+    const all = await chrome.permissions.contains({ origins: ["<all_urls>"] }).catch(() => false);
+    const permissions = (granted.permissions ?? []).filter((item) => /^[A-Za-z][A-Za-z0-9._-]{0,63}$/u.test(item)).slice(0, 32);
+    this.connection.send({
+      type: "probe.result", requestId, permissions,
+      hostAccess: all ? "all" : (granted.origins ?? []).length > 0 ? "some" : "none",
+    });
   }
 
   // ---- overlay, take-over, handoff -------------------------------------------

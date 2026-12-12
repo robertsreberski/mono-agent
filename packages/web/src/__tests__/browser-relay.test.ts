@@ -21,7 +21,7 @@ interface Harness {
   clock: number;
   extension?: FakeExtension;
   handle?: ExtensionHandle;
-  connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly "focus"[] }): FakeExtension;
+  connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly ("focus" | "probe")[] }): FakeExtension;
   disconnectExtension(): void;
   agent(scope: BrowserTurnScope): Promise<CdpClient>;
 }
@@ -41,7 +41,7 @@ function harness(): Harness {
   relays.push(relay);
   const h = Object.assign(state, {
     relay, live, statuses,
-    connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly "focus"[] }): FakeExtension {
+    connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly ("focus" | "probe")[] }): FakeExtension {
       let handle: ExtensionHandle | undefined;
       const extension = new FakeExtension((frame) => queueMicrotask(() => handle?.receive(frame)));
       handle = relay.attachExtension({ send: (frame) => extension.receive(frame), close: () => undefined }, info === undefined ? "0.0.0-test" : { version: "0.0.0-test", ...info });
@@ -659,6 +659,56 @@ describe("browser relay views for the owner's console", () => {
     extension.holdCommands = false;
     h.disconnectExtension();
     await expect(pending).rejects.toMatchObject({ code: "browser_tab_gone" });
+  });
+});
+
+describe("browser relay: connection test and set-up status", () => {
+  it("runs one bounded round trip to the connected extension, and never reports a replaced connection's answer", async () => {
+    const h = harness();
+    await expect(h.relay.probe()).rejects.toMatchObject({ code: "shared_browser_unavailable", status: 409 });
+    // An extension from before the test existed: told to reload, nothing sent.
+    const old = h.connectExtension({ platform: "mac", features: ["focus"] });
+    await expect(h.relay.probe()).rejects.toMatchObject({ code: "browser_extension_outdated", status: 409 });
+    expect(old.received.some((frame) => frame.type === "probe")).toBe(false);
+
+    const extension = h.connectExtension({ platform: "mac", features: ["focus", "probe"] });
+    const connectedAt = h.relay.status().extension!.connectedAt;
+    await expect(h.relay.probe()).resolves.toEqual({
+      extension: { version: "0.0.0-test", protocol: 1, connectedAt, platform: "mac", features: ["focus", "probe"] },
+      roundTripMs: expect.any(Number), permissions: ["debugger", "tabs"], hostAccess: "all",
+    });
+    // Nothing a conversation could see: no session, tab or debugger command.
+    expect(extension.received.filter((frame) => frame.type !== "welcome" && frame.type !== "probe")).toEqual([]);
+
+    extension.probeAnswer = undefined;
+    const first = h.relay.probe(200);
+    await expect(h.relay.probe()).rejects.toMatchObject({ code: "browser_test_busy", status: 429 });
+    await expect(first).rejects.toMatchObject({ code: "browser_test_timeout", status: 504 });
+
+    // Chrome reconnects while the test waits: the old connection's late answer is not this one's.
+    const pending = h.relay.probe();
+    await settle();
+    const requestId = (extension.received.filter((frame) => frame.type === "probe").at(-1) as { requestId: string }).requestId;
+    h.clock += 1_000;
+    h.connectExtension({ platform: "mac", features: ["focus", "probe"] });
+    extension.receive({ type: "probe", requestId });
+    await expect(pending).rejects.toMatchObject({ code: "browser_extension_reconnected", status: 409 });
+  });
+
+  it("remembers an extension refused for its protocol until a compatible one connects, and recent replacements", () => {
+    const h = harness();
+    h.relay.noteRefusedHello({ version: "0.40.0" }, 2);
+    expect(h.relay.status()).toMatchObject({ connected: false, refused: { version: "0.40.0", protocol: 2, at: new Date(h.clock).toISOString() } });
+    h.connectExtension({ platform: "mac", features: ["focus", "probe"] });
+    expect(h.relay.status()).not.toHaveProperty("refused");
+    expect(h.relay.status()).not.toHaveProperty("replacedAt");
+    for (let index = 0; index < 7; index += 1) {
+      h.clock += 1_000;
+      h.connectExtension({ platform: "mac", features: ["focus", "probe"] });
+    }
+    const replaced = h.relay.status().replacedAt!;
+    expect(replaced).toHaveLength(5);
+    expect(replaced.at(-1)).toBe(new Date(h.clock).toISOString());
   });
 });
 
