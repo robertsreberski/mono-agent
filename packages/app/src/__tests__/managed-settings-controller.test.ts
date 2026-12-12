@@ -64,7 +64,7 @@ vi.mock("../service/managed-runtime/background-runtime.js", async (original) => 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))); });
 
-async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false, listener?: { readonly host: string; readonly withBearer: boolean; readonly proposedHost?: string }, cronJobs: false | "schedule" | "prompt" | "endpoint" | "endpoint-prompt" = false) {
+async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false, listener?: { readonly host: string; readonly withBearer: boolean; readonly proposedHost?: string }, cronJobs: false | "schedule" | "prompt" | "endpoint" | "endpoint-prompt" | "folder" = false) {
   const home = trustedTestScratch(".settings-recovery-"); roots.push(home); state.home = home;
   const path = join(home, "mono-agent.config.json");
   let original = expanded ? ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" }, "sandbox": { "mode": "off" } }\n'
@@ -87,7 +87,12 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
   const job = { id: "morning-brief", expression: "0 7 * * 1-5", timezone: "Europe/Rome", prompt: "Fictional Harbor brief." };
   const endpoint = { name: "harbor-intake", path: "/hooks/harbor" };
   if (cronJobs === "endpoint" || cronJobs === "endpoint-prompt") original = `${JSON.stringify({ ...JSON.parse(original), webhook: { enabled: true, endpoints: [endpoint] } })}\n`;
-  else if (cronJobs) original = `${JSON.stringify({ ...JSON.parse(original), cron: { jobs: [job] } })}\n`;
+  else if (cronJobs === "folder") {
+    await mkdir(join(home, "cron"), { mode: 0o700 });
+    await mkdir(join(home, "grove"), { mode: 0o700 });
+    await writeFile(join(home, "cron", "harbor.md"), "---\nexpression: '0 7 * * 1-5'\npreflight: [\"node\", \"check.js\"]\n---\nFictional Harbor prompt.", { mode: 0o600 });
+    await writeFile(join(home, "grove", "atlas.md"), "---\nexpression: '0 9 * * 1-5'\n---\nFictional Atlas prompt.", { mode: 0o600 });
+  } else if (cronJobs) original = `${JSON.stringify({ ...JSON.parse(original), cron: { jobs: [job] } })}\n`;
   await writeFile(path, original);
   await writeFile(join(home, "IDENTITY.md"), "# Identity\nA fictional fixture.\n");
   if (triggerFolder !== undefined) {
@@ -139,7 +144,7 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
   expect(await controller.prepareSave(sourceId, id, { version: expanded ? 2 : 1, process, confirmed: true, receipt: "a".repeat(64), revision: "b".repeat(64), expiresAt: new Date(clock + 60_000).toISOString() })).toEqual({ available: true });
   if (!prepareOnly) await withManagedSettingsLifecycle(target, async (held) => {
     await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saving" });
-    await writeSettingsJson({ path, patch: cronJobs === "endpoint" ? { webhook: { endpoints: [endpoint, { name: "atlas-relay", path: "/hooks/atlas" }] } }
+    await writeSettingsJson({ path, patch: cronJobs === "folder" ? { cron: { dir: "grove" } } : cronJobs === "endpoint" ? { webhook: { endpoints: [endpoint, { name: "atlas-relay", path: "/hooks/atlas" }] } }
       : cronJobs === "endpoint-prompt" ? { webhook: { endpoints: [{ ...endpoint, prompt: "Fictional Grove relay." }] } } : cronJobs ? { cron: { jobs: [cronJobs === "schedule" ? { ...job, expression: "30 6 * * 1-5" } : { ...job, prompt: "Fictional Grove brief." }] } } : listener !== undefined ? { openaiApi: { enabled: false, ...(listener.proposedHost === undefined ? {} : { host: listener.proposedHost }) } } : webProviders ? { tools: { web: { search: { backend: ["ollama", "parallel"] } } }, providers: {
       grove: { baseUrl: "http://127.0.0.1:8081/v1" }, piNative: { cacheRetention: "long" },
     } } : linkedBindings ? { subagents: { definitions: [{ name: "reviewer", description: "Fictional helper", promptPath: "prompt-link.md", allowedTools: ["Read"], mcpServers: ["harbor"] }] } } : expanded ? { sandbox: { mode: "native", network: { mode: "none" } } } : { agent: { name: "Fixture startup failure" } }, guarded: { expectedVersion: (await readSettingsJson(path)).version,
@@ -826,4 +831,34 @@ it.each([
   expect((await f.controller.previewOwnerRestore(f.path))?.review).toMatchObject({ status: "unavailable", reason: "prior_invalid" });
   expect(await readFile(f.path, "utf8")).not.toBe(f.original);
   expect(f.runner.mock.calls.filter(([args]) => args[0] === "kickstart")).toHaveLength(0);
+});
+
+
+it("runs folder Review in offline restore, scopes the effects, and restores the exact backup", async () => {
+  const f = await setup(true, false, false, undefined, false, undefined, "folder");
+  f.observe(undefined);
+  expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, ["cron", "webhook-endpoints"])).toMatchObject({ status: "ready", effects: [{ code: "other-config-restored" }] });
+  const review = (await f.controller.previewOwnerRestore(f.path))?.review;
+  expect(review).toMatchObject({ status: "ready", effects: expect.arrayContaining([
+    { code: "preflight-armed", channel: "cron", start: "managed", count: 1, names: ["harbor"] },
+    { code: "folder-jobs-removed", channel: "cron", start: "managed", count: 1, names: ["atlas"] },
+  ]) });
+  if (review?.status !== "ready") throw new Error("Expected fictional folder recovery.");
+  expect(await f.controller.restoreForOwner(f.sourceId, f.id, "folder-restore", review.receipt)).toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
+});
+
+it.each(["cron/harbor.md", "grove/atlas.md"])("refuses offline folder drift at publication: %s", async (file) => {
+  const f = await setup(true, false, false, undefined, false, undefined, "folder");
+  f.observe(undefined);
+  const review = (await f.controller.previewOwnerRestore(f.path))?.review;
+  if (review?.status !== "ready") throw new Error("Expected fictional folder recovery.");
+  const before = await readFile(f.path, "utf8"), path = join(f.home, file);
+  cronInspection.atPublish = async () => {
+    await writeFile(path, `${await readFile(path, "utf8")}\nChanged prompt only.`);
+    return { status: "ready", overrides: new Map() };
+  };
+  try { expect(await f.controller.restoreForOwner(f.sourceId, f.id, "folder-restore", review.receipt)).toEqual({ status: "unavailable", reason: "config_changed" }); }
+  finally { cronInspection.atPublish = undefined; }
+  expect(await readFile(f.path, "utf8")).toBe(before);
 });

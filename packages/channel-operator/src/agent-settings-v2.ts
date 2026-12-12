@@ -4,8 +4,8 @@ export const SETTINGS_V2_REQUEST_BYTES = 64 * 1024;
 export const SETTINGS_V2_RESPONSE_BYTES = 128 * 1024;
 export const SETTINGS_V2_MAX_ROWS = 32;
 export const SETTINGS_V2_PROMPT_BYTES = 8 * 1024;
-export type SettingsV2Group = "delegation" | "tools" | "sandbox" | "web" | "providers" | SettingsV2CredentialChannel | "cron" | "webhook-endpoints";
-export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api", "cron", "webhook-endpoints"] as const satisfies readonly SettingsV2Group[];
+export type SettingsV2Group = "delegation" | "tools" | "sandbox" | "web" | "providers" | SettingsV2CredentialChannel | "cron" | "webhook-endpoints" | "trigger-folders";
+export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api", "cron", "webhook-endpoints", "trigger-folders"] as const satisfies readonly SettingsV2Group[];
 export const SETTINGS_V2_CLAIM = { version: 2, groups: SETTINGS_V2_GROUPS } as const;
 
 const profiles = { name: "id", description: "text", prompt: "prompt", promptPath: "path", model: "model", effort: AGENT_SETTINGS_EFFORTS,
@@ -150,6 +150,8 @@ export const SETTINGS_V2_FIELDS = {
   "cron.jobs": ["cron", "cron", { keys: cronJobs, ordered: false }],
   // Endpoint rows are their own negotiated group, shown inside the Webhook node.
   "webhook.endpoints": ["webhook-endpoints", "webhook", { keys: webhookEndpoints, ordered: false }],
+  "cron.dir": ["trigger-folders", "cron", "path"],
+  "webhook.dir": ["trigger-folders", "webhook", "path"],
 } as const;
 export type SettingsV2Field = keyof typeof SETTINGS_V2_FIELDS;
 export type SettingsV2Capability = typeof SETTINGS_V2_FIELDS[SettingsV2Field][1];
@@ -182,7 +184,22 @@ const activationCodes = ["needs-token", "needs-both-tokens", "needs-audience", "
 const reasons = ["path-platform-unsupported","protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "credential-bound", "opaque-value", "collection-too-large", "environment", ...activationCodes, "cron-legacy", "endpoint-legacy"] as const;
 const targets = ["memory", "tool-policy", "sandbox", "mcp"] as const;
 export interface SettingsV2Unavailable { readonly code: typeof reasons[number]; readonly target?: typeof targets[number] }
-export interface SettingsV2Projection { readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly defaultTokens?: readonly string[]; readonly promptPathUnavailable?: "path-platform-unsupported"; readonly unavailable?: SettingsV2Unavailable; readonly environment?: string }
+/** Verified Markdown inventory and source for one start. Environment values are not reflected. */
+export interface SettingsV2FolderStart {
+  readonly source: "default" | "config" | "environment" | "host";
+  readonly state: "found" | "missing" | "unsafe" | "oversized";
+  readonly count?: number;
+  /** Name of the winning environment variable, never its value. */
+  readonly environment?: "MONO_AGENT_CRON_DIR" | "MONO_AGENT_WEBHOOK_DIR";
+}
+export interface SettingsV2FolderBinding {
+  readonly managed: SettingsV2FolderStart;
+  readonly shell?: SettingsV2FolderStart;
+  readonly kept?: true;
+  /** The retained config binding was verified to resolve outside the agent folder. */
+  readonly outside?: true;
+}
+export interface SettingsV2Projection { readonly folderBinding?: SettingsV2FolderBinding; readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly defaultTokens?: readonly string[]; readonly promptPathUnavailable?: "path-platform-unsupported"; readonly unavailable?: SettingsV2Unavailable; readonly environment?: string }
 export type SettingsV2SandboxMode = "native" | "off" | "omitted";
 export interface SettingsV2Sandbox {
   readonly configured: SettingsV2SandboxMode;
@@ -246,6 +263,8 @@ export const SETTINGS_V2_EFFECTS = {
   "trigger-schedule-changed": ["execution", "cron"], "cron-override-retained": ["execution", "cron"], "preflight-armed": ["execution", "cron"],
   "notification-destination-changed": ["audience", "cron"], "trigger-route-changed": ["model", "cron"], "trigger-volume-changed": ["model", "cron"],
   "endpoint-path-changed": ["execution", "endpoints"], "builtin-endpoint-changed": ["execution", "endpoints"], "endpoint-mode-changed": ["execution", "endpoints"],
+  "folder-jobs-added": ["execution", "cron"], "folder-jobs-removed": ["execution", "cron"],
+  "folder-endpoints-stopped": ["execution", "endpoints"],
   "other-config-restored": ["execution", "settings"],
 } as const;
 export type SettingsV2EffectCode = keyof typeof SETTINGS_V2_EFFECTS;
@@ -259,7 +278,9 @@ const webBackendLabels: Readonly<Record<SettingsV2WebDestination, string>> = {
 export function settingsV2WebBackendLabel(id: string): string {
   return Object.hasOwn(webBackendLabels, id) ? webBackendLabels[id as SettingsV2WebDestination] : id;
 }
-export interface SettingsV2Effect { readonly code: SettingsV2EffectCode; readonly count?: number; readonly order?: readonly SettingsV2WebDestination[]; readonly strict?: boolean;
+export interface SettingsV2Effect {
+  /** Folder binding Review evidence for the named start. Requires folder negotiation. */
+  readonly start?: "managed" | "shell"; readonly code: SettingsV2EffectCode; readonly count?: number; readonly order?: readonly SettingsV2WebDestination[]; readonly strict?: boolean;
   readonly channel?: SettingsV2EffectScope; readonly names?: readonly string[];
   readonly before?: string; readonly after?: string; readonly label?: "default channel";
   readonly address?: string; readonly port?: number; readonly mb?: number;
@@ -319,6 +340,8 @@ export function settingsV2EndpointsNegotiated(value: string | undefined): boolea
 export function settingsV2EndpointsScope<T extends readonly SettingsV2Group[] | undefined>(groups: T, supported: boolean): T {
   return supported || groups === undefined ? groups : groups.filter((group) => group !== "webhook-endpoints") as unknown as T;
 }
+/** Opt in to the trigger-folder fields and their start-specific Review data. */
+export const SETTINGS_V2_TRIGGER_FOLDERS_HEADER = "X-Mono-Agent-Settings-Trigger-Folders";
 /** Opt in to the new Telegram fields; v0.30.0 readers reject unknown settings fields/effects. */
 export const SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER = "X-Mono-Agent-Settings-Telegram-Watchdog";
 export function settingsV2WatchdogView<T extends SettingsV2Snapshot | { readonly effects: readonly SettingsV2Effect[] }>(view: T, supported: boolean): T {
@@ -327,7 +350,7 @@ export function settingsV2WatchdogView<T extends SettingsV2Snapshot | { readonly
     : { ...view, loadedTelegramPollWatchdogMs: undefined };
 }
 export interface SettingsV2Change { readonly field: SettingsV2Field; readonly before: SettingsV2Value; readonly after: SettingsV2Value }
-const issueCodes = ["path-platform-unsupported","invalid-value", "invalid-schedule", "duplicate-job", "cron-legacy", "cron-legacy-revealed", "destination-unavailable", "destination-removed", "cron-unknown-setting", "cron-start-rejected", "duplicate-endpoint", "endpoint-path-pattern", "endpoint-path-overlap", "endpoint-legacy", "endpoint-legacy-revealed", "endpoint-unknown-setting", "endpoint-start-rejected", "effort-unsupported", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row", "environment", "topic-chat", "thread-reply-needs-ack", "needs-bearer", ...activationCodes] as const;
+const issueCodes = ["trigger-folder-rejected", "path-platform-unsupported","invalid-value", "invalid-schedule", "duplicate-job", "cron-legacy", "cron-legacy-revealed", "destination-unavailable", "destination-removed", "cron-unknown-setting", "cron-start-rejected", "duplicate-endpoint", "endpoint-path-pattern", "endpoint-path-overlap", "endpoint-legacy", "endpoint-legacy-revealed", "endpoint-unknown-setting", "endpoint-start-rejected", "effort-unsupported", "unknown-row", "inapplicable", "unsafe-path", "collection-too-large", "prompt-too-large", "request-too-large", "response-too-large", "candidate-invalid", "undo-unavailable", "plugin-declarations-changed", "model-unavailable", "needs-agent-tools", "mcp-unavailable", "credential-bound", "route-stranded", "opaque-row", "environment", "topic-chat", "thread-reply-needs-ack", "needs-bearer", ...activationCodes] as const;
 export interface SettingsV2Issue {
   readonly code: typeof issueCodes[number]; readonly field?: SettingsV2Field;
   /** The unrecognized row key a `cron-unknown-setting` or `endpoint-unknown-setting` refusal names. */
@@ -340,7 +363,7 @@ export interface SettingsV2Issue {
    */
   readonly start?: "managed" | "shell";
   /** Why that start would reject the job or endpoint list. */
-  readonly reason?: "too-many-jobs" | "duplicate-job" | "duplicate-endpoint" | "invalid";
+  readonly reason?: "too-many-jobs" | "duplicate-job" | "duplicate-endpoint" | "invalid" | "unsafe-folder" | "oversized-folder" | "path-overlap";
 }
 interface SettingsV2ReviewBody extends SettingsV2Envelope {
   readonly revision: string;
@@ -694,13 +717,31 @@ function sandbox(raw: unknown): SettingsV2Sandbox {
     ...(r.loadedMode === undefined ? {} : { loadedMode: choice(r.loadedMode, ["native", "off", "omitted"] as const) }), effective: choice(r.effective, ["native", "off", "blocked", "unsafe-host-process", "unprobed"]),
     network: choice(r.network, ["none", "localhost", "allowlist", "all"]), fallback: choice(r.fallback, ["fail-closed", "unsafe-host-process"]), retainedJobs: integer(r.retainedJobs) };
 }
+function folderBinding(raw: unknown, field: SettingsV2Field): SettingsV2FolderBinding {
+  const r = object(raw, ["managed", "shell", "kept", "outside"]);
+  const start = (raw: unknown): SettingsV2FolderStart => {
+    const s = object(raw, ["source", "state", "count", "environment"]);
+    const source = choice(s.source, ["default", "config", "environment", "host"] as const);
+    const state = choice(s.state, ["found", "missing", "unsafe", "oversized"] as const);
+    if ((s.count !== undefined) !== (state === "found") || (state === "missing" && source !== "default")) return invalid();
+    const count = s.count === undefined ? undefined : integer(s.count);
+    if (count !== undefined && count > 64) return invalid();
+    const expected = field === "cron.dir" ? "MONO_AGENT_CRON_DIR" : "MONO_AGENT_WEBHOOK_DIR";
+    if (s.environment !== undefined && (source !== "environment" || s.environment !== expected)) return invalid();
+    return { source, state, ...(count === undefined ? {} : { count }), ...(s.environment === expected ? { environment: expected } : {}) };
+  };
+  const managed = start(r.managed);
+  if (r.kept !== undefined && r.kept !== true || r.outside !== undefined && (r.outside !== true || r.kept !== true || managed.source !== "config" || managed.state !== "found")) return invalid();
+  return { managed, ...(r.shell === undefined ? {} : { shell: start(r.shell) }), ...(r.kept === true ? { kept: true } : {}), ...(r.outside === true ? { outside: true } : {}) };
+}
 export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
   const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints"]);
   const group = parseSettingsV2Group(r.group);
   const expected = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group);
   const fields = entries(r.fields, expected.length).map((rawField) => {
-    const f = object(rawField, ["id", "saved", "defaultTokens", "promptPathUnavailable", "unavailable", "environment"]);
+    const f = object(rawField, ["id", "saved", "defaultTokens", "promptPathUnavailable", "unavailable", "environment", "folderBinding"]);
     const id = choice(f.id, expected);
+    if ((f.folderBinding !== undefined) !== (group === "trigger-folders")) return invalid();
     const reason = f.unavailable === undefined ? undefined : object(f.unavailable, ["code", "target"]);
     if (f.promptPathUnavailable !== undefined && id !== "subagents.definitions") return invalid();
     if (f.defaultTokens !== undefined && id !== "sandbox.denyWrite") return invalid();
@@ -708,7 +749,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
       || (isSettingsV2Listener(group) ? !(group === "webhook" ? /^MONO_AGENT_WEBHOOK_[A-Z_]+$/u : /^MONO_AGENT_OPENAI_API_[A-Z_]+$/u).test(f.environment)
         : group === "cron" ? f.environment !== "MONO_AGENT_CRON_JOBS_JSON" : group === "webhook-endpoints" ? f.environment !== "MONO_AGENT_WEBHOOK_ENDPOINTS_JSON"
         : !isChannel(group) || !/^MONO_AGENT_(TELEGRAM|SLACK)_[A-Z_]+$/u.test(f.environment)))) return invalid();
-    return { id, ...(f.environment === undefined ? {} : { environment: f.environment }), saved: parseSettingsV2Value(id, f.saved),
+    return { id, ...(f.folderBinding === undefined ? {} : { folderBinding: folderBinding(f.folderBinding, id) }), ...(f.environment === undefined ? {} : { environment: f.environment }), saved: parseSettingsV2Value(id, f.saved),
       ...(f.promptPathUnavailable === undefined ? {} : { promptPathUnavailable: choice(f.promptPathUnavailable, ["path-platform-unsupported"] as const) }),
       ...(f.defaultTokens === undefined ? {} : { defaultTokens: entries(f.defaultTokens).map((token) => text(token)) }), ...(reason === undefined ? {} : { unavailable: {
       code: choice(reason.code, reasons), ...(reason.target === undefined ? {} : { target: choice(reason.target, targets) }),
@@ -855,7 +896,7 @@ function parseChannelSetup(raw: unknown, group: SettingsV2Channel): SettingsV2Ch
 }
 export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
   const effects = entries(raw, Object.keys(SETTINGS_V2_EFFECTS).length + 16).map((value) => {
-    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention", "runLimit", "pollWatchdog", "schedules", "targets", "routes", "override", "removed", "volume", "pauseUnknown", "paths", "modes", "builtin"]);
+    const r = object(value, ["code", "count", "order", "strict", "channel", "names", "before", "after", "label", "address", "port", "mb", "retention", "runLimit", "pollWatchdog", "schedules", "targets", "routes", "override", "removed", "volume", "pauseUnknown", "paths", "modes", "builtin", "start"]);
     const code = choice(r.code, Object.keys(SETTINGS_V2_EFFECTS) as SettingsV2EffectCode[]);
     const choices = code === "search-audience" ? searchBackends : code === "fetch-audience" ? fetchProviders : undefined;
     if (r.order !== undefined && choices === undefined) return invalid();
@@ -870,6 +911,10 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
     const channel: SettingsV2EffectScope | undefined = b3 ? choice<SettingsV2EffectScope>(r.channel, triggerCode ? ["cron", "webhook-endpoints"] : cronCode ? ["cron"]
       : endpointCode ? ["webhook-endpoints"] : code === "interaction-starts-run" ? ["telegram", "slack", "cron", "webhook-endpoints"]
       : code === "channel-activation" || code === "attachment-budget-changed" || listenerCode ? SETTINGS_V2_CREDENTIAL_CHANNELS : ["telegram", "slack"]) : undefined;
+    const start = r.start === undefined ? undefined : choice(r.start, ["managed", "shell"] as const);
+    const folderCode = code === "folder-jobs-added" || code === "folder-jobs-removed" || code === "folder-endpoints-stopped";
+    if (start !== undefined && channel !== "cron" && channel !== "webhook-endpoints"
+      || folderCode && (start === undefined || r.count === undefined)) return invalid();
     if ((r.schedules !== undefined && code !== "trigger-schedule-changed") || (r.targets !== undefined && code !== "notification-destination-changed")
       || (r.routes !== undefined && code !== "trigger-route-changed") || ((r.override !== undefined) !== (code === "cron-override-retained"))
       || (r.removed !== undefined && (code !== "cron-override-retained" || r.removed !== true)) || ((r.volume !== undefined) !== (code === "trigger-volume-changed"))
@@ -921,7 +966,7 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
     if (mb !== r.mb || listener && code === "attachment-budget-changed" && (typeof mb !== "number" || !Number.isSafeInteger(Math.round(mb * 1_000_000)) || mb !== Math.round(mb * 1_000_000) / 1_000_000 || mb < 0.000001 || mb > 2147.483648)) return invalid();
     if (b3 && r.count !== undefined && integer(r.count) > 2_147_483_648) return invalid();
     if (r.label !== undefined && (code !== "channel-audience-changed" || channel !== "slack")) return invalid();
-    if (r.names !== undefined && code !== "interaction-starts-run" && code !== "channel-audience-changed" && (!cronCode || triggerCode || code === "trigger-schedule-changed")) return invalid();
+    if (r.names !== undefined && code !== "interaction-starts-run" && code !== "channel-audience-changed" && code !== "folder-endpoints-stopped" && (!cronCode || triggerCode || code === "trigger-schedule-changed")) return invalid();
     if ((r.before === undefined) !== (r.after === undefined)) return invalid();
     if (r.before !== undefined && !["channel-activation", "channel-audience-changed", "channel-context-changed", "attachment-budget-changed", "channel-retention-changed", "listener-exposure-changed", "listener-auth-changed",
       ].includes(code)) return invalid();
@@ -934,7 +979,10 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
       if (typeof name !== "string" || !/^\/?[A-Za-z0-9_.-]{1,64}$/u.test(name)) return invalid();
       return name;
     });
-    if (names !== undefined) distinct(names);
+    if (names !== undefined) {
+      distinct(names);
+      if (folderCode && names.length > integer(r.count, 1)) return invalid();
+    }
     return { code, ...(channel === undefined ? {} : { channel }),
       ...(names === undefined ? {} : { names }),
       ...(r.before === undefined ? {} : { before: parameter(r.before) }), ...(r.after === undefined ? {} : { after: parameter(r.after) }),
@@ -957,9 +1005,10 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
       ...(r.removed === true ? { removed: true as const } : {}),
       ...(volume === undefined ? {} : { volume: { before: integer(volume.before), after: integer(volume.after) } }),
       ...(paths === undefined ? {} : { paths }), ...(modes === undefined ? {} : { modes }),
+      ...(start === undefined ? {} : { start }),
       ...(r.builtin === undefined ? {} : { builtin: choice(r.builtin, ["replaced", "returns"] as const) }) };
   });
-  distinct(effects.map(({ code, channel, removed }) => `${code}:${channel ?? ""}:${removed ? "removed" : ""}`));
+  distinct(effects.map(({ code, channel, removed, start }) => `${code}:${channel ?? ""}:${removed ? "removed" : ""}:${start ?? ""}`));
   return effects;
 }
 export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
@@ -980,15 +1029,19 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
     const unknownKey = code === "cron-unknown-setting" || code === "endpoint-unknown-setting";
     if ((i.key !== undefined) !== unknownKey || i.key !== undefined && (typeof i.key !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(i.key))) return invalid();
     if (code === "endpoint-unknown-setting" && i.field !== "webhook.endpoints") return invalid();
-    const rejected = code === "cron-start-rejected" || code === "endpoint-start-rejected";
+    const folderRejected = code === "trigger-folder-rejected";
+    const rejected = folderRejected || code === "cron-start-rejected" || code === "endpoint-start-rejected";
     // A Scheduled jobs or Webhook endpoints folder trust failure in one start alone names that start.
     const unsafeStart = code === "unsafe-path" && i.start !== undefined;
-    const listField = code === "cron-start-rejected" ? i.field === "cron.jobs" : code === "endpoint-start-rejected" ? i.field === "webhook.endpoints"
+    const listField = folderRejected ? i.field === "cron.dir" || i.field === "webhook.dir" : code === "cron-start-rejected" ? i.field === "cron.jobs" : code === "endpoint-start-rejected" ? i.field === "webhook.endpoints"
       : i.field === "cron.jobs" || i.field === "webhook.endpoints";
     if ((i.start !== undefined) !== (rejected || unsafeStart) || (i.reason !== undefined) !== rejected || (rejected || unsafeStart) && !listField) return invalid();
     return { code, ...(i.field === undefined ? {} : { field: field(i.field) }), ...(typeof i.key === "string" ? { key: i.key } : {}),
       ...(rejected || unsafeStart ? { start: choice(i.start, ["managed", "shell"] as const) } : {}),
-      ...(rejected ? { reason: choice(i.reason, code === "cron-start-rejected" ? ["too-many-jobs", "duplicate-job", "invalid"] as const : ["duplicate-endpoint", "invalid"] as const) } : {}) };
+      ...(rejected ? { reason: choice(i.reason, folderRejected
+        ? i.field === "cron.dir" ? ["unsafe-folder", "oversized-folder", "invalid", "duplicate-job", "too-many-jobs"] as const
+          : ["unsafe-folder", "oversized-folder", "invalid", "duplicate-endpoint", "path-overlap"] as const
+        : code === "cron-start-rejected" ? ["too-many-jobs", "duplicate-job", "invalid"] as const : ["duplicate-endpoint", "invalid"] as const) } : {}) };
   });
   const effects = parseSettingsV2Effects(r.effects);
   const intent = choice(r.intent, ["edit", "undo", "subagents-enable", "credential-reconcile"]);
@@ -1066,5 +1119,8 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "endpoint-path-changed": "A Webhook endpoint accepts requests at a different path.",
   "builtin-endpoint-changed": "The built-in Webhook endpoint /webhook/invoke stops or starts accepting requests.",
   "endpoint-mode-changed": "A Webhook endpoint answers while the caller waits, or later, differently.",
+  "folder-jobs-added": "New jobs load from the jobs folder.",
+  "folder-jobs-removed": "Jobs stop loading from the jobs folder.",
+  "folder-endpoints-stopped": "Webhook endpoints stop accepting requests.",
   "other-config-restored": "The earlier file also restores settings outside this editor. Inspect the file in the owner terminal if you need to verify those changes.",
 };

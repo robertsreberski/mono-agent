@@ -2,7 +2,7 @@ import { INLINE_SUBAGENT_UNGRANTABLE } from "../../../../../contracts/src/subage
 import { Fragment, useId, useState, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_EFFECT_TEXT, SETTINGS_V2_MAX_ROWS, SETTINGS_V2_PROMPT_BYTES, isSettingsV2Listener, parseSettingsV2Edit, settingsV2Rows, settingsV2WebBackendLabel,
   type SettingsV2Capability, type SettingsV2Change, type SettingsV2Effect, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection,
-  type SettingsV2CronProjection, type SettingsV2EndpointProjection, type SettingsV2EndpointRow, type SettingsV2CronRoute, type SettingsV2CronRow, type SettingsV2CronTarget, type SettingsV2ListenerProjection, type SettingsV2ModelRow, type SettingsV2ModelRowEdit, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Sandbox, type SettingsV2Scalar, type SettingsV2Snapshot, type SettingsV2Unavailable, type SettingsV2Value,
+  type SettingsV2FolderStart, type SettingsV2CronProjection, type SettingsV2EndpointProjection, type SettingsV2EndpointRow, type SettingsV2CronRoute, type SettingsV2CronRow, type SettingsV2CronTarget, type SettingsV2ListenerProjection, type SettingsV2ModelRow, type SettingsV2ModelRowEdit, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Sandbox, type SettingsV2Scalar, type SettingsV2Snapshot, type SettingsV2Unavailable, type SettingsV2Value,
 } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import type { AgentSettingsEditor } from "./use-agent-settings-editor";
 import { ModelName, RoutePicker, SelectWrap, activateBand, type SettingsCatalog } from "./AgentSettingsField";
@@ -94,7 +94,7 @@ export const expandedLabels: Record<SettingsV2Field, string> = {
   "webhook.defaultMode": "Answer", "webhook.retentionMs": "Keep request statuses", "webhook.maxStoredRequests": "Stored requests",
   "webhook.maxRunMs": "Longest run", "webhook.maxAttachmentBytes": "Largest attachment",
   "openaiApi.enabled": "API listener", "openaiApi.host": "Address", "openaiApi.port": "Port", "openaiApi.allowNonLoopback": "Other machines",
-  "openaiApi.basePath": "Path", "openaiApi.modelId": "Model name shown", "cron.jobs": "Jobs", "webhook.endpoints": "Endpoints",
+  "openaiApi.basePath": "Path", "openaiApi.modelId": "Model name shown", "cron.jobs": "Jobs", "webhook.endpoints": "Endpoints", "cron.dir": "Jobs folder", "webhook.dir": "Endpoints folder",
 };
 const inlineUngrantable = (name: string) => INLINE_SUBAGENT_UNGRANTABLE.some((denied) => denied.toLowerCase() === name.toLowerCase());
 const choices: Readonly<Record<string, string>> = { native: "Native sandbox", off: "Off", none: "No network", localhost: "This machine only",
@@ -456,8 +456,8 @@ function LockedCronRow({ row, control, reasonId, runOnly }: { readonly row: Sett
   {row.source === "legacy" && row.preflight && <p className="settings-row-note cap-item-reason">{checkNote}</p>}</li>;
 }
 
-function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }: { readonly field: SettingsV2Projection; readonly snapshot: SettingsV2Snapshot; readonly editor: AgentSettingsEditor;
-  readonly catalog: SettingsCatalog; readonly label: string; readonly locked: boolean; readonly describe?: string | undefined }) {
+function CronJobs({ field, snapshot, editor, catalog, label, locked, describe, showsFolderBinding }: { readonly field: SettingsV2Projection; readonly snapshot: SettingsV2Snapshot; readonly editor: AgentSettingsEditor;
+  readonly catalog: SettingsCatalog; readonly label: string; readonly locked: boolean; readonly describe?: string | undefined; readonly showsFolderBinding: boolean }) {
   const id = useId();
   const [opened, setOpened] = useState<string>();
   const [announcement, announce] = useState("");
@@ -635,7 +635,7 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe }:
     {runOnly.has("list") && <p className="settings-row-note cap-v2-reason"><strong>{shellList === "legacy" ? "Older single-job settings" : "Job list"}: this run only.</strong> {shellList === "environment" && !environment
       // The managed start loads the config rows; only this shell's start replaces them.
       ? <>A start from this shell uses the job list from <code>MONO_AGENT_CRON_JOBS_JSON</code> instead.</> : RUN_ONLY}</p>}
-    {runOnly.has("folder") && <p className="settings-row-note cap-v2-reason"><strong>Folder binding: this run only.</strong> {RUN_ONLY}</p>}
+    {runOnly.has("folder") && !showsFolderBinding && <p className="settings-row-note cap-v2-reason"><strong>Folder binding: this run only.</strong> {RUN_ONLY}</p>}
     {runOnly.size > 0 && <p className="settings-row-note cap-v2-reason"><strong>Two starts read different jobs.</strong> Rows marked This run only are what a start from this shell uses; the other rows are what the next managed start uses. Both are checked.</p>}
     {cron?.folder === "unavailable" && <p className="settings-row-note cap-v2-reason"><strong>Folder jobs could not be read.</strong> Run <code>mono-agent validate</code> in the agent folder.</p>}
     {field.unavailable && !environment && !legacy && <p className="settings-row-note cap-v2-reason"><Reason text={reasons[field.unavailable.code]} />{field.saved.state === "oversized" && ` ${field.saved.count} entries retained.`}</p>}
@@ -684,10 +684,10 @@ function LockedEndpointRow({ row, reasonId, runOnly, builtinNote }: { readonly r
 }
 
 /** Endpoints in the config file are edited here; folder, environment, older and built-in endpoints are shown locked. */
-function WebhookEndpoints({ field, snapshot, editor, catalog, label, locked, listening }: { readonly field: SettingsV2Projection; readonly snapshot: SettingsV2Snapshot; readonly editor: AgentSettingsEditor;
+function WebhookEndpoints({ field, snapshot, editor, catalog, label, locked, listening, showsFolderBinding }: { readonly field: SettingsV2Projection; readonly snapshot: SettingsV2Snapshot; readonly editor: AgentSettingsEditor;
   readonly catalog: SettingsCatalog; readonly label: string; readonly locked: boolean;
   /** Whether the Webhook listener is on, as saved or drafted: what accepts requests depends on it. */
-  readonly listening: boolean }) {
+  readonly listening: boolean; readonly showsFolderBinding: boolean }) {
   const id = useId();
   const [opened, setOpened] = useState<string>();
   const [announcement, announce] = useState("");
@@ -866,7 +866,7 @@ function WebhookEndpoints({ field, snapshot, editor, catalog, label, locked, lis
     </ul>
     {environment && <p className="settings-row-note cap-v2-reason"><strong>The endpoint list is set by the environment.</strong> <code>MONO_AGENT_WEBHOOK_ENDPOINTS_JSON</code> replaces the endpoints in the config file.{stored.length === 1 ? " The endpoint written there is kept but not used." : stored.length > 1 ? ` The ${stored.length} endpoints written there are kept but not used.` : ""} {listening ? "Folder endpoints still accept requests." : "Folder endpoints are still loaded."}</p>}
     {runOnly.has("list") && <p className="settings-row-note cap-v2-reason"><strong>Endpoint list: this run only.</strong> {RUN_ONLY}</p>}
-    {runOnly.has("folder") && <p className="settings-row-note cap-v2-reason"><strong>Folder binding: this run only.</strong> {RUN_ONLY}</p>}
+    {runOnly.has("folder") && !showsFolderBinding && <p className="settings-row-note cap-v2-reason"><strong>Folder binding: this run only.</strong> {RUN_ONLY}</p>}
     {runOnly.size > 0 && <p className="settings-row-note cap-v2-reason"><strong>Two starts read different endpoints.</strong> Rows marked This run only are what a start from this shell uses; the other rows are what the next managed start uses. Both are checked.</p>}
     {endpoints?.folder === "unavailable" && <p className="settings-row-note cap-v2-reason"><strong>Folder endpoints could not be read.</strong> Run <code>mono-agent validate</code> in the agent folder.</p>}
     {field.unavailable && !environment && !legacy && <p className="settings-row-note cap-v2-reason"><Reason text={reasons[field.unavailable.code]} />{field.saved.state === "oversized" && ` ${field.saved.count} entries retained.`}</p>}
@@ -1120,6 +1120,88 @@ export function TelegramWatchdogInEffect({ loadedMs, saved }: { readonly loadedM
     {typeof savedMs === "number" && savedMs !== loadedMs && <p className="settings-row-note">Saved: {pollWatchdogDisplay(savedMs)}. Applies after restart.</p>}
   </div></div>;
 }
+const unsafeFolder = "Folder not found, or not safe to read. Create it in the agent folder first; nothing is created from here.";
+const oversizedFolder = "Folder is too large to review. Keep at most 64 Markdown files, 64 KiB per file, and 1 MiB total.";
+const externalFolderUnsafe = "The folder it names was not found, or is not safe to read. Fix it in the owner terminal.";
+const folderName = (id: "cron.dir" | "webhook.dir") => id === "cron.dir" ? "cron" : "webhook";
+const folderNoun = (id: "cron.dir" | "webhook.dir") => id === "cron.dir" ? "job" : "endpoint";
+const folderOverride = (start: SettingsV2FolderStart) => start.source === "environment" || start.source === "host";
+function folderFiles(count: number, id: "cron.dir" | "webhook.dir", where = "") {
+  const noun = folderNoun(id);
+  return count === 0 ? `No ${noun} files yet.` : `${count} ${noun} ${count === 1 ? "file" : "files"} found${where}.`;
+}
+function folderText(start: SettingsV2FolderStart, id: "cron.dir" | "webhook.dir", label: string) {
+  if (start.state === "unsafe") return folderOverride(start) ? externalFolderUnsafe : unsafeFolder;
+  if (start.state === "oversized") return oversizedFolder;
+  if (start.state === "missing") return <>No <code>{folderName(id)}/</code> folder yet, so there are no folder {folderNoun(id)}s.</>;
+  return <>Inside {label}'s agent folder. {folderFiles(start.count!, id)}{start.count !== 0 && " The files are written and edited there."}</>;
+}
+
+function RunOnlyTriggerFolder({ shell, managed, saved, id, label }: { readonly shell: SettingsV2FolderStart; readonly managed: SettingsV2FolderStart;
+  readonly saved: string; readonly id: "cron.dir" | "webhook.dir"; readonly label: string }) {
+  const shellOverride = folderOverride(shell), managedOverride = folderOverride(managed);
+  const selected = shell.source === "environment" ? "The environment names another folder for this run" : "The host names another folder for this run";
+  const winner = managedOverride ? (managed.source === "host" ? "the folder named by the host" : "the folder named by its own environment")
+    : managed.source === "default" ? "the default folder" : "the saved folder";
+  return <p className={shell.state === "unsafe" && !shellOverride ? "cap-error" : "settings-row-note"}><strong>This run only.</strong>{" "}
+    {shellOverride ? <>{selected}, so <s>{saved || folderName(id)}</s> is not used. {shell.state === "found" ? folderFiles(shell.count!, id, " there") : folderText(shell, id, label)}</>
+      : <>This run uses {shell.source === "default" ? "the default folder" : "the saved folder"}. {folderText(shell, id, label)}</>}{" "}
+    The next managed start uses {winner}.
+  </p>;
+}
+
+export function TriggerFolder({ field, id, label, editor, locked }: { readonly field: SettingsV2Projection; readonly id: "cron.dir" | "webhook.dir";
+  readonly label: string; readonly editor: Pick<AgentSettingsEditor, "expanded" | "expandedIssues" | "changeExpanded">; readonly locked: boolean }) {
+  const [replacing, replace] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const b = field.folderBinding!, start = b.managed;
+  const draft = editor.expanded[id];
+  const saved = field.saved.state === "value" ? String(field.saved.value) : "";
+  const text = draft?.kind === "set" ? String(draft.value) : draft?.kind === "unset" || replacing ? "" : saved;
+  const issue = editor.expandedIssues.find((i) => i.field === id);
+  const managedOverride = folderOverride(start);
+  const disable = locked || field.unavailable !== undefined || managedOverride;
+  const danger = !managedOverride && (issue !== undefined || draft === undefined && !replacing && start.state === "unsafe");
+  const control = `agent-setting-${id}`;
+  const set = (raw: string) => editor.changeExpanded(id, raw.trim() ? { kind: "set", field: id, value: raw } : { kind: "unset", field: id });
+  const slot = draft?.kind === "unset" ? "Default" : draft || replacing ? undefined
+    : start.source === "environment" ? "Environment" : start.source === "host" ? "Host override"
+      : field.unavailable ? "Unavailable" : field.saved.state === "unset" ? "Default" : undefined;
+  const managedNote = managedOverride ? <>
+    {start.source === "host" ? <><strong>Set by the host.</strong> It wins over the config file and the environment.</>
+      : <><strong>Set by the environment.</strong> {start.environment === undefined ? "The environment" : <code>{start.environment}</code>} wins over the config file. Change it in the owner terminal.</>}
+  </> : undefined;
+  return <div id={control} className="cap-v2-cell cap-trigger-folder" data-dirty={draft !== undefined || undefined}>
+    <label htmlFor={`${control}-input`}>{expandedLabels[id]}</label>
+    <div><Text ref={input} id={`${control}-input`} type="text" spellCheck={false} autoComplete="off"
+      aria-describedby={`${control}-note`} aria-invalid={danger || undefined} data-overridden={managedOverride && saved !== "" || undefined}
+      readOnly={disable || b.kept === true && !replacing && draft === undefined} value={text}
+      placeholder={replacing ? "Folder in the agent folder" : folderName(id)}
+      onChange={(event) => set(event.currentTarget.value)} />
+      <div id={`${control}-note`} className={danger ? "cap-error" : "settings-row-note"}>
+        {managedOverride ? <><p>{managedNote}</p>
+          <p>{start.state === "found" ? folderFiles(start.count!, id, " in the folder it names") : folderText(start, id, label)}
+            {saved !== "" && <> <code>{saved}</code> is kept in the config file but not used.</>}</p></>
+          : issue ? expandedIssueContent(issue) : draft?.kind === "unset" ? <>The next start uses <code>{folderName(id)}/</code>.</>
+            : draft || replacing ? "Use an existing folder relative to the agent folder. Review checks it before saving."
+              : b.kept && start.state === "found" && start.source === "config" ? <><strong>Kept as written.</strong> {b.outside ? `It points outside ${label}'s agent folder. Replace it with a folder inside it, or use the default.` : "It is not a relative folder binding. Use a relative folder inside the agent folder, or use the default."}</>
+                : folderText(start, id, label)}
+      </div>
+      {field.unavailable?.code === "durable-env-unavailable" && <p className="settings-row-note">{expandedIssueText["durable-env-unavailable"]}</p>}
+      {b.shell && <RunOnlyTriggerFolder shell={b.shell} managed={start} saved={saved} id={id} label={label} />}
+    </div>
+    <div className="cap-v2-aside">
+      {!disable && b.kept && !replacing && draft === undefined && <button className="cap-revert" type="button" onClick={() => {
+        replace(true); requestAnimationFrame(() => input.current?.focus());
+      }}>Replace</button>}
+      {!disable && (text || field.saved.state !== "unset") && draft?.kind !== "unset" && <button className="settings-button is-ghost cap-drawn" type="button"
+        aria-label={`Use default for ${expandedLabels[id]}`} onClick={() => { replace(false); set(""); }}>Use default</button>}
+      {slot && <span>{slot}</span>}
+      {!disable && (draft || replacing) && <button className="cap-revert" type="button" onClick={() => { replace(false); editor.changeExpanded(id); }}>Revert</button>}
+    </div>
+  </div>;
+}
+
 export function ExpandedCapability({ capability, snapshot, editor, catalog, label, memoryMode, jump, providerLink, channelKeys, endpoints }: { readonly capability: SettingsV2Capability; readonly snapshot: SettingsV2Snapshot;
   readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string; readonly memoryMode?: string; readonly jump: (target: NonNullable<SettingsV2Unavailable["target"]>) => void; readonly providerLink?: ReactNode; readonly channelKeys?: ReactNode;
   /** The Webhook endpoints group, when this agent offers it; its rows are shown inside the Webhook node. */
@@ -1166,6 +1248,9 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
   const onlyDefaultChanged = channel === "slack" && savedAudience.length === audience.length && savedAudience[0] !== audience[0] && savedAudience.every((id) => audience.includes(id));
   const dirtyAudience = editor.expanded[allField] !== undefined || (!onlyDefaultChanged && editor.expanded[audienceField] !== undefined);
   const locked = !editor.canSubmit || editor.saving || editor.flight !== undefined || editor.drift;
+  const folderId = capability === "cron" ? "cron.dir" : "webhook.dir";
+  const folder = editor.groups.find(({ group }) => group === "trigger-folders")?.fields.find(({ id }) => id === folderId);
+  const folderRow = folder?.folderBinding === undefined ? null : <TriggerFolder key={folderId} field={folder} id={folderId} label={label} editor={editor} locked={locked} />;
   const endpointsField = endpoints?.fields.find(({ id }) => id === "webhook.endpoints");
   const render = (field: SettingsV2Projection) => {
     const id = field.id, kind = SETTINGS_V2_FIELDS[id][2], value = resolved(id);
@@ -1195,7 +1280,7 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
       {"target" in unavailable && unavailable.target !== undefined && <button className="cap-revert" type="button" onClick={() => jump(unavailable.target!)}>Go to {unavailable.target === "memory" ? "Memory" : expandedTitles[unavailable.target]}</button>}</div>;
     const set = (next: SettingsV2Scalar | undefined) => editor.changeExpanded(id, next === undefined ? { kind: "unset", field: id } : { kind: "set", field: id, value: next });
     if (id === "providers") return <div key={id} id={controlId}><ProviderRows field={field} editor={editor} disabled={disabled} providerLink={providerLink} label={label} />{reason}</div>;
-    if (id === "cron.jobs") return <div id={controlId} key={id}><CronJobs field={field} snapshot={snapshot} editor={editor} catalog={catalog} label={label} locked={locked} describe={unavailable && helpId} /></div>;
+    if (id === "cron.jobs") return <div id={controlId} key={id}><CronJobs field={field} snapshot={snapshot} editor={editor} catalog={catalog} label={label} locked={locked} describe={unavailable && helpId} showsFolderBinding={folder?.folderBinding?.shell !== undefined} />{folderRow}</div>;
     if (settingsV2Rows(kind)) return <div id={controlId} key={id}><Rows field={field} snapshot={snapshot} editor={editor} catalog={catalog} label={label} disabled={disabled} describe={unavailable && helpId} topicChats={all ? undefined : audience} slackChannels={channel === "slack" ? audience : undefined} />{reason}</div>;
     if (id === "tools.web.search.backend" || id === "tools.web.fetch.provider") return <div id={controlId} key={id}>
       <WebChain id={id} allowed={SETTINGS_V2_FIELDS[id][2].chain} selected={value === undefined ? id === "tools.web.search.backend" ? ["parallel", "ollama"] : ["local"] : strings(value)}
@@ -1331,9 +1416,9 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
             onClick={() => void editor.reviewChanges({ kind: "credential-reconcile", card: listener, choice: "keep-disabled" })}>Keep disabled</button></div>}</div>}
       {listener === "webhook" ? <><More title="Defaults and limits" count="5 settings">{except(["webhook.enabled", "webhook.host", "webhook.port", "webhook.allowNonLoopback"])}</More>
         {endpointsField !== undefined && endpoints !== undefined ? <div id="agent-setting-webhook.endpoints"><WebhookEndpoints field={endpointsField} snapshot={endpoints} editor={editor} catalog={catalog} label={label} locked={locked}
-          listening={editor.expanded["webhook.enabled"] !== undefined || listenerSetup?.saved === undefined ? resolved("webhook.enabled") === true : listenerSetup.saved.enabled} /></div>
+          showsFolderBinding={folder?.folderBinding?.shell !== undefined} listening={editor.expanded["webhook.enabled"] !== undefined || listenerSetup?.saved === undefined ? resolved("webhook.enabled") === true : listenerSetup.saved.enabled} /></div>
           : editor.groupFailures["webhook-endpoints"] !== undefined ? <ChannelTerminalRow label="Endpoints"><strong>Endpoints could not be read.</strong> Refresh settings, or manage endpoints in the agent folder.</ChannelTerminalRow>
-          : <ChannelTerminalRow label="Endpoints"><strong>Set in the agent folder.</strong> Manage endpoint paths, prompts and result destinations there.</ChannelTerminalRow>}</>
+          : <ChannelTerminalRow label="Endpoints"><strong>Set in the agent folder.</strong> Manage endpoint paths, prompts and result destinations there.</ChannelTerminalRow>}{folderRow}</>
         : <>{byId("openaiApi.basePath")}{byId("openaiApi.modelId")}</>}
     </> : channel ? <>{byId(`${channel}.enabled`)}{channelKeys}
       {activation?.target === "credential-setup" && (activation.code === "credential-fence-unreadable"
@@ -1456,6 +1541,9 @@ const effectCopy = (label: string) => ({
   "endpoint-path-changed": ["A Webhook endpoint accepts requests at a different path."],
   "builtin-endpoint-changed": ["The built-in Webhook endpoint changes."],
   "endpoint-mode-changed": ["A Webhook endpoint answers differently."],
+  "folder-jobs-added": [SETTINGS_V2_EFFECT_TEXT["folder-jobs-added"]],
+  "folder-jobs-removed": [SETTINGS_V2_EFFECT_TEXT["folder-jobs-removed"]],
+  "folder-endpoints-stopped": [SETTINGS_V2_EFFECT_TEXT["folder-endpoints-stopped"]],
   "other-config-restored": ["Undo also restores settings this page does not show.", "Check the file in the owner terminal if you need to see them."],
 } satisfies Record<SettingsV2Effect["code"], readonly [string, string?]>);
 const jobNames = (names: readonly string[] | undefined, count: number | undefined) => {
@@ -1474,7 +1562,7 @@ const targetLabel = (target: SettingsV2CronTarget) => target.kind === "off" ? "O
 /** Appended to a configured change when Automations' state could not be read. */
 const UNKNOWN = "Pause state unknown.";
 const moreJobs = (count: number | undefined, shown: number) => (count ?? shown) > shown ? ` And ${(count ?? shown) - shown} more.` : "";
-const cronEffect = (label: string, { code, count, names, schedules, targets, routes, override, removed, volume, pauseUnknown }: SettingsV2Effect, catalog?: SettingsCatalog): readonly [string, string?] => {
+const cronEffect = (label: string, { start, code, count, names, schedules, targets, routes, override, removed, volume, pauseUnknown }: SettingsV2Effect, catalog?: SettingsCatalog): readonly [string, string?] => {
   const jobs = jobNames(names, count), one = count === 1 && names?.length === 1 ? names[0]! : undefined;
   const route = (value: SettingsV2CronRoute) => cronRouteLabel(label, value, catalog);
   const unknownTail = pauseUnknown ? ` ${UNKNOWN}` : "";
@@ -1491,7 +1579,7 @@ const cronEffect = (label: string, { code, count, names, schedules, targets, rou
       return removed ? [`${one ?? jobs}’s ${state} from Automations stays recorded.`, `A job added later with ${one ? "this ID" : "these IDs"} picks it up. Nothing here clears it.`]
         : [`${one ?? jobs} ${one ? "keeps" : "keep"} the ${state} set in Automations.`, override === "paused" ? "It stays paused until it is resumed there." : "The state set there wins over the config file."];
     }
-    case "preflight-armed": return pauseUnknown ? [count === 1 ? "A job with a check may run." : "Jobs with a check may run.", `Pause state unknown. ${jobs}. The check runs a command from the agent folder.`]
+    case "preflight-armed": return start !== undefined ? [count === 1 ? "A folder job has a check before running." : "Folder jobs have a check before running.", `${jobs}. The check runs a command from the agent folder when the job runs.${unknownTail}`] : pauseUnknown ? [count === 1 ? "A job with a check may run." : "Jobs with a check may run.", `Pause state unknown. ${jobs}. The check runs a command from the agent folder.`]
       : [count === 1 ? "A job with a check before running can run." : "Jobs with a check before running can run.", `${jobs}. The check runs a command from the agent folder.`];
     case "interaction-starts-run": return pauseUnknown ? [count === 1 ? "A scheduled job may start work." : "Scheduled jobs may start work.", `${jobs}. Pause state unknown.`]
       : [count === 1 ? "A scheduled job can start work." : "Scheduled jobs can start work.", `${jobs}.`];
@@ -1515,6 +1603,8 @@ const cronEffect = (label: string, { code, count, names, schedules, targets, rou
       return [pauseUnknown ? "Scheduled jobs are set to use different models." : "Scheduled jobs use different models.", `${routes === undefined ? `${jobs}. Usage and cost can change with them.`
         : `${routes.map(({ name, before, after }) => `${name}: ${route(after)}${before === undefined ? "" : ` instead of ${route(before)}`}.`).join(" ")}${moreJobs(count, routes.length)} Usage and cost can change with them.`}${unknownTail}`];
     }
+    case "folder-jobs-added": return [count === 1 ? "A folder job starts loading." : "Folder jobs start loading.", `${jobs}.`];
+    case "folder-jobs-removed": return [count === 1 ? "A folder job stops loading." : "Folder jobs stop loading.", `${jobs}.`];
     case "trigger-volume-changed": return volume === undefined ? ["The number of enabled scheduled jobs changes."]
       : pauseUnknown ? [`${volume.after} ${volume.after === 1 ? "job" : "jobs"} set to run`, `instead of ${volume.before}. Pause state unknown, so Automations may still hold some.`]
         : [volume.after > volume.before ? "More scheduled jobs run." : "Fewer scheduled jobs run.", `${volume.after} enabled instead of ${volume.before}.`];
@@ -1522,18 +1612,19 @@ const cronEffect = (label: string, { code, count, names, schedules, targets, rou
   }
 };
 /** Webhook endpoint effects: names, paths and answer modes, never prompts. */
-const endpointEffect = (label: string, { code, count, names, targets, routes, volume, paths, modes, builtin }: SettingsV2Effect, catalog?: SettingsCatalog): readonly [string, string?] => {
+const endpointEffect = (label: string, { start, code, count, names, targets, routes, volume, paths, modes, builtin }: SettingsV2Effect, catalog?: SettingsCatalog): readonly [string, string?] => {
   const listed = jobNames(names, count).replace(/ jobs$/u, " endpoints");
   const route = (value: SettingsV2CronRoute) => cronRouteLabel(label, value, catalog);
   switch (code) {
     case "builtin-endpoint-changed": return builtin === "returns" ? ["The built-in endpoint accepts requests again.", "/webhook/invoke is used while no endpoint is defined."]
-      : ["The built-in endpoint stops accepting requests.", "/webhook/invoke is replaced by the endpoints defined here."];
+      : ["The built-in endpoint stops accepting requests.", start === undefined ? "/webhook/invoke is replaced by the endpoints defined here." : "/webhook/invoke is replaced by the endpoints in the new folder."];
+    case "folder-endpoints-stopped": return [count === 1 ? "A Webhook endpoint stops accepting requests." : "Webhook endpoints stop accepting requests.", `${listed}.`];
     case "interaction-starts-run": return [count === 1 ? "A new Webhook endpoint can start work." : "New Webhook endpoints can start work.", `${listed}.`];
     case "endpoint-path-changed": {
       const single = paths?.length === 1 && count === 1 ? paths[0]! : undefined;
       // Another endpoint or a saved pattern may still take the old path, so only this endpoint's own route is described.
-      if (single !== undefined) return [`${single.name} accepts requests at a different path.`, `${single.after} instead of ${single.before}. This endpoint no longer answers at the old path.`];
-      return ["Webhook endpoints accept requests at different paths.", `${paths === undefined ? `${listed}.` : `${paths.map(({ name, before, after }) => `${name}: ${after} instead of ${before}.`).join(" ")}${moreJobs(count, paths.length)}`} These endpoints no longer answer at their old paths.`];
+      if (single !== undefined) return [`${single.name} accepts requests at a different path.`, `${single.after} instead of ${single.before}.${start === undefined ? " This endpoint no longer answers at the old path." : ""}`];
+      return ["Webhook endpoints accept requests at different paths.", `${paths === undefined ? `${listed}.` : `${paths.map(({ name, before, after }) => `${name}: ${after} instead of ${before}.`).join(" ")}${moreJobs(count, paths.length)}`}${start === undefined ? " These endpoints no longer answer at their old paths." : ""}`];
     }
     case "endpoint-mode-changed": {
       const word = (mode: "sync" | "async") => mode === "sync" ? "while the caller waits" : "later";
@@ -1636,13 +1727,18 @@ export function SettingsEffects({ effects, label, changes = [], undo = false, ba
           : first === undefined ? copy[code][0] : `${code === "search-audience" ? "Search queries" : "Fetch URLs"} go to ${settingsV2WebBackendLabel(first)}${order!.length > 1 ? " first" : ""}.`;
         if (channel) {
           const [title, detail] = channel === "cron" ? cronEffect(label, effect, catalog) : channel === "webhook-endpoints" ? endpointEffect(label, effect, catalog) : channelEffect(label, effect, changes);
-          return <li key={`${code}:${channel}:${effect.removed ? "removed" : ""}`}><strong>{title ?? lead}</strong>{detail ? ` ${detail}` : ""} <small>{channel === "webhook-endpoints" ? "Webhook" : expandedTitles[channel]}</small></li>;
+          const configured = effect.start === undefined ? undefined : ({ "trigger-schedule-changed": "The configured schedule changes.",
+            "notification-destination-changed": "The configured result destination changes.", "trigger-route-changed": "The configured model route changes.",
+            "endpoint-path-changed": "The configured endpoint path changes.", "endpoint-mode-changed": "The configured answer mode changes.",
+          } as Partial<Record<SettingsV2Effect["code"], string>>)[code];
+          return <li key={`${code}:${channel}:${effect.removed ? "removed" : ""}:${effect.start ?? ""}`}><strong>{configured ?? title ?? lead}</strong>{detail ? ` ${detail}` : ""} <small>{channel === "webhook-endpoints" ? "Webhook" : expandedTitles[channel]}{effect.start === "shell" ? " · This run only" : effect.start === "managed" ? " · Next managed start" : ""}</small></li>;
         }
         return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map(settingsV2WebBackendLabel).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" || capability === "channels" ? "Config file" : capability === "endpoints" ? "Webhook" : expandedTitles[capability]}</small></li>;
       })}{basic?.[heading]?.map((row, i) => <li key={i}>{row}</li>)}</ul></div>;
     })}</section>;
 }
 export const expandedIssueText: Record<SettingsV2Issue["code"], string> = {
+  "trigger-folder-rejected": unsafeFolder,
   "path-platform-unsupported": "Path editing isn’t available on Windows. Change this binding in the owner terminal.",
   "invalid-value": "Check the value or choose a supported one.", "unknown-row": "The saved list changed. Refresh and review again.",
   inapplicable: "This setting isn’t applicable with the other settings in this draft.", "unsafe-path": "A path is missing or unsafe. Check it in the agent folder. Cron and Webhook folders must be trusted and fit within 64 Markdown files, 64 KiB per file, and 1 MiB total.",
@@ -1684,6 +1780,9 @@ export const expandedIssueText: Record<SettingsV2Issue["code"], string> = {
   "endpoint-start-rejected": "The next start would reject the endpoint list. Check the endpoints here and in the folder.",
 };
 const startRejections = {
+  "unsafe-folder": unsafeFolder,
+  "oversized-folder": oversizedFolder,
+  "path-overlap": "an endpoint path may overlap another endpoint or a request-status route",
   "too-many-jobs": "it would load more jobs than the agent runs, with that folder’s jobs added",
   "duplicate-job": "two of its jobs would share an ID",
   "invalid": "a job there doesn’t load",
@@ -1694,6 +1793,11 @@ export function expandedIssueContent(issue: SettingsV2Issue): ReactNode {
   if (issue.code === "cron-unknown-setting" && issue.key !== undefined) return <>This job has settings the console doesn’t know (<code>{issue.key}</code>). Edit it in the agent folder.</>;
   if (issue.code === "endpoint-unknown-setting" && issue.key !== undefined) return <>This endpoint has settings the console doesn’t know (<code>{issue.key}</code>). Edit it in the agent folder.</>;
   const start = issue.start === "shell" ? "A start from this shell" : "The next managed start";
+  if (issue.code === "trigger-folder-rejected" && issue.reason !== undefined) {
+    const detail = startRejections[issue.reason];
+    return issue.reason === "unsafe-folder" || issue.reason === "oversized-folder" ? `${issue.start === "shell" ? "For a start from this shell: " : ""}${detail}`
+      : `${start} would reject this folder: ${issue.reason === "invalid" && issue.field === "webhook.dir" ? "an endpoint there doesn’t load" : detail}.`;
+  }
   if (issue.field === "webhook.endpoints") {
     if (issue.code === "endpoint-start-rejected" && issue.reason !== undefined) return `${start} would reject the endpoint list: ${issue.reason === "invalid" ? "an endpoint there doesn’t load" : startRejections[issue.reason]}.`;
     if (issue.code === "unsafe-path" && issue.start !== undefined) return `${start} would refuse its Webhook endpoints folder: it is missing or unsafe. Folders must be trusted and fit within 64 Markdown files, 64 KiB per file, and 1 MiB total.`;

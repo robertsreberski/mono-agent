@@ -111,14 +111,19 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
   if (review.effects.length) {
     terminal.output("What undoing allows:\n");
     for (const effect of review.effects) {
+      const configured = effect.start === undefined ? undefined : ({ "trigger-schedule-changed": "The configured schedule changes.", "trigger-route-changed": "The configured model route changes.",
+        "notification-destination-changed": "The configured result destination changes.", "endpoint-path-changed": "The configured endpoint path changes.",
+        "endpoint-mode-changed": "The configured answer mode changes.", "preflight-armed": "A folder job has a check before running. The check runs a command when the job runs.",
+      } as Partial<Record<SettingsV2Effect["code"], string>>)[effect.code];
       const message = effect.code === "ollama-credential-required" && effect.strict === true
         ? "Web search is unavailable until a key is bound." : SETTINGS_V2_EFFECT_TEXT[effect.code];
       const channels = { telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API", cron: "Scheduled jobs", "webhook-endpoints": "Webhook endpoints" } as const;
+      const start = effect.start === "managed" ? " · Next managed start" : effect.start === "shell" ? " · This run only" : "";
       if (effect.channel === "webhook-endpoints") {
         const lead = effect.code === "interaction-starts-run" ? "A Webhook endpoint can start work." : effect.code === "notification-destination-changed" ? "Webhook endpoint results go to a different destination."
           : effect.code === "trigger-route-changed" ? "A Webhook endpoint uses a different model." : effect.code === "trigger-volume-changed" ? "The number of accepting Webhook endpoints changes."
             : effect.code === "builtin-endpoint-changed" ? effect.builtin === "returns" ? "The built-in Webhook endpoint accepts requests again." : "The built-in Webhook endpoint stops accepting requests." : message;
-        terminal.output(`- ${lead} ${channels["webhook-endpoints"]}.${endpointEffectDetail(effect)}\n`);
+        terminal.output(`- ${configured ?? lead} ${channels["webhook-endpoints"]}${start}.${endpointEffectDetail(effect)}\n`);
         continue;
       }
       if (effect.channel === "cron") {
@@ -126,7 +131,7 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
           : !effect.pauseUnknown ? message : effect.code === "preflight-armed" ? "A job with a check may run." : effect.code === "trigger-volume-changed" ? "The number of scheduled jobs set to run changes."
             : effect.code === "trigger-schedule-changed" ? "A scheduled job is set to run at a different time." : effect.code === "notification-destination-changed" ? "Scheduled job results are set to go to a different destination."
               : effect.code === "trigger-route-changed" ? "A scheduled job is set to use a different model." : message;
-        terminal.output(`- ${lead} ${channels.cron}.${cronEffectDetail(effect)}\n`);
+        terminal.output(`- ${configured ?? lead} ${channels.cron}${start}.${cronEffectDetail(effect)}\n`);
         continue;
       }
       const address = effect.address === undefined ? "" : ` Address: ${effect.address}.`;

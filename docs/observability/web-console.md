@@ -644,6 +644,25 @@ endpoints that accept requests on a listener that is on, and the removal and
 environment notes say so while the listener is off. Nothing is sent, and no
 listener is opened, to check them.
 
+**Jobs folder** and **Endpoints folder**, below the respective row lists,
+change `cron.dir` and `webhook.dir`. Use an existing folder relative to the
+agent folder; clear the field to use `cron/` or `webhook/` again. The console
+never creates a folder or edits its Markdown. A durable environment override
+locks the config field; a differing binding from this shell is marked **This
+run only**. Oversized inventories are locked, not shortened. A previously
+saved absolute or escaping spelling is kept as written and may be replaced
+or cleared rather than edited in place.
+
+Review checks the folders for the next managed start and, when trigger
+inputs differ, a start from this shell. It names the start if the folder
+cannot be trusted, a job ID or endpoint name is duplicated, or a new
+endpoint path can reach the same requests as another route. A folder job's
+check before running is disclosed without showing or running its command.
+Save, Undo and offline recovery check both the previous and proposed folder
+proofs again. Neither Review nor recovery opens a listener. The folder group
+requires `X-Mono-Agent-Settings-Trigger-Folders: 1`; older consoles keep the
+existing row editors and see a generic disclosure for folder changes on Undo.
+
 **Scheduled jobs** edits the `cron.jobs` list. Every row carries its source:
 **CONFIG** rows open and are edited here; **FOLDER**, **ENVIRONMENT** and
 **LEGACY** rows are locked and show only the job ID, file and schedule, never a

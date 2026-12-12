@@ -419,3 +419,73 @@ it("parses Webhook endpoint rows, projection, effects and refusals strictly", as
     expect(() => parseSettingsV2Preview({ ...blocked, issues: [issue] }), JSON.stringify(issue)).toThrow();
   }
 });
+
+it("negotiates the folder group and filters its scope independently of Scheduled jobs", async () => {
+  const { registerAgentSettingsRoutes } = await import("../tui/agent-settings-routes.js");
+  const { SETTINGS_V2_TRIGGER_FOLDERS_HEADER: header, SETTINGS_V2_CRON_HEADER: cronHeader } = await import("../agent-settings-v2.js");
+  const handlers = new Map<string, Function>();
+  const transport = { use: vi.fn(), get: (path: string, handler: Function) => handlers.set(path, handler),
+    post: (path: string, ...steps: Function[]) => handlers.set(path, steps.at(-2)!) };
+  const common = { process: processIdentity, version: 2, revision };
+  const preview = vi.fn(async () => ({ ...common, kind: "no-op", intent: "undo", changes: [], basicChanges: [], basicIssues: [], warnings: [], issues: [], effects: [] }));
+  const read = vi.fn(async () => ({ ...common, group: "trigger-folders", fields: (["cron.dir", "webhook.dir"] as const).map((id) => ({ id, saved: { state: "unset" }, folderBinding: { managed: { source: "default", state: "missing" } } })), undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy" }));
+  registerAgentSettingsRoutes(transport as unknown as import("express").Express, "", { v2: { groups: ["webhook", "cron", "trigger-folders"], read, preview } } as unknown as import("../agent-settings.js").AgentSettingsService);
+  async function call(route: string, claim: boolean | string, body?: unknown, cron = false) {
+    const req = { params: { group: "trigger-folders" }, body, get: (name: string) => name === cronHeader && cron ? "1" : claim !== false && name === header ? claim === true ? "1" : claim : undefined };
+    const res = { type: vi.fn().mockReturnThis(), send: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn(), vary: vi.fn(), off: vi.fn() };
+    await handlers.get(`/v2/agent-settings/${route}`)!(req, res);
+    return res;
+  }
+  // A console that negotiated Scheduled jobs alone still never reads folders.
+  expect((await call(":group", false, undefined, true)).json).toHaveBeenCalledWith({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  expect(read).not.toHaveBeenCalled();
+  const served = await call(":group", true);
+  expect(served.vary).toHaveBeenCalledWith(header);
+  expect(JSON.parse(served.send.mock.calls[0]![0])).toMatchObject({ group: "trigger-folders", fields: [expect.objectContaining({ id: "cron.dir" }), expect.objectContaining({ id: "webhook.dir" })] });
+  const edit = { ...common, groups: ["webhook", "trigger-folders"], intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "webhook.dir", value: "grove" }] } };
+  expect((await call("preview", false, edit, true)).json).toHaveBeenCalledWith({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  expect(preview).not.toHaveBeenCalled();
+  await call("preview", false, { ...common, groups: ["webhook", "cron", "trigger-folders"], intent: { kind: "undo" } }, true);
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["webhook", "cron"] }));
+  await call("preview", true, { ...common, groups: ["webhook", "cron", "trigger-folders"], intent: { kind: "undo" } });
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["webhook", "trigger-folders"] }));
+  for (const value of ["2", "1 ", "true"]) {
+    expect((await call(":group", value)).json).toHaveBeenCalledWith({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+    await call("preview", value, { ...common, groups: ["webhook", "trigger-folders"], intent: { kind: "undo" } });
+    expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["webhook"] }));
+  }
+});
+
+it("bounds folder projections and restricts folder start markers to their scope", async () => {
+  const { parseSettingsV2Snapshot, parseSettingsV2Effects, parseSettingsV2Preview } = await import("../agent-settings-v2.js");
+  const found = { source: "default", state: "found", count: 2 };
+  const common = { version: 2, process: processIdentity, revision };
+  const projected = (managed: object) => ({ id: "cron.dir", saved: { state: "unset" }, folderBinding: { managed } });
+  const snapshot = { ...common, group: "trigger-folders", undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy", fields: [
+    projected(found), { id: "webhook.dir", saved: { state: "unset" }, folderBinding: { managed: { source: "default", state: "missing" } } },
+  ] };
+  expect(parseSettingsV2Snapshot(snapshot)).toEqual(snapshot);
+  const environment = { source: "environment", state: "unsafe", environment: "MONO_AGENT_CRON_DIR" };
+  const owned = { ...snapshot, fields: [projected(environment), snapshot.fields[1]] };
+  expect(parseSettingsV2Snapshot(owned)).toEqual(owned);
+  for (const bad of [{ ...environment, environment: "MONO_AGENT_WEBHOOK_DIR" }, { ...environment, environment: "fictional/path" }, { ...found, environment: "MONO_AGENT_CRON_DIR" }]) {
+    expect(() => parseSettingsV2Snapshot({ ...snapshot, fields: [projected(bad), snapshot.fields[1]] })).toThrow();
+  }
+  const outside = (options: object) => ({ ...snapshot, fields: [{ ...snapshot.fields[0], folderBinding: options }, snapshot.fields[1]] });
+  const kept = { managed: { source: "config", state: "found", count: 0 }, outside: true, kept: true };
+  expect(parseSettingsV2Snapshot(outside(kept))).toEqual(outside(kept));
+  expect(() => parseSettingsV2Snapshot(outside({ ...kept, kept: undefined }))).toThrow();
+  expect(() => parseSettingsV2Snapshot(outside({ ...kept, managed: found }))).toThrow();
+  for (const bad of [{ ...found, count: 65 }, { ...found, count: undefined }, { ...found, state: "oversized" }, { ...found, path: "/fictional/path" }]) {
+    expect(() => parseSettingsV2Snapshot({ ...snapshot, fields: [projected(bad), snapshot.fields[1]] })).toThrow();
+  }
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, group: "tools", fields: [{ ...projected(found), id: "tools.allowedTools" }] })).toThrow();
+  const effect = { code: "folder-jobs-removed", channel: "cron", start: "managed", count: 1, names: ["grove"] };
+  expect(parseSettingsV2Effects([effect, { ...effect, start: "shell" }])).toHaveLength(2);
+  expect(() => parseSettingsV2Effects([{ ...effect, start: undefined }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "interaction-starts-run", channel: "slack", start: "managed" }])).toThrow();
+  const blocked = { ...common, kind: "blocked", intent: "edit", changes: [], basicChanges: [], basicIssues: [], warnings: [], effects: [] };
+  const issue = { code: "trigger-folder-rejected", field: "webhook.dir", start: "shell", reason: "path-overlap" };
+  expect(parseSettingsV2Preview({ ...blocked, issues: [issue] })).toMatchObject({ issues: [issue] });
+  expect(() => parseSettingsV2Preview({ ...blocked, issues: [{ ...issue, field: "webhook.endpoints" }] })).toThrow();
+});

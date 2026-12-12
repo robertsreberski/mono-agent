@@ -10068,6 +10068,14 @@
     "SettingsV2Effect": {
       "type": "object",
       "properties": {
+        "start": {
+          "type": "string",
+          "enum": [
+            "managed",
+            "shell"
+          ],
+          "description": "Folder binding Review evidence for the named start. Requires folder negotiation."
+        },
         "code": {
           "$ref": "#/definitions/SettingsV2EffectCode"
         },
@@ -10307,6 +10315,9 @@
         "endpoint-path-changed",
         "builtin-endpoint-changed",
         "endpoint-mode-changed",
+        "folder-jobs-added",
+        "folder-jobs-removed",
+        "folder-endpoints-stopped",
         "other-config-restored"
       ]
     },
@@ -10582,8 +10593,74 @@
         "openaiApi.basePath",
         "openaiApi.modelId",
         "cron.jobs",
-        "webhook.endpoints"
+        "webhook.endpoints",
+        "cron.dir",
+        "webhook.dir"
       ]
+    },
+    "SettingsV2FolderBinding": {
+      "type": "object",
+      "properties": {
+        "managed": {
+          "$ref": "#/definitions/SettingsV2FolderStart"
+        },
+        "shell": {
+          "$ref": "#/definitions/SettingsV2FolderStart"
+        },
+        "kept": {
+          "type": "boolean",
+          "const": true
+        },
+        "outside": {
+          "type": "boolean",
+          "const": true,
+          "description": "The retained config binding was verified to resolve outside the agent folder."
+        }
+      },
+      "required": [
+        "managed"
+      ],
+      "additionalProperties": false
+    },
+    "SettingsV2FolderStart": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": [
+            "default",
+            "config",
+            "environment",
+            "host"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "found",
+            "missing",
+            "unsafe",
+            "oversized"
+          ]
+        },
+        "count": {
+          "type": "number"
+        },
+        "environment": {
+          "type": "string",
+          "enum": [
+            "MONO_AGENT_CRON_DIR",
+            "MONO_AGENT_WEBHOOK_DIR"
+          ],
+          "description": "Name of the winning environment variable, never its value."
+        }
+      },
+      "required": [
+        "source",
+        "state"
+      ],
+      "additionalProperties": false,
+      "description": "Verified Markdown inventory and source for one start. Environment values are not reflected."
     },
     "SettingsV2Group": {
       "anyOf": [
@@ -10617,6 +10694,10 @@
         {
           "type": "string",
           "const": "webhook-endpoints"
+        },
+        {
+          "type": "string",
+          "const": "trigger-folders"
         }
       ]
     },
@@ -10718,6 +10799,7 @@
         "code": {
           "type": "string",
           "enum": [
+            "trigger-folder-rejected",
             "path-platform-unsupported",
             "invalid-value",
             "invalid-schedule",
@@ -10786,7 +10868,10 @@
             "too-many-jobs",
             "duplicate-job",
             "duplicate-endpoint",
-            "invalid"
+            "invalid",
+            "unsafe-folder",
+            "oversized-folder",
+            "path-overlap"
           ],
           "description": "Why that start would reject the job or endpoint list."
         }
@@ -11270,6 +11355,9 @@
     "SettingsV2Projection": {
       "type": "object",
       "properties": {
+        "folderBinding": {
+          "$ref": "#/definitions/SettingsV2FolderBinding"
+        },
         "id": {
           "$ref": "#/definitions/SettingsV2Field"
         },

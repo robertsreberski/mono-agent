@@ -8,6 +8,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { triggerFolderChanged } from "../../setup/settings-trigger-folders.js";
 import { SETTINGS_V2_GROUPS, type AgentSettingsProcess, type SettingsV2Group } from "@mono-agent/channel-operator";
 import { readSettingsJson, readSettingsJsonBackup, restoreGuardedSettingsJson, SettingsJsonError, withSettingsJsonLock } from "@mono-agent/contracts";
 import { listTraceSources, type TraceSourceListItem } from "@mono-agent/observability";
@@ -405,12 +406,14 @@ export function createManagedSettingsController(options: ControllerOptions): Web
           if (!report.structurallyValid) return NO_RECOVERY("prior_invalid");
         }
         assessment.triggers.assertCurrent();
+        if (assessment.inverse.kind === "reviewed") assessment.inverse.assertTriggerFoldersCurrent();
         assertBackgroundInputVersionsUnchanged(durable.inputVersions);
         const full = assessment.inverse.kind === "reviewed" ? assessment.inverse.effects : [];
-        const effects = full.filter(({ channel }) => channel === undefined || groups.includes(channel));
+        const effects = full.filter(({ channel, start }) => start !== undefined ? groups.includes("trigger-folders") : channel === undefined || groups.includes(channel));
         if ((effects.length !== full.length || version === 2 && (listenerGroups.some((group) => !groups.includes(group)
           && listenerSectionChanged(group, inputs.active, inputs.priorJson)) || !groups.includes("cron") && !isDeepStrictEqual(jsonRecord(inputs.active.cron)?.jobs, jsonRecord(inputs.priorJson.cron)?.jobs)
-          || !groups.includes("webhook-endpoints") && !isDeepStrictEqual(jsonRecord(inputs.active.webhook)?.endpoints, jsonRecord(inputs.priorJson.webhook)?.endpoints)))
+          || !groups.includes("webhook-endpoints") && !isDeepStrictEqual(jsonRecord(inputs.active.webhook)?.endpoints, jsonRecord(inputs.priorJson.webhook)?.endpoints)
+          || !groups.includes("trigger-folders") && (["cron", "webhook"] as const).some((kind) => triggerFolderChanged(kind, inputs.active, inputs.priorJson))))
           && !effects.some(({ code }) => code === "other-config-restored")) effects.push({ code: "other-config-restored" });
         const expires = now() + REVIEW_MS;
         const receipt = `${expires}.${token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups])}`;
@@ -444,7 +447,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
           // reviewed Scheduled jobs; anything else is an expired review.
           const bound = reviewedControls.get(receipt);
           const fresh = assessment.inverse.kind === "reviewed" ? assessment.inverse.cronControl?.evidence : undefined;
-          return NO_RECOVERY(bound !== undefined && bound !== fresh && groups.includes("cron") ? "automations_changed" : "review_expired");
+          return NO_RECOVERY(bound !== undefined && bound !== fresh && (groups.includes("cron") || groups.includes("trigger-folders")) ? "automations_changed" : "review_expired");
         }
         if (!matchActiveInputs(durable.snapshot, inputs)) return NO_RECOVERY("target_changed");
         const runtime = observed === undefined ? undefined : await (options.verifyRuntime ?? verifyManagedRuntimeLaunch)({ currentCliPath: observed.definition.cliPath, launchProof: observed.anchor.launchProof, homeDir: home });
@@ -452,12 +455,13 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         let refusal: ReturnType<typeof NO_RECOVERY> | undefined;
         // Automations owns pause state. A console that reviewed Scheduled jobs
         // is told it changed; another caller is asked to review again.
-        const automationsChanged = NO_RECOVERY(groups.includes("cron") ? "automations_changed" : "review_expired");
+        const automationsChanged = NO_RECOVERY((groups.includes("cron") || groups.includes("trigger-folders")) ? "automations_changed" : "review_expired");
         const reviewedControl = assessment.inverse.kind === "reviewed" ? assessment.inverse.cronControl?.evidence : undefined;
         let lastChecked = assessment;
         try {
           const assertBoth = () => {
             assessment.triggers.assertCurrent();
+            if (assessment.inverse.kind === "reviewed") assessment.inverse.assertTriggerFoldersCurrent();
             assertBackgroundInputVersionsUnchanged(durable.inputVersions);
           };
           await restoreGuardedSettingsJson(current.binding.configPath, prior, { expectedVersion: current.save.configDigest, expectedBackupDigest: current.save.backupDigest,

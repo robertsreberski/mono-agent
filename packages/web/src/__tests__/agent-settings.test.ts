@@ -390,7 +390,7 @@ it("keeps an Automations refusal after a v2 save definite, never an unknown outc
 
 it("advertises Webhook endpoints apart from the groups older consoles read", async () => {
   const root = await temporaryRoot(); roots.push(root);
-  const claim = { version: 2, groups: ["telegram", "webhook", "cron", "webhook-endpoints"] };
+  const claim = { version: 2, groups: ["telegram", "webhook", "cron", "webhook-endpoints", "trigger-folders"] };
   const service = await WebService.create({ stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0, discoverImpl: async () => [discovered()],
     fetchImpl: async () => Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettingsV2: claim } }) });
   try {
@@ -457,5 +457,65 @@ it("negotiates Webhook endpoints at both Web hops; older consoles keep earlier g
     const res = { type: vi.fn().mockReturnThis(), status: vi.fn().mockReturnThis(), send: vi.fn(), json: vi.fn() };
     await new Promise<void>((resolve) => { res.send.mockImplementation(() => resolve()); res.json.mockImplementation(() => resolve()); steps.at(-2)!(req, res); });
     expect(restore).toHaveBeenLastCalledWith("atlas", expect.any(String), confirm.receipt, 2, claim ? ["webhook", "webhook-endpoints"] : ["webhook"]);
+  }
+});
+
+it("forwards folder negotiation at both hops and binds it to compound restore scope", async () => {
+  const { registerAgentSettingsRoutes } = await import("../agent-settings-routes.js");
+  const { SETTINGS_V2_TRIGGER_FOLDERS_HEADER: header, SETTINGS_V2_CRON_HEADER: cronHeader } = await import("@mono-agent/channel-operator/client");
+  const common = { process: processIdentity, version: 2, revision: "a".repeat(64) };
+  const snapshot = { ...common, group: "trigger-folders", undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy",
+    fields: (["cron.dir", "webhook.dir"] as const).map((id) => ({ id, saved: { state: "unset" }, folderBinding: { managed: { source: "default", state: "missing" } } })) };
+  const preview = { ...common, kind: "no-op", intent: "undo", changes: [], basicChanges: [], basicIssues: [], warnings: [], issues: [], effects: [] };
+  let expectedHeader: string | null = "1";
+  const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+    expect(new Headers(init?.headers).get(header)).toBe(expectedHeader);
+    return Response.json(init?.method === "GET" ? snapshot : preview);
+  });
+  const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", fetchImpl });
+  const settingsV2 = vi.fn((_source: string, ...call: import("../operator-client.js").SettingsV2Call) => client.settingsV2(...call));
+  const restoreReview = vi.fn(async () => ({ status: "ready", version: 2, receipt: "b".repeat(64), effects: [] }));
+  const handlers = new Map<string, Function[]>();
+  const app = { get: (path: string, ...steps: Function[]) => handlers.set(path, steps), post: (path: string, ...steps: Function[]) => handlers.set(path, steps), use: vi.fn() };
+  const restore = vi.fn(async () => ({ status: "available" }));
+  registerAgentSettingsRoutes(app as unknown as import("express").Express, { settingsV2, managedSettingsRestoreReviewV2: restoreReview, managedSettingsRestore: restore } as unknown as WebService, new Set(), () => undefined);
+  // Hop 1: only a console that sends the header reads or reviews the group; a Cron-only console does not.
+  async function request(route: string, claim: boolean | string, body?: unknown) {
+    const req = { params: { id: "atlas", group: "trigger-folders", operationId: "12345678-1234-4234-8234-123456789012" }, method: body === undefined ? "GET" : "POST", body,
+      get: (name: string) => name === cronHeader ? "1" : claim !== false && name === header ? claim === true ? "1" : claim : undefined };
+    const steps = handlers.get(`/api/v1/agents/:id/agent-settings/v2/${route}`)!;
+    const [vary, handle] = body === undefined ? steps.slice(-2) : steps.slice(-3, -1);
+    const res = { type: vi.fn().mockReturnThis(), vary: vi.fn(), status: vi.fn().mockReturnThis(), send: vi.fn(), json: vi.fn() };
+    const output = new Promise<unknown>((resolve) => {
+      res.send.mockImplementation((text: string) => resolve(JSON.parse(text)));
+      res.json.mockImplementation((error: unknown) => resolve(error));
+      vary!(req, res, () => handle!(req, res));
+    });
+    expect(res.vary).toHaveBeenCalledWith(header);
+    return await output;
+  }
+  expect(await request(":group", false)).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  expect(settingsV2).not.toHaveBeenCalled();
+  expect(await request(":group", true)).toMatchObject({ group: "trigger-folders", fields: [expect.objectContaining({ id: "cron.dir" }), expect.objectContaining({ id: "webhook.dir" })] });
+  const edit = { ...common, groups: ["webhook", "trigger-folders"], intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "webhook.dir", value: "grove" }] } };
+  expect(await request("preview", false, edit)).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  expectedHeader = null;
+  await request("preview", false, { ...common, groups: ["webhook", "cron", "trigger-folders"], intent: { kind: "undo" } });
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["webhook", "cron"] }));
+  expectedHeader = "1";
+  await request("preview", true, { ...common, groups: ["webhook", "cron", "trigger-folders"], intent: { kind: "undo" } });
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["webhook", "cron", "trigger-folders"] }), true);
+  expect(await request(":group", "2")).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  await request("operations/:operationId/restore-preview", false, { groups: ["webhook", "trigger-folders"] });
+  expect(restoreReview).toHaveBeenLastCalledWith("atlas", expect.any(String), ["webhook"]);
+  await request("operations/:operationId/restore-preview", true, { groups: ["webhook", "trigger-folders"] });
+  expect(restoreReview).toHaveBeenLastCalledWith("atlas", expect.any(String), ["webhook", "trigger-folders"]);
+  const confirm = { receipt: `${"1".repeat(13)}.${"c".repeat(64)}`, confirmed: true, groups: ["webhook", "trigger-folders"] };
+  const steps = handlers.get("/api/v1/agents/:id/agent-settings/v2/operations/:operationId/restore")!;
+  for (const claim of [false, true]) {
+    const req = { params: { id: "atlas", operationId: "12345678-1234-4234-8234-123456789012" }, method: "POST", body: confirm, get: (name: string) => claim && name === header ? "1" : undefined };
+    const res = { type: vi.fn().mockReturnThis(), status: vi.fn().mockReturnThis(), send: vi.fn(), json: vi.fn() };
+    await new Promise<void>((resolve) => { res.send.mockImplementation(() => resolve()); res.json.mockImplementation(() => resolve()); steps.at(-2)!(req, res); });
+    expect(restore).toHaveBeenLastCalledWith("atlas", expect.any(String), confirm.receipt, 2, claim ? ["webhook", "trigger-folders"] : ["webhook"]);
   }
 });

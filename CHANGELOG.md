@@ -24,6 +24,10 @@
   272K window with `context1M`, and pricing including the long-input tier.
   This temporary backfill is removed on the next Pi upgrade; Pi's own rows
   take precedence.
+- Choose existing **Jobs folder** and **Endpoints folder** bindings in
+  Capabilities. The console shows which source wins for each start, checks
+  the proposed Markdown files and route overlaps, and reviews what starts
+  or stops loading before Save or Undo. It never writes the folder files.
 
 - Edit Webhook endpoints (`webhook.endpoints`) in Capabilities, inside the
   Webhook node. Each endpoint shows whether it comes from the config file, the

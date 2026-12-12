@@ -14,6 +14,9 @@ export const ENDPOINT_START_ENV = ["MONO_AGENT_WEBHOOK_ENDPOINTS_JSON", "MONO_AG
 const endpointNames = new Set<string>(ENDPOINT_START_ENV);
 export const ENDPOINT_START_KEYS: StartKeys = (name) => endpointNames.has(name);
 
+/** A folder can change acceptance as well as row identity, including in a shell whose listener is off. */
+export const WEBHOOK_FOLDER_START_KEYS: StartKeys = (name) => /^MONO_AGENT_WEBHOOK_/u.test(name);
+
 /**
  * The environment the next managed start reads: the saved dotenv and the
  * operational allowlist (the durable environment), never values this process

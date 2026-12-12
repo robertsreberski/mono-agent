@@ -239,7 +239,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
   const focusExpandedIssue = (issue: SettingsV2Issue) => {
     if (!issue.field) return;
     const [group, capability] = SETTINGS_V2_FIELDS[issue.field];
-    setOpen(group === "delegation" ? "capability-group-delegation-background" : group === "providers" ? "capability-group-identity-models" : group === "telegram" || group === "slack" || group === "cron" || group === "webhook-endpoints" || isSettingsV2Listener(group) ? "capability-group-channels-automation" : "capability-group-tools-web", true);
+    setOpen(group === "delegation" ? "capability-group-delegation-background" : group === "providers" ? "capability-group-identity-models" : group === "telegram" || group === "slack" || group === "cron" || group === "webhook-endpoints" || group === "trigger-folders" || isSettingsV2Listener(group) ? "capability-group-channels-automation" : "capability-group-tools-web", true);
     setOpen(`capability-${expandedNodes[capability]}`, true);
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const field = document.getElementById(`agent-setting-${issue.field}`);
@@ -266,7 +266,7 @@ function CapabilityContent({ agent, restart = null, active = true, session, link
       control={(node, field) => {
         if (field.disposition === "expanded") {
           // Webhook endpoints are their own group, shown inside the Webhook node beside the listener.
-          const group = editor.groups.find((group) => group.group !== "webhook-endpoints" && group.fields.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === field.value));
+          const group = editor.groups.find((group) => group.group !== "webhook-endpoints" && group.group !== "trigger-folders" && group.fields.some(({ id }) => SETTINGS_V2_FIELDS[id][1] === field.value));
           const endpoints = field.value === "webhook" ? editor.groups.find((group) => group.group === "webhook-endpoints") : undefined;
           const channel = group?.group === "telegram" || group?.group === "slack" ? group.group : undefined;
           const channelKeys = channel && agent.supportsCredentialSetup ? (channel === "slack" ? ["bot", "app"] as const : ["bot"] as const).map((field) =>

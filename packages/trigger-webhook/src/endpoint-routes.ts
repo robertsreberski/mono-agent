@@ -62,6 +62,11 @@ function listenerRoute(path: string): ((request: string) => boolean) | undefined
   } catch { return undefined; }
 }
 
+/** Whether the listener can register this endpoint path without opening a socket. */
+export function isRoutableWebhookEndpointPath(path: string): boolean {
+  try { return listenerRoute(normalizePath(path)) !== undefined; } catch { return false; }
+}
+
 /**
  * Whether one request could reach both paths. Literal paths overlap only when
  * their route keys are equal. A literal path accepts itself and its
