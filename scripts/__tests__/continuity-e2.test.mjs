@@ -115,7 +115,7 @@ it("loads the actual shipping estimator without a copy or fallback", async () =>
   const { resolveAgentCompactionPolicy } = await import(new URL("../../packages/turn/dist/agent/compaction.js", import.meta.url).href);
   expect(e.resolveAgentCompactionPolicy).toBe(resolveAgentCompactionPolicy);
   const policy = e.resolveAgentCompactionPolicy({}, { contextWindow: 400_000 });
-  expect(policy).toMatchObject({ enabled: true, triggerTokens: policy.windowTriggerTokens, triggerSource: "ratio" });
+  expect(policy).toMatchObject({ enabled: true, triggerRatio: 0.95, triggerTokens: 360_000, windowTriggerTokens: 360_000, triggerSource: "reserve" });
   const size = sizeContext({ systemPrompt: "1234", messages: [{ role: "user", content: "Fictional" }] }, e);
   expect(size.maximum).toBe(Math.max(size.engineFullRequest, size.serializedBytesOver3));
 });
@@ -253,7 +253,12 @@ it("prints fixed usage/refusal codes and never echoes private arguments", async 
   expect(() => parseE2Args(["size", "--source", "a", "--protocol", "p", "--output", "b", "--summary", "real"])).toThrow("E2_ARGUMENTS_INVALID");
 });
 
-it.each([["faux-short", undefined], ["faux-max", "unified"], ["faux-short", "unified"]])("replays the benchmark compaction setting with %s/%s, registered boundaries and two uncontaminated snapshot probes", async (summary, historySurface) => {
+it.each([
+  ["faux-short", undefined, undefined],
+  ["faux-max", "unified", undefined],
+  ["faux-max", "unified", 11_000],
+  ["faux-short", "unified", undefined],
+])("replays the benchmark compaction setting with %s/%s (prefix target %s), registered boundaries and two uncontaminated snapshot probes", async (summary, historySurface, prefixSummaryTarget) => {
   const { source, protocol, dir } = await trace({ padding: true, steer: true });
   protocol.probeLookupRounds = summary === "faux-max" ? 3 : 1;
   for (const key of ["HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"]) vi.stubEnv(key, dir);
@@ -280,17 +285,20 @@ it.each([["faux-short", undefined], ["faux-max", "unified"], ["faux-short", "uni
     w.on("error", e => workerErrors.push(e.message)); return w;
   }); syncBuiltinESMExports();
   const contexts = [];
-  const lineage = await retentionLineage(dir, protocol);
+  const lineage = await retentionLineage(dir, protocol, { prefixSummaryTarget });
   const report = await runE2Sizing({ source, protocol, output: join(dir, "work", "replay"), summary, historySurface, modules: lineage.modules, onContext: c => contexts.push(structuredClone(c)) });
   expect(report.qualification).toBe(false);
   expect(lineage.checkpoints.length).toBeGreaterThanOrEqual(2);
   for (const { branch, reference } of lineage.checkpoints) expect(existsSync(join(dir, "work", "replay", `branch-${branch}`, "work", "sessions", "journals", `${reference.journalId}.jsonl`))).toBe(false);
   const verified = await lineage.verify(contexts);
-  if (summary === "faux-short") { expect(verified.pack).toBeGreaterThan(0); expect(verified.serializerRoundTrips).toBeGreaterThan(0); }
+  if (summary === "faux-short" || prefixSummaryTarget !== undefined) {
+    expect(verified.pack).toBeGreaterThan(0); expect(verified.serializerRoundTrips).toBeGreaterThan(0);
+  }
   expect(report.branches).toHaveLength(2);
-  for (const branch of report.branches) {
+  for (const [index, branch] of report.branches.entries()) {
     expect(branch.compactions.length).toBeGreaterThan(0); expect(branch.summaryRequests.length).toBeGreaterThan(0);
-    expect(branch.compactions.every(c => c.trigger === "proactive" && c.policy.triggerTokens === LEGACY_BENCHMARK_MAX_INPUT_TOKENS)).toBe(true);
+    expect(branch.compactions.every(c => c.trigger === "proactive" && c.policy.triggerTokens === LEGACY_BENCHMARK_MAX_INPUT_TOKENS
+      && c.policy.summaryMaxTokens === (index === 1 && prefixSummaryTarget !== undefined ? prefixSummaryTarget : 16_000))).toBe(true);
     expect(branch.attachments).toEqual({ labelled: 2, images: 1, imageTokensRepresented: false });
     expect(branch.excludedOutsideWebTurns).toBe(1); expect(branch.placeholderCalls).toBe(1); expect(branch.steerCount).toBe(2);
     expect(branch.transport.observed).toBeGreaterThan(0);
@@ -322,37 +330,49 @@ it.each([["faux-short", undefined], ["faux-max", "unified"], ["faux-short", "uni
     const context = probeContexts[i].context, tools = context.tools ?? context.messages.flatMap(m => m.toolsAdded ?? []);
     expect(tools.map(t => t.name)).toEqual(i % (protocol.probeLookupRounds + 1) === protocol.probeLookupRounds ? [] : [historySurface === "unified" ? "History" : "History"]);
   }
-  // Main B4 and prefix B3 are genuine cold model boundaries. Restored
-  // probes must retain the same complete summary line, not an excerpt. Under
-  // the 16k ceiling a faux-max summary is either quoted whole or, when its
-  // entry exceeds the remaining headroom, omitted whole with disclosure.
+  // These are genuine cold model boundaries. Both default maximal replies
+  // exceed the 16k pack ceiling; the explicit prefix-branch target creates a
+  // separate near-boundary quotation without shortening a faux reply below
+  // the cap actually dispatched by the runtime.
+  const { packTokens, CONTINUITY_PACK_MAX_TOKENS } = await import("../../packages/conversation/dist/continuity/render-fit.js");
+  const { retainContinuityText } = await import("../../packages/conversation/dist/tool-history/continuity-payload.js");
   const outcomes = new Set();
-  const whole = (pack, retained) => {
+  const whole = (pack, retained, expected) => {
+    expect(packTokens(pack)).toBeLessThanOrEqual(CONTINUITY_PACK_MAX_TOKENS);
     const line = `sha256=${JSON.stringify(retained.sha256)}: ${JSON.stringify(retained.text)}\n`;
-    if (pack.includes(line)) { expect(pack).not.toContain("Generated summary omitted"); outcomes.add("quoted"); return; }
-    expect(summary).toBe("faux-max");
-    const [, entry, headroom] = /Generated summary omitted: entry_tokens=(\d+); content_headroom_tokens=(\d+);/u.exec(pack) ?? [];
-    expect(Number(entry)).toBeGreaterThan(Number(headroom)); expect(Number(headroom)).toBeLessThan(16000);
-    expect(pack).not.toContain("Generated summary evidence"); expect(pack).not.toContain(retained.text.slice(0, 100));
-    outcomes.add("omitted");
+    const quoted = pack.includes(line);
+    expect(quoted).toBe(expected === "quoted");
+    if (quoted) {
+      expect(pack).not.toContain("Generated summary omitted");
+    } else {
+      const [, entry, headroom] = /Generated summary omitted: entry_tokens=(\d+); content_headroom_tokens=(\d+);/u.exec(pack) ?? [];
+      expect(Number(entry)).toBeGreaterThan(CONTINUITY_PACK_MAX_TOKENS);
+      expect(Number(entry)).toBeGreaterThan(Number(headroom));
+      expect(Number(headroom)).toBeLessThan(CONTINUITY_PACK_MAX_TOKENS);
+      expect(pack).not.toContain("Generated summary evidence"); expect(pack).not.toContain(retained.text.slice(0, 100));
+    }
+    outcomes.add(quoted ? "quoted" : "omitted");
   };
   for (const branch of [0, 1]) {
     const candidates = contexts.filter(c => c.branch === branch && c.probe);
     const last = candidates.slice(-2 * (protocol.probeLookupRounds + 1));
-    const retained = (await import("../../packages/conversation/dist/tool-history/continuity-payload.js")).retainContinuityText(lineage.checkpoints.filter(c => c.branch === branch).at(-1).summary);
+    const nativeSummary = lineage.checkpoints.filter(c => c.branch === branch).at(-1).summary;
+    const retained = retainContinuityText(nativeSummary);
+    expect(retained.text === nativeSummary).toBe(true);
+    const quoted = summary === "faux-short" || branch === 1 && prefixSummaryTarget !== undefined;
+    if (quoted && summary === "faux-max") expect(packTokens(retained.text)).toBeGreaterThan(12_000);
     for (const { context } of last) {
       const texts = context.messages.flatMap(m => typeof m.content === "string" ? [m.content] : (m.content ?? []).filter(p => p.type === "text").map(p => p.text));
       const pack = texts.find(text => text.startsWith("### Conversation continuity pack"));
-      expect(pack).toBeDefined(); whole(pack, retained);
+      expect(pack).toBeDefined(); whole(pack, retained, quoted ? "quoted" : "omitted");
     }
     const sourcePacks = contexts.filter(c => c.branch === branch && !c.probe).flatMap(c => c.context.messages)
       .flatMap(m => typeof m.content === "string" ? [m.content] : (m.content ?? []).filter(p => p.type === "text").map(p => p.text))
       .filter(text => text.startsWith("### Conversation continuity pack"));
-    whole(sourcePacks.at(-1), retained);
+    whole(sourcePacks.at(-1), retained, quoted ? "quoted" : "omitted");
   }
-  // Deterministic fixture: faux-max now exercises both whole quotation (the
-  // smaller maximal summary fits 16k) and whole omission (the larger does not).
-  expect([...outcomes].sort()).toEqual(summary === "faux-short" ? ["quoted"] : ["omitted", "quoted"]);
+  expect([...outcomes].sort()).toEqual(summary === "faux-short" ? ["quoted"]
+    : prefixSummaryTarget === undefined ? ["omitted"] : ["omitted", "quoted"]);
   const { e2PhaseSchedule } = await import("../lib/continuity-e2-registration.mjs");
   const { estimateE2SizingSet } = await import("../lib/continuity-e2-sizing.mjs");
   const { loadE2Catalog } = await import("../lib/continuity-e2-pricing.mjs");
@@ -360,15 +380,15 @@ it.each([["faux-short", undefined], ["faux-max", "unified"], ["faux-short", "uni
   const probeCounts = protocol.branches.flatMap(b => b.checkpoints).map((_, checkpoint) => ({ checkpoint, questions: 1, lookupRounds: protocol.probeLookupRounds }));
   const schedule = e2PhaseSchedule(protocol, [report], probeCounts);
   expect(schedule[0].budgets.filter(b => b.paidRole !== "summary").reduce((n, b) => n + b.maxRequests, 0)).toBe(8 * (protocol.probeLookupRounds + 1));
-  // A whole faux-max quotation under the 16k pack ceiling displaces pack tool
-  // evidence back into the replayed projection, so its largest probe estimate
-  // exceeds the shared fixture's 12k probe registration (about 9.6k at 8k).
-  // Register a larger probe allowance here; the 12k registration must refuse.
+  // The boundary control quotes a large summary, displacing pack tool evidence
+  // into the replayed projection. The existing 12k probe registration must
+  // refuse that actual request, while the larger registered allowance fits.
   const { normalizeE2Sizing } = await import("../lib/continuity-e2-sizing.mjs");
   const probeMaximum = Math.max(...normalizeE2Sizing(protocol, report, 0).requests.filter(r => r.paidRole === "probe").map(r => r.size.maximum));
-  const roles = summary === "faux-max" ? component.roles.map(role => role.role === "probe" ? { ...role, maxInputTokens: 48_000 } : role) : component.roles;
+  const roles = prefixSummaryTarget !== undefined
+    ? component.roles.map(role => role.role === "probe" ? { ...role, maxInputTokens: 48_000 } : role) : component.roles;
   const catalog = await loadE2Catalog();
-  if (summary === "faux-max") {
+  if (prefixSummaryTarget !== undefined) {
     expect(probeMaximum).toBeGreaterThan(12_000); expect(probeMaximum).toBeLessThanOrEqual(48_000);
     expect(() => estimateE2SizingSet({ protocol, roles: component.roles, records: [report], catalog, probeCounts, historySurface })).toThrow("E2_ESTIMATE_INVALID");
   } else expect(probeMaximum).toBeLessThanOrEqual(12_000);
