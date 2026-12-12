@@ -1,7 +1,7 @@
 import type { ThreadSummary, WebMessage } from "./types";
 import { isContextCompactionPart } from "./process-job-presentation";
 import { runningManualCompaction } from "./manual-compaction";
-import { compactionPayload, parseCompactionProgress, type AgentCompactionProgress } from "./compaction-presentation";
+import { compactionPayload, parseCompactionProgress } from "./compaction-presentation";
 import { isConversationMarker } from "./conversation-markers";
 
 interface Result {
@@ -24,48 +24,67 @@ export function manualCompactionResults(message: WebMessage): readonly Result[] 
   });
 }
 
-interface Active { readonly startedAt: string; readonly progress?: AgentCompactionProgress }
+type Active = NonNullable<ThreadSummary["compaction"]>;
 
-/** Fence equal-revision late rows and preserve the newest fact across listing/detail/switches. */
+function project(thread: ThreadSummary, compaction: Active | undefined): ThreadSummary {
+  if (thread.compaction === compaction) return thread;
+  if (compaction !== undefined) return { ...thread, compaction };
+  const { compaction: _stale, ...idle } = thread;
+  return idle;
+}
+
+/** Thread revisions don't order transient stage/clear events at equal revision.
+ * Order reads by issuance, live events by observation, and exact facts by
+ * operation and sequence. A beaten snapshot can still contribute other fields.
+ */
 export function createManualCompactionOrder() {
-  const seen = new Map<string, Active>();
+  let clock = 0;
+  const observed = new Map<string, { revision: number; stamp: number; active?: Active }>();
   const cleared = new Map<string, Active[]>();
+  const observe = (threadId: string, revision: number, stamp: number, active?: Active) => {
+    observed.delete(threadId);
+    observed.set(threadId, { revision, stamp, active });
+    if (observed.size > 512) observed.delete(observed.keys().next().value!);
+  };
   const remember = (threadId: string, value: Active) => {
     const values = cleared.get(threadId) ?? [];
     cleared.delete(threadId);
     cleared.set(threadId, [...values, value].slice(-4));
     if (cleared.size > 256) cleared.delete(cleared.keys().next().value!);
-    seen.delete(threadId);
   };
   return {
-    accept(thread: ThreadSummary): ThreadSummary {
-      const previous = seen.get(thread.id);
+    issue(): number { return ++clock; },
+    overlay(thread: ThreadSummary): ThreadSummary {
+      const previous = observed.get(thread.id);
+      return previous === undefined ? thread : project(thread, previous.active);
+    },
+    accept(thread: ThreadSummary, stamp = ++clock): ThreadSummary {
+      const previous = observed.get(thread.id), active = previous?.active;
+      if (previous && (thread.revision < previous.revision || stamp < previous.stamp)) return project(thread, active);
       if (!runningManualCompaction(thread)) {
-        if (previous !== undefined) remember(thread.id, previous);
-        return thread;
+        if (active) remember(thread.id, active);
+        observe(thread.id, thread.revision, stamp);
+        return project(thread, undefined);
       }
-      const active = thread.compaction!;
-      const progress = parseCompactionProgress(active.progress);
-      const current = previous?.startedAt === active.startedAt ? previous.progress : undefined;
-      if (cleared.get(thread.id)?.some(value => value.startedAt === active.startedAt
-        && (!progress || !value.progress || value.progress.operationId === progress.operationId))) {
-        const { compaction: _stale, ...safe } = thread;
-        return safe;
-      }
-      if (previous && Date.parse(active.startedAt) < Date.parse(previous.startedAt)) {
-        return { ...thread, compaction: { ...active, ...previous } };
-      }
-      const latest = current && (!progress || current.operationId !== progress.operationId || current.sequence >= progress.sequence) ? current : progress;
-      seen.set(thread.id, { startedAt: active.startedAt, progress: latest });
-      return active.progress === undefined && latest === undefined ? thread : { ...thread, compaction: { ...active, progress: latest } };
+      const incoming = thread.compaction!;
+      const progress = parseCompactionProgress(incoming.progress);
+      const held = active?.startedAt === incoming.startedAt ? active.progress : undefined;
+      if (cleared.get(thread.id)?.some(value => value.startedAt === incoming.startedAt
+        && (!progress || !value.progress || value.progress.operationId === progress.operationId))) return project(thread, active);
+      if (active && Date.parse(incoming.startedAt) < Date.parse(active.startedAt)) return project(thread, active);
+      const latest = held && (!progress || held.operationId !== progress.operationId || held.sequence >= progress.sequence) ? held : progress;
+      const next = latest === incoming.progress ? incoming : { ...incoming, progress: latest };
+      observe(thread.id, thread.revision, stamp, next);
+      return project(thread, next);
     },
     clear(threadId: string, resultTimestamp?: number, operationId?: string): boolean {
-      const active = seen.get(threadId);
+      const previous = observed.get(threadId), active = previous?.active;
       if (active === undefined || (resultTimestamp !== undefined && (active.progress
         ? operationId !== active.progress.operationId : resultTimestamp < Date.parse(active.startedAt)))) return false;
       remember(threadId, active);
+      observe(threadId, previous!.revision, ++clock);
       return true;
     },
-    reset(): void { seen.clear(); cleared.clear(); },
+    reset(): void { observed.clear(); cleared.clear(); },
   };
 }

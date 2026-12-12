@@ -7,6 +7,7 @@ import { WebRuntimeProvider } from "../runtime";
 import { agent, bootstrap, thread } from "../test/fixtures";
 import { createThreadPersistence } from "../thread-persistence";
 import type { MessagePart, ThreadDetail, WebMessage } from "../types";
+import { ManualCompactionMarker } from "./ManualCompactionMarker";
 import { AssistantMessage, SystemMessage, UserMessage } from "./Messages";
 import "../styles.css";
 
@@ -45,11 +46,12 @@ const marker: WebMessage = { ...inline, id: "durable-preview-marker", role: "sys
 ] };
 const persistence = createThreadPersistence();
 function Transcript() {
-  const { loadOlderMessages, hasOlderMessages } = useConsoleStore();
+  const { loadOlderMessages, hasOlderMessages, selectedThread, detail } = useConsoleStore();
   return <ThreadPrimitive.Root className="thread-root"><ThreadPrimitive.Viewport className="thread-viewport">
     <div className="message-column">
       {hasOlderMessages && <button type="button" onClick={() => void loadOlderMessages()}>Load earlier messages</button>}
       <ThreadPrimitive.Messages components={{ AssistantMessage, SystemMessage, UserMessage }} />
+      <ManualCompactionMarker thread={selectedThread} detail={detail} />
     </div>
   </ThreadPrimitive.Viewport></ThreadPrimitive.Root>;
 }
@@ -135,4 +137,38 @@ it.each(["open", "late"] as const)("retires a %s preview on same-process owner r
   expect(screen.queryByText("Previously authorized fictional text.")).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "View saved summary" }));
   expect(await screen.findByText("Retained fictional greenhouse notes.")).toBeVisible();
+});
+
+
+it("does not mistake an idle bootstrap issued before SSE for a same-revision manual settlement", async () => {
+  const idle = { ...selected, runState: { status: "idle" as const } };
+  const snapshot = bootstrap([source], [idle], idle.id);
+  vi.mocked(api.bootstrap).mockResolvedValue(snapshot);
+  vi.mocked(api.thread).mockResolvedValue({ thread: idle, messages: [{ ...inline, status: "complete", parts: [inline.parts[0]!] }] });
+  vi.mocked(api.threadIfChanged).mockImplementation(async id => api.thread(id));
+  open();
+  expect(await screen.findByText("A synthetic greenhouse plan.")).toBeVisible();
+  await waitFor(() => expect(Events.current?.url).toContain(encodeURIComponent(idle.id)));
+  await act(async () => Events.emit("ready", {}));
+  let release!: (value: typeof snapshot) => void;
+  let pending = false;
+  vi.mocked(api.bootstrap).mockImplementationOnce(async () => {
+    pending = true;
+    return await new Promise(resolve => { release = resolve; });
+  });
+  await act(async () => Events.emit("agents.changed", {}));
+  await waitFor(() => expect(pending).toBe(true));
+  const hint = (progress?: NonNullable<typeof selected.compaction>["progress"]) => ({ ...idle,
+    compaction: { status: "running" as const, trigger: "manual" as const, startedAt: at, progress } });
+  await act(async () => Events.emit("thread.changed", { thread: hint() }));
+  await act(async () => Events.emit("thread.changed", { thread: hint({ operationId, sequence: 1, stage: "prepare" }) }));
+  expect(await screen.findByText("Preparing context")).toBeVisible();
+  await act(async () => release(snapshot));
+  expect(screen.getByText("Preparing context")).toBeVisible();
+  await act(async () => Events.emit("thread.changed", { thread: hint({ operationId, sequence: 4, stage: "save" }) }));
+  expect(await screen.findByText("Saving summary")).toBeVisible();
+  await act(async () => Events.emit("thread.changed", { thread: idle }));
+  expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+  await act(async () => Events.emit("thread.changed", { thread: hint({ operationId, sequence: 4, stage: "save" }) }));
+  expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
 });
