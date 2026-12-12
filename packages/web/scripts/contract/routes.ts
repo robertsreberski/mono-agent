@@ -33,6 +33,8 @@ export const ROUTES: readonly ContractRoute[] = [
   route("POST", "/threads/:id/transcriptions", "Binary", "ApiTranscription", [200], "exact", { requiresOriginHeader: true }),
   route("GET", "/bootstrap", "NoBody", "ApiBootstrap", [200], "host", { queryType: "ApiBootstrapQuery" }),
   route("GET", "/browser/status", "NoBody", "ApiBrowserStatus"),
+  route("GET", "/browser/extension-package", "NoBody", "ApiBrowserExtensionPackage"),
+  route("GET", "/browser/extension-package/download", "NoBody", "Binary", [200], "host", { responseContentType: "application/zip" }),
   route("POST", "/browser/handoffs/:handoffId", "ApiBrowserHandoffResolution", "ApiBrowserStatus", [200], "exact"),
   route("PATCH", "/agents/:id", "ApiPatchAgent", "ApiAgent"),
   route("PUT", "/agents/:id/logo", "Binary", "ApiAgent", [200], "exact"),

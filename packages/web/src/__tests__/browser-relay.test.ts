@@ -496,6 +496,38 @@ describe("browser relay handoffs and status for the agent's tools", () => {
   });
 });
 
+describe("browser relay archive notices (D2)", () => {
+  it("tells the extension once that a conversation ended, and queues the notice while Chrome is away", async () => {
+    const h = harness();
+    const extension = h.connectExtension();
+    h.relay.threadEnded("thread-archived", "archived");
+    h.relay.threadEnded("thread-archived", "archived");
+    expect(extension.received.filter((frame) => frame.type === "session.ended")).toEqual([{ type: "session.ended", session: "thread-archived", reason: "archived" }]);
+    h.disconnectExtension();
+    h.relay.threadEnded("thread-deleted", "deleted");
+    // Restored and archived again: reported again.
+    h.relay.threadResumed("thread-archived");
+    h.relay.threadEnded("thread-archived", "archived");
+    const next = h.connectExtension();
+    expect(next.received.filter((frame) => frame.type === "session.ended")).toEqual([
+      { type: "session.ended", session: "thread-deleted", reason: "deleted" },
+      { type: "session.ended", session: "thread-archived", reason: "archived" },
+    ]);
+  });
+
+  it("revokes the ended conversation's capabilities", async () => {
+    const h = harness();
+    h.connectExtension();
+    const scope = { sourceId: "agent-one", threadId: "thread-a", turnId: "turn-a" };
+    h.live.add("turn-a");
+    const minted = h.relay.mint(scope);
+    expect(minted.status).toBe("connected");
+    h.live.delete("turn-a");
+    h.relay.threadEnded("thread-a", "archived");
+    expect(h.relay.acceptsCapability((minted as { capability: string }).capability)).toBe(false);
+  });
+});
+
 describe("extension frame parsing", () => {
   it("accepts the v1 vocabulary strictly and ignores unknown frame types", () => {
     expect(parseExtensionFrame(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "1.0.0" } })))

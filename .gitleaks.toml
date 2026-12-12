@@ -41,10 +41,10 @@ regexes = [
 ]
 
 [[allowlists]]
-description = "Public (non-secret) Chrome extension manifest key that pins the extension id"
+description = "Public (non-secret) Chrome extension manifest key that pins the extension id (source, compiled module, built manifest)"
 condition = "AND"
 paths = [
-  '''(?:^|/)packages/web/(?:src|dist)/browser-extension\.(?:ts|js|d\.ts)$''',
+  '''(?:^|/)packages/web/(?:(?:src|dist)/browser-extension\.(?:ts|js|d\.ts)|extension/dist/manifest\.json)$''',
 ]
 regexTarget = "secret"
 regexes = [

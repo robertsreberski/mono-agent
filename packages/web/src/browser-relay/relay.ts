@@ -59,6 +59,7 @@ export const BROWSER_HANDOFF_TIMEOUT_MS = 10 * 60_000;
 const MAX_HANDOFF_REASON = 500;
 const MAX_CAPABILITIES = 256;
 const MAX_SESSIONS = 64;
+const MAX_ENDED_NOTICES = 256;
 /** WebSocket close codes in the private 4000-4999 range. */
 export const BROWSER_CLOSE_REVOKED = 4403;
 export const BROWSER_CLOSE_REPLACED = 4409;
@@ -78,6 +79,10 @@ export class BrowserRelay {
   private statusTimer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
   private seen = false;
+  /** Archived or deleted conversations the extension has not heard about yet (D2). */
+  private readonly endedUnsent = new Map<string, "archived" | "deleted">();
+  /** Conversations already reported ended, so repeated thread events send nothing. */
+  private readonly endedSent = new Set<string>();
 
   constructor(options: BrowserRelayOptions) {
     this.options = options;
@@ -106,6 +111,11 @@ export class BrowserRelay {
     for (const session of this.sessions.values()) session.attachExtension(port);
     // A restarted service worker restores the banners of requests still waiting.
     for (const handoff of this.handoffs.values()) port.send(handoffFrame(handoff));
+    for (const [threadId, reason] of this.endedUnsent) {
+      port.send({ type: "session.ended", session: threadId, reason });
+      this.endedSent.add(threadId);
+    }
+    this.endedUnsent.clear();
     this.changed();
     let closed = false;
     return {
@@ -180,6 +190,31 @@ export class BrowserRelay {
         this.revoke(capability);
       }
     }
+  }
+
+  /**
+   * D2: the conversation was archived or deleted. Its capabilities end, and
+   * the extension greys the group and keeps its tabs. Reported once; a
+   * conversation that is restored can end again later.
+   */
+  threadEnded(threadId: string, reason: "archived" | "deleted"): void {
+    this.revalidate(threadId);
+    if (this.endedSent.has(threadId)) return;
+    const extension = this.extension;
+    if (extension === undefined) {
+      this.endedUnsent.set(threadId, reason);
+      while (this.endedUnsent.size > MAX_ENDED_NOTICES) this.endedUnsent.delete(this.endedUnsent.keys().next().value!);
+      return;
+    }
+    extension.link.send({ type: "session.ended", session: threadId, reason });
+    this.endedSent.add(threadId);
+    while (this.endedSent.size > MAX_ENDED_NOTICES) this.endedSent.delete(this.endedSent.keys().next().value!);
+  }
+
+  /** The conversation is live again (restored from the archive). */
+  threadResumed(threadId: string): void {
+    this.endedSent.delete(threadId);
+    this.endedUnsent.delete(threadId);
   }
 
   /** Whether an upgrade presenting this capability may proceed; a stale one is revoked on the spot. */

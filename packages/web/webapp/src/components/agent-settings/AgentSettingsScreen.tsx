@@ -12,6 +12,7 @@ import { useConsoleStore } from "../../console-store";
 import { clearSettingsDraftIfEqual, hasSettingsDraft, useSettingsDraft } from "../../settings-drafts";
 import type { SettingsLeaf } from "../../mobile-history";
 import { BrowserDataSection, BrowserNotificationsSection } from "../settings/BrowserSettingsSections";
+import { ChromeExtensionSection } from "../settings/ChromeExtensionSection";
 import { SettingsAgentPicker } from "../settings/SettingsAgentPicker";
 import { Icon } from "../Icon";
 import { runningCountFor } from "../running-count";
@@ -61,6 +62,7 @@ const leaves = {
   agent: { scope: "Agent", title: "Restart & status", summary: "Restart this agent and review its latest operation." },
   "agent-about": { scope: "Agent", title: "About this agent", summary: "The agent logo, running build, source and supported features." },
   console: { scope: "Console", title: "Appearance", summary: null },
+  "chrome-extension": { scope: "Console", title: "Chrome extension", summary: "Use this console from Chrome’s side panel, and let agents work in your Chrome." },
   updates: { scope: "Console", title: "Updates", summary: "Check for updates and manage the builds running on this host." },
   "console-about": { scope: "Console", title: "About this console", summary: "The build serving this console across all agents." },
   "browser-data": { scope: "This browser", title: "Data & cache", summary: "Choose how much this browser loads and keeps. Applies to this device only." },
@@ -68,7 +70,7 @@ const leaves = {
 } as const satisfies Record<SettingsLeaf, { scope: Scope; title: string; summary: string | null }>;
 const agentItems = ["new-conversations", "providers", "usage"] as const;
 const advancedItems = ["capabilities", "agent", "agent-about"] as const;
-const consoleItems = ["console", "updates", "console-about"] as const;
+const consoleItems = ["console", "chrome-extension", "updates", "console-about"] as const;
 const browserItems = ["browser-data", "browser-notifications"] as const;
 const firstLeaf = { Agent: "new-conversations", Console: "console", "This browser": "browser-data" } as const;
 const nonAgentNotes = { Console: "Shared by all agents", "This browser": "This device only" } as const;
@@ -400,6 +402,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
             <AgentLogoSettings key={agent.sourceId} agent={agent} />
           </>}
           {section === "console" && <div className="console-appearance appearance-pane"><ConsoleAppearanceFields draft={appearance} embedded /></div>}
+          {section === "chrome-extension" && <ChromeExtensionSection />}
           {section === "updates" && <HostUpdatesScreen layout={layout} onClose={onClose} embedded />}
           {section === "console-about" && <><div className="settings-group"><BuildRow label="Console build" build={consoleBuild} /></div><button type="button" className="settings-button" onClick={() => navigate("updates")}>View updates</button></>}
           {section === "browser-data" && <BrowserDataSection />}

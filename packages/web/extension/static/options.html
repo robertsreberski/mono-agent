@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mono-agent for Chrome settings</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<form id="settings" novalidate>
+  <h1>mono-agent for Chrome</h1>
+  <label for="console-url">Console URL
+    <span class="hint">The web console on this computer. Default: http://localhost:5050</span>
+  </label>
+  <input id="console-url" name="consoleUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" required>
+  <p id="url-warning" class="warning" hidden>Use http://localhost, http://127.0.0.1 or an https URL: the console's microphone and offline features need a secure address, and only a console on this computer accepts Chrome's connection.</p>
+  <div class="actions">
+    <button type="submit" class="primary">Save</button>
+    <button type="button" id="reconnect">Reconnect</button>
+  </div>
+  <p id="status" role="status" aria-live="polite"></p>
+</form>
+<script type="module" src="options.js"></script>
+</body>
+</html>

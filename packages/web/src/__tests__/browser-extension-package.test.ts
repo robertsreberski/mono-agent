@@ -1,0 +1,138 @@
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { buildExtension, EXTENSION_PERMISSIONS } from "../../extension/build.mjs";
+import { CHROME_EXTENSION_ID, CHROME_EXTENSION_MANIFEST_KEY, chromeExtensionIdFromManifestKey } from "../browser-extension.js";
+import { describeExtensionPackage, extensionPackageZip, zipArchive } from "../browser-extension-package.js";
+import { startWebServer, type WebServerHandle } from "../server.js";
+import { temporaryRoot } from "./helpers.js";
+
+const roots: string[] = [];
+const servers: WebServerHandle[] = [];
+afterEach(async () => {
+  for (const server of servers.splice(0)) await server.stop();
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+async function built(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "mono-agent-extension-build-"));
+  roots.push(root);
+  await buildExtension({ manifestKey: CHROME_EXTENSION_MANIFEST_KEY, version: "0.30.1", outDir: join(root, "dist") });
+  return join(root, "dist");
+}
+
+/** Entry names and inflated contents of a zip, read from its central directory. */
+function unzip(zip: Buffer): Map<string, Buffer> {
+  const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  const files = new Map<string, Buffer>();
+  let offset = zip.readUInt32LE(end + 16);
+  for (let index = 0; index < zip.readUInt16LE(end + 10); index += 1) {
+    const method = zip.readUInt16LE(offset + 10);
+    const size = zip.readUInt32LE(offset + 20);
+    const nameLength = zip.readUInt16LE(offset + 28);
+    const local = zip.readUInt32LE(offset + 42);
+    const name = zip.subarray(offset + 46, offset + 46 + nameLength).toString("utf8");
+    const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+    const body = zip.subarray(start, start + size);
+    files.set(name, method === 8 ? inflateRawSync(body) : Buffer.from(body));
+    offset += 46 + nameLength + zip.readUInt16LE(offset + 30) + zip.readUInt16LE(offset + 32);
+  }
+  return files;
+}
+
+describe("the mono-agent for Chrome build", () => {
+  it("writes the pinned key, so Chrome gives the unpacked extension the id the console trusts", async () => {
+    const dir = await built();
+    const manifest = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8")) as Record<string, unknown>;
+    expect(chromeExtensionIdFromManifestKey(manifest.key as string)).toBe(CHROME_EXTENSION_ID);
+    expect(manifest).toMatchObject({
+      manifest_version: 3, version: "0.30.1", minimum_chrome_version: "125",
+      permissions: ["alarms", "debugger", "scripting", "sidePanel", "storage", "tabGroups", "tabs"],
+      host_permissions: ["<all_urls>"],
+      background: { service_worker: "background.js", type: "module" },
+      side_panel: { default_path: "sidepanel.html" },
+      options_ui: { page: "options.html", open_in_tab: true },
+      content_scripts: [{ matches: ["http://*/*", "https://*/*"], js: ["content.js"], run_at: "document_idle", all_frames: false }],
+    });
+    expect(manifest.permissions).toEqual([...EXTENSION_PERMISSIONS]);
+    expect((await readdir(dir)).sort()).toEqual(["background.js", "content.js", "icon.png", "manifest.json", "options.html", "options.js", "panel.css", "sidepanel.html", "sidepanel.js"]);
+    // The content script is a classic script; the worker and pages are modules.
+    expect(await readFile(join(dir, "content.js"), "utf8")).not.toMatch(/^\s*(?:import|export)\s/mu);
+    const panel = await readFile(join(dir, "sidepanel.html"), "utf8");
+    expect(panel).toContain('allow="microphone; clipboard-read; clipboard-write"');
+  });
+
+  it("is deterministic", async () => {
+    const first = await built();
+    const second = await built();
+    for (const name of await readdir(first)) expect(await readFile(join(second, name)), name).toEqual(await readFile(join(first, name)));
+    expect((await extensionPackageZip(first))?.zip).toEqual((await extensionPackageZip(second))?.zip);
+  });
+});
+
+describe("serving the build (D1)", () => {
+  it("describes and zips a valid build, and offers nothing for a missing or foreign one", async () => {
+    const dir = await built();
+    expect(await describeExtensionPackage(dir)).toEqual({ id: CHROME_EXTENSION_ID, available: true, version: "0.30.1", directory: dir });
+    const zip = await extensionPackageZip(dir);
+    const files = unzip(zip!.zip);
+    expect([...files.keys()].every((name) => name.startsWith("mono-agent-for-chrome/"))).toBe(true);
+    expect(files.get("mono-agent-for-chrome/background.js")).toEqual(await readFile(join(dir, "background.js")));
+    expect(JSON.parse(files.get("mono-agent-for-chrome/manifest.json")!.toString("utf8")).key).toBe(CHROME_EXTENSION_MANIFEST_KEY);
+
+    const missing = join(dir, "..", "nothing-here");
+    expect(await describeExtensionPackage(missing)).toEqual({ id: CHROME_EXTENSION_ID, available: false, version: null, directory: null });
+    expect(await extensionPackageZip(missing)).toBeUndefined();
+    const manifest = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8")) as Record<string, unknown>;
+    await writeFile(join(dir, "manifest.json"), JSON.stringify({ ...manifest, key: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAexample" }));
+    expect((await describeExtensionPackage(dir)).available).toBe(false);
+  });
+
+  it("writes stored and deflated entries a zip reader can read", () => {
+    const files = unzip(zipArchive([
+      { name: "a/tiny.txt", data: Buffer.from("x") },
+      { name: "a/repeat.txt", data: Buffer.from("example ".repeat(500)) },
+    ]));
+    expect(files.get("a/tiny.txt")?.toString()).toBe("x");
+    expect(files.get("a/repeat.txt")?.toString()).toBe("example ".repeat(500));
+  });
+
+  it("serves the package description and the download from the console", async () => {
+    const dir = await built();
+    const root = await temporaryRoot("mono-agent-extension-serve-");
+    roots.push(root);
+    const handle = await startWebServer({
+      host: "127.0.0.1", port: 0, stateDir: join(root, "state"), staticDir: root, extensionDir: dir,
+      discoveryIntervalMs: 0, purgeIntervalMs: 0, discoverImpl: async () => [],
+    });
+    servers.push(handle);
+    const base = `http://127.0.0.1:${String(handle.port)}`;
+    const info = await fetch(`${base}/api/v1/browser/extension-package`);
+    expect(info.status).toBe(200);
+    expect(await info.json()).toEqual({ id: CHROME_EXTENSION_ID, available: true, version: "0.30.1", directory: dir });
+    const download = await fetch(`${base}/api/v1/browser/extension-package/download`);
+    expect(download.status).toBe(200);
+    expect(download.headers.get("content-type")).toBe("application/zip");
+    expect(download.headers.get("content-disposition")).toBe('attachment; filename="mono-agent-for-chrome-0.30.1.zip"');
+    expect(unzip(Buffer.from(await download.arrayBuffer())).has("mono-agent-for-chrome/manifest.json")).toBe(true);
+  });
+
+  it("answers 404 for the download when the console has no build", async () => {
+    const root = await temporaryRoot("mono-agent-extension-missing-");
+    roots.push(root);
+    const handle = await startWebServer({
+      host: "127.0.0.1", port: 0, stateDir: join(root, "state"), staticDir: root, extensionDir: join(root, "none"),
+      discoveryIntervalMs: 0, purgeIntervalMs: 0, discoverImpl: async () => [],
+    });
+    servers.push(handle);
+    const base = `http://127.0.0.1:${String(handle.port)}`;
+    expect(await (await fetch(`${base}/api/v1/browser/extension-package`)).json()).toMatchObject({ available: false });
+    const download = await fetch(`${base}/api/v1/browser/extension-package/download`);
+    expect(download.status).toBe(404);
+    expect(await download.json()).toMatchObject({ error: { code: "browser_extension_unavailable" } });
+  });
+});

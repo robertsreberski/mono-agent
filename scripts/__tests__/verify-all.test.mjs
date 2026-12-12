@@ -290,6 +290,27 @@ describe("verify-all", () => {
       ],
     });
 
+    expect(workflow.jobs["extension-browser"]).toEqual({
+      name: "Extension browser",
+      "runs-on": "ubuntu-latest",
+      "timeout-minutes": 30,
+      steps: [
+        { name: "Checkout", uses: "actions/checkout@v4" },
+        { name: "Setup Node", uses: "actions/setup-node@v4", with: { "node-version-file": ".nvmrc" } },
+        { name: "Install pinned pnpm", run: "npm install --global pnpm@11.18.0" },
+        { name: "Install dependencies", run: "pnpm install --frozen-lockfile" },
+        { name: "Build the console, its shell and the extension", run: 'pnpm --filter "@mono-agent/web..." run build' },
+        { name: "Install Chromium", uses: "./.github/actions/install-chromium", with: { directory: "packages/web/webapp" } },
+        { name: "Install agent-browser", run: "npm install --global agent-browser@0.33.1" },
+        {
+          name: "Test the extension and the side panel in Chromium",
+          "working-directory": "packages/web/webapp",
+          env: { VITE_CHROME_EXTENSION_E2E: "1", VITE_EXTENSION_EMBED_SERVER: "1" },
+          run: "pnpm run test:browser src/ChromeExtension.browser.test.tsx src/ExtensionEmbed.browser.test.tsx",
+        },
+      ],
+    });
+
     expect(releaseDryRun.name).toBe("Release dry run");
     expect(releaseDryRun.if).toBe("github.event_name == 'pull_request'");
     expect(releaseDryRun).not.toHaveProperty("needs");
@@ -305,7 +326,7 @@ describe("verify-all", () => {
 
     expect(verdict.name).toBe("Required verdict");
     expect(verdict.if).toBe("always()");
-    expect(verdict.needs).toEqual(["verify", "checks-and-packaging", "macos-launcher", "website", "marketing", "webapp-browser", "release-dry-run"]);
+    expect(verdict.needs).toEqual(["verify", "checks-and-packaging", "macos-launcher", "website", "marketing", "webapp-browser", "extension-browser", "release-dry-run"]);
     expect(verdict).not.toHaveProperty("continue-on-error");
     expect(verdict.steps).toHaveLength(1);
     expect(Object.keys(verdict.steps[0]).sort()).toEqual(["env", "name", "run"]);
@@ -451,6 +472,7 @@ describe("verify-all", () => {
       WEBSITE_RESULT: "${{ needs.website.result }}",
       MARKETING_RESULT: "${{ needs.marketing.result }}",
       WEBAPP_BROWSER_RESULT: "${{ needs.webapp-browser.result }}",
+      EXTENSION_BROWSER_RESULT: "${{ needs.extension-browser.result }}",
       RELEASE_DRY_RUN_RESULT: "${{ needs.release-dry-run.result }}",
     });
     const green = Object.fromEntries(Object.keys(step.env).map((key) => [key, "success"]));
@@ -1187,7 +1209,7 @@ function parseCiVerifyJob(source) {
   const jobFields = readYamlMap(jobs, "ci.yml jobs");
   assertExactMapFields(
     jobFields,
-    ["verify", "checks-and-packaging", "macos-launcher", "website", "marketing", "webapp-browser", "release-dry-run", "verdict"],
+    ["verify", "checks-and-packaging", "macos-launcher", "website", "marketing", "webapp-browser", "extension-browser", "release-dry-run", "verdict"],
     "CI workflow jobs",
   );
 
@@ -1195,6 +1217,7 @@ function parseCiVerifyJob(source) {
   requireYamlMap(jobFields.get("website"), "ci.yml website job");
   requireYamlMap(jobFields.get("marketing"), "ci.yml marketing job");
   requireYamlMap(jobFields.get("webapp-browser"), "ci.yml webapp-browser job");
+  requireYamlMap(jobFields.get("extension-browser"), "ci.yml extension-browser job");
   requireYamlMap(jobFields.get("release-dry-run"), "ci.yml release-dry-run job");
   requireYamlMap(jobFields.get("verdict"), "ci.yml verdict job");
 

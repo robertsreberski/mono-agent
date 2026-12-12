@@ -1,4 +1,4 @@
-export const SETTINGS_SECTIONS = ["usage", "updates", "console", "new-conversations", "providers", "capabilities", "agent", "browser-data", "browser-notifications"] as const;
+export const SETTINGS_SECTIONS = ["usage", "updates", "console", "chrome-extension", "new-conversations", "providers", "capabilities", "agent", "browser-data", "browser-notifications"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export type SettingsLeaf = SettingsSection | "agent-about" | "console-about";
 export function isSettingsSection(value: unknown): value is SettingsSection {

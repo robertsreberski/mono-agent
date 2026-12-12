@@ -386,3 +386,11 @@ h1.settings-directory-title { outline: 0; }
 @media (pointer: coarse), (hover: none) {
   .settings-logo-actions { row-gap: calc(var(--settings-hit-height) - var(--settings-chip-height) + 2px); }
 }
+
+/* Settings → Console → Chrome extension */
+.settings-page .chrome-extension-connection.is-connected { color: var(--success, #1e8e3e); }
+.settings-page .chrome-extension-folder { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); overflow-wrap: anywhere; }
+.settings-page .chrome-extension-id { overflow-wrap: anywhere; }
+.settings-page .chrome-extension-install { margin-top: 16px; }
+.settings-page .chrome-extension-steps { margin: 6px 0 10px; padding-left: 20px; display: grid; gap: 6px; line-height: 1.45; }
+.settings-page .chrome-extension-steps code, .settings-page .chrome-extension-group code { font-size: 0.92em; overflow-wrap: anywhere; }

@@ -277,4 +277,26 @@ describe("browser relay over the console's real sockets", () => {
     // A new turn while Chrome is away gets no endpoint at all.
     expect(await mint(handle, { sourceId: "agent-one", ...turn })).toMatchObject({ status: "unavailable" });
   });
+
+  it("tells the extension when a conversation is archived or deleted (D2)", async () => {
+    const { baseUrl, finishTurn } = await start();
+    const { frames } = await connectExtension(baseUrl);
+    await waitFor(async () => ((await (await fetch(`${baseUrl}/api/v1/browser/status`)).json()) as WebBrowserStatus).connected);
+    const turn = await startTurn(baseUrl);
+    finishTurn();
+    await waitFor(async () => ((await (await fetch(`${baseUrl}/api/v1/threads/${turn.threadId}`)).json()) as { thread: { runState: { status: string } } }).thread.runState.status !== "running");
+    const patch = (archived: boolean) => fetch(`${baseUrl}/api/v1/threads/${turn.threadId}`, {
+      method: "PATCH", headers: { "content-type": "application/json", origin: baseUrl }, body: JSON.stringify({ archived }),
+    });
+    expect((await patch(true)).status).toBe(200);
+    await waitFor(async () => frames.some((frame) => frame.type === "session.ended"));
+    expect(frames.filter((frame) => frame.type === "session.ended")).toEqual([{ type: "session.ended", session: turn.threadId, reason: "archived" }]);
+    expect((await patch(false)).status).toBe(200);
+    expect((await patch(true)).status).toBe(200);
+    await waitFor(async () => frames.filter((frame) => frame.type === "session.ended").length === 2);
+    // Deleting an archived conversation adds nothing: its group is already grey.
+    expect((await fetch(`${baseUrl}/api/v1/threads/${turn.threadId}`, { method: "DELETE", headers: { origin: baseUrl } })).status).toBe(204);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(frames.filter((frame) => frame.type === "session.ended").map((frame) => (frame as { reason: string }).reason)).toEqual(["archived", "archived"]);
+  });
 });

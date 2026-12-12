@@ -1,0 +1,625 @@
+/// <reference types="@vitest/browser/providers/playwright" />
+
+import { strict as assert } from "node:assert";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer, type Server } from "node:http";
+import { createServer as createNetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
+import type { BrowserContext, Page, Worker } from "playwright";
+import type { BrowserCommand } from "vitest/node";
+import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "../../src/browser-extension.js";
+
+/**
+ * "mono-agent for Chrome" end to end: the BUILT extension (packages/web
+ * extension/dist) loaded unpacked into headless Chromium with a throwaway
+ * profile, the built console server and shell, a fictional agent behind a
+ * fake operator endpoint, and an agent driver on the relay's real endpoint:
+ * the unchanged agent-browser CLI when one is installed (AGENT_BROWSER_BIN or
+ * PATH), else a small scripted CDP client that speaks the same sequence.
+ *
+ * `chrome.sidePanel.open()` needs a user gesture, so the side panel document
+ * is opened as an extension tab: same origin, same document, same iframe.
+ * Group edits that a user makes by dragging are made with `chrome.tabs.group`
+ * from the extension's worker, which fires the same events.
+ */
+
+const ID = CHROME_EXTENSION_ID;
+
+// The callbacks passed to `worker.evaluate` run in the extension's service worker.
+// Page callbacks run in the page; this config is type-checked without the DOM.
+/* eslint-disable @typescript-eslint/no-explicit-any */
+declare const chrome: any;
+declare const document: any;
+declare const window: any;
+/* eslint-enable @typescript-eslint/no-explicit-any */
+interface ChromeGroup { readonly id: number; readonly title?: string; readonly color: string }
+interface ChromeTab { readonly id?: number; readonly url?: string }
+
+async function freePort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const probe = createNetServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      probe.close(() => typeof address === "object" && address !== null ? resolve(address.port) : reject(new Error("no port")));
+    });
+  });
+}
+
+async function until<T>(label: string, read: () => Promise<T | undefined | false>, timeoutMs = 15_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const value = await read();
+      if (value !== undefined && value !== false) return value;
+    } catch (error) {
+      last = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Timed out waiting for ${label}${last === undefined ? "" : `: ${String(last)}`}`);
+}
+
+/** Fixture "dev server" pages (fictional content). */
+function fixtureSite(): Server {
+  return createHttpServer((req, res) => {
+    const path = (req.url ?? "/").split("?")[0]!;
+    const name = path.replace(/\W/gu, "") || "root";
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(`<!doctype html><html><head><title>Example shop · ${name}</title>
+<style>body{font:16px system-ui,sans-serif;margin:0;background:#f7f7f5;color:#222}main{max-width:720px;margin:48px auto;padding:32px;background:#fff;border-radius:12px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+label{display:block;margin:16px 0 6px;font-weight:600}input{font:inherit;padding:8px 10px;width:320px;border:1px solid #bbb;border-radius:6px}
+button{font:inherit;margin-top:16px;padding:9px 18px;border:0;border-radius:8px;background:#2f6f4f;color:#fff}.note{background:#555}</style></head>
+<body><main><h1>Checkout · ${name}</h1><p>Two example plans for a fictional shop. Nothing here is real.</p>
+<label for="name">Name on order</label><input id="name" autocomplete="off">
+<div><button id="go" onclick="document.title = 'clicked ' + document.getElementById('name').value">Save changes</button>
+<button id="note" class="note" data-testid="order-note" onclick="this.dataset.clicks = String(Number(this.dataset.clicks || 0) + 1)">Add a note</button></div>
+<p><a id="help" href="/help" target="_blank">Shipping help</a></p>
+</main></body></html>`);
+  });
+}
+
+interface AgentResult { readonly ok: boolean; readonly data: unknown; readonly error: string }
+
+interface AgentDriver {
+  readonly kind: "agent-browser" | "cdp-script";
+  run(command: string[]): Promise<AgentResult>;
+  close(): Promise<void>;
+}
+
+function findAgentBrowser(): string | undefined {
+  const configured = process.env.AGENT_BROWSER_BIN;
+  if (configured !== undefined && configured.length > 0) return configured;
+  for (const directory of (process.env.PATH ?? "").split(":")) {
+    if (directory.length > 0 && existsSync(join(directory, "agent-browser"))) return join(directory, "agent-browser");
+  }
+  return undefined;
+}
+
+/** The unchanged agent-browser CLI, routed by environment alone (as PR C injects it). */
+async function agentBrowserDriver(binary: string, root: string, endpoint: string, session: string): Promise<AgentDriver> {
+  const home = join(root, "agent-browser-home");
+  await mkdir(home, { recursive: true });
+  // agent-browser's Unix socket path must stay under 104 bytes.
+  const socketDir = await mkdtemp(join(existsSync("/tmp") ? "/tmp" : tmpdir(), "abx-"));
+  const env = {
+    PATH: process.env.PATH ?? "", HOME: home, AGENT_BROWSER_SOCKET_DIR: socketDir, AGENT_BROWSER_AUTO_CONNECT: "false",
+    AGENT_BROWSER_RESTORE_SAVE: "never", AGENT_BROWSER_AUTOSAVE_INTERVAL_MS: "0", AGENT_BROWSER_IDLE_TIMEOUT_MS: "120000", NO_COLOR: "1",
+    AGENT_BROWSER_CDP: endpoint, AGENT_BROWSER_SESSION: session,
+  };
+  const run = (command: string[]): Promise<AgentResult> => new Promise((resolve) => {
+    execFile(binary, ["--namespace", "extsmoke", "--json", ...command], { timeout: 60_000, env }, (_error, stdout, stderr) => {
+      try {
+        const json = JSON.parse(String(stdout).trim().split("\n").at(-1) ?? "") as { success: boolean; data: unknown; error: string | null };
+        resolve({ ok: json.success, data: json.data, error: json.error ?? "" });
+      } catch {
+        resolve({ ok: false, data: null, error: `${String(stdout)}${String(stderr)}`.slice(0, 2_000) });
+      }
+    });
+  });
+  return {
+    kind: "agent-browser",
+    run: async (command) => {
+      // Normalize the few commands the test uses to agent-browser's spelling.
+      const [verb, ...rest] = command;
+      const mapped = verb === "title" ? ["get", "title"] : verb === "url" ? ["get", "url"] : verb === "tabs" ? ["tab", "list"] : command;
+      const result = await run(mapped.length === 0 ? [verb!, ...rest] : mapped);
+      return result;
+    },
+    close: async () => {
+      await run(["close", "--all"]).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await rm(socketDir, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * Without agent-browser: the same CDP sequence agent-browser sends (spike
+ * 02a), so CI exercises the relay and the extension end to end anyway.
+ */
+async function cdpScriptDriver(endpoint: string): Promise<AgentDriver> {
+  let socket: WebSocket | undefined;
+  let nextId = 1;
+  const pending = new Map<number, (message: { result?: Record<string, unknown>; error?: { message: string } }) => void>();
+  let page: string | undefined;
+  let tabs: Array<{ targetId: string; url: string }> = [];
+  const connect = async (): Promise<WebSocket> => {
+    if (socket !== undefined && socket.readyState === WebSocket.OPEN) return socket;
+    const opened = new WebSocket(endpoint);
+    opened.addEventListener("message", (event) => {
+      const message = JSON.parse(String(event.data)) as { id?: number; method?: string; params?: Record<string, unknown> };
+      if (message.id !== undefined) pending.get(message.id)?.(message as never);
+    });
+    await new Promise<void>((resolve, reject) => {
+      opened.addEventListener("open", () => resolve(), { once: true });
+      opened.addEventListener("error", () => reject(new Error("CDP connect failed")), { once: true });
+    });
+    socket = opened;
+    page = undefined;
+    await send("Target.setDiscoverTargets", { discover: true });
+    const listed = await send("Target.getTargets");
+    tabs = ((listed.targetInfos ?? []) as Array<{ targetId: string; url: string }>);
+    if (tabs[0] !== undefined) await attach(tabs[0].targetId);
+    return opened;
+  };
+  const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<Record<string, unknown>> => new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, (message) => {
+      pending.delete(id);
+      if (message.error !== undefined) reject(new Error(message.error.message));
+      else resolve(message.result ?? {});
+    });
+    socket!.send(JSON.stringify({ id, method, params, ...(sessionId === undefined ? {} : { sessionId }) }));
+  });
+  const attach = async (targetId: string): Promise<void> => {
+    const attached = await send("Target.attachToTarget", { targetId, flatten: true });
+    page = String(attached.sessionId);
+    for (const method of ["Page.enable", "Runtime.enable"]) await send(method, {}, page);
+  };
+  const evaluate = async (expression: string): Promise<unknown> =>
+    ((await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, page)).result as { value?: unknown } | undefined)?.value;
+  const center = async (selector: string): Promise<{ x: number; y: number }> => await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`) as { x: number; y: number };
+  const run = async (command: string[]): Promise<AgentResult> => {
+    try {
+      await connect();
+      await send("Browser.getVersion");
+      const [verb, ...rest] = command;
+      switch (verb) {
+        case "open": {
+          if (page === undefined) {
+            const created = await send("Target.createTarget", { url: "about:blank" });
+            await attach(String(created.targetId));
+          }
+          await send("Page.navigate", { url: rest[0] }, page);
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          return { ok: true, data: { title: await evaluate("document.title") }, error: "" };
+        }
+        case "fill": {
+          await evaluate(`document.querySelector(${JSON.stringify(rest[0])}).focus()`);
+          await send("Input.insertText", { text: rest[1] }, page);
+          return { ok: true, data: {}, error: "" };
+        }
+        case "click": {
+          const point = await center(rest[0]!);
+          for (const type of ["mousePressed", "mouseReleased"]) {
+            await send("Input.dispatchMouseEvent", { type, x: point.x, y: point.y, button: "left", clickCount: 1 }, page);
+          }
+          return { ok: true, data: {}, error: "" };
+        }
+        case "title":
+          return { ok: true, data: { title: await evaluate("document.title") }, error: "" };
+        case "url":
+          return { ok: true, data: { url: await evaluate("location.href") }, error: "" };
+        case "tabs": {
+          const listed = await send("Target.getTargets");
+          tabs = (listed.targetInfos ?? []) as Array<{ targetId: string; url: string }>;
+          return { ok: true, data: { tabs: tabs.map((tab, index) => ({ url: tab.url, active: index === 0 })) }, error: "" };
+        }
+        default:
+          return { ok: false, data: null, error: `unsupported ${String(verb)}` };
+      }
+    } catch (error) {
+      // agent-browser reconnects on a refused liveness probe; so does this client.
+      if (String(error).includes("Shared Chrome tabs changed")) {
+        socket?.close();
+        socket = undefined;
+        return await run(command);
+      }
+      return { ok: false, data: null, error: String(error instanceof Error ? error.message : error) };
+    }
+  };
+  return { kind: "cdp-script", run, close: async () => { socket?.close(); } };
+}
+
+/** The content script's state, read in its isolated world over CDP. */
+async function contentState(page: Page): Promise<{ overlay: { owned: boolean; driver: string | null }; shown: string[]; reported: number } | null> {
+  const session = await page.context().newCDPSession(page);
+  try {
+    const contexts: Array<{ id: number; name: string; auxData?: { type?: string } }> = [];
+    session.on("Runtime.executionContextCreated", (event: { context: { id: number; name: string; auxData?: { type?: string } } }) => { contexts.push(event.context); });
+    await session.send("Runtime.enable");
+    const isolated = contexts.find((item) => item.auxData?.type === "isolated" && item.name === "mono-agent for Chrome");
+    if (isolated === undefined) return null;
+    const evaluated = await session.send("Runtime.evaluate", { expression: "JSON.stringify(window.__monoAgentContent?.state() ?? null)", contextId: isolated.id, returnByValue: true });
+    return JSON.parse(String((evaluated as { result: { value?: string } }).result.value ?? "null"));
+  } finally {
+    await session.detach().catch(() => undefined);
+  }
+}
+
+/** Click a button inside the closed overlay: find the overlay's hit box with elementFromPoint, then click at a fixed offset from its edge. */
+async function clickOverlay(page: Page, where: "pill" | "banner", fromRight: number): Promise<void> {
+  const box = await page.evaluate(([area]) => {
+    const host = document.querySelector("mono-agent-overlay");
+    if (host === null) return null;
+    const ys = area === "pill"
+      ? Array.from({ length: 60 }, (_, index) => window.innerHeight - 4 - index)
+      : Array.from({ length: 120 }, (_, index) => 4 + index);
+    const centerX = window.innerWidth / 2;
+    const hitYs = ys.filter((y) => document.elementFromPoint(centerX, y) === host);
+    if (hitYs.length === 0) return null;
+    const y = (Math.min(...hitYs) + Math.max(...hitYs)) / 2;
+    const xs = Array.from({ length: Math.floor(window.innerWidth / 2) }, (_, index) => index * 2).filter((x) => document.elementFromPoint(x, y) === host);
+    return { y, right: Math.max(...xs) };
+  }, [where] as const);
+  if (box === null) throw new Error(`No overlay ${where} on ${page.url()}`);
+  await page.mouse.click(box.right - fromRight, box.y);
+}
+
+/** Files in a zip (central directory walk), inflating the entries asked for. */
+function unzip(zip: Buffer, wanted: readonly string[]): { names: string[]; files: Record<string, Buffer> } {
+  const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  const count = zip.readUInt16LE(end + 10);
+  let offset = zip.readUInt32LE(end + 16);
+  const names: string[] = [];
+  const files: Record<string, Buffer> = {};
+  for (let index = 0; index < count; index += 1) {
+    const method = zip.readUInt16LE(offset + 10);
+    const size = zip.readUInt32LE(offset + 20);
+    const nameLength = zip.readUInt16LE(offset + 28);
+    const extra = zip.readUInt16LE(offset + 30);
+    const comment = zip.readUInt16LE(offset + 32);
+    const local = zip.readUInt32LE(offset + 42);
+    const name = zip.subarray(offset + 46, offset + 46 + nameLength).toString("utf8");
+    names.push(name);
+    if (wanted.includes(name)) {
+      const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+      const body = zip.subarray(start, start + size);
+      files[name] = method === 8 ? inflateRawSync(body) : body;
+    }
+    offset += 46 + nameLength + extra + comment;
+  }
+  return { names, files };
+}
+
+export interface ChromeExtensionResult {
+  readonly extensionId: string;
+  readonly driver: string;
+  readonly group: { readonly title: string; readonly color: string; readonly urls: readonly string[] };
+  readonly agentTitle: string;
+  readonly popup: { readonly origin: string; readonly grouped: boolean };
+  readonly overlayWhileAgentDrives: { readonly driver: string | null; readonly cursor: boolean; readonly shownInPage: readonly string[] };
+  readonly takeover: { readonly relayDriver: string; readonly agentPaused: boolean; readonly handedBack: boolean; readonly agentResumed: boolean };
+  readonly handoff: readonly string[];
+  readonly sharedTab: { readonly origin: string; readonly listedAfterOwn: boolean; readonly activeStayed: boolean };
+  readonly reattach: { readonly detached: number; readonly commandAfter: boolean; readonly attachedAgain: boolean };
+  readonly pick: { readonly attachments: readonly string[]; readonly pageClickSuppressed: boolean; readonly toggleAttachments: number };
+  readonly download: { readonly available: boolean; readonly zipId: string; readonly files: readonly string[] };
+  readonly disconnect: { readonly agentError: boolean; readonly mint: string; readonly reconnected: boolean };
+  readonly archived: { readonly color: string; readonly tabsKept: boolean };
+  readonly readyFallback: boolean;
+}
+
+export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const { chromium } = await import("playwright");
+  const { startWebServer } = await import(/* @vite-ignore */ new URL("../../dist/server.js", import.meta.url).href);
+  const { prepareWebStatePaths } = await import(/* @vite-ignore */ new URL("../../dist/state-paths.js", import.meta.url).href);
+  const extensionDir = new URL("../../extension/dist/", import.meta.url).pathname;
+  const manifest = JSON.parse(await readFile(join(extensionDir, "manifest.json"), "utf8")) as { key: string; version: string };
+  assert.equal(chromeExtensionIdFromManifestKey(manifest.key), ID, "the built manifest key yields the pinned id");
+  const cache = new URL("../node_modules/.cache/", import.meta.url);
+  await mkdir(cache, { recursive: true });
+  const root = await mkdtemp(new URL("chrome-extension-", cache).pathname);
+  const shots = process.env.VITE_CHROME_EXTENSION_SHOTS;
+  if (shots) await mkdir(shots, { recursive: true });
+  const shot = async (page: Page, name: string): Promise<void> => {
+    if (shots) await page.screenshot({ path: join(shots, name), animations: "disabled" });
+  };
+  /** What the tab shows in Chrome's window, captured by the extension itself (overlay included). */
+  let capture = async (_name: string): Promise<void> => undefined;
+
+  const held: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const fetchImpl = async (input: string) => {
+    const url = new URL(input);
+    if (url.pathname === "/v1/info") return Response.json({ schema: 1, label: "Example Agent", model: "fixture/olive", capabilities: { attachments: true } });
+    if (url.pathname === "/v1/turns") {
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) { held.push(controller); } }), { headers: { "content-type": "application/x-ndjson" } });
+    }
+    return new Response(null, { status: 404 });
+  };
+  const agentRecord = {
+    baseUrl: "http://127.0.0.1:44012",
+    source: { schema: "agent-runtime.trace-source.v1", sourceId: "example", label: "Example Agent",
+      artifactDir: join(root, "example"), pid: process.pid, status: "running", health: "running",
+      startedAt: "2030-01-02T12:00:00Z", updatedAt: "2030-01-02T12:00:00Z", warnings: [] },
+  };
+  const site = fixtureSite();
+  await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
+  const siteUrl = `http://127.0.0.1:${String((site.address() as { port: number }).port)}`;
+  const port = await freePort();
+  const server: { port: number; stateDir: string; stop(): Promise<void> } = await startWebServer({
+    port, host: "127.0.0.1", name: "Example Console", stateDir: join(root, "state"), voice: false, env: {},
+    staticDir: new URL("../dist/", import.meta.url).pathname, discoveryIntervalMs: 0, purgeIntervalMs: 0,
+    discoverImpl: async () => [agentRecord], fetchImpl,
+  });
+  const base = `http://127.0.0.1:${String(port)}`;
+  const browser: BrowserContext = await chromium.launchPersistentContext(join(root, "profile"), {
+    // No viewport emulation: pages get the real window's size, which is what the extension's captures show.
+    channel: "chromium", headless: true, viewport: null, colorScheme: "light", reducedMotion: "reduce",
+    args: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`, "--window-size=1280,900", "--force-device-scale-factor=1"],
+  });
+  const plain = await chromium.launch();
+  let driver: AgentDriver | undefined;
+  try {
+    const worker: Worker = browser.serviceWorkers().find((item) => item.url().startsWith(`chrome-extension://${ID}/`))
+      ?? await browser.waitForEvent("serviceworker", { predicate: (item) => item.url().startsWith(`chrome-extension://${ID}/`) });
+    capture = async (name: string) => {
+      if (!shots) return;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const dataUrl = await worker.evaluate(async () => await chrome.tabs.captureVisibleTab(undefined, { format: "png" })) as string;
+      await writeFile(join(shots, name), Buffer.from(dataUrl.replace(/^data:image\/png;base64,/u, ""), "base64"));
+    };
+    const status = async () => await (await fetch(`${base}/api/v1/browser/status`)).json() as {
+      connected: boolean; groups: Array<{ threadId: string; driver: string }>;
+    };
+    // Options page equivalent: point the extension at this console.
+    await worker.evaluate(async (url: string) => { await chrome.storage.local.set({ consoleUrl: url }); }, base);
+    await until("the extension to connect", async () => (await status()).connected);
+    const snapshot = async () => await worker.evaluate(() => (globalThis as unknown as { monoAgentHost: { snapshot(): unknown } }).monoAgentHost.snapshot()) as {
+      sessions: Array<{ thread: string; groupId: number | null; color: string | null; title: string }>;
+      tabs: Array<{ tabId: number; thread: string; origin: string; attached: boolean }>;
+    };
+    const overlayFor = async (tabId: number) => await worker.evaluate((id) => (globalThis as unknown as { monoAgentHost: { overlayFor(id: number): unknown } }).monoAgentHost.overlayFor(id), tabId) as {
+      driver: string | null; cursor: unknown; handoff: unknown;
+    };
+
+    const paths = await prepareWebStatePaths({ stateDir: server.stateDir });
+    const ingress = JSON.parse(await readFile(paths.notificationIngress, "utf8")) as { url: string; token: string };
+    const liveTurn = async (text: string) => {
+      const created = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "example" }) });
+      const threadId = ((await created.json()) as { thread: { id: string } }).thread.id;
+      const before = held.length;
+      const submitted = await fetch(`${base}/api/v1/threads/${threadId}/submissions`, {
+        method: "POST", headers: { "content-type": "application/json", origin: base },
+        body: JSON.stringify({ submissionId: crypto.randomUUID(), text }),
+      });
+      const turnId = ((await submitted.json()) as { turn: { id: string } }).turn.id;
+      await until("the turn to reach the agent", async () => held.length > before);
+      const stream = held[before]!;
+      const minted = await (await fetch(new URL("/internal/v1/browser/turns", ingress.url), {
+        method: "POST", headers: { authorization: `Bearer ${ingress.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ sourceId: "example", threadId, turnId }),
+      })).json() as { status: string; endpoint?: string; capability?: string };
+      return {
+        threadId, minted,
+        finish: () => {
+          stream.enqueue(new TextEncoder().encode(`${JSON.stringify({ kind: "finish", finalText: "Done" })}\n`));
+          stream.close();
+        },
+      };
+    };
+
+    // 1. An agent opens a tab: it lands in the conversation's own group.
+    const turn = await liveTurn("Compare two example checkout pages");
+    assert.equal(turn.minted.status, "connected");
+    // VITE_CHROME_EXTENSION_DRIVER=cdp-script forces the scripted client (to check the fallback itself).
+    const binary = process.env.VITE_CHROME_EXTENSION_DRIVER === "cdp-script" ? undefined : findAgentBrowser();
+    driver = binary === undefined ? await cdpScriptDriver(turn.minted.endpoint!) : await agentBrowserDriver(binary, root, turn.minted.endpoint!, "ext-e2e");
+    const agent = driver;
+    const opened = await agent.run(["open", `${siteUrl}/checkout`]);
+    assert.ok(opened.ok, `agent open: ${opened.error}`);
+    const groups = await worker.evaluate(async () => Promise.all((await chrome.tabGroups.query({})).map(async (group: ChromeGroup) => ({
+      title: group.title ?? "", color: group.color, urls: (await chrome.tabs.query({ groupId: group.id })).map((tab: ChromeTab) => tab.url ?? ""),
+    })))) as Array<{ title: string; color: string; urls: string[] }>;
+    assert.equal(groups.length, 1, JSON.stringify(groups));
+    const group = groups[0]!;
+    const agentTab = (await snapshot()).tabs.find((tab) => tab.thread === turn.threadId)!;
+    const checkout = await until("the agent's tab as a page", async () => browser.pages().find((page) => page.url().startsWith(`${siteUrl}/checkout`)));
+
+    // 2. Agent input shows the overlay: frame, cursor, pill.
+    assert.ok((await agent.run(["fill", "#name", "Morgan"])).ok);
+    assert.ok((await agent.run(["click", "#go"])).ok);
+    const agentTitle = String(((await agent.run(["title"])).data as { title?: string } | null)?.title);
+    const overlay = await overlayFor(agentTab.tabId);
+    const inPage = await contentState(checkout);
+    await capture("synthetic-page-agent-driving.png");
+
+    // A link the agent's page opens in a new tab joins the group as the agent's.
+    assert.ok((await agent.run(["click", "#help"])).ok);
+    const popup = await until("the popup in the group", async () => (await snapshot()).tabs.find((tab) => tab.thread === turn.threadId && tab.tabId !== agentTab.tabId));
+    const popupGrouped = await worker.evaluate(async (tabId: number) => (await chrome.tabs.get(tabId)).groupId !== -1, popup.tabId) as boolean;
+    await worker.evaluate(async (tabId: number) => { await chrome.tabs.remove(tabId); }, popup.tabId);
+    await until("the popup to close", async () => !(await snapshot()).tabs.some((tab) => tab.tabId === popup.tabId));
+    await checkout.bringToFront();
+
+    // 3. D4: the user's own input pauses the agent; Hand back resumes it.
+    // A person's click, a moment after the agent's last one.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await checkout.mouse.click(40, 600);
+    const relayDriver = await until("the relay to see the user driving", async () => {
+      const group = (await status()).groups.find((item) => item.threadId === turn.threadId);
+      return group?.driver === "user" ? group.driver : undefined;
+    });
+    const paused = await agent.run(["click", "#go"]);
+    await capture("synthetic-page-user-driving.png");
+    await clickOverlay(checkout, "pill", 8 + 48);
+    const handedBack = await until("the hand-back", async () => (await status()).groups.find((item) => item.threadId === turn.threadId)?.driver !== "user") === true;
+    const resumed = await agent.run(["click", "#go"]);
+
+    // 4. D5: BrowserHandoff waits for Done or Cancel in the page banner.
+    const handoff = async (button: "done" | "cancel"): Promise<string> => {
+      const answer = fetch(new URL("/internal/v1/browser/handoff", ingress.url), {
+        method: "POST", headers: { authorization: `Bearer ${turn.minted.capability!}`, "content-type": "application/json" },
+        body: JSON.stringify({ reason: "Sign in to the example shop with the test account, then press Done." }),
+      }).then(async (response) => ((await response.json()) as { outcome: string }).outcome);
+      await until("the banner", async () => (await overlayFor(agentTab.tabId)).handoff !== null);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (button === "done") await capture("synthetic-page-needs-you.png");
+      await clickOverlay(checkout, "banner", button === "done" ? 2 + 14 + 96 + 12 + 48 : 2 + 14 + 48);
+      return await answer;
+    };
+    const handoffOutcomes = [await handoff("done"), await handoff("cancel")];
+
+    // 5. R6: a tab the user adds to the group is shared, listed after the agent's own, never made active.
+    const userPage = await browser.newPage();
+    await userPage.goto(`${siteUrl}/shared`);
+    // People drag a tab into a group seconds after opening it, not within the popup window.
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    await worker.evaluate(async ({ url, title }) => {
+      const [tab] = await chrome.tabs.query({ url });
+      const [target] = await chrome.tabGroups.query({ title });
+      await chrome.tabs.group({ groupId: target!.id, tabIds: [tab!.id!] });
+    }, { url: `${siteUrl}/shared`, title: group.title });
+    await until("the shared tab in the registry", async () => (await snapshot()).tabs.some((tab) => tab.thread === turn.threadId && tab.origin === "user"))
+      .catch(async (error: unknown) => {
+        const groups = await worker.evaluate(async () => JSON.stringify(await Promise.all((await chrome.tabs.query({})).map((tab: { id: number; groupId: number; url: string }) => ({ id: tab.id, groupId: tab.groupId, url: tab.url })))));
+        throw new Error(`${String(error)} ${JSON.stringify(await snapshot())} ${groups}`);
+      });
+    const listed = ((await agent.run(["tabs"])).data as { tabs?: Array<{ url: string }> } | null)?.tabs ?? [];
+    const activeUrl = String(((await agent.run(["url"])).data as { url?: string } | null)?.url);
+    const sharedOrigin = (await snapshot()).tabs.find((tab) => tab.thread === turn.threadId && tab.origin === "user")?.origin ?? "missing";
+
+    // 6. R2/D8: a detached debugger comes back on the next command.
+    const detached = await worker.evaluate(() => (globalThis as unknown as { monoAgentHost: { detachIdleTabs(): Promise<number> } }).monoAgentHost.detachIdleTabs());
+    const afterDetach = await agent.run(["title"]);
+    const attachedAgain = (await snapshot()).tabs.find((tab) => tab.tabId === agentTab.tabId)?.attached === true;
+
+    // 7. D6: Alt/Option-click in the page reaches the side panel's console as two attachments.
+    const pickThread = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "example" }) });
+    assert.equal(pickThread.status, 201);
+    const panel = await browser.newPage();
+    await panel.setViewportSize({ width: 400, height: 800 });
+    panel.setDefaultTimeout(15_000);
+    await panel.goto(`chrome-extension://${ID}/sidepanel.html`);
+    const frame = panel.frameLocator("#console");
+    await frame.getByRole("button", { name: "Open New conversation" }).click();
+    await frame.getByRole("combobox", { name: "Message" }).waitFor();
+    await checkout.bringToFront();
+    await checkout.click("#note", { modifiers: ["Alt"] });
+    const chips = frame.locator(".composer-attachments .attachment-chip");
+    await frame.locator('.composer-attachments .attachment-chip[aria-label="image attachment"]').waitFor();
+    await frame.locator('.composer-attachments .attachment-chip[aria-label="document attachment"]').waitFor();
+    const attachments = await chips.locator(".attachment-name").allInnerTexts();
+    const pageClickSuppressed = await checkout.evaluate(() => document.querySelector("#note").dataset.clicks === undefined);
+    // The panel's Pick button arms one plain click.
+    await panel.bringToFront();
+    await panel.getByRole("button", { name: "Pick element" }).click();
+    await until("the pick toggle", async () => await panel.getByRole("button", { name: "Pick element" }).getAttribute("aria-pressed") === "true");
+    await checkout.bringToFront();
+    await checkout.click("h1");
+    await until("the toggled pick", async () => await chips.count() >= 3, 15_000).catch(() => undefined);
+    const toggleAttachments = await chips.count();
+    await frame.getByRole("combobox", { name: "Message" }).fill("The note button overlaps the footer on narrow screens.");
+    await panel.bringToFront();
+    await shot(panel, "synthetic-sidepanel-pick-chips-400x800.png");
+
+    // 8. D1: the console serves the build for "Load unpacked"; the zip carries the pinned key.
+    const pkg = await (await fetch(`${base}/api/v1/browser/extension-package`)).json() as { available: boolean; id: string };
+    const zip = Buffer.from(await (await fetch(`${base}/api/v1/browser/extension-package/download`)).arrayBuffer());
+    const unpacked = unzip(zip, ["mono-agent-for-chrome/manifest.json"]);
+    const zipManifest = JSON.parse(String(unpacked.files["mono-agent-for-chrome/manifest.json"])) as { key: string };
+    for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+      const normal = await plain.newContext({ viewport: { width, height }, deviceScaleFactor: 1, isMobile: width < 600, hasTouch: width < 600, colorScheme: "light", reducedMotion: "reduce" });
+      const tab = await normal.newPage();
+      tab.setDefaultTimeout(15_000);
+      await tab.goto(`${base}/?agent=example&settings=chrome-extension`);
+      await tab.getByText("Load unpacked").first().waitFor();
+      await tab.getByText(/^Connected · version /u).first().waitFor();
+      await shot(tab, `synthetic-settings-chrome-extension-${String(width)}x${String(height)}.png`);
+      await normal.close();
+    }
+
+    // 9. Chrome leaves: the agent gets the explicit error, and a new turn is told shared Chrome is off.
+    await worker.evaluate(() => (globalThis as unknown as { monoAgentHost: { connection: { stop(): void } } }).monoAgentHost.connection.stop());
+    await until("the relay to see Chrome leave", async () => !(await status()).connected);
+    const gone = await agent.run(["title"]);
+    const second = await liveTurn("Check the example order page");
+    await worker.evaluate(() => (globalThis as unknown as { monoAgentHost: { connection: { ensure(): Promise<void> } } }).monoAgentHost.connection.ensure());
+    const reconnected = await until("the extension to reconnect", async () => (await status()).connected);
+    second.finish();
+
+    // 10. D2: archiving the conversation greys its group and keeps the tabs.
+    turn.finish();
+    await until("the turn to finish", async () => {
+      const detail = await (await fetch(`${base}/api/v1/threads/${turn.threadId}`)).json() as { thread: { runState: { status: string } } };
+      return detail.thread.runState.status !== "running";
+    });
+    const patched = await fetch(`${base}/api/v1/threads/${turn.threadId}`, {
+      method: "PATCH", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ archived: true }),
+    });
+    assert.equal(patched.status, 200, await patched.clone().text());
+    const archived = await until("the grey group", async () => {
+      const [found] = await worker.evaluate(async (title) => Promise.all((await chrome.tabGroups.query({ title })).map(async (item: ChromeGroup) => ({
+        color: item.color, tabs: (await chrome.tabs.query({ groupId: item.id })).length,
+      }))), group.title);
+      return found?.color === "grey" ? found : undefined;
+    });
+
+    // 11. R4: a console that never says it is ready (here: nothing listens) gets the fallback.
+    await worker.evaluate(async () => { await chrome.storage.local.set({ consoleUrl: "http://127.0.0.1:9" }); });
+    const stale = await browser.newPage();
+    await stale.setViewportSize({ width: 400, height: 800 });
+    const fallbackStarted = Date.now();
+    await stale.goto(`chrome-extension://${ID}/sidepanel.html`);
+    await stale.getByRole("heading", { name: "Open the console in a tab to finish updating" }).waitFor({ timeout: 10_000 });
+    const fallbackAfterMs = Date.now() - fallbackStarted;
+    await shot(stale, "synthetic-sidepanel-update-fallback-400x800.png");
+
+    const result = {
+      extensionId: ID,
+      driver: agent.kind,
+      group: { title: group.title, color: group.color, urls: group.urls.map((url) => url.replace(siteUrl, "<site>")) },
+      agentTitle,
+      popup: { origin: popup.origin, grouped: popupGrouped },
+      overlayWhileAgentDrives: { driver: overlay.driver, cursor: overlay.cursor !== null, shownInPage: inPage?.shown ?? [] },
+      takeover: {
+        relayDriver, agentPaused: !paused.ok && paused.error.includes("The user is driving this tab"),
+        handedBack, agentResumed: resumed.ok,
+      },
+      handoff: handoffOutcomes,
+      sharedTab: {
+        origin: sharedOrigin,
+        listedAfterOwn: listed.length === 2 && listed[0]!.url.endsWith("/checkout") && listed[1]!.url.endsWith("/shared"),
+        activeStayed: activeUrl.endsWith("/checkout"),
+      },
+      reattach: { detached, commandAfter: afterDetach.ok, attachedAgain },
+      pick: { attachments, pageClickSuppressed, toggleAttachments },
+      download: { available: pkg.available && pkg.id === ID, zipId: chromeExtensionIdFromManifestKey(zipManifest.key), files: unpacked.names.map((name) => name.replace("mono-agent-for-chrome/", "")).sort() },
+      disconnect: {
+        agentError: !gone.ok && gone.error.includes("Shared Chrome is not connected") && gone.error.includes("env -u AGENT_BROWSER_CDP"),
+        mint: second.minted.status, reconnected,
+      },
+      archived: { color: archived.color, tabsKept: archived.tabs === 2 },
+      readyFallback: fallbackAfterMs >= 4_500 && fallbackAfterMs < 10_000,
+    } satisfies ChromeExtensionResult;
+    if (shots) await writeFile(join(shots, "chrome-extension-e2e.json"), `${JSON.stringify(result, null, 2)}\n`);
+    return result;
+  } finally {
+    await driver?.close().catch(() => undefined);
+    for (const stream of held.splice(0)) {
+      try { stream.close(); } catch { /* finished */ }
+    }
+    await browser.close();
+    await plain.close();
+    await server.stop();
+    await new Promise<void>((resolve) => site.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+};

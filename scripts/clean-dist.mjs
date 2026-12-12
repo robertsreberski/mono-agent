@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
 const WORKSPACE_PARENTS = ["packages", "extras"];
-const OUTPUT_DIRECTORIES = ["dist", "types", path.join("webapp", "dist")];
+const OUTPUT_DIRECTORIES = ["dist", "types", path.join("webapp", "dist"), path.join("extension", "dist")];
 const RETIRED_OUTPUT_DIRECTORIES = [path.join("demos", "final-agent", "dist")];
 const RETIRED_PENDING_OUTPUT_NAME_PATTERN =
   /^\.dist\.cleaning-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;

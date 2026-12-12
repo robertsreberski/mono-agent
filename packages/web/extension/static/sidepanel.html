@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mono-agent</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<header class="bar">
+  <span class="connection" id="connection" role="status" aria-live="polite"><i aria-hidden="true"></i><span>Connecting…</span></span>
+  <button type="button" id="pick" class="pick" aria-pressed="false" title="Pick an element in the page (or hold Alt/Option and click)">Pick element</button>
+</header>
+<main class="stage">
+  <iframe id="console" title="mono-agent console" allow="microphone; clipboard-read; clipboard-write"></iframe>
+  <section id="fallback" class="fallback" hidden>
+    <h1>Open the console in a tab to finish updating</h1>
+    <p id="fallback-detail">The console did not start inside the side panel. A console tab picks up the new version; then come back here.</p>
+    <div class="actions">
+      <button type="button" id="open-console" class="primary">Open the console</button>
+      <button type="button" id="retry">Try again</button>
+      <button type="button" id="open-options">Settings</button>
+    </div>
+  </section>
+</main>
+<p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+<script type="module" src="sidepanel.js"></script>
+</body>
+</html>

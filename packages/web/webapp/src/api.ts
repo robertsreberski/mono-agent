@@ -1326,6 +1326,10 @@ export const api = {
   browserStatus: (signal?: AbortSignal) =>
     request<import("../../src/contracts.js").WebBrowserStatus>("/api/v1/browser/status", { ...(signal ? { signal } : {}), cache: "no-store" }),
 
+  /** The unpacked "mono-agent for Chrome" build this console offers (Settings → Console → Chrome extension). */
+  browserExtensionPackage: (signal?: AbortSignal) =>
+    request<import("../../src/contracts.js").WebBrowserExtensionPackage>("/api/v1/browser/extension-package", { ...(signal ? { signal } : {}), cache: "no-store" }),
+
   /** Answer an agent's BrowserHandoff request from the console. */
   answerBrowserHandoff: (handoffId: string, outcome: "done" | "cancelled") =>
     request<import("../../src/contracts.js").WebBrowserStatus>(`/api/v1/browser/handoffs/${encodeURIComponent(handoffId)}`, {

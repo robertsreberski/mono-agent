@@ -336,6 +336,10 @@ export const FIXTURES = [
   fixture("event-attachment-removed", "ApiEvent", { id: "event-upload-remove", version: 1, type: "attachment.changed", at, payload: { attachmentId: attachment.id, removed: true } }),
   fixture("browser-status", "ApiBrowserStatus", payloads["browser.changed"]),
   fixture("browser-status-disconnected", "ApiBrowserStatus", { connected: false, extension: null, groups: [], handoffs: [] }),
+  fixture("browser-extension-package", "ApiBrowserExtensionPackage", {
+    id: "kehghgpcncogfhnhfjcflnclopebgfcj", available: true, version: "0.30.1", directory: "/opt/example/node_modules/@mono-agent/web/extension/dist",
+  }),
+  fixture("browser-extension-package-missing", "ApiBrowserExtensionPackage", { id: "kehghgpcncogfhnhfjcflnclopebgfcj", available: false, version: null, directory: null }),
   fixture("browser-handoff-resolution", "ApiBrowserHandoffResolution", { outcome: "done" }),
   fixture("compaction", "ApiCompaction", { status: "skipped", operationId: "compaction-example", trigger: "manual", reason: "nothing_to_compact" }),
   fixture("event-threads-invalidation", "ApiEvent", { id: "event-invalidate", version: 1, type: "threads.changed", at }),

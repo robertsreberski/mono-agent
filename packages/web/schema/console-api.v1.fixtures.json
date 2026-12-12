@@ -5118,6 +5118,26 @@
       }
     },
     {
+      "name": "browser-extension-package",
+      "type": "ApiBrowserExtensionPackage",
+      "value": {
+        "id": "kehghgpcncogfhnhfjcflnclopebgfcj",
+        "available": true,
+        "version": "0.30.1",
+        "directory": "/opt/example/node_modules/@mono-agent/web/extension/dist"
+      }
+    },
+    {
+      "name": "browser-extension-package-missing",
+      "type": "ApiBrowserExtensionPackage",
+      "value": {
+        "id": "kehghgpcncogfhnhfjcflnclopebgfcj",
+        "available": false,
+        "version": null,
+        "directory": null
+      }
+    },
+    {
       "name": "browser-handoff-resolution",
       "type": "ApiBrowserHandoffResolution",
       "value": {

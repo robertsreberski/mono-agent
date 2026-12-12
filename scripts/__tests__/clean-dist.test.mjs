@@ -39,11 +39,12 @@ afterEach(async () => {
 });
 
 describe("clean-dist", () => {
-  it("removes build output across every workspace parent, including nested webapp bundles", async () => {
+  it("removes build output across every workspace parent, including nested webapp and extension bundles", async () => {
     const repoRoot = await fixtureRepo([
       "packages/channel-telegram/dist",
       "packages/channel-telegram/src",
       "packages/web/webapp/dist",
+      "packages/web/extension/dist",
       "extras/channel-whatsapp/dist",
       "demos/final-agent/dist",
       "demos/generic-fixture/dist",
@@ -59,6 +60,7 @@ describe("clean-dist", () => {
       "demos/final-agent/dist",
       "extras/channel-whatsapp/dist",
       "packages/channel-telegram/dist",
+      "packages/web/extension/dist",
       "packages/web/webapp/dist",
     ]);
     expect(existsSync(join(repoRoot, "packages/channel-telegram/dist"))).toBe(false);

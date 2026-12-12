@@ -61,6 +61,29 @@
       "originPolicy": "host"
     },
     {
+      "method": "GET",
+      "path": "/api/v1/browser/extension-package",
+      "requestType": "NoBody",
+      "responseType": "ApiBrowserExtensionPackage",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/browser/extension-package/download",
+      "requestType": "NoBody",
+      "responseType": "Binary",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host",
+      "responseContentType": "application/zip"
+    },
+    {
       "method": "POST",
       "path": "/api/v1/browser/handoffs/:handoffId",
       "requestType": "ApiBrowserHandoffResolution",

@@ -1418,8 +1418,78 @@ conversation header shows them as a chip:
 A browser that has never seen the extension shows no chip, and cron or
 webhook conversations never show one. See
 [BROWSER-RELAY.md](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/BROWSER-RELAY.md)
-for the extension protocol, the CDP rules and the agent endpoints. The
-extension itself ships separately.
+for the extension protocol, the CDP rules and the agent endpoints.
+
+When a conversation is archived or deleted, the relay tells the extension
+(`session.ended`), which greys that conversation's group and keeps its tabs
+(D2). A notice for a conversation that ended while Chrome was away is sent on
+the next connection.
+
+### mono-agent for Chrome (the extension)
+
+The extension is a sub-app of this package: `extension/` holds its TypeScript
+sources, static pages and `build.mjs`. `pnpm run build` writes the unpacked
+build to `extension/dist` after compiling the package, using the manifest key
+from `dist/browser-extension.js`; the build fails if that key does not yield
+the pinned id. The build is deterministic and ships in the npm package.
+
+The console offers it for installing (decision D1, unpacked):
+
+- `GET /api/v1/browser/extension-package` returns
+  `{ id, available, version, directory }`: the pinned id, whether this console
+  has a valid build, its manifest version, and its folder for Chrome's "Load
+  unpacked" (`null` without a build).
+- `GET /api/v1/browser/extension-package/download` returns it as
+  `mono-agent-for-chrome-<version>.zip` with one `mono-agent-for-chrome/`
+  folder, or 404 `browser_extension_unavailable`.
+- Settings → Console → Chrome extension shows both, the connection state and
+  the install steps (`?settings=chrome-extension`).
+
+What the build contains:
+
+- **Manifest V3** with the pinned `key`, Chrome 125 or newer (flat debugger
+  sessions), and the permissions `alarms`, `debugger`, `scripting`,
+  `sidePanel`, `storage`, `tabGroups`, `tabs`, plus `<all_urls>` host access
+  (the framed console's first-party storage, `captureVisibleTab`, the content
+  script).
+- **Service worker** (`background.js`): one WebSocket to the console URL from
+  the options page (default `http://localhost:5050`), `hello` first and `ping`
+  every 15 s; reconnects with backoff, and a 30 s `chrome.alarms` alarm revives
+  a stopped worker (R9). It owns one tab group per conversation, titled and
+  coloured from `session.open` (the project colour, else the first colour no
+  other group uses). A tab dragged into a group is shared (`tabOrigin: "user"`);
+  a tab Chrome groups as the agent's page opens it is the agent's popup;
+  dragging out or closing a tab detaches it; closing the group sends
+  `session.closed`. Groups turn grey while the console is away and come back
+  coloured on reconnect, and a restarted Chrome's groups are re-associated by
+  title. `chrome.debugger` attaches to a tab on the first agent command that
+  needs it and detaches after 60 s without one (D8). After any detach (idle,
+  the user cancelling Chrome's debugging bar, a crash) the next command
+  attaches again and first replays the agent's `*.enable`, auto-attach and
+  emulation commands (R2). `Target.getTargetInfo` on a tab session is
+  answered from `chrome.tabs`, without attaching.
+- **Content script** (`content.js`, http and https pages): the overlay in a
+  closed shadow root, never an iframe (R3) — the group-colour frame, the agent's
+  cursor, the "Agent driving · Take over" / "You're driving · Hand back" pill
+  and the "needs you" banner with Done and Cancel. It reports trusted input in
+  a group's tab; the worker counts it as the user only outside a window around
+  the agent's own `Input.*` commands, sends `takeover` (repeated every 5 s while
+  input continues) and lets it lapse after 30 s idle (D4). With the side panel
+  open, Alt/Option-click (or the panel's Pick button, then a click) picks an
+  element: the page never sees those clicks.
+- **Side panel** (`sidepanel.html`): frames `<console>/?embed=sidepanel` with
+  `allow="microphone; clipboard-read; clipboard-write"`, shows "Open the console
+  in a tab to finish updating" when `mono-agent/ready` does not arrive within
+  5 s (R4), and posts each pick as `mono-agent/pick` version 1: the selector
+  (id, test id, label, form name, else the shortest unique path), an HTML
+  excerpt of at most 2 KB without scripts, styles or handlers, the text (300
+  characters) and box, and a PNG cropped from `captureVisibleTab`.
+- **Options page** (`options.html`): the console URL, with a warning for
+  addresses that are not a secure context.
+
+The design follows Playwright's extension (Apache-2.0) — group membership as
+ownership, flat sessions, a browser-state refusal list — but the code is this
+package's own; nothing was copied.
 
 ### Reply files and MCP Apps
 
@@ -1728,6 +1798,8 @@ id discovery no longer reports, are left alone.
 | [`operator-client.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/operator-client.ts) | Structured turn streaming, info/capabilities, live-input settlement, pending/submitted `AskUser`, cancellation, durable history append, keyless provider-auth, and owner-authenticated process-job requests over the operator protocol. |
 | [`notification-client.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/notification-client.ts) and [`notification-ingress.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/notification-ingress.ts) | Bounded, authenticated cron/webhook delivery and source/thread-bound process-job cards. |
 | [`browser-extension.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension.ts) and [`webapp/src/extension-bridge.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/webapp/src/extension-bridge.ts) | Pinned "mono-agent for Chrome" id and the extension origins allowed to frame the console; the embedded console's validated `postMessage` contract and pick-to-attachment conversion. |
+| [`browser-extension-package.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension-package.ts) | The built extension the console offers: id check, description and a deterministic zip of `extension/dist`. |
+| [`extension/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/extension) | "mono-agent for Chrome": service worker (`host.ts`, `connection.ts`, `takeover.ts`, `listeners.ts`), content script overlay and pick (`content.ts`, `pick-dom.ts`), side panel and options pages, and the deterministic `build.mjs`. |
 | [`browser-relay/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/src/browser-relay) | Shared Chrome relay: the versioned extension protocol (`protocol.ts`), one `Target.*`-adapting session per conversation with the take-over pause and shared-tab rule (`conversation-session.ts`), turn-bound capabilities and status (`relay.ts`), and the admission-checked WebSocket upgrades (`upgrade.ts`). |
 | [`webapp/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/webapp) | Isolated assistant-ui PWA, including the loaded conversation-level process-job stack and live tails, atomic `AskUser` forms, tests, and its own dependency lockfile. |
 
@@ -1908,6 +1980,7 @@ WebAgentsChangedPayload
 WebAttachment
 WebBootstrap
 WebBootstrapScope
+WebBrowserExtensionPackage
 WebBrowserGroupStatus
 WebBrowserHandoff
 WebBrowserHandoffOutcome
@@ -2261,6 +2334,42 @@ Add `BROWSER_RELAY_SMOKE_EVIDENCE=<directory>` to keep the step log and the
 screenshot, and `BROWSER_RELAY_SMOKE_TRACE=1` for an extension-side frame
 trace.
 
+The extension itself has an opt-in end-to-end test. It loads the BUILT
+extension (`extension/dist`) unpacked into Playwright's Chromium with a
+throwaway profile, starts the built console, and drives tabs through the real
+relay with the unchanged `agent-browser` CLI when one is installed (otherwise a
+scripted CDP client that sends the same sequence):
+
+```bash
+pnpm --filter @mono-agent/web... run build
+VITE_CHROME_EXTENSION_E2E=1 pnpm --dir packages/web/webapp run test:browser src/ChromeExtension.browser.test.tsx
+```
+
+It checks:
+
+- the agent's tab in a `mono · <title>` group, and a popup joining it;
+- the overlay (frame, cursor, pill) on agent input;
+- a take-over from real user input that refuses the agent's click, then the
+  hand-back from the pill;
+- a handoff answered with Done and one with Cancel in the page banner;
+- a tab dragged into the group listed after the agent's own and not made
+  active;
+- a detached debugger that re-attaches on the next command;
+- an Alt/Option-click (and a Pick-button click) arriving in the side panel's
+  console as `picked-element.png` and `picked-element.md`, with the page never
+  seeing the click;
+- the served download carrying the pinned id;
+- the explicit error and an `unavailable` mint once the extension leaves;
+- the grey, still-open group of an archived conversation.
+
+Add `VITE_CHROME_EXTENSION_SHOTS=<ignored absolute directory>` to keep the
+result and screenshots, and `VITE_CHROME_EXTENSION_DRIVER=cdp-script` to use
+the scripted client even where agent-browser is installed. The `extension-browser` CI job runs it together with
+the side-panel regression above. The side panel opens there as an extension
+tab (`chrome.sidePanel.open()` needs a user gesture), and Chrome's debugging
+bar does not appear in headless Chromium. The worker's unit tests (a
+`chrome.*` fake, `extension/src/__tests__`) run with the package tests.
+
 The app-side turn path has its own opt-in smoke in `@mono-agent/app`, with the
 same prerequisites. A turn typed in a real console carries the real
 `metadata.web.sharedBrowser`, and the app's shared-browser extension mints the
@@ -2273,6 +2382,10 @@ and the notice once Chrome leaves:
 pnpm run build
 BROWSER_RELAY_SMOKE=1 pnpm --dir packages/app exec vitest run src/__tests__/shared-browser-smoke.test.ts
 ```
+
+Add `BROWSER_RELAY_SMOKE_EXTENSION=built` to run the same smoke against the
+real extension build, configured through its own options page, instead of the
+scripted stand-in.
 
 `pnpm --filter @mono-agent/web run generate:api-contract` refreshes the four
 committed JSON artifacts. `check:api-contract` validates fixtures and rejects
