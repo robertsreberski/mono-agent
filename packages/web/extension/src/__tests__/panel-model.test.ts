@@ -10,7 +10,7 @@ const tab = (overrides: Partial<PanelTab> = {}): PanelTab => ({
 const state = (overrides: Partial<TabRowState> = {}): TabRowState => ({
   connection: { consoleUrl: "http://localhost:5050", status: "connected", detail: null },
   consoleReady: true,
-  context: { consoleGeneration: 1, sourceId: "agent-one", threadId: "thread-layout", title: "Fix the example checkout layout", shareable: true },
+  context: { consoleOrigin: "http://localhost:5050", consoleGeneration: 1, sourceId: "agent-one", threadId: "thread-layout", title: "Fix the example checkout layout", shareable: true },
   target: { windowId: 1, relay: { connected: true, share: true }, tab: tab() },
   pending: null, result: null, superseded: false,
   ...overrides,
@@ -48,9 +48,9 @@ describe("the panel's tab row", () => {
       [{ consoleReady: false }, "Waiting for the console…"],
       [{ context: null }, "Waiting for the console…"],
       [{ target: { windowId: 1, relay: { connected: true, share: false }, tab: tab() } }, "Update the console to share from here, or drag the tab into the conversation's group."],
-      [{ context: { consoleGeneration: 1, sourceId: null, threadId: null, title: null, shareable: null } }, "Open a conversation to share this tab."],
-      [{ context: { consoleGeneration: 1, sourceId: "agent-one", threadId: null, title: null, shareable: null } }, "Send a first message to share tabs with this conversation."],
-      [{ context: { consoleGeneration: 1, sourceId: "agent-one", threadId: "cron-1", title: "Nightly", shareable: false } }, "This conversation can't use Chrome."],
+      [{ context: { consoleOrigin: "http://localhost:5050", consoleGeneration: 1, sourceId: null, threadId: null, title: null, shareable: null } }, "Open a conversation to share this tab."],
+      [{ context: { consoleOrigin: "http://localhost:5050", consoleGeneration: 1, sourceId: "agent-one", threadId: null, title: null, shareable: null } }, "Send a first message to share tabs with this conversation."],
+      [{ context: { consoleOrigin: "http://localhost:5050", consoleGeneration: 1, sourceId: "agent-one", threadId: "cron-1", title: "Nightly", shareable: false } }, "This conversation can't use Chrome."],
       [{ superseded: true }, "Another mono-agent panel is open for this window."],
       [{ target: { windowId: 1, relay: { connected: true, share: true }, tab: null } }, "No tab is open in this window."],
     ];

@@ -110,7 +110,7 @@ const SHARE_MESSAGES: Readonly<Record<ShareErrorCode, string>> = {
   open_failed: "The console could not open this conversation's tab group.",
   busy: "The console is busy. Try again in a moment.",
   timeout: "The console did not answer in time.",
-  group_edit_failed: "Chrome did not group the tab.",
+  group_edit_failed: "Chrome could not confirm the change. Check the tab group and try again.",
   not_shared: "This tab is no longer shared with that conversation.",
   panel_replaced: "Another mono-agent panel took over this window.",
 };
@@ -150,6 +150,7 @@ export class ExtensionHost {
   private nextPanelId = 1;
   /** The relay answers `share.prepare` (its `welcome` named the feature). */
   private relayShare = false;
+  private relayGeneration = 0;
   private readonly shareWaits = new Map<string, (outcome: "ok" | ShareErrorCode) => void>();
   private shareSequence = 0;
   /** Bumped on every load or navigation of a tab, and on every tab switch in a window: a request or capture across one is refused. */
@@ -279,6 +280,7 @@ export class ExtensionHost {
   }
 
   private onLost(): void {
+    this.relayGeneration += 1;
     for (const settle of [...this.shareWaits.values()]) settle("not_connected");
     for (const record of this.sessions.values()) {
       record.autoAttach = false;
@@ -699,13 +701,14 @@ export class ExtensionHost {
   onTabGroupChanged(tabId: number, groupId: number): void {
     void this.serialized(async () => undefined).then(async () => {
       if (this.creating.has(tabId)) return;
+      // An event may predate a rollback or a subsequent drag. Trust live membership only.
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      if (tab === undefined || tab.groupId !== groupId) return;
       const current = this.tabs.get(tabId);
       const owner = groupId === -1 ? undefined : [...this.sessions.values()].find((record) => record.groupId === groupId);
       if (current?.thread === owner?.thread) return;
       if (current !== undefined) this.removeTab(tabId);
       if (owner === undefined) return;
-      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-      if (tab === undefined) return;
       const opened = this.opened.get(tabId);
       const opener = tab.openerTabId === undefined ? undefined : this.tabs.get(tab.openerTabId);
       const popup = opened !== undefined && this.now() - opened <= POPUP_GROUPING_MS && opener?.thread === owner.thread && opener.origin === "agent";
@@ -1189,15 +1192,23 @@ export class ExtensionHost {
       reply("no_conversation");
       return;
     }
-    const check = async (): Promise<ShareErrorCode | { readonly tab: chrome.tabs.Tab; readonly already: boolean }> => {
-      if (!this.isCurrent(binding)) return "panel_replaced";
-      if (!sameContext(binding.context, context)) return "context_changed";
-      if (context.shareable === false) return "thread_unavailable";
+    const windowId = binding.windowId;
+    const generation = this.relayGeneration;
+    const activeEpoch = this.activeEpochs.get(windowId ?? -1);
+    const original = binding.context;
+    const check = async (expectedGroup?: number): Promise<ShareErrorCode | { readonly tab: chrome.tabs.Tab; readonly already: boolean }> => {
+      const consoleUrl = await this.consoleUrl();
       const tab = await chrome.tabs.get(request.tabId).catch(() => undefined);
-      if (tab === undefined || tab.windowId !== binding.windowId || tab.active !== true || tab.pendingUrl !== undefined
-        || (this.navEpochs.get(request.tabId) ?? 0) !== request.epoch) return "target_changed";
-      if (tab.incognito || tab.pinned || restrictedPage(tab.url ?? "", await this.consoleUrl()) !== null) return "restricted_page";
+      if (!this.isCurrent(binding) || binding.windowId !== windowId) return "panel_replaced";
+      if (generation !== this.relayGeneration || !this.connection.connected) return "not_connected";
+      if (binding.context !== original || !sameContext(binding.context, context) || context.consoleOrigin !== new URL(consoleUrl).origin
+        || this.connection.current.consoleUrl !== consoleUrl) return "context_changed";
+      if (context.shareable === false) return "thread_unavailable";
+      if (tab === undefined || tab.windowId !== windowId || tab.active !== true || tab.pendingUrl !== undefined
+        || this.activeEpochs.get(tab.windowId) !== activeEpoch || (this.navEpochs.get(request.tabId) ?? 0) !== request.epoch) return "target_changed";
+      if (tab.incognito || tab.pinned || restrictedPage(tab.url ?? "", consoleUrl) !== null) return "restricted_page";
       const groupId = tab.groupId ?? -1;
+      if (expectedGroup !== undefined) return groupId === expectedGroup ? { tab, already: true } : "group_edit_failed";
       if (groupId === -1) return { tab, already: false };
       const owner = [...this.sessions.values()].find((record) => record.groupId === groupId);
       if (owner === undefined) return "in_user_group";
@@ -1222,23 +1233,40 @@ export class ExtensionHost {
         reply(prepared);
         return;
       }
+      const record = this.sessions.get(thread);
       const outcome = await this.serialized(async (): Promise<"ok" | ShareErrorCode> => {
+        if (record === undefined || record !== this.sessions.get(thread)) return "open_failed";
+        const existing = record.groupId;
+        const group = existing === null ? undefined : await chrome.tabGroups.get(existing);
+        if (group !== undefined && group.windowId !== windowId) return "group_in_other_window";
+        const color = record.requestedColor ?? record.color ?? await this.freeColor(first.tab.windowId, -1);
         const now = await check();
         if (typeof now === "string") return now;
+        if (record !== this.sessions.get(thread) || record.groupId !== existing) return "open_failed";
         if (now.already) return "ok";
-        const record = this.sessions.get(thread);
-        if (record === undefined) return "open_failed";
-        const group = record.groupId === null ? undefined : await chrome.tabGroups.get(record.groupId).catch(() => undefined);
-        if (group !== undefined && group.windowId !== now.tab.windowId) return "group_in_other_window";
-        if (this.tabs.has(request.tabId)) this.removeTab(request.tabId);
-        const registered = this.registerTab(request.tabId, thread, "user");
+        // Unlike an agent-created tab, this is a one-shot user instruction.
+        // Chrome refusing a drag is a refusal, never permission to retry later.
+        const id = await chrome.tabs.group({ tabIds: [request.tabId], ...(existing === null
+          ? { createProperties: { windowId: now.tab.windowId } } : { groupId: existing }) });
+        let committed = false;
         try {
-          await this.groupLocked(record, request.tabId, now.tab.windowId);
-        } catch {
-          if (this.tabs.get(request.tabId) === registered) this.forgetTab(request.tabId);
-          return "group_edit_failed";
+          if (existing === null) await chrome.tabGroups.update(id, { title: record.title, color, collapsed: false });
+          const after = await check(id);
+          if (typeof after === "string") return after;
+          if (record !== this.sessions.get(thread) || record.groupId !== existing) return "open_failed";
+          // Publish neither group nor tab until Chrome confirms membership and styling.
+          record.groupId = id;
+          record.color = color;
+          if (this.tabs.has(request.tabId)) this.removeTab(request.tabId);
+          this.registerTab(request.tabId, thread, "user");
+          committed = true;
+          return "ok";
+        } finally {
+          if (!committed) {
+            const current = await chrome.tabs.get(request.tabId).catch(() => undefined);
+            if (current?.windowId === windowId && current.groupId === id) await chrome.tabs.ungroup([request.tabId]);
+          }
         }
-        return "ok";
       }).catch((): ShareErrorCode => "group_edit_failed");
       if (outcome !== "ok") {
         reply(outcome);
@@ -1247,14 +1275,18 @@ export class ExtensionHost {
     }
     // Success is what Chrome and the registry say now, not that a request went out.
     const record = this.sessions.get(thread);
-    const after = await chrome.tabs.get(request.tabId).catch(() => undefined);
     const registered = this.tabs.get(request.tabId);
-    if (record?.groupId == null || after?.groupId !== record.groupId || registered?.thread !== thread) {
+    if (record?.groupId == null || registered?.thread !== thread) {
       reply("group_edit_failed");
       return;
     }
     await this.save();
     await this.announce(registered);
+    const final = await check(record.groupId);
+    if (typeof final === "string" || this.sessions.get(thread) !== record || this.tabs.get(request.tabId) !== registered) {
+      reply(typeof final === "string" ? final : "group_edit_failed");
+      return;
+    }
     void this.pushOverlay(request.tabId);
     reply("ok", record.title);
   }
@@ -1283,21 +1315,21 @@ export class ExtensionHost {
   private async onPanelUnshare(binding: PanelBinding, request: Extract<PanelToWorker, { type: "panel.unshare" }>): Promise<void> {
     let title: string | undefined;
     const outcome = await this.serialized(async (): Promise<"ok" | ShareErrorCode> => {
-      if (!this.isCurrent(binding)) return "panel_replaced";
       const tab = await chrome.tabs.get(request.tabId).catch(() => undefined);
-      if (tab === undefined || tab.windowId !== binding.windowId || tab.active !== true || (this.navEpochs.get(request.tabId) ?? 0) !== request.epoch) return "target_changed";
+      if (!this.isCurrent(binding)) return "panel_replaced";
+      if (tab === undefined || tab.windowId !== binding.windowId || tab.active !== true || tab.pendingUrl !== undefined || (this.navEpochs.get(request.tabId) ?? 0) !== request.epoch) return "target_changed";
       const record = [...this.sessions.values()].find((item) => item.groupId === request.groupId);
       if (record === undefined || tab.groupId !== request.groupId) return "not_shared";
       title = record.title;
       try {
-        await retryEdit(() => chrome.tabs.ungroup([request.tabId]));
+        await chrome.tabs.ungroup([request.tabId]);
       } catch {
         return "group_edit_failed";
       }
       return "ok";
     }).catch((): ShareErrorCode => "group_edit_failed");
     const after = outcome === "ok" ? await chrome.tabs.get(request.tabId).catch(() => undefined) : undefined;
-    const done = outcome === "ok" && (after === undefined || after.groupId === -1);
+    const done = outcome === "ok" && after?.groupId === -1 && this.isCurrent(binding);
     this.postPanel(binding, {
       type: "worker.share-result", requestId: String(request.requestId).slice(0, 64), action: "unshare", ok: done,
       ...(title === undefined ? {} : { title }),
@@ -1372,12 +1404,12 @@ function parsePanelContext(value: unknown): PanelContext | null {
   const threadId = id(record.threadId);
   const title = record.title === null ? null : typeof record.title === "string" ? record.title.slice(0, 300) : undefined;
   const shareable = record.shareable === null || record.shareable === undefined ? null : typeof record.shareable === "boolean" ? record.shareable : undefined;
-  if (!Number.isSafeInteger(record.consoleGeneration) || sourceId === undefined || threadId === undefined || title === undefined || shareable === undefined) return null;
-  return { consoleGeneration: record.consoleGeneration as number, sourceId, threadId, title, shareable };
+  if (typeof record.consoleOrigin !== "string" || !Number.isSafeInteger(record.consoleGeneration) || sourceId === undefined || threadId === undefined || title === undefined || shareable === undefined) return null;
+  return { consoleOrigin: record.consoleOrigin, consoleGeneration: record.consoleGeneration as number, sourceId, threadId, title, shareable };
 }
 
 function sameContext(current: PanelContext | null, expected: PanelContext): boolean {
-  return current !== null && current.consoleGeneration === expected.consoleGeneration && current.sourceId === expected.sourceId && current.threadId === expected.threadId;
+  return current !== null && current.consoleOrigin === expected.consoleOrigin && current.shareable === expected.shareable && current.consoleGeneration === expected.consoleGeneration && current.sourceId === expected.sourceId && current.threadId === expected.threadId;
 }
 
 /**

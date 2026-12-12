@@ -167,6 +167,7 @@ export const SIDE_PANEL_PORT = "sidepanel";
  * reply from an older document is never mistaken for the current one.
  */
 export interface PanelContext {
+  readonly consoleOrigin: string;
   readonly consoleGeneration: number;
   readonly sourceId: string | null;
   readonly threadId: string | null;

@@ -34,7 +34,7 @@ async function boot(options: { relayFeatures?: string[] } = {}): Promise<void> {
 }
 
 const context = (overrides: Record<string, unknown> = {}) => ({
-  consoleGeneration: 1, sourceId: "agent-one", threadId: THREAD, title: "Fix the example layout", shareable: true, ...overrides,
+  consoleOrigin: "http://localhost:5050", consoleGeneration: 1, sourceId: "agent-one", threadId: THREAD, title: "Fix the example layout", shareable: true, ...overrides,
 });
 
 async function panelFor(windowId: number, ctx: Record<string, unknown> | null = context()): Promise<FakePort> {
@@ -212,6 +212,73 @@ describe("sharing this tab from the side panel", () => {
     socket.serverClose();
     await settle(40);
     expect(resultFor(panel, away)).toMatchObject({ ok: false, error: { code: "not_connected" } });
+    expect(fake.tabs.get(tabId)!.groupId).toBe(-1);
+  });
+
+  it("does not retry a refused group edit after the user drags the tab elsewhere", async () => {
+    await boot();
+    const tabId = await openTab(`${SITE}/layout`);
+    const panel = await panelFor(1);
+    const request = await share(panel, tabId);
+    const group = fake.chrome.tabs.group;
+    const edit = vi.spyOn(fake.chrome.tabs, "group").mockImplementationOnce(async () => {
+      await group({ tabIds: [tabId] }); // a concurrent user edit
+      throw new Error("Tabs cannot be edited while dragging.");
+    });
+    await relayAnswersShare();
+    await settle(55);
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(resultFor(panel, request)).toMatchObject({ ok: false });
+    expect(fake.tabs.get(tabId)!.groupId).not.toBe(-1);
+    expect(host.snapshot().tabs).toEqual([]);
+  });
+
+  it("rolls back a newly created group if styling fails without publishing the tab", async () => {
+    await boot();
+    const tabId = await openTab(`${SITE}/layout`);
+    const panel = await panelFor(1);
+    const request = await share(panel, tabId);
+    vi.spyOn(fake.chrome.tabGroups, "update").mockRejectedValueOnce(new Error("Group edit failed."));
+    await relayAnswersShare();
+    expect(resultFor(panel, request)).toMatchObject({ ok: false });
+    expect(fake.tabs.get(tabId)!.groupId).toBe(-1);
+    expect(host.snapshot().sessions[0]?.groupId).toBeNull();
+    expect(host.snapshot().tabs).toEqual([]);
+    expect(socket.cdp().some((message) => message.method === "Target.attachedToTarget")).toBe(false);
+  });
+
+  it("does not retry Stop sharing when Chrome refuses during a drag into another group", async () => {
+    await boot();
+    const tabId = await openTab(`${SITE}/layout`);
+    const panel = await panelFor(1);
+    await share(panel, tabId);
+    await relayAnswersShare();
+    const groupId = fake.tabs.get(tabId)!.groupId;
+    const edit = vi.spyOn(fake.chrome.tabs, "ungroup").mockImplementationOnce(async () => {
+      await fake.chrome.tabs.group({ tabIds: [tabId] });
+      throw new Error("Tabs cannot be edited while dragging.");
+    });
+    panel.send({ type: "panel.unshare", requestId: "stop", tabId, epoch: targetTab(panel).epoch, groupId });
+    await settle(80);
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(resultFor(panel, "stop")).toMatchObject({ ok: false });
+    expect(fake.tabs.get(tabId)!.groupId).not.toBe(-1);
+    expect(host.snapshot().tabs).toEqual([]);
+  });
+
+  it("requires the panel and relay to agree on the console and refuses a switch back during preparation", async () => {
+    await boot();
+    const tabId = await openTab(`${SITE}/layout`);
+    const otherOrigin = context({ consoleOrigin: "http://localhost:5051" });
+    const panel = await panelFor(1, otherOrigin);
+    const wrong = await share(panel, tabId, { context: otherOrigin });
+    expect(resultFor(panel, wrong)).toMatchObject({ ok: false, error: { code: "context_changed" } });
+    panel.send({ type: "panel.context", context: context() });
+    const waiting = await share(panel, tabId);
+    panel.send({ type: "panel.context", context: context({ threadId: OTHER }) });
+    panel.send({ type: "panel.context", context: context() });
+    await relayAnswersShare();
+    expect(resultFor(panel, waiting)).toMatchObject({ ok: false, error: { code: "context_changed" } });
     expect(fake.tabs.get(tabId)!.groupId).toBe(-1);
   });
 

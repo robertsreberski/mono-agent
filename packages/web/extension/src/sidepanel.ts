@@ -297,7 +297,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     const title = data.title === null ? null : typeof data.title === "string" ? data.title.slice(0, 300) : undefined;
     if (!ready || threadId === undefined || sourceId === undefined || title === undefined) return;
     const shareable = typeof data.shareable === "boolean" ? data.shareable : null;
-    setContext({ consoleGeneration: generation, sourceId, threadId, title, shareable });
+    setContext({ consoleOrigin: consoleOrigin(), consoleGeneration: generation, sourceId, threadId, title, shareable });
     if (row.result !== null) clearResult();
     flushQueue();
     return;
