@@ -4748,7 +4748,7 @@ export class WebStore {
   }
 
   /** A generation change is evidence of process loss, not evidence that a child settled. */
-  reconcileParentInterruptions(sourceId: string, currentGeneration: string): ReadonlyArray<{
+  reconcileParentInterruptions(sourceId: string, currentGeneration: string, interruptedBrowsers: ReadonlyMap<string, boolean> = new Map()): ReadonlyArray<{
     readonly threadId: string; readonly messageId: string; readonly turnId: string;
   }> {
     const created: Array<{ threadId: string; messageId: string; turnId: string }> = [];
@@ -4767,13 +4767,18 @@ export class WebStore {
         JOIN threads th ON th.id = t.thread_id
         WHERE th.source_id = ? AND t.dispatch_generation IS NOT NULL AND t.dispatch_generation <> ?
           AND t.web_recovery_generation_confirmed_at IS NULL AND t.cancel_origin IS NULL
-          AND (t.status = 'running' OR (t.status = 'failed' AND t.error_code = 'agent_connection_lost')
+          AND (t.status = 'running' OR (t.status = 'failed' AND (t.error_code = 'agent_connection_lost'
+            OR (t.error_code IN ('browser_binding_failed', 'browser_session_ended') AND t.id IN (SELECT value FROM json_each(?)))))
             OR (t.status = 'interrupted' AND t.error_code IN ('interrupted', 'agent_restart_interrupted')))
           AND NOT EXISTS (SELECT 1 FROM parent_turn_interruptions n WHERE n.turn_id = t.id)`)
-        .all(sourceId, currentGeneration) as Array<{ id: string; thread_id: string; status: string }>;
+        .all(sourceId, currentGeneration, JSON.stringify([...interruptedBrowsers.keys()])) as Array<{ id: string; thread_id: string; status: string }>;
       for (const turn of turns) {
+        const bound = interruptedBrowsers.get(turn.id);
         if (turn.status === "running") this.finishTurnInTransaction(turn.id, "interrupted", undefined,
-          "agent_process_interrupted", "The agent process ended before this turn completed.", undefined);
+          "agent_process_interrupted", bound === true
+            ? "The agent process ended. Some browser actions may already have run. Check the page before trying again."
+            : bound === false ? "The agent process ended before browser access was confirmed."
+              : "The agent process ended before this turn completed.", undefined);
         const now = this.now();
         const messageId = randomUUID();
         const notice = "The agent process ended during a previous turn. That turn was not replayed. Inspect background jobs and subagents (for example, with AgentManage inspect) before continuing; their outcomes are not established by this notice.";

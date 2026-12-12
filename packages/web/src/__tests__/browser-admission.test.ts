@@ -30,11 +30,25 @@ async function setup() {
   roots.push(root);
   const turns: Record<string, unknown>[] = [];
   let agent = fakeDiscoveredAgent();
+  let other: typeof agent | undefined;
+  let probe: "normal" | "old" | "failed" = "normal";
+  let release!: () => void;
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  const ordinary = operatorFetch({ browserInstance, onTurn: body => turns.push(body), turns: () => new ReadableStream<Uint8Array>() });
   const options = {
     stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
-    discoverImpl: async () => [agent],
-    fetchImpl: operatorFetch({ browserInstance, onTurn: body => turns.push(body),
-      turns: () => new ReadableStream<Uint8Array>() }),
+    discoverImpl: async () => other ? [agent, other] : [agent],
+    fetchImpl: (async (input, init) => {
+      if (String(input).includes(":45125/")) await stalled;
+      if (String(input).endsWith("/v1/info")) {
+        if (probe === "failed") throw new Error("offline");
+        const info = await (await ordinary(input, init)).json() as { capabilities: Record<string, unknown> };
+        info.capabilities.browserReadiness = info.capabilities.browserIntent;
+        if (probe === "old") info.capabilities = {};
+        return Response.json(info);
+      }
+      return ordinary(input, init);
+    }) as typeof fetch,
   };
   const open = async () => {
     const service = await WebService.create(options);
@@ -44,7 +58,10 @@ async function setup() {
   };
   const service = await open();
   const thread = service.createThread(sourceId);
-  return { service, thread, turns, open, replace: (replacement: typeof agent) => { agent = replacement; } };
+  return { service, thread, turns, open, release, stall: (next: typeof probe) => {
+    probe = next;
+    other = fakeDiscoveredAgent({ baseUrl: "http://127.0.0.1:45125/gui", source: { ...agent.source, sourceId: "another" } });
+  }, replace: (replacement: typeof agent) => { agent = replacement; } };
 }
 
 describe("positive browser lifecycle", () => {
@@ -113,6 +130,53 @@ describe("positive browser lifecycle", () => {
     await service.refreshAgents();
     expect(() => dispatch.mint({ ...scope, client: "commands" })).toThrow();
     await vi.waitFor(() => expect(JSON.stringify(service.thread(thread.id))).toContain("browser_generation_changed"));
+    expect(turns).toHaveLength(1);
+  });
+
+  it.each(["missing", "stopped", "moved", "old", "failed"])("withdraws stale authority before other probes finish (%s)", async kind => {
+    const { service, thread, turns, replace, stall, release } = await setup();
+    service.submit(thread.id, positive(), browserInstance);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const scope = browserScope(turns[0]!);
+    const dispatch = service.browserDispatch({ ...scope });
+    dispatch.confirm({ ...scope, phase: "claim" });
+    dispatch.mint({ ...scope, client: "commands" });
+    dispatch.mint({ ...scope, client: "tool" });
+    service.submit(thread.id, positive(), browserInstance);
+    stall(kind === "old" || kind === "failed" ? kind : "normal");
+    if (kind === "missing") replace({ source: fakeDiscoveredAgent().source });
+    if (kind === "stopped") replace(fakeDiscoveredAgent({ source: { ...fakeDiscoveredAgent().source, status: "stopped" } }));
+    if (kind === "moved") replace(fakeDiscoveredAgent({ baseUrl: "http://127.0.0.1:45124/gui" }));
+    const refreshing = service.refreshAgents();
+    try {
+      await vi.waitFor(() => expect(dispatch.live).toBe(false));
+      expect(() => dispatch.confirm({ ...scope, phase: "bind" })).toThrow();
+      expect(() => service.browserDispatch({ ...scope })).toThrow();
+      expect(() => service.submit(thread.id, positive(), browserInstance)).toThrow();
+      await expect(service.browserReadiness(sourceId, browserInstance, new AbortController().signal))
+        .rejects.toMatchObject({ code: "agent_generation_changed" });
+      expect(JSON.stringify(service.thread(thread.id))).toContain("browser_generation_changed");
+      expect(turns).toHaveLength(1);
+    } finally { release(); await refreshing; }
+  });
+
+  it.each([true, false])("preserves no-replay process loss and accurate action warnings (bound=%s)", async bound => {
+    const { service, thread, turns, replace } = await setup();
+    service.submit(thread.id, positive(), browserInstance);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const scope = browserScope(turns[0]!);
+    const dispatch = service.browserDispatch({ ...scope });
+    dispatch.confirm({ ...scope, phase: "claim" });
+    if (bound) {
+      dispatch.mint({ ...scope, client: "commands" });
+      dispatch.mint({ ...scope, client: "tool" });
+      dispatch.confirm({ ...scope, phase: "bind" });
+    }
+    replace(fakeDiscoveredAgent({ source: { ...fakeDiscoveredAgent().source, pid: 987 } }));
+    await service.refreshAgents();
+    const evidence = JSON.stringify(service.thread(thread.id));
+    expect(evidence).toContain("not replayed");
+    expect(evidence.includes("may already have run")).toBe(bound);
     expect(turns).toHaveLength(1);
   });
 

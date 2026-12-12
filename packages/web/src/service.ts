@@ -3555,7 +3555,7 @@ export class WebService {
         || isChannelUserCancelReason(controller.signal.reason)
         || controller.signal.reason instanceof WebTurnCancellation;
       const cancelled = explicitCancellation || (error as { cancelled?: unknown }).cancelled === true;
-      const code = errorCode(failure);
+      const code = browser && explicitCancellation ? "cancelled" : errorCode(failure);
       const transportCode = operatorTurnRejected ? errorCode(operatorTurnFailure) : undefined;
       // An agent error *frame* is a completed transport exchange, even if its
       // provider error says "terminated" or carries an unreachable-looking code.
@@ -4490,6 +4490,28 @@ export class WebService {
     }
   }
 
+  /** Summary tolerance never extends browser authority. Withdraw it in the
+   * current map, not just the next one: another agent may still be probing. */
+  private withdrawBrowser(sourceId: string, replacement?: OperatorInfo): void {
+    const connection = this.connections.get(sourceId);
+    if (!connection) return;
+    const { browserIntent, browserReadiness, ...ordinary } = connection.info;
+    if (!browserIntent && !browserReadiness) return;
+    const matches = (previous: OperatorInfo["browserIntent"], next: OperatorInfo["browserIntent"]) =>
+      previous?.instance === next?.instance && previous?.sourceId === next?.sourceId;
+    const verified = replacement && replacement.pid === connection.pid && replacement.startedAt === connection.startedAt;
+    const keepIntent = verified && browserIntent && matches(browserIntent, replacement.browserIntent);
+    const keepCheck = verified && browserReadiness && matches(browserReadiness, replacement.browserReadiness);
+    if ((!browserIntent || keepIntent) && (!browserReadiness || keepCheck)) return;
+    this.connections.set(sourceId, { ...connection, info: { ...ordinary,
+      ...(keepIntent ? { browserIntent } : {}), ...(keepCheck ? { browserReadiness } : {}),
+    } });
+    this.revalidateBrowserTurns();
+    const agent = this.store.getAgent(sourceId);
+    if (agent) this.projectedCapabilities.set(sourceId, this.projectedCapabilitySignature(agent));
+    this.emit("agents.changed");
+  }
+
   private async refreshAgentsOnce(signal: AbortSignal): Promise<void> {
     const discover = this.options.discoverImpl ?? discoverWebOperatorAgents;
     let discovered: readonly DiscoveredOperatorAgent[];
@@ -4543,10 +4565,18 @@ export class WebService {
     // Drop a revoked preview as soon as discovery disproves its binding, even
     // while ordinary probes are still pending. Retention tolerance is not authority.
     const discoveredById = new Map(discovered.map(agent => [agent.source.sourceId, agent]));
+    // Revocation can settle the stream before the generation reconciliation
+    // below. Keep just the turn ids and binding state for this comparison.
+    const interruptedBrowsers = new Map<string, boolean>();
+    for (const { browser } of this.activeTurns.values()) {
+      if (browser?.live) interruptedBrowsers.set(browser.turnId, browser.bound);
+    }
     for (const [sourceId, { preview, ...connection }] of this.connections) {
       const agent = discoveredById.get(sourceId);
       if (preview && (!agent?.baseUrl || connection.generation !== agentConnectionGeneration(agent, agent.baseUrl)
         || !samePreviewOwner(preview.owner, previewOwner(agent)))) this.connections.set(sourceId, connection);
+      if (!agent?.baseUrl || agent.source.status !== "running" || agent.source.health !== "running"
+        || connection.generation !== agentConnectionGeneration(agent, agent.baseUrl)) this.withdrawBrowser(sourceId);
     }
 
     const nextConnections = new Map<string, AgentConnection>();
@@ -4590,6 +4620,7 @@ export class WebService {
       });
       try {
         const info = await client.info(AbortSignal.any([signal, AbortSignal.timeout(INFO_TIMEOUT_MS)]));
+        this.withdrawBrowser(agent.source.sourceId, info);
         // A probe that answered is the evidence the counter exists to require,
         // so the next failure starts a fresh count rather than resuming one
         // from a stall that this pass has just disproved.
@@ -4636,6 +4667,8 @@ export class WebService {
           updatedAt: agent.source.updatedAt,
         };
       } catch (error) {
+        this.withdrawBrowser(agent.source.sourceId);
+        nextConnections.delete(agent.source.sourceId);
         this.options.logger?.debug?.("Discovered agent operator probe failed.", {
           sourceId: agent.source.sourceId,
           error: errorMessage(error),
@@ -4656,7 +4689,7 @@ export class WebService {
     const agentsChanged = this.store.replaceAgents(summaries);
     this.revalidateBrowserTurns();
     for (const [sourceId, connection] of nextConnections) {
-      for (const notice of this.store.reconcileParentInterruptions(sourceId, connection.processGeneration)) {
+      for (const notice of this.store.reconcileParentInterruptions(sourceId, connection.processGeneration, interruptedBrowsers)) {
         this.emit("message.changed", notice.threadId, { messageId: notice.messageId, updatedAt: this.currentDate().toISOString() });
         this.emitThread("threads.changed", { thread: this.store.getThread(notice.threadId)! });
       }
@@ -4738,7 +4771,7 @@ export class WebService {
       && connection !== undefined
       && connection.generation === connectionGeneration) {
       const { preview: _preview, ...ordinaryConnection } = connection;
-      const { browserIntent: _intent, ...info } = ordinaryConnection.info;
+      const { browserIntent: _intent, browserReadiness: _readiness, ...info } = ordinaryConnection.info;
       nextConnections.set(sourceId, { ...ordinaryConnection, info });
     }
     return previous;

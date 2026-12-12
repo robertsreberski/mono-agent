@@ -293,6 +293,10 @@ describe("browser dispatch admission", () => {
     if (phase === "before bind" || phase === "bound") await grant("tool");
     if (phase === "bound") await confirmWebBrowserTurn(scope, "bind", options);
     expect((await post(baseUrl, scope.threadId, {}, { route: "cancel" })).status).toBe(202);
+    const terminal = await detail(baseUrl, scope.threadId);
+    expect(terminal).toContain('"status":"cancelled"');
+    expect(terminal).toContain('"code":"cancelled"');
+    expect(terminal).not.toContain("browser_binding_failed");
     for (const attempt of [() => confirmWebBrowserTurn(scope, "claim", options), () => grant("tool"), () => confirmWebBrowserTurn(scope, "bind", options)]) {
       await expect(attempt()).rejects.toMatchObject({ code: "browser_turn_refused" });
     }
