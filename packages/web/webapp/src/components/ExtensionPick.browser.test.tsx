@@ -124,7 +124,8 @@ describe("Chrome side panel picks", () => {
       const view = mount();
       deliver(await pick({ target: undefined }));
       await waitFor(() => expect(results()).toEqual([["pick-1", "failed"]]));
-      expect(notice.mock.calls[0]?.[0].detail.message).toMatch(/Update the Chrome extension/u);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Update the Chrome extension");
+      expect(notice).not.toHaveBeenCalled();
       draft("beta");
       view.rerender(app());
       expect(chipNames()).toEqual([]);
@@ -227,9 +228,17 @@ describe("Chrome side panel picks", () => {
     });
     mount();
     await screen.findByRole("combobox", { name: "Message" });
-    deliver(await pick({ id: "pick-fails", target: { sourceId: alpha.sourceId, threadId: open.id } }));
-    await waitFor(() => expect(results()).toEqual([["pick-fails", "failed"]]));
-    expect(uploads.map((upload) => upload.contentType)).toEqual(["text/markdown"]);
+    const notices = vi.fn();
+    window.addEventListener("mono-agent:notice", notices);
+    try {
+      deliver(await pick({ id: "pick-fails", target: { sourceId: alpha.sourceId, threadId: open.id } }));
+      await waitFor(() => expect(results()).toEqual([["pick-fails", "failed"]]));
+      expect(uploads.map((upload) => upload.contentType)).toEqual(["text/markdown"]);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(notices).not.toHaveBeenCalled();
+      await expect(runtime.thread.composer.addAttachment(new File(["Manual"], "picked-element.md", { type: "text/markdown" }))).rejects.toThrow();
+      expect(notices).toHaveBeenCalledTimes(1);
+    } finally { window.removeEventListener("mono-agent:notice", notices); }
   });
 
   it("says when the open conversation cannot share a Chrome tab", async () => {

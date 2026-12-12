@@ -337,7 +337,7 @@ or browser bundle input.
 
 ### Voice messages (opt-in)
 
-Use **paperclip → Record audio → Stop recording** (the round square-icon button)
+Use **+ → Record audio → Stop recording** (the round square-icon button)
 to add a normal removable
 audio attachment. Keep typing or add other files, then use the ordinary **Send**.
 Stop never submits. There is no separate voice composer or voice-only Send.
@@ -1417,13 +1417,60 @@ It is admitted only from a loopback peer, with a loopback Host and an allowed
 versioned JSON frames. Inside each conversation it speaks plain CDP with flat
 sessions.
 
-Agents never reach that socket. Once the extension has connected, every turn
-the owner types into an ordinary web conversation is dispatched with
-`metadata.web.sharedBrowser: { schema: 1 }`. Cron and webhook threads,
-scheduled wakes and process-job follow-ups never are. For such a live turn,
-owner discovery mints a capability on the loopback ingress
-(`createWebSharedBrowserClient`, `POST /internal/v1/browser/turns`). The
-agent's CDP client then connects to
+The separate **Check agent** action in Chrome extension Settings requires
+`browserExtension.agentCheckVersion: 1` in bootstrap and the selected online
+agent's `browserCheckInstance`. `POST /api/v1/agents/:id/browser/check`
+requires a loopback viewer, exact console origin, the current instance in
+`X-Mono-Browser-Instance`, and `{}` as JSON. It checks the source, process and
+endpoint generation, projecting only policy, sandbox and CLI facts. A passing
+check expires after a minute or when the target or connection changes. No
+relay capability is issued. See the [operator setup guide](https://docs.mono-agent.dev/observability/chrome-extension/).
+
+Agents never reach that socket. Bootstrap advertises
+`browserExtension.composerSubmissionVersion: 1`; the selected online agent
+separately advertises `browserIntentInstance` only after process verification.
+`POST /api/v1/threads/:id/composer-submissions` takes the ordinary submission
+plus mandatory `browserMode: "off" | "shared" | "isolated"`, an exact Origin
+and, for a new positive submission, `X-Mono-Browser-Instance` matching the
+selected agent. Old routes are off only. Never retry a positive send through
+an old route. Off keeps its previous submission hash; changing mode conflicts
+with an existing UUID. Resolve receipt uncertainty through the existing
+`GET /api/v1/threads/:id/submissions/:submissionId` before sending again.
+
+The tab retains only the thread and submission IDs for ordinary recovery,
+not the submitted body, browser mode or a grant. After an uncertain response
+or reload, check the receipt **before** consuming a different draft. The
+operator confirms seeing a recovered acceptance; never erase the editable
+draft on its basis. **Close if unsent** explicitly calls exact-Origin
+`POST /api/v1/threads/:id/submissions/:submissionId/close-unsent` with `{}`.
+This returns the existing receipt or atomically claims the unused UUID as
+rejected, so an overtaken POST cannot arrive later and start a second turn.
+It neither submits the draft nor cancels accepted work. No new schema is
+required. Saved voice attempts instead use their own locked receipt flow;
+an explicit browser retry checks the current agent before rebinding the
+same destination, payload, mode and UUID to its fresh instance.
+
+**+** (Add files and tools) → **Use Chrome** starts off in the web composer and on only in a side-panel
+embed whose immediate parent origin matches bootstrap's extension allowlist.
+A URL flag alone never enables it. The choice is per conversation and window;
+recorded drafts retain their own mode for explicit retries. A positive Send
+checks the selected agent's prerequisites (locally) and, for shared mode,
+Chrome's connection. A failed check keeps the draft. The control doesn't
+share the current tab. Choose isolated mode separately in **+ → Browser options**.
+Remove **Chrome ×** or **Isolated ×** to turn it off for future messages.
+
+Positive turns require a human send in an ordinary web conversation and a
+[one-use operator dispatch and owner check](./BROWSER-RELAY.md#agent-endpoint).
+`metadata.web.sharedBrowser: { schema: 2, mode }` is only a hint. Shared needs
+live Chrome; isolated needs the extension to have connected since startup
+and mints no Chrome grants. Connection, previous turns, uploads, wakes and
+text never grant access. If either the active turn or the new text is a
+browser request, the follow-up queues as a separate turn, not steering. See
+[queue recovery](#queued-browser-intent-schema-48). Ordinary chat needs no
+browser support. Upgrade both ends for positive sends.
+
+A bound shared turn gets separate commands and typed tool capabilities on the
+loopback ingress. The agent's CDP client connects to
 `ws://127.0.0.1:<ingress port>/internal/v1/browser/<capability>/cdp`. Setting
 `AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION` is enough for an unchanged
 `agent-browser` CLI. When the turn ends, is cancelled or its conversation is
@@ -1438,9 +1485,8 @@ minutes it times out.
 
 The relay answers the browser-level `Target.*` discovery that
 `chrome.debugger` cannot. It refuses browser-wide and browser-state methods
-explicitly, and fails every command with a message naming the explicit
-isolated-browser fallback when Chrome is absent or disconnects mid-turn. It
-never switches to a headless browser silently.
+explicitly, and fails every command when Chrome is absent or disconnects
+mid-turn. Stop browsing and reconnect; there is no implicit fallback.
 
 While the user drives a tab, it pauses agent input and navigation there (reads
 continue) until the user hands the tab back or stops for 30 s. A tab the user
@@ -1449,16 +1495,13 @@ reconnects to list it behind its own tabs and selects it explicitly.
 
 `GET /api/v1/browser/status` and the `browser.changed` event report the
 connection, each group's tab counts and driver, and waiting handoffs. The
-conversation header shows them as a chip:
-
-- Chrome off;
-- Chrome on;
+composer's **Browser options** shows the connection and tab counts. The
+conversation header shows only activity and waiting handoffs:
 - Agent driving;
 - You're driving;
 - Chrome needs you, with Done and Cancel.
 
-A browser that has never seen the extension shows no chip, and cron or
-webhook conversations never show one. See
+Cron and webhook conversations never show a chip. See
 [BROWSER-RELAY.md](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/BROWSER-RELAY.md)
 for the extension protocol, the CDP rules and the agent endpoints.
 
@@ -1671,6 +1714,16 @@ Registry validation runs before bootstrap writes, and schema postconditions run
 before the upgrade commits and on current-version opens. Step failures report
 only the version/name, not stored content. A version stamp is not an execution
 ledger; postconditions check the required effects.
+
+### Queued browser intent (schema 48)
+
+Before upgrading, stop the console and back up the complete state directory.
+Migration 48 adds one nullable checked `live_inputs.browser_mode` column.
+Old rows remain off (`NULL`). Only `shared` and `isolated` are stored, never
+credentials. Positive queued turns need their original in-memory connection
+fence; after a restart they fail visibly instead of replaying on another
+browser. Older binaries refuse schema 48. Roll back only by restoring the
+complete pre-upgrade backup with the service stopped.
 
 ### Tool payload storage (schema 47)
 
@@ -2013,6 +2066,7 @@ SettingsRestoreReview
 SettingsSaveRequest
 SettingsV2RestoreReview
 SettingsV2SaveRequest
+StartWebComposerSubmissionInput
 StartWebLiveInputInput
 StartWebServerOptions
 StartWebSubmissionInput
@@ -2059,6 +2113,7 @@ WebBrowserHandoffDetail
 WebBrowserHandoffOutcome
 WebBrowserHandoffResolution
 WebBrowserPlatform
+WebBrowserReadiness
 WebBrowserStatus
 WebBrowserTab
 WebBrowserTabRequest
@@ -2162,6 +2217,7 @@ WebWakeSchedule
 WebWakeScheduleDefinition
 beginWebExternalTurn
 compactWebState
+confirmWebBrowserTurn
 createWebAgentLogoClient
 createWebConsoleToolClient
 createWebSharedBrowserClient
@@ -2449,7 +2505,7 @@ It checks:
   and the shipped folder, and **Test connection** answering from the real
   extension without opening a tab or attaching a debugger; a request naming
   another host gets no folder path;
-- the explicit error and an `unavailable` mint once the extension leaves;
+- revoked access and a rejected positive send once the extension leaves;
 - the grey, still-open group of an archived conversation.
 
 Add `VITE_CHROME_EXTENSION_SHOTS=<ignored absolute directory>` to keep the
@@ -2460,13 +2516,30 @@ tab (`chrome.sidePanel.open()` needs a user gesture), and Chrome's debugging
 bar does not appear in headless Chromium. The worker's unit tests (a
 `chrome.*` fake, `extension/src/__tests__`) run with the package tests.
 
-The app-side turn path has its own opt-in smoke in `@mono-agent/app`, with the
-same prerequisites. A turn typed in a real console carries the real
-`metadata.web.sharedBrowser`, and the app's shared-browser extension mints the
-turn's capability. The real `Bash` tool then runs `agent-browser` with no
-routing flags. The smoke also covers a subagent's own session, `BrowserStatus`,
+To test **Send** itself, build the app and web packages with the standalone
+webapp dependencies installed. Use a trusted `agent-browser` 0.33.1 on `PATH`
+(or `AGENT_BROWSER_BIN`) and Playwright's full Chromium (or set
+`CHROME_EXTENSION_E2E_CHROMIUM` to its executable):
+
+```bash
+BROWSER_SEND_SMOKE=1 pnpm --dir packages/app exec vitest run src/__tests__/browser-send-smoke.test.ts
+```
+
+This loads the built panel in an extension tab in a disposable profile. It
+shares a fictional page, presses Send and follows the protected operator
+request through the configured responder, Pi and private MCP server to the
+real CLI. A scripted provider lists tabs first, selects the shared page by
+its returned tab id and reads it. A second Send with Chrome off checks that
+browser tools disappear in the same session. Only the agent discovery record
+and model responses are scripted; there is no CDP fallback.
+
+A separate lower-level smoke in `@mono-agent/app` exercises the relay. A
+positive submission to a real console uses a synthetic operator transport;
+the app claims the dispatch, mints both shared grants
+and confirms binding with the real owner. The real `Bash` tool then runs `agent-browser` with no
+routing flags. The smoke also covers subagent exclusion, `BrowserStatus`,
 a `BrowserHandoff` answered from the console, the 401 after cleanup revokes,
-and the notice once Chrome leaves:
+and refusal once Chrome leaves:
 
 ```bash
 pnpm run build

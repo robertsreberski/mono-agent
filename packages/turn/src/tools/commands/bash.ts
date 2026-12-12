@@ -79,7 +79,7 @@ export async function bashToolRun(
         command: "/bin/bash",
         args: ["--noprofile", "--norc", "-c", command],
         cwd,
-        env: requestToolProcessEnvironment(resolvedCtx, cleanBashEnvironment()),
+        env: requestToolProcessEnvironment(resolvedCtx, cleanBashEnvironment(), background === true),
       } as import("../../agent/sandbox-seam.js").SandboxCommandSpec,
     });
   } catch (error: any) {

@@ -188,16 +188,20 @@ for label limits, persistence, and unsupported-destination behavior.
 
 ## BrowserStatus and BrowserHandoff
 
-`Browser`, `BrowserStatus` and `BrowserHandoff` are app-owned, request-scoped tools. They
-are offered only on turns the owner typed in the web console once the
-"mono-agent for Chrome" extension has connected; cron, webhook and channel
-turns never get them.
+`Browser`, `BrowserStatus` and `BrowserHandoff` are app-owned, request-scoped
+tools. Only an independently confirmed owner turn in the web console can
+receive them. An extension connection, a successful prerequisite check, or a
+legacy console hint is not permission. Neither reading `mono-agent-browser`
+nor naming the skill grants a tool. Choose **+ → Use Chrome** in web chat or
+select an isolated browser in **Browser options**. Cron, webhook and channel
+turns never receive these tools.
 
 - `Browser({ action, … })` uses a web browser, one typed action per call
   (`open`, `snapshot`, `click`, `fill`, `select`, `press`, `tabs`, …). By
-  default it drives the conversation's tab group in the user's Chrome; with
-  `browser: "isolated"` it uses a fresh browser without the user's logins that
-  closes when the turn ends, and only when asked. It runs `agent-browser`
+  default it targets the conversation's tab group in the user's Chrome.
+  A separate isolated turn requires `browser: "isolated"` for every action
+  and uses a fresh browser without the user's logins. A turn cannot switch
+  browsers. It runs `agent-browser`
   (`tools.web.fetch.browserCommand`) through the turn's own sandbox, with a
   fresh private session per turn, and takes no selectors, script or cookie
   commands. It refuses to type into password and one-time-code fields: the
@@ -227,11 +231,11 @@ match), and deny wins. `Browser` runs processes, so it is offered only when
 `mcp__mono-agent-shared-browser__*` does not grant it: name `Browser` (or allow
 everything).
 
-On those same turns the app sets `AGENT_BROWSER_CDP` and
-`AGENT_BROWSER_SESSION` (a fresh session name per turn) for `Bash` and `Exec`,
-so `agent-browser` drives the user's Chrome; those steps are ordinary Bash
-rows in the console, not part of the Browser card. It does this when at least one of `Bash` or `Exec` is allowed,
-even if both shared Chrome tools are denied.
+On shared turns only, the app sets `AGENT_BROWSER_CDP` and
+`AGENT_BROWSER_SESSION` (a fresh session name per turn) for foreground `Bash`
+and `Exec`. Shell commands appear separately from the Browser card. Children
+and background jobs do not inherit these values. Isolated turns offer only
+`Browser` among these three tools, without a shared environment.
 
 ## SetAgentLogo
 

@@ -11,8 +11,8 @@ import { hasWebToolPayloadRefShape, previewWebToolPayloadPart } from "../lib/con
 const cleanup = [];
 afterEach(() => { for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-/** A real schema-47 console state, copied to a standalone rollback-journal snapshot. All content is fictional. */
-async function v47Snapshot() {
+/** A real schema-48 console state, copied to a standalone rollback-journal snapshot. All content is fictional. */
+async function payloadSnapshot(version) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "continuity-v47-"))); chmodSync(dir, 0o700); cleanup.push(dir);
   const { WebStore } = await import("../../packages/web/dist/store.js");
   const stateDir = join(dir, "state"), store = await WebStore.open({ stateDir });
@@ -34,6 +34,7 @@ async function v47Snapshot() {
   upgraded.backfillToolPayloads();
   upgraded.close();
   const snapshot = join(dir, "web.sqlite"), state = new DatabaseSync(join(stateDir, "state.sqlite"));
+  if (version === 47) state.exec("ALTER TABLE live_inputs DROP COLUMN browser_mode; PRAGMA user_version = 47");
   state.prepare("VACUUM INTO ?").run(snapshot); state.close();
   const copy = new DatabaseSync(snapshot); copy.exec("PRAGMA journal_mode = DELETE"); copy.close();
   const reader = new DatabaseSync(snapshot, { readOnly: true });
@@ -42,11 +43,11 @@ async function v47Snapshot() {
   return { dir, snapshot, messageId: turn.assistantMessageId, conversationId, big, lookalike };
 }
 
-it("admits a real schema-47 snapshot and reads only its genuine stored references as previews", async () => {
-  const f = await v47Snapshot();
+it.each([47, 48])("admits a schema-%i snapshot and reads only its genuine stored references as previews", async version => {
+  const f = await payloadSnapshot(version);
   const db = openSnapshot(f.snapshot, "web");
   try {
-    expect(db.prepare("PRAGMA user_version").get().user_version).toBe(47);
+    expect(db.prepare("PRAGMA user_version").get().user_version).toBe(version);
     const stored = JSON.parse(db.prepare("SELECT parts_json FROM messages WHERE id = ?").get(f.messageId).parts_json);
     expect(hasWebToolPayloadRefShape(stored[1].result)).toBe(true);
     const sql = statements(db);
@@ -92,7 +93,7 @@ it.each([
   ["malformed", "short", "WEB_TOOL_PAYLOAD_KEY_MISSING"],
   ["replaced", Buffer.alloc(32, 3).toString("base64url"), "WEB_TOOL_PAYLOAD_KEY_MISMATCH"],
 ])("refuses a snapshot whose reference key is %s, in both readers", async (_label, value, code) => {
-  const f = await v47Snapshot();
+  const f = await payloadSnapshot(48);
   withKey(f.snapshot, value);
   const db = openSnapshot(f.snapshot, "web");
   try {

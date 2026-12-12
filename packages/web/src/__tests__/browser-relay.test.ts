@@ -304,7 +304,7 @@ describe("browser relay Target.* adapter", () => {
     await expect(inFlight).resolves.toMatchObject({ error: { message: SHARED_CHROME_DISCONNECTED }, sessionId: pages[0]!.sessionId });
     await expect(agent.command("Browser.getVersion")).resolves.toMatchObject({ error: { message: SHARED_CHROME_DISCONNECTED } });
     await expect(agent.command("Target.setDiscoverTargets", { discover: true })).resolves.toMatchObject({ error: { message: SHARED_CHROME_DISCONNECTED } });
-    expect(SHARED_CHROME_DISCONNECTED).toContain("env -u AGENT_BROWSER_CDP agent-browser");
+    expect(SHARED_CHROME_DISCONNECTED).toContain("Do not switch browsers");
     expect(agent.closed).toBeUndefined();
     expect(h.relay.status()).toMatchObject({ connected: false, extension: null });
 

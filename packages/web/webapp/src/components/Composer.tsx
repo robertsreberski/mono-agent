@@ -1,9 +1,11 @@
+import { KeepReviewDraft } from "../browser-choice";
+import { useComposerBrowser } from "./ComposerBrowser";
 import {
   ComposerPrimitive,
   unstable_useComposerInput,
   useAuiState,
 } from "@assistant-ui/react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { canUploadInConsole } from "../capabilities";
 import {
   composerDraftKey,
@@ -79,7 +81,8 @@ export const buildComposerCommands = ({
     : []),
 ];
 
-export function Composer({ runSettings, notice }: {
+export function Composer({ runSettings, notice, openChromeSettings }: {
+  readonly openChromeSettings?: () => void;
   readonly runSettings?: ReactNode;
   readonly notice?: ReactNode;
 } = {}) {
@@ -114,7 +117,7 @@ export function Composer({ runSettings, notice }: {
     const root = inputRef.current?.closest(".composer-root");
     if (wasVoiceBusy.current && !voiceBusy && store.conversationVisible !== false
       && (document.activeElement === document.body || root?.contains(document.activeElement))) {
-      root?.querySelector<HTMLButtonElement>('[aria-label="Add attachment"]')?.focus({ preventScroll: true });
+      browser.trigger.current?.focus({ preventScroll: true });
     }
     wasVoiceBusy.current = voiceBusy;
   }, [voiceBusy]);
@@ -161,6 +164,20 @@ export function Composer({ runSettings, notice }: {
    */
   const runtimeThreadId = useAuiState((state) => state.threadListItem?.remoteId ?? null);
   const settled = runtimeThreadId === selectedThreadId;
+  const review = store.submissionReview?.current;
+  // Ordinary navigation disposes editable uploads. While an earlier receipt
+  // blocks Send, park completed files for this exact chat in this window.
+  const keepDraft = useContext(KeepReviewDraft);
+  const files = useAuiState(state => state.composer.attachments);
+  const quote = useAuiState(state => state.composer.quote);
+  const parked = useRef({ keepDraft, files, quote, review, settled });
+  parked.current = { keepDraft, files, quote, review, settled };
+  useLayoutEffect(() => () => {
+    const last = parked.current;
+    if (last.review && last.settled) last.keepDraft?.(last.files, last.quote);
+  }, []);
+  const sendable = !review && canSend && !compacting && !voiceBusy && !unattachedRecording && !incompleteRecording && !(isRunning && hasRecordedDraft);
+  const browser = useComposerBrowser(settled, sendable, openChromeSettings);
   const restorationRef = useRef<{ readonly key: string | null; readonly text: string } | null>(null);
   useLayoutEffect(() => {
     if (!settled) return;
@@ -258,7 +275,8 @@ export function Composer({ runSettings, notice }: {
   return (
     <ComposerPrimitive.Unstable_TriggerPopoverRoot>
       <ComposerPrimitive.Root className="composer-root" onSubmitCapture={(event) => {
-        if (compacting || voiceBusy || unattachedRecording || incompleteRecording) event.preventDefault();
+        if (!sendable) event.preventDefault();
+        else browser.submit(event);
       }}>
         <ComposerTriggerPopover commands={commands} />
         {skillQuery !== null && autocompleteSkills.length > 0 && (
@@ -280,6 +298,17 @@ export function Composer({ runSettings, notice }: {
           <ExtensionPickIntake canUpload={canUpload && !voiceBusy} composerKey={pickComposerKey} runtimeThreadId={runtimeThreadId} inputRef={inputRef} />
           <ComposerAttachments><RecordingCapture /></ComposerAttachments>
           <RecordingDraft />
+          {review && <div className="submission-review" role="group" aria-label="Previous send">
+            {review.status === "checking" || !recorded?.recordingsLoaded ? <span role="status">Checking the previous send…</span>
+              : review.status === "accepted" ? <>
+                <span role="status">The previous message arrived. Check the conversation before sending this draft again.</span>
+                <button type="button" onClick={review.acknowledge}>I’ve checked</button>
+              </> : <>
+                <span role="status">Previous send unconfirmed. Close it if it hasn’t arrived yet. This won’t stop an accepted message or send this draft.</span>
+                <button type="button" onClick={review.check}>Check receipt</button>
+                <button type="button" onClick={review.close}>Close if unsent</button>
+              </>}
+          </div>}
           <div className="composer-input-row">
             <ComposerPrimitive.Input
               ref={inputRef}
@@ -307,10 +336,14 @@ export function Composer({ runSettings, notice }: {
               onKeyUp={(event) => captureSelection(event.currentTarget)}
               onClick={(event) => captureSelection(event.currentTarget)}
             />
+            {browser.indicator}
           </div>
+          {browser.feedback}
           <div className="composer-toolbar">
             <div className="composer-tools">
-              {canUpload && !voiceBusy && <AttachmentMenu />}
+              {(canUpload || browser.menu) && <AttachmentMenu trigger={browser.trigger} canUpload={canUpload && !voiceBusy}>
+                {browser.menu}
+              </AttachmentMenu>}
               {!voiceBusy && <SkillBrowser
                 agentLabel={selectedAgent?.label}
                 registry={store.skillRegistry}
@@ -321,13 +354,13 @@ export function Composer({ runSettings, notice }: {
             </div>
             <div className="composer-actions">
               {runSettings}
-                <ComposerPrimitive.Send
+                <button type="submit"
                   className="composer-send"
                   aria-label="Send message"
-                  disabled={!canSend || compacting || voiceBusy || unattachedRecording || incompleteRecording || isRunning && hasRecordedDraft}
+                  disabled={!sendable || browser.checking}
                 >
                   <Icon name="send" size={16} />
-                </ComposerPrimitive.Send>
+                </button>
               {isRunning && !voiceBusy && (
                 <button
                   type="button"

@@ -156,6 +156,49 @@ describe("agentGeneration", () => {
 });
 
 describe("projected web capabilities", () => {
+  it("rejects stale endpoints and mismatched or malformed browser prerequisite reports", async () => {
+    const instance = randomUUID();
+    const identity = { pid: 123, startedAt: "2030-01-01T10:00:00.000Z" };
+    const source = { ...fakeDiscoveredAgent().source, ...identity };
+    const capability = { sourceId: source.sourceId, version: 1, instance };
+    let claim: unknown = capability;
+    let discovered = fakeDiscoveredAgent({ source });
+    let finish: ((response: Response) => void) | undefined;
+    const service = await createService({
+      discoverImpl: async () => [discovered],
+      fetchImpl: (async (input, init) => {
+        expect(init?.redirect).toBe("error");
+        if (String(input).endsWith("/v1/info")) return Response.json({ schema: 1, ...identity, capabilities: { browserReadiness: claim } });
+        if (String(input).endsWith("/v1/browser/check")) return new Promise<Response>(resolve => { finish = resolve; });
+        throw new Error("Unexpected request");
+      }) as typeof fetch,
+    });
+    const check = () => service.browserReadiness(source.sourceId, instance, new AbortController().signal);
+    const report = { version: 1, process: identity, cli: { state: "compatible", version: "0.33.1" },
+      policy: { browser: true, commands: true, status: true, handoff: true }, sandbox: { state: "off", sharedLoopback: true, isolatedNetwork: true } };
+    try {
+      expect((await service.bootstrap()).agents[0]?.browserCheckInstance).toBe(instance);
+      const stale = expect(check()).rejects.toMatchObject({ code: "agent_generation_changed" });
+      await waitFor(() => !!finish);
+      discovered = fakeDiscoveredAgent({ source, baseUrl: "http://127.0.0.1:41234" });
+      await service.refreshAgents();
+      finish!(Response.json(report));
+      await stale;
+      for (const body of [{ ...report, process: { ...identity, pid: 124 } }, { ...report, diagnostics: "private" }, { text: "x".repeat(4097) }]) {
+        finish = undefined;
+        const rejected = expect(check()).rejects.toMatchObject({ code: "process" in body && body.process.pid === 124 ? "agent_generation_changed" : "browser_check_failed" });
+        await waitFor(() => !!finish);
+        finish!(Response.json(body));
+        await rejected;
+      }
+      for (claim of [undefined, { ...capability, version: 2 }, { ...capability, sourceId: "different" }]) {
+        await service.refreshAgents();
+        expect((await service.bootstrap()).agents[0]?.browserCheckInstance).toBeUndefined();
+        await expect(check()).rejects.toMatchObject({ code: "agent_generation_changed" });
+      }
+    } finally { await service.stop(); }
+  });
+
   it.each([false, true])("projects usage capability and fences a response across generation change (refresh=%s)", async (refresh) => {
     let advertised = true;
     let discovered = fakeDiscoveredAgent();

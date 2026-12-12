@@ -392,6 +392,8 @@ h1.settings-directory-title { outline: 0; }
 .settings-page .connect-chrome-state.is-connected { color: var(--success); }
 .settings-page .connect-chrome-state.is-warn { color: var(--warning); }
 .settings-page .connect-chrome-state.is-waiting { color: var(--text-soft); }
+.settings-page .browser-agent-check { overflow-wrap: anywhere; }
+.settings-page .browser-agent-check .connect-chrome-value { white-space: pre-wrap; max-height: 12em; overflow-y: auto; user-select: all; }
 .settings-page .connect-chrome-summary .settings-row-title { overflow-wrap: anywhere; }
 .settings-page :is(.connect-chrome-steps, .connect-chrome-permissions, .connect-chrome-troubleshooting, .connect-chrome-problems ul, .connect-chrome-checks) { margin: 0; padding: 0; list-style: none; }
 .settings-page .connect-chrome-steps { display: grid; gap: 14px; margin: 4px 0 18px; }

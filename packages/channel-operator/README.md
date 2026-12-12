@@ -150,6 +150,30 @@ not advertise the capability.
   `capabilities.restart` is always `{ supported, reason? }` on new agents:
   only a supervised, verified worker advertises `supported: true`.
   Older or malformed capability records are unsupported to clients.
+- A loopback-only adapter with a browser prerequisite checker advertises
+  `capabilities.browserReadiness: { version: 1, sourceId, instance }` without
+  running it. A native loopback client can `POST {basePath}/v1/browser/check`
+  with `X-Mono-Browser-Instance` matching that adapter and exactly `{}` as
+  JSON. No query or browser Origin is accepted. The instance is a public
+  freshness fence, not a credential. The response is a bounded, non-cacheable
+  report with process identity for verification, never an executable path,
+  process output or access to a tab. No caller-supplied command is accepted.
+- Browser turn dispatch is independently negotiated through
+  `capabilities.browserIntent: { version: 1, sourceId, instance }`. An app-owned
+  loopback client uses only `POST {basePath}/v1/browser/turns`, no query or
+  browser Origin, with `X-Mono-Browser-Instance` and a JSON web turn plus
+  `browserIntent: { version: 1, sourceId, instance, mode, dispatchId }`.
+  The mode is `shared` or `isolated`. The one-use random dispatch ID (32 bytes,
+  unpadded base64url) is private and stays out of normal turn metadata. The
+  conversation must be `web:<threadId>`; `metadata.web` carries the matching
+  `threadId`, `turnId`, `userMessageId`, `ownerText` and `sharedBrowser:
+  { schema: 2, mode }`. Wakes, triggers and request environment overrides are
+  not accepted. The app verifies the dispatch with the console, not the hint.
+  NDJSON headers acknowledge transport only. A `browser_binding_failed` error
+  frame means binding failed, not permission to retry via `/v1/turns`.
+  All live-input offers to the conversation are refused during the dispatch,
+  including untargeted and process-job offers. Queue separate turns instead.
+  Ordinary `/v1/turns` remains independent; never send positive intent there.
 - `POST {basePath}/v1/restart` accepts exactly `{}` without an operator key. The CLI host
   rechecks supervisor ownership, this PID, loaded worker identity and on-failure
   relaunch policy; unverifiable workers refuse with `409` and a short reason.
@@ -485,6 +509,10 @@ AgentSettingsService
 AgentSettingsSnapshot
 AgentSettingsUndoReason
 AgentSettingsValue
+BrowserReadiness
+BrowserReadinessOperator
+BrowserTurnOperator
+BrowserTurnScope
 CREDENTIAL_CARDS
 CREDENTIAL_LISTENERS_HEADER
 CapabilityActionError
@@ -641,6 +669,7 @@ TuiSkillInfo
 TuiSkillRegistry
 TuiSkillUnavailableReason
 ValueByFieldV1
+browserVersionState
 compactionPreviewCredentialDirectory
 compactionPreviewCredentialKeys
 isAgentSettingsOperationId
@@ -653,6 +682,7 @@ parseAgentSettingsSaveAndRestartResult
 parseAgentSettingsSaveInput
 parseAgentSettingsSaved
 parseAgentSettingsSnapshot
+parseBrowserReadiness
 parseCapabilityActionInput
 parseCapabilityActionPreview
 parseCapabilityActionSaveInput
@@ -726,6 +756,9 @@ AgentSettingsService
 AgentSettingsSnapshot
 AgentSettingsUndoReason
 AgentSettingsValue
+BrowserReadiness
+BrowserReadinessOperator
+BrowserTurnScope
 COMPACTION_PREVIEW_CHALLENGE_HEADER
 COMPACTION_PREVIEW_RECEIPT_HEADER
 CREDENTIAL_CARDS
@@ -836,6 +869,7 @@ SettingsV2Snapshot
 SettingsV2Unavailable
 SettingsV2Value
 ValueByFieldV1
+browserVersionState
 compactionPreviewReceipt
 fetchLongLivedHostWake
 fetchLongLivedTurn
@@ -849,6 +883,7 @@ parseAgentSettingsSaveAndRestartResult
 parseAgentSettingsSaveInput
 parseAgentSettingsSaved
 parseAgentSettingsSnapshot
+parseBrowserReadiness
 parseCapabilityActionInput
 parseCapabilityActionPreview
 parseCapabilityActionSaveInput

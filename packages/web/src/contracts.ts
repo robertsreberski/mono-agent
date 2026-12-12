@@ -1,5 +1,6 @@
-import type { CapabilitySetupSnapshot } from "@mono-agent/channel-operator/client";
+import type { BrowserReadiness, CapabilitySetupSnapshot } from "@mono-agent/channel-operator/client";
 export type WebCapabilitySetupSnapshot = CapabilitySetupSnapshot;
+export type WebBrowserReadiness = BrowserReadiness;
 import {
   AGENT_LIVE_INPUT_MAX_MESSAGES,
   type AgentReplyMcpAppPart,
@@ -215,6 +216,10 @@ export interface WebAgentSummary {
   /** Ephemeral UI invalidation tag. Random, non-authorizing and unrelated to any credential. */
   readonly compactionPreviewGeneration?: string;
   readonly supportsCapabilitySetup?: true;
+  /** Freshness fence of the live, verified loopback adapter; not a credential. */
+  readonly browserCheckInstance?: string;
+  /** Public operator freshness fence, never a dispatch credential. */
+  readonly browserIntentInstance?: string;
   readonly supportsCapabilityActions?: true;
   readonly agentSettingsVersion?: 1;
   readonly agentSettingsV2Groups?: readonly import("@mono-agent/channel-operator/client").SettingsV2Group[];
@@ -1207,6 +1212,8 @@ export interface WebBootstrapScope {
 }
 
 export interface WebBrowserExtensionBootstrap {
+  readonly agentCheckVersion?: 1;
+  readonly composerSubmissionVersion?: 1;
   /** Extension ids (`chrome-extension://<id>`), the pinned production id first. */
   readonly ids: readonly string[];
 }
@@ -1650,6 +1657,10 @@ export interface StartWebLiveInputInput {
 
 export interface StartWebSubmissionInput extends StartWebTurnInput {
   readonly submissionId: string;
+}
+
+export interface StartWebComposerSubmissionInput extends StartWebSubmissionInput {
+  readonly browserMode: "off" | "shared" | "isolated";
 }
 
 export interface WebSubmissionReceipt {

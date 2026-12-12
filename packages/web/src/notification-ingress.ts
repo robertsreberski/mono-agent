@@ -1,3 +1,4 @@
+import { verifyBrowserJson } from "./browser-admission.js";
 import { type ProcessJobWakeRecovery, validProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
 import {
   CONSOLE_TOOL_NAMES,
@@ -228,35 +229,31 @@ export async function startWebNotificationIngress(
   // Shared Chrome: owner discovery mints a capability for one live web turn;
   // the agent's CDP client then connects to its own WebSocket path below.
   const browserRelay = options.browserRelay;
-  app.post("/internal/v1/browser/turns", ownerOnly, express.json({ limit: 16 * 1024, strict: true }), (req, res, next) => {
-    try {
-      if (browserRelay === undefined) throw new WebConsoleError("shared_browser_unavailable", "Shared Chrome is not available in this console.", 404);
-      const body = asRecord(req.body);
-      if (body === undefined || Object.keys(body).some((key) => !["sourceId", "threadId", "turnId", "client"].includes(key))
-        || [body.sourceId, body.threadId, body.turnId].some((item) => typeof item !== "string" || item.length === 0 || item.length > 128)
-        || (body.client !== undefined && body.client !== "commands" && body.client !== "tool")) {
-        throw new WebConsoleError("invalid_shared_browser", "Invalid turn scope.", 400);
-      }
-      const result = browserRelay.mint(
-        { sourceId: body.sourceId as string, threadId: body.threadId as string, turnId: body.turnId as string },
-        body.client === "tool" ? "tool" : "commands",
-      );
-      if (result.status === "unavailable") {
-        res.json(result);
-        return;
-      }
-      const bound = server.address();
-      if (bound === null || typeof bound === "string") throw new WebConsoleError("shared_browser_unavailable", "The ingress has no address.", 503);
-      res.json({
-        status: "connected",
-        endpoint: `ws://${INGRESS_HOST}:${String(bound.port)}/internal/v1/browser/${result.capability}/cdp`,
-        capability: result.capability,
-        group: result.group,
-      });
-    } catch (error) { next(error); }
+  // Legacy minting is retired, even when the caller holds the owner bearer.
+  app.post("/internal/v1/browser/turns", ownerOnly, (_req, res) => {
+    res.status(403).json({ error: { code: "console_tool_revoked", message: "Browser dispatch required." } });
   });
-
-  // Like console tools, the capability authorizes its own revocation.
+  const browserBody = express.json({ limit: 16 * 1024, strict: true, inflate: false, verify: verifyBrowserJson });
+  const browserRequest = (operation: "admission" | "turns") => (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    const body = asRecord(req.body);
+    if (!body || req.originalUrl !== `/internal/v2/browser/${operation}`) {
+      res.status(400).json({ error: { code: "invalid_browser_request", message: "Invalid browser request." } }); return;
+    }
+    const dispatch = service.browserDispatch(body);
+    if (operation === "admission") {
+      res.json(dispatch.confirm(body)); return;
+    }
+    const bound = server.address();
+    if (bound === null || typeof bound === "string") throw new WebConsoleError("shared_browser_unavailable", "The ingress has no address.", 503);
+    const result = dispatch.mint(body);
+    res.json({ ...result, endpoint: `ws://${INGRESS_HOST}:${bound.port}/internal/v1/browser/${result.capability}/cdp` });
+  };
+  const browserError = (_error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    res.status(403).json({ error: { code: "browser_turn_refused", message: "Browser dispatch unavailable." } });
+  };
+  app.post("/internal/v2/browser/admission", ownerOnly, browserBody, browserRequest("admission"), browserError);
+  app.post("/internal/v2/browser/turns", ownerOnly, browserBody, browserRequest("turns"), browserError);
   app.post("/internal/v1/browser/revoke", (req, res) => {
     if (!localOnly(req, res)) return;
     const presented = readAuthorizationBearer(req.header("authorization"));

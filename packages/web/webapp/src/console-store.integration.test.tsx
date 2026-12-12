@@ -992,6 +992,36 @@ describe("ConsoleStoreProvider integration", () => {
     expect(store.current.creatingThread).toBe(false);
   });
 
+  it("never falls back to a receipt on mode conflict and requires resolution before an ambiguous mode change", async () => {
+    const selected = thread("browser-recovery", "alpha");
+    const instance = crypto.randomUUID();
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([agent("alpha", { browserIntentInstance: instance })], [selected], selected.id),
+      browserExtension: { ids: [], composerSubmissionVersion: 1 } });
+    vi.mocked(api.thread).mockResolvedValue(detail(selected));
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.selectedThreadId).toBe(selected.id));
+    act(() => store.current.browserChoice.choose("shared"));
+    vi.mocked(api.submit).mockRejectedValueOnce(new ApiError("Conflicting mode", 409, "submission_conflict"));
+    await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Conflicting mode");
+    expect(api.submission).not.toHaveBeenCalled();
+    vi.mocked(api.submit).mockRejectedValueOnce(new Error("Lost response"));
+    vi.mocked(api.submission).mockRejectedValue(new Error("Unknown receipt"));
+    await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Lost response");
+    const [first, second] = vi.mocked(api.submit).mock.calls;
+    expect(first![1]).not.toBe(second![1]);
+    expect(second![3]).toEqual({ mode: "shared", instance });
+    act(() => store.current.browserChoice.choose("off"));
+    await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Review the previous send");
+    vi.mocked(api.submission).mockResolvedValue({ threadId: selected.id, submissionId: second![1], outcome: "turn" });
+    act(() => store.current.submissionReview.current!.check());
+    await waitFor(() => expect(store.current.submissionReview.current?.status).toBe("accepted"));
+    await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Review the previous send");
+    act(() => store.current.submissionReview.current!.acknowledge());
+    expect(store.current.submissionReview.current).toBeUndefined();
+    expect(api.submit).toHaveBeenCalledTimes(2);
+    expect(sessionStorage.getItem("mono-agent.web.pending-submissions") ?? "").not.toContain("shared");
+  });
+
   it("shows pending creation before an implicit guarded submission", async () => {
     localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
     const created = thread("implicit-guarded", "alpha");

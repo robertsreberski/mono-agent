@@ -362,12 +362,14 @@ export function reportPickResult(id: string, outcome: PickOutcome): void {
   reporter?.(id, outcome);
 }
 
-const notifyExpired = (count: number): void => {
-  if (count === 0 || typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent("mono-agent:notice", {
-    detail: { message: count === 1 ? "A picked element waited too long for its conversation and was discarded." : `${String(count)} picked elements waited too long for their conversation and were discarded.`, tone: "error" },
-  }));
-};
+// A targetless legacy panel may not understand acknowledgements. Keep its
+// upgrade guidance in the composer, not a toast covering the Send button.
+let legacyPick = false;
+export const hasLegacyPick = (): boolean => legacyPick;
+export function dismissLegacyPick(): void {
+  legacyPick = false;
+  for (const listener of listeners) listener();
+}
 
 /** Drop picks past their wait, and the oldest beyond the queue's bound; then wake when the oldest left would expire. */
 function prune(now: number): void {
@@ -375,7 +377,6 @@ function prune(now: number): void {
   pending = pending.filter((item) => !expired.includes(item)).sort((a, b) => a.receivedAt - b.receivedAt);
   while (pending.length > MAX_PENDING_PICKS) expired.push(pending.shift()!);
   for (const item of expired) reportPickResult(item.pick.id, "expired");
-  notifyExpired(expired.length);
   if (expiryTimer !== undefined) clearTimeout(expiryTimer);
   expiryTimer = undefined;
   const oldest = pending[0];
@@ -394,9 +395,8 @@ export function enqueuePick(pick: ExtensionPick, now = Date.now()): void {
     // Older extensions broadcast picks without a target. Even the current
     // selection cannot prove this window or composer owns one.
     reporter?.(pick.id, "failed");
-    window.dispatchEvent(new CustomEvent("mono-agent:notice", { detail: {
-      tone: "error", message: "Pick not added. Update the Chrome extension and pick again.",
-    } }));
+    legacyPick = true;
+    for (const listener of listeners) listener();
     return;
   }
   const known = ledger.get(pick.id);
@@ -468,6 +468,7 @@ export function subscribeToPicks(listener: () => void): () => void {
 export function resetExtensionBridgeForTests(): void {
   pending = [];
   pickSequence = 0;
+  legacyPick = false;
   ledger.clear();
   listeners.clear();
   reporter = undefined;

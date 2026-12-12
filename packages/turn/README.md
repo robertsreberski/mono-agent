@@ -195,6 +195,19 @@ commands. The host must durably attest before releasing a target; a rejected or
 unresolved owned command never falls back to ordinary foreground execution. This
 seam alone is not a restart-recovery implementation.
 
+`runPreparedProbe` on the tools entry is for short host diagnostics, not a
+model tool. It starts an already prepared command with an exact environment,
+4 KiB combined output ceiling, five-second deadline and the POSIX process-group
+supervisor. The caller bounds its own user-facing wait. If bounded termination cannot
+confirm exit, the probe retains its socket lifetime and waits for observed group
+absence without further signals. Only then may the caller clean up and release
+its lease. Windows probes fail closed.
+
+Shared browser request values (`AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION`)
+belong to the foreground owner turn only. Bash and Exec remove them before
+preparing a background job; Agent removes them before passing the remaining
+request environment to a child.
+
 Create one runtime for a host, parse a model reference, and run a turn:
 
 ```js
@@ -1127,6 +1140,7 @@ requestToolProcessEnvironment
 requireToolContext
 resolveRgPath
 resolveSandboxPolicy
+runPreparedProbe
 updateToolContext
 webFetchToolImpl
 webSearchToolImpl

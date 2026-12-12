@@ -185,10 +185,10 @@ describe("turn overrides", () => {
     })).resolves.toEqual(receipt);
     await expect(api.submission("thread/one", receipt.submissionId)).resolves.toEqual(receipt);
 
-    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/threads/thread%2Fone/submissions");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/threads/thread%2Fone/composer-submissions");
     expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "POST" });
     expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))).toEqual({
-      submissionId: receipt.submissionId,
+      submissionId: receipt.submissionId, browserMode: "off",
       text: "One send",
       quote: { text: "Context", messageId: "message-1" },
       attachmentIds: ["upload-1"],
@@ -200,6 +200,19 @@ describe("turn overrides", () => {
       headers: { Accept: "application/json" },
     });
   });
+});
+
+it("sends an empty, fenced browser check only to the selected agent", async () => {
+  const fetchMock = vi.fn(async () => Response.json({ version: 1 }));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const signal = new AbortController().signal;
+    await api.browserReadiness("agent/one", "instance", signal);
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/agents/agent%2Fone/browser/check", {
+      method: "POST", body: "{}", signal, redirect: "error", cache: "no-store",
+      headers: { Accept: "application/json", "Content-Type": "application/json", "X-Mono-Browser-Instance": "instance" },
+    });
+  } finally { vi.unstubAllGlobals(); }
 });
 
 describe("agent run defaults", () => {

@@ -1,3 +1,5 @@
+import { browserIntentFor } from "../browser-intent.js";
+import { browserReadinessFor } from "../browser-readiness.js";
 import type { TuiChannelOverrides } from "../types.js";
 import { currentProcessJobWakeRecovery } from "../../process-jobs/process-jobs-context.js";
 import type { BuildIdentity, ProviderUsageOperator } from "@mono-agent/contracts";
@@ -33,6 +35,7 @@ import { processBuildIdentity } from "../../provenance/build-identity.js";
 import { appPackageVersion } from "../../host/package-version.js";
 import { buildProviderModelCatalog, type ProviderModelCatalog } from "../../providers/provider-model-catalog.js";
 import { configuredRuntimeModels } from "../../composition/runtime-routes.js";
+import { effectiveProjectSkills } from "../../skills/project-skills.js";
 import { createSkillRegistryMonitor, MAX_SKILL_REGISTRY_BYTES } from "../../skills/skill-registry.js";
 import type { CronOperatorRegistry } from "../../cron/cron-operator-service.js";
 
@@ -353,10 +356,7 @@ export function createTuiChannelDriver(
         ...(input.coreConfig.context.skillsRoot === undefined
           ? {}
           : { skillsRoot: input.coreConfig.context.skillsRoot }),
-        selectedSkills: input.coreConfig.context.selectedSkills,
-        ...(input.coreConfig.context.skillDisclosure === undefined
-          ? {}
-          : { skillDisclosure: input.coreConfig.context.skillDisclosure }),
+        ...effectiveProjectSkills(input.coreConfig.context),
         disallowedTools: input.coreConfig.tools.disallowedTools,
         ...(input.logger === undefined ? {} : { logger: input.logger }),
       });
@@ -547,7 +547,11 @@ export function createTuiChannelDriver(
       let revoked: Promise<void> | undefined;
       const revokePreview = () => revoked ??= Promise.all([...previewLeases].map(release => release())).then(() => { previewLeases.clear(); });
       const workspacePath = await canonicalPath(input.coreConfig.runtime.workspace);
+      const browserIntent = browserIntentFor(input.responder, input.sourceId);
+      const browserReadiness = browserReadinessFor(input.responder, input.sourceId);
       const adapter = await adapterFactory({
+        ...(browserReadiness === undefined ? {} : { browserReadiness }),
+        ...(browserIntent === undefined ? {} : { browserIntent }),
         host: input.config.host,
         port: input.config.port,
         basePath: input.config.basePath,

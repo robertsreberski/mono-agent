@@ -419,6 +419,9 @@ export const WEB_STORAGE_MIGRATIONS: readonly WebStorageMigration[] = Object.fre
       CREATE TABLE IF NOT EXISTS tool_payload_backfill ${TOOL_PAYLOAD_BACKFILL_SHAPE};
       INSERT OR IGNORE INTO tool_payload_backfill (id, after_rowid, completed_at) VALUES (1, 0, NULL);`);
   } },
+  { version: 48, name: "queued-browser-mode", up: ({ database }) => {
+    addColumn(database, "live_inputs", "browser_mode", "TEXT CHECK (browser_mode IN ('shared','isolated'))");
+  } },
 ] satisfies WebStorageMigration[]).map((step) => Object.freeze(step)));
 
 export const WEB_STORAGE_SCHEMA_VERSION = WEB_STORAGE_MIGRATIONS.at(-1)!.version;
@@ -488,7 +491,7 @@ export function validateWebStorageShape(database: DatabaseSync): void {
       process_job_cards: ["state", "completed_at"],
       parent_turn_interruptions: ["source_id", "turn_id", "thread_id", "message_id", "wake_key", "state", "associated_turn_id", "created_at", "deadline"],
       turns: ["reply_disposition", "dispatch_generation", "web_recovery_generation_confirmed_at", "conversation_markers_json", "dispatch_started_at", "cancel_origin", "project_context_json", "requested_model", "requested_effort", "effective_effort", "routing_json"],
-      live_inputs: ["dispatch_started_at"],
+      live_inputs: ["dispatch_started_at", "browser_mode"],
       web_submissions: [
         "thread_id", "submission_id", "payload_sha256", "outcome", "reason", "message_id", "turn_id", "input_id", "created_at",
       ],
@@ -503,6 +506,14 @@ export function validateWebStorageShape(database: DatabaseSync): void {
       const metadata = (database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string; type: string; notnull: number }>).find((entry) => entry.name === column);
       if (metadata?.type !== "INTEGER" || metadata.notnull !== 0
         || database.prepare(`SELECT 1 FROM ${table} WHERE ${column} IS NOT NULL AND ${column} NOT IN (0,1) LIMIT 1`).get() !== undefined) throw new Error("Invalid nullable context selection.");
+    }
+    const mode = (database.prepare("PRAGMA table_info(live_inputs)").all() as Array<{ name: string; type: string; notnull: number; dflt_value: unknown }>)
+      .find(column => column.name === "browser_mode");
+    const queueDdl = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'live_inputs'").get() as { sql: string };
+    if (mode?.type !== "TEXT" || mode.notnull !== 0 || mode.dflt_value !== null
+      || !queueDdl.sql.includes("browser_mode TEXT CHECK (browser_mode IN ('shared','isolated'))")
+      || database.prepare("SELECT 1 FROM live_inputs WHERE browser_mode IS NOT NULL AND browser_mode NOT IN ('shared','isolated') LIMIT 1").get()) {
+      throw new Error("Invalid queued browser mode.");
     }
     const overrideDdl = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'agent_run_overrides'").get() as { sql: string };
     if (!overrideDdl.sql.includes("context_1m IS NOT NULL")) throw new Error("Invalid flag-only default constraint.");

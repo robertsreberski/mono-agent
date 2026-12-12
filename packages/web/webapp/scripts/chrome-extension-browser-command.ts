@@ -354,7 +354,7 @@ export interface ChromeExtensionResult {
   readonly share: {
     readonly offered: string; readonly groupTitle: string; readonly origin: string; readonly sameWindow: boolean;
     readonly relay: { readonly tabCount: number; readonly sharedTabCount: number; readonly agentConnected: boolean };
-    readonly consoleChip: string;
+    readonly composerDetail: string;
     readonly beforeFirstBrowse: { readonly shared: boolean; readonly active: boolean };
     readonly agent: { readonly ownTabFirst: boolean; readonly sharedListed: boolean; readonly selectedTitle: string; readonly selectedNowOwn: boolean };
     readonly otherConversation: { readonly row: string; readonly action: string | null; readonly groupKept: boolean };
@@ -393,6 +393,11 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
   await mkdir(cache, { recursive: true });
   const root = await mkdtemp(new URL("chrome-extension-", cache).pathname);
   const shots = process.env.VITE_CHROME_EXTENSION_SHOTS;
+  const composerShots = process.env.VITE_CHROME_COMPOSER_SHOTS;
+  if (composerShots) await mkdir(composerShots, { recursive: true });
+  const composerShot = async (page: Page, name: string) => {
+    if (composerShots) await page.screenshot({ path: join(composerShots, `${name}.png`), animations: "disabled" });
+  };
   if (shots) await mkdir(shots, { recursive: true });
   const shot = async (page: Page, name: string): Promise<void> => {
     if (shots) await page.screenshot({ path: join(shots, name), animations: "disabled" });
@@ -401,10 +406,18 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
   let capture = async (_name: string): Promise<void> => undefined;
 
   const held: ReadableStreamDefaultController<Uint8Array>[] = [];
-  const fetchImpl = async (input: string) => {
+  const instance = crypto.randomUUID();
+  const dispatches: { browserIntent: object; metadata: { web: { userMessageId: string } } }[] = [];
+  const fetchImpl = async (input: string, init?: RequestInit) => {
     const url = new URL(input);
-    if (url.pathname === "/v1/info") return Response.json({ schema: 1, label: "Example Agent", model: "fixture/olive", capabilities: { attachments: true } });
-    if (url.pathname === "/v1/turns") {
+    if (url.pathname === "/v1/info") return Response.json({ schema: 1, label: "Example Agent", model: "fixture/olive", pid: process.pid, startedAt: agentRecord.source.startedAt,
+      capabilities: { browserReadiness: { version: 1, instance, sourceId: "example" }, browserIntent: { version: 1, instance, sourceId: "example" }, attachments: true } });
+    if (url.pathname === "/v1/browser/check") return Response.json({ version: 1,
+      process: { pid: process.pid, startedAt: agentRecord.source.startedAt }, cli: { state: "compatible", version: "0.33.1" },
+      policy: { browser: true, commands: true, status: true, handoff: true },
+      sandbox: { state: "off", sharedLoopback: true, isolatedNetwork: true } });
+    if (url.pathname === "/v1/browser/turns") {
+      dispatches.push(JSON.parse(String(init?.body)) as typeof dispatches[number]);
       return new Response(new ReadableStream<Uint8Array>({ start(controller) { held.push(controller); } }), { headers: { "content-type": "application/x-ndjson" } });
     }
     return new Response(null, { status: 404 });
@@ -413,7 +426,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     baseUrl: "http://127.0.0.1:44012",
     source: { schema: "agent-runtime.trace-source.v1", sourceId: "example", label: "Example Agent",
       artifactDir: join(root, "example"), pid: process.pid, status: "running", health: "running",
-      startedAt: "2030-01-02T12:00:00Z", updatedAt: "2030-01-02T12:00:00Z", warnings: [] },
+      startedAt: "2030-01-02T12:00:00.000Z", updatedAt: "2030-01-02T12:00:00.000Z", warnings: [] },
   };
   const site = fixtureSite();
   await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
@@ -464,19 +477,33 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       const threadId = ((await created.json()) as { thread: { id: string } }).thread.id;
       return await liveTurnIn(threadId, text);
     };
-    const liveTurnIn = async (threadId: string, text: string) => {
+    const liveTurnIn = async (threadId: string, text: string, fromComposer?: () => Promise<string>) => {
       const before = held.length;
-      const submitted = await fetch(`${base}/api/v1/threads/${threadId}/submissions`, {
-        method: "POST", headers: { "content-type": "application/json", origin: base },
-        body: JSON.stringify({ submissionId: crypto.randomUUID(), text }),
-      });
-      const turnId = ((await submitted.json()) as { turn: { id: string } }).turn.id;
+      const submit = async () => {
+        const submitted = await fetch(`${base}/api/v1/threads/${threadId}/composer-submissions`, {
+          method: "POST", headers: { "content-type": "application/json", origin: base, "X-Mono-Browser-Instance": instance },
+          body: JSON.stringify({ browserMode: "shared", submissionId: crypto.randomUUID(), text }),
+        });
+        assert.equal(submitted.status, 202);
+        return ((await submitted.json()) as { turn: { id: string } }).turn.id;
+      };
+      const turnId = await (fromComposer ?? submit)();
       await until("the turn to reach the agent", async () => held.length > before);
       const stream = held[before]!;
-      const minted = await (await fetch(new URL("/internal/v1/browser/turns", ingress.url), {
-        method: "POST", headers: { authorization: `Bearer ${ingress.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ sourceId: "example", threadId, turnId }),
-      })).json() as { status: string; endpoint?: string; capability?: string };
+      const { browserIntent, metadata } = dispatches[before]!;
+      const owner = async (action: { phase: "claim" | "bind" } | { client: "commands" | "tool" }) => {
+        const route = "phase" in action ? "admission" : "turns";
+        const response = await fetch(new URL(`/internal/v2/browser/${route}`, ingress.url), {
+          method: "POST", headers: { authorization: `Bearer ${ingress.token}`, "content-type": "application/json" },
+          body: JSON.stringify({ ...browserIntent, threadId, turnId, userMessageId: metadata.web.userMessageId, ...action }),
+        });
+        assert.equal(response.status, 200);
+        return await response.json() as { status: string; endpoint?: string; capability?: string };
+      };
+      await owner({ phase: "claim" });
+      const minted = await owner({ client: "commands" });
+      await owner({ client: "tool" });
+      await owner({ phase: "bind" });
       return {
         threadId, minted,
         finish: () => {
@@ -616,6 +643,11 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const frame = panel.frameLocator("#console");
     await frame.getByRole("button", { name: "Open New conversation" }).click();
     await frame.getByRole("combobox", { name: "Message" }).waitFor();
+    const useChrome = frame.getByRole("button", { name: "Turn off Chrome for new messages", exact: true });
+    await useChrome.waitFor();
+    await useChrome.click();
+    await useChrome.waitFor({ state: "hidden" });
+    await composerShot(panel, "panel-off-400");
     // Record every pick status the panel shows: where it sits, whether anything covers the console, how long it stays.
     const watchStatus = (): void => {
       type Entry = { text: string; kind: string; inBar: boolean; coversConsole: boolean; shownAt: number; hiddenAt?: number };
@@ -739,27 +771,80 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     });
     await until("the panel to show the tab as shared", async () => await tabAction.getAttribute("data-kind") === "unshare");
     await panelShot("synthetic-sidepanel-shared-360x800.png");
-    // The console, as a normal desktop tab, shows the conversation's Chrome chip with the shared tab.
+    // A different conversation defaults to Chrome in the verified panel. The
+    // same conversation in a normal tab defaults off, even with a shared tab.
+    await useChrome.waitFor();
+    await composerShot(panel, "panel-shared-360");
+    const panelTools = frame.getByRole("button", { name: "Add files and tools" });
+    await panel.setViewportSize({ width: 320, height: 720 });
+    await panelTools.click();
+    const panelChoice = frame.getByRole("menuitemcheckbox", { name: "Use Chrome" });
+    assert.equal(await panelChoice.getAttribute("aria-checked"), "true");
+    assert.equal(await panelChoice.evaluate(() => {
+      const inside = (node: any) => {
+        const box = node.getBoundingClientRect();
+        return box.width > 0 && box.left >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight && box.top >= 0;
+      };
+      return document.documentElement.scrollWidth <= window.innerWidth &&
+        Array.from(document.querySelectorAll(".attachment-menu, .browser-indicator, .composer-toolbar button")).every(inside);
+    }), true);
+    assert.equal(await tabAction.textContent(), "Stop sharing");
+    assert.equal(await tabAction.evaluate((button: any) => button.scrollWidth <= button.clientWidth), true, "Stop sharing fits at 320px");
+    await composerShot(panel, "panel-menu-320");
+    await panel.keyboard.press("Escape");
+    await panelChoice.waitFor({ state: "hidden" });
+    await panel.setViewportSize({ width: 360, height: 800 });
     const desktop = await plain.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1, colorScheme: "light", reducedMotion: "reduce" });
     const consoleTab = await desktop.newPage();
     consoleTab.setDefaultTimeout(15_000);
     await consoleTab.goto(`${base}/?agent=example`);
     await consoleTab.getByRole("button", { name: "Open Fix the example checkout layout" }).first().click();
-    const chip = consoleTab.locator(".shared-chrome-chip").first();
-    const consoleChip = await until("the conversation's Chrome chip", async () => {
-      const text = (await chip.textContent().catch(() => null)) ?? "";
-      return text.includes("1 tab") ? text : undefined;
+    const webTools = consoleTab.getByRole("button", { name: "Add files and tools" });
+    const webChoice = consoleTab.getByRole("menuitemcheckbox", { name: "Use Chrome", exact: true });
+    const webOff = consoleTab.getByRole("button", { name: "Turn off Chrome for new messages" });
+    await webTools.waitFor();
+    assert.equal(await webOff.count(), 0);
+    assert.equal(await consoleTab.locator(".shared-chrome-chip").count(), 0);
+    await composerShot(consoleTab, "web-idle-1280");
+    await webTools.click();
+    assert.equal(await webChoice.getAttribute("aria-checked"), "false");
+    await composerShot(consoleTab, "web-menu-1280");
+    await consoleTab.getByRole("menuitem", { name: "Browser options" }).click();
+    await consoleTab.getByRole("menuitem", { name: "Chrome settings" }).waitFor();
+    const composerDetail = await until("the conversation's shared tab count", async () => {
+      const text = await consoleTab.locator(".browser-choice-detail strong").textContent();
+      return text?.includes("1 tab") ? text : undefined;
     });
-    await shot(consoleTab, "synthetic-console-shared-chip-1280x900.png");
-    if (shots) {
-      await consoleTab.setViewportSize({ width: 390, height: 844 });
-      await consoleTab.getByRole("combobox", { name: "Message" }).waitFor();
-      await shot(consoleTab, "synthetic-console-shared-chip-390x844.png");
-    }
+    await shot(consoleTab, "synthetic-console-browser-options-1280x900.png");
+    await composerShot(consoleTab, "web-options-1280");
+    await webChoice.click();
+    await webOff.waitFor();
+    await composerShot(consoleTab, "web-on-1280");
+    await webOff.click();
+    await consoleTab.setViewportSize({ width: 390, height: 844 });
+    await webTools.waitFor();
+    await composerShot(consoleTab, "web-idle-390");
+    await webTools.click();
+    await webChoice.waitFor();
+    await composerShot(consoleTab, "web-menu-390");
+    await webChoice.click();
+    await webOff.waitFor();
+    await shot(consoleTab, "synthetic-console-use-chrome-390x844.png");
+    await composerShot(consoleTab, "web-on-390");
     await desktop.close();
 
     // The agent's first turn in that conversation: BrowserStatus lists the shared tab before any browse; it is used only once selected.
-    const shareTurn = await liveTurnIn(shareThreadId, "The checkout button looks clipped; take a look");
+    const prompt = "The checkout button looks clipped; take a look";
+    const shareTurn = await liveTurnIn(shareThreadId, prompt, async () => {
+      await frame.getByRole("combobox", { name: "Message" }).fill(prompt);
+      const response = panel.waitForResponse(item => item.url() === `${base}/api/v1/threads/${shareThreadId}/composer-submissions`);
+      await frame.getByRole("button", { name: "Send message" }).click();
+      const submitted = await response;
+      assert.equal(submitted.status(), 202);
+      assert.equal(submitted.request().postDataJSON().browserMode, "shared");
+      assert.equal(submitted.request().headers()["x-mono-browser-instance"], instance);
+      return ((await submitted.json()) as { turn: { id: string } }).turn.id;
+    });
     assert.equal(shareTurn.minted.status, "connected");
     const described = await (await fetch(new URL("/internal/v1/browser/status", ingress.url), {
       method: "POST", headers: { authorization: `Bearer ${shareTurn.minted.capability!}`, "content-type": "application/json" }, body: "{}",
@@ -876,7 +961,10 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const retryPick = panel.locator("#retry-pick");
     await retryPick.waitFor();
     assert.equal(await chips.count(), beforeRetry);
+    assert.equal(await frame.locator(".toast, .composer-browser[role=alert]").count(), 0);
+    assert.match(await panelStatus.getAttribute("aria-label") ?? "", /could not attach/iu);
     await panelShot("synthetic-sidepanel-retry-360x800.png");
+    await composerShot(panel, "panel-pick-retry-360");
     await retryPick.evaluate((button) => { (button as unknown as { click(): void }).click(); });
     await until("the explicitly retried pick", async () => await chips.count() === beforeRetry + 2);
     assert.equal(await frame.locator(".attachment-chip.is-error").count(), 0);
@@ -897,7 +985,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       origin: shareOrigin,
       sameWindow: shareGroup.windowId === panelTab.windowId,
       relay: { tabCount: relayAfterShare.tabCount, sharedTabCount: relayAfterShare.sharedTabCount, agentConnected: relayAfterShare.agentConnected },
-      consoleChip,
+      composerDetail,
       beforeFirstBrowse: { shared: preBrowse?.shared === true, active: preBrowse?.active === true },
       agent: agentView,
       otherConversation: { row: otherRow, action: otherAction, groupKept: checkoutAfter.groupId === checkoutTab.groupId && checkoutTab.groupId !== -1 },
@@ -954,10 +1042,14 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await worker.evaluate(() => (globalThis as unknown as { monoAgentHost: { connection: { stop(): void } } }).monoAgentHost.connection.stop());
     await until("the relay to see Chrome leave", async () => !(await status()).connected);
     const gone = await agent.run(["title"]);
-    const second = await liveTurn("Check the example order page");
+    const second = await fetch(`${base}/api/v1/threads/${turn.threadId}/composer-submissions`, {
+      method: "POST", headers: { "content-type": "application/json", origin: base, "X-Mono-Browser-Instance": instance },
+      body: JSON.stringify({ browserMode: "shared", submissionId: crypto.randomUUID(), text: "Check the example order page" }),
+    });
+    assert.equal(second.status, 409);
+    const refusal = (await second.json() as { error: { code: string } }).error.code;
     await worker.evaluate(() => (globalThis as unknown as { monoAgentHost: { connection: { ensure(): Promise<void> } } }).monoAgentHost.connection.ensure());
     const reconnected = await until("the extension to reconnect", async () => (await status()).connected);
-    second.finish();
 
     // 10. D2: archiving the conversation greys its group and keeps the tabs.
     turn.finish();
@@ -1012,8 +1104,8 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       download: { available: pkg.available && pkg.id === ID, zipId: chromeExtensionIdFromManifestKey(zipManifest.key), files: unpacked.names.map((name) => name.replace("mono-agent-for-chrome/", "")).sort() },
       connectChrome,
       disconnect: {
-        agentError: !gone.ok && gone.error.includes("Shared Chrome is not connected") && gone.error.includes("env -u AGENT_BROWSER_CDP"),
-        mint: second.minted.status, reconnected,
+        agentError: !gone.ok && /401|closed|disconnect|revoked|CDP connect failed/iu.test(gone.error),
+        mint: refusal, reconnected,
       },
       archived: { color: archived.color, tabsKept: archived.tabs === 2 },
       readyFallback: fallbackAfterMs >= 4_500 && fallbackAfterMs < 10_000,

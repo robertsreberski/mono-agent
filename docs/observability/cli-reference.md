@@ -1304,7 +1304,7 @@ Copies the bundled `mono-agent-composer` skill into the harness skill folders (`
 | `--target claude\|codex\|both` | Where to install (default `both`). Any other value errors. |
 | `--force` | Overwrite an existing installed skill. |
 | `--no-docs-mcp` | Install only the composer skill. Does not remove or change an existing MCP entry. |
-| `--project` | Operate on the managed `skills/mono-agent-memory` copy and report or retire legacy managed skill state in the current agent folder. |
+| `--project` | Operate on the managed `skills/mono-agent-memory` and `skills/mono-agent-browser` copies and report or retire legacy managed skill state in the current agent folder. |
 | `--check` | Report version/hash drift without writing. Requires `--project`. |
 | `--update` | Back up and atomically update missing/stale unchanged managed copies, and remove a retired file only when its manifest ownership and exact bytes match. Refuses modified/colliding copies. Requires `--project`. |
 | `--json` | With `--project --check`, emit `{ ok, skills }`, where each entry is `{ name, status, path }`; retirement adds `retired-managed`, `retired-missing`, `retired-modified`, and `retired-collision`. `ok` is true only when every active managed skill is `ready` and no retired state remains; otherwise the exit code is `1`. Requires `--project --check`. |

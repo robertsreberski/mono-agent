@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- Add `mono-agent-browser` to new agents as an on-demand skill, not a
+  selected prompt or permission. For existing managed skills, review
+  `mono-agent install-skill --project --check` before using `--update`.
+
+- Check unconfirmed web sends before accepting a new draft, even after
+  reload. **Close if unsent** blocks
+  a delayed request without stopping one already accepted. Recorded retries
+  keep their original message and browser choice when an agent restarts.
+
+- Choose **+ → Use Chrome** alongside Upload files and Record audio.
+  Remove the Chrome indicator to chat without browser tools.
+  Chrome is on by default in the side panel. **Browser options** shows
+  shared tab counts and offers an isolated browser without your logins.
+  The conversation title now shows only driving and handoffs. Failed
+  picks no longer put duplicate upload notices over Send.
+  Keep **Stop sharing** readable in a narrow Chrome panel.
+
+- Keep browser requests separate from ordinary follow-ups. A queued browser
+  request needs its original connection; after a console restart, send it
+  again. Back up the stopped console before upgrading to storage schema 48.
+
+- In **Settings → Console → Chrome extension**, use **Check agent** to
+  check the selected agent's browser policy, sandbox and `agent-browser`
+  version separately from Chrome's connection. If the CLI is missing, copy
+  private setup steps for the agent computer, then check again. Opening
+  Settings runs no command, installs nothing and opens no tab.
+
 - Fix strict automatic Codex compaction when protected history nearly fills
   its share of a split summary. Use spare room for a shorter retry without
   raising the summary budget or crowding out the turn prefix.
@@ -58,7 +85,7 @@
   conversations. On a turn you type, `Browser` takes one action per call
   (open, snapshot, click, fill, select, press, tabs, …) in the conversation's
   tab group in your Chrome, or in an isolated browser without your logins only
-  when the agent asks for one. It runs `agent-browser` through the agent's own
+  on a separately authorized turn. It runs `agent-browser` through the agent's own
   sandbox in a fresh private session per turn, passes values only as data
   (never as command-line flags), takes no selectors or scripts, and refuses to
   type into password and one-time-code fields so the agent hands those to you.
@@ -95,19 +122,16 @@
   "started debugging" bar only shows while an agent works.
 
 - Let web-console turns drive your own Chrome through "mono-agent for
-  Chrome". Once the extension has connected, a turn you type gets
-  `AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION` for `Bash` and `Exec`, so
-  `agent-browser` works in that conversation's tab group with no flags. The
-  model gets a short note on shared tabs, take-over and cookies. When Chrome
-  is away, the console refuses, or the agent's sandbox blocks the loopback
-  relay, the turn says shared Chrome is not available and that agent-browser
-  will use an isolated browser; it never switches silently. Add
+  Chrome". Require a matching console and an independently verified owner
+  turn. A legacy hint, a passing check or a connected extension alone no
+  longer grants browser access. Failed binding stops the turn instead of
+  switching browsers. Only foreground `Bash` and `Exec` on a shared turn get
+  `AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION`. Add
   `BrowserStatus` (the group's tabs and who is driving) and `BrowserHandoff`
   (ask the user to sign in or confirm, and wait up to ten minutes for Done or
-  Cancel in the page or the console). Subagents get their own agent-browser
-  session in the same group, and cron, webhook, wake and channel turns never
-  get shared Chrome. The conversation header shows Chrome off, on, agent or
-  you driving, or "Chrome needs you" with Done and Cancel. Per-turn tool
+  Cancel in the page or the console). Subagents, background jobs, cron,
+  webhook, wake and channel turns never inherit shared Chrome. The conversation
+  header shows who is driving or "Chrome needs you" with Done and Cancel. Per-turn tool
   environments from an ACP client and from host extensions now combine
   instead of replacing each other.
 
@@ -119,8 +143,7 @@
   (`POST /internal/v1/browser/turns`), closed when the turn ends, so an
   unchanged `agent-browser` drives those tabs with `AGENT_BROWSER_CDP` alone.
   Browser-wide and cookie-clearing methods are refused. Without Chrome every
-  command fails with a message naming the explicit isolated-browser fallback,
-  never a silent headless switch. Agent input and navigation pause on a tab
+  command fails and asks you to reconnect. Agent input and navigation pause on a tab
   the user is driving until they hand it back or stop for 30 s; a tab the user
   shares is listed for the agent but never made its active tab.
   `GET /api/v1/browser/status` and the `browser.changed` event report the

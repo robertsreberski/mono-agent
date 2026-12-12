@@ -1,12 +1,13 @@
+import { PickUploadError } from "../attachment-adapter";
 import {
   AttachmentPrimitive,
   ComposerPrimitive,
   MessagePrimitive,
   useAui,
-  useAuiEvent,
+  useAssistantRuntime,
   useAuiState,
 } from "@assistant-ui/react";
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { useRecordedAudio } from "../recorded-audio-context";
 import { isAudioAttachment, presentTranscripts, type TranscriptPresentation } from "../voice-transcripts";
 import { VoiceNote } from "./VoiceNote";
@@ -20,13 +21,17 @@ const announce = (message: string) => {
 };
 
 export function AttachmentErrorListener() {
-  useAuiEvent("composer.attachmentAddError", ({ reason, message }) => {
+  // The store event drops the Error identity; subscribe to the composer
+  // runtime directly so a simultaneous manual upload always keeps its notice.
+  const composer = useAssistantRuntime().thread.composer;
+  useEffect(() => composer.unstable_on("attachmentAddError", ({ reason, message, error }) => {
+    if (error instanceof PickUploadError) return; // The panel owns this exact failure and its retry.
     announce(
       reason === "not-accepted"
         ? "That file type is not supported by this agent."
         : message || "The attachment could not be uploaded.",
     );
-  });
+  }), [composer]);
   return null;
 }
 

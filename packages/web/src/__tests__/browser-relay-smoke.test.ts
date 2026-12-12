@@ -1,3 +1,4 @@
+import { browserInstance, browserScope, grantBrowser } from "./browser-dispatch.js";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -11,7 +12,6 @@ import { WebSocket } from "ws";
 import { CHROME_EXTENSION_ID } from "../browser-extension.js";
 import type { CdpMessage, ExtensionFrame, RelayFrame } from "../browser-relay/protocol.js";
 import { startWebServer, type WebServerHandle } from "../server.js";
-import { prepareWebStatePaths } from "../state-paths.js";
 import { fakeDiscoveredAgent, operatorFetch, temporaryRoot } from "./helpers.js";
 
 /**
@@ -41,6 +41,7 @@ describe.skipIf(!enabled)("browser relay smoke with unchanged agent-browser and 
   let siteUrl: string;
   let handle: WebServerHandle;
   let extension: ScriptedExtension;
+  const dispatches: Record<string, unknown>[] = [];
   const heldTurns: ReadableStreamDefaultController<Uint8Array>[] = [];
   const log: unknown[] = [];
 
@@ -71,7 +72,7 @@ describe.skipIf(!enabled)("browser relay smoke with unchanged agent-browser and 
     handle = await startWebServer({
       host: "127.0.0.1", port: 0, stateDir: join(root, "state"), staticDir, discoveryIntervalMs: 0, purgeIntervalMs: 0,
       discoverImpl: async () => [fakeDiscoveredAgent()],
-      fetchImpl: operatorFetch({ turns: () => new ReadableStream<Uint8Array>({ start(controller) { heldTurns.push(controller); } }) }),
+      fetchImpl: operatorFetch({ browserInstance, onTurn: body => dispatches.push(body), turns: () => new ReadableStream<Uint8Array>({ start(controller) { heldTurns.push(controller); } }) }),
     });
     extension = await ScriptedExtension.connect(`ws://127.0.0.1:${String(handle.port)}`, browser);
   }, 60_000);
@@ -166,8 +167,7 @@ describe.skipIf(!enabled)("browser relay smoke with unchanged agent-browser and 
     await new Promise((resolve) => setTimeout(resolve, 300));
     const gone = await run("A after the extension disconnected", envA, ["get", "title"]);
     expect(gone.json?.success).toBe(false);
-    expect(gone.json?.error).toContain("Shared Chrome is not connected");
-    expect(gone.json?.error).toContain("env -u AGENT_BROWSER_CDP");
+    expect(String(gone.json?.error)).toMatch(/401|closed|disconnect|revoked/iu);
   }, 180_000);
 
   async function liveTurn(server: WebServerHandle, text: string): Promise<{ threadId: string; endpoint: string; finish: () => void }> {
@@ -175,20 +175,16 @@ describe.skipIf(!enabled)("browser relay smoke with unchanged agent-browser and 
     const created = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "agent-one" }) });
     const threadId = ((await created.json()) as { thread: { id: string } }).thread.id;
     const before = heldTurns.length;
-    const submitted = await fetch(`${base}/api/v1/threads/${threadId}/submissions`, {
-      method: "POST", headers: { "content-type": "application/json", origin: base },
-      body: JSON.stringify({ submissionId: crypto.randomUUID(), text }),
+    const submitted = await fetch(`${base}/api/v1/threads/${threadId}/composer-submissions`, {
+      method: "POST", headers: { "content-type": "application/json", origin: base, "X-Mono-Browser-Instance": browserInstance },
+      body: JSON.stringify({ browserMode: "shared", submissionId: crypto.randomUUID(), text }),
     });
     const turnId = ((await submitted.json()) as { turn: { id: string } }).turn.id;
     for (let attempt = 0; heldTurns.length === before && attempt < 200; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 10));
     const stream = heldTurns[before]!;
-    const paths = await prepareWebStatePaths({ stateDir: server.stateDir });
-    const record = JSON.parse(await readFile(paths.notificationIngress, "utf8")) as { url: string; token: string };
-    const minted = await (await fetch(new URL("/internal/v1/browser/turns", record.url), {
-      method: "POST", headers: { authorization: `Bearer ${record.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ sourceId: "agent-one", threadId, turnId }),
-    })).json() as { status: string; endpoint: string };
-    expect(minted.status).toBe("connected");
+    const scope = browserScope(dispatches[before]!);
+    expect(scope.turnId).toBe(turnId);
+    const { commands: minted } = await grantBrowser(scope, server.stateDir);
     return {
       threadId,
       endpoint: minted.endpoint,

@@ -1219,16 +1219,27 @@ export const api = {
       { method: "POST", body: JSON.stringify(input) },
     ),
 
-  submit: async (threadId: string, submissionId: string, input: StartTurnInput) =>
+  submit: async (threadId: string, submissionId: string, input: StartTurnInput, browser?: import("./browser-choice").BrowserSend) =>
     request<SubmissionReceipt>(
-      `/api/v1/threads/${encodeURIComponent(threadId)}/submissions`,
-      { method: "POST", body: JSON.stringify({ submissionId, ...input }) },
+      `/api/v1/threads/${encodeURIComponent(threadId)}/composer-submissions`,
+      {
+        method: "POST", redirect: "error", cache: "no-store",
+        ...(browser?.instance ? { headers: { "X-Mono-Browser-Instance": browser.instance } } : {}),
+        body: JSON.stringify({ submissionId, ...input, browserMode: browser?.mode ?? "off" }),
+      },
     ),
 
-  submission: async (threadId: string, submissionId: string) =>
-    request<SubmissionReceipt>(
+  closeUnsentSubmission: (threadId: string, submissionId: string) =>
+    withRequestTimeout(10_000, signal => request<SubmissionReceipt>(
+      `/api/v1/threads/${encodeURIComponent(threadId)}/submissions/${encodeURIComponent(submissionId)}/close-unsent`,
+      { method: "POST", body: "{}", redirect: "error", cache: "no-store", signal },
+    )),
+
+  submission: (threadId: string, submissionId: string) =>
+    withRequestTimeout(10_000, signal => request<SubmissionReceipt>(
       `/api/v1/threads/${encodeURIComponent(threadId)}/submissions/${encodeURIComponent(submissionId)}`,
-    ),
+      { redirect: "error", cache: "no-store", signal },
+    )),
 
   liveInput: async (threadId: string, text: string) =>
     request<LiveInputReceipt>(
@@ -1360,6 +1371,12 @@ export const api = {
   /** Shared Chrome ("mono-agent for Chrome") as the console's browser relay sees it. */
   browserStatus: (signal?: AbortSignal) =>
     request<import("../../src/contracts.js").WebBrowserStatus>("/api/v1/browser/status", { ...(signal ? { signal } : {}), cache: "no-store" }),
+
+  /** Explicit selected-agent check; never call from background refresh. */
+  browserReadiness: (sourceId: string, instance: string, signal: AbortSignal) =>
+    request<import("../../src/contracts.js").WebBrowserReadiness>(`/api/v1/agents/${encodeURIComponent(sourceId)}/browser/check`, {
+      method: "POST", body: "{}", headers: { "X-Mono-Browser-Instance": instance }, signal, cache: "no-store", redirect: "error",
+    }),
 
   /** The unpacked "mono-agent for Chrome" build this console offers (Settings → Console → Chrome extension). */
   browserExtensionPackage: (signal?: AbortSignal) =>

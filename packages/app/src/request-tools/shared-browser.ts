@@ -1,16 +1,17 @@
-import { createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { ToolPolicyInput } from "@mono-agent/conversation";
-import { networkPolicyAllowsUrl } from "@mono-agent/turn/host/sandbox";
+import type { ConversationHarnessRuntimeOptionsExtension, ConversationHarnessRuntimeOptionsInput, ToolPolicyInput } from "@mono-agent/conversation";
+import { mergeSandboxPolicies, networkPolicyAllowsUrl } from "@mono-agent/turn/host/sandbox";
 import type { SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
 import { createWebSharedBrowserClient, type WebSharedBrowserConnection } from "@mono-agent/web";
 import * as z from "zod/v4";
 
 import { createRequestScopedMcpRuntimeExtension } from "../mcp/request-scoped-mcp.js";
-import type { RuntimeOptionsExtension } from "../composition/runtime-option-extensions.js";
 import { BROWSER_INPUT_SCHEMA, type BrowserInput } from "./browser-actions.js";
-import type { BrowserCliOptions } from "./browser-cli.js";
+import { bindingFailure, takeBrowserDispatch } from "../channels/browser-intent.js";
+import { resolveBrowserCommand } from "./browser-command.js";
+import { BrowserCliSession, type BrowserCliOptions } from "./browser-cli.js";
 import { createBrowserTool } from "./browser-tool.js";
 
 export const SHARED_BROWSER_MCP_SERVER_NAME = "mono-agent-shared-browser";
@@ -38,7 +39,7 @@ const SCHEMAS = {
 } as const;
 
 const DESCRIPTIONS: Record<SharedBrowserToolName, string> = {
-  Browser: "Use a web browser, one typed action per call. In web conversations it drives this conversation's tab group in the user's own Chrome (shared, with their logins; the user sees each step and may take over); browser: \"isolated\" uses a fresh browser without their logins that closes when this turn ends. Take a snapshot, act on its refs, and snapshot again after the page changes. Never type passwords or one-time codes: call BrowserHandoff instead.",
+  Browser: "Drive this conversation’s shared Chrome group. Snapshot, act on the refs, then snapshot again. Never enter passwords or one-time codes; ask the user.",
   BrowserStatus: "Report shared Chrome for this conversation: whether the user's Chrome is connected, the tab group's tabs (title, url, whether the user shared it and has not been selected yet, whether the user is driving it) and any open handoff. Read-only.",
   BrowserHandoff: "Ask the user to act in their Chrome, for example to sign in, solve a CAPTCHA or approve a second factor, and wait for them. Shows a banner with Done and Cancel in the page and in the console. Blocks until the user answers or ten minutes pass; returns done, cancelled, timeout or ended. Afterwards, check the page before continuing.",
 };
@@ -51,61 +52,23 @@ export function isSharedBrowserToolAllowed(tool: SharedBrowserToolName | "Bash" 
 }
 
 /**
- * Whether a turn gets the `Browser` tool at all. It runs agent-browser
- * processes, so it never grants more than the agent's own commands could:
- * `Bash` or `Exec` must be allowed too, and an allowlist must name `Browser`
- * (or allow everything). The server wildcard that already allowed
+ * An allowlist must name `Browser` (or allow everything).
+ * The server wildcard that already allowed
  * BrowserStatus and BrowserHandoff does not extend to it.
  */
-export function isBrowserToolOffered(policy: Policy): boolean {
+export function isBrowserPolicyAllowed(policy: Policy): boolean {
   return isSharedBrowserToolAllowed("Browser", policy)
-    && ["Browser", `mcp__${SHARED_BROWSER_MCP_SERVER_NAME}__Browser`, "*"].some((item) => policy.allowedTools?.includes(item))
+    && ["Browser", `mcp__${SHARED_BROWSER_MCP_SERVER_NAME}__Browser`, "*"].some((item) => policy.allowedTools?.includes(item));
+}
+
+/** The typed Browser runs processes; it also requires Bash or Exec. */
+export function isBrowserToolOffered(policy: Policy): boolean {
+  return isBrowserPolicyAllowed(policy)
     && (isSharedBrowserToolAllowed("Bash", policy) || isSharedBrowserToolAllowed("Exec", policy));
 }
 
-/**
- * How agent-browser should use the user's Chrome; shown on every connected
- * turn, because that is exactly when it applies and existing agents need no
- * new skill selection to receive it.
- */
-function connectedGuidance(groupTitle: string, tools: readonly SharedBrowserToolName[]): string {
-  return [
-    `<shared_chrome status="connected" group=${JSON.stringify(groupTitle)}>`,
-    ...(tools.includes("Browser") ? [
-      "Use the Browser tool for web pages: it drives the user's own Chrome in this conversation's tab group, and the user sees each step in the conversation. Snapshot first, act on its refs, snapshot again after the page changes. For anything the user must type or approve (sign-in, passwords, one-time codes, CAPTCHAs), call BrowserHandoff with a reason that says where, for example \"Sign in to the shop in Chrome, then press Done\".",
-      "agent-browser through Bash or Exec reaches the same tab group for things Browser does not do; the user does not see those steps.",
-    ] : []),
-    "Browser commands (agent-browser through Bash or Exec) drive the user's own Chrome in this conversation's tab group. The user is signed in to their sites there and may watch or take over. AGENT_BROWSER_CDP and AGENT_BROWSER_SESSION are already set: run agent-browser without --cdp, --session or connect.",
-    `- A tab the user shares (with Share in Chrome's side panel, or by dragging it into the group)${tools.includes("BrowserStatus") ? " is listed by BrowserStatus, and" : ""} appears in \`agent-browser tab list\` from your next command once you have a tab of your own; switch to it with \`agent-browser tab <id>\` before acting on it.`,
-    `- "The user is driving this tab" means wait${tools.includes("BrowserHandoff") ? ", or call BrowserHandoff when you need the user to sign in, solve a CAPTCHA or approve a second factor" : " and ask the user"}; never work around it.`,
-    "- \"Shared Chrome is not connected\" means stop browsing and tell the user. Switch to an isolated browser only explicitly, with the command that error names.",
-    "- Never read, set or clear cookies, storage, permissions or browser settings, and never save or load browser state.",
-    ...(tools.includes("BrowserStatus") ? ["- BrowserStatus lists the group's tabs and who is driving."] : []),
-    "</shared_chrome>",
-  ].join("\n");
-}
-
-function unavailableNotice(reason: string, browserTool: boolean): string {
-  const why = reason === "sandbox_blocks_loopback"
-    ? "this agent's sandbox network policy blocks the loopback address of the console's browser relay, so agent-browser cannot reach the user's Chrome"
-    : reason === "extension_not_connected"
-      ? "mono-agent for Chrome is not connected to the console"
-      : "the console could not grant it for this turn";
-  return [
-    `<shared_chrome status="unavailable" reason=${JSON.stringify(reason)}>`,
-    `Shared Chrome is NOT available (${why}). agent-browser will start an isolated headless browser without the user's logins. Say so when it matters for the user's request.`,
-    ...(browserTool ? ["The Browser tool works only with browser: \"isolated\" this turn: a fresh browser without the user's logins that closes when the turn ends. Tell the user when you use it."] : []),
-    "</shared_chrome>",
-  ].join("\n");
-}
-
-/**
- * Shared Chrome for one owner web-console turn (PLAN §2.4): the console's
- * `metadata.web.sharedBrowser` hint asks; the console grants a turn-bound CDP
- * endpoint (or says Chrome is away); Bash/Exec get `AGENT_BROWSER_CDP` and
- * `AGENT_BROWSER_SESSION`; the model is told either way, never silently
- * switched to a headless browser; cleanup revokes the capability.
- */
+/** Bind only after the app has acquired its request lease and applied the
+ * request's tool, sandbox and protected-state overlays. */
 export function createSharedBrowserRuntimeExtension(options: {
   readonly sourceId: string;
   readonly policy: Policy;
@@ -123,142 +86,121 @@ export function createSharedBrowserRuntimeExtension(options: {
   readonly sandboxEngine?: SandboxEngine;
   /** Test seam: the Browser tool's process options. */
   readonly browserCli?: Partial<BrowserCliOptions>;
-}): RuntimeOptionsExtension {
-  return async (input) => {
-    const none = { runtimeOptions: {}, cleanup: async () => {} };
-    const metadata = input.request.metadata;
-    const web = metadata?.web as Record<string, unknown> | undefined;
-    const hint = web?.sharedBrowser as Record<string, unknown> | undefined;
-    const commandTools = isSharedBrowserToolAllowed("Bash", options.policy) || isSharedBrowserToolAllowed("Exec", options.policy);
-    const tools = SHARED_BROWSER_TOOL_NAMES.filter((tool) => tool === "Browser" ? isBrowserToolOffered(options.policy) : isSharedBrowserToolAllowed(tool, options.policy));
-    // D10: an owner web-console turn the console marked; never cron, webhook or channel turns.
-    const eligible = metadata?.source === "web" && hint?.schema === 1 && web?.trigger === undefined
-      && typeof web?.threadId === "string" && typeof web.turnId === "string"
-      && input.request.conversationId.replace(/#\d{4}-\d{2}-\d{2}$/u, "") === `web:${web.threadId}`
-      && !input.request.abortSignal.aborted;
-    if (!eligible || (!commandTools && tools.length === 0)) return none;
-    const threadId = web!.threadId as string;
-
-    let connection: WebSharedBrowserConnection;
-    try {
-      connection = await (options.createClient ?? createWebSharedBrowserClient)({ sourceId: options.sourceId, threadId, turnId: web!.turnId as string });
-    } catch (error) {
-      connection = { status: "unavailable", reason: errorCode(error) };
-    }
-    if (connection.status === "connected") {
-      const relay = connection.endpoint.replace(/^ws:/u, "http:");
-      if (!(options.networkAllowsUrl ?? networkPolicyAllowsUrl)(options.sandboxPolicy, relay)) {
-        await connection.revoke();
-        connection = { status: "unavailable", reason: "sandbox_blocks_loopback" };
-      }
-    }
-    if (connection.status === "unavailable") options.onUnavailable?.(connection.reason);
-    const connected = connection.status === "connected" ? connection : undefined;
-    // The typed Browser tool holds its own capability, so its "current tab"
-    // is the one its own browser session drove, never the commands' tab.
-    let toolConnection: Extract<WebSharedBrowserConnection, { status: "connected" }> | undefined;
-    let toolUnavailable: string | undefined;
-    if (connected !== undefined && tools.includes("Browser")) {
-      try {
-        const granted = await (options.createClient ?? createWebSharedBrowserClient)({ sourceId: options.sourceId, threadId, turnId: web!.turnId as string, client: "tool" });
-        if (granted.status === "connected") toolConnection = granted;
-        else toolUnavailable = granted.reason;
-      } catch (error) {
-        toolUnavailable = errorCode(error);
-      }
-    }
-
-    const unavailableReason = connection.status === "unavailable" ? connection.reason : "shared_browser_unavailable";
-    const decoration = connected === undefined ? unavailableNotice(unavailableReason, tools.includes("Browser"))
-      : connectedGuidance(connected.group.title, tools);
-    const decorateUserMessage = (message: string): string => `${message}\n\n${decoration}`;
-    // One fresh agent-browser session per turn: a later turn (with a new
-    // endpoint) or another conversation never reuses this turn's daemon.
-    const bashSession = `mono-${createHash("sha256").update(`${options.sourceId}\u0000${threadId}\u0000${String(web!.turnId)}`).digest("hex").slice(0, 16)}`;
-    const environment = connected === undefined || !commandTools ? {} : {
-      toolEnvironment: {
-        schema: 1 as const,
-        values: { AGENT_BROWSER_CDP: connected.endpoint, AGENT_BROWSER_SESSION: bashSession },
-      },
-    };
-    const revoke = async (): Promise<void> => {
-      await Promise.all([connected?.revoke(), toolConnection?.revoke()]);
-    };
-    if (tools.length === 0) return { runtimeOptions: environment, decorateUserMessage, cleanup: revoke };
-
+}): (input: ConversationHarnessRuntimeOptionsInput, overlay?: ConversationHarnessRuntimeOptionsExtension) => Promise<ConversationHarnessRuntimeOptionsExtension> {
+  return async (input, overlay) => {
+    const { request } = input;
+    const dispatch = takeBrowserDispatch(request.metadata, options.sourceId, request.conversationId);
+    if (!dispatch) return {};
+    const { scope } = dispatch;
+    const shared = scope.mode === "shared";
+    const runtime = overlay?.runtimeOptions;
+    // Never extend a static allowlist from another request tool. A complete
+    // policy replacement cannot preserve this private server; refuse it.
+    const denied = runtime?.disallowedTools as readonly string[] | undefined;
+    const policy = { ...options.policy, disallowedTools: [...(options.policy.disallowedTools ?? []), ...(denied ?? [])] };
+    if (request.continuation || overlay?.toolPolicyOverride !== undefined || !isBrowserToolOffered(policy)
+      || request.abortSignal.aborted || process.platform === "win32") throw bindingFailure();
+    const tools = SHARED_BROWSER_TOOL_NAMES.filter(tool => tool === "Browser" || (shared && isSharedBrowserToolAllowed(tool, policy)));
+    const sandboxPolicy = mergeSandboxPolicies(options.sandboxPolicy, runtime?.sandboxPolicy as SandboxPolicy | undefined);
+    const sandboxEngine = (runtime?.sandboxEngine as SandboxEngine | undefined) ?? options.sandboxEngine;
+    const allows = options.networkAllowsUrl ?? networkPolicyAllowsUrl;
+    if ((sandboxPolicy?.mode === "native" && (!sandboxEngine || (!shared && ["none", "localhost"].includes(sandboxPolicy.network.mode))))
+      || (shared && !allows(sandboxPolicy, "http://127.0.0.1/"))) throw bindingFailure();
+    const grants: Extract<WebSharedBrowserConnection, { status: "connected" }>[] = [];
     let closed = false;
-    const browserTool = tools.includes("Browser") ? createBrowserTool({
-      shared: toolConnection,
-      unavailableReason: toolUnavailable ?? unavailableReason,
-      turnSignal: input.request.abortSignal,
-      cli: {
-        command: options.browserCommand ?? "agent-browser",
-        workspace: options.workspace ?? process.cwd(),
-        ...(options.sandboxPolicy === undefined ? {} : { sandboxPolicy: options.sandboxPolicy }),
-        ...(options.sandboxEngine === undefined ? {} : { sandboxEngine: options.sandboxEngine }),
-        ...options.browserCli,
-      },
-    }) : undefined;
-    const text = (value: unknown, isError = false) => ({ ...(isError ? { isError: true } : {}), content: [{ type: "text" as const, text: JSON.stringify(value) }] });
-    const extension = createRequestScopedMcpRuntimeExtension({
-      serverName: SHARED_BROWSER_MCP_SERVER_NAME,
-      startingMessage: "Shared Chrome tools are starting",
-      // Private: its URL is never echoed, and its tools may keep their small
-      // structured outcome when a large answer is compacted.
-      privateCapability: true,
-      createServer: () => {
-        const server = new McpServer({ name: SHARED_BROWSER_MCP_SERVER_NAME, version: "1.0.0" });
-        for (const tool of tools) {
-          server.registerTool(tool, { description: DESCRIPTIONS[tool], inputSchema: SCHEMAS[tool] }, async (args: Record<string, unknown>, extra: unknown) => {
-            if (tool === "Browser") {
-              if (closed || input.request.abortSignal.aborted) return text({ error: "shared_browser_revoked" }, true);
-              return await browserTool!.call(args as BrowserInput, (extra as { signal?: AbortSignal } | undefined)?.signal) as never;
-            }
-            if (connected === undefined) {
-              return text({ connected: false, reason: connection.status === "unavailable" ? connection.reason : "shared_browser_unavailable" }, tool === "BrowserHandoff");
-            }
-            if (closed || input.request.abortSignal.aborted) return text({ error: "shared_browser_revoked" }, true);
-            try {
-              if (tool === "BrowserStatus") return text(await connected.describe());
-              const started = Date.now();
-              const keepAlive = setInterval(() => { void sendProgress(extra, Math.round((Date.now() - started) / 1000)); }, HANDOFF_PROGRESS_INTERVAL_MS);
-              try {
-                const outcome = await connected.handoff({
-                  reason: String(args.reason),
-                  ...(typeof args.targetId === "string" ? { targetId: args.targetId } : {}),
-                }, abortSignalOf(extra, input.request.abortSignal));
-                return text({ outcome });
-              } finally {
-                clearInterval(keepAlive);
-              }
-            } catch (error) {
-              return text({ error: errorCode(error) }, true);
-            }
-          });
-        }
-        return server;
-      },
-    });
-    const bound = await extension(input);
-    return {
-      ...bound,
-      runtimeOptions: {
-        ...bound.runtimeOptions,
-        ...environment,
-        // Browser stays available without shared Chrome: it can still use an isolated browser, when asked.
-        hostCapabilities: Object.fromEntries(tools.map((tool) => [tool, tool === "Browser" || connected !== undefined
-          ? { available: true } : { available: false, reason: "shared_chrome_unavailable" }])),
-      },
-      decorateUserMessage,
-      cleanup: async () => {
-        closed = true;
-        // Revoke before closing the Browser tool's sessions: once the relay has
-        // closed their sockets, nothing a closing daemon sends reaches the user's tabs.
-        try { await bound.cleanup?.(); } finally {
-          try { await revoke(); } finally { await browserTool?.close(); }
-        }
-      },
+    let browserTool: ReturnType<typeof createBrowserTool> | undefined;
+    let bound: ConversationHarnessRuntimeOptionsExtension | undefined;
+    const cleanup = async () => {
+      if (closed) return;
+      closed = true;
+      try { await bound?.cleanup?.(); } finally {
+        try { await Promise.allSettled(grants.map(async grant => grant.revoke())); }
+        finally { await browserTool?.close(); }
+      }
     };
+    const grant = async (client: "commands" | "tool") => {
+      request.abortSignal.throwIfAborted();
+      const result = await (options.createClient ?? createWebSharedBrowserClient)({
+        sourceId: scope.sourceId, threadId: scope.threadId, turnId: scope.turnId, client, admission: scope,
+      });
+      if (result.status !== "connected") throw bindingFailure();
+      grants.push(result);
+      if (!allows(sandboxPolicy, result.endpoint.replace(/^ws:/u, "http:"))) throw bindingFailure();
+      return result;
+    };
+    try {
+      const cli = await resolveBrowserCommand({
+        command: options.browserCommand ?? "agent-browser", workspace: options.workspace ?? process.cwd(),
+        ...options.browserCli,
+        ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
+        ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
+      }, request.abortSignal);
+      if (!cli || (await BrowserCliSession.checkVersion(cli, AbortSignal.any([request.abortSignal, AbortSignal.timeout(5_000)]))).state !== "compatible") throw bindingFailure();
+      const connected = shared ? await grant("commands") : undefined;
+      const toolConnection = shared ? await grant("tool") : undefined;
+      if (connected && connected.endpoint === toolConnection?.endpoint) throw bindingFailure();
+      const environment = !connected ? {} : { toolEnvironment: {
+        schema: 1 as const, values: { AGENT_BROWSER_CDP: connected.endpoint, AGENT_BROWSER_SESSION: `mono-${randomBytes(8).toString("hex")}` },
+      } };
+      browserTool = createBrowserTool({ mode: scope.mode, shared: toolConnection, turnSignal: request.abortSignal, cli });
+      const text = (value: unknown, isError = false) => ({ ...(isError ? { isError: true } : {}), content: [{ type: "text" as const, text: JSON.stringify(value) }] });
+      const extension = createRequestScopedMcpRuntimeExtension({
+        serverName: SHARED_BROWSER_MCP_SERVER_NAME,
+        startingMessage: "Shared Chrome tools are starting",
+        // Private: its URL is never echoed, and its tools may keep their small
+        // structured outcome when a large answer is compacted.
+        privateCapability: true,
+        createServer: () => {
+          const server = new McpServer({ name: SHARED_BROWSER_MCP_SERVER_NAME, version: "1.0.0" });
+          for (const tool of tools) {
+            const description = shared ? DESCRIPTIONS[tool]
+              : 'Use browser: "isolated" for every action in this fresh browser without the user’s logins. Never enter passwords or one-time codes.';
+            server.registerTool(tool, { description, inputSchema: SCHEMAS[tool] }, async (args: Record<string, unknown>, extra: unknown) => {
+              if (tool === "Browser") {
+                if (closed || input.request.abortSignal.aborted) return text({ error: "shared_browser_revoked" }, true);
+                return await browserTool!.call(args as BrowserInput, (extra as { signal?: AbortSignal } | undefined)?.signal) as never;
+              }
+              if (connected === undefined) {
+                return text({ error: "shared_browser_revoked" }, true);
+              }
+              if (closed || input.request.abortSignal.aborted) return text({ error: "shared_browser_revoked" }, true);
+              try {
+                if (tool === "BrowserStatus") return text(await connected.describe());
+                const started = Date.now();
+                const keepAlive = setInterval(() => { void sendProgress(extra, Math.round((Date.now() - started) / 1000)); }, HANDOFF_PROGRESS_INTERVAL_MS);
+                try {
+                  const outcome = await connected.handoff({
+                    reason: String(args.reason),
+                    ...(typeof args.targetId === "string" ? { targetId: args.targetId } : {}),
+                  }, abortSignalOf(extra, input.request.abortSignal));
+                  return text({ outcome });
+                } finally {
+                  clearInterval(keepAlive);
+                }
+              } catch (error) {
+                return text({ error: errorCode(error) }, true);
+              }
+            });
+          }
+          return server;
+        },
+      });
+      bound = await extension(input);
+      if (!(bound.runtimeOptions?.mcpServers as Record<string, unknown> | undefined)?.[SHARED_BROWSER_MCP_SERVER_NAME]
+        || !await cli.unchanged?.()) throw bindingFailure();
+      request.abortSignal.throwIfAborted();
+      await dispatch.bind();
+      request.abortSignal.throwIfAborted();
+      return {
+        runtimeOptions: { ...bound.runtimeOptions, ...environment,
+          hostCapabilities: Object.fromEntries(tools.map(tool => [tool, { available: true }])) },
+        cleanup,
+      };
+    } catch {
+      await cleanup().catch(() => undefined);
+      options.onUnavailable?.("browser_binding_failed");
+      throw bindingFailure();
+    }
   };
 }
 

@@ -1,3 +1,6 @@
+import { bindBrowserIntent } from "../channels/browser-intent.js";
+import { bindBrowserReadiness } from "../channels/browser-readiness.js";
+import { createBrowserReadiness } from "../request-tools/browser-readiness.js";
 import { messagingConfig, messagingToolConfig } from "../channels/loaded-messaging.js";
 import { protectSandboxRoots } from "@mono-agent/turn/host/sandbox";
 import { compactionPreviewCredentialDirectory } from "@mono-agent/channel-operator";
@@ -13,7 +16,7 @@ import { readJsonSection, readSettingsJson, type ProviderUsageOperator } from "@
 import { createSetAgentLogoRuntimeExtension, isSetAgentLogoToolAllowed } from "../request-tools/agent-logo.js";
 import { createConsoleProjectsRuntimeExtension } from "../request-tools/console-projects.js";
 import { createSharedBrowserRuntimeExtension } from "../request-tools/shared-browser.js";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import type { MonoAgentConfig } from "@mono-agent/config";
 import type { AgentResponder } from "@mono-agent/contracts";
@@ -41,7 +44,7 @@ import {
   createSetConversationTitleRuntimeExtension,
   isSetConversationTitleToolAllowed,
 } from "../request-tools/conversation-title.js";
-import { composeRuntimeOptionExtensions, type RuntimeOptionsExtension } from "../composition/runtime-option-extensions.js";
+import { clearSessionsSandboxPolicy, composeRuntimeOptionExtensions, type RuntimeOptionsExtension } from "../composition/runtime-option-extensions.js";
 import { createRestartProposalService, isProposeRestartToolAllowed } from "../service/restart/restart-proposal.js";
 import type { TuiRestartAuthority } from "@mono-agent/channel-operator";
 import { isRetiredProjectSkillName } from "../skills/project-skills.js";
@@ -80,6 +83,7 @@ import { agentArtifactDerivedRoots } from "../artifacts/agent-artifact-paths.js"
 import type { ProcessJobsServiceHandle } from "../process-jobs/process-jobs-service.js";
 import type { AgentRootOwnership } from "../durable-state/agent-root-coordinator.js";
 import {
+  attestProcessJobsRootRegistrySnapshot,
   failedProcessJobsRootRegistryProtection,
   processJobsProtectionPolicyRoots,
   type ProcessJobsRootRegistrySnapshot,
@@ -315,10 +319,16 @@ export async function buildResponder(
     readConversation: coreConfig.tools.conversationRead?.enabled === true,
     onUnavailable: () => { controller.logger?.warn?.(datedConversationSearch ? "conversation_search_unavailable" : "Console project tools could not authenticate the active turn; tools are unavailable."); },
   });
-  // Shared Chrome (mono-agent for Chrome) for owner web turns the console marked.
+  // Same app boundary, plus the stable request-time clear-sessions and
+  // peer overlays. Never substitute host execution for an unavailable engine.
+  const clearPolicy = clearSessionsSandboxPolicy({ cwd: controller.agentRootOwnership.agentRoot,
+    ...(policy === undefined ? {} : { sandboxPolicy: policy }), suppressSyntheticSandbox: processJobsProtectionPosture.suppressSyntheticSandbox });
+  const root = dirname(coreConfig.artifacts.dir);
+  const checkedPolicy = clearPolicy && processJobsProtectedRoots.length && Object.keys(coreConfig.peers ?? {}).length
+    ? protectSandboxRoots(clearPolicy, [join(root, "peer-threads"), join(root, "acp-peer-handoff")]) : clearPolicy ?? policy;
   const sharedBrowserExtension = observabilityContext.sourceId === undefined ? undefined : createSharedBrowserRuntimeExtension({
     sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
-    ...(policy === undefined ? {} : { sandboxPolicy: policy }),
+    ...(checkedPolicy === undefined ? {} : { sandboxPolicy: checkedPolicy }),
     ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
     browserCommand: coreConfig.tools.web?.fetch?.browserCommand ?? "agent-browser",
     workspace: coreConfig.runtime.workspace,
@@ -337,7 +347,6 @@ export async function buildResponder(
     restartProposals?.extension,
     suggestedReplies?.extension,
     consoleProjectsExtension,
-    sharedBrowserExtension,
     mcpAppsExtension,
     replyArtifactsExtension,
     adapterSendToolsExtension,
@@ -429,6 +438,7 @@ export async function buildResponder(
     onSessionEvent: (event) => controller.recordSessionEvent(event, coreConfig),
   }, {
     historyExtension: historyExtension ?? null,
+    ...(channelId === "tui" && sharedBrowserExtension ? { browserExtension: sharedBrowserExtension } : {}),
     processJobs: {
       registry: processJobsRegistry,
       service: controller.processJobsService,
@@ -466,7 +476,26 @@ export async function buildResponder(
     respond: (...args: Parameters<typeof wakeResponder.respond>) => observeMonoToolRosterDuring(
       (names) => observeSettingsToolRoster(coreConfig, names), () => wakeResponder.respond(...args)),
   };
-  return controller.activityTracker === undefined ? observed : trackResponderActivity(observed, controller.activityTracker);
+  const finalResponder = controller.activityTracker === undefined ? observed : trackResponderActivity(observed, controller.activityTracker);
+  if (channelId === "tui" && observabilityContext.sourceId) {
+    if (sharedBrowserExtension && !boundary.blocked) bindBrowserIntent(finalResponder, observabilityContext.sourceId);
+    bindBrowserReadiness(finalResponder, createBrowserReadiness({
+      sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
+      command: coreConfig.tools.web?.fetch?.browserCommand ?? "agent-browser", workspace: coreConfig.runtime.workspace,
+      ...(checkedPolicy === undefined ? {} : { sandboxPolicy: checkedPolicy }),
+      ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
+      async acquire() {
+        if (boundary.blocked || (checkedPolicy?.mode === "native" && !sandboxEngine)) throw new Error();
+        const snapshot = await attestProcessJobsRootRegistrySnapshot(processJobsRegistry, coreConfig.runtime.workspace);
+        const lease = controller.agentRootOwnership.coordinator.acquireRequestLease(snapshot.generation);
+        try {
+          await attestProcessJobsRootRegistrySnapshot(snapshot, coreConfig.runtime.workspace);
+          return lease;
+        } catch (error) { lease.releaseAfterSettlement(); throw error; }
+      },
+    }));
+  }
+  return finalResponder;
 }
 
 export function requestModelOverrideRuntimeOptions(

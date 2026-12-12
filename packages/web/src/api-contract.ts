@@ -129,6 +129,7 @@ export interface WebApiDtos {
   readonly ApiCompactionPreview: W.WebCompactionPreview;
   readonly ApiStartTurn: W.StartWebTurnInput;
   readonly ApiStartedTurn: { readonly thread: W.WebThread; readonly turn: W.WebRunState };
+  readonly ApiComposerSubmission: W.StartWebComposerSubmissionInput;
   readonly ApiStartSubmission: W.StartWebSubmissionInput;
   readonly ApiTranscription: { readonly text: string };
   readonly ApiSubmissionReceipt: W.WebSubmissionReceipt;
@@ -152,6 +153,7 @@ export interface WebApiDtos {
   readonly ApiBrowserThreadDetail: W.WebBrowserThreadDetail;
   readonly ApiBrowserTabRequest: W.WebBrowserTabRequest;
   readonly ApiBrowserFocusResult: W.WebBrowserFocusResult;
+  readonly ApiBrowserReadiness: W.WebBrowserReadiness;
   readonly ApiBrowserTestResult: W.WebBrowserTestResult;
   readonly ApiEventPayloadMap: W.WebEventPayloadMap;
   readonly ApiDeltaVectors: readonly { readonly name: string; readonly prev: readonly W.WebMessagePart[]; readonly next: readonly W.WebMessagePart[]; readonly ops: readonly W.WebMessageDeltaOp[] }[];

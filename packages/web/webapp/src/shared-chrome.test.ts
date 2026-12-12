@@ -15,27 +15,26 @@ const handoff = { handoffId: "h1", threadId: "thread-a", reason: "Sign in, then 
 
 describe("the shared Chrome chip state", () => {
   it("maps the relay status to one conversation's chip", () => {
-    expect(sharedChromeChip(status(), thread, false)).toEqual({ kind: "on", tabCount: 0 });
-    expect(sharedChromeChip(status({ groups: [group("idle")] }), thread, true)).toEqual({ kind: "on", tabCount: 3 });
-    expect(sharedChromeChip(status({ groups: [group("agent")] }), thread, true)).toEqual({ kind: "agent-driving", tabCount: 3 });
-    expect(sharedChromeChip(status({ groups: [group("user")] }), thread, true)).toEqual({ kind: "user-driving", tabCount: 3 });
+    expect(sharedChromeChip(status(), thread)).toBeNull();
+    expect(sharedChromeChip(status({ groups: [group("idle")] }), thread)).toBeNull();
+    expect(sharedChromeChip(status({ groups: [group("agent")] }), thread)).toEqual({ kind: "agent-driving", tabCount: 3 });
+    expect(sharedChromeChip(status({ groups: [group("user")] }), thread)).toEqual({ kind: "user-driving", tabCount: 3 });
     // Another conversation's activity is not this one's.
-    expect(sharedChromeChip(status({ groups: [group("agent", "thread-b")] }), thread, true)).toEqual({ kind: "on", tabCount: 0 });
+    expect(sharedChromeChip(status({ groups: [group("agent", "thread-b")] }), thread)).toBeNull();
   });
 
   it("puts a waiting handoff first, even while Chrome is away", () => {
-    expect(sharedChromeChip(status({ groups: [group("user")], handoffs: [handoff] }), thread, true)).toEqual({ kind: "needs-you", handoff });
-    expect(sharedChromeChip(status({ connected: false, extension: null, handoffs: [handoff] }), thread, false)).toEqual({ kind: "needs-you", handoff });
-    expect(sharedChromeChip(status({ handoffs: [{ ...handoff, threadId: "thread-b" }] }), thread, true)).toEqual({ kind: "on", tabCount: 0 });
+    expect(sharedChromeChip(status({ groups: [group("user")], handoffs: [handoff] }), thread)).toEqual({ kind: "needs-you", handoff });
+    expect(sharedChromeChip(status({ connected: false, extension: null, handoffs: [handoff] }), thread)).toEqual({ kind: "needs-you", handoff });
+    expect(sharedChromeChip(status({ handoffs: [{ ...handoff, threadId: "thread-b" }] }), thread)).toBeNull();
   });
 
-  it("shows off only to a console that has seen the extension, and nothing on trigger threads or before the first read", () => {
+  it("stays quiet when disconnected, on trigger threads and before the first read", () => {
     const away = status({ connected: false, extension: null });
-    expect(sharedChromeChip(away, thread, true)).toEqual({ kind: "off" });
-    expect(sharedChromeChip(away, thread, false)).toBeNull();
-    expect(sharedChromeChip(status({ groups: [group("agent")] }), { ...thread, trigger: { kind: "cron" } }, true)).toBeNull();
-    expect(sharedChromeChip(null, thread, true)).toBeNull();
-    expect(sharedChromeChip(status(), null, true)).toBeNull();
+    expect(sharedChromeChip(away, thread)).toBeNull();
+    expect(sharedChromeChip(status({ groups: [group("agent")] }), { ...thread, trigger: { kind: "cron" } })).toBeNull();
+    expect(sharedChromeChip(null, thread)).toBeNull();
+    expect(sharedChromeChip(status(), null)).toBeNull();
   });
 });
 

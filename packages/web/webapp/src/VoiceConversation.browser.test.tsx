@@ -66,7 +66,7 @@ vi.mock("./api", async (original) => ({
   api: {
     bootstrap: vi.fn(), activeThreads: vi.fn(), thread: vi.fn(), threads: vi.fn(), messages: vi.fn(),
     createThread: vi.fn(), patchThread: vi.fn(), agentSkills: vi.fn(), agentModels: vi.fn(),
-    submit: vi.fn(), submission: vi.fn(), transcribe: vi.fn(), cancelTurn: vi.fn(), cronOverview: vi.fn(),
+    closeUnsentSubmission: vi.fn(), browserStatus: vi.fn(), browserReadiness: vi.fn(), submit: vi.fn(), submission: vi.fn(), transcribe: vi.fn(), cancelTurn: vi.fn(), cronOverview: vi.fn(),
     projects: vi.fn(), projectThreads: vi.fn(), listTags: vi.fn(), createUpload: vi.fn(), deleteUpload: vi.fn(),
   },
 }));
@@ -165,7 +165,7 @@ async function openRecordingMenu() {
     expect(store.loading || store.selectionLoading || store.detailLoading).toBe(false);
     expect(runtime.thread.getState().extras).toMatchObject({ selectedThreadId: store.selectedThreadId });
   });
-  const trigger = page.getByRole("button", { name: "Add attachment", exact: true });
+  const trigger = page.getByRole("button", { name: "Add files and tools", exact: true });
   await trigger.click();
   await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
   const option = page.getByRole("menuitem", { name: "Record audio", exact: true });
@@ -435,7 +435,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
           }
         };
         const capture = (state: string) => shot(`${device}-${scheme}-${state}`);
-        await userEvent.click(screen.getByRole("button", { name: "Add attachment" }));
+        await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
         await screen.findByRole("menuitem", { name: "Upload files" });
         if (width <= 700 || matchMedia("(pointer: coarse)").matches) {
           for (const item of document.querySelectorAll(".attachment-menu .menu-item")) {
@@ -650,7 +650,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
     const clicks: { name: string; trusted: boolean; connected: boolean }[] = [];
     const observe = (event: MouseEvent) => {
       const target = event.target instanceof Element
-        ? event.target.closest('button[aria-label="Add attachment"], [role="menuitem"]') : null;
+        ? event.target.closest('button[aria-label="Add files and tools"], [role="menuitem"]') : null;
       if (target) clicks.push({ name: target.getAttribute("aria-label") ?? target.textContent!.trim(),
         trusted: event.isTrusted, connected: target.isConnected });
     };
@@ -658,7 +658,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
     try {
       await record();
       expect(clicks).toEqual([
-        { name: "Add attachment", trusted: true, connected: true },
+        { name: "Add files and tools", trusted: true, connected: true },
         { name: "Record audio", trusted: true, connected: true },
       ]);
       expect(runtime.thread.getState().extras).toMatchObject({ selectedThreadId: created.id });
@@ -697,7 +697,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
   it.each([320, 390])("complete failed audio chip Retry/Remove controls fit at %spx", async (width) => {
     await page.viewport(width, 844); await commands.emulateColorScheme("light"); seed(created); mount();
     await waitFor(() => expect(store.detail?.thread.id).toBe(created.id));
-    await screen.findByRole("button", { name: "Add attachment" });
+    await screen.findByRole("button", { name: "Add files and tools" });
     await act(async () => runtime.thread.composer.addAttachment(new File(["notes"], "notes.txt", { type: "text/plain" })));
     await record(); vi.mocked(uploadContent).mockRejectedValueOnce(new Error("Synthetic transfer refusal"));
     await userEvent.click(screen.getByRole("button", { name: "Stop recording" }));
@@ -792,7 +792,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
     expect(input).toHaveValue("Keep this draft."); expect(api.transcribe).not.toHaveBeenCalled(); expect(api.submit).not.toHaveBeenCalled();
   });
   it("generic audio from Upload files is never automatically transcribed", async () => {
-    seed(created); mount(); await waitFor(() => expect(store.detail?.thread.id).toBe(created.id)); await screen.findByRole("button", { name: "Add attachment" });
+    seed(created); mount(); await waitFor(() => expect(store.detail?.thread.id).toBe(created.id)); await screen.findByRole("button", { name: "Add files and tools" });
     await act(async () => runtime.thread.composer.addAttachment(new File(["synthetic"], "ordinary.webm", { type: "audio/webm" })));
     await send(); await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
     expect(api.transcribe).not.toHaveBeenCalled(); expect(vi.mocked(api.submit).mock.calls[0]![2].attachmentIds).toHaveLength(1);
@@ -1215,5 +1215,249 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
       expect(document.activeElement).toBe(document.body);
       expect(focus.mock.contexts.filter((element) => element instanceof Node && shell.contains(element))).toHaveLength(0);
     } finally { focus.mockRestore(); }
+  });
+});
+
+
+describe("browser choice at Send", () => {
+  const instance = "00000000-0000-4000-8000-000000000022";
+  const report = { version: 1, cli: { state: "compatible", version: "0.33.1" },
+    policy: { browser: true, commands: true, status: true, handoff: true },
+    sandbox: { state: "off", sharedLoopback: true, isolatedNetwork: true } } as const;
+  const tools = () => screen.getByRole("button", { name: "Add files and tools" });
+  const chrome = () => screen.getByRole("menuitemcheckbox", { name: "Use Chrome" });
+  const active = "Turn off Chrome for new messages";
+  const enable = async () => {
+    await userEvent.click(tools());
+    const toggle = await screen.findByRole("menuitemcheckbox", { name: "Use Chrome" });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    await userEvent.click(toggle);
+    await screen.findByRole("button", { name: active });
+  };
+  it("keeps Chrome available without uploads and returns focus on Escape and opt-out", async () => {
+    seed({ ...created, canUpload: false });
+    mount();
+    await waitFor(() => expect(store.detail?.thread.id).toBe(created.id));
+    const trigger = await screen.findByRole("button", { name: "Add files and tools" });
+    trigger.focus();
+    await userEvent.keyboard("{Enter}");
+    await screen.findByRole("menuitemcheckbox", { name: "Use Chrome" });
+    expect(screen.queryByRole("menuitem", { name: "Upload files" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Record audio" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    await userEvent.keyboard("{ArrowDown}");
+    await waitFor(() => expect(chrome()).toHaveFocus());
+    await userEvent.keyboard("{Enter}");
+    const remove = await screen.findByRole("button", { name: active });
+    await userEvent.click(trigger);
+    expect(chrome()).toHaveAttribute("aria-checked", "true");
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(remove);
+    expect(trigger).toHaveFocus();
+    expect(screen.queryByRole("button", { name: active })).toBeNull();
+    expect(api.browserReadiness).not.toHaveBeenCalled();
+  });
+  const setup = async (selected?: ThreadSummary) => {
+    seed(selected);
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...await api.bootstrap(),
+      agents: [{ ...fixtureAgent, browserCheckInstance: instance, browserIntentInstance: instance }],
+      browserExtension: { ids: [], composerSubmissionVersion: 1, agentCheckVersion: 1 } });
+    vi.mocked(api.browserStatus).mockResolvedValue({ connected: true, extension: { protocol: 1, version: "1", connectedAt: "2030-01-02T00:00:00Z" }, groups: [], handoffs: [] });
+    vi.mocked(api.browserReadiness).mockResolvedValue(report);
+    mount();
+    await screen.findByRole("button", { name: "Add files and tools" });
+    expect(screen.queryByRole("button", { name: active })).toBeNull();
+    await enable();
+    expect(api.browserReadiness).not.toHaveBeenCalled();
+    return screen.getByRole("combobox", { name: "Message" });
+  };
+  it("keeps the draft on failure, checks only on Send, and carries the choice through birth and follow-ups", async () => {
+    const input = await setup();
+    vi.mocked(api.browserStatus).mockResolvedValueOnce({ connected: false, extension: null, groups: [], handoffs: [] });
+    await userEvent.fill(input, "Look at the order");
+    await send();
+    await screen.findByText(/Connect Chrome, or turn off/u);
+    expect(input).toHaveValue("Look at the order");
+    expect(api.createThread).not.toHaveBeenCalled();
+    await send();
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "shared", instance });
+    await waitFor(() => expect(store.selectedThreadId).toBe(created.id));
+    expect(await screen.findByRole("button", { name: active })).toBeVisible();
+    await userEvent.fill(screen.getByRole("combobox", { name: "Message" }), "Now scroll down");
+    await send();
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.submit).mock.calls[1]?.[3]).toEqual({ mode: "shared", instance });
+    await userEvent.click(screen.getByRole("button", { name: active }));
+    await userEvent.fill(screen.getByRole("combobox", { name: "Message" }), "Use Chrome $mono-agent-browser");
+    await send();
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(api.submit).mock.calls[2]?.[3]).toBeUndefined();
+  });
+  it("does not consume an edited draft, double-send or silently switch mode while a check is pending", async () => {
+    const input = await setup(created);
+    let answer!: (result: typeof report) => void;
+    vi.mocked(api.browserReadiness).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    await userEvent.fill(input, "Initial draft");
+    const form = input.closest("form")!;
+    act(() => { form.requestSubmit(); form.requestSubmit(); });
+    await waitFor(() => expect(api.browserReadiness).toHaveBeenCalledTimes(1));
+    await userEvent.fill(input, "New draft");
+    answer(report);
+    await screen.findByText(/draft changed/u);
+    expect(api.submit).not.toHaveBeenCalled();
+    await userEvent.click(tools());
+    await userEvent.click(screen.getByRole("menuitem", { name: "Browser options" }));
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "Use isolated browser" }));
+    await send();
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "isolated", instance });
+  });
+  it("keeps the positive mode on a keyboard send through the running conversation queue", async () => {
+    const input = await setup({ ...created, runState: { status: "running" } });
+    await userEvent.fill(input, "Now check the next page");
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "shared", instance });
+  });
+  it("holds the quote and uploaded file while the browser is unavailable, then sends one unchanged payload", async () => {
+    const input = await setup(created);
+    await userEvent.fill(input, "Check this attachment");
+    act(() => runtime.thread.composer.setQuote({ messageId: "order", text: "Quoted total" }));
+    await act(async () => runtime.thread.composer.addAttachment(new File(["Total"], "order.txt", { type: "text/plain" })));
+    vi.mocked(api.browserReadiness).mockResolvedValueOnce({ ...report, cli: { state: "missing" } });
+    await send();
+    await screen.findByText(/Check agent-browser setup/u);
+    expect(runtime.thread.composer.getState().attachments).toHaveLength(1);
+    expect(runtime.thread.composer.getState().quote?.text).toBe("Quoted total");
+    expect(api.submit).not.toHaveBeenCalled();
+    await send();
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.slice(2)).toMatchObject([
+      { text: "Check this attachment", attachmentIds: ["audio-upload-1"], quote: { text: "Quoted total" } },
+      { mode: "shared", instance },
+    ]);
+  });
+  it("never upgrades a legacy recorded attempt after selecting Chrome", async () => {
+    const saved = savedAttempt("previous-off", created.id);
+    await saveRecordedDraft(saved);
+    vi.mocked(api.submission).mockRejectedValue(new ApiError("Missing receipt", 404, "submission_not_found"));
+    await setup(created);
+    await screen.findByText("Retry without browser tools");
+    await userEvent.click(await screen.findByRole("button", { name: "Check / retry send" }));
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.[1]).toBe(saved.owner.submissionId);
+    expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toBeUndefined();
+    expect(api.browserReadiness).not.toHaveBeenCalled();
+  });
+  it("cancels a pending check when the user turns Chrome off without sending an off request", async () => {
+    const input = await setup(created);
+    let answer!: (result: typeof report) => void;
+    vi.mocked(api.browserReadiness).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    await userEvent.fill(input, "Keep this draft");
+    await send();
+    await waitFor(() => expect(api.browserReadiness).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: active }));
+    expect(vi.mocked(api.browserReadiness).mock.calls[0]![2].aborted).toBe(true);
+    await act(async () => answer(report));
+    expect(input).toHaveValue("Keep this draft");
+    expect(api.submit).not.toHaveBeenCalled();
+  });
+  it("blocks a lost shared send after reload until the accepted receipt is reviewed, without consuming the draft", async () => {
+    const input = await setup(created);
+    vi.mocked(api.submit).mockRejectedValueOnce(new Error("Lost response"));
+    vi.mocked(api.submission).mockRejectedValue(new Error("Receipt pending"));
+    await userEvent.fill(input, "Check the total");
+    await send();
+    await screen.findByRole("button", { name: "Check receipt" });
+    const id = vi.mocked(api.submit).mock.calls[0]![1];
+    expect(JSON.parse(sessionStorage.getItem("mono-agent.web.pending-submissions")!)).toEqual([{ threadId: created.id, submissionId: id }]);
+    cleanup();
+    let answer!: () => void;
+    vi.mocked(api.submission).mockImplementationOnce(() => new Promise(resolve => {
+      answer = () => resolve({ threadId: created.id, submissionId: id, outcome: "turn" });
+    }));
+    mount();
+    await screen.findByRole("button", { name: "Add files and tools" });
+    expect(screen.queryByRole("button", { name: active })).toBeNull();
+    const draft = screen.getByRole("combobox", { name: "Message" });
+    await userEvent.fill(draft, "Edited after reload");
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    await act(async () => answer());
+    const reviewed = await screen.findByRole("button", { name: "I’ve checked" });
+    expect(api.submit).toHaveBeenCalledTimes(1);
+    expect(draft).toHaveValue("Edited after reload");
+    await userEvent.click(reviewed);
+    expect(sessionStorage.getItem("mono-agent.web.pending-submissions")).toBeNull();
+    expect(api.submit).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  });
+  it("keeps the changed draft, quote and completed upload in its own conversation while resolving a missing receipt", async () => {
+    const id = crypto.randomUUID();
+    sessionStorage.setItem("mono-agent.web.pending-submissions", JSON.stringify([{ threadId: created.id, submissionId: id }]));
+    vi.mocked(api.submission).mockRejectedValue(new ApiError("Unknown", 404, "submission_not_found"));
+    const input = await setup(created);
+    await userEvent.fill(input, "Updated draft");
+    await act(async () => runtime.thread.composer.addAttachment(new File(["Total"], "order.txt", { type: "text/plain" })));
+    act(() => runtime.thread.composer.setQuote({ messageId: "total", text: "Quoted total" }));
+    let answer!: () => void;
+    vi.mocked(api.submission).mockImplementationOnce(() => new Promise((_, reject) => { answer = () => reject(new Error("Missing")); }));
+    await userEvent.click(screen.getByRole("button", { name: "Check receipt" }));
+    act(() => store.selectThread(other.id));
+    await waitFor(() => expect(store.detail?.thread.id).toBe(other.id));
+    expect(screen.queryByText("order.txt")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Previous send" })).toBeNull();
+    await act(async () => answer());
+    act(() => store.selectThread(created.id));
+    await waitFor(() => expect(store.detail?.thread.id).toBe(created.id));
+    await screen.findByText("order.txt");
+    expect(api.deleteUpload).not.toHaveBeenCalled();
+    expect(runtime.thread.composer.getState().quote?.text).toBe("Quoted total");
+    expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("Updated draft");
+    expect(api.submit).not.toHaveBeenCalled();
+    vi.mocked(api.closeUnsentSubmission).mockResolvedValue({ threadId: created.id, submissionId: id, outcome: "rejected" });
+    await userEvent.click(screen.getByRole("button", { name: "Close if unsent" }));
+    expect(api.submit).not.toHaveBeenCalled();
+    await send();
+    expect(vi.mocked(api.submit).mock.calls[0]![1]).not.toBe(id);
+    expect(vi.mocked(api.submit).mock.calls[0]![3]).toEqual({ mode: "shared", instance });
+  });
+  it("rebinds an explicit recorded retry only after checking the original UUID and current agent", async () => {
+    await setup(created);
+    await record(); await stop();
+    vi.mocked(api.submit).mockRejectedValueOnce(new Error("Lost acknowledgement"));
+    vi.mocked(api.submission).mockRejectedValue(new Error("Missing receipt"));
+    await send();
+    await screen.findByRole("button", { name: "Check / retry send" });
+    const first = vi.mocked(api.submit).mock.calls[0]!;
+    const next = crypto.randomUUID();
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...await api.bootstrap(), agents: [{ ...fixtureAgent, browserCheckInstance: next, browserIntentInstance: next }] });
+    act(() => store.retry());
+    await waitFor(() => expect(store.selectedAgent?.browserIntentInstance).toBe(next));
+    expect(api.submit).toHaveBeenCalledTimes(1);
+    vi.mocked(api.submission).mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Check / retry send" }));
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(2));
+    expect(api.submission).toHaveBeenCalledWith(created.id, first[1]);
+    expect(vi.mocked(api.submission).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.browserReadiness).mock.invocationCallOrder.at(-1)!);
+    expect(vi.mocked(api.submit).mock.calls[1]).toEqual([...first.slice(0, 3), { mode: "shared", instance: next }]);
+    expect(api.transcribe).toHaveBeenCalledTimes(1);
+  });
+  it("retains the recorded choice, refusing an opted-out retry", async () => {
+    await setup(created);
+    await record(); await stop();
+    vi.mocked(api.transcribe).mockRejectedValueOnce(new Error("Try again"));
+    await send();
+    await screen.findByText("Retry with Chrome");
+    await userEvent.click(screen.getByRole("button", { name: active }));
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(/Select this recording’s browser mode/u);
+    expect(api.submit).not.toHaveBeenCalled();
+    await enable();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "shared", instance });
   });
 });

@@ -220,6 +220,37 @@ describe("conversation wake schedule HTTP", () => {
   });
 });
 
+describe("browser prerequisite check", () => {
+  it("uses the verified operator, strips process data and never executes via bootstrap, stale or arbitrary input", async () => {
+    const result = { version: 1, policy: { browser: true, commands: true, status: true, handoff: true },
+      sandbox: { state: "off", sharedLoopback: true, isolatedNetwork: true }, cli: { state: "missing" } } as const;
+    const check = vi.fn(async () => result);
+    const operator = await startTuiAdapter({ port: 0, browserReadiness: { sourceId: "agent-one", check },
+      responder: { respond: async () => ({ text: "unused" }) } });
+    try {
+      const source = { ...fakeDiscoveredAgent().source, pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
+      const { baseUrl } = await start({ discoverImpl: async () => [fakeDiscoveredAgent({ source, baseUrl: operator.baseUrl })], fetchImpl: fetch });
+      const bootstrap = await json(await fetch(`${baseUrl}/api/v1/bootstrap`));
+      expect(bootstrap.browserExtension).toMatchObject({ agentCheckVersion: 1 });
+      const instance = (bootstrap.agents as { browserCheckInstance: string }[])[0]!.browserCheckInstance;
+      expect(instance).toBeTruthy();
+      const post = (body = "{}", extra: Record<string, string> = {}, query = "") => fetch(`${baseUrl}/api/v1/agents/agent-one/browser/check${query}`, {
+        method: "POST", headers: { origin: baseUrl, "Content-Type": "application/json", "X-Mono-Browser-Instance": instance, ...extra }, body,
+      });
+      expect((await post("{}", { origin: "https://example.org" })).status).toBe(403);
+      expect((await post("{}", { "X-Mono-Browser-Instance": "stale" })).status).toBe(409);
+      expect((await post("{}", { "Content-Type": "text/plain" })).status).toBe(400);
+      expect((await post("{}", {}, "?command=other")).status).toBe(400);
+      for (const body of ["", "[]", '{"path":"other"}', "not json"]) expect((await post(body)).status).toBe(400);
+      expect(check).not.toHaveBeenCalled();
+      const accepted = await post();
+      expect(accepted.headers.get("cache-control")).toContain("no-store");
+      expect(await json(accepted)).toEqual(result);
+      expect(check).toHaveBeenCalledOnce();
+    } finally { await operator.stop(); }
+  });
+});
+
 describe("web HTTP server", () => {
   it("requires exact-origin persisted message/part binding before a proposal can request one restart", async () => {
     let restarts = 0;
@@ -679,7 +710,7 @@ describe("web HTTP server", () => {
     expect(proxy.headers.get("content-security-policy")).toContain(`frame-ancestors 'self' ${origins}`);
     expect(proxy.headers.get("x-frame-options")).toBeNull();
     const bootstrap = await json(await fetch(`${baseUrl}/api/v1/bootstrap`));
-    expect(bootstrap.browserExtension).toEqual({ ids: [CHROME_EXTENSION_ID, otherDevId, devId] });
+    expect(bootstrap.browserExtension).toEqual({ composerSubmissionVersion: 1, agentCheckVersion: 1, ids: [CHROME_EXTENSION_ID, otherDevId, devId] });
     expect(chromeExtensionIdFromManifestKey(CHROME_EXTENSION_MANIFEST_KEY)).toBe(CHROME_EXTENSION_ID);
   });
 
@@ -2306,6 +2337,35 @@ describe("web HTTP server", () => {
     expect(recoveredRejection.status).toBe(200);
     expect(await json(recoveredRejection)).toEqual(rejectedReceipt);
     finishTurn();
+  });
+
+  it("closes only unclaimed submission IDs and never replaces an accepted receipt", async () => {
+    const turns: Record<string, unknown>[] = [];
+    const { baseUrl } = await start({ host: "127.0.0.1", fetchImpl: operatorFetch({ onTurn: body => turns.push(body) }) });
+    const threadId = await createThread(baseUrl, "agent-one");
+    const path = `${baseUrl}/api/v1/threads/${threadId}`;
+    const headers = { origin: baseUrl, "content-type": "application/json" };
+    const close = (id: string, body = "{}", origin = baseUrl) => fetch(`${path}/submissions/${id}/close-unsent`, {
+      method: "POST", headers: { ...headers, origin }, body,
+    });
+    const post = (submissionId: string, browserMode = "off") => fetch(`${path}/composer-submissions`, {
+      method: "POST", headers, body: JSON.stringify({ submissionId, text: "One request", browserMode }),
+    });
+    const missing = "11111111-1111-4111-8111-111111111111";
+    expect((await close(missing, "{}", "https://example.test")).status).toBe(403);
+    expect((await close(missing, '{"browserMode":"off"}')).status).toBe(400);
+    expect((await close("invalid")).status).toBe(400);
+    expect((await fetch(`${path}/submissions/${missing}`)).status).toBe(404);
+    const closed = await close(missing);
+    expect(closed.headers.get("cache-control")).toContain("no-store");
+    expect(await json(closed)).toEqual({ submissionId: missing, threadId, outcome: "rejected" });
+    expect(await json(await close(missing))).toMatchObject({ outcome: "rejected" });
+    for (const mode of ["shared", "off", "isolated"]) expect((await post(missing, mode)).status).toBe(409);
+    expect(turns).toHaveLength(0);
+    const accepted = "22222222-2222-4222-8222-222222222222";
+    const original = await json(await post(accepted)) as { messageId: string };
+    expect(await json(await close(accepted))).toMatchObject({ outcome: "turn", messageId: original.messageId });
+    expect(turns).toHaveLength(1);
   });
 
   it("serves one idempotent no-store submission receipt and validates its UUID on POST and GET", async () => {

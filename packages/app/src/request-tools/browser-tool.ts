@@ -22,6 +22,7 @@ export interface SharedChromeAccess {
 }
 
 export interface BrowserToolOptions {
+  readonly mode: BrowserKind;
   readonly shared: SharedChromeAccess | undefined;
   /** Why shared Chrome is unavailable this turn, when it is. */
   readonly unavailableReason?: string;
@@ -118,6 +119,7 @@ export function createBrowserTool(options: BrowserToolOptions): { readonly call:
     };
     let platform: string | undefined;
     try {
+      if (kind !== options.mode) return fail("browser_mode_mismatch");
       validateBrowserInput(input);
       for (const value of [...(input.action === "fill" || input.action === "type" ? [input.text] : []), ...(input.values ?? [])]) {
         if (value !== undefined && value.trim().length >= 2 && typed.size < 256) typed.add(value.trim());

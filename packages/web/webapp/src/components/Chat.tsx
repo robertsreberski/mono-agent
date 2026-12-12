@@ -574,7 +574,7 @@ function EmptyConversation() {
   );
 }
 
-export function Chat({ onBack }: { readonly onBack: () => void }) {
+export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => void; readonly openChromeSettings?: () => void }) {
   const aui = useAui();
   const {
     detail,
@@ -745,6 +745,7 @@ export function Chat({ onBack }: { readonly onBack: () => void }) {
                 ) : (
                   <Composer
                     key={composerDraftKey(selectedAgent?.sourceId ?? null, selectedThreadId) ?? "no-agent"}
+                    openChromeSettings={openChromeSettings}
                     runSettings={<ModelControls />}
                     notice={<ModelChangeNotice />}
                   />

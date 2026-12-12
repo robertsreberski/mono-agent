@@ -1,3 +1,7 @@
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { managedProjectSkillFiles } from "../skills/project-skills.js";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { AgentResponder } from "@mono-agent/contracts";
@@ -29,6 +33,8 @@ const noopResponder: AgentResponder = {
 };
 
 interface WireOptions {
+  readonly context?: MonoAgentConfig["context"];
+  readonly disallowedTools?: readonly string[];
   /** AUTHORED reference strings. Parsed here, never hand-built — see `wireInput`. */
   readonly fallbackModels?: readonly string[];
   readonly providerEntries?: readonly { id: string }[];
@@ -88,8 +94,8 @@ function wireCoreConfig(options: WireOptions): MonoAgentConfig {
         })),
       }),
     },
-    context: { identityPath: "/tmp/IDENTITY.md", selectedSkills: [] },
-    tools: { allowedTools: ["*"], disallowedTools: [] },
+    context: options.context ?? { identityPath: "/tmp/IDENTITY.md", selectedSkills: [] },
+    tools: { allowedTools: ["*"], disallowedTools: options.disallowedTools ?? [] },
     artifacts: {
       dir: "/tmp/artifacts",
       retention: { maxAgeDays: 7, maxCount: 100, dryRun: false },
@@ -145,6 +151,32 @@ async function readInfoOverTheWire(options: WireOptions) {
 }
 
 describe("/v1/info over the real producer -> consumer wire", () => {
+  it("advertises browser instructions only under the effective disclosure policy", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "skill-wire-"));
+    try {
+      const skillsRoot = join(dir, "skills");
+      for (const file of managedProjectSkillFiles()) {
+        const path = join(dir, file.path);
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, file.contents);
+      }
+      await mkdir(join(skillsRoot, "mono-agent-configure"));
+      await writeFile(join(skillsRoot, "mono-agent-configure", "SKILL.md"), "Retired instructions.");
+      const context = { identityPath: join(dir, "IDENTITY.md"), selectedSkills: ["mono-agent-memory"], skillsRoot, skillDisclosure: "index" as const };
+      const get = async (options: WireOptions) => (await readInfoOverTheWire(options)).info.skills?.items;
+      const browser = { name: "mono-agent-browser" };
+      expect(await get({ context })).toContainEqual(expect.objectContaining({ ...browser, availability: "on-demand" }));
+      for (const options of [{ context: { ...context, skillDisclosure: "full" as const } }, { context, disallowedTools: ["ReadSkill"] }]) {
+        expect(await get(options)).toContainEqual(expect.objectContaining({ ...browser, availability: "unavailable" }));
+      }
+      const explicit = await get({ context: { ...context, selectedSkills: [browser.name], skillDisclosure: "full" } });
+      expect(explicit).toContainEqual(expect.objectContaining({ ...browser, availability: "inlined" }));
+      const legacy = await get({ context: { ...context, selectedSkills: [...context.selectedSkills, "MONO-AGENT-CONFIGURE"] } });
+      expect(legacy?.filter(item => item.availability !== "unavailable").map(item => item.name)).toEqual(["mono-agent-memory"]);
+      expect(await get({})).toEqual([]);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it("delivers a large but entirely valid configured fallback chain to the console", async () => {
     // Every one of these is a route a turn really would run: a distinct
     // `openrouter:` reference, at the parse ceiling, through the same parser the

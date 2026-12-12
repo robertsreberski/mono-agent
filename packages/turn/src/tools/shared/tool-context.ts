@@ -136,10 +136,15 @@ export function resolveSandboxPolicy(ctx: ToolContext | undefined, requestPolicy
  * base carries each tool's own hardening values; request values are applied
  * only at this final process boundary. No global environment is mutated.
  */
-export function requestToolProcessEnvironment(ctx: ToolContext | undefined, base: Record<string, string | undefined> | undefined = undefined): Record<string, string | undefined> | undefined {
+export function requestToolProcessEnvironment(ctx: ToolContext | undefined, base: Record<string, string | undefined> | undefined = undefined, background = false): Record<string, string | undefined> | undefined {
   const request = ctx?.toolEnvironment;
   if (request === undefined) return base;
   const env = { ...(base ?? {}), ...request.values };
+  // Durable jobs can outlive the owner turn. Strip before sandbox wrapping.
+  if (background) {
+    delete env.AGENT_BROWSER_CDP;
+    delete env.AGENT_BROWSER_SESSION;
+  }
   if (Array.isArray(request.pathPrepend) && request.pathPrepend.length > 0) {
     env.PATH = [...request.pathPrepend, process.env.PATH].filter(Boolean).join(delimiter);
   }

@@ -80,6 +80,7 @@ function showStatus(text: string, kind: "done" | "pending" | "error", detail = t
   statusTimer = undefined;
   status.textContent = text;
   status.title = detail;
+  status.setAttribute("aria-label", text === detail ? text : `${text}. ${detail}`);
   status.dataset.kind = kind;
   status.hidden = false;
   retryable = retry;
@@ -94,6 +95,7 @@ function clearStatus(): void {
   status.hidden = true;
   status.textContent = "";
   status.title = "";
+  status.removeAttribute("aria-label");
   delete status.dataset.kind;
   retryable = undefined;
   retryButton.hidden = true;
@@ -217,6 +219,7 @@ function deliver(pick: PanelPick): void {
     const [oldest] = inFlight.keys();
     clearTimeout(inFlight.get(oldest!)!.timer);
     inFlight.delete(oldest!);
+    earlierProblem();
   }
   showStatus("Adding…", "pending");
 }
@@ -231,6 +234,15 @@ function uncertain(id: string, why: string): void {
   if (delivery.generation !== generation) inFlight.delete(id);
   else delivery.timer = setTimeout(() => inFlight.delete(id), QUEUE_TTL_MS);
   if (statusPick === id) showStatus("Not sure the pick was added", "error", `${why} Check the message box, or add it again.`, delivery.pick);
+  else earlierProblem();
+}
+
+// An older concurrent delivery must not take over the latest pick’s retry
+// button, but its failure or ambiguity must not disappear behind a new ACK.
+const earlier = document.querySelector<HTMLElement>("#earlier-picks")!;
+function earlierProblem(): void {
+  earlier.textContent = "Check earlier picks. Some files may be missing.";
+  earlier.hidden = false;
 }
 
 function onPickResult(id: string, outcome: string): void {
@@ -238,6 +250,11 @@ function onPickResult(id: string, outcome: string): void {
   if (delivery === undefined || delivery.generation !== generation) return;
   if (statusPick !== id) {
     clearTimeout(delivery.timer);
+    if (outcome === "adding" || outcome === "waiting") {
+      delivery.timer = setTimeout(() => uncertain(id, "Earlier pick not confirmed."), outcome === "adding" ? ACK_TIMEOUT_MS : WAIT_TIMEOUT_MS);
+      return;
+    }
+    if (outcome !== "attached" || delivery.omitted !== undefined) earlierProblem();
     inFlight.delete(id);
     return;
   }
@@ -437,6 +454,7 @@ function connect(): void {
 }
 
 pickButton.addEventListener("click", () => {
+  earlier.hidden = true;
   if (status.dataset.kind === "error") clearStatus();
   post({ type: "panel.pick-toggle", on: pickButton.getAttribute("aria-pressed") !== "true" });
 });

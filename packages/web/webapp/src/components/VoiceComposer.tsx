@@ -1,6 +1,6 @@
 import { ComposerPrimitive, useAssistantRuntime, useAuiState } from "@assistant-ui/react";
 import { Menu } from "@base-ui/react/menu";
-import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { createAudioLevelStore } from "../audio-level-store";
 import { useConsoleStore } from "../console-store";
 import { useRecordedAudio } from "../recorded-audio-context";
@@ -143,13 +143,18 @@ export const useVoiceBusy = () => { const phase = useContext(CaptureContext)?.ph
 
 export const useUnattachedRecording = () => Boolean(useContext(CaptureContext)?.retryAttachment);
 
-export function AttachmentMenu() {
+export function AttachmentMenu({ canUpload, trigger, children }: {
+  canUpload: boolean; trigger: Ref<HTMLButtonElement>; children: ReactNode;
+}) {
   const capture = useContext(CaptureContext);
-  return <Menu.Root><Menu.Trigger className="icon-button composer-tool" aria-label="Add attachment" title="Add attachment"><Icon name="attach" size={17} /></Menu.Trigger>
+  const blocked = !canUpload ? "Attachments are unavailable in this conversation." : capture?.blocked;
+  return <Menu.Root><Menu.Trigger ref={trigger} className="icon-button composer-tool" aria-label="Add files and tools" title="Add files and tools"><Icon name="new" size={20} /></Menu.Trigger>
     <Menu.Portal><Menu.Positioner className="conversation-menu-positioner" side="top" align="start" sideOffset={8}><Menu.Popup className="menu-popup attachment-menu">
-      <Menu.Item nativeButton render={<ComposerPrimitive.AddAttachment multiple />} className="menu-item"><Icon name="file" size={16} />Upload files</Menu.Item>
-      <Menu.Item className="menu-item" aria-disabled={Boolean(capture?.blocked)} onClick={() => { if (!capture?.blocked) capture?.start(); }}><Icon name="mic" size={16} />Record audio</Menu.Item>
-      {capture?.blocked && <p className="attachment-menu-reason">{capture.blocked}</p>}
+      {canUpload && <Menu.Item nativeButton render={<ComposerPrimitive.AddAttachment multiple />} className="menu-item"><Icon name="file" size={16} />Upload files</Menu.Item>}
+      {canUpload && <Menu.Item className="menu-item" aria-disabled={Boolean(blocked)} onClick={() => { if (!blocked) capture?.start(); }}><Icon name="mic" size={16} />Record audio</Menu.Item>}
+      {blocked && <p className="attachment-menu-reason">{blocked}</p>}
+      {children && <Menu.Separator className="attachment-menu-divider" />}
+      {children}
     </Menu.Popup></Menu.Positioner></Menu.Portal>
   </Menu.Root>;
 }
@@ -170,6 +175,7 @@ export function RecordingDraft() {
     {recorded?.checking && <p className="voice-ready" role="status">Checking saved send…</p>}
     {recorded?.busy && <div className="recording-draft voice-preparing" role="status"><span className="voice-spinner" aria-hidden="true" />Preparing message…</div>}
     {recorded?.pending && <div className="recorded-recovery" aria-label="Pending recorded message">
+      <span>{recorded.browserMode === "shared" ? "Retry with Chrome" : recorded.browserMode === "isolated" ? "Retry with isolated browser" : "Retry without browser tools"}</span>
       {recorded.text && <p className="recorded-recovery-text">{recorded.text}</p>}
       {recorded.files?.map(({ id, file, recorded: isRecording }) => !file.type.startsWith("audio/") ? <span key={id} className="attachment-chip">{file.name}</span> : <VoiceNote key={id} id={id} name={file.name} contentType={file.type} file={file} recorded={isRecording} />)}
       {!recorded.busy && !recorded.checking && <div className="recording-draft"><button type="button" className="attachment-retry" onClick={recorded.retry}>{recorded.uncertain ? "Check / retry send" : "Retry"}</button><button type="button" className="attachment-retry" onClick={recorded.remove}>Remove</button></div>}

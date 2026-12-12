@@ -126,6 +126,8 @@ export interface RunArtifactCommitEvent {
 export type RunArtifactCommitHook = (event: RunArtifactCommitEvent) => void | Promise<void>;
 
 export interface ConfiguredAgentInternalHooks {
+  /** App-owned browser binding runs after all request policy and protection overlays. */
+  readonly browserExtension?: ReturnType<typeof import("../request-tools/shared-browser.js").createSharedBrowserRuntimeExtension>;
   /** Reuse the controller-created endpoint; standalone configured harnesses construct their own. */
   /** null explicitly suppresses the standalone fallback on unsupported controller routes. */
   readonly historyExtension?: NonNullable<ConfiguredConversationHarnessOptions["runtimeOptionsForRequest"]> | null;

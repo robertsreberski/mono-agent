@@ -614,7 +614,19 @@ flag or non-TTY invocation remains scaffold-only and never starts a process.
 ### Managed skills and documentation companion
 
 Every scaffold selects the versioned `mono-agent-memory` skill from `./skills`
-with index disclosure. `ReadSkill` remains separate from action-tool policy.
+with index disclosure. The selected memory body is inlined. Bundle `2.1.0`
+adds `mono-agent-browser` **unselected**: the skill index and `ReadSkill`
+name list grow by one entry. Choosing a browser does not inline a workflow;
+reading it does not confer browser access. A retired selector forces full
+disclosure for the harness and console picker until removed. Full disclosure
+or denied `ReadSkill` leaves unselected instructions unavailable.
+
+Existing folders do not acquire a skill or permissions on binary upgrade.
+Review `mono-agent install-skill --project --check` in the agent folder before
+explicitly updating. The project updater leaves custom roots and selections
+alone and keeps the original `2.0.0` memory bytes. Update an incomplete
+managed bundle before rerunning init: init cannot replace its manifest.
+
 `mono-agent install-skill --project --check|--update` reports version/hash drift
 and refreshes only unchanged managed copies with backups; a canonical owner-only
 non-symlink parent chain, per-project owner lock, and compare-and-swap activation
@@ -1343,49 +1355,65 @@ title remains the fallback.
 
 ### Shared Chrome for web turns
 
-A turn the owner typed in the web console uses the owner's own Chrome when the
-"mono-agent for Chrome" extension is connected. The console marks such turns
-with `metadata.web.sharedBrowser`. `request-tools/shared-browser.ts` asks the
-console for a capability bound to that one turn (`createWebSharedBrowserClient`).
-When it is granted, `Bash` and `Exec` get `AGENT_BROWSER_CDP` and
-`AGENT_BROWSER_SESSION` (`mono-<16 hex>`, fresh per turn), so an unchanged
-`agent-browser` drives the conversation's tab group with no flags.
+**Check agent** in the console's Chrome extension Settings checks only the
+selected running agent. The TUI responder exposes this diagnostic separately
+from WebFetch liveness. `request-tools/browser-readiness.ts` checks tool policy,
+service executable trust, protected state and loopback network policy. It runs
+only the configured `tools.web.fetch.browserCommand` (default `agent-browser`)
+with `--version`, in the agent workspace with a private empty config, exact
+environment and the agent's sandbox. There is no unsafe host fallback. The
+five-second check admits one probe at a time; the slot stays occupied through
+cleanup. It does not install software, grant browser access or launch Chrome.
+See [private CLI setup](https://docs.mono-agent.dev/observability/chrome-extension/).
+
+In web chat choose **+ → Use Chrome**, then ask in ordinary language. The
+verified side panel starts selected. Share an existing tab separately; use
+**+ → Browser options** for isolated mode. Neither skill installation nor
+the `$mono-agent-browser` reference is required for the typed tool.
+
+A diagnostic is not permission. This agent ignores legacy automatic schema-1
+browser hints. Without the new [operator dispatch](../channel-operator/README.md)
+and [owner verification](../web/BROWSER-RELAY.md#agent-endpoint), ordinary web
+chat works but cannot grant these tools. Upgrade both ends together.
+
+`channels/browser-intent.ts` claims a one-use dispatch with the live console
+and carries it by original request metadata identity, never by prompt text,
+conversation history, a skill, extension presence or a serialized hint.
+`request-tools/shared-browser.ts` runs after the protected request overlays.
+It checks the configured allowlist, additional denials, sandbox and network,
+then probes the same trusted absolute executable used by the typed tool. It
+rechecks ordered PATH selection after preparation, including earlier misses.
+For shared Chrome it needs separate commands and tool grants. Foreground
+`Bash` and `Exec` get `AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION`
+(`mono-<16 hex>`, fresh per turn). The private MCP server and final owner
+confirmation must succeed before inference. Refusal fails the turn and
+revokes partial grants, not a retry as plain chat or a different browser.
 
 The same server offers the typed `Browser` tool (`request-tools/browser-tool.ts`,
 `browser-actions.ts`, `browser-cli.ts`) where `Bash` or `Exec` is allowed and
 the policy names `Browser` (or allows everything). Each action becomes JSON on
 `agent-browser batch` stdin in a fresh private session (own socket directory,
 empty config, exact environment) run through the turn's sandbox policy and
-engine. Shared Chrome is the default while connected; `browser: "isolated"`
-starts a separate session without the capability, subject to the sandbox
-network policy. Before acting it checks the latest snapshot still describes
+engine. A shared turn accepts only shared actions. A separately authorized
+isolated turn requires `browser: "isolated"` on each action and receives
+only the typed tool, without a relay grant or shared environment. Before acting it checks the latest snapshot still describes
 the page and tab, that the user is not driving it, and that a field to fill is
 not a password or one-time code. Each result carries a bounded schema-1
 `structuredContent` (action, readable summary, tab host and title, error code)
 that the console's Browser card reads; typed text never appears in it or in
-errors. Cleanup revokes the capability first, then closes the sessions. The model also gets a short
-`<shared_chrome>` note:
+errors. Cleanup revokes the capabilities before closing the sessions.
 
-- shared tabs appear in `tab list` and need `tab <id>`;
-- "user is driving" means wait or use `BrowserHandoff`;
-- "not connected" means stop, and switch to an isolated browser only explicitly;
-- never touch cookies, storage, permissions or browser state.
-
-When Chrome is away, the console refuses, or the agent's sandbox network policy
-cannot reach the loopback relay, no CDP variable is set. The note then says
-shared Chrome is not available and that agent-browser will run an isolated
-headless browser; the switch is never silent.
-
-Two app-owned tools, governed by [tool policy](../../docs/tools/policy.md#browserstatus-and-browserhandoff):
+Shared turns can also receive these independently [policy-controlled tools](../../docs/tools/policy.md#browserstatus-and-browserhandoff):
 
 - `BrowserStatus` lists the group's tabs and who is driving.
 - `BrowserHandoff({ reason, targetId? })` asks the user to sign in or confirm
   something and blocks until Done, Cancel, the 10-minute timeout, or the end of
   the turn.
 
-Cleanup revokes the capability. A child started with `Agent` keeps the same
-endpoint with its own session (`…-sub<n>`). Cron, webhook and channel turns
-never get any of this. WebFetch's own rendering stays anonymous.
+Children, background jobs, cron, webhook and other channel turns do not
+inherit these grants. WebFetch's own rendering stays anonymous. Shell access
+remains independent authority, not a guarantee against deliberately launching
+other executables.
 
 ### Web-console quick replies
 

@@ -83,7 +83,7 @@ import {
   processJobsProtectionPolicyRoots,
   registerProcessJobsRoot,
 } from "../process-jobs/process-jobs-root-registry.js";
-import { activeProjectSkillSelections, isRetiredProjectSkillName } from "../skills/project-skills.js";
+import { effectiveProjectSkills } from "../skills/project-skills.js";
 
 import type {
   ConfiguredAgentInternalHooks,
@@ -327,10 +327,17 @@ async function createConfiguredConversationHarnessInternal(
       ?? (() => configuredRoutesOnlyPiNative(config, model).ok),
   });
   const toolOutputArtifactRoot = resolvePath(config.artifacts.dir, "tool-output");
-  const runtimeOptionsForRequest = createToolOutputArtifactsRuntimeExtension(
+  const protectedRequest = createToolOutputArtifactsRuntimeExtension(
     processJobsRuntimeOptionsForRequest,
     toolOutputArtifactRoot,
   );
+  const browser = internalHooks.browserExtension;
+  const runtimeOptionsForRequest = browser === undefined ? protectedRequest : async (input: Parameters<typeof protectedRequest>[0]) => {
+    const result = await protectedRequest(input);
+    // Compose with the already prepared result so that even a refused browser
+    // dispatch settles every acquired resource, including the generation lease.
+    return composeRuntimeOptionExtensions([() => result, () => browser(input, result)])!(input);
+  };
   const subagents = buildSubagentsOptions(config, subagentDeps);
   const runtimeOptions = mergeStaticRuntimeOptions(
     runtimeOptionsForLocalProvider(model, config.providers?.local),
@@ -432,19 +439,7 @@ async function createConfiguredConversationHarnessInternal(
     ...(config.context.soulPath === undefined ? {} : { soulPath: config.context.soulPath }),
     ...(config.context.skillsRoot === undefined ? {} : { skillsRoot: config.context.skillsRoot }),
     ...(config.context.skillMaxBytes === undefined ? {} : { skillMaxBytes: config.context.skillMaxBytes }),
-    ...(config.context.skillDisclosure === undefined
-      ? {}
-      : {
-          // Index disclosure inventories every installed skill, not only selected
-          // ones. Until the explicit updater retires the legacy file, fall back
-          // to selected-body loading so that stale configure instructions cannot
-          // re-enter through ReadSkill.
-          skillDisclosure: config.context.skillDisclosure === "index"
-            && config.context.selectedSkills.some(isRetiredProjectSkillName)
-            ? "full"
-            : config.context.skillDisclosure,
-        }),
-    selectedSkills: activeProjectSkillSelections(config.context.selectedSkills),
+    ...effectiveProjectSkills(config.context),
     runtime,
     model,
     cwd: config.runtime.workspace,

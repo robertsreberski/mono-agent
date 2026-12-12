@@ -12,6 +12,8 @@ export interface ContractRoute {
   readonly originPolicy: "host" | "exact" | "claimed";
   /** This route requires the actual Origin header, not the native claimed-origin alternative. */
   readonly requiresOriginHeader?: true;
+  readonly requiresBrowserInstanceHeader?: true;
+  readonly requiresPositiveBrowserInstanceHeader?: true;
   readonly queryType?: keyof WebApiDtos;
   readonly resultStatuses?: readonly number[];
   readonly responseContentType?: string;
@@ -20,7 +22,7 @@ export interface ContractRoute {
 function route(
   method: ContractRoute["method"], path: string, requestType: Dto, responseType: Dto,
   successStatus: readonly number[] = [200], originPolicy: ContractRoute["originPolicy"] = "host",
-  extra: Pick<ContractRoute, "queryType" | "resultStatuses" | "responseContentType" | "requiresOriginHeader"> = {},
+  extra: Pick<ContractRoute, "queryType" | "resultStatuses" | "responseContentType" | "requiresOriginHeader" | "requiresBrowserInstanceHeader" | "requiresPositiveBrowserInstanceHeader"> = {},
 ): ContractRoute {
   return { method, path: path === "/healthz" ? path : `/api/v1${path}`, requestType, responseType,
     successStatus, requiresClaimedOrigin: originPolicy !== "host", originPolicy, ...extra };
@@ -36,6 +38,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("GET", "/browser/extension-package", "NoBody", "ApiBrowserExtensionPackage"),
   route("GET", "/browser/extension-package/download", "NoBody", "Binary", [200], "host", { responseContentType: "application/zip" }),
   route("POST", "/browser/handoffs/:handoffId", "ApiBrowserHandoffResolution", "ApiBrowserStatus", [200], "exact"),
+  route("POST", "/agents/:id/browser/check", "ApiEmpty", "ApiBrowserReadiness", [200], "exact", { requiresBrowserInstanceHeader: true }),
   route("POST", "/browser/test", "ApiEmpty", "ApiBrowserTestResult", [200], "exact"),
   route("POST", "/browser/threads/:threadId", "ApiEmpty", "ApiBrowserThreadDetail", [200], "exact"),
   route("POST", "/browser/threads/:threadId/focus", "ApiBrowserTabRequest", "ApiBrowserFocusResult", [200], "exact"),
@@ -135,7 +138,9 @@ export const ROUTES: readonly ContractRoute[] = [
   route("POST", "/threads/:id/compact", "ApiEmpty", "ApiCompaction"),
   route("POST", "/threads/:id/compactions/:markerId/preview", "ApiEmpty", "ApiCompactionPreview", [200], "exact"),
   route("POST", "/threads/:id/turns", "ApiStartTurn", "ApiStartedTurn", [202]),
+  route("POST", "/threads/:id/composer-submissions", "ApiComposerSubmission", "ApiSubmissionReceipt", [202], "exact", { resultStatuses: [202, 409], requiresOriginHeader: true, requiresPositiveBrowserInstanceHeader: true }),
   route("POST", "/threads/:id/submissions", "ApiStartSubmission", "ApiSubmissionReceipt", [202], "host", { resultStatuses: [202, 409] }),
+  route("POST", "/threads/:id/submissions/:submissionId/close-unsent", "ApiEmpty", "ApiSubmissionReceipt", [200], "exact", { requiresOriginHeader: true }),
   route("GET", "/threads/:id/submissions/:submissionId", "NoBody", "ApiSubmissionReceipt"),
   route("POST", "/threads/:id/live-input", "ApiLiveInput", "ApiLiveInputReceipt", [202]),
   route("POST", "/threads/:id/cancel", "ApiCancel", "ApiCancelled", [202]),

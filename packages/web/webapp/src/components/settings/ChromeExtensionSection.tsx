@@ -1,3 +1,5 @@
+import type { AgentSummary } from "../../types";
+import { BrowserAgentCheck, BROWSER_SETUP } from "./BrowserAgentCheck";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { api, ApiError } from "../../api";
@@ -210,7 +212,9 @@ function TestResultList({ result, build }: { readonly result: TestResult; readon
  * sees whether it is connected. Every state shown comes from the relay or
  * the build, never from what the page assumes.
  */
-export function ChromeExtensionSection() {
+export function ChromeExtensionSection({ agent, live, supported }: {
+  readonly agent: AgentSummary | null; readonly live: boolean; readonly supported: boolean;
+}) {
   const id = useId();
   const { status, failed: statusFailed, retry: retryStatus } = useSharedChromeStatus();
   const [pkg, setPkg] = useState<ExtensionPackage | null | "failed">(null);
@@ -334,6 +338,9 @@ export function ChromeExtensionSection() {
       {test.error !== null && <p className="connect-chrome-warning" role="alert">{test.error}</p>}
       {test.result !== null && build !== null && <TestResultList result={test.result} build={build} />}
     </div>}
+    <BrowserAgentCheck key={JSON.stringify([agent?.sourceId, agent?.generation, agent?.status, agent?.browserCheckInstance,
+      build?.local, extension?.connectedAt, live, supported])} agent={agent} local={build?.local} live={live} supported={supported}
+      command={<CopyField value={BROWSER_SETUP} label="the agent setup command" />} />
     {problems.length > 0 && <section className="connect-chrome-problems" aria-labelledby={`${id}-problems`}>
       <h3 className="dashboard-section-label" id={`${id}-problems`}>Needs attention</h3>
       <ul>{problems.map((problem) => <li key={problem.key}>{problem.text}</li>)}</ul>

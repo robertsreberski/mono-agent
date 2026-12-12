@@ -170,7 +170,7 @@ or browser bundle input.
 
 ## Voice messages (opt-in)
 
-Use **paperclip → Record audio → Stop recording** to add a normal removable
+Use **+ → Record audio → Stop recording** to add a normal removable
 audio attachment. Keep typing or add other files, then use the ordinary **Send**.
 Stop never submits. There is no separate voice composer or voice-only Send.
 Only recordings made through Record audio are automatically transcribed; audio
@@ -1877,19 +1877,26 @@ needs you, with Done and Cancel, **Show tab** on a computer, and an
 on-demand, timestamped screenshot of that tab that is never saved. See
 [the Browser card](/observability/chrome-extension/#the-browser-card).
 
-The conversation header shows a chip:
+Choose **+ → Use Chrome** before sending in ordinary web chat. The verified
+extension panel starts with Chrome selected. Remove **Chrome ×** to opt out
+for future messages. Sharing a tab is separate. **+ → Browser options** shows
+connection status and lets you choose an isolated browser without your logins;
+there is no automatic fallback. Skills stay in **Browse skills**. Reading
+`mono-agent-browser` does not enable access.
 
-- **Chrome off**: the extension is away. Agents use an isolated browser
-  without your logins, and they are told so.
-- **Chrome on**: the extension is connected.
+If a send is unconfirmed, check its receipt before sending another draft.
+**Close if unsent** prevents a delayed message from starting if it hasn't
+already arrived. It won't cancel accepted work or send the current draft.
+
+The conversation header shows activity and requests, not idle status:
+
 - **Agent driving**: the agent is working in the tab group.
 - **You're driving**: you took over a tab, and the agent's input there pauses
   until you hand it back or stop for 30 seconds.
 - **Chrome needs you**: the agent asked you to sign in or confirm something
   (`BrowserHandoff`). Press Done or Cancel here or in the page.
 
-A browser that has never seen the extension shows no chip, and cron or webhook
-conversations never use shared Chrome. See
+Cron and webhook conversations never use shared Chrome. See
 [Tool Policy](/tools/policy/#browserstatus-and-browserhandoff) for the agent's
 `Browser`, `BrowserStatus` and `BrowserHandoff` tools.
 

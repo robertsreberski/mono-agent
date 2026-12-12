@@ -1397,7 +1397,7 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
 .composer-dropzone { padding: 10px 10px 8px; border-radius: 15px; }
 .composer-dropzone[data-dragging="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .composer-input-row { min-height: 37px; display: flex; }
-.composer-input { width: 100%; max-height: 180px; min-height: 37px; resize: none; padding: 7px 5px; color: var(--text); background: transparent; border: 0; outline: 0; font-size: 14px; line-height: 1.55; }
+.composer-input { min-width: 0; width: 100%; max-height: 180px; min-height: 37px; resize: none; padding: 7px 5px; color: var(--text); background: transparent; border: 0; outline: 0; font-size: 14px; line-height: 1.55; }
 .composer-input::placeholder { color: var(--text-muted); }
 .composer-toolbar { min-height: 34px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .composer-tools { min-width: 0; display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
@@ -2239,8 +2239,6 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .shared-chrome-chip { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 0; padding: 3px 8px; border-radius: 999px; background: var(--surface-subtle); color: var(--text-soft); font-size: 10px; font-weight: 600; line-height: 1.4; white-space: nowrap; }
 .shared-chrome-chip i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); }
 .shared-chrome-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.shared-chrome-chip.is-off { color: var(--text-muted); }
-.shared-chrome-chip.is-off i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-muted); }
 .shared-chrome-chip.is-agent-driving i { box-shadow: 0 0 0 3px var(--accent-glow); animation: pulse 1.2s ease infinite; }
 .shared-chrome-chip.is-user-driving { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, var(--surface-subtle)); }
 .shared-chrome-chip.is-user-driving i { background: var(--warning); }
@@ -2911,7 +2909,7 @@ textarea.wake-text { min-height: calc(3lh + 24px); max-height: calc(12lh + 24px)
 .attachment-retry { display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none; min-width: 44px; min-height: 32px; padding: 4px 6px; color: var(--accent); background: transparent; border-radius: 9px; font-size: 11px; white-space: nowrap; cursor: pointer; }
 .attachment-retry:hover { text-decoration: underline; text-underline-offset: 2px; }
 .voice-preparing { justify-content: flex-start; }
-.attachment-menu { min-width: 210px; max-width: min(300px, calc(100vw - 24px)); padding: 5px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow-lg); z-index: 100; }
+.attachment-menu { overflow-y: auto; max-height: var(--available-height); min-width: min(220px, calc(100vw - 24px)); max-width: min(300px, calc(100vw - 24px)); padding: 5px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow-lg); z-index: 100; }
 .attachment-menu .menu-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 40px; padding: 8px 10px; color: var(--text-soft); background: transparent; border-radius: 8px; font-size: 12px; cursor: pointer; }
 .attachment-menu .menu-item[data-highlighted] { background: var(--surface-hover); }
 .attachment-menu .menu-item[aria-disabled="true"] { opacity: .5; }
@@ -3075,3 +3073,19 @@ html.keyboard-viewport .skill-browser-popup {
    frame) the browser refuses push-permission prompts; the operator's normal
    console tab or installed app owns push, so its bell would be a dead control. */
 html[data-embed="sidepanel"] .header-notifications { display: none; }
+
+.composer-browser { margin: 0 2px 4px; color: var(--text-soft); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.attachment-menu-divider { margin: 4px 6px; height: 1px; background: var(--line); }
+.attachment-menu .menu-check { display: inline-flex; margin-left: auto; color: var(--accent); }
+.attachment-menu [aria-expanded=true] > svg { transform: rotate(180deg); }
+.browser-indicator { display: inline-flex; align-items: center; align-self: flex-start; flex: none; gap: 4px; padding: 0 8px; margin: 3px 2px; min-height: 30px; border-radius: 20px; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); cursor: pointer; }
+.browser-indicator:hover, .browser-indicator:focus-visible { outline: 1px solid currentColor; }
+.composer-browser button { padding: 4px; background: transparent; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; }
+.composer-browser button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.composer-browser button:hover { background: var(--surface-hover); }
+.composer-browser [role=alert] { color: var(--danger); }
+.browser-choice-detail { border-radius: 8px; padding: 4px; background: var(--surface-subtle); }
+
+.submission-review { margin: 4px; padding: 8px; border-radius: 8px; background: var(--surface-subtle); color: var(--text-soft); font-size: 12px; line-height: 1.4; }
+.submission-review span { display: block; }
+.submission-review button { min-height: 32px; padding-inline: 5px; background: transparent; color: var(--accent); font-weight: 600; cursor: pointer; }

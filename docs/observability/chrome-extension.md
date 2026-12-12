@@ -7,7 +7,7 @@ sidebar:
 
 "mono-agent for Chrome" connects your own Chrome to the
 [web console](/observability/web-console/) running on the same computer. It
-does three things:
+does four things:
 
 - **Side panel.** The console opens in Chrome's side panel next to the page
   you are looking at.
@@ -77,6 +77,88 @@ it), remove the extension and load the folder Settings shows again. If the side
 panel then says **Open the console in a tab to finish updating**, do that once:
 the console tab picks up the new version, and the side panel works again.
 
+## Check the selected agent
+
+**Connected** means Chrome answered the console. It does not mean the agent
+can run its browser tools. From the console computer, choose the agent in
+Settings, then **Console → Chrome extension → Check agent**. Check the name
+beside **Browser tools**. This checks the running service's configuration,
+not your terminal. It runs only the configured CLI with `--version`; it does
+not open a tab or test access to any site. The side panel and picking page
+elements do not require the CLI.
+
+- **Not allowed:** ask the agent owner to review tool policy. `Browser` also
+  requires either `Bash` or `Exec`; `BrowserStatus` and `BrowserHandoff` have
+  separate permissions. A sandbox must permit the local relay at `127.0.0.1`.
+  The check never changes these permissions.
+- **Cannot verify:** check the loopback connection and running agent. Older
+  agents need an update and restart. Windows does not support this supervised
+  check. For a failed command, check its ownership, executable permissions and
+  the agent service's `PATH`.
+- **Missing or old CLI:** reuse a trusted installation if available. The
+  version check accepts stable 0.x releases from 0.33.1; the setup below is
+  pinned to 0.33.1. A version match alone does not test newer releases.
+
+For macOS or Linux (arm64 or x64), run this optional command in a POSIX shell
+as the agent account, from a trusted directory outside the workspace, with
+Node 24 or newer and npm. It uses a new private folder, skips package scripts
+and uses the native executable shipped in the package. Stop if that folder
+already exists or the version check fails. No global installation, `sudo` or
+separate Chromium download is needed for shared Chrome.
+
+```sh
+(
+  set -eu
+  umask 077
+  target=$(node -p 'process.platform + (process.platform === "linux" && !process.report.getReport().header.glibcVersionRuntime ? "-musl" : "") + "-" + process.arch')
+  case "$target" in
+    darwin-arm64|darwin-x64|linux-arm64|linux-x64|linux-musl-arm64|linux-musl-x64) ;;
+    *) echo "Unsupported platform"; exit 1 ;;
+  esac
+  prefix="$HOME/.local/mono-agent-browser/0.33.1"
+  mkdir -p "$HOME/.local/mono-agent-browser"
+  mkdir "$prefix"
+  npm install --prefix "$prefix" --global=false --ignore-scripts --no-save --no-audit --no-fund agent-browser@0.33.1
+  bin="$prefix/node_modules/agent-browser/bin/agent-browser-$target"
+  chmod u+x "$bin"
+  test "$("$bin" --version)" = "agent-browser 0.33.1"
+  echo "$bin"
+)
+```
+
+Set `tools.web.fetch.browserCommand` in the agent's local configuration to
+the printed absolute path (not a shell command). This also selects WebFetch's
+executable if browser rendering is already enabled. Leave rendering unchanged.
+Commands run separately through a shell still use that shell's `PATH`.
+Validate the configuration and restart the agent after changing its configuration
+or service environment. Choose **Check again** on the same agent.
+
+## Choose a browser for your message
+
+In the web console, choose **+** (Add files and tools) → **Use Chrome**.
+In the extension's side panel, it's already on. Click **Chrome ×** in the
+message box to chat without browser tools. The choice stays with this
+chat in this window, including follow-ups, until you change it or reload. Each Send uses the choice you
+see. Changing it doesn't stop a message already sent or queued.
+
+To work on a page that's already open, **Share** it with this conversation
+from the side panel, then ask, for example, “Check the total on the order
+page I shared.” Follow up normally. Opening the panel, picking an element,
+sharing a tab or mentioning Chrome in a message doesn't start browser work.
+
+**+ → Browser options** shows the connection and this chat's tab counts. Choose
+**Use isolated browser** instead for a separate browser without your Chrome
+logins. This needs a browser on the agent computer and the extension must
+have connected since the console started. The agent won't switch between
+browsers in the middle of a request.
+
+When you send with a browser selected, the console checks prerequisites
+on the console computer. If the check fails, fix the problem in **Chrome
+settings** or turn browser access off and send again. The agent verifies
+access independently for every request. If access ends during a turn, check
+the page before retrying: some actions may have run. A saved recording keeps
+its original browser choice. Check the pending message before retrying.
+
 ## Conversations and tab groups
 
 When an agent in a web conversation uses a browser, its tabs open in a tab
@@ -119,7 +201,7 @@ window:
 
 Each turn that uses the browser shows one **Browser** card in the
 conversation: where the agent works (**Chrome on Mac**, an **Isolated
-browser** without your logins, or both), its latest steps such as
+browser** without your logins), its latest steps such as
 `Opened “Checkout” → Selected an option in “Delivery” → Waiting for you`, and
 whether it needs you.
 
@@ -138,17 +220,18 @@ whether it needs you.
   window may not render; show the tab first. Screenshots the agent takes for
   itself stay in the conversation's record and the agent's context like any
   tool image, and are labelled as the agent's.
-- A turn that used both browsers marks every step **Chrome** or **Isolated**,
+- An older turn that used both browsers marks every step **Chrome** or **Isolated**,
   and the buttons say **Show Chrome tab** and **Screenshot Chrome tab**.
 - Typed text never appears on the card: a step reads `Filled “Email”`.
 - Once the turn is over, the card becomes one **Browser** row in the
   conversation's Activity. Opening it shows the group's tabs when Chrome is
   connected; nothing is read until you open it.
 
-Only turns you type in a web conversation use shared Chrome. Scheduled jobs,
-webhooks and other channels never do. When the extension is not connected, the
-agent is told that it has an isolated browser without your logins; it never
-switches silently.
+Only an authorized message you send in a web conversation can use shared
+Chrome. A connection or a prerequisite check does not authorize a message.
+Scheduled jobs, webhooks and other channels never get this access. If Chrome
+disconnects, reconnect it. The agent cannot switch to an isolated browser
+within the same turn.
 
 ## Watching and taking over
 

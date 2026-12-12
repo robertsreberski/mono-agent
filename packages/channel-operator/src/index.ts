@@ -1,3 +1,4 @@
+export type { BrowserTurnScope, BrowserTurnOperator } from "./browser-intent.js";
 export { compactionPreviewCredentialDirectory, compactionPreviewCredentialKeys, publishCompactionPreviewCredential } from "./compaction-preview-credential.js";
 export { TuiAdapterError } from "./tui/index.js";
 export {
@@ -63,6 +64,7 @@ export {
   TUI_WIRE_SCHEMA,
 } from "./tui/constants.js";
 
+export { browserVersionState, parseBrowserReadiness, type BrowserReadiness, type BrowserReadinessOperator } from "./browser-readiness.js";
 export { parseCapabilitySetupSnapshot, MAX_CAPABILITY_SETUP_BYTES } from "./capability-setup.js";
 export type { CapabilityStatus, CapabilityEvidence, CapabilityChoice, CapabilityCard, CapabilitySetupSnapshot, CapabilitySetupService } from "./capability-setup.js";
 

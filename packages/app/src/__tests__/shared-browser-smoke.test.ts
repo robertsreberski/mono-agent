@@ -1,3 +1,4 @@
+import { browserTurnOperator } from "../channels/browser-intent.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -8,16 +9,16 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { ConversationHarnessRuntimeOptionsInput } from "@mono-agent/conversation";
-import { createWebSharedBrowserClient, startWebServer, type WebServerHandle } from "@mono-agent/web";
+import { confirmWebBrowserTurn, createWebSharedBrowserClient, startWebServer, type WebServerHandle } from "@mono-agent/web";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 
 import { createSharedBrowserRuntimeExtension, SHARED_BROWSER_MCP_SERVER_NAME } from "../request-tools/shared-browser.js";
 
 /**
- * Opt-in smoke of the app-side turn path, end to end without a model:
- * a turn typed in a real console is dispatched with the console's real
- * `metadata.web.sharedBrowser`; the real shared-browser extension asks the
+ * Opt-in smoke of the relay, CLI and app tools, NOT the admission protocol.
+ * The fixture simulates owner admission around an existing live v1 turn.
+ * The real shared-browser extension asks the
  * real ingress for the turn's capability; the real Bash tool then runs an
  * UNCHANGED `agent-browser` with no routing flags against headless Chromium
  * through the console's relay. BrowserStatus and BrowserHandoff run over MCP,
@@ -36,6 +37,7 @@ import { createSharedBrowserRuntimeExtension, SHARED_BROWSER_MCP_SERVER_NAME } f
  * and a Chromium (BROWSER_RELAY_SMOKE_CHROME, or Playwright's).
  * BROWSER_RELAY_SMOKE_EVIDENCE=<dir> keeps the step log.
  */
+const instance = crypto.randomUUID();
 const enabled = process.env.BROWSER_RELAY_SMOKE === "1";
 const realExtension = process.env.BROWSER_RELAY_SMOKE_EXTENSION === "built"
   ? new URL("../../../web/extension/dist", import.meta.url).pathname
@@ -145,14 +147,15 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     return parsed;
   }
 
-  async function typedTurn(text: string): Promise<ConversationHarnessRuntimeOptionsInput> {
+  async function typedTurn(text: string, browserMode: "shared" | "isolated" = "shared"): Promise<ConversationHarnessRuntimeOptionsInput> {
     const base = `http://127.0.0.1:${String(handle.port)}`;
     const created = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "agent-one" }) });
     const threadId = ((await created.json()) as { thread: { id: string } }).thread.id;
     const before = turnBodies.length;
-    await fetch(`${base}/api/v1/threads/${threadId}/submissions`, {
-      method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ submissionId: crypto.randomUUID(), text }),
+    const submitted = await fetch(`${base}/api/v1/threads/${threadId}/composer-submissions`, {
+      method: "POST", headers: { "content-type": "application/json", origin: base, "X-Mono-Browser-Instance": instance }, body: JSON.stringify({ submissionId: crypto.randomUUID(), text, browserMode }),
     });
+    if (!submitted.ok) throw (await submitted.json() as { error: { code: string } }).error;
     for (let attempt = 0; turnBodies.length === before && attempt < 300; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 10));
     const body = turnBodies[before]!;
     // channel-operator's web request metadata: the console's metadata plus the source.
@@ -163,21 +166,35 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     };
   }
 
-  it("drives shared Chrome and an explicit isolated browser with the typed Browser tool, isolating sessions and leaving the user's tabs at cleanup", async () => {
-    const createClient: typeof createWebSharedBrowserClient = (scope) => createWebSharedBrowserClient(scope, { stateDir: handle.stateDir });
-    const shared = createSharedBrowserRuntimeExtension({
-      sourceId: "agent-one", policy: { allowedTools: ["*"], disallowedTools: [] }, createClient, workspace: root,
+  // Only the operator transport is synthetic. Use the console's actual owner
+  // dispatch, both grants and the final admission callback.
+  async function bind(input: ConversationHarnessRuntimeOptionsInput) {
+    const metadata = input.request.metadata!;
+    const web = metadata.web as { threadId: string; turnId: string; userMessageId: string };
+    const sourceId = "agent-one";
+    const intent = turnBodies.find(body => body.conversationId === input.request.conversationId)!.browserIntent as {
+      version: 1; instance: string; mode: "shared" | "isolated"; dispatchId: string; sourceId: string;
+    };
+    const operator = browserTurnOperator(sourceId, (scope, phase) => confirmWebBrowserTurn(scope, phase, { stateDir: handle.stateDir }));
+    const tools = createSharedBrowserRuntimeExtension({ sourceId, policy: { allowedTools: ["*"] }, workspace: root,
+      createClient: scope => createWebSharedBrowserClient(scope, { stateDir: handle.stateDir }),
       ...(process.env.AGENT_BROWSER_BIN === undefined ? {} : { browserCommand: process.env.AGENT_BROWSER_BIN }),
     });
+    return operator.run({ ...intent,
+      threadId: web.threadId, turnId: web.turnId, userMessageId: web.userMessageId }, metadata, async () => tools(input));
+  }
+
+  it("drives shared Chrome and a separately authorized isolated turn, leaving the user's tabs at cleanup", async () => {
     const [turnA, turnB] = [await typedTurn("Check out at the example shop"), await typedTurn("Look at the example shop too")];
-    const [boundA, boundB] = [await shared(turnA), await shared(turnB)];
+    const [boundA, boundB] = [await bind(turnA), await bind(turnB)];
+    const isolatedTurn = await bind(await typedTurn("Check the public page", "isolated"));
     const connect = async (bound: typeof boundA): Promise<Client> => {
       const spec = (bound.runtimeOptions!.mcpServers as Record<string, { url: string }>)[SHARED_BROWSER_MCP_SERVER_NAME]!;
       const client = new Client({ name: "smoke", version: "1" });
       await client.connect(new StreamableHTTPClientTransport(new URL(spec.url)) as never);
       return client;
     };
-    const [a, b] = [await connect(boundA), await connect(boundB)];
+    const [a, b, separate] = [await connect(boundA), await connect(boundB), await connect(isolatedTurn)];
     const browse = async (client: Client, args: Record<string, unknown>) => {
       const result = await client.callTool({ name: "Browser", arguments: args });
       const structured = result.structuredContent as Record<string, unknown>;
@@ -224,11 +241,11 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
       expect(await extension.tabCount()).toBe(tabsBefore + 3);
 
       // Isolated only when asked; never the user's Chrome.
-      const isolated = await browse(a, { action: "open", url: `${siteUrl}/form-isolated`, browser: "isolated" });
+      const isolated = await browse(separate, { action: "open", url: `${siteUrl}/form-isolated`, browser: "isolated" });
       expect(isolated.structured).toMatchObject({ browser: "isolated", ok: true, tab: { title: "Example Shop checkout", host: "127.0.0.1" } });
       expect(isolated.structured.tab).not.toHaveProperty("targetId");
       expect(await extension.tabCount()).toBe(tabsBefore + 3);
-      const screenshot = await a.callTool({ name: "Browser", arguments: { action: "screenshot", browser: "isolated" } });
+      const screenshot = await separate.callTool({ name: "Browser", arguments: { action: "screenshot", browser: "isolated" } });
       expect(screenshot.structuredContent).toMatchObject({ ok: true, browser: "isolated", action: "screenshot" });
       expect((screenshot.content as Array<{ type: string }>).some((part) => part.type === "image")).toBe(true);
       // And of shared Chrome, read back as a checked PNG from the private directory.
@@ -238,41 +255,34 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     } finally {
       await a.close();
       await b.close();
+      await separate.close();
     }
     const privateDirs = (): string[] => readdirSync(existsSync("/tmp") ? "/tmp" : tmpdir()).filter((name) => name.startsWith("mab-"));
     const dirsBefore = privateDirs().length;
     await boundA.cleanup?.();
     await boundB.cleanup?.();
+    await isolatedTurn.cleanup?.();
     // Cleanup revoked first and closed the daemons; the user's tabs stay.
     expect(await extension.tabCount()).toBeGreaterThanOrEqual(2);
     expect(privateDirs().length).toBeLessThanOrEqual(dirsBefore - 3);
     log.push({ step: "Browser cleanup", tabsKept: await extension.tabCount() });
   }, 240_000);
 
-  it("routes Bash agent-browser by environment alone, serves BrowserStatus and BrowserHandoff, gives subagents their own session, and revokes", async () => {
-    const createClient: typeof createWebSharedBrowserClient = (scope) => createWebSharedBrowserClient(scope, { stateDir: handle.stateDir });
-    const shared = createSharedBrowserRuntimeExtension({ sourceId: "agent-one", policy: { allowedTools: ["*"], disallowedTools: [] }, createClient });
-    const input = await typedTurn("Compare the two example pages for me");
-    expect((input.request.metadata!.web as Record<string, unknown>).sharedBrowser).toEqual({ schema: 1 });
-    const bound = await shared(input);
+  it("routes foreground agent-browser, serves BrowserStatus and BrowserHandoff, excludes children, and revokes", async () => {
+    const bound = await bind(await typedTurn("Compare the two example pages for me"));
     const environment = bound.runtimeOptions!.toolEnvironment as ToolEnvironment;
     expect(environment.values.AGENT_BROWSER_CDP).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/internal\/v1\/browser\/[A-Za-z0-9_-]{43}\/cdp$/u);
     expect(environment.values.AGENT_BROWSER_SESSION).toMatch(/^mono-[0-9a-f]{16}$/u);
-    expect(bound.decorateUserMessage!("x")).toContain("<shared_chrome status=\"connected\"");
+    expect(bound.decorateUserMessage).toBeUndefined();
     log.push({ step: "granted", session: environment.values.AGENT_BROWSER_SESSION });
 
     expect(await bash([`agent-browser --json open ${siteUrl}/conv-a-page`], environment.values)).toMatchObject({ success: true, data: { title: "fixture convapage" } });
     expect(await bash(["agent-browser --json get title"], environment.values)).toMatchObject({ success: true, data: { title: "fixture convapage" } });
     expect(await extension.tabCount()).toBeGreaterThanOrEqual(1);
 
-    // D7: a child keeps the endpoint with its own daemon session, in the same group.
     const child = subagentToolEnvironment(environment, 1);
-    expect(child.values.AGENT_BROWSER_SESSION).toBe(`${environment.values.AGENT_BROWSER_SESSION}-sub1`);
-    const childTabs = await bash(["agent-browser --json tab list"], child.values);
-    expect(childTabs).toMatchObject({ success: true });
-    expect(JSON.stringify(childTabs.data)).toContain(`${siteUrl}/conv-a-page`);
-    const sessions = await bash(["agent-browser --json session list"], {});
-    expect(sessions.data).toMatchObject({ sessions: expect.arrayContaining([environment.values.AGENT_BROWSER_SESSION, child.values.AGENT_BROWSER_SESSION]) });
+    expect(child.values.AGENT_BROWSER_SESSION).toBeUndefined();
+    expect(child.values.AGENT_BROWSER_CDP).toBeUndefined();
 
     const spec = (bound.runtimeOptions!.mcpServers as Record<string, { url: string }>)[SHARED_BROWSER_MCP_SERVER_NAME]!;
     const client = new Client({ name: "smoke", version: "1" });
@@ -298,14 +308,11 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     expect(revoked.success).toBe(false);
     expect(String(revoked.error)).toContain("401");
 
-    // Chrome leaves: the next typed turn gets no endpoint and an explicit notice.
+    // Chrome leaves: fail before the next browser turn, without fallback.
     await extension.close();
     await new Promise((resolve) => setTimeout(resolve, 300));
-    const away = await shared(await typedTurn("Check the example page again"));
-    expect(away.runtimeOptions).not.toHaveProperty("toolEnvironment");
-    expect(away.decorateUserMessage!("x")).toContain("<shared_chrome status=\"unavailable\" reason=\"extension_not_connected\">");
-    log.push({ step: "unavailable turn", notice: true });
-    await away.cleanup?.();
+    await expect(typedTurn("Check the example page again")).rejects.toMatchObject({ code: "browser_binding_failed" });
+    log.push({ step: "unavailable turn refused" });
   }, 180_000);
 });
 
@@ -313,10 +320,10 @@ function operatorFetch(held: ReadableStreamDefaultController<Uint8Array>[], bodi
   return (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.endsWith("/v1/info")) {
-      return Response.json({ schema: 1, label: "Agent One", model: "provider/default", effort: "medium", models: ["provider/default"],
-        modelOptions: { "provider/default": { effortLevels: ["medium"], reasoning: true } }, capabilities: { attachments: true, askUser: false, liveInput: false } });
+      return Response.json({ schema: 1, pid: 123, startedAt: "2030-01-02T12:00:00.000Z", label: "Agent One", model: "provider/default", effort: "medium", models: ["provider/default"],
+        modelOptions: { "provider/default": { effortLevels: ["medium"], reasoning: true } }, capabilities: { browserIntent: { version: 1, instance, sourceId: "agent-one" }, attachments: true, askUser: false, liveInput: false } });
     }
-    if (url.endsWith("/v1/turns")) {
+    if (url.endsWith("/v1/browser/turns")) {
       bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       return new Response(new ReadableStream<Uint8Array>({ start(controller) { held.push(controller); } }), { status: 200, headers: { "content-type": "application/x-ndjson" } });
     }

@@ -596,10 +596,34 @@ describe("external conversation projects migration", () => {
   });
 });
 
+it("upgrades schema 47 queues as off and permits only explicit positive modes", async () => {
+  const stateDir = await seeded(18);
+  const store = await WebStore.open({ stateDir });
+  store.replaceAgents([{ sourceId: "fixture-agent", label: "Fixture", status: "online", supportsAttachments: false, models: [], runSettings: { config: {}, override: null, effective: { modelSource: "config", effortSource: "config" } }, updatedAt: new Date().toISOString() }]);
+  const thread = store.createThread("fixture-agent");
+  const original = store.reserveLiveInput(thread.id, "Existing input");
+  store.close();
+  const db = new DatabaseSync(join(stateDir, "state.sqlite"));
+  try { db.exec("ALTER TABLE live_inputs DROP COLUMN browser_mode; PRAGMA user_version = 47"); } finally { db.close(); }
+  const upgraded = await WebStore.open({ stateDir });
+  const inspect = new DatabaseSync(join(stateDir, "state.sqlite"));
+  try {
+    expect(inspect.prepare("SELECT browser_mode FROM live_inputs WHERE id = ?").get(original.input.id)).toEqual({ browser_mode: null });
+    expect(() => inspect.prepare("UPDATE live_inputs SET browser_mode = 'unknown'").run()).toThrow();
+    const first = upgraded.promoteNextQueuedLiveInput(thread.id)!;
+    expect(first.browserMode).toBeUndefined();
+    const next = upgraded.reserveLiveInput(thread.id, "Next", undefined, "Next", "isolated");
+    expect(upgraded.markLiveInputDispatchStarted(next.input.id, first.turnId)).toBe(false);
+    upgraded.queueLiveInput(next.input.id);
+    upgraded.completeTurn(first.turnId, "Done");
+    expect(upgraded.promoteNextQueuedLiveInput(thread.id)?.browserMode).toBe("isolated");
+  } finally { inspect.close(); upgraded.close(); }
+});
+
 describe("named migration registry", () => {
   const step = (version: number, name: string): WebStorageMigration => ({ version, name, up: vi.fn() });
-  it("is immutable and derives schema 47 from its last step", () => {
-    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(47);
+  it("is immutable and derives schema 48 from its last step", () => {
+    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(48);
     expect(WEB_STORAGE_SCHEMA_VERSION).toBe(WEB_STORAGE_MIGRATIONS.at(-1)?.version);
     expect(Object.isFrozen(WEB_STORAGE_MIGRATIONS)).toBe(true);
     expect(WEB_STORAGE_MIGRATIONS.every(Object.isFrozen)).toBe(true);

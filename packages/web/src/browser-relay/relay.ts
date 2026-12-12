@@ -41,6 +41,8 @@ export interface ExtensionHandle {
 export interface BrowserRelayOptions {
   /** Throws while the turn is not a live, eligible web turn. */
   readonly assertTurn: (scope: BrowserTurnScope) => void;
+  readonly assertBound?: (scope: BrowserTurnScope) => void;
+  readonly onGenerationChanged?: () => void;
   /**
    * Throws unless the user may share a tab with this conversation from the
    * side panel: an existing, unarchived, ordinary web conversation of exactly
@@ -165,6 +167,8 @@ export class BrowserRelay {
   get extensionConnected(): boolean { return this.extension !== undefined; }
   /** The extension has connected at least once since the console started. */
   get extensionSeen(): boolean { return this.seen; }
+  get connectionGeneration(): number | undefined { return this.extension?.generation; }
+  hasGrant(token: string): boolean { return this.capabilities.has(token); }
 
   /** A newer extension connection replaces the current one (a restarted service worker). */
   attachExtension(link: ExtensionLink, extension: BrowserExtensionInfo | string): ExtensionHandle {
@@ -179,6 +183,7 @@ export class BrowserRelay {
     const current = { link, info, connectedAt: new Date(this.options.now?.() ?? Date.now()).toISOString(), generation: this.generation };
     this.extension = current;
     this.seen = true;
+    this.options.onGenerationChanged?.();
     this.refused = undefined;
     if (previous !== undefined) {
       this.replacedAt.push(current.connectedAt);
@@ -265,6 +270,7 @@ export class BrowserRelay {
         if (this.extension !== current) return;
         this.extension = undefined;
         this.generation += 1;
+        this.options.onGenerationChanged?.();
         this.settleFocusRequests();
         for (const [threadId, session] of this.sessions) {
           session.extensionLost();
@@ -354,6 +360,7 @@ export class BrowserRelay {
     if (entry === undefined) return false;
     try {
       this.options.assertTurn(entry.scope);
+      this.options.assertBound?.(entry.scope);
       return true;
     } catch {
       this.revoke(capability);
@@ -368,6 +375,7 @@ export class BrowserRelay {
     if (entry === undefined) return undefined;
     try {
       this.options.assertTurn(entry.scope);
+      this.options.assertBound?.(entry.scope);
     } catch {
       this.revoke(capability);
       return undefined;
@@ -404,6 +412,7 @@ export class BrowserRelay {
     const session = this.sessions.get(scope.threadId);
     const handoff = [...this.handoffs.values()].find((item) => item.threadId === scope.threadId);
     const tabs = session === undefined ? [] : await session.describeTabs();
+    this.liveScope(capability); // The owning turn can end during discovery.
     return {
       connected: this.extension !== undefined,
       platform: this.extension?.info.platform ?? null,
@@ -732,6 +741,7 @@ export class BrowserRelay {
     if (entry === undefined) throw new WebConsoleError("shared_browser_revoked", "The turn that opened shared Chrome has ended.", 403);
     try {
       this.options.assertTurn(entry.scope);
+      this.options.assertBound?.(entry.scope);
     } catch {
       this.revoke(capability);
       throw new WebConsoleError("shared_browser_revoked", "The turn that opened shared Chrome has ended.", 403);

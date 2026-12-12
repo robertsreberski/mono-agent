@@ -1,3 +1,4 @@
+export type { BrowserTurnScope } from "./browser-intent.js";
 export { readCompactionPreviewCredential, COMPACTION_PREVIEW_CHALLENGE_HEADER, COMPACTION_PREVIEW_RECEIPT_HEADER, compactionPreviewReceipt } from "./compaction-preview-credential.js";
 export type { CompactionPreviewCredentialScope, DiscoveredCompactionPreviewCredential } from "./compaction-preview-credential.js";
 import {
@@ -84,6 +85,7 @@ function decodeSegments(segments: readonly Uint8Array[], tail: Uint8Array | unde
   return Buffer.concat(buffers, total).toString("utf8");
 }
 
+export { browserVersionState, parseBrowserReadiness, type BrowserReadiness, type BrowserReadinessOperator } from "./browser-readiness.js";
 export { parseCapabilitySetupSnapshot, MAX_CAPABILITY_SETUP_BYTES } from "./capability-setup.js";
 export type { CapabilityStatus, CapabilityEvidence, CapabilityChoice, CapabilityCard, CapabilitySetupSnapshot, CapabilitySetupService } from "./capability-setup.js";
 

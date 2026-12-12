@@ -1,3 +1,5 @@
+import { browserTurnScope, type BrowserTurnOperator } from "../browser-intent.js";
+import { parseBrowserReadiness, type BrowserReadinessOperator } from "../browser-readiness.js";
 import { COMPACTION_PREVIEW_CHALLENGE_HEADER, COMPACTION_PREVIEW_RECEIPT_HEADER, compactionPreviewReceipt } from "../compaction-preview-credential.js";
 import { registerAgentSettingsRoutes } from "./agent-settings-routes.js";
 import { AGENT_SETTINGS_CLAIM, type AgentSettingsService } from "../agent-settings.js";
@@ -321,6 +323,8 @@ export interface TuiAdapterOptions {
   readonly interaction?: ChannelInteractionHub;
   /** Agent-owned cron truth and controls. Absent on older/non-cron hosts. */
   readonly cron?: CronOperatorService;
+  readonly browserReadiness?: BrowserReadinessOperator;
+  readonly browserIntent?: BrowserTurnOperator;
   readonly capabilitySetup?: CapabilitySetupService;
   readonly capabilityActions?: CapabilityActionsService;
   readonly agentSettings?: AgentSettingsService;
@@ -402,6 +406,10 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   const compactionPreviewProof = options.compactionPreviewProof;
   const validPreviewProof = compactionPreviewProof === undefined || (isCompactionOperationId(compactionPreviewProof.instance)
     && /^[A-Za-z0-9_-]{43}$/u.test(compactionPreviewProof.receiptKey));
+  // Public freshness fence, not a credential. Never run a check on a
+  // replacement process, even if discovery has not yet noticed the restart.
+  const browserInstance = randomUUID();
+  let browserOnLoopback = false;
   let previewOnLoopback = false;
   if ((options.processJobs === undefined) !== (processJobsBearer === undefined)) {
     throw new TuiAdapterError(
@@ -426,6 +434,8 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   const app = express();
   const server = createServer(app);
   const activeTurns = new Set<AbortController>();
+  const browserTurns = new Set<string>();
+  const browserActive = (conversationId: string) => browserTurns.has(conversationId.replace(/#\d{4}-\d{2}-\d{2}$/u, ""));
   const liveInputTargets = new Map<string, LiveInputTarget>();
   let pendingTargetWaiters = 0;
   const settleTarget = (target: LiveInputTarget, runId: string | undefined): void => {
@@ -466,6 +476,31 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   const providerAuthInputPath = `${providerAuthSessionPath}/input`;
   const providerAuthChecksPath = `${providerAuthPath}/checks`;
   const providerAuthCheckPath = `${providerAuthChecksPath}/:checkId`;
+
+  app.post(`${basePath}/v1/browser/check`, (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    if (stopping || !options.browserReadiness || !browserOnLoopback || !isLoopbackHost(req.socket.remoteAddress ?? "")
+      || !req.headers.host || !isLoopbackHost(req.hostname ?? "") || req.headers.origin !== undefined
+      || req.headers["x-mono-browser-instance"] !== browserInstance) {
+      res.status(403).json({ error: "browser_check_unavailable" }); return;
+    }
+    next();
+  }, express.raw({ type: "application/json", limit: 32, inflate: false }), (req: Request, res: Response) => {
+    if (req.originalUrl.includes("?") || !Buffer.isBuffer(req.body) || !/^[ \n\t\r]*\{[ \n\t\r]*\}[ \n\t\r]*$/u.test(req.body.toString("utf8"))) {
+      res.status(400).json({ error: "invalid_browser_check" }); return;
+    }
+    const controller = new AbortController();
+    activeTurns.add(controller);
+    res.once("close", () => controller.abort());
+    void Promise.resolve().then(async () => {
+      if (stopping || !options.browserReadiness || controller.signal.aborted) throw new Error();
+      const report = await options.browserReadiness.check(controller.signal);
+      res.json(parseBrowserReadiness({ ...report, process: { pid: process.pid, startedAt } }));
+    }).catch(() => { res.status(503).json({ error: "browser_check_failed" }); })
+      .finally(() => activeTurns.delete(controller));
+  }, (_error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    res.status(400).json({ error: "invalid_browser_check" });
+  });
 
   app.get(infoPath, (req, res) => {
     const cronInfo = options.cron === undefined
@@ -536,6 +571,12 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
             ...(options.agentSettings === undefined ? {} : { agentSettings: AGENT_SETTINGS_CLAIM }),
             ...(options.agentSettings?.v2 === undefined ? {} : { agentSettingsV2: { version: 2, groups: options.agentSettings.v2.groups } }),
             ...(options.capabilityActions === undefined ? {} : { capabilityActions: { version: 1, preview: true, save: true } }),
+            ...(!browserOnLoopback || stopping || !options.browserIntent ? {} : {
+              browserIntent: { version: 1, instance: browserInstance, sourceId: options.browserIntent.sourceId },
+            }),
+            ...(!browserOnLoopback || stopping || !options.browserReadiness ? {} : {
+              browserReadiness: { version: 1, instance: browserInstance, sourceId: options.browserReadiness.sourceId },
+            }),
             ...(options.capabilitySetup === undefined ? {} : {
               capabilitySetup: { version: 1, read: true, propose: false, apply: false },
             }),
@@ -555,7 +596,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
                 }),
           },
           ...(build === undefined ? {} : { build }),
-          ...(build === undefined && options.agentSettings === undefined ? {} : { startedAt }),
+          ...(build === undefined && options.agentSettings === undefined && !browserOnLoopback ? {} : { startedAt }),
           ...(info?.label === undefined ? {} : { label: info.label }),
           ...(info?.model === undefined ? {} : { model: info.model }),
           ...(info?.effort === undefined ? {} : { effort: info.effort }),
@@ -753,13 +794,28 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
 
   // Keep the enlarged parser scoped to turn submission. 64 MiB of decoded
   // files expands to about 85.4 MiB in base64, while info/cancel stay bodyless.
-  app.post(turnsPath, express.json({ limit: MAX_TURN_BODY_BYTES }), (req, res) => {
-    void handleTurn(req, res).catch((error: unknown) => {
+  const browserTurnsPath = `${basePath}/v1/browser/turns`;
+  const submitTurn = (positive: boolean) => (req: Request, res: Response) => {
+    void handleTurn(req, res, positive).catch((error: unknown) => {
       options.logger?.error?.("TUI turn failed before response.", { error: errorToMessage(error) });
       if (!res.headersSent) {
         sendJsonError(res, error instanceof TuiAdapterError && error.code === "invalid_request" ? 400 : 500, error);
       }
     });
+  };
+  app.post(turnsPath, express.json({ limit: MAX_TURN_BODY_BYTES }), submitTurn(false));
+  app.post(browserTurnsPath, (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    if (!browserOnLoopback || stopping || !options.browserIntent || req.originalUrl !== browserTurnsPath
+      || !isLoopbackHost(req.socket.remoteAddress ?? "") || !req.headers.host || !isLoopbackHost(req.hostname ?? "")
+      || req.headers.origin !== undefined || req.headers["x-mono-browser-instance"] !== browserInstance) {
+      res.status(400).json({ error: "browser_dispatch_unavailable" }); return;
+    }
+    next();
+  }, express.json({ limit: MAX_TURN_BODY_BYTES, inflate: false }), submitTurn(true),
+  (_error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    // Never echo parser diagnostics containing the one-use dispatch ID.
+    res.status(400).json({ error: "invalid_browser_dispatch" });
   });
 
   app.post(cancelPath, (req, res) => {
@@ -1107,7 +1163,10 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
       if (fenced) await options.processJobWakeAdmission!.release(request.deliveryKey!, typeof token === "string" ? token : "", boundary);
       throw new TuiAdapterError("invalid_request", "Process-job wake admission is unavailable.");
     }
-    const offerInput = () => options.responder.offerLiveInput!(request);
+    // A persisted wake claim may have yielded since the route checked.
+    const offerInput = () => browserActive(request.conversationId)
+      ? { status: "unavailable" as const, reason: "inactive" as const }
+      : options.responder.offerLiveInput!(request);
     const offer = fenced && options.processJobWakeAdmission?.offerClaimedLiveInput
       ? options.processJobWakeAdmission.offerClaimedLiveInput(request.deliveryKey!, typeof token === "string" ? token : "", boundary, offerInput)
       : offerInput();
@@ -1158,6 +1217,10 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
     if (typeof options.responder.offerLiveInput !== "function") {
       res.status(200).json({ status: "unavailable", reason: "unsupported" });
       return;
+    }
+    // No steering into browser turns, even without a target or via a wake.
+    if (browserActive(conversationId)) {
+      res.status(200).json({ status: "unavailable", reason: "inactive" }); return;
     }
     const inputId = body.id as string;
     const inputText = body.text as string;
@@ -1658,18 +1721,28 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   }
 
   server.on("error", (error) => {
+    browserOnLoopback = false;
     previewOnLoopback = false;
     options.onServerError?.(errorToMessage(error));
   });
+  browserOnLoopback = !boundNonLoopback && isLoopbackHost(host) && (options.browserReadiness !== undefined || options.browserIntent !== undefined);
   previewOnLoopback = !boundNonLoopback && validPreviewProof && compactionPreviewBearer !== undefined
     && typeof options.responder.getCompactionPreview === "function";
   const boundPort = address.port;
   const url = `http://${hostForUrl(host)}:${boundPort}`;
 
-  async function handleTurn(req: Request, res: Response): Promise<void> {
+  async function handleTurn(req: Request, res: Response, positive: boolean): Promise<void> {
+    const operator = options.browserIntent;
+    const scope = positive && operator && browserOnLoopback && !stopping
+      ? browserTurnScope(req.body, operator.sourceId, browserInstance) : undefined;
+    if (positive && !scope) throw new TuiAdapterError("invalid_request", "Browser dispatch unavailable.");
     const body = normalizeTurnBody(req.body, options.requestToolEnvironment);
     const requestId = randomUUID();
     const web = isRecord(body.metadata.web) ? body.metadata.web : undefined;
+    if ((!positive && (req.body.browserIntent !== undefined || req.body.browserMode !== undefined || req.headers["x-mono-browser-instance"] !== undefined
+        || (isRecord(web?.sharedBrowser) && web.sharedBrowser.schema === 2))) || (positive && browserActive(body.conversationId))) {
+      throw new TuiAdapterError("invalid_request", "Browser dispatch unavailable.");
+    }
     const webTurnId = body.client === "web" && typeof web?.turnId === "string" && web.turnId.length > 0
       ? web.turnId
       : undefined;
@@ -1700,11 +1773,12 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
       target = { state: "pending", waiters: new Set() };
       liveInputTargets.set(targetKey, target);
     }
+    const metadata = requestMetadata(body, requestId);
     const request: AgentRequestBase = {
       conversationId: body.conversationId,
       text: body.text,
       abortSignal: controller.signal,
-      metadata: requestMetadata(body, requestId),
+      metadata,
       // Every admitted operator turn is attributed to the human owner,
       // regardless of bind, display label or client-supplied provenance.
       captureSpeakerKind: "human-turn",
@@ -1726,7 +1800,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
 
     res.status(200);
     res.setHeader("Content-Type", "application/x-ndjson");
-    res.setHeader("Cache-Control", "no-cache");
+    if (!scope) res.setHeader("Cache-Control", "no-cache");
     res.socket?.setNoDelay(true);
     res.flushHeaders();
 
@@ -1737,8 +1811,13 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
     });
 
     const stream = new NdjsonMessageStream(res, (error) => controller.abort(error));
+    if (scope) browserTurns.add(body.conversationId);
     try {
-      const response: AgentResponse = await options.responder.respond(request, stream);
+      const respond = () => {
+        if (scope) controller.signal.throwIfAborted();
+        return options.responder.respond(request, stream);
+      };
+      const response: AgentResponse = scope ? await operator!.run(scope, metadata, respond) : await respond();
       await stream.writeFrame({
         kind: "finish",
         ...(response.text === undefined ? {} : { finalText: response.text }),
@@ -1755,6 +1834,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
         cancelled,
       }).catch(() => undefined);
     } finally {
+      if (scope) browserTurns.delete(body.conversationId);
       if (target !== undefined) {
         settleTarget(target, undefined);
         if (targetKey !== undefined && liveInputTargets.get(targetKey) === target) liveInputTargets.delete(targetKey);
