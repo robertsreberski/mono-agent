@@ -133,7 +133,7 @@ describe("shared Chrome for owner web turns", () => {
     expect(connection.endpoint).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/internal\/v1\/browser\/[A-Za-z0-9_-]{43}\/cdp$/u);
     expect(connection.group.title).toMatch(/^mono · .{1,24}$/u);
     await expect(connection.describe()).resolves.toEqual({
-      connected: true, group: connection.group, tabs: [], driver: "idle", handoff: null,
+      connected: true, platform: null, group: connection.group, tabs: [], driver: "idle", handoff: null,
     });
 
     const waiting = connection.handoff({ reason: "Sign in to the example site, then press Done." });

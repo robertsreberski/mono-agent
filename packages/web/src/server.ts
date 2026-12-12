@@ -490,7 +490,6 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   // one tab. POST with the exact Origin even for reads: tab titles are private
   // and a GET carries no Origin to check. Nothing here is stored or broadcast.
   const browserTabRequest = (req: Request): { readonly threadId: string; readonly targetId: string } => {
-    exactRequestOrigin(req);
     const threadId = String(req.params.threadId);
     service.assertSharedBrowserThread(threadId);
     const body = req.body as Record<string, unknown> | undefined;
@@ -512,6 +511,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   });
   app.post("/api/v1/browser/threads/:threadId/focus", (req, res, next) => {
     try {
+      exactRequestOrigin(req);
       const { threadId, targetId } = browserTabRequest(req);
       void browserRelay.focus(threadId, targetId).then((result) => { res.status(200).setHeader("Cache-Control", "no-store").json(result); }, next);
     } catch (error) {
@@ -520,6 +520,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   });
   app.post("/api/v1/browser/threads/:threadId/screenshot", (req, res, next) => {
     try {
+      exactRequestOrigin(req);
       const { threadId, targetId } = browserTabRequest(req);
       void browserRelay.capture(threadId, targetId).then((image) => {
         res.status(200)
