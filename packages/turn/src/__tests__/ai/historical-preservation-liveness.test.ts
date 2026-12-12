@@ -920,6 +920,74 @@ it.each(["ordinary", "protected", "bypassed"])("recovers a strict Codex split hi
   } finally { await f.close(); }
 });
 
+it.each([[8300, 32000], [8300, 12900], [7000, 32000], [100, 32000]] as const)("guides strict Codex split history with %i protected units under a %i cap and keeps the prefix usable", async (units, ceiling) => {
+  // With the file suffix and wrapper reserved the protected targets are 8342 + 5215.
+  // 8300 needs a transfer (only partial at the lower ceiling); 7000 hits both guide floors.
+  const prior = `## Historical events and corrections\n- Fictional archive manifest; pending; `.padEnd(units * 4, "x");
+  const f = await strictFixture(prior);
+  try {
+    useCodexSummaryModel(f);
+    f.harness.getModel().maxTokens = ceiling;
+    await seedToolHeavySplit(f);
+    const budget = createSummaryBudget(f.policy.summaryMaxTokens, estimateTokens);
+    const partial = { ...answer("Fictional interrupted draft."), stopReason: "length" };
+    let replacement = "", prefix = "";
+    f.completeSimple.mockResolvedValueOnce(partial).mockImplementationOnce(async (_model, context) => {
+      replacement = `${prior}\n## Goal\nReview fictional crates.`.padEnd(visibleTarget(context), "a");
+      return answer(replacement);
+    }).mockImplementationOnce(async (_model, context) => {
+      prefix = "## Context for Suffix\nContinue the inventory.".padEnd(visibleTarget(context), "b");
+      return answer(prefix);
+    });
+    expect((await f.compact("proactive")).applied).toBe(true);
+    expect(f.completeSimple).toHaveBeenCalledTimes(3);
+    const [first, retry, last] = f.completeSimple.mock.calls;
+    expect(retry![1].messages).toBe(first![1].messages);
+    expect(visibleTarget(retry![1])).toBeLessThan(visibleTarget(first![1]));
+    expect(visibleTarget(retry![1])).toBeGreaterThanOrEqual((units + budget.minimum) * 4);
+    expect(visibleTarget(last![1])).toBeGreaterThan(1024 * 4);
+    const { requests, preservation } = f.events.at(-1).accounting;
+    expect(preservation).toMatchObject({ protectionActive: true, missingTupleCount: 0, bypassReason: null });
+    const [original, recovered, suffix] = requests;
+    expect(recovered).toMatchObject({ recoveryReason: "output_truncated", textTargetTokens: original.textTargetTokens, providerMaxTokens: original.providerMaxTokens });
+    expect(visibleTarget(first![1])).toBeLessThanOrEqual((original.providerMaxTokens - original.reasoningAllowance) * 4);
+    expect(original.providerMaxTokens).toBeLessThanOrEqual(ceiling);
+    expect(original.textTargetTokens + suffix.textTargetTokens).toBe(8342 + 5215);
+    expect(suffix.textTargetTokens).toBeGreaterThanOrEqual(suffix.minimumAnswerTokens);
+    if (units === 8300) expect(original.textTargetTokens).toBeGreaterThan(8342);
+    else expect(original.textTargetTokens).toBe(8342);
+    if (units === 100) {
+      expect(visibleTarget(first![1])).toBe(Math.floor(8342 * 0.8) * 4);
+      expect(visibleTarget(retry![1])).toBe(Math.floor(8342 * 0.6) * 4);
+    }
+    const composed = replacement + "\n\n---\n\n**Turn Context (split turn):**\n\n" + prefix + formatFileOperations(["/fictional/catalog"], []);
+    expect(budget.fits(composed)).toBe(true);
+    expect(historicalTuples(composed)).toEqual(historicalTuples(prior));
+    expect((await f.raw.getEntries()).at(-1).summary).toBe(composed);
+  } finally { await f.close(); }
+});
+
+it.each(["prefix floor", "model ceiling", "retry exhausted"])("refuses truncated protected Codex split history at the %s boundary", async boundary => {
+  const small = boundary === "prefix floor";
+  const prior = "## Historical events and corrections\n- Fictional manifest; pending; ".padEnd((small ? 1500 : 8300) * 4, "x");
+  const f = await strictFixture(prior);
+  try {
+    useCodexSummaryModel(f);
+    if (small) f.policy.summaryMaxTokens = 3000;
+    if (boundary === "model ceiling") f.harness.getModel().maxTokens = 12000;
+    await seedToolHeavySplit(f);
+    const before = await f.raw.getEntries();
+    f.completeSimple.mockResolvedValue({ ...answer("Fictional interrupted draft."), stopReason: "length" });
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.completeSimple).toHaveBeenCalledTimes(boundary === "retry exhausted" ? 2 : 1);
+    expect(f.events.at(-1)).toMatchObject({ status: "skipped", reason: "output_truncated", accounting: {
+      preservation: { protectionActive: true, refusalReason: "output_truncated" },
+    } });
+    expect(await f.raw.getEntries()).toEqual(before);
+    expect(f.preparing).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
 it.each(["history length", "prefix length", "missing tuples", "savings veto", "cancelled"])("keeps strict history unchanged on %s", async (failure) => {
   const protection = failure === "missing tuples";
   const f = await strictFixture(protection ? history : "## Goal\nReview fictional crates.");

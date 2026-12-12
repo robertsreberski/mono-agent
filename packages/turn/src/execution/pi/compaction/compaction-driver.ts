@@ -470,6 +470,7 @@ export function createGuardedCompactionHook({
           onDispatch: (part) => progress?.("summarize", part) })
           .completeSimple(model, context, options);
       } : undefined;
+      const retryTruncated = continuityRecording && trigger === "proactive" && !preservationFallback && !event.retainedPredecessor;
       const compacted = await compactPreparedContext(
         input.preparation,
         summaryModels(harness.models, { operationId, focus: input.focus, evidence: input.evidence, requests: accounting.requests, effort: effectivePolicy.effort,
@@ -479,7 +480,10 @@ export function createGuardedCompactionHook({
           protectedHistoryFloor: summaryBudget.generateHistory ? Math.ceil(summaryBudget.protectedText.length / 4) + summaryBudget.budget.minimum : 0,
           // Ordinary continuity cuts can regenerate a single stopped part.
           // Cold/inherited, manual, reactive and warm paths keep their existing bounds.
-          retryTruncated: continuityRecording && trigger === "proactive" && !preservationFallback && !event.retainedPredecessor,
+          retryTruncated,
+          ...(retryTruncated && summaryBudget.split && summaryBudget.generateHistory && summaryBudget.protecting ? {
+            protectedSplit: { prefixTarget: summaryBudget.targets.prefix, proseMinimum: summaryBudget.budget.minimum },
+          } : {}),
           allowWarmDegradation: warm,
           onDiagnostic: (diagnostic) => { summaryDiagnostic = diagnostic; },
           onDispatch: (part) => progress?.("summarize", part),

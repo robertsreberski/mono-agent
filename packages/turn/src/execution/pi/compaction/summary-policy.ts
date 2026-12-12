@@ -12,6 +12,14 @@ export function summaryThinkingLevel(model: any, effort: string = "auto"): "mini
   return clampThinkingLevel(model, ((requested) as "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"));
 }
 
+const boundedReasoning = (tokens: number) => Math.min(8192, Math.max(2048, Math.ceil(tokens)));
+
+/** Invert the shared output allowance before increasing a Codex text target.
+ * Half the text target is one third of the combined cap, with the same bounds. */
+export function codexTextCapacity(availableProviderTokens: number, reasoning: boolean): number {
+  return availableProviderTokens - (reasoning ? boundedReasoning(availableProviderTokens / 3) : 0);
+}
+
 /**
  * The kit supplies the text target (including its existing split-turn division).
  * Adaptive thinking shares that ceiling, unlike Pi's legacy Anthropic adjustment.
@@ -41,7 +49,7 @@ export function summaryRequestOptions(model: any, context: any, options: any = {
   const googleBudgetBased = google && !usesGoogleThinkingLevel(model);
   const legacy = level !== "off" && model.api === "anthropic-messages" && model.compat?.forceAdaptiveThinking !== true;
   const sharedReasoning = level !== "off" && !legacy && !googleBudgetBased;
-  let reasoningAllowance = sharedReasoning ? Math.min(8192, Math.max(2048, Math.ceil(textTargetTokens / 2))) : 0;
+  let reasoningAllowance = sharedReasoning ? boundedReasoning(textTargetTokens / 2) : 0;
   if (legacy) reasoningAllowance = adjustMaxTokensForThinking(textTargetTokens, model.maxTokens, level, options.thinkingBudgets).thinkingBudget;
   // Pi adds legacy thinking itself. Reserve its room, but never add it twice.
   const maxTokens = legacy
