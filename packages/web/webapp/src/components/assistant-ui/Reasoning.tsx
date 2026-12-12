@@ -47,7 +47,7 @@ const ACTIVITY_GROUP_BY_TYPE = groupPartByType({
  * `note` carries explicit runtime warnings, not ordinary response prose.
  */
 export const ACTIVITY_DATA_PARTS: ReadonlySet<string> = new Set(
-  ["subagent", "note", "tool-cluster", "process-job-event"],
+  ["subagent", "note", "tool-cluster", "process-job-event", "browser-activity"],
 );
 
 /**

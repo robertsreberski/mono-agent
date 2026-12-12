@@ -71,6 +71,7 @@ import { McpAppPart, ReplyAttachmentPart, ReplyFailurePart } from "./ReplyParts"
 import { RunAttribution } from "./RunAttribution";
 import { ProcessJobActivityEventPart } from "./ProcessJob";
 import { PersistedRestartProposalCard } from "./RestartAgentCard";
+import { BrowserActivityPart } from "./BrowserActivity";
 
 export const copyTextWithFallback = async (text: string): Promise<void> => {
   if (navigator.clipboard?.writeText) {
@@ -1227,6 +1228,7 @@ const parts = {
       note: NotePart,
       steer: InlineSteerPart,
       "tool-cluster": ToolClusterPart,
+      "browser-activity": BrowserActivityPart,
       error: ErrorPart,
       "reply-attachment": ReplyAttachmentPart,
       "mcp-app": McpAppPart,
@@ -1264,7 +1266,8 @@ const activityStepCount = (content: readonly unknown[]): number => {
   for (const raw of content) {
     if (!isActivityContentPart(raw)) continue;
     const part = raw as Record<string, unknown>;
-    const cluster = dataPartName(part) === "tool-cluster" ? asRecord(part.data) : undefined;
+    const name = dataPartName(part);
+    const cluster = name === "tool-cluster" || name === "browser-activity" ? asRecord(part.data) : undefined;
     stepCount += cluster !== undefined && Array.isArray(cluster.calls) ? cluster.calls.length : 1;
   }
   return stepCount;
@@ -1275,15 +1278,23 @@ const isAskUserPart = (part: unknown): boolean => {
   return value.type === "tool-call" && value.toolName === "AskUser";
 };
 
-// A live question must stay reachable even if the user closed Activity earlier
-// in the turn. Once the turn settles, its card goes back into quiet history.
+/** A live card that must stay in view while its turn runs: AskUser, and the turn's browser card. */
+const isLiveCardPart = (part: unknown): boolean => {
+  if (isAskUserPart(part)) return true;
+  const value = asRecord(part);
+  return (value.type === "data" && value.name === "browser-activity") || value.type === "data-browser-activity";
+};
+
+// A live question (or the browser card asking "does it need me?") must stay
+// reachable even if the user closed Activity earlier in the turn. Once the
+// turn settles, its card goes back into quiet history.
 const RUNNING_ACTIVITY_GROUP_BY: typeof ACTIVITY_GROUP_BY = (part, context) =>
-  isAskUserPart(part) ? [] : ACTIVITY_GROUP_BY(part, context);
+  isLiveCardPart(part) ? [] : ACTIVITY_GROUP_BY(part, context);
 
 /** Index of the last part that belongs to an Activity band, or -1. */
 const lastActivityIndex = (content: readonly unknown[], running: boolean): number => {
   for (let index = content.length - 1; index >= 0; index -= 1) {
-    if (isActivityContentPart(content[index]) && !(running && isAskUserPart(content[index]))) return index;
+    if (isActivityContentPart(content[index]) && !(running && isLiveCardPart(content[index]))) return index;
   }
   return -1;
 };
@@ -1364,6 +1375,7 @@ function AssistantParts() {
             if (part.name === "note") return <NotePart {...part} />;
             if (part.name === "steer") return <InlineSteerPart {...part} />;
             if (part.name === "tool-cluster") return <ToolClusterPart {...part} />;
+            if (part.name === "browser-activity") return <BrowserActivityPart {...part} />;
             if (part.name === "error") return <ErrorPart {...part} />;
             if (part.name === "reply-attachment") return <ReplyAttachmentPart {...part} />;
             if (part.name === "mcp-app") return <McpAppPart {...part} />;
