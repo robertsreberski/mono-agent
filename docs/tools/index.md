@@ -35,7 +35,7 @@ host fallback, including under off/omitted configuration.
 | Durably saving facts the user asks you to remember | `@mono-agent/memory` + `@mono-agent/app` | `memory.rememberTool.enabled` + `Remember` tool policy | [MCP Servers](/tools/mcp/#remember-durable-memory-writes) |
 | Setting an agent’s web console logo | `@mono-agent/app` + `@mono-agent/web` | `SetAgentLogo` tool policy | [Agent logo tool](/tools/mcp/#setagentlogo-web-console-identity) |
 | Maintaining semantic web conversation titles | `@mono-agent/app` + `@mono-agent/web` | `SetConversationTitle` tool policy | [MCP Servers](/tools/mcp/#setconversationtitle-web-conversation-naming) |
-| Driving the owner's Chrome from web conversations | `@mono-agent/app` + `@mono-agent/web` | "mono-agent for Chrome" connected + `BrowserStatus` / `BrowserHandoff` tool policy | [Tool Policy](/tools/policy/#browserstatus-and-browserhandoff) |
+| Driving the owner's Chrome from web conversations | `@mono-agent/app` + `@mono-agent/web` | "mono-agent for Chrome" connected + `Browser` / `BrowserStatus` / `BrowserHandoff` tool policy | [Tool Policy](/tools/policy/#browserstatus-and-browserhandoff) |
 | Publishing files and interactive app replies | `@mono-agent/app` | `tools.allowedTools` + runtime capability | [Reply files and MCP Apps](/tools/rich-replies/) |
 | Searching version-matched docs while authoring | `@mono-agent/docs-mcp` | harness MCP entry installed with the composer | [Documentation MCP companion](/tools/documentation-mcp/) |
 | Returning trusted asynchronous results | `@mono-agent/app` + harness | `tools.continuationServers` + `continuations.*` | [Durable continuations](/tools/durable-continuations/) |

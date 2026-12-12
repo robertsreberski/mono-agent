@@ -63,6 +63,29 @@ conversation's project, or the first colour no other group uses.
 - **Closing the group** ends the agent's access to those tabs. The next time
   the agent needs a browser, it starts a new group.
 
+## The Browser card
+
+Each turn that uses the browser shows one **Browser** card in the
+conversation: where the agent works (**Chrome on Mac**, an **Isolated
+browser** without your logins, or both), its latest steps such as
+`Opened “Checkout” → Selected an option in “Delivery” → Waiting for you`, and
+whether it needs you.
+
+- **Needs you** shows the agent's whole request with **Done** and **Cancel**.
+  On a phone, **Details** opens a sheet with the full request, the group's
+  tabs, recent steps and a live view.
+- **Show tab** (on a computer, and in the side panel) brings exactly the
+  agent's tab to the front in Chrome.
+- **View latest screenshot** takes a picture of that one tab now, for you
+  only. It is not saved: closing it, or leaving the conversation, lets it go.
+  A tab in the background or a minimized window may not render; show the tab
+  first. Screenshots the agent takes for itself are kept in the conversation
+  like any tool image and are labelled as the agent's.
+- Typed text never appears on the card: a step reads `Filled “Email”`.
+- Once the turn is over, the card becomes one **Browser** row in the
+  conversation's Activity. Opening it shows the group's tabs when Chrome is
+  connected; nothing is read until you open it.
+
 Only turns you type in a web conversation use shared Chrome. Scheduled jobs,
 webhooks and other channels never do. When the extension is not connected, the
 agent is told that it has an isolated browser without your logins; it never
@@ -82,7 +105,7 @@ pointer, and an **Agent driving · Take over** button at the bottom.
 When an agent needs you to sign in, solve a CAPTCHA or confirm something, it
 brings the tab to the front with a **needs you** banner. Press **Done** when
 you have finished, or **Cancel**. You can answer the same request from the
-**Chrome needs you** chip in the conversation header. The agent stops waiting
+Browser card or the **Chrome needs you** chip in the conversation header. The agent stops waiting
 after 10 minutes.
 
 Chrome shows "mono-agent for Chrome started debugging this browser" while an

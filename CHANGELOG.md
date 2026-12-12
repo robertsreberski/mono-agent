@@ -8,6 +8,28 @@
   history. Default the requested trigger to 95% with existing headroom and
   ceiling, and scale the adaptive summary target up to 16,000 tokens.
 
+- Add a typed `Browser` tool and one Browser card per turn in web
+  conversations. On a turn you type, `Browser` takes one action per call
+  (open, snapshot, click, fill, select, press, tabs, …) in the conversation's
+  tab group in your Chrome, or in an isolated browser without your logins only
+  when the agent asks for one. It runs `agent-browser` through the agent's own
+  sandbox in a fresh private session per turn, passes values only as data
+  (never as command-line flags), takes no selectors or scripts, and refuses to
+  type into password and one-time-code fields so the agent hands those to you.
+  It is offered only where `Bash` or `Exec` is allowed and must be named by a
+  restrictive allowlist. The conversation shows one card per turn: where the
+  agent works ("Chrome on Mac", "Isolated browser"), its latest steps
+  ("Opened “Checkout” → Selected an option in “Delivery” → Waiting for you"),
+  and, when it needs you, the whole request with Done and Cancel. On a
+  computer and in the side panel, **Show tab** brings exactly the agent's tab
+  to the front; **View latest screenshot** shows that one tab now and is never
+  saved. On a phone, **Details** opens the full request, the group's tabs,
+  recent steps and the live view. Typed text never appears on the card. After
+  the turn the card is one Browser row in Activity. "mono-agent for Chrome"
+  now reports its platform and abilities when it connects, and a waiting
+  handoff marks the conversation as asking. `agent-browser` sessions for
+  `Bash` are now fresh per turn.
+
 - Ship "mono-agent for Chrome", the Chrome extension for the web console.
   Install it from Settings → Console → Chrome extension (download the zip or
   use the folder shown, then "Load unpacked"). It opens the console in
