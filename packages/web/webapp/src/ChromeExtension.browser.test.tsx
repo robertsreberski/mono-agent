@@ -24,6 +24,7 @@ it.skipIf(import.meta.env.VITE_CHROME_EXTENSION_E2E !== "1")(
       takeover: { relayDriver: "user", agentPaused: true, handedBack: true, agentResumed: true },
       handoff: ["done", "cancelled"],
       sharedTab: { origin: "user", listedAfterOwn: true, activeStayed: true },
+      consoleView: { hostsOnly: true, focusedAgentTab: true, screenshot: true, crossThreadRefused: true },
       reattach: { detached: 1, commandAfter: true, attachedAgain: true },
       pick: { attachments: ["picked-element.png", "picked-element.md"], pageClickSuppressed: true, toggleAttachments: 4 },
       pickStatus: {
