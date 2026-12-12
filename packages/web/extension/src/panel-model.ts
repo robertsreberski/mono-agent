@@ -57,6 +57,7 @@ export function tabRowView(state: TabRowState): TabRowView {
   const group = tab.group;
   const host = tab.host.length > 0 ? tab.host : "This tab";
   const result = state.result === null ? null : { text: state.result.text, tone: state.result.ok ? "done" as const : "error" as const };
+  if (group.kind === "unconfirmed") return muted("Not shared. Drag this tab out of the group to try again.");
   if (group.kind === "conversation") {
     const here = state.context?.threadId === group.thread;
     const busy = state.pending?.action === "unshare";

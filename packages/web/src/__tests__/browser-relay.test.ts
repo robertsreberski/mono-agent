@@ -722,6 +722,24 @@ describe("browser relay: connection test and set-up status", () => {
 });
 
 describe("browser relay archive notices (D2)", () => {
+  it("retires an offline archive before reopening and lets the restored session end again", async () => {
+    const h = harness();
+    const first = h.connectExtension();
+    first.prepareShare("thread-a", "agent-one", "first");
+    await settle();
+    first.shareUserTab("thread-a", "https://example.org");
+    h.disconnectExtension();
+    h.relay.threadEnded("thread-a", "archived");
+    h.relay.threadResumed("thread-a");
+    const next = h.connectExtension();
+    next.prepareShare("thread-a", "agent-one", "next");
+    await settle();
+    expect(next.received.slice(0, 3).map((frame) => frame.type)).toEqual(["welcome", "session.ended", "session.open"]);
+    expect(next.shareAnswers()).toEqual([expect.objectContaining({ ok: true })]);
+    h.relay.threadEnded("thread-a", "archived");
+    expect(next.received.filter((frame) => frame.type === "session.ended")).toHaveLength(2);
+  });
+
   it("tells the extension once that a conversation ended, and queues the notice while Chrome is away", async () => {
     const h = harness();
     const extension = h.connectExtension();

@@ -154,7 +154,7 @@ export class BrowserRelay {
   private stopped = false;
   private seen = false;
   /** Archived or deleted conversations the extension has not heard about yet (D2). */
-  private readonly endedUnsent = new Map<string, "archived" | "deleted">();
+  private readonly endedUnsent = new Map<string, { reason: "archived" | "deleted"; resumed: boolean }>();
   /** Conversations already reported ended, so repeated thread events send nothing. */
   private readonly endedSent = new Set<string>();
 
@@ -188,14 +188,16 @@ export class BrowserRelay {
     }
     link.send({ type: "welcome", protocol: BROWSER_RELAY_PROTOCOL, heartbeatMs: 20_000, features: [...BROWSER_RELAY_FEATURES] });
     const port = { send: (frame: RelayFrame) => { if (this.extension === current) link.send(frame); } };
+    // Retire the old group before any pending agent can reopen this thread,
+    // even if the user already restored it while Chrome was away.
+    for (const [threadId, notice] of this.endedUnsent) {
+      port.send({ type: "session.ended", session: threadId, reason: notice.reason });
+      if (!notice.resumed) this.endedSent.add(threadId);
+    }
+    this.endedUnsent.clear();
     for (const session of this.sessions.values()) session.attachExtension(port);
     // A restarted service worker restores the banners of requests still waiting.
     for (const handoff of this.handoffs.values()) port.send(handoffFrame(handoff));
-    for (const [threadId, reason] of this.endedUnsent) {
-      port.send({ type: "session.ended", session: threadId, reason });
-      this.endedSent.add(threadId);
-    }
-    this.endedUnsent.clear();
     this.changed();
     let closed = false;
     let preparing = 0;
@@ -329,7 +331,7 @@ export class BrowserRelay {
     this.sessions.get(threadId)?.threadEnded();
     const extension = this.extension;
     if (extension === undefined) {
-      this.endedUnsent.set(threadId, reason);
+      this.endedUnsent.set(threadId, { reason, resumed: false });
       while (this.endedUnsent.size > MAX_ENDED_NOTICES) this.endedUnsent.delete(this.endedUnsent.keys().next().value!);
       return;
     }
@@ -341,7 +343,8 @@ export class BrowserRelay {
   /** The conversation is live again (restored from the archive). */
   threadResumed(threadId: string): void {
     this.endedSent.delete(threadId);
-    this.endedUnsent.delete(threadId);
+    const notice = this.endedUnsent.get(threadId);
+    if (notice !== undefined) notice.resumed = true;
   }
 
   /** Whether an upgrade presenting this capability may proceed; a stale one is revoked on the spot. */

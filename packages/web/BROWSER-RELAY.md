@@ -212,7 +212,11 @@ relies on:
   from `session.open` (the first colour no other group uses when `color` is
   absent). It turns grey while the console is away and gets its colour back on
   `welcome`. After a browser restart, a stored conversation re-associates with
-  the one group that has its exact title.
+  the one group that has its exact title only when both sides are unique.
+  Unknown tab provenance counts as user-shared, never agent-created. If a panel
+  share cannot be confirmed or rolled back, the worker excludes that tab
+  until it leaves the group. After Chrome restarts and ids change, such a
+  group is not reassociated.
 - **Take-over.** The worker opens an "agent input" window from just before
   each agent `Input.*` command until 400 ms after its answer. Trusted pointer,
   key, wheel or touch input the page reports outside such a window sends

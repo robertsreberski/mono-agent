@@ -188,6 +188,7 @@ export interface PickTarget {
 export type RestrictedReason = "chrome_page" | "console_page" | "file_page" | "private_window" | "pinned";
 
 export type PanelTabGroup =
+  | { readonly kind: "unconfirmed" }
   | { readonly kind: "none" }
   | {
     readonly kind: "conversation"; readonly groupId: number; readonly thread: string; readonly title: string;

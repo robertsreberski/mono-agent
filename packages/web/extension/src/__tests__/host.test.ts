@@ -252,6 +252,23 @@ describe("tab groups and ownership", () => {
     expect([...fake.groups.values()][0]?.color).toBe("blue");
   });
 
+  it("preserves known origin on worker restart, but never guesses between two owners with the same title", async () => {
+    await boot();
+    await openSession();
+    await cdp("Target.createTarget", { url: "https://example.org/" });
+    host.connection.stop();
+    await boot({ keep: fake });
+    expect(host.snapshot().tabs).toMatchObject([{ origin: "agent" }]);
+    host.connection.stop();
+    const sessions = fake.local.sessions as Record<string, unknown>;
+    sessions["thread-other"] = sessions[THREAD];
+    fake.restart();
+    for (const key of Object.keys(fake.session)) delete fake.session[key];
+    await boot({ keep: fake });
+    expect(host.snapshot().tabs).toEqual([]);
+    expect(host.snapshot().sessions.every((item) => item.groupId === null)).toBe(true);
+  });
+
   it("re-associates a conversation with its group after Chrome restarts, by title", async () => {
     await boot();
     await openSession();
@@ -263,7 +280,7 @@ describe("tab groups and ownership", () => {
     await boot({ keep: fake });
     const [group] = [...fake.groups.values()];
     expect(host.snapshot().sessions).toEqual([{ thread: THREAD, groupId: group!.id, color: "blue", title: "mono · Example plans" }]);
-    expect(host.snapshot().tabs).toEqual([expect.objectContaining({ thread: THREAD, origin: "agent" })]);
+    expect(host.snapshot().tabs).toEqual([expect.objectContaining({ thread: THREAD, origin: "user" })]);
   });
 });
 

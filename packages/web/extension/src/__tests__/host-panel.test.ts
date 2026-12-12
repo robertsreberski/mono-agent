@@ -247,6 +247,53 @@ describe("sharing this tab from the side panel", () => {
     expect(socket.cdp().some((message) => message.method === "Target.attachedToTarget")).toBe(false);
   });
 
+  it("quarantines an unconfirmed share even when rollback fails and the worker restarts", async () => {
+    await boot();
+    const kept = await openTab(`${SITE}/keep`);
+    const panel = await panelFor(1);
+    await share(panel, kept);
+    await relayAnswersShare();
+    const groupId = fake.tabs.get(kept)!.groupId;
+    const tabId = await openTab(`${SITE}/layout`);
+    await settle(30);
+    const request = await share(panel, tabId);
+    const group = fake.chrome.tabs.group;
+    vi.spyOn(fake.chrome.tabs, "group").mockImplementationOnce(async (args) => {
+      const id = await group(args);
+      fake.navigate(tabId, `${SITE}/other`);
+      return id;
+    });
+    vi.spyOn(fake.chrome.tabs, "ungroup").mockRejectedValueOnce(new Error("Dragging"));
+    await relayAnswersShare();
+    expect(resultFor(panel, request)).toMatchObject({ ok: false, error: { message: expect.stringContaining("drag") } });
+    expect(fake.tabs.get(tabId)!.groupId).toBe(groupId);
+    expect(host.snapshot().tabs.map((item) => item.tabId)).toEqual([kept]);
+    expect((await host.targetFor(1)).tab?.group.kind).toBe("unconfirmed");
+    host.connection.stop();
+    const { ExtensionHost } = await import("../host.js");
+    host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never });
+    await host.ready;
+    expect(host.snapshot().tabs.map((item) => item.tabId)).toEqual([kept]);
+    expect((await host.targetFor(1)).tab?.group.kind).toBe("unconfirmed");
+    fake.restart();
+    for (const key of Object.keys(fake.session)) delete fake.session[key];
+    host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never });
+    await host.ready;
+    expect(host.snapshot().tabs).toEqual([]);
+  });
+
+  it("discards a target snapshot if a navigation overtakes the console URL read", async () => {
+    await boot();
+    const id = await openTab("https://one.example/");
+    vi.spyOn(host, "consoleUrl").mockImplementationOnce(async () => {
+      fake.navigate(id, "https://two.example/");
+      await settle(1);
+      return "http://localhost:5050";
+    });
+    expect((await host.targetFor(1)).tab).toBeNull();
+    expect((await host.targetFor(1)).tab).toMatchObject({ tabId: id, host: "two.example" });
+  });
+
   it("does not retry Stop sharing when Chrome refuses during a drag into another group", async () => {
     await boot();
     const tabId = await openTab(`${SITE}/layout`);

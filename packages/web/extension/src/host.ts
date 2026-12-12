@@ -110,7 +110,7 @@ const SHARE_MESSAGES: Readonly<Record<ShareErrorCode, string>> = {
   open_failed: "The console could not open this conversation's tab group.",
   busy: "The console is busy. Try again in a moment.",
   timeout: "The console did not answer in time.",
-  group_edit_failed: "Chrome could not confirm the change. Check the tab group and try again.",
+  group_edit_failed: "Check the tab group. If needed, drag the tab out and try again.",
   not_shared: "This tab is no longer shared with that conversation.",
   panel_replaced: "Another mono-agent panel took over this window.",
 };
@@ -141,6 +141,8 @@ export class ExtensionHost {
   private readonly activity = new Map<number, { until: number; cursor: { x: number; y: number } | null }>();
   /** Tabs this worker is creating for an agent, before their group event arrives. */
   private readonly creating = new Set<number>();
+  /** A panel edit is not consent until confirmed. A failed rollback is not a user drag. */
+  private readonly unconfirmed = new Map<number, number>();
   /** When recent tabs were created, to tell an agent's popup from a tab the user drags in. */
   private readonly opened = new Map<number, number>();
   private readonly takeover: TakeoverTracker;
@@ -208,7 +210,7 @@ export class ExtensionHost {
   private async restore(): Promise<void> {
     const local = await chrome.storage.local.get(STORAGE_SESSIONS);
     const session = await chrome.storage.session.get([STORAGE_TABS, STORAGE_HANDOFFS]);
-    const storedSessions = (local[STORAGE_SESSIONS] ?? {}) as Record<string, Partial<SessionRecord>>;
+    const storedSessions = (local[STORAGE_SESSIONS] ?? {}) as Record<string, Partial<SessionRecord> & { unconfirmed?: number[] }>;
     const storedTabs = (session[STORAGE_TABS] ?? {}) as Record<string, { thread?: unknown; origin?: unknown }>;
     const storedHandoffs = (session[STORAGE_HANDOFFS] ?? {}) as Record<string, HandoffRecord>;
     // A previous worker's debuggers have no owner now.
@@ -225,24 +227,27 @@ export class ExtensionHost {
         color: isGroupColor(stored.color) ? stored.color : null,
         groupId: null, autoAttach: false,
       };
-      let group = typeof stored.groupId === "number" ? groups.find((item) => item.id === stored.groupId) : undefined;
-      let restoredAfterRestart = false;
-      if (group === undefined) {
-        // Group ids change when Chrome restarts and restores its groups: re-associate by exact title.
-        const matches = groups.filter((item) => item.title === record.title && !claimed.has(item.id));
-        if (matches.length === 1) {
-          group = matches[0];
-          restoredAfterRestart = true;
-        }
+      const sameBrowser = session[STORAGE_TABS] !== undefined;
+      let group = sameBrowser ? groups.find((item) => item.id === stored.groupId) : undefined;
+      if (!sameBrowser && !stored.unconfirmed?.length) {
+        // Both sides must be unique. Group and tab ids can be reused after a
+        // browser restart, and unresolved edits can no longer be identified.
+        const matches = groups.filter((item) => item.title === record.title);
+        const owners = Object.values(storedSessions).filter((item) => item.title === record.title);
+        if (matches.length === 1 && owners.length === 1) group = matches[0];
       }
       if (group !== undefined && !claimed.has(group.id)) {
         record.groupId = group.id;
         claimed.add(group.id);
         for (const tab of await chrome.tabs.query({ groupId: group.id })) {
           if (tab.id === undefined) continue;
+          if (stored.unconfirmed?.includes(tab.id)) {
+            this.unconfirmed.set(tab.id, group.id);
+            continue;
+          }
           const known = storedTabs[String(tab.id)];
           const origin: TabOrigin = known?.thread === thread && (known.origin === "agent" || known.origin === "user")
-            ? known.origin : restoredAfterRestart ? "agent" : "user";
+            ? known.origin : "user";
           this.registerTab(tab.id, thread, origin);
         }
       }
@@ -255,12 +260,13 @@ export class ExtensionHost {
   }
 
   private async save(): Promise<void> {
-    const sessions: Record<string, Omit<SessionRecord, "thread" | "autoAttach">> = {};
+    const sessions: Record<string, Omit<SessionRecord, "thread" | "autoAttach"> & { unconfirmed?: number[] }> = {};
     // Only conversations with a group need to outlive the worker; the relay re-sends
     // `session.open` before it uses any other.
     for (const record of this.sessions.values()) {
       if (record.groupId === null) continue;
-      sessions[record.thread] = { title: record.title, requestedColor: record.requestedColor, color: record.color, groupId: record.groupId };
+      const unconfirmed = [...this.unconfirmed].filter(([, group]) => group === record.groupId).map(([id]) => id);
+      sessions[record.thread] = { ...(unconfirmed.length ? { unconfirmed } : {}), title: record.title, requestedColor: record.requestedColor, color: record.color, groupId: record.groupId };
     }
     const tabs: Record<string, { thread: string; origin: TabOrigin }> = {};
     for (const tab of this.tabs.values()) tabs[String(tab.tabId)] = { thread: tab.thread, origin: tab.origin };
@@ -703,7 +709,8 @@ export class ExtensionHost {
       if (this.creating.has(tabId)) return;
       // An event may predate a rollback or a subsequent drag. Trust live membership only.
       const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-      if (tab === undefined || tab.groupId !== groupId) return;
+      if (tab === undefined || tab.groupId !== groupId || this.unconfirmed.get(tabId) === groupId) return;
+      if (this.unconfirmed.delete(tabId)) void this.save();
       const current = this.tabs.get(tabId);
       const owner = groupId === -1 ? undefined : [...this.sessions.values()].find((record) => record.groupId === groupId);
       if (current?.thread === owner?.thread) return;
@@ -734,6 +741,7 @@ export class ExtensionHost {
 
   onTabRemoved(tabId: number): void {
     this.opened.delete(tabId);
+    if (this.unconfirmed.delete(tabId)) void this.save();
     this.removeTab(tabId);
   }
 
@@ -1131,24 +1139,31 @@ export class ExtensionHost {
   /** The active tab of a window, as Chrome reports it now, with its true group membership. */
   async targetFor(windowId: number): Promise<PanelTarget> {
     const relay = { connected: this.connection.connected, share: this.relayShare };
+    const observed = this.epochCounter;
     const [tab] = await chrome.tabs.query({ active: true, windowId }).catch(() => [] as chrome.tabs.Tab[]);
     if (tab?.id === undefined) return { windowId, relay, tab: null };
+    const epoch = this.navEpochs.get(tab.id) ?? 0;
     const url = tab.url ?? tab.pendingUrl ?? "";
     const consoleUrl = await this.consoleUrl();
     const restricted = tab.incognito ? "private_window" : restrictedPage(url, consoleUrl) ?? (tab.pinned ? "pinned" : null);
     let host = "";
     try { host = /^https?:$/u.test(new URL(url).protocol) ? new URL(url).hostname : ""; } catch { /* no host */ }
+    const group = await this.groupOf(tab.id, tab.groupId ?? -1);
+    if (observed !== this.epochCounter) {
+      this.scheduleTarget(windowId);
+      return { windowId, relay, tab: null };
+    }
     return {
       windowId, relay,
       tab: {
-        tabId: tab.id, epoch: this.navEpochs.get(tab.id) ?? 0, host, title: (tab.title ?? "").slice(0, 120), restricted,
-        group: await this.groupOf(tab.id, tab.groupId ?? -1),
+        tabId: tab.id, epoch, host, title: (tab.title ?? "").slice(0, 120), restricted, group,
       } satisfies PanelTab,
     };
   }
 
   private async groupOf(tabId: number, groupId: number): Promise<PanelTabGroup> {
     if (groupId === -1) return { kind: "none" };
+    if (this.unconfirmed.get(tabId) === groupId) return { kind: "unconfirmed" };
     const record = [...this.sessions.values()].find((item) => item.groupId === groupId);
     if (record !== undefined) {
       return {
@@ -1230,6 +1245,7 @@ export class ExtensionHost {
       const groupId = tab.groupId ?? -1;
       if (expectedGroup !== undefined) return groupId === expectedGroup ? { tab, already: true } : "group_edit_failed";
       if (groupId === -1) return { tab, already: false };
+      if (this.unconfirmed.get(request.tabId) === groupId) return "group_edit_failed";
       const owner = [...this.sessions.values()].find((record) => record.groupId === groupId);
       if (owner === undefined) return "in_user_group";
       return owner.thread === thread ? { tab, already: true } : "in_other_conversation";
@@ -1260,21 +1276,26 @@ export class ExtensionHost {
         const group = existing === null ? undefined : await chrome.tabGroups.get(existing);
         if (group !== undefined && group.windowId !== windowId) return "group_in_other_window";
         const color = record.requestedColor ?? record.color ?? await this.freeColor(first.tab.windowId, -1);
-        const now = await check();
-        if (typeof now === "string") return now;
-        if (record !== this.sessions.get(thread) || record.groupId !== existing) return "open_failed";
-        if (now.already) return "ok";
-        // Unlike an agent-created tab, this is a one-shot user instruction.
-        // Chrome refusing a drag is a refusal, never permission to retry later.
-        const id = await chrome.tabs.group({ tabIds: [request.tabId], ...(existing === null
-          ? { createProperties: { windowId: now.tab.windowId } } : { groupId: existing }) });
+        let id: number | undefined;
         let committed = false;
         try {
+          if (existing !== null) {
+            // Persist before the edit: worker termination, navigation or a failed
+            // rollback must never turn this operation into implicit drag consent.
+            this.unconfirmed.set(request.tabId, existing);
+            await this.save();
+          }
+          const now = await check();
+          if (typeof now === "string") return now;
+          if (record !== this.sessions.get(thread) || record.groupId !== existing) return "open_failed";
+          if (now.already) return "ok";
+          // Chrome refusing a drag is a refusal, never permission to retry later.
+          id = await chrome.tabs.group({ tabIds: [request.tabId], ...(existing === null
+            ? { createProperties: { windowId: now.tab.windowId } } : { groupId: existing }) });
           if (existing === null) await chrome.tabGroups.update(id, { title: record.title, color, collapsed: false });
           const after = await check(id);
           if (typeof after === "string") return after;
           if (record !== this.sessions.get(thread) || record.groupId !== existing) return "open_failed";
-          // Publish neither group nor tab until Chrome confirms membership and styling.
           record.groupId = id;
           record.color = color;
           if (this.tabs.has(request.tabId)) this.removeTab(request.tabId);
@@ -1282,10 +1303,15 @@ export class ExtensionHost {
           committed = true;
           return "ok";
         } finally {
-          if (!committed) {
-            const current = await chrome.tabs.get(request.tabId).catch(() => undefined);
-            if (current?.windowId === windowId && current.groupId === id) await chrome.tabs.ungroup([request.tabId]);
+          if (!committed && id !== undefined) {
+            const current = await chrome.tabs.get(request.tabId);
+            if (current.groupId === id) {
+              if (current.windowId !== windowId) throw new Error("Tab moved during sharing.");
+              await chrome.tabs.ungroup([request.tabId]);
+              if ((await chrome.tabs.get(request.tabId)).groupId === id) throw new Error("Tab still grouped.");
+            }
           }
+          if (existing !== null && this.unconfirmed.delete(request.tabId)) await this.save();
         }
       }).catch((): ShareErrorCode => "group_edit_failed");
       if (outcome !== "ok") {
