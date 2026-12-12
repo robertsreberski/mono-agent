@@ -23,6 +23,8 @@ const MAX_QUEUED = 5;
 const QUEUE_TTL_MS = 2 * 60_000;
 /** How long a delivered pick may go unconfirmed before the panel says it is unsure. */
 const ACK_TIMEOUT_MS = 10_000;
+// The console holds a waiting pick for ten minutes. Allow its expiry ACK to arrive first.
+const WAIT_TIMEOUT_MS = 10 * 60_000 + ACK_TIMEOUT_MS;
 /** How long a confirmation stays in the bar; the composer's chips are the lasting confirmation. */
 const PICK_STATUS_MS = 2_000;
 const RESULT_MS = 5_000;
@@ -56,11 +58,12 @@ let resultTimer: ReturnType<typeof setTimeout> | undefined;
 interface Delivery {
   readonly pick: PanelPick;
   readonly generation: number;
-  readonly timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout>;
   /** Why the pick went without a screenshot, if it did. */
   readonly omitted: string | undefined;
 }
 const queued: Array<{ readonly pick: PanelPick; readonly at: number }> = [];
+let queueTimer: ReturnType<typeof setTimeout> | undefined;
 const inFlight = new Map<string, Delivery>();
 /** The one pick the user may add again (failed, or unconfirmed when the console reloaded). */
 let retryable: PanelPick | undefined;
@@ -80,6 +83,7 @@ function showStatus(text: string, kind: "done" | "pending" | "error", detail = t
   retryable = retry;
   retryButton.hidden = retry === undefined;
   if (kind === "done") statusTimer = setTimeout(clearStatus, PICK_STATUS_MS);
+  if (retry !== undefined) statusTimer = setTimeout(() => showStatus("Retry expired", "error"), QUEUE_TTL_MS);
 }
 
 function clearStatus(): void {
@@ -177,15 +181,16 @@ function message(pick: PanelPick): { readonly body: Record<string, unknown>; rea
 }
 
 function deliver(pick: PanelPick): void {
-  if (!ready) {
+  if (!ready || context === null) {
     queued.push({ pick, at: Date.now() });
     while (queued.length > MAX_QUEUED) queued.shift();
+    scheduleExpiry();
     showStatus("Console loading…", "pending");
     return;
   }
   const window = frame.contentWindow;
   if (window === null) return;
-  if (!consoleFeatures.has("pick-ack")) {
+  if (!consoleFeatures.has("pick-ack") || !consoleFeatures.has("pick-target")) {
     // An older console attaches to whatever composer it shows, unconfirmed: send only while that is the pick's conversation.
     if (!showsTarget(pick)) {
       showStatus("Not added: the conversation changed", "error", "The pick was made for another conversation than the one the console shows now. Pick again.");
@@ -214,7 +219,10 @@ function uncertain(id: string, why: string): void {
   const delivery = inFlight.get(id);
   if (delivery === undefined) return;
   clearTimeout(delivery.timer);
-  inFlight.delete(id);
+  // Keep listening to this document for a late result. A new document must
+  // never acknowledge an attempt made in the old one.
+  if (delivery.generation !== generation) inFlight.delete(id);
+  else delivery.timer = setTimeout(() => inFlight.delete(id), QUEUE_TTL_MS);
   showStatus("Not sure the pick was added", "error", `${why} Check the message box, or add it again.`, delivery.pick);
 }
 
@@ -223,12 +231,21 @@ function onPickResult(id: string, outcome: string): void {
   if (delivery === undefined || delivery.generation !== generation) return;
   const where = delivery.pick.target.title?.trim() || "its conversation";
   switch (outcome) {
+    case "duplicate": // Earlier peers did not distinguish success from a repeated failure.
+    case "interrupted":
+      uncertain(id, "The console could not confirm the upload.");
+      return;
+    case "adding":
+      clearTimeout(delivery.timer);
+      delivery.timer = setTimeout(() => uncertain(id, "The upload has not finished."), ACK_TIMEOUT_MS);
+      showStatus("Adding…", "pending");
+      return;
     case "waiting":
       clearTimeout(delivery.timer);
+      delivery.timer = setTimeout(() => uncertain(id, "The console stopped reporting the pick."), WAIT_TIMEOUT_MS);
       showStatus(`Waiting for “${where}”`, "pending", `The pick is added when “${where}” is open in this panel again.`);
       return;
     case "attached":
-    case "duplicate":
       clearTimeout(delivery.timer);
       inFlight.delete(id);
       if (delivery.omitted !== undefined) {
@@ -271,7 +288,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     consoleFeatures = new Set(Array.isArray(data.features) ? data.features.filter((item): item is string => typeof item === "string").slice(0, 16) : []);
     for (const [id] of [...inFlight]) uncertain(id, "The console reloaded.");
     setContext(null);
-    if (!consoleFeatures.has("pick-target")) flushQueue();
+    // Even legacy consoles send context *after* ready. Never flush against null.
     return;
   }
   if (data.type === "mono-agent/context") {
@@ -290,7 +307,19 @@ window.addEventListener("message", (event: MessageEvent) => {
   }
 });
 
+function scheduleExpiry(): void {
+  if (queueTimer !== undefined) clearTimeout(queueTimer);
+  const oldest = queued[0];
+  if (oldest === undefined) return;
+  queueTimer = setTimeout(() => {
+    while (queued[0] !== undefined && Date.now() - queued[0].at >= QUEUE_TTL_MS) queued.shift();
+    showStatus("Pick discarded", "error", "The console did not load in time.");
+    scheduleExpiry();
+  }, Math.max(0, oldest.at + QUEUE_TTL_MS - Date.now()));
+}
+
 function flushQueue(): void {
+  if (queueTimer !== undefined) clearTimeout(queueTimer);
   const now = Date.now();
   for (const item of queued.splice(0)) if (now - item.at <= QUEUE_TTL_MS) deliver(item.pick);
 }
@@ -331,6 +360,10 @@ function connect(): void {
     if (port !== next) return;
     switch (message.type) {
       case "worker.pick":
+        if (row.superseded || message.pick.target.consoleGeneration !== generation) {
+          showStatus("Not added: the panel changed", "error");
+          return;
+        }
         deliver(message.pick);
         return;
       case "worker.pick-state":
@@ -423,7 +456,16 @@ document.querySelector("#open-options")!.addEventListener("click", () => void ch
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !(STORAGE_CONSOLE_URL in changes)) return;
-  consoleUrl = normalizeConsoleUrl(changes[STORAGE_CONSOLE_URL]?.newValue) ?? DEFAULT_CONSOLE_URL;
+  const next = normalizeConsoleUrl(changes[STORAGE_CONSOLE_URL]?.newValue) ?? DEFAULT_CONSOLE_URL;
+  if (new URL(next).origin !== consoleOrigin()) {
+    generation += 1;
+    if (queueTimer !== undefined) clearTimeout(queueTimer);
+    queued.length = 0;
+    for (const delivery of inFlight.values()) clearTimeout(delivery.timer);
+    inFlight.clear();
+    clearStatus();
+  }
+  consoleUrl = next;
   load();
 });
 

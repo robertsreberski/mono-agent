@@ -1372,10 +1372,12 @@ messages to those origins only.
   parent chain, neighbours, a page-declared source hint or "not declared",
   text and redacted HTML excerpt) and then `picked-element.png`, through the
   normal upload path. A pick for another conversation waits (at most five, for
-  ten minutes, in memory only); a pick id is taken once per console document.
+  ten minutes, in memory only). Retries reuse the id; each document remembers
+  up to 64 outcomes, so a retry during an upload or after success cannot
+  duplicate it while remembered.
 - `{ type: "mono-agent/pick-result", version: 1, id, outcome }` back to the
-  panel: `attached`, `partial`, `waiting`, `failed`, `expired` or
-  `duplicate`. Push-notification controls are hidden in the panel.
+  panel: `attached`, `partial`, `waiting`, `adding`, `failed`, `expired` or
+  `interrupted`. Only a failed, expired or interrupted pick can start over. Push-notification controls are hidden in the panel.
 
 ### Shared Chrome browser relay
 
