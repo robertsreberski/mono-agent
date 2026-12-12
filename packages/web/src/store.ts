@@ -1756,6 +1756,22 @@ export class WebStore {
     return true;
   }
 
+  /**
+   * Every distinct per-conversation model override for one agent on the
+   * built-in providers whose GPT models can offer a 1M window. Eligibility is
+   * never inferred from the name: these are only the persisted refs whose
+   * live catalog advertisement discovery has to look up again after the
+   * console's in-memory catalog cache was lost.
+   */
+  context1MCandidateRunModels(sourceId: string): readonly string[] {
+    const rows = this.database.prepare(`
+      SELECT DISTINCT run_model FROM threads
+      WHERE source_id = ? AND (run_model GLOB 'openai:gpt-*' OR run_model GLOB 'openai-codex:gpt-*')
+      ORDER BY run_model
+    `).all(sourceId) as unknown as { run_model: string }[];
+    return rows.map((row) => row.run_model);
+  }
+
   /** Console-owned reasons to retain a stopped source, collected once per refresh. */
   retainedStoppedAgentSourceIds(): ReadonlySet<string> {
     const rows = this.database.prepare(`

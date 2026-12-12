@@ -230,6 +230,14 @@ const MODEL_CATALOG_CACHE_CAP = 2_048;
  * with slack for an older or independently implemented operator. */
 const MODEL_CATALOG_RESTORE_PAGE_SIZE = 100;
 const MODEL_CATALOG_RESTORE_PAGE_LIMIT = 5;
+/**
+ * Built-in providers whose GPT models can offer the 1M window. Conversation
+ * overrides on them are revalidated after the catalog cache is lost; every
+ * other provider is left to the picker, exactly as before.
+ */
+const CONTEXT_1M_CATALOG_PROVIDERS = ["openai", "openai-codex"] as const;
+/** A provider whose revalidation failed is retried no sooner than this. */
+const MODEL_CATALOG_RESTORE_RETRY_MS = 60_000;
 const REPLY_ACCESS_TTL_MS = 10 * 60 * 1_000;
 /**
  * How coarsely a reply capability's expiry is quantised.
@@ -592,6 +600,11 @@ interface CatalogModelRecord {
 interface CatalogCacheEntry {
   readonly generation: string;
   readonly models: Map<string, CatalogModelRecord>;
+  /**
+   * Conversation-override revalidation per 1M-capable provider in this
+   * generation: `"done"`, or the time a failed attempt may be retried.
+   */
+  threadModelRestore?: Map<string, "done" | number>;
 }
 
 type PersistedCatalogTarget =
@@ -604,6 +617,22 @@ type PersistedCatalogTarget =
       readonly kind: "bare";
       readonly modelId: string;
     };
+
+/**
+ * The runtime wire makes only the first colon structural: provider ids may
+ * not contain one, while opaque model ids commonly do. Keeping that exact
+ * split also prevents a malformed colon-bearing provider from colliding
+ * with a legitimate provider plus colon-bearing model id.
+ */
+function persistedCatalogTarget(model: string): PersistedCatalogTarget {
+  const separator = model.indexOf(":");
+  return separator > 0 && separator < model.length - 1
+    ? { kind: "canonical", provider: model.slice(0, separator), modelId: model.slice(separator + 1) }
+    : { kind: "bare", modelId: model };
+}
+
+const catalogTargetReference = (target: PersistedCatalogTarget): string =>
+  target.kind === "canonical" ? `${target.provider}:${target.modelId}` : target.modelId;
 
 export class WebService {
   readonly store: WebStore;
@@ -4454,6 +4483,7 @@ export class WebService {
           info.providers,
           signal,
         );
+        await this.restoreThreadModelAdmission(client, agent.source.sourceId, generation, signal);
         const efforts = collectEfforts(info);
         return {
           sourceId: agent.source.sourceId,
@@ -5374,18 +5404,7 @@ export class WebService {
   ): Promise<void> {
     const model = this.store.getAgent(sourceId)?.runSettings.override?.model;
     if (model === undefined || this.modelCatalogCache.get(sourceId)?.models.has(model) === true) return;
-    const separator = model.indexOf(":");
-    // The runtime wire makes only the first colon structural: provider ids may
-    // not contain one, while opaque model ids commonly do. Keeping that exact
-    // split also prevents a malformed colon-bearing provider from colliding
-    // with a legitimate provider plus colon-bearing model id.
-    const target: PersistedCatalogTarget = separator > 0 && separator < model.length - 1
-      ? {
-          kind: "canonical",
-          provider: model.slice(0, separator),
-          modelId: model.slice(separator + 1),
-        }
-      : { kind: "bare", modelId: model };
+    const target = persistedCatalogTarget(model);
     const boundedSignal = AbortSignal.any([signal, AbortSignal.timeout(INFO_TIMEOUT_MS)]);
     try {
       if (target.kind === "canonical") {
@@ -5394,7 +5413,7 @@ export class WebService {
           sourceId,
           generation,
           target.provider,
-          target,
+          [target],
           boundedSignal,
         );
         return;
@@ -5408,14 +5427,14 @@ export class WebService {
         limit: MODEL_CATALOG_RESTORE_PAGE_SIZE,
         signal: boundedSignal,
       });
-      if (this.admitModelPage(sourceId, generation, search, target)) return;
+      if (this.admitModelPage(sourceId, generation, search, [target])) return;
       for (const provider of new Set((providers ?? []).map((entry) => entry.id))) {
         if (await this.restorePersistedModelFromProvider(
           client,
           sourceId,
           generation,
           provider,
-          target,
+          [target],
           boundedSignal,
         )) return;
       }
@@ -5427,12 +5446,71 @@ export class WebService {
     }
   }
 
+  /**
+   * The same revalidation for per-conversation overrides that can carry a 1M
+   * choice. Whether a stored choice may be dispatched -- or changed -- is
+   * judged against the live catalog advertisement, and a restarted console
+   * (or a restarted agent) starts with an empty cache: until some browser
+   * reopened the picker, a conversation on a catalog-only GPT model silently
+   * ran on the standard window and its choice could not be edited.
+   *
+   * Only the two built-in 1M providers are walked, each with the existing
+   * bounded page window, admitting exact persisted refs and nothing else.
+   * Every such ref is a target, however old. Each provider succeeds or fails
+   * on its own; a failed one is retried after a delay rather than on every
+   * refresh, and a ref its live catalog no longer serves stays unadmitted.
+   */
+  private async restoreThreadModelAdmission(
+    client: OperatorClient,
+    sourceId: string,
+    generation: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const entry = this.modelCatalogCache.get(sourceId);
+    if (entry === undefined || entry.generation !== generation) return;
+    const restore = entry.threadModelRestore ??= new Map();
+    const now = this.currentDate().getTime();
+    const due = CONTEXT_1M_CATALOG_PROVIDERS.filter((provider) => {
+      const state = restore.get(provider);
+      return state === undefined || (state !== "done" && state <= now);
+    });
+    if (due.length === 0) return;
+    // The persisted web default has its own revalidation just above.
+    const webDefault = this.store.getAgent(sourceId)?.runSettings.override?.model;
+    const targets = this.store.context1MCandidateRunModels(sourceId)
+      .filter((model) => model !== webDefault && !entry.models.has(model))
+      .map(persistedCatalogTarget);
+    for (const provider of due) {
+      const providerTargets = targets.filter((target) => target.kind === "canonical" && target.provider === provider);
+      try {
+        if (providerTargets.length > 0) {
+          await this.restorePersistedModelFromProvider(
+            client,
+            sourceId,
+            generation,
+            provider,
+            providerTargets,
+            AbortSignal.any([signal, AbortSignal.timeout(INFO_TIMEOUT_MS)]),
+          );
+        }
+        if (this.modelCatalogCache.get(sourceId) === entry) restore.set(provider, "done");
+      } catch (error) {
+        if (this.modelCatalogCache.get(sourceId) === entry) restore.set(provider, now + MODEL_CATALOG_RESTORE_RETRY_MS);
+        this.options.logger?.debug?.("Conversation model overrides could not be revalidated.", {
+          sourceId,
+          provider,
+          error: errorMessage(error),
+        });
+      }
+    }
+  }
+
   private async restorePersistedModelFromProvider(
     client: OperatorClient,
     sourceId: string,
     generation: string,
     provider: string,
-    target: PersistedCatalogTarget,
+    targets: readonly PersistedCatalogTarget[],
     signal: AbortSignal,
   ): Promise<boolean> {
     let cursor: string | undefined;
@@ -5446,7 +5524,8 @@ export class WebService {
         signal,
       });
       if (this.modelCatalogCache.get(sourceId)?.generation !== generation) return false;
-      if (this.admitModelPage(sourceId, generation, page, target)) return true;
+      if (this.admitModelPage(sourceId, generation, page, targets)
+        && targets.every((target) => this.modelCatalogCache.get(sourceId)?.models.has(catalogTargetReference(target)) === true)) return true;
       const nextCursor = page.truncated ? page.nextCursor : undefined;
       if (nextCursor === undefined || nextCursor.length === 0 || seenCursors.has(nextCursor)) return false;
       seenCursors.add(nextCursor);
@@ -5459,8 +5538,13 @@ export class WebService {
     sourceId: string,
     generation: string | undefined,
     page: WebModelPage,
-    exactTarget?: PersistedCatalogTarget,
+    exactTargets?: readonly PersistedCatalogTarget[],
   ): boolean {
+    // Exact persisted refs only, by set membership.
+    // Keyed by the exact (provider, id) pair: a colon-bearing provider must
+    // never collide with a provider plus a colon-bearing model id.
+    const exactCanonical = new Set(exactTargets?.flatMap((target) => target.kind === "canonical" ? [JSON.stringify([target.provider, target.modelId])] : []));
+    const exactBare = new Set(exactTargets?.flatMap((target) => target.kind === "bare" ? [target.modelId] : []));
     const refs = page.models.flatMap((model) => {
       const record: CatalogModelRecord = {
         source: "page",
@@ -5472,9 +5556,8 @@ export class WebService {
       // turn is judged against metadata the page did advertise but under a
       // name nothing ever asks for.
       const reference = model.provider ? `${model.provider}:${model.id}` : model.id;
-      if (exactTarget?.kind === "canonical"
-        && (model.provider !== exactTarget.provider || model.id !== exactTarget.modelId)) return [];
-      if (exactTarget?.kind === "bare" && model.id !== exactTarget.modelId) return [];
+      if (exactTargets !== undefined && !exactCanonical.has(JSON.stringify([model.provider, model.id]))
+        && !exactBare.has(model.id)) return [];
       const entries: (readonly [string, CatalogModelRecord])[] = [[model.id, record]];
       if (reference !== model.id) entries.push([reference, record]);
       return entries;

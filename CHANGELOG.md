@@ -221,6 +221,17 @@
   Rolling back to an older version needs a pre-upgrade `state.sqlite` backup
   (schema 47).
 
+- Fix switching an existing web conversation between the standard and 1M
+  context window. A quick Standard → 1M → Standard choice no longer snaps back
+  while the earlier write answers, and a refused write falls back to what the
+  console actually holds. A conversation on a catalog-only OpenAI or Codex GPT
+  model keeps its 1M choice, and can change it, after the console or agent
+  restarts without reopening the model picker. The conversation's model
+  control shows a compact **1M** badge for the next reply, and the context
+  meter no longer presents a measurement taken on the other window as current:
+  it reads **Last measured** until the next reply reports, and a 1M run capped
+  below 1M says which window it got.
+
 ## 0.30.1 — Update blockers, listener settings and safer updates (2026-12-11)
 
 - Refine the web console's question card. Choices are calmer selectable tiles

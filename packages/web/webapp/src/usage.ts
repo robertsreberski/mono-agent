@@ -25,7 +25,12 @@ export interface ConsoleTokenUsage {
 export interface ConsoleContextUsage extends ConsoleTokenUsage {
   readonly total: number;
   readonly contextWindow?: number;
+  /** The measured request ran with the 1M selection; its window may still be capped. */
+  readonly context1M?: boolean;
 }
+
+/** Pi's opt-in long-context window; a measurement at or above it ran on 1M. */
+export const CONTEXT_1M_TOKENS = 1_000_000;
 
 export type ConsoleContextStatus =
   | "current"
@@ -41,6 +46,8 @@ export interface ConsoleContextProjection {
   readonly reason?: string;
   /** Structured rendering facts; wording never has to be parsed from reason. */
   readonly nextModel?: string;
+  /** Same model, different context-window selection for the next turn. */
+  readonly nextContext1M?: boolean;
   readonly lastTurnFailed?: boolean;
   readonly noContextRuntime?: "claude";
   readonly compaction?: { readonly tokensBefore?: number; readonly tokensAfter?: number; readonly tokenCountsExact?: boolean; readonly running: boolean };
@@ -52,6 +59,12 @@ export interface ConsoleUsage {
 
 export interface ConsoleUsageOptions {
   readonly selectedModel?: string;
+  /**
+   * The next turn's context-window selection, when the selected model offers
+   * one. A selection is intent, never a measurement: it only decides whether
+   * the latest measurement still describes what the next turn will run on.
+   */
+  readonly selectedContext1M?: boolean;
 }
 
 /**
@@ -136,6 +149,7 @@ const contextUsage = (data: unknown): ConsoleContextUsage | undefined => {
   const total = usage?.total ?? numericValue(contextRecords, ["used"]);
   const contextWindow = usage?.contextWindow ?? numericValue(contextRecords, ["window"]);
   if (total === undefined || total < 0) return undefined;
+  const context1M = [...dataLayers(data)].reverse().find((layer) => typeof layer.context1M === "boolean")?.context1M;
   return {
     total,
     ...(usage?.input === undefined ? {} : { input: usage.input }),
@@ -146,8 +160,16 @@ const contextUsage = (data: unknown): ConsoleContextUsage | undefined => {
     ...(usage?.model === undefined ? {} : { model: usage.model }),
     ...(usage?.cacheHitRatio === undefined ? {} : { cacheHitRatio: usage.cacheHitRatio }),
     ...(contextWindow === undefined ? {} : { contextWindow }),
+    ...(context1M === true ? { context1M: true } : {}),
   };
 };
+
+/**
+ * Whether a measurement ran on the 1M selection. Older agents did not label
+ * it, but their uncapped 1M runs still report the 1M window.
+ */
+const measuredOn1M = (usage: ConsoleContextUsage): boolean =>
+  usage.context1M === true || (usage.contextWindow ?? 0) >= CONTEXT_1M_TOKENS;
 
 const occursAfter = (candidate: OrderedObservation, reference: OrderedObservation): boolean => {
   if (
@@ -169,6 +191,7 @@ const latestObservation = <T extends OrderedObservation>(values: readonly T[]): 
 const contextProjection = (
   detail: ThreadDetail,
   selectedModel: string | undefined,
+  selectedContext1M: boolean | undefined,
 ): ConsoleContextProjection => {
   const contexts: ContextObservation[] = [];
   const compactions: CompactionObservation[] = [];
@@ -219,6 +242,12 @@ const contextProjection = (
   const latestInvalidation = latestObservation(compactions);
   const invalidated = latestInvalidation !== undefined &&
     (latestExact === undefined || occursAfter(latestInvalidation, latestExact));
+  const nextModel = selectedModel?.trim() || undefined;
+  // A changed window on the SAME model: the measured denominator is not the
+  // one the next turn will run against. A model change is reported instead.
+  const windowChanged = latestExact !== undefined && selectedContext1M !== undefined
+    && (nextModel === undefined || latestExact.usage.model === nextModel)
+    && measuredOn1M(latestExact.usage) !== selectedContext1M;
 
   if (invalidated && latestInvalidation !== undefined) {
     const after = latestInvalidation.tokensAfter;
@@ -227,8 +256,9 @@ const contextProjection = (
       ...(latestInvalidation.status === "running" && latestExact !== undefined ? { usage: latestExact.usage }
         : after === undefined || after < 0 ? {} : { usage: {
           total: after,
-          ...(latestExact?.usage.contextWindow === undefined ? {} : { contextWindow: latestExact.usage.contextWindow }),
+          ...(latestExact?.usage.contextWindow === undefined || windowChanged ? {} : { contextWindow: latestExact.usage.contextWindow }),
         } }),
+      ...(windowChanged ? { nextContext1M: selectedContext1M } : {}),
       compaction: {
         running: latestInvalidation.status === "running",
         ...(latestInvalidation.tokensBefore === undefined ? {} : { tokensBefore: latestInvalidation.tokensBefore }),
@@ -259,20 +289,23 @@ const contextProjection = (
 
   if (latestExact !== undefined) {
     const measuredModel = latestExact.usage.model;
-    const nextModel = selectedModel?.trim() || undefined;
     const modelMismatch = nextModel !== undefined && measuredModel !== nextModel;
     const failedTurn = runStatus === "failed" || runStatus === "cancelled" || runStatus === "interrupted";
-    if (failedTurn || modelMismatch) {
+    if (failedTurn || modelMismatch || windowChanged) {
       return {
         status: "last_measured",
         usage: latestExact.usage,
         ...(measuredModel === undefined ? {} : { measuredModel }),
-        ...(modelMismatch ? { nextModel } : { lastTurnFailed: true }),
+        ...(modelMismatch ? { nextModel } : windowChanged ? { nextContext1M: selectedContext1M } : { lastTurnFailed: true }),
         reason: modelMismatch
           ? measuredModel === undefined
             ? `The exact measurement did not identify its model; the next turn is set to ${nextModel}.`
             : `This measurement belongs to ${measuredModel}; the next turn is set to ${nextModel}.`
-          : "The latest turn did not complete, so this is the last successful provider measurement.",
+          : windowChanged
+            ? selectedContext1M
+              ? "This measurement used the standard context window; the next turn requests 1M."
+              : "This measurement used the 1M context window; the next turn uses the standard window."
+            : "The latest turn did not complete, so this is the last successful provider measurement.",
       };
     }
     return {
@@ -282,7 +315,6 @@ const contextProjection = (
     };
   }
 
-  const nextModel = selectedModel?.trim();
   return {
     status: "unavailable",
     ...(nextModel?.startsWith("claude:") ? { noContextRuntime: "claude" as const } : {}),
@@ -298,7 +330,7 @@ export const conversationConsoleUsage = (
 ): ConsoleUsage | null => {
   if (detail === null) return null;
 
-  return { context: contextProjection(detail, options.selectedModel) };
+  return { context: contextProjection(detail, options.selectedModel, options.selectedContext1M) };
 };
 
 function partialCost(slice: WebUsageSlice): WebUsageSlice {
