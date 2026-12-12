@@ -60,10 +60,53 @@ describe("relay connection", () => {
   it("says hello with protocol 1 and the extension version, then answers session.open", async () => {
     await boot();
     expect(socket.url).toBe("ws://localhost:5050/api/v1/browser/extension");
-    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus"] } }]);
+    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus", "probe"] } }]);
     socket.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example plans" } });
     await settle();
     expect(socket.frames("session.opened")).toEqual([{ type: "session.opened", session: THREAD }]);
+  });
+
+  it("answers the console's connection test from chrome.permissions alone, opening no tab and attaching nothing", async () => {
+    await boot();
+    socket.receive({ type: "probe", requestId: "probe-1" });
+    await settle();
+    expect(socket.frames("probe.result")).toEqual([{
+      type: "probe.result", requestId: "probe-1",
+      permissions: ["alarms", "debugger", "scripting", "sidePanel", "storage", "tabGroups", "tabs"], hostAccess: "all",
+    }]);
+    // The user limited the extension's site access in Chrome.
+    fake.granted.origins.splice(0, 1, "https://shop.example/*");
+    socket.receive({ type: "probe", requestId: "probe-2" });
+    await settle();
+    expect(socket.frames("probe.result").at(-1)).toMatchObject({ requestId: "probe-2", hostAccess: "some" });
+    fake.granted.origins.length = 0;
+    socket.receive({ type: "probe", requestId: "probe-3" });
+    await settle();
+    expect(socket.frames("probe.result").at(-1)).toMatchObject({ requestId: "probe-3", hostAccess: "none" });
+    expect(fake.tabs.size).toBe(0);
+    expect(fake.attached.size).toBe(0);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("says it does not know, rather than reporting grants missing, when Chrome's permissions API fails", async () => {
+    await boot();
+    const permissions = fake.chrome.permissions as { getAll: () => Promise<unknown>; contains: (query: unknown) => Promise<boolean> };
+    const { getAll, contains } = permissions;
+    permissions.getAll = async () => { throw new Error("permissions unavailable"); };
+    socket.receive({ type: "probe", requestId: "probe-fail-1" });
+    await settle();
+    // Site access is still read from contains(); the permission list is unknown.
+    expect(socket.frames("probe.result").at(-1)).toEqual({ type: "probe.result", requestId: "probe-fail-1", permissions: null, hostAccess: "all" });
+    permissions.contains = async () => { throw new Error("permissions unavailable"); };
+    socket.receive({ type: "probe", requestId: "probe-fail-2" });
+    await settle();
+    expect(socket.frames("probe.result").at(-1)).toEqual({ type: "probe.result", requestId: "probe-fail-2", permissions: null, hostAccess: "unknown" });
+    permissions.getAll = getAll;
+    socket.receive({ type: "probe", requestId: "probe-fail-3" });
+    await settle();
+    expect(socket.frames("probe.result").at(-1)).toMatchObject({ requestId: "probe-fail-3", hostAccess: "unknown" });
+    expect((socket.frames("probe.result").at(-1) as { permissions: string[] }).permissions).toContain("tabs");
+    permissions.contains = contains;
   });
 
   it("connects to the console URL from the options page and reconnects when it changes", async () => {

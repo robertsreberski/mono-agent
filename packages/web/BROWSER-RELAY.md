@@ -39,7 +39,7 @@ Extension to relay:
 
 | Frame | Meaning |
 | --- | --- |
-| `{ type: "hello", protocol: 1, extension: { version, platform?, features? } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. `platform` is `chrome.runtime.getPlatformInfo().os` when it is `mac`, `win`, `linux` or `cros` (the console shows "Chrome on Mac"); `features` lists optional abilities (`focus`). Unknown platforms and features are ignored. |
+| `{ type: "hello", protocol: 1, extension: { version, platform?, features? } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. `platform` is `chrome.runtime.getPlatformInfo().os` when it is `mac`, `win`, `linux` or `cros` (the console shows "Chrome on Mac"); `features` lists optional abilities (`focus`, `probe`). Unknown platforms and features are ignored. A hello refused for its protocol is remembered for the status (`refused`) until a compatible extension connects. |
 | `{ type: "ping" }` | Keep-alive; answered with `pong`. |
 | `{ type: "session.opened", session }` | Answer to `session.open`: the session accepts CDP. |
 | `{ type: "session.error", session, error: { message } }` | The session cannot be hosted. Waiting agent commands fail with the message. |
@@ -47,6 +47,7 @@ Extension to relay:
 | `{ type: "cdp", session, message }` | A CDP response or event for that session. |
 | `{ type: "takeover", session, targetId, active }` | The user is driving the tab (`active: true`, repeated while input continues) or handed it back (`active: false`). |
 | `{ type: "handoff.resolve", session, handoffId, outcome }` | The user answered a `handoff` banner: `outcome` is `done` or `cancelled`. |
+| `{ type: "probe.result", requestId, permissions, hostAccess }` | Answer to `probe` (feature `probe`): the API permissions Chrome granted (`chrome.permissions.getAll()`, at most 32 names; `null` when that call failed) and `hostAccess`: `all` when `<all_urls>` is granted, `some` when only some sites are, `none` when none are, `unknown` when Chrome failed to say. A failure is never reported as a missing grant. Read without opening a tab or attaching a debugger. |
 | `{ type: "focus.result", session, requestId, ok, active?, windowFocused?, error? }` | Answer to `focus` (feature `focus`): `ok` when the tab is in the session's group and was activated; `active` and `windowFocused` are what Chrome reports right after. `error.code` is `tab_not_found` or `focus_failed`. |
 
 Relay to extension:
@@ -61,6 +62,7 @@ Relay to extension:
 | `{ type: "handoff", session, handoffId, reason, targetId?, expiresAt }` | An agent needs the user (BrowserHandoff): show a banner with `reason` and Done / Cancel, on `targetId` when given (activate that tab), until `expiresAt`. Re-sent for every waiting request when the extension reconnects. |
 | `{ type: "handoff.ended", session, handoffId, outcome }` | Remove the banner: answered here or in the console (`done`, `cancelled`), `timeout`, or `ended` (its turn ended or the agent stopped waiting). |
 | `{ type: "session.ended", session, reason }` | The conversation was archived or deleted (`reason`): grey its group, keep the tabs, release their debuggers and forget the group (D2). Sent once per conversation; one that ended while the extension was away is reported on its next connection. |
+| `{ type: "probe", requestId }` | Sent only to an extension that announced `probe`, when the user presses **Test connection** in Settings (`POST /api/v1/browser/test`, exact Origin). Belongs to no conversation. The relay waits 3 s, runs one at a time, and discards an answer from a connection that was replaced or lost meanwhile (409 `browser_extension_reconnected`). |
 | `{ type: "focus", session, requestId, targetId }` | Sent only to an extension that announced `focus`: the user asked the console to show exactly this tab. Activate it and focus its window if it is in the session's group now; answer with `focus.result`. |
 | `{ type: "error", error: { code, message } }` | Sent before the relay closes the socket for a protocol violation. |
 
@@ -260,11 +262,17 @@ existing, unarchived, ordinary web conversation (404 otherwise). Answers carry
 ```json
 {
   "connected": true,
-  "extension": { "version": "0.1.0", "protocol": 1, "connectedAt": "2030-01-02T12:00:00.000Z", "platform": "mac", "features": ["focus"] },
+  "extension": { "version": "0.1.0", "protocol": 1, "connectedAt": "2030-01-02T12:00:00.000Z", "platform": "mac", "features": ["focus", "probe"] },
   "groups": [{ "threadId": "thread-example", "tabCount": 2, "sharedTabCount": 1, "agentConnected": true, "driver": "agent" }],
   "handoffs": [{ "handoffId": "handoff-example", "threadId": "thread-example", "reason": "Sign in to the example site, then press Done.", "expiresAt": "2030-01-02T12:10:00.000Z" }]
 }
 ```
+
+Two optional fields help set-up say what to do. `refused` is
+`{ version, protocol, at }` of the last extension refused for speaking another
+protocol, until a compatible one connects. `replacedAt` lists when recent
+connections (at most five) replaced the one before them; several within a
+minute mean two Chrome profiles, or two copies of the extension, taking turns.
 
 The status carries no tab titles or addresses. The console shows it as a chip in the conversation header: off, on, agent
 driving, you driving, or "Chrome needs you" with Done and Cancel. It shows no

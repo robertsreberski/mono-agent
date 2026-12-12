@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "./api";
 
@@ -54,12 +54,29 @@ function isStatus(value: unknown): value is WebBrowserStatus {
     && Array.isArray(status.groups) && Array.isArray(status.handoffs);
 }
 
-/** The relay's status: read once, then followed through the console's event stream. */
-export function useSharedChromeStatus(): { readonly status: WebBrowserStatus | null; readonly seen: boolean; readonly apply: (status: WebBrowserStatus) => void } {
+/**
+ * The relay's status: read once, then followed through the console's event
+ * stream. `failed` says the first read failed and nothing was pushed since;
+ * `retry` reads again. The header ignores both: a status the console cannot
+ * give only hides its chip.
+ */
+export function useSharedChromeStatus(): {
+  readonly status: WebBrowserStatus | null;
+  readonly seen: boolean;
+  readonly failed: boolean;
+  readonly apply: (status: WebBrowserStatus) => void;
+  readonly retry: () => void;
+} {
   const [status, setStatus] = useState<WebBrowserStatus | null>(null);
   const [seen, setSeen] = useState(readSeen);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  // A pushed change is newer than any read still in flight: a read that
+  // answers after one (Chrome reconnected meanwhile) is dropped.
+  const pushed = useRef(false);
   const apply = (next: WebBrowserStatus): void => {
     setStatus(next);
+    setFailed(false);
     if (next.connected) {
       rememberSeen();
       setSeen(true);
@@ -67,19 +84,28 @@ export function useSharedChromeStatus(): { readonly status: WebBrowserStatus | n
   };
   useEffect(() => {
     const controller = new AbortController();
-    // A status the console cannot give (an older server, a failed read) only hides the chip; it never breaks the header.
     void Promise.resolve().then(() => api.browserStatus(controller.signal))
-      .then((next) => { if (isStatus(next)) apply(next); })
-      .catch(() => undefined);
+      .then((next) => {
+        if (pushed.current || controller.signal.aborted) return;
+        if (isStatus(next)) apply(next);
+        else setFailed(true);
+      })
+      .catch(() => { if (!pushed.current && !controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [attempt]);
+  useEffect(() => {
     const onChanged = (event: Event): void => {
       const detail = (event as CustomEvent<unknown>).detail;
-      if (isStatus(detail)) apply(detail);
+      if (!isStatus(detail)) return;
+      pushed.current = true;
+      apply(detail);
     };
     window.addEventListener(BROWSER_CHANGED_EVENT, onChanged);
-    return () => {
-      controller.abort();
-      window.removeEventListener(BROWSER_CHANGED_EVENT, onChanged);
-    };
+    return () => window.removeEventListener(BROWSER_CHANGED_EVENT, onChanged);
   }, []);
-  return { status, seen, apply };
+  const retry = useCallback(() => {
+    setFailed(false);
+    setAttempt((value) => value + 1);
+  }, []);
+  return { status, seen, failed, apply, retry };
 }

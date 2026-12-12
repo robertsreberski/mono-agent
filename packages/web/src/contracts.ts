@@ -1295,8 +1295,39 @@ export interface WebBrowserExtensionPackage {
   readonly available: boolean;
   /** The build's manifest version; `null` without a build. */
   readonly version: string | null;
-  /** The build's folder on the console's computer, for Chrome's "Load unpacked"; `null` without a build. */
+  /**
+   * The build's folder on the console's computer, for Chrome's "Load
+   * unpacked"; `null` without a build, and for a viewer on another device
+   * (a folder path is no use there and stays on this computer).
+   */
   readonly directory: string | null;
+  /** The API permissions the build's manifest asks for (`[]` without a build). */
+  readonly permissions: readonly string[];
+  /** The host permissions the build's manifest asks for (`[]` without a build). */
+  readonly hostPermissions: readonly string[];
+  /**
+   * The request came from this computer (a loopback peer naming a loopback
+   * host): the only place Chrome can connect from, so the only place set-up
+   * is offered. Other devices see the connection status only.
+   */
+  readonly local: boolean;
+  /**
+   * The address Chrome on the console's computer reaches this console at
+   * (`http://localhost:<port>`), to enter in the extension's options and to
+   * open set-up there; `null` when the console does not listen on that
+   * computer's loopback address. Never a path.
+   */
+  readonly consoleUrl: string | null;
+  /** The address the extension uses until it is told another. */
+  readonly defaultConsoleUrl: string;
+  /** The console computer's operating system, for this-computer viewers only (`null` otherwise or when unknown). */
+  readonly hostPlatform: "mac" | "win" | "linux" | null;
+  /**
+   * The optional abilities this console's copy announces when it connects
+   * (`focus`, `probe`; `[]` without a build). A connected extension missing
+   * one is an older copy even when its version number matches.
+   */
+  readonly features: readonly string[];
 }
 
 /** The operating system the connected Chrome runs on. */
@@ -1317,6 +1348,37 @@ export interface WebBrowserStatus {
   readonly groups: readonly WebBrowserGroupStatus[];
   /** Requests waiting for the user; the console can answer them even while Chrome is away. */
   readonly handoffs: readonly WebBrowserHandoff[];
+  /**
+   * The last extension refused for speaking another protocol, until one
+   * that speaks this console's protocol connects. Absent otherwise.
+   */
+  readonly refused?: { readonly version: string; readonly protocol: number; readonly at: string };
+  /**
+   * When recent connections replaced the one before them (at most five,
+   * oldest first): several within a minute mean two Chrome profiles, or two
+   * copies of the extension, take turns. Absent when there were none.
+   */
+  readonly replacedAt?: readonly string[];
+}
+
+/**
+ * `POST /api/v1/browser/test`: one round trip to the connected extension,
+ * started by the user. Opens no tab and attaches no debugger.
+ */
+export interface WebBrowserTestResult {
+  /** The connection that answered (its `connectedAt` matches `WebBrowserStatus.extension`). */
+  readonly extension: {
+    readonly version: string;
+    readonly protocol: number;
+    readonly connectedAt: string;
+    readonly platform?: WebBrowserPlatform;
+    readonly features: readonly string[];
+  };
+  readonly roundTripMs: number;
+  /** The API permissions Chrome has granted the extension; `null` when Chrome's permissions API failed to answer. */
+  readonly permissions: readonly string[] | null;
+  /** All sites, only some (the user limited site access in Chrome), none, or `unknown` when Chrome failed to say. */
+  readonly hostAccess: "all" | "some" | "none" | "unknown";
 }
 
 /** One tab of a conversation's group, as the owner's console shows it. */

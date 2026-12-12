@@ -123,6 +123,7 @@ function acceptExtension(relay: BrowserRelay, ws: WebSocket): void {
       }
       clearTimeout(helloTimer);
       if (frame.protocol !== BROWSER_RELAY_PROTOCOL) {
+        relay.noteRefusedHello(frame.extension, frame.protocol);
         fail(CLOSE_PROTOCOL_VERSION, "protocol_unsupported", `This console speaks mono-agent for Chrome protocol ${String(BROWSER_RELAY_PROTOCOL)}; update the extension or the console.`);
         return;
       }
@@ -177,6 +178,15 @@ function pathOf(req: IncomingMessage): string {
   const url = req.url ?? "";
   const query = url.indexOf("?");
   return query === -1 ? url : url.slice(0, query);
+}
+
+/**
+ * The request comes from this computer by its loopback address: a loopback
+ * peer naming a loopback Host, the same rule the extension's upgrade uses. A
+ * proxy on this computer serving another device names that device's host.
+ */
+export function isLoopbackRequest(req: IncomingMessage): boolean {
+  return loopbackPeer(req) && loopbackHost(req.headers.host);
 }
 
 function loopbackPeer(req: IncomingMessage): boolean {

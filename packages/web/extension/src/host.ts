@@ -1,7 +1,7 @@
 import { RelayConnection } from "./connection.js";
 import { cropBox } from "./pick-dom.js";
 import {
-  AGENT_ACTIVE_MS, DEBUGGER_IDLE_MS, DEFAULT_CONSOLE_URL, firstFreeColor, isGroupColor,
+  AGENT_ACTIVE_MS, BROWSER_EXTENSION_FEATURES, DEBUGGER_IDLE_MS, DEFAULT_CONSOLE_URL, firstFreeColor, isGroupColor,
   normalizeConsoleUrl, STORAGE_CONSOLE_URL,
   type BrowserGroupColor, type CdpMessage, type ConnectionState, type ContentHello, type ContentToWorker,
   type OverlayState, type PanelPick, type PanelToWorker, type PickState, type RelayFrame, type WorkerToContent, type WorkerToPanel,
@@ -121,7 +121,7 @@ export class ExtensionHost {
       consoleUrl: () => this.consoleUrl(),
       version: options.version,
       platform: async () => typeof chrome.runtime.getPlatformInfo === "function" ? (await chrome.runtime.getPlatformInfo()).os : undefined,
-      features: ["focus"],
+      features: [...BROWSER_EXTENSION_FEATURES],
       onFrame: (frame) => void this.ready.then(() => this.onFrame(frame)),
       onWelcome: () => void this.ready.then(() => this.onWelcome()),
       onLost: () => void this.ready.then(() => this.onLost()),
@@ -250,6 +250,9 @@ export class ExtensionHost {
         return;
       case "focus":
         void this.onFocus(frame.session, frame.requestId, frame.targetId);
+        return;
+      case "probe":
+        void this.onProbe(frame.requestId);
         return;
       default:
     }
@@ -714,6 +717,22 @@ export class ExtensionHost {
     } catch {
       answer({ ok: false, error: { code: "focus_failed" } });
     }
+  }
+
+  /**
+   * The console's connection test: what Chrome has granted this extension,
+   * read from `chrome.permissions`. Opens no tab and attaches no debugger.
+   * When Chrome's API fails, the answer says it does not know (`null`,
+   * `unknown`) rather than reporting permissions or site access as missing.
+   */
+  private async onProbe(requestId: string): Promise<void> {
+    const granted = await chrome.permissions.getAll().then((value) => value, () => undefined);
+    const all = await chrome.permissions.contains({ origins: ["<all_urls>"] }).then((value) => value, () => undefined);
+    const permissions = granted === undefined ? null
+      : (granted.permissions ?? []).filter((item) => /^[A-Za-z][A-Za-z0-9._-]{0,63}$/u.test(item)).slice(0, 32);
+    const hostAccess = all === true ? "all" : all === undefined || granted === undefined ? "unknown"
+      : (granted.origins ?? []).length > 0 ? "some" : "none";
+    this.connection.send({ type: "probe.result", requestId, permissions, hostAccess });
   }
 
   // ---- overlay, take-over, handoff -------------------------------------------

@@ -34,8 +34,8 @@ export class FakeExtension {
 
   constructor(private readonly toRelay: (frame: ExtensionFrame) => void) {}
 
-  hello(protocol = 1): void {
-    this.toRelay({ type: "hello", protocol, extension: { version: "0.0.0-test" } });
+  hello(protocol = 1, features?: readonly ("focus" | "probe")[]): void {
+    this.toRelay({ type: "hello", protocol, extension: { version: "0.0.0-test", ...(features === undefined ? {} : { platform: "mac" as const, features }) } });
   }
 
   /** Called with every frame the relay sends; answers asynchronously like a real socket. */
@@ -104,6 +104,9 @@ export class FakeExtension {
       return;
     }
     if (frame.type === "cdp" && !this.holdCommands) this.command(frame.session, frame.message);
+    if (frame.type === "probe" && this.probeAnswer !== undefined) {
+      this.toRelay({ type: "probe.result", requestId: frame.requestId, ...this.probeAnswer });
+    }
     if (frame.type === "focus") {
       const tab = this.sessions.get(frame.session)?.tabs.get(frame.targetId);
       this.toRelay(tab === undefined
@@ -114,6 +117,8 @@ export class FakeExtension {
 
   /** What the fake reports for the window after a focus request. */
   windowFocused = true;
+  /** The fake's answer to the connection test; `undefined` leaves it unanswered. */
+  probeAnswer: { permissions: string[] | null; hostAccess: "all" | "some" | "none" | "unknown" } | undefined = { permissions: ["tabs", "debugger"], hostAccess: "all" };
 
   private command(session: string, message: CdpMessage): void {
     const state = this.sessionState(session);
