@@ -25,6 +25,8 @@ const preciseIdentity = (stat: BigIntStats) =>
 
 export interface SettingsFolderManifest {
   readonly evidence: string;
+  /** Internal resolved identity of a verified, present folder. */
+  readonly canonical?: string;
   readonly files: readonly { readonly name: string; readonly bytes: Buffer }[];
   readonly missing?: true;
   readonly refusal?: UnsafeSettingsFolder;
@@ -350,7 +352,7 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
       // number. It remains load-bearing in the same-access publication fence.
       const evidence = JSON.stringify([path, explicit, chain.map(({ path, version, target }) => [path, stableVersion(version), target]),
         listed.skipped, listed.skippedDigest, members.map(({ name, version }) => [name, stableVersion(version), digests.get(name)])]);
-      return { evidence, files, assertCurrent };
+      return { evidence, canonical: first.current, files, assertCurrent };
     } catch (error) {
       const refusal = error instanceof UnsafeSettingsFolder ? error : !checkingBinding ? new UnsafeSettingsFolder()
         : isMissing(error) ? new UnavailableSettingsFolderBinding("The explicitly bound Markdown folder is missing. Create it or remove the dir binding.")

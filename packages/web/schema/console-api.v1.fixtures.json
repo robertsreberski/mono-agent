@@ -2036,6 +2036,7 @@
               },
               "shell": {
                 "source": "environment",
+                "environment": "MONO_AGENT_CRON_DIR",
                 "state": "found",
                 "count": 1
               }

@@ -216,7 +216,7 @@ export const FIXTURES = [
     version: 2, process: settingsProcess, group: "trigger-folders", revision: settingsRevision,
     fields: [
       { id: "cron.dir", saved: { state: "value", value: "automation/grove" }, folderBinding: {
-        managed: { source: "config", state: "found", count: 2 }, shell: { source: "environment", state: "found", count: 1 },
+        managed: { source: "config", state: "found", count: 2 }, shell: { source: "environment", environment: "MONO_AGENT_CRON_DIR", state: "found", count: 1 },
       } },
       { id: "webhook.dir", saved: { state: "unset" }, folderBinding: { managed: { source: "default", state: "missing" } } },
     ], undo: "requires-v2-review", knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [],

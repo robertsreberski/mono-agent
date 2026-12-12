@@ -18,7 +18,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((cwd) => rm(cwd, { force: true, recursive: true })));
 });
 const job = (expression = "0 9 * * 1", extra = "") => `---\nexpression: '${expression}'\n${extra}---\nFictional Harbor prompt.\n`;
-const endpoint = (path: string) => `---\npath: ${path}\n---\nFictional Grove prompt.\n`;
+const endpoint = (path: string, extra = "") => `---\npath: ${path}\n${extra}---\nFictional Grove prompt.\n`;
 const groups = ["trigger-folders", "cron", "webhook-endpoints"] as const;
 async function fixture(options: { json?: SettingsJson; live?: Record<string, string>; saved?: Record<string, string> | null; publish?: () => Promise<void> } = {}) {
   const cwd = trustedTestScratch(".settings-folders-"); roots.push(cwd);
@@ -73,7 +73,7 @@ it("keeps the previous config spelling when a managed environment wins, and name
   const f = await fixture({ json: { cron: { dir: "harbor" } }, saved: { MONO_AGENT_CRON_DIR: "grove" }, live: { MONO_AGENT_CRON_DIR: "shell" } });
   for (const path of ["harbor", "grove", "shell"]) await f.folder(path);
   expect((await f.read()).fields[0]).toMatchObject({ saved: { value: "harbor" }, unavailable: { code: "environment" }, folderBinding: {
-    managed: { source: "environment", count: 0 }, shell: { source: "environment", count: 0 },
+    managed: { source: "environment", environment: "MONO_AGENT_CRON_DIR", count: 0 }, shell: { source: "environment", environment: "MONO_AGENT_CRON_DIR", count: 0 },
   } });
   expect((await f.review([clearCron])).issues).toEqual([{ code: "environment", field: "cron.dir" }]);
   const h = await fixture({ live: { MONO_AGENT_CRON_DIR: "shell" } });
@@ -265,4 +265,72 @@ it("refuses an absolute spelling or parent escape even when it resolves back ins
     expect((await f.review([cron(path)])).issues).toEqual([issue("cron.dir", "unsafe-folder")]);
   }
   expect((await f.review([cron("grove/../grove")])).kind).toBe("ready");
+});
+
+
+it("discloses a same-ID preflight on a folder move, including a disabled job", async () => {
+  const f = await fixture();
+  const check = 'preflight: ["node", "grove-check.js"]\n';
+  await f.folder("cron", { "grove.md": job(undefined, "enabled: false\n"), "harbor.md": job(undefined, check) });
+  await f.folder("atlas", { "grove.md": job(undefined, `enabled: false\n${check}`), "harbor.md": job(undefined, check) });
+  const plan = await f.review([cron("atlas")]);
+  expect(plan.kind).toBe("ready");
+  expect(plan.effects).toEqual([{ code: "preflight-armed", channel: "cron", start: "managed", count: 2, names: ["grove", "harbor"] }]);
+  expect(JSON.stringify(plan)).not.toContain("grove-check");
+});
+
+it("discloses configured schedule, destination and model for a disabled same-ID job", async () => {
+  const f = await fixture();
+  await f.folder("cron", { "grove.md": job("0 9 * * 1", "enabled: false\nmodel: openai-codex:gpt-6.1-terra\n") });
+  await f.folder("atlas", { "grove.md": job("0 10 * * 1", "enabled: false\nnotify: true\nnotifyConversationId: web:new\nmodel: openai-codex:gpt-6.1-sol\n") });
+  const plan = await f.review([cron("atlas")]);
+  expect(plan.kind).toBe("ready");
+  expect(plan.effects).toEqual([
+    { code: "trigger-schedule-changed", channel: "cron", start: "managed", count: 1, schedules: [
+      { name: "grove", before: { expression: "0 9 * * 1", timezone: "UTC" }, after: { expression: "0 10 * * 1", timezone: "UTC" } }] },
+    { code: "notification-destination-changed", channel: "cron", start: "managed", count: 1, targets: [
+      { name: "grove", before: { kind: "off" }, after: { kind: "chosen", label: "New web conversation" } }] },
+    { code: "trigger-route-changed", channel: "cron", start: "managed", count: 1, routes: [
+      { name: "grove", before: { model: "openai-codex:gpt-6.1-terra" }, after: { model: "openai-codex:gpt-6.1-sol" } }] },
+  ]);
+});
+
+it("discloses configured path, mode, destination and model for a disabled same-ID endpoint", async () => {
+  const f = await fixture();
+  await f.folder("webhook", { "grove.md": endpoint("/hooks/grove", "enabled: false\nmode: sync\nmodel: openai-codex:gpt-6.1-terra\n") });
+  await f.folder("atlas", { "grove.md": endpoint("/hooks/atlas", "enabled: false\nmode: async\nnotify: true\nnotifyConversationId: web:new\nmodel: openai-codex:gpt-6.1-sol\n") });
+  const plan = await f.review([webhook("atlas")]);
+  expect(plan.kind).toBe("ready");
+  expect(plan.effects).toEqual([
+    { code: "endpoint-path-changed", channel: "webhook-endpoints", start: "managed", count: 1, paths: [
+      { name: "grove", before: "/hooks/grove", after: "/hooks/atlas" }] },
+    { code: "endpoint-mode-changed", channel: "webhook-endpoints", start: "managed", count: 1, modes: [
+      { name: "grove", before: "sync", after: "async" }] },
+    { code: "notification-destination-changed", channel: "webhook-endpoints", start: "managed", count: 1, targets: [
+      { name: "grove", before: { kind: "off" }, after: { kind: "chosen", label: "New web conversation" } }] },
+    { code: "trigger-route-changed", channel: "webhook-endpoints", start: "managed", count: 1, routes: [
+      { name: "grove", before: { model: "openai-codex:gpt-6.1-terra" }, after: { model: "openai-codex:gpt-6.1-sol" } }] },
+  ]);
+});
+
+it("projects only the winning Webhook environment name, even for an unsafe value", async () => {
+  const f = await fixture({ saved: { MONO_AGENT_WEBHOOK_DIR: "unreflected-folder" } });
+  const view = await f.read();
+  expect(view.fields[1]).toMatchObject({ unavailable: { code: "environment" }, folderBinding: {
+    managed: { source: "environment", environment: "MONO_AGENT_WEBHOOK_DIR", state: "unsafe" },
+  } });
+  expect(JSON.stringify(view)).not.toContain("unreflected-folder");
+});
+
+it("distinguishes a kept absolute spelling inside from a trusted binding outside", async () => {
+  const outside = trustedTestScratch(".settings-other-"); roots.push(outside);
+  const f = await fixture({ json: { cron: { dir: outside } } });
+  expect((await f.read()).fields[0]).toMatchObject({ folderBinding: { kept: true, outside: true, managed: { source: "config", state: "found" } } });
+  await f.folder("atlas");
+  const doc = JSON.parse(f.bytes);
+  doc.cron.dir = join(f.cwd, "atlas");
+  await writeFile(f.configPath, JSON.stringify(doc));
+  const binding = (await f.read()).fields[0]!.folderBinding!;
+  expect(binding.kept).toBe(true);
+  expect(binding.outside).toBeUndefined();
 });

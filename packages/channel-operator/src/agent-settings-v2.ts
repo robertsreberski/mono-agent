@@ -189,11 +189,15 @@ export interface SettingsV2FolderStart {
   readonly source: "default" | "config" | "environment" | "host";
   readonly state: "found" | "missing" | "unsafe" | "oversized";
   readonly count?: number;
+  /** Name of the winning environment variable, never its value. */
+  readonly environment?: "MONO_AGENT_CRON_DIR" | "MONO_AGENT_WEBHOOK_DIR";
 }
 export interface SettingsV2FolderBinding {
   readonly managed: SettingsV2FolderStart;
   readonly shell?: SettingsV2FolderStart;
   readonly kept?: true;
+  /** The retained config binding was verified to resolve outside the agent folder. */
+  readonly outside?: true;
 }
 export interface SettingsV2Projection { readonly folderBinding?: SettingsV2FolderBinding; readonly id: SettingsV2Field; readonly saved: SettingsV2Value; readonly defaultTokens?: readonly string[]; readonly promptPathUnavailable?: "path-platform-unsupported"; readonly unavailable?: SettingsV2Unavailable; readonly environment?: string }
 export type SettingsV2SandboxMode = "native" | "off" | "omitted";
@@ -713,19 +717,22 @@ function sandbox(raw: unknown): SettingsV2Sandbox {
     ...(r.loadedMode === undefined ? {} : { loadedMode: choice(r.loadedMode, ["native", "off", "omitted"] as const) }), effective: choice(r.effective, ["native", "off", "blocked", "unsafe-host-process", "unprobed"]),
     network: choice(r.network, ["none", "localhost", "allowlist", "all"]), fallback: choice(r.fallback, ["fail-closed", "unsafe-host-process"]), retainedJobs: integer(r.retainedJobs) };
 }
-function folderBinding(raw: unknown): SettingsV2FolderBinding {
-  const r = object(raw, ["managed", "shell", "kept"]);
+function folderBinding(raw: unknown, field: SettingsV2Field): SettingsV2FolderBinding {
+  const r = object(raw, ["managed", "shell", "kept", "outside"]);
   const start = (raw: unknown): SettingsV2FolderStart => {
-    const s = object(raw, ["source", "state", "count"]);
+    const s = object(raw, ["source", "state", "count", "environment"]);
     const source = choice(s.source, ["default", "config", "environment", "host"] as const);
     const state = choice(s.state, ["found", "missing", "unsafe", "oversized"] as const);
     if ((s.count !== undefined) !== (state === "found") || (state === "missing" && source !== "default")) return invalid();
     const count = s.count === undefined ? undefined : integer(s.count);
     if (count !== undefined && count > 64) return invalid();
-    return { source, state, ...(count === undefined ? {} : { count }) };
+    const expected = field === "cron.dir" ? "MONO_AGENT_CRON_DIR" : "MONO_AGENT_WEBHOOK_DIR";
+    if (s.environment !== undefined && (source !== "environment" || s.environment !== expected)) return invalid();
+    return { source, state, ...(count === undefined ? {} : { count }), ...(s.environment === expected ? { environment: expected } : {}) };
   };
-  if (r.kept !== undefined && r.kept !== true) return invalid();
-  return { managed: start(r.managed), ...(r.shell === undefined ? {} : { shell: start(r.shell) }), ...(r.kept === true ? { kept: true } : {}) };
+  const managed = start(r.managed);
+  if (r.kept !== undefined && r.kept !== true || r.outside !== undefined && (r.outside !== true || r.kept !== true || managed.source !== "config" || managed.state !== "found")) return invalid();
+  return { managed, ...(r.shell === undefined ? {} : { shell: start(r.shell) }), ...(r.kept === true ? { kept: true } : {}), ...(r.outside === true ? { outside: true } : {}) };
 }
 export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
   const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints"]);
@@ -742,7 +749,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
       || (isSettingsV2Listener(group) ? !(group === "webhook" ? /^MONO_AGENT_WEBHOOK_[A-Z_]+$/u : /^MONO_AGENT_OPENAI_API_[A-Z_]+$/u).test(f.environment)
         : group === "cron" ? f.environment !== "MONO_AGENT_CRON_JOBS_JSON" : group === "webhook-endpoints" ? f.environment !== "MONO_AGENT_WEBHOOK_ENDPOINTS_JSON"
         : !isChannel(group) || !/^MONO_AGENT_(TELEGRAM|SLACK)_[A-Z_]+$/u.test(f.environment)))) return invalid();
-    return { id, ...(f.folderBinding === undefined ? {} : { folderBinding: folderBinding(f.folderBinding) }), ...(f.environment === undefined ? {} : { environment: f.environment }), saved: parseSettingsV2Value(id, f.saved),
+    return { id, ...(f.folderBinding === undefined ? {} : { folderBinding: folderBinding(f.folderBinding, id) }), ...(f.environment === undefined ? {} : { environment: f.environment }), saved: parseSettingsV2Value(id, f.saved),
       ...(f.promptPathUnavailable === undefined ? {} : { promptPathUnavailable: choice(f.promptPathUnavailable, ["path-platform-unsupported"] as const) }),
       ...(f.defaultTokens === undefined ? {} : { defaultTokens: entries(f.defaultTokens).map((token) => text(token)) }), ...(reason === undefined ? {} : { unavailable: {
       code: choice(reason.code, reasons), ...(reason.target === undefined ? {} : { target: choice(reason.target, targets) }),

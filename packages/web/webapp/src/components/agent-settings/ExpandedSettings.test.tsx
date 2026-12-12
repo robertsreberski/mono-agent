@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { SETTINGS_V2_EFFECTS, type SettingsV2EffectCode, type SettingsV2Projection, type SettingsV2Row } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import { ExpandedDiff, ListenerInEffect, SettingsEffects, TelegramWatchdogInEffect, TriggerFolder } from "./ExpandedSettings";
+import { expandedIssueContent, ExpandedDiff, ListenerInEffect, SettingsEffects, TelegramWatchdogInEffect, TriggerFolder } from "./ExpandedSettings";
 import type { SettingsCatalog } from "./AgentSettingsField";
 
 const catalog: SettingsCatalog = { options: [], providers: [], labels: new Map(), providerLabels: new Map(), status: "current" };
@@ -275,19 +275,49 @@ it("discloses missing defaults, unsafe, oversized and shell-only folder states",
   expect(input).not.toHaveAttribute("readonly");
   fireEvent.change(input, { target: { value: "grove" } });
   expect(editor.changeExpanded).toHaveBeenLastCalledWith(id, { field: id, kind: "set", value: "grove" });
-  fireEvent.click(screen.getByRole("button", { name: "Use default" }));
+  fireEvent.click(screen.getByRole("button", { name: "Use default for Jobs folder" }));
   expect(editor.changeExpanded).toHaveBeenLastCalledWith(id, { field: id, kind: "unset" });
   renderResult.rerender(draw({ id, saved: { state: "unset" }, unavailable: { code: "collection-too-large" }, folderBinding: { managed: { source: "default", state: "oversized" } } }));
   expect(screen.getByText(/^Folder is too large to review/)).toBeVisible();
   expect(input).toHaveAttribute("readonly");
   renderResult.rerender(draw({ id, saved: { state: "value", value: "harbor" }, folderBinding: {
-    managed: { source: "config", state: "found", count: 2 }, shell: { source: "environment", state: "found", count: 1 },
+    managed: { source: "config", state: "found", count: 2 }, shell: { source: "environment", environment: "MONO_AGENT_CRON_DIR", state: "found", count: 1 },
   } }));
   expect(screen.getByText(/Inside Atlas's agent folder/)).toBeVisible();
-  expect(screen.getByText("This run only · Environment.")).toBeVisible();
+  expect(screen.getByText("This run only.")).toBeVisible();
   expect(screen.getByText("harbor", { selector: "s" })).toBeVisible();
   expect(input).not.toHaveAttribute("readonly");
-  renderResult.rerender(draw({ id, saved: { state: "value", value: "harbor" }, unavailable: { code: "environment" }, folderBinding: { managed: { source: "environment", state: "found", count: 2 } } }));
+  renderResult.rerender(draw({ id, saved: { state: "value", value: "harbor" }, unavailable: { code: "environment" }, folderBinding: { managed: { source: "environment", environment: "MONO_AGENT_CRON_DIR", state: "found", count: 2 } } }));
   expect(input).toHaveAttribute("data-overridden", "true");
   expect(input).toHaveAttribute("readonly");
+});
+
+
+it("uses the projected environment variable name and keeps externally owned failures muted", () => {
+  const id = "webhook.dir", editor = { expanded: {}, expandedIssues: [], changeExpanded: vi.fn() };
+  const draw = (field: SettingsV2Projection) => <TriggerFolder id={id} field={field} label="Atlas" editor={editor} locked={false} />;
+  const managed = { source: "environment", environment: "MONO_AGENT_WEBHOOK_DIR" } as const;
+  const view = render(draw({ id, saved: { state: "unset" }, folderBinding: { managed: { ...managed, state: "unsafe" } } }));
+  const input = screen.getByRole("textbox", { name: "Endpoints folder" });
+  expect(screen.getByText("Set by the environment.").tagName).toBe("STRONG");
+  expect(screen.getByText("MONO_AGENT_WEBHOOK_DIR").tagName).toBe("CODE");
+  expect(screen.getByText("The folder it names was not found, or is not safe to read. Fix it in the owner terminal.")).toBeVisible();
+  expect(screen.queryByText(/kept in the config file/)).toBeNull();
+  expect(input).not.toHaveAttribute("aria-invalid");
+  expect(input).not.toHaveAttribute("data-overridden");
+  expect(input).toHaveAttribute("readonly");
+  view.rerender(draw({ id, saved: value("harbor"), folderBinding: { managed: { ...managed, state: "found", count: 1 } } }));
+  expect(input).toHaveAttribute("data-overridden", "true");
+  expect(screen.getByText(/1 endpoint file found in the folder it names/)).toHaveTextContent("1 endpoint file found in the folder it names. harbor is kept in the config file but not used.");
+  view.rerender(draw({ id, saved: value("harbor"), folderBinding: { managed: { source: "host", state: "found", count: 0 } } }));
+  expect(screen.getByText("Set by the host.").tagName).toBe("STRONG");
+  expect(screen.getByText(/No endpoint files yet/)).toBeVisible();
+  expect(input).toHaveAttribute("readonly");
+});
+
+it("keeps managed folder refusal wording exact and prefixes only the shell", () => {
+  const reason = "Folder not found, or not safe to read. Create it in the agent folder first; nothing is created from here.";
+  const issue = { code: "trigger-folder-rejected", field: "cron.dir", reason: "unsafe-folder" } as const;
+  expect(expandedIssueContent({ ...issue, start: "managed" })).toBe(reason);
+  expect(expandedIssueContent({ ...issue, start: "shell" })).toBe(`For a start from this shell: ${reason}`);
 });

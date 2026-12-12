@@ -782,7 +782,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           ? listenerSectionChanged(channel, base.json, candidate) : !equal(candidate[channel], base.json[channel])))
           || !canShow("cron") && !equal(lookup(candidate, "cron.jobs"), lookup(base.json, "cron.jobs"))
           || !canShow("webhook-endpoints") && !equal(lookup(candidate, "webhook.endpoints"), lookup(base.json, "webhook.endpoints"))
-          || !canShow("trigger-folders") && (["cron", "webhook"] as const).some((kind) => triggerFolderChanged(kind, base.json, candidate)));;
+          || !canShow("trigger-folders") && (["cron", "webhook"] as const).some((kind) => triggerFolderChanged(kind, base.json, candidate)));
         if (other && !visibleEffects.some(({ code }) => code === "other-config-restored")) visibleEffects.push({ code: "other-config-restored" });
         const pending = (await input.readCredentialPending?.());
         const pendingChannels = SETTINGS_V2_CREDENTIAL_CHANNELS.filter((channel) => pending?.(channel) !== undefined);

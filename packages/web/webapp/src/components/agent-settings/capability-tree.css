@@ -596,9 +596,13 @@
 }
 
 .cap-trigger-folder { border-top: 1px solid var(--line); }
-.cap-editor .cap-trigger-folder .cap-input { box-sizing: border-box; inline-size: min(100%, 16rem); min-height: var(--cap-control-row); }
+.cap-editor .cap-trigger-folder .cap-tap { min-block-size: var(--cap-control-row); margin-block: 0; }
+.cap-editor .cap-trigger-folder .cap-tap::after { display: none; }
+.cap-trigger-folder .cap-input:read-only:not([aria-invalid]) { opacity: .63; }
 .cap-trigger-folder input[data-overridden] { text-decoration: line-through; }
-.cap-trigger-folder p { overflow-wrap: anywhere; }
-@media (max-width: 600px) {
-  .cap-editor .cap-trigger-folder .cap-input, .cap-trigger-folder .cap-revert { min-height: 44px; }
+.cap-trigger-folder :is(p, .settings-row-note, .cap-error) { overflow-wrap: anywhere; }
+.cap-trigger-folder .settings-row-note > p { margin: 0; }
+.cap-trigger-folder .settings-row-note > p + p { margin-top: 4px; }
+@media (max-width: 1050px) {
+  .cap-editor .cap-trigger-folder .cap-text-wrap { width: 100%; }
 }

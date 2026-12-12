@@ -465,6 +465,17 @@ it("bounds folder projections and restricts folder start markers to their scope"
     projected(found), { id: "webhook.dir", saved: { state: "unset" }, folderBinding: { managed: { source: "default", state: "missing" } } },
   ] };
   expect(parseSettingsV2Snapshot(snapshot)).toEqual(snapshot);
+  const environment = { source: "environment", state: "unsafe", environment: "MONO_AGENT_CRON_DIR" };
+  const owned = { ...snapshot, fields: [projected(environment), snapshot.fields[1]] };
+  expect(parseSettingsV2Snapshot(owned)).toEqual(owned);
+  for (const bad of [{ ...environment, environment: "MONO_AGENT_WEBHOOK_DIR" }, { ...environment, environment: "fictional/path" }, { ...found, environment: "MONO_AGENT_CRON_DIR" }]) {
+    expect(() => parseSettingsV2Snapshot({ ...snapshot, fields: [projected(bad), snapshot.fields[1]] })).toThrow();
+  }
+  const outside = (options: object) => ({ ...snapshot, fields: [{ ...snapshot.fields[0], folderBinding: options }, snapshot.fields[1]] });
+  const kept = { managed: { source: "config", state: "found", count: 0 }, outside: true, kept: true };
+  expect(parseSettingsV2Snapshot(outside(kept))).toEqual(outside(kept));
+  expect(() => parseSettingsV2Snapshot(outside({ ...kept, kept: undefined }))).toThrow();
+  expect(() => parseSettingsV2Snapshot(outside({ ...kept, managed: found }))).toThrow();
   for (const bad of [{ ...found, count: 65 }, { ...found, count: undefined }, { ...found, state: "oversized" }, { ...found, path: "/fictional/path" }]) {
     expect(() => parseSettingsV2Snapshot({ ...snapshot, fields: [projected(bad), snapshot.fields[1]] })).toThrow();
   }

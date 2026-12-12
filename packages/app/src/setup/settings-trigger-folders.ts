@@ -1,4 +1,5 @@
-import { posix, resolve, win32 } from "node:path";
+import { realpath } from "node:fs/promises";
+import { isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
 import { normalizeOptionalString, type SettingsJson } from "@mono-agent/contracts";
 import type { SettingsV2FolderBinding, SettingsV2FolderStart, SettingsV2Issue } from "@mono-agent/channel-operator";
 import { MAX_CRON_JOBS } from "@mono-agent/trigger-cron";
@@ -45,16 +46,22 @@ const retainedManifest = (kind: TriggerFolderKind, b: Binding) => read(kind, b, 
 export async function triggerFolderProjection(kind: TriggerFolderKind, json: SettingsJson, cwd: string, durable: Env | null | undefined, live: Env): Promise<SettingsV2FolderBinding> {
   const env = managedStartEnvironment(durable, live), managed = binding(kind, json, cwd, env);
   const shell = binding(kind, json, cwd, shellStartEnvironment(env, live, (key) => key === envName[kind]));
-  const inspect = async (b: Binding): Promise<SettingsV2FolderStart> => {
+  const inspect = async (b: Binding): Promise<{ view: SettingsV2FolderStart; canonical?: string }> => {
+    const source = { source: b.source, ...(b.source === "environment" ? { environment: envName[kind] } : {}) };
     try {
       if (b.saved !== undefined && typeof b.saved !== "string") throw new UnsafeSettingsFolder();
       const manifest = await read(kind, b, b.source === "config" && authorable(b.saved) ? { within: cwd } : undefined);
-      return { source: b.source, ...(manifest.missing ? { state: "missing" } : { state: "found", count: manifest.files.length }) };
-    } catch (error) { return { source: b.source, state: error instanceof OversizedSettingsFolder ? "oversized" : "unsafe" }; }
+      return { view: { ...source, ...(manifest.missing ? { state: "missing" } : { state: "found", count: manifest.files.length }) },
+        ...(manifest.canonical === undefined ? {} : { canonical: manifest.canonical }) };
+    } catch (error) { return { view: { ...source, state: error instanceof OversizedSettingsFolder ? "oversized" : "unsafe" } }; }
   };
-  const state = await inspect(managed);
-  return { managed: state, ...(durable == null || shell.path === managed.path && shell.source === managed.source ? {} : { shell: await inspect(shell) }),
-    ...(managed.saved !== undefined && (!authorable(managed.saved) || state.state === "unsafe" && managed.source === "config") ? { kept: true } : {}) };
+  const { view, canonical } = await inspect(managed);
+  const kept = managed.saved !== undefined && (!authorable(managed.saved) || view.state === "unsafe" && managed.source === "config");
+  const root = kept && view.source === "config" && canonical !== undefined ? await realpath(cwd).catch(() => undefined) : undefined;
+  const at = root !== undefined && canonical !== undefined ? relative(root, canonical) : undefined;
+  const outside = at !== undefined && (isAbsolute(at) || at === ".." || at.startsWith(`..${sep}`));
+  return { managed: view, ...(durable == null || shell.path === managed.path && shell.source === managed.source ? {} : { shell: (await inspect(shell)).view }),
+    ...(kept ? { kept: true } : {}), ...(outside ? { outside: true } : {}) };
 }
 
 export interface ReviewedTriggerFolder extends SettingsFolderManifest {

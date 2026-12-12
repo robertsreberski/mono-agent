@@ -10607,6 +10607,11 @@
         "kept": {
           "type": "boolean",
           "const": true
+        },
+        "outside": {
+          "type": "boolean",
+          "const": true,
+          "description": "The retained config binding was verified to resolve outside the agent folder."
         }
       },
       "required": [
@@ -10637,6 +10642,14 @@
         },
         "count": {
           "type": "number"
+        },
+        "environment": {
+          "type": "string",
+          "enum": [
+            "MONO_AGENT_CRON_DIR",
+            "MONO_AGENT_WEBHOOK_DIR"
+          ],
+          "description": "Name of the winning environment variable, never its value."
         }
       },
       "required": [

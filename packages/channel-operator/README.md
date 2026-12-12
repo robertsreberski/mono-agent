@@ -404,7 +404,8 @@ carries that `start`. Effects add `endpoint-path-changed` (`paths`),
 
 The `trigger-folders` group requires `X-Mono-Agent-Settings-Trigger-Folders: 1`
 (`SETTINGS_V2_TRIGGER_FOLDERS_HEADER`). It carries only bounded folder source,
-status and count for `cron.dir` and `webhook.dir`. Binding effects carry `start`
+status and count for `cron.dir` and `webhook.dir`. Environment-owned bindings
+include the winning variable name, not its value. Binding effects carry `start`
 (`managed` or `shell`); `trigger-folder-rejected` identifies the field, start
 and reason without emitting raw filesystem or adapter errors. Older consoles
 retain the separate job and endpoint groups and receive `other-config-restored`
