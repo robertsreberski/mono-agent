@@ -1724,6 +1724,42 @@ export const createThreadWriteChain = (
   };
 };
 
+/** One operator run-setting write for a conversation, in the order it was made. */
+export interface PendingRunOverride {
+  readonly id: number;
+  readonly patch: { readonly model?: string | null; readonly effort?: string | null; readonly context1M?: boolean | null };
+}
+
+/**
+ * The conversation as the operator has asked it to run: the server's latest
+ * projection with every still-unanswered run-setting write folded over it in
+ * issue order.
+ *
+ * Optimistic edits used to be written INTO the held projection, so anything
+ * else that landed meanwhile replaced them: an earlier write's response (the
+ * queue answers in order, so ON-then-Standard briefly showed ON again), a
+ * listing or event at the same revision, or a rollback to the snapshot taken
+ * before an earlier write that never landed. Keeping the intent beside the
+ * projection makes the choice stick until its own write answers; a failed
+ * write simply stops being folded in, leaving whatever the server last said.
+ */
+export const withPendingRunOverrides = <T extends ThreadSummary | null>(
+  thread: T,
+  pending: readonly PendingRunOverride[] | undefined,
+): T => {
+  if (thread === null || pending === undefined || pending.length === 0) return thread;
+  let next: ThreadSummary = thread;
+  for (const { patch } of pending) {
+    next = {
+      ...next,
+      ...("model" in patch ? { runModel: patch.model ?? null } : {}),
+      ...("effort" in patch ? { runEffort: patch.effort ?? null } : {}),
+      ...("context1M" in patch ? { runContext1M: patch.context1M ?? null } : {}),
+    };
+  }
+  return next as T;
+};
+
 export const validateRunPreference = (
   agent: AgentSummary | null,
   preference: StoredRunPreference,
@@ -1918,6 +1954,10 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   // preference and send no PATCH, deleting it while A's server override stayed
   // null. The generation therefore has to be per conversation.
   const overrideWriteRef = useRef<Map<string, number>>(new Map());
+  // Run-setting writes still waiting for their answer, per conversation. See
+  // `withPendingRunOverrides`.
+  const [pendingRunOverrides, setPendingRunOverrides] = useState<Readonly<Record<string, readonly PendingRunOverride[]>>>({});
+  const pendingRunOverrideSeqRef = useRef(0);
   // Every write to one conversation -- the one-time migration, each operator
   // choice, rename, archive, unarchive -- queues behind the previous one, so
   // the server sees them in the order the operator made them. Two writes
@@ -5331,7 +5371,13 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   const selectedSummary = threads.find((thread) => thread.id === selectedThreadId) ?? detail?.thread ?? null;
   // Detail can settle a same-revision hint without replacing unrelated sidebar
   // fields. Use the ordered hint even if this bucket still holds the old row.
-  const selectedThread = selectedSummary === null ? null : compactionOrderRef.current.overlay(selectedSummary);
+  const projectedSelectedThread = selectedSummary === null ? null : compactionOrderRef.current.overlay(selectedSummary);
+  const selectedPendingRunOverrides = projectedSelectedThread === null
+    ? undefined : pendingRunOverrides[projectedSelectedThread.id];
+  const selectedThread = useMemo(
+    () => withPendingRunOverrides(projectedSelectedThread, selectedPendingRunOverrides),
+    [projectedSelectedThread, selectedPendingRunOverrides],
+  );
   const selectedCronOverview = cronOverviewSourceId === selectedAgentId
     ? cronOverview
     : null;
@@ -7095,25 +7141,31 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     // operator has spoken since it read the thread.
     const generations = overrideWriteRef.current;
     generations.set(thread.id, (generations.get(thread.id) ?? 0) + 1);
-    const previous = { model: thread.runModel ?? null, effort: thread.runEffort ?? null, context1M: thread.runContext1M ?? null };
     const issuedAt = removedThreadsRef.current.epoch();
-    // Optimistic straight away; the write itself queues behind whatever else
-    // is already writing to this conversation, so the server sees the
-    // operator's choices in the order they were made.
-    applyThreadUpdate({
-      ...thread,
-      runModel: "model" in patch ? patch.model ?? null : previous.model,
-      runEffort: "effort" in patch ? patch.effort ?? null : previous.effort,
-      runContext1M: "context1M" in patch ? patch.context1M ?? null : previous.context1M,
-    }, issuedAt);
+    // Optimistic straight away, as pending intent beside the projection; the
+    // write itself queues behind whatever else is already writing to this
+    // conversation, so the server sees the operator's choices in the order
+    // they were made.
+    const id = ++pendingRunOverrideSeqRef.current;
+    const threadId = thread.id;
+    setPendingRunOverrides((current) => ({ ...current, [threadId]: [...current[threadId] ?? [], { id, patch }] }));
     try {
-      const next = await enqueueThreadWrite(thread.id, (signal) =>
-        api.patchThread(thread.id, patch, signal));
+      const next = await enqueueThreadWrite(threadId, (signal) =>
+        api.patchThread(threadId, patch, signal));
       applyThreadUpdate(next, issuedAt);
       setActionError(null);
     } catch (patchError) {
-      applyThreadUpdate(thread, issuedAt);
+      // Nothing to roll back: dropping the intent below leaves the server's
+      // latest answer, including any earlier write of this queue that landed.
       setActionError(errorMessage(patchError));
+    } finally {
+      setPendingRunOverrides((current) => {
+        const remaining = (current[threadId] ?? []).filter((entry) => entry.id !== id);
+        const next = { ...current };
+        if (remaining.length === 0) delete next[threadId];
+        else next[threadId] = remaining;
+        return next;
+      });
     }
   }, [applyThreadUpdate, enqueueThreadWrite, selectedThread]);
 

@@ -2,7 +2,7 @@ import { Popover } from "@base-ui/react/popover";
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { Command } from "cmdk";
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Icon } from "../Icon";
 import type { AgentProvider } from "../../types";
 import {
@@ -181,6 +181,10 @@ export function ModelSelector({
     ? editor.onContextChange !== undefined && (selectedModel?.supportsContext1M === true || context1M != null)
     : selectedModel?.supportsContext1M === true && onContext1MChange !== undefined;
   const contextEnabled = context1M ?? selectedModel?.context1M ?? false;
+  // Run controls describe the NEXT turn, so the trigger repeats a 1M choice
+  // compactly; it is a request for that turn, not a measured window.
+  const showContextBadge = !editor && context1M === true && selectedModel?.supportsContext1M === true;
+  const contextBadgeId = useId();
   const standardWindow = selectedModel?.standardContextWindow;
   const standardLabel = standardWindow !== undefined && Number.isFinite(standardWindow) && standardWindow > 0
     ? new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(standardWindow)
@@ -271,7 +275,7 @@ export function ModelSelector({
         className={editor?.add ? "settings-button is-ghost cap-drawn cap-add-trigger" : "model-selector__trigger"}
         aria-label={editor?.label ?? "Model and reasoning effort"}
         aria-invalid={editor?.invalid || undefined}
-        aria-describedby={editor?.descriptionId}
+        aria-describedby={editor?.descriptionId ?? (showContextBadge ? contextBadgeId : undefined)}
         aria-haspopup="dialog"
         disabled={disabled}
         onPointerDown={() => { keyboardOpenRef.current = false; }}
@@ -294,6 +298,10 @@ export function ModelSelector({
             </span>
           )}
           {editor && context1M === true && <span className="model-selector__badge">1M</span>}
+          {showContextBadge && <>
+            <span data-slot="model-selector-context-badge" className="model-selector__badge is-context" aria-hidden="true">1M</span>
+            <span id={contextBadgeId} hidden>1M context window requested for the next reply</span>
+          </>}
           {badge !== undefined && <span className={`model-selector__badge is-${badge}`}>{badge}</span>}
         </span>
         <Icon name="arrow-down" size={14} /></>}
@@ -511,7 +519,7 @@ export function ModelSelector({
                 ))}
                 {showModelChangeHint && (
                   <p className="model-selector__change-hint">
-                    Changing the model rebuilds context on the next reply. Effort changes don&apos;t.
+                    Changing the model rebuilds context on the next reply. Effort{hasContextChoice ? " and context window" : ""} changes don&apos;t.
                   </p>
                 )}
               </Command.List>

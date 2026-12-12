@@ -8330,6 +8330,103 @@ describe("1M web selection", () => {
       expect((seen[0]?.metadata as { web?: { context1M?: boolean } }).web?.context1M).toBe(false);
     } finally { await service.stop(); }
   });
+
+  const contextOf = (body: Record<string, unknown> | undefined): boolean | undefined =>
+    (body?.metadata as { web?: { context1M?: boolean } } | undefined)?.web?.context1M;
+
+  it("switches an already-used conversation both ways on the same model for every send path", async () => {
+    const ref = "openai-codex:gpt-6.1-sol";
+    const seen: Record<string, unknown>[] = [];
+    const upstream = operatorFetch({ turns: (body) => { seen.push(body); return `${JSON.stringify({ type: "finish", text: "synthetic answer" })}\n`; } });
+    const service = await createService({ fetchImpl: async (input, init) => {
+      const response = await upstream(input, init);
+      if (!String(input).endsWith("/v1/info")) return response;
+      const info = await response.json() as Record<string, unknown>;
+      return new Response(JSON.stringify({ ...info, model: ref, models: [ref], modelOptions: { [ref]: { supportsContext1M: true, context1M: false } } }), { headers: { "content-type": "application/json" } });
+    } });
+    await service.bootstrap();
+    const idle = (threadId: string) => waitFor(() => service.store.getThread(threadId)?.runState.status !== "running");
+    try {
+      const thread = service.createThread("agent-one");
+      // A completed standard-window turn makes this a previously started conversation.
+      await service.startTurn(thread.id, { text: "synthetic opener" });
+      await waitFor(() => seen.length === 1); await idle(thread.id);
+      expect(contextOf(seen[0])).toBeUndefined();
+      const sends: readonly ((text: string) => Promise<unknown>)[] = [
+        // Composer: the console names the selected model and inherits the rest.
+        async (text) => service.submit(thread.id, { submissionId: randomUUID(), text, model: ref }),
+        // Quick reply chips and blank selections inherit everything.
+        async (text) => service.submit(thread.id, { submissionId: randomUUID(), text }),
+        async (text) => service.startTurn(thread.id, { text }),
+      ];
+      const expected: boolean[] = [];
+      for (const [index, enabled] of [true, false, true].entries()) {
+        expect(service.patchThread(thread.id, { context1M: enabled }).runContext1M).toBe(enabled);
+        for (const send of sends) {
+          await send(`synthetic ${index} ${expected.length}`);
+          expected.push(enabled);
+          await waitFor(() => seen.length === expected.length + 1); await idle(thread.id);
+        }
+      }
+      expect(seen.slice(1).map(contextOf)).toEqual(expected);
+      // Clearing the conversation override returns to inheritance, not explicit false.
+      service.patchThread(thread.id, { context1M: null });
+      await service.startTurn(thread.id, { text: "synthetic inherited" });
+      await waitFor(() => seen.length === expected.length + 2);
+      expect(contextOf(seen.at(-1))).toBeUndefined();
+    } finally { await service.stop(); }
+  });
+
+  it("keeps a catalog-only conversation's 1M selection after the console restarts", async () => {
+    const shortlist = "openai-codex:gpt-6-mini";
+    const catalogOnly = "openai-codex:gpt-6.1-sol";
+    const seen: Record<string, unknown>[] = [];
+    const modelRequests: string[] = [];
+    const upstream = operatorFetch({
+      turns: (body) => { seen.push(body); return `${JSON.stringify({ type: "finish", text: "synthetic answer" })}\n`; },
+      modelsPage: { models: [{ id: "gpt-6.1-sol", name: "Synthetic GPT", provider: "openai-codex", providerLabel: "Synthetic", supportsContext1M: true, context1M: false }], truncated: false },
+      onModelsRequest: (url) => modelRequests.push(url),
+    });
+    const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await upstream(input, init);
+      if (!String(input).endsWith("/v1/info")) return response;
+      const info = await response.json() as Record<string, unknown>;
+      return new Response(JSON.stringify({ ...info, model: shortlist, models: [shortlist], modelOptions: { [shortlist]: {} },
+        providers: [{ id: "openai-codex", label: "Synthetic" }] }), { headers: { "content-type": "application/json" } });
+    };
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const options = { stateDir: join(base, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
+      discoverImpl: async () => [fakeDiscoveredAgent()], fetchImpl };
+    const first = await WebService.create(options);
+    await first.bootstrap();
+    let threadId: string;
+    try {
+      // The picker fetched this provider's catalog before the operator chose it.
+      await first.agentModels("agent-one", { provider: "openai-codex", limit: 50 });
+      threadId = first.createThread("agent-one").id;
+      first.patchThread(threadId, { model: catalogOnly });
+      expect(first.patchThread(threadId, { context1M: true }).runContext1M).toBe(true);
+    } finally { await first.stop(); }
+    modelRequests.length = 0;
+    // A restarted console has an empty catalog admission cache. No browser
+    // has opened the picker since; the stored conversation selection must
+    // still be honoured and editable.
+    const second = await WebService.create(options);
+    await second.bootstrap();
+    try {
+      const restoreRequests = modelRequests.length;
+      expect(restoreRequests).toBeGreaterThan(0);
+      // Attempted once per agent generation, not on every discovery refresh.
+      await second.refreshAgents();
+      expect(modelRequests).toHaveLength(restoreRequests);
+      second.submit(threadId, { submissionId: randomUUID(), text: "synthetic after restart", model: catalogOnly });
+      await waitFor(() => seen.length === 1);
+      expect(contextOf(seen[0])).toBe(true);
+      await waitFor(() => second.store.getThread(threadId)?.runState.status !== "running");
+      expect(second.patchThread(threadId, { context1M: false }).runContext1M).toBe(false);
+    } finally { await second.stop(); }
+  });
 });
 
 describe("recovery-aware process-job wakes", () => {

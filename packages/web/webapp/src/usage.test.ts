@@ -28,7 +28,7 @@ const detail = (
 
 const contextPart = (
   total: number,
-  options: { readonly model?: string; readonly timestamp?: number; readonly contextWindow?: number } = {},
+  options: { readonly model?: string; readonly timestamp?: number; readonly contextWindow?: number; readonly context1M?: boolean } = {},
 ): MessagePart => ({
   type: "telemetry",
   event: "runtime_telemetry",
@@ -39,6 +39,7 @@ const contextPart = (
       ...(options.model === undefined ? {} : { model: options.model }),
       ...(options.timestamp === undefined ? {} : { timestamp: options.timestamp }),
       ...(options.contextWindow === undefined ? {} : { contextWindow: options.contextWindow }),
+      ...(options.context1M === undefined ? {} : { context1M: options.context1M }),
       tokens: { total },
     },
   },
@@ -268,6 +269,74 @@ describe("conversationConsoleUsage", () => {
       measuredModel: "pi:p:old",
       nextModel: "pi:p:new",
       reason: "This measurement belongs to pi:p:old; the next turn is set to pi:p:new.",
+    });
+  });
+
+  describe("same-model context window switches", () => {
+    const gpt = "openai-codex:gpt-6.1-sol";
+    const standard = () => detail([message("complete", [contextPart(200_000, { model: gpt, timestamp: 100, contextWindow: 272_000 })])]);
+    const extended = () => detail([message("complete", [contextPart(200_000, { model: gpt, timestamp: 100, contextWindow: 1_000_000, context1M: true })])]);
+
+    it("does not present a standard measurement as current after switching to 1M", () => {
+      expect(conversationConsoleUsage(standard(), { selectedModel: gpt, selectedContext1M: true })?.context).toEqual({
+        status: "last_measured",
+        usage: { total: 200_000, model: gpt, contextWindow: 272_000 },
+        measuredModel: gpt,
+        nextContext1M: true,
+        reason: "This measurement used the standard context window; the next turn requests 1M.",
+      });
+      expect(conversationConsoleUsage(standard(), { selectedModel: gpt, selectedContext1M: false })?.context.status).toBe("current");
+    });
+
+    it("does not present a 1M measurement as current after switching back to standard", () => {
+      expect(conversationConsoleUsage(extended(), { selectedModel: gpt, selectedContext1M: false })?.context).toMatchObject({
+        status: "last_measured",
+        usage: { total: 200_000, contextWindow: 1_000_000, context1M: true },
+        nextContext1M: false,
+        reason: "This measurement used the 1M context window; the next turn uses the standard window.",
+      });
+      expect(conversationConsoleUsage(extended(), { selectedModel: gpt, selectedContext1M: true })?.context.status).toBe("current");
+    });
+
+    it("keeps a capped 1M run current with its truthful window", () => {
+      const capped = detail([message("complete", [contextPart(150_000, { model: gpt, timestamp: 100, contextWindow: 200_000, context1M: true })])]);
+      expect(conversationConsoleUsage(capped, { selectedModel: gpt, selectedContext1M: true })?.context).toEqual({
+        status: "current",
+        usage: { total: 150_000, model: gpt, contextWindow: 200_000, context1M: true },
+        measuredModel: gpt,
+      });
+    });
+
+    it("reads an unlabeled uncapped 1M window from older agents as 1M", () => {
+      const unlabeled = detail([message("complete", [contextPart(90_000, { model: gpt, timestamp: 100, contextWindow: 1_000_000 })])]);
+      expect(conversationConsoleUsage(unlabeled, { selectedModel: gpt, selectedContext1M: true })?.context.status).toBe("current");
+    });
+
+    it("compares windows only when the next model offers the choice and reports a model change first", () => {
+      expect(conversationConsoleUsage(extended(), { selectedModel: gpt })?.context.status).toBe("current");
+      expect(conversationConsoleUsage(standard(), { selectedModel: "openai:gpt-6-sol", selectedContext1M: true })?.context).toMatchObject({
+        status: "last_measured", nextModel: "openai:gpt-6-sol",
+      });
+      expect(conversationConsoleUsage(standard(), { selectedModel: "openai:gpt-6-sol", selectedContext1M: true })?.context).not.toHaveProperty("nextContext1M");
+    });
+
+    it("drops a stale denominator from a compaction estimate after a switch", () => {
+      const compacted = detail([
+        message("first", [contextPart(200_000, { model: gpt, timestamp: 100, contextWindow: 272_000 })]),
+        message("second", [{ type: "telemetry", event: "runtime_telemetry", data: {
+          kind: "context_compaction", data: { status: "succeeded", timestamp: 200, tokensBefore: 200_000, tokensAfter: 40_000 },
+        } }]),
+      ]);
+      expect(conversationConsoleUsage(compacted, { selectedModel: gpt, selectedContext1M: true })?.context).toMatchObject({
+        status: "awaiting_measurement", usage: { total: 40_000 }, nextContext1M: true,
+      });
+      expect(conversationConsoleUsage(compacted, { selectedModel: gpt, selectedContext1M: true })?.context.usage).not.toHaveProperty("contextWindow");
+      expect(conversationConsoleUsage(compacted, { selectedModel: gpt, selectedContext1M: false })?.context.usage).toEqual({ total: 40_000, contextWindow: 272_000 });
+    });
+
+    it("keeps the running turn's own measurement while it updates", () => {
+      const running = detail([message("running", [contextPart(200_000, { model: gpt, timestamp: 100, contextWindow: 272_000 })], "running")], "running");
+      expect(conversationConsoleUsage(running, { selectedModel: gpt, selectedContext1M: true })?.context.status).toBe("updating");
     });
   });
 

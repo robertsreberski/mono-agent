@@ -3011,6 +3011,125 @@ describe("ConsoleStoreProvider integration", () => {
       await waitFor(() => expect(store.current.selectedThread?.runEffort).toBe("high"));
     });
 
+    describe("1M switching on an already-used conversation", () => {
+      const ref = "openai-codex:gpt-6.1-sol";
+      const used = thread("used-thread", "alpha", { runModel: ref, runEffort: null, runContext1M: null, revision: 4 });
+      const seedUsed = () => {
+        localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+        localStorage.setItem(SELECTED_THREADS_STORAGE_KEY, JSON.stringify({ alpha: used.id }));
+        vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([agent("alpha", { label: "Alpha", defaultModel: ref, models: [ref],
+          modelOptions: { [ref]: { supportsContext1M: true, context1M: false } } })], [used]));
+        vi.mocked(api.threads).mockResolvedValue({ threads: [used] });
+        vi.mocked(api.thread).mockResolvedValue(detail(used, "synthetic earlier answer"));
+      };
+      const flush = async () => { await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 0); }); }); };
+      const held = () => {
+        const releases: (() => void)[] = [];
+        let revision = used.revision;
+        vi.mocked(api.patchThread).mockImplementation(async (_threadId, patch) => {
+          await new Promise<void>((resolve) => { releases.push(resolve); });
+          revision += 1;
+          return { ...used, revision, runContext1M: patch.context1M ?? null };
+        });
+        return releases;
+      };
+
+      it("keeps the newest choice through an earlier write's answer and a same-revision event", async () => {
+        seedUsed();
+        const releases = held();
+        const store = await renderStore();
+        await waitFor(() => expect(store.current.selectedThreadId).toBe(used.id));
+        expect(store.current.context1M).toBe(false);
+
+        act(() => { store.current.setContext1M(true); });
+        expect(store.current.context1M).toBe(true);
+        act(() => { store.current.setContext1M(false); });
+        expect(store.current.context1M).toBe(false);
+        // A listing or event describing the pre-write server state at the
+        // same revision used to overwrite the optimistic choice.
+        act(() => FakeEventSource.latest?.emit("thread.changed", { version: 1, type: "thread.changed", threadId: used.id,
+          at: "2026-08-14T09:00:00.000Z", payload: { thread: used } }));
+        expect(store.current.context1M).toBe(false);
+        await waitFor(() => expect(releases).toHaveLength(1));
+        // The ON write answers first: it is the server's truth, not the operator's latest choice.
+        releases[0]!(); await flush();
+        expect(store.current.selectedThread?.runContext1M).toBe(false);
+        expect(store.current.context1M).toBe(false);
+        await waitFor(() => expect(releases).toHaveLength(2));
+        releases[1]!(); await flush();
+        expect(vi.mocked(api.patchThread).mock.calls.map((call) => call[1])).toEqual([{ context1M: true }, { context1M: false }]);
+        expect(store.current.selectedThread?.runContext1M).toBe(false);
+        expect(store.current.context1M).toBe(false);
+      });
+
+      it("falls back to the server's answer, not an unlanded earlier choice, when writes fail", async () => {
+        seedUsed();
+        vi.mocked(api.patchThread)
+          .mockRejectedValueOnce(new Error("synthetic write failed"))
+          .mockRejectedValueOnce(new Error("synthetic write failed"));
+        const store = await renderStore();
+        await waitFor(() => expect(store.current.selectedThreadId).toBe(used.id));
+
+        // 1M, then Standard, both refused: the server still inherits the
+        // configured window. The second write was issued while 1M was only
+        // an optimistic choice; rolling back to that snapshot showed 1M.
+        act(() => { store.current.setContext1M(true); });
+        act(() => { store.current.setContext1M(false); });
+        await waitFor(() => expect(api.patchThread).toHaveBeenCalledTimes(2));
+        await flush();
+        expect(store.current.actionError).toBe("synthetic write failed");
+        expect(store.current.selectedThread?.runContext1M).toBeNull();
+        expect(store.current.context1M).toBe(false);
+      });
+
+      it("keeps a landed choice when a later one is refused", async () => {
+        seedUsed();
+        vi.mocked(api.patchThread)
+          .mockResolvedValueOnce({ ...used, revision: 5, runContext1M: true })
+          .mockRejectedValueOnce(new Error("synthetic write failed"));
+        const store = await renderStore();
+        await waitFor(() => expect(store.current.selectedThreadId).toBe(used.id));
+        act(() => { store.current.setContext1M(true); });
+        act(() => { store.current.setContext1M(false); });
+        await waitFor(() => expect(api.patchThread).toHaveBeenCalledTimes(2));
+        await flush();
+        expect(store.current.actionError).toBe("synthetic write failed");
+        expect(store.current.selectedThread?.runContext1M).toBe(true);
+        expect(store.current.context1M).toBe(true);
+      });
+
+      it("rolls a lone failed switch back to the inherited window", async () => {
+        seedUsed();
+        vi.mocked(api.patchThread).mockRejectedValueOnce(new Error("synthetic write failed"));
+        const store = await renderStore();
+        await waitFor(() => expect(store.current.selectedThreadId).toBe(used.id));
+        act(() => { store.current.setContext1M(true); });
+        expect(store.current.context1M).toBe(true);
+        await waitFor(() => expect(store.current.actionError).toBe("synthetic write failed"));
+        expect(store.current.selectedThread?.runContext1M).toBeNull();
+        expect(store.current.context1M).toBe(false);
+      });
+
+      it("sends after the switch has landed and inherits it rather than naming the window", async () => {
+        seedUsed();
+        const releases = held();
+        vi.mocked(api.submit).mockResolvedValue({ threadId: used.id, submissionId: "synthetic", outcome: "turn" } as Awaited<ReturnType<typeof api.submit>>);
+        const store = await renderStore();
+        await waitFor(() => expect(store.current.selectedThreadId).toBe(used.id));
+        act(() => { store.current.setContext1M(true); });
+        let sent!: Promise<void>;
+        act(() => { sent = store.current.sendSubmission({ text: "synthetic follow-up", model: store.current.model || undefined }); });
+        await flush();
+        expect(api.submit).not.toHaveBeenCalled();
+        await waitFor(() => expect(releases).toHaveLength(1));
+        releases[0]!();
+        await act(async () => { await sent; });
+        expect(api.submit).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(api.submit).mock.calls[0]?.[2]).toEqual({ text: "synthetic follow-up", model: ref });
+        expect(store.current.context1M).toBe(true);
+      });
+    });
+
     it("does not resurrect a conversation deleted while its write was in flight", async () => {
       // Any response can outlive the conversation it describes -- the write's
       // own result, or the rollback of a failed one. `mergeThreads` re-adds

@@ -113,7 +113,12 @@ export function useRunControls() {
   }, [ensureProviderCatalog, firstRenderProviders, initialCatalogScope]);
 
   const usage = useMemo<ConsoleUsage | null>(() => {
-    const projected = conversationConsoleUsage(detail, { selectedModel: effectiveModel });
+    // The selection that will apply to the next turn, compared with what the
+    // latest measurement actually ran on -- never substituted for it.
+    const projected = conversationConsoleUsage(detail, {
+      selectedModel: effectiveModel,
+      ...(typeof context1M === "boolean" ? { selectedContext1M: context1M } : {}),
+    });
     if (projected !== null) return projected;
     if (selectedThread === null) return null;
     return {
@@ -127,7 +132,7 @@ export function useRunControls() {
             reason: "Context measurements are loading for this conversation.",
           },
     };
-  }, [detail, effectiveModel, selectedThread]);
+  }, [context1M, detail, effectiveModel, selectedThread]);
   const providerUsageId = useMemo(
     () => activeProviderUsageId(effectiveModel, usage?.context),
     [effectiveModel, usage?.context],

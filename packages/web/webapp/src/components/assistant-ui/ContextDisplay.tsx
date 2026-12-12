@@ -8,7 +8,7 @@ import type { WebThreadUsage, WebUsageSlice } from "../../../../src/contracts.js
 import { sumUsageSlices } from "../../../../src/thread-usage.js";
 import { api, ApiError } from "../../api";
 import type { AgentSummary, ProviderUsageId, ThreadDetail } from "../../types";
-import { contextLevel, conversationCacheHitPercent, formatTokenCount, usageCostText, type ConsoleContextProjection } from "../../usage";
+import { CONTEXT_1M_TOKENS, contextLevel, conversationCacheHitPercent, formatTokenCount, usageCostText, type ConsoleContextProjection } from "../../usage";
 import { CostFigure } from "../CostFigure";
 import { useThreadUsage } from "../../use-thread-usage";
 import { ProviderUsageMeters, useProviderUsage } from "../ProviderUsageMeters";
@@ -63,6 +63,10 @@ function ContextWindowSection({ context, running, loading, id }: {
     : status === "last_measured" ? "Last measured" : status === "awaiting_measurement" ? "Estimate"
       : model === undefined ? "" : modelName(model);
   const note = loading ? undefined
+    : status === "last_measured" && context.nextContext1M !== undefined
+      ? context.nextContext1M
+        ? `Measured with ${size === undefined ? "the standard" : `a ${formatTokenCount(size)}`} window. The next turn requests 1M.`
+        : `Measured with ${size === undefined ? "the 1M" : `a ${formatTokenCount(size)}`} window. The next turn uses the standard window.`
     : status === "last_measured" ? context.nextModel !== undefined
       ? model === undefined
         ? `The measurement didn't name its model. The next turn uses ${context.nextModel}.`
@@ -74,7 +78,10 @@ function ContextWindowSection({ context, running, loading, id }: {
           : "Estimated after compaction. Measured exactly on the next turn."
         : status === "updating" && used === undefined ? "The size appears when the first reply reports it."
           : status === "unavailable" && context.noContextRuntime === "claude" ? "This runtime doesn't report its context size."
-            : status === "unavailable" ? "No reply in this conversation has reported its context size." : undefined;
+            : status === "unavailable" ? "No reply in this conversation has reported its context size."
+              // Truthful about a capped 1M run: the denominator is what the run got.
+              : usage?.context1M === true && size !== undefined && size < CONTEXT_1M_TOKENS
+                ? `1M was requested; this run used a ${formatTokenCount(size)} window.` : undefined;
   return <section className="context-display-section" aria-labelledby={id}>
     <div className="context-display-section-heading"><h3 className="context-display-eyebrow" id={id}>Context window</h3>
       <span className="context-display-meta" title={model} data-tone={busy || status === "updating" ? "accent" : status === "last_measured" ? "warning" : undefined}>{meta}</span>
