@@ -2,8 +2,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import type { WebCompactionPreview } from "../../../src/contracts.js";
-import type { CompactionPreviewMarker } from "../compaction-presentation";
-import { formatTokenCount } from "../usage";
+import { formatCompactionTokenCount, type CompactionPreviewMarker } from "../compaction-presentation";
 import { Icon } from "./Icon";
 
 interface PreviewScope {
@@ -57,8 +56,8 @@ function PreviewDialog({ threadId, markerId }: { readonly threadId: string; read
     if (open) read();
     else { pending.current?.abort(); pending.current = null; setState(null); }
   }}>
-    <Dialog.Trigger className="compaction-preview-trigger" ref={trigger}>
-      <Icon name="file" size={14} /> View saved summary
+    <Dialog.Trigger className="compaction-preview-link" ref={trigger}>
+      <span>View saved summary</span> <Icon name="chevron" size={13} />
     </Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Backdrop className="compaction-preview-backdrop" />
@@ -92,7 +91,7 @@ function PreviewDialog({ threadId, markerId }: { readonly threadId: string; read
 
 function TokenSavings({ preview }: { readonly preview: WebCompactionPreview }) {
   const { tokensBefore: before, tokensAfter: after, tokenCountsExact } = preview;
-  const count = (value: number | undefined) => value === undefined ? "Not reported" : `${tokenCountsExact === true ? "" : "≈"}${formatTokenCount(value)}`;
+  const count = (value: number | undefined) => value === undefined ? "Not reported" : formatCompactionTokenCount(value, tokenCountsExact === true);
   const saved = before === undefined || after === undefined ? undefined : before - after;
   return <dl className="compaction-preview-counts" aria-label={tokenCountsExact === true ? "Token counts" : "Estimated token counts"}>
     <div><dt>Tokens before</dt><dd>{count(before)}</dd></div>

@@ -75,7 +75,7 @@ it("exposes the exact inline action when the live message.changed marker append 
   vi.mocked(api.thread).mockImplementation(async () => detail);
   vi.mocked(api.threadIfChanged).mockImplementation(async () => detail);
   open();
-  expect(await screen.findByText("Summarizing turn prefix")).toBeVisible();
+  expect(await screen.findByText("Summarizing the start of this turn")).toBeVisible();
   await waitFor(() => expect(Events.current?.url).toContain(encodeURIComponent(selected.id)));
   await act(async () => Events.emit("message.delta", { messageId: inline.id, baseSeq: 1, seq: 2, status: "running", updatedAt: at,
     ops: [{ op: "set", index: 1, part: terminal }] }));

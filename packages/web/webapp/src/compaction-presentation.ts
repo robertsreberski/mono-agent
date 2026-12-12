@@ -1,6 +1,11 @@
 import { isCompactionOperationId, parseCompactionProgress } from "@mono-agent/contracts/compaction-progress";
 import { isConversationMarker } from "./conversation-markers";
 import type { WebMessage } from "./types";
+import { formatTokenCount } from "./usage";
+
+/** Never present a shortened/rounded count as an exact measurement. */
+export const formatCompactionTokenCount = (value: number, exact: boolean): string =>
+  exact ? value.toLocaleString() : `≈${formatTokenCount(value)}`;
 
 export { parseCompactionProgress };
 export type { AgentCompactionProgress } from "@mono-agent/contracts/compaction-progress";

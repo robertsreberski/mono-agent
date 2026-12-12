@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { parseCompactionProgress, type AgentCompactionProgress } from "../compaction-presentation";
+import { formatCompactionTokenCount, parseCompactionProgress, type AgentCompactionProgress } from "../compaction-presentation";
 import { compactionFailureDetail, compactionSuccessDetail } from "../manual-compaction";
-import { formatTokenCount } from "../usage";
 import { CompactionPreviewAction } from "./CompactionPreview";
+import { Icon } from "./Icon";
 
 type Status = "running" | "succeeded" | "skipped" | "failed" | "interrupted";
 const tokens = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
@@ -22,11 +22,11 @@ function stageLabel(fact: AgentCompactionProgress): string {
   switch (fact.stage) {
     case "prepare": return "Preparing context";
     case "summarize": {
-      const part = fact.part === "history" ? "history" : "turn prefix";
-      return fact.attempt === 1 ? `Summarizing ${part}` : `Retrying ${part} summary · attempt ${fact.attempt}`;
+      if (fact.part === "history") return fact.attempt === 1 ? "Summarizing history" : "Retrying the history summary";
+      return fact.attempt === 1 ? "Summarizing the start of this turn" : "Retrying this turn’s summary";
     }
     case "validate": return "Validating summary";
-    case "save": return "Saving checkpoint";
+    case "save": return "Saving summary";
   }
 }
 
@@ -38,10 +38,13 @@ function RunningProgress({ fact }: { readonly fact?: AgentCompactionProgress }) 
     setHighest(current);
   }
   const stage = current ? stageLabel(current.fact) : "Stage not reported";
+  const attempt = current?.fact.stage === "summarize" && current.fact.attempt > 1 ? current.fact.attempt : undefined;
   return <span className="compaction-progress">
     <span className="compaction-progress-info">
-      <span role={current ? "status" : undefined}>{stage}</span>
-      {current && <span aria-hidden="true" className="compaction-progress-estimate">≈{current.percent}% estimated</span>}
+      <span role={current ? "status" : undefined}>{stage}
+        {attempt !== undefined && <> <span className="compaction-progress-attempt">(attempt {attempt})</span></>}
+      </span>
+      {current && <span aria-hidden="true" className="compaction-progress-estimate">{current.percent}% estimated</span>}
     </span>
     <span className="compaction-progress-track" role="progressbar" aria-label="Context compaction progress"
       aria-valuenow={current?.percent} aria-valuetext={current ? `About ${current.percent}% complete` : undefined}>
@@ -66,9 +69,9 @@ export function ContextCompactionRow({ payload, isRunning = false, awaitingOutco
   }[status];
   const trigger = payload.trigger === "manual" ? "manual" : "automatic";
   const before = tokens(payload.tokensBefore), after = tokens(payload.tokensAfter);
-  const count = (value: number) => `${payload.tokenCountsExact === true ? "" : "≈"}${formatTokenCount(value)}`;
+  const count = (value: number) => formatCompactionTokenCount(value, payload.tokenCountsExact === true);
   const counts = status === "succeeded" && before !== undefined && after !== undefined
-    ? `${formatTokenCount(before)} → ${count(after)} tokens`
+    ? `${count(before)} → ${count(after)} tokens`
     : status === "succeeded" && before !== undefined ? `${count(before)} tokens before`
       : status === "succeeded" && after !== undefined ? `${count(after)} tokens after` : undefined;
   const detail = status === "succeeded" ? compactionSuccessDetail(payload.reason) : compactionFailureDetail(payload);
@@ -77,15 +80,21 @@ export function ContextCompactionRow({ payload, isRunning = false, awaitingOutco
 
   return <div className={`context-compaction-row is-${status}`} role="note"
     aria-label={[label, counts, detail, trigger].filter(Boolean).join(" · ")}>
+    <span className="context-compaction-glyph" aria-hidden="true"><Icon name={status === "failed" || status === "interrupted" ? "alert" : "archive"} size={15} /></span>
     <div className="context-compaction-content">
-      <div>
+      <div className="context-compaction-heading">
         <span className="context-compaction-label">{label}</span>
-        {counts !== undefined && <span className="context-compaction-counts"> · {counts}</span>}
-        {detail !== undefined && <span className="context-compaction-detail"> · {detail}</span>}
-        <span className="context-compaction-trigger"> · {trigger}</span>
+        <span className="context-compaction-trigger">{trigger}</span>
       </div>
       {status === "running" && !awaitingOutcome && <RunningProgress key={typeof payload.operationId === "string" ? payload.operationId : "undetailed"} fact={fact} />}
-      {status === "succeeded" && <CompactionPreviewAction operationId={payload.operationId} trigger={trigger} markerId={markerId} />}
+      {status === "succeeded" && <div className="context-compaction-result">
+        {(counts !== undefined || detail !== undefined) && <div className="context-compaction-result-copy">
+          {counts !== undefined && <span className="context-compaction-counts">{counts}</span>}
+          {detail !== undefined && <span>{detail}</span>}
+        </div>}
+        <CompactionPreviewAction operationId={payload.operationId} trigger={trigger} markerId={markerId} />
+      </div>}
+      {status !== "succeeded" && detail !== undefined && <div className="context-compaction-detail">{detail}</div>}
     </div>
   </div>;
 }

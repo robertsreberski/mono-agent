@@ -31,6 +31,15 @@ it("uses the exact durable marker, loads once on activation, and renders only li
   expect(screen.queryByText("Some private details were removed.")).toBeNull();
 });
 
+it("does not round exact counts or savings in the preview", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ text: "Retained fictional summary", redacted: false,
+    tokensBefore: 198_543, tokensAfter: 89_765, tokenCountsExact: true })));
+  render(<Result />);
+  fireEvent.click(screen.getByRole("button", { name: "View saved summary" }));
+  const counts = await screen.findByLabelText("Token counts");
+  for (const value of [198_543, 89_765, 108_778]) expect(within(counts).getByText(value.toLocaleString())).toBeVisible();
+});
+
 it("never offers reads for missing or unowned markers, failed operations or legacy hosts", () => {
   const fetch = vi.fn(); vi.stubGlobal("fetch", fetch);
   const { rerender } = render(<Result current={null} />);

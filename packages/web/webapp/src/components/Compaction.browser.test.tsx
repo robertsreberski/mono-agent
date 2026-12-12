@@ -94,7 +94,7 @@ describe("Transcript compaction", () => {
     const shots = import.meta.env.VITE_CONTEXT_FOLLOWUP_SHOTS as string | undefined;
     if (shots) await page.screenshot({ path: `${shots}/compaction-running-${label}.png` });
     release();
-    expect(await screen.findByRole("note", { name: "Context compacted · 183.4k → ≈41.3k tokens · manual" })).toBeVisible();
+    expect(await screen.findByRole("note", { name: "Context compacted · ≈183.4k → ≈41.3k tokens · manual" })).toBeVisible();
     expect(screen.queryByRole("note", { name: "Compacting context… · manual" })).not.toBeInTheDocument();
   });
   it.each([[1440, 1000, "desktop"], [390, 844, "phone"]])("shows the persisted row after Compact at %ipx", async (width, height, label) => {
@@ -103,7 +103,7 @@ describe("Transcript compaction", () => {
     expect(screen.queryByText(/Context compacted/u)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Context usage:/u }));
     fireEvent.click(screen.getByRole("button", { name: "Compact" }));
-    const row = await screen.findByRole("note", { name: "Context compacted · 183.4k → ≈41.3k tokens · manual" });
+    const row = await screen.findByRole("note", { name: "Context compacted · ≈183.4k → ≈41.3k tokens · manual" });
     expect(row).toBeVisible();
     expect(screen.getByText("The fictional garden plan is ready.").compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(document.querySelector<HTMLElement>(".context-display-backdrop") ?? document.body);
@@ -189,25 +189,29 @@ function StagedConversation({ manual, fact, succeeded = false }: { manual: boole
   const receipt = { operationId: fixtureOperation, trigger: manual ? "manual" : "proactive", status: succeeded ? "succeeded" : "running",
     progress: succeeded ? undefined : fact, tokensBefore: 110_000, tokensAfter: 28_000, tokenCountsExact: false };
   const message: WebMessage = { ...answer, status: !manual && !succeeded ? "running" : "complete", parts: [
-    { type: "text", text: "The greenhouse plan is ready. I kept the decisions we need for the next round." },
+    { type: "text", text: "The north bed will stay open for winter greens. The sheltered shelf has room for a small batch of seed trays." },
     ...(manual && !succeeded ? [] : [{ type: "telemetry" as const, event: "runtime_telemetry",
       data: { kind: "context_compaction", data: receipt } }]),
+    ...(!manual && succeeded ? [{ type: "text" as const, text: "Next, check the watering route before ordering trays or moving the cart." }] : []),
+  ] };
+  const question: WebMessage = { ...answer, role: "user", id: "fixture-question", parts: [
+    { type: "text", text: "Can we sketch a winter planting plan for the greenhouse?" },
   ] };
   const stored: WebMessage = { ...answer, id: markerId, role: "system", parts: [{ type: "conversation-marker", kind: "compaction", at: answer.updatedAt,
     operationId: fixtureOperation, trigger: manual ? "manual" : "automatic", status: "succeeded", previewSupported: true,
     tokensBefore: 110_000, tokensAfter: 28_000, tokenCountsExact: false }] };
-  const messages = succeeded ? [message, stored] : [message];
+  const messages = succeeded ? [question, message, stored] : [question, message];
   const markerIds = compactionMarkerIdsForMessages(messages);
   const runtime = useExternalStoreRuntime<WebMessage>({ messages: visibleCompactionMessages(messages),
     convertMessage: value => convertWebMessage(value, { compactionMarkerIds: markerIds }), isRunning: !manual && !succeeded,
     onNew: async () => undefined });
   return <CompactionPreviewScope value={{ threadId: "thread", scopeKey: "fixture-scope", markers: compactionPreviewMarkersForMessages(messages, "thread") }}>
-    <AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Root className="thread-root">
+    <AssistantRuntimeProvider runtime={runtime}><main className="chat-panel" style={{ height: "100dvh" }}><ThreadPrimitive.Root className="thread-root">
       <ThreadPrimitive.Viewport className="thread-viewport"><div className="message-column">
         <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage, SystemMessage }} />
         <ManualCompactionMarker thread={active} detail={{ thread: active, messages }} />
       </div></ThreadPrimitive.Viewport>
-    </ThreadPrimitive.Root></AssistantRuntimeProvider>
+    </ThreadPrimitive.Root></main></AssistantRuntimeProvider>
   </CompactionPreviewScope>;
 }
 
@@ -226,13 +230,57 @@ const contrast = (foreground: string, background: string): number => {
   return (a! + 0.05) / (b! + 0.05);
 };
 
-it.each(["light", "dark"] as const)("keeps progress text and fill legible in %s", async scheme => {
+const layouts: [scheme: "light" | "dark", width: number, height: number][] = touch
+  ? [["light", 320, 720], ["dark", 320, 720], ["light", 390, 844], ["dark", 390, 844]]
+  : [["light", 1440, 1000], ["dark", 1440, 1000]];
+
+it.each(layouts)("keeps both inline variants legible and within bounds in %s at %ipx", async (scheme, width, height) => {
+  await page.viewport(width, height);
   await commands.emulateColorScheme(scheme);
-  render(<StagedConversation manual fact={{ operationId: fixtureOperation, sequence: 1, stage: "prepare" }} />);
-  const bar = await screen.findByRole("progressbar");
-  const stage = screen.getByText("Preparing context");
-  expect(contrast(getComputedStyle(bar.firstElementChild!).backgroundColor, getComputedStyle(bar).backgroundColor)).toBeGreaterThanOrEqual(3);
-  expect(contrast(getComputedStyle(stage).color, getComputedStyle(document.body).backgroundColor)).toBeGreaterThanOrEqual(4.5);
+  await commands.emulateReducedMotion("reduce");
+  const fact = { operationId: fixtureOperation, sequence: 5, stage: "summarize", part: "prefix", attempt: 2 } as const;
+  const { rerender } = render(<StagedConversation key="manual" manual fact={fact} />);
+  const assertLayout = (row: HTMLElement) => {
+    const column = row.closest(".message-column")!;
+    expect(row.scrollWidth).toBe(row.clientWidth);
+    expect(column.scrollWidth).toBe(column.clientWidth);
+    const bounds = row.getBoundingClientRect();
+    expect(bounds.left).toBeGreaterThanOrEqual(0);
+    expect(bounds.right).toBeLessThanOrEqual(width);
+    expect(bounds.top).toBeGreaterThanOrEqual(0);
+    expect(bounds.bottom).toBeLessThanOrEqual(height);
+    if (touch) expect(bounds.width).toBeGreaterThan(width - 30);
+  };
+  const assertContrast = (elements: HTMLElement[]) => {
+    const panel = screen.getByRole("main");
+    const background = getComputedStyle(panel).backgroundColor;
+    for (const element of elements) {
+      const color = getComputedStyle(element).color;
+      expect(contrast(color, background), `${element.textContent}: ${color} on ${background}`).toBeGreaterThanOrEqual(4.5);
+    }
+  };
+  for (const manual of [true, false]) {
+    const kind = manual ? "manual" : "automatic";
+    const shotDevice = touch ? `phone-${width}` : "desktop";
+    rerender(<StagedConversation key={kind} manual={manual} fact={fact} />);
+    const active = await screen.findByRole("note", { name: `Compacting context… · ${kind}` });
+    expect(screen.getAllByRole("note")).toHaveLength(1);
+    assertLayout(active);
+    const bar = within(active).getByRole("progressbar");
+    expect(contrast(getComputedStyle(bar.firstElementChild!).backgroundColor, getComputedStyle(bar).backgroundColor)).toBeGreaterThanOrEqual(3);
+    assertContrast([within(active).getByText("Retrying this turn’s summary"), within(active).getByText("80% estimated"), within(active).getByText(kind)]);
+    // Screenshot dark transcripts too; light 390/1440 cases are captured with the dialog test.
+    if (progressShots && scheme === "dark") await page.screenshot({ path: `${progressShots}/compaction-${kind}-live-${shotDevice}-dark.png` });
+    rerender(<StagedConversation key={kind} manual={manual} succeeded />);
+    const saved = await screen.findByRole("note", { name: `Context compacted · ≈110k → ≈28k tokens · ${kind}` });
+    expect(screen.getAllByRole("note")).toHaveLength(1);
+    assertLayout(saved);
+    const action = within(saved).getByRole("button", { name: "View saved summary" });
+    expect(action.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    expect(action.getBoundingClientRect().width).toBeGreaterThanOrEqual(44);
+    assertContrast([action, within(saved).getByText("Context compacted"), within(saved).getByText("≈110k → ≈28k tokens")]);
+    if (progressShots && scheme === "dark") await page.screenshot({ path: `${progressShots}/compaction-${kind}-saved-${shotDevice}-dark.png` });
+  }
 });
 
 describe("Stage and saved summary UX", () => {
@@ -249,7 +297,8 @@ describe("Stage and saved summary UX", () => {
       "Next step\nDraft a short supply list. Hold the order until the route and measurements are confirmed.",
     ].join("\n\n");
     const long = `${sample}\n\nArchived reference:\n${"fictionalreference".repeat(220)}`;
-    apiMock.compactionPreview.mockResolvedValue({ text: long, redacted: true, tokensBefore: 110_000, tokensAfter: 28_000, tokenCountsExact: false });
+    const preview = { text: sample, redacted: true, tokensBefore: 110_000, tokensAfter: 28_000, tokenCountsExact: false };
+    apiMock.compactionPreview.mockResolvedValueOnce(preview).mockResolvedValueOnce({ ...preview, text: long });
     const { rerender } = render(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 1, stage: "prepare" }} />);
     const bar = await screen.findByRole("progressbar", { name: "Context compaction progress" });
     expect(bar).toHaveAttribute("aria-valuenow", "12");
@@ -259,17 +308,20 @@ describe("Stage and saved summary UX", () => {
     rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 3, stage: "validate" }} />);
     await waitFor(() => expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "80"));
     rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 4, stage: "summarize", part: "prefix", attempt: 1 }} />);
-    expect(await screen.findByText("Summarizing turn prefix")).toBeVisible();
+    expect(await screen.findByText("Summarizing the start of this turn")).toBeVisible();
     expect(bar).toHaveAttribute("aria-valuenow", "80");
     rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 5, stage: "summarize", part: "prefix", attempt: 2 }} />);
-    expect(await screen.findByText("Retrying turn prefix summary · attempt 2")).toBeVisible();
+    expect(await screen.findByText("Retrying this turn’s summary")).toHaveTextContent("Retrying this turn’s summary (attempt 2)");
     expect(bar).toHaveAttribute("aria-valuenow", "80");
     rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 2, stage: "prepare" }} />);
-    expect(await screen.findByText("Retrying turn prefix summary · attempt 2")).toBeVisible();
+    expect(await screen.findByText("Retrying this turn’s summary")).toHaveTextContent("Retrying this turn’s summary (attempt 2)");
+    expect(screen.getByText("(attempt 2)")).toBeVisible();
+    expect(screen.getByText("80% estimated")).toBeVisible();
     const kind = manual ? "manual" : "automatic", device = touch ? "phone" : "desktop";
     if (progressShots) await page.screenshot({ path: `${progressShots}/compaction-${kind}-live-${device}.png` });
     rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 6, stage: "save" }} />);
     await waitFor(() => expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "94"));
+    expect(screen.getByText("Saving summary")).toBeVisible();
     expect(screen.queryByRole("button", { name: "View saved summary" })).not.toBeInTheDocument();
     expect(Number.parseFloat(getComputedStyle(screen.getByRole("progressbar").firstElementChild!).transitionDuration)).toBeLessThan(0.01);
     expect(apiMock.compactionPreview).not.toHaveBeenCalled();
@@ -278,7 +330,7 @@ describe("Stage and saved summary UX", () => {
     expect(screen.getAllByRole("note", { name: /Context compacted/u })).toHaveLength(1);
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     expect(trigger.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
-    if (progressShots && manual === touch) await page.screenshot({ path: `${progressShots}/compaction-${kind}-saved-${device}.png` });
+    if (progressShots) await page.screenshot({ path: `${progressShots}/compaction-${kind}-saved-${device}.png` });
     if (touch) await commands.tapReplyOption("View saved summary");
     else { trigger.focus(); await userEvent.keyboard("{Enter}"); }
     const dialog = await screen.findByRole("dialog", { name: "Saved compaction summary" });
@@ -290,12 +342,24 @@ describe("Stage and saved summary UX", () => {
     const body = within(dialog).getByRole("region", { name: "Saved summary content" });
     expect(body.clientWidth).toBeLessThan(width);
     expect(body.scrollWidth).toBe(body.clientWidth);
-    expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+    expect(body.querySelector("pre")?.textContent).toBe(sample);
     if (progressShots) await page.screenshot({ path: `${progressShots}/compaction-${kind}-preview-${device}.png` });
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     if (!touch) await waitFor(() => expect(trigger).toHaveFocus());
     expect(document.querySelector(".compaction-preview-text")).toBeNull();
+
+    // Deliberately test the pathological unbroken line on a separate read.
+    if (touch) await commands.tapReplyOption("View saved summary");
+    else await userEvent.keyboard("{Enter}");
+    const stressDialog = await screen.findByRole("dialog", { name: "Saved compaction summary" });
+    await within(stressDialog).findByText(/Archived reference:/u);
+    const stressBody = within(stressDialog).getByRole("region", { name: "Saved summary content" });
+    expect(stressBody.querySelector("pre")?.textContent).toBe(long);
+    expect(stressBody.scrollWidth).toBe(stressBody.clientWidth);
+    expect(stressBody.scrollHeight).toBeGreaterThan(stressBody.clientHeight);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(stressDialog).not.toBeInTheDocument());
     await commands.emulateColorScheme(null);
   });
 });
