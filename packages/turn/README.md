@@ -198,8 +198,10 @@ seam alone is not a restart-recovery implementation.
 `runPreparedProbe` on the tools entry is for short host diagnostics, not a
 model tool. It starts an already prepared command with an exact environment,
 4 KiB combined output ceiling, five-second deadline and the POSIX process-group
-supervisor. The caller owns preparation and cleanup and must withhold cleanup
-if group exit could not be confirmed. Windows probes fail closed.
+supervisor. The caller bounds its own user-facing wait. If bounded termination cannot
+confirm exit, the probe retains its socket lifetime and waits for observed group
+absence without further signals. Only then may the caller clean up and release
+its lease. Windows probes fail closed.
 
 Create one runtime for a host, parse a model reference, and run a turn:
 

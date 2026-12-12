@@ -1,4 +1,6 @@
-import { chmod, readFile, rm, writeFile } from "node:fs/promises";
+import { resolveBrowserCommand } from "../request-tools/browser-command.js";
+import { BrowserCliSession } from "../request-tools/browser-cli.js";
+import { mkdir, chmod, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -115,6 +117,60 @@ describe("browser prerequisites", () => {
     expect((await check.check(signal)).cli.state).toBe("failed");
     expect(existsSync(join(workspace, "marker"))).toBe(false);
   });
+  it("rechecks earlier PATH misses during preparation and before typed launches", async () => {
+    const first = join(workspace, "first");
+    await mkdir(first);
+    const earlier = join(first, "browser-cli");
+    await script("echo started >> calls; echo 'agent-browser 0.33.1'");
+    const options = { command: "browser-cli", workspace, hostEnv: { PATH: `${first}:${workspace}` } };
+    const cli = await resolveBrowserCommand(options, signal);
+    expect(cli?.command).toBe(command);
+    const check = checker({ ...options, prepare: async ({ command: spec }) => {
+      expect(spec.command).toBe(command);
+      await writeFile(earlier, "#!/bin/sh\necho shadow >> calls\n", { mode: 0o700 });
+      return { ...spec, cwd: spec.cwd!, args: spec.args!, sandboxed: false };
+    } });
+    expect((await check.check(signal)).cli.state).toBe("failed");
+    const session = await BrowserCliSession.create("shared", cli!);
+    try {
+      await expect(session.run([["tabs"]], { timeoutMs: 1_000 })).rejects.toThrow(/command changed/u);
+    } finally { await session.close(); }
+    expect(existsSync(join(workspace, "calls"))).toBe(false);
+  });
+  it("retains ownership past unconfirmed termination and releases only after observed absence", async () => {
+    await script("echo 'agent-browser 0.33.1'");
+    const cleanup = vi.fn(async () => {});
+    const socketsReleased = vi.fn();
+    const check = checker({ prepare: async ({ command: spec }) => ({ ...spec, cwd: spec.cwd!, args: spec.args!,
+      sandboxed: false, cleanup, bindSandboxSocketLifetime: settled => { void settled.then(socketsReleased); } }) });
+    // The real leader exits normally. Make its first post-exit observation
+    // indeterminate and keep the number unavailable for the full escalation.
+    let uncertain = false, absent = false;
+    const signals: unknown[] = [];
+    const nativeKill = process.kill.bind(process);
+    vi.spyOn(process, "kill").mockImplementation((pid, value) => {
+      if (pid >= 0) return nativeKill(pid, value);
+      if (value !== 0) { signals.push(value); return true; }
+      uncertain = true;
+      throw Object.assign(new Error(), { code: absent ? "ESRCH" : "EPERM" });
+    });
+    const controller = new AbortController();
+    try {
+      const answer = check.check(controller.signal);
+      await vi.waitFor(() => expect(uncertain).toBe(true));
+      controller.abort();
+      expect((await answer).cli.state).toBe("timeout");
+      await new Promise(resolve => setTimeout(resolve, 2_500));
+      expect((await check.check(signal)).cli.state).toBe("busy");
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+      expect(socketsReleased).not.toHaveBeenCalled();
+    } finally { absent = true; }
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+    expect(signals).toEqual([]);
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(socketsReleased).toHaveBeenCalledOnce();
+  }, 8_000);
   it("bounds a wrapper that exits leaving a TERM-resistant descendant holding the output pipe", async () => {
     await script(`(trap '' TERM; /bin/sleep 15) &
       echo $! > child

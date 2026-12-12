@@ -1,40 +1,8 @@
-import { stat } from "node:fs/promises";
-import { delimiter, isAbsolute, resolve } from "node:path";
+import { resolveBrowserCommand } from "./browser-command.js";
 import type { BrowserReadiness, BrowserReadinessOperator } from "@mono-agent/channel-operator";
 import { networkPolicyAllowsUrl } from "@mono-agent/turn/host/sandbox";
-import { settingsPathTrust } from "../setup/settings-path-trust.js";
 import { BrowserCliSession, type BrowserCliOptions } from "./browser-cli.js";
 import { isBrowserPolicyAllowed, isSharedBrowserToolAllowed } from "./shared-browser.js";
-
-/** Resolve only the running service's command. An unsafe first match is a
- * failure, never an invitation to try another binary or a host fallback. */
-async function resolveCommand(options: BrowserCliOptions, signal: AbortSignal) {
-  const trust = settingsPathTrust();
-  const { command, workspace } = options;
-  const bare = trust.isBareName(command);
-  const dirs = bare ? (options.hostEnv ?? process.env).PATH?.split(delimiter) ?? [] : [workspace];
-  if (dirs.length > 128 || (!bare && !command.includes("/"))) throw new Error();
-  for (const dir of dirs) {
-    signal.throwIfAborted();
-    if (!isAbsolute(dir) || dir.split("/").includes("..") || command.split("/").includes("..")) throw new Error();
-    const path = resolve(dir, command);
-    try { await stat(path); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
-    }
-    const proof = await trust.attest(path, "executable");
-    return {
-      path,
-      // A slow engine prepare can span a service update. Recheck the
-      // executable (including any symlink chain) immediately before launch.
-      async unchanged() {
-        try { return (await trust.attest(path, "executable")).evidence === proof.evidence; }
-        catch { return false; }
-      },
-    };
-  }
-  return undefined;
-}
 
 interface Options extends BrowserCliOptions {
   readonly sourceId: string;
@@ -57,11 +25,11 @@ export function createBrowserReadiness(options: Options): BrowserReadinessOperat
     const lease = await options.acquire();
     try {
       let command;
-      try { command = await resolveCommand(options, signal); }
+      try { command = await resolveBrowserCommand(options, signal); }
       catch { return report({ state: "failed" }); }
       if (!command) return report({ state: "missing" });
       signal.throwIfAborted();
-      const cli = await BrowserCliSession.checkVersion({ ...options, command: command.path }, signal, command.unchanged);
+      const cli = await BrowserCliSession.checkVersion(command, signal);
       return report(cli, native ? "native" : "off");
     } finally { lease.releaseAfterSettlement(); }
   }

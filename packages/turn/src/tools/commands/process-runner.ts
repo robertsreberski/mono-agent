@@ -700,14 +700,23 @@ export async function runPreparedProbe(
   const handle = startPreparedProcess(prepared, {
     waitForProcessGroup: true, exactEnvironment: true, signal, maxBufferBytes: 4096, timeoutMs: 5_000,
   });
+  // The bounded termination result is not necessarily a release of ownership.
+  // After a lost observation window even a present PGID may be unrelated:
+  // observe absence only, never re-arm termination. The caller separately
+  // bounds the user-facing wait and retains its lease until this settles.
+  const settlement = handle.completion.then(async (result) => {
+    if (result.groupExitConfirmed !== false || handle.pgid === null) return result;
+    while (ownedProcessGroupPresence(handle.pgid) !== "absent") {
+      await new Promise<void>(resolve => setTimeout(resolve, 250).unref());
+    }
+    return { ...result, groupExitConfirmed: true };
+  });
   try {
-    prepared.bindSandboxSocketLifetime?.(new Promise<void>((resolve) => {
-      void handle.completion.then((result) => { if (result.groupExitConfirmed || handle.pid === null) resolve(); });
-    }));
+    prepared.bindSandboxSocketLifetime?.(settlement.then(() => undefined));
     if (signal.aborted) handle.cancel();
     else void handle.release().catch(handle.cancel);
   } catch {
     handle.cancel();
   }
-  return await handle.completion;
+  return await settlement;
 }

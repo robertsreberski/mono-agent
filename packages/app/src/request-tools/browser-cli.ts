@@ -34,6 +34,8 @@ import { BrowserActionError, type BrowserKind } from "./browser-actions.js";
 export interface BrowserCliOptions {
   /** The trusted executable (`tools.web.fetch.browserCommand`, default `agent-browser`). */
   readonly command: string;
+  /** Re-attest the ordered selection after sandbox preparation, on every launch. */
+  readonly unchanged?: () => Promise<boolean>;
   readonly workspace: string;
   readonly sandboxPolicy?: SandboxPolicy;
   readonly sandboxEngine?: SandboxEngine;
@@ -112,7 +114,7 @@ export class BrowserCliSession {
   /** A private config and the execution allowlist, but no session, CDP,
    * daemon, batch or close command. Only the trusted command and --version. */
   static async checkVersion(
-    options: BrowserCliOptions, signal: AbortSignal, unchanged: () => Promise<boolean>,
+    options: BrowserCliOptions, signal: AbortSignal,
   ): Promise<BrowserReadiness["cli"]> {
     const probe = await BrowserCliSession.create("shared", options);
     let prepared: Awaited<ReturnType<typeof prepareSandboxedCommand>> | undefined;
@@ -127,7 +129,7 @@ export class BrowserCliSession {
       });
       if (options.sandboxPolicy?.mode === "native" && !prepared.sandboxed) throw new Error("Sandbox unavailable.");
       signal.throwIfAborted();
-      if (!await unchanged()) return { state: "failed" };
+      if (!await options.unchanged?.()) return { state: "failed" };
       const result = await runPreparedProbe({ ...prepared, env: prepared.env ?? env }, signal);
       safeToClean = result.groupExitConfirmed !== false;
       if (result.timedOut || result.aborted) return { state: "timeout" };
@@ -278,6 +280,12 @@ export class BrowserCliSession {
       throw new BrowserActionError("sandbox_unavailable", "The agent's sandbox could not prepare the browser.");
     }
     try {
+      if (this.options.sandboxPolicy?.mode === "native" && !prepared.sandboxed) {
+        throw new BrowserActionError("sandbox_unavailable", "The agent's sandbox could not prepare the browser.");
+      }
+      if (this.options.unchanged && !await this.options.unchanged()) {
+        throw new BrowserActionError("browser_unavailable", "The agent's browser command changed.");
+      }
       // Cancelled while the sandbox was being prepared: nothing starts.
       if (aborted()) throw cancelled();
       return await new Promise<{ stdout: string; code: number | null }>((resolve, reject) => {
