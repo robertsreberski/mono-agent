@@ -14,6 +14,13 @@ its existing split-turn summary requests) and native recovery receipt/ancestry
 validation. Every captured string/object is compared in full. There is no
 post-capture output normalization.
 
+The parity test extends its expected mid-run capture, not the frozen files,
+with the threshold hook's transient observation ID and exact live progress
+sequence. The simulated harness completes via `compaction_end` without running
+native save, so that sequence has no save stage. Both additions are bound to
+the original lifecycle event ID. The native journal, checkpoint, provider
+payloads, and all other expected fields still come from the release freeze.
+
 The worker freezes external inputs before execution: time, performance clock,
 UUID/random entropy and the filesystem identity returned for import descriptor
 serialization. The latter uses fictional device/inode/time values; content
