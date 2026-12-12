@@ -145,7 +145,7 @@ mono-agent start --config ./mono-agent.config.json
 For console requests with recorded speech, use the
 [opt-in recorded-audio attachment flow](../observability/web-console.md#voice-messages-opt-in).
 The owner configures a local OpenAI-compatible service/proxy in the web root's
-owner-private `voice.json`; there is no automatic cloud fallback. Paperclip →
+owner-private `voice.json`; there is no automatic cloud fallback. + →
 Record audio → Stop recording stages a normal removable audio attachment; Stop
 never sends. Keep typed text, quotes and other files, then ordinary Send freezes
 the execution settings and attempt UUID, transcribes recordings serially within

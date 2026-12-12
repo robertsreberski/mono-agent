@@ -165,7 +165,7 @@ async function openRecordingMenu() {
     expect(store.loading || store.selectionLoading || store.detailLoading).toBe(false);
     expect(runtime.thread.getState().extras).toMatchObject({ selectedThreadId: store.selectedThreadId });
   });
-  const trigger = page.getByRole("button", { name: "Add attachment", exact: true });
+  const trigger = page.getByRole("button", { name: "Add files and tools", exact: true });
   await trigger.click();
   await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
   const option = page.getByRole("menuitem", { name: "Record audio", exact: true });
@@ -435,7 +435,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
           }
         };
         const capture = (state: string) => shot(`${device}-${scheme}-${state}`);
-        await userEvent.click(screen.getByRole("button", { name: "Add attachment" }));
+        await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
         await screen.findByRole("menuitem", { name: "Upload files" });
         if (width <= 700 || matchMedia("(pointer: coarse)").matches) {
           for (const item of document.querySelectorAll(".attachment-menu .menu-item")) {
@@ -650,7 +650,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
     const clicks: { name: string; trusted: boolean; connected: boolean }[] = [];
     const observe = (event: MouseEvent) => {
       const target = event.target instanceof Element
-        ? event.target.closest('button[aria-label="Add attachment"], [role="menuitem"]') : null;
+        ? event.target.closest('button[aria-label="Add files and tools"], [role="menuitem"]') : null;
       if (target) clicks.push({ name: target.getAttribute("aria-label") ?? target.textContent!.trim(),
         trusted: event.isTrusted, connected: target.isConnected });
     };
@@ -658,7 +658,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
     try {
       await record();
       expect(clicks).toEqual([
-        { name: "Add attachment", trusted: true, connected: true },
+        { name: "Add files and tools", trusted: true, connected: true },
         { name: "Record audio", trusted: true, connected: true },
       ]);
       expect(runtime.thread.getState().extras).toMatchObject({ selectedThreadId: created.id });
@@ -697,7 +697,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
   it.each([320, 390])("complete failed audio chip Retry/Remove controls fit at %spx", async (width) => {
     await page.viewport(width, 844); await commands.emulateColorScheme("light"); seed(created); mount();
     await waitFor(() => expect(store.detail?.thread.id).toBe(created.id));
-    await screen.findByRole("button", { name: "Add attachment" });
+    await screen.findByRole("button", { name: "Add files and tools" });
     await act(async () => runtime.thread.composer.addAttachment(new File(["notes"], "notes.txt", { type: "text/plain" })));
     await record(); vi.mocked(uploadContent).mockRejectedValueOnce(new Error("Synthetic transfer refusal"));
     await userEvent.click(screen.getByRole("button", { name: "Stop recording" }));
@@ -792,7 +792,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
     expect(input).toHaveValue("Keep this draft."); expect(api.transcribe).not.toHaveBeenCalled(); expect(api.submit).not.toHaveBeenCalled();
   });
   it("generic audio from Upload files is never automatically transcribed", async () => {
-    seed(created); mount(); await waitFor(() => expect(store.detail?.thread.id).toBe(created.id)); await screen.findByRole("button", { name: "Add attachment" });
+    seed(created); mount(); await waitFor(() => expect(store.detail?.thread.id).toBe(created.id)); await screen.findByRole("button", { name: "Add files and tools" });
     await act(async () => runtime.thread.composer.addAttachment(new File(["synthetic"], "ordinary.webm", { type: "audio/webm" })));
     await send(); await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
     expect(api.transcribe).not.toHaveBeenCalled(); expect(vi.mocked(api.submit).mock.calls[0]![2].attachmentIds).toHaveLength(1);
@@ -1224,6 +1224,40 @@ describe("browser choice at Send", () => {
   const report = { version: 1, cli: { state: "compatible", version: "0.33.1" },
     policy: { browser: true, commands: true, status: true, handoff: true },
     sandbox: { state: "off", sharedLoopback: true, isolatedNetwork: true } } as const;
+  const tools = () => screen.getByRole("button", { name: "Add files and tools" });
+  const chrome = () => screen.getByRole("menuitemcheckbox", { name: "Use Chrome" });
+  const active = "Turn off Chrome for new messages";
+  const enable = async () => {
+    await userEvent.click(tools());
+    const toggle = await screen.findByRole("menuitemcheckbox", { name: "Use Chrome" });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    await userEvent.click(toggle);
+    await screen.findByRole("button", { name: active });
+  };
+  it("keeps Chrome available without uploads and returns focus on Escape and opt-out", async () => {
+    seed({ ...created, canUpload: false });
+    mount();
+    await waitFor(() => expect(store.detail?.thread.id).toBe(created.id));
+    const trigger = await screen.findByRole("button", { name: "Add files and tools" });
+    trigger.focus();
+    await userEvent.keyboard("{Enter}");
+    await screen.findByRole("menuitemcheckbox", { name: "Use Chrome" });
+    expect(screen.queryByRole("menuitem", { name: "Upload files" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Record audio" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    await userEvent.keyboard("{ArrowDown}");
+    await waitFor(() => expect(chrome()).toHaveFocus());
+    await userEvent.keyboard("{Enter}");
+    const remove = await screen.findByRole("button", { name: active });
+    await userEvent.click(trigger);
+    expect(chrome()).toHaveAttribute("aria-checked", "true");
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(remove);
+    expect(trigger).toHaveFocus();
+    expect(screen.queryByRole("button", { name: active })).toBeNull();
+    expect(api.browserReadiness).not.toHaveBeenCalled();
+  });
   const setup = async (selected?: ThreadSummary) => {
     seed(selected);
     vi.mocked(api.bootstrap).mockResolvedValue({ ...await api.bootstrap(),
@@ -1232,10 +1266,9 @@ describe("browser choice at Send", () => {
     vi.mocked(api.browserStatus).mockResolvedValue({ connected: true, extension: { protocol: 1, version: "1", connectedAt: "2030-01-02T00:00:00Z" }, groups: [], handoffs: [] });
     vi.mocked(api.browserReadiness).mockResolvedValue(report);
     mount();
-    const toggle = await screen.findByRole("button", { name: "Use Chrome" });
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
-    await userEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await screen.findByRole("button", { name: "Add files and tools" });
+    expect(screen.queryByRole("button", { name: active })).toBeNull();
+    await enable();
     expect(api.browserReadiness).not.toHaveBeenCalled();
     return screen.getByRole("combobox", { name: "Message" });
   };
@@ -1251,12 +1284,12 @@ describe("browser choice at Send", () => {
     await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "shared", instance });
     await waitFor(() => expect(store.selectedThreadId).toBe(created.id));
-    expect(await screen.findByRole("button", { name: "Use Chrome" })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByRole("button", { name: active })).toBeVisible();
     await userEvent.fill(screen.getByRole("combobox", { name: "Message" }), "Now scroll down");
     await send();
     await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(2));
     expect(vi.mocked(api.submit).mock.calls[1]?.[3]).toEqual({ mode: "shared", instance });
-    await userEvent.click(screen.getByRole("button", { name: "Use Chrome" }));
+    await userEvent.click(screen.getByRole("button", { name: active }));
     await userEvent.fill(screen.getByRole("combobox", { name: "Message" }), "Use Chrome $mono-agent-browser");
     await send();
     await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(3));
@@ -1274,8 +1307,9 @@ describe("browser choice at Send", () => {
     answer(report);
     await screen.findByText(/draft changed/u);
     expect(api.submit).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Browser options" }));
-    await userEvent.click(screen.getByRole("button", { name: "Use isolated browser" }));
+    await userEvent.click(tools());
+    await userEvent.click(screen.getByRole("menuitem", { name: "Browser options" }));
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "Use isolated browser" }));
     await send();
     await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "isolated", instance });
@@ -1324,7 +1358,7 @@ describe("browser choice at Send", () => {
     await userEvent.fill(input, "Keep this draft");
     await send();
     await waitFor(() => expect(api.browserReadiness).toHaveBeenCalledTimes(1));
-    await userEvent.click(screen.getByRole("button", { name: "Use Chrome" }));
+    await userEvent.click(screen.getByRole("button", { name: active }));
     expect(vi.mocked(api.browserReadiness).mock.calls[0]![2].aborted).toBe(true);
     await act(async () => answer(report));
     expect(input).toHaveValue("Keep this draft");
@@ -1345,7 +1379,8 @@ describe("browser choice at Send", () => {
       answer = () => resolve({ threadId: created.id, submissionId: id, outcome: "turn" });
     }));
     mount();
-    expect(await screen.findByRole("button", { name: "Use Chrome" })).toHaveAttribute("aria-pressed", "false");
+    await screen.findByRole("button", { name: "Add files and tools" });
+    expect(screen.queryByRole("button", { name: active })).toBeNull();
     const draft = screen.getByRole("combobox", { name: "Message" });
     await userEvent.fill(draft, "Edited after reload");
     await userEvent.keyboard("{Control>}{Enter}{/Control}");
@@ -1416,11 +1451,11 @@ describe("browser choice at Send", () => {
     vi.mocked(api.transcribe).mockRejectedValueOnce(new Error("Try again"));
     await send();
     await screen.findByText("Retry with Chrome");
-    await userEvent.click(screen.getByRole("button", { name: "Use Chrome" }));
+    await userEvent.click(screen.getByRole("button", { name: active }));
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText(/Select this recording’s browser mode/u);
     expect(api.submit).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Use Chrome" }));
+    await enable();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "shared", instance });

@@ -425,7 +425,7 @@ describe("voice and existing text drafts", () => {
     render(<WebRuntimeProvider><ConsoleVoiceScope><Composer /></ConsoleVoiceScope></WebRuntimeProvider>);
     const input = screen.getByRole("combobox", { name: "Message" });
     await userEvent.fill(input, "Keep this fictional draft intact.");
-    await userEvent.click(screen.getByRole("button", { name: "Add attachment" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
     expect(screen.getByRole("menuitem", { name: "Record audio" })).toHaveAttribute("aria-disabled", "false");
     expect(input).toHaveValue("Keep this fictional draft intact.");
     expect(fixture.getUserMedia).not.toHaveBeenCalled();

@@ -226,15 +226,15 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     })()`) === true;
     // This older operator has no browser-intent capability. Panel default
     // must not silently downgrade, send twice or lose the picked files.
-    const toggle = frame.getByRole("button", { name: "Use Chrome", exact: true });
+    const toggle = frame.getByRole("button", { name: "Turn off Chrome for new messages", exact: true });
     const send = frame.getByRole("button", { name: "Send message" });
-    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+    await toggle.waitFor();
     await send.click();
     await frame.getByText(/Reconnect or update the agent/u).waitFor();
     assert.equal(turns.length, 0);
     assert.equal(await chips.count(), 2);
     await toggle.click();
-    assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+    await toggle.waitFor({ state: "hidden" });
     const response = panel.waitForResponse(item => item.url().endsWith("/composer-submissions"));
     await send.click();
     const submitted = await response;
@@ -259,7 +259,6 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     await frame.locator("#root > *").first().waitFor();
     // Reload starts a new window-local choice, even with cached conversations.
     await toggle.waitFor();
-    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
     if (!embeddedAfterRoute) throw new Error("The framed console did not enter embed mode");
     const embedModeSurvivesReload = embeddedAfterRoute
       && await consoleFrame.evaluate('document.documentElement.dataset.embed === "sidepanel" && !location.search.includes("embed")') === true;

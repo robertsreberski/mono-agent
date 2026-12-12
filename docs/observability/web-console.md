@@ -170,7 +170,7 @@ or browser bundle input.
 
 ## Voice messages (opt-in)
 
-Use **paperclip → Record audio → Stop recording** to add a normal removable
+Use **+ → Record audio → Stop recording** to add a normal removable
 audio attachment. Keep typing or add other files, then use the ordinary **Send**.
 Stop never submits. There is no separate voice composer or voice-only Send.
 Only recordings made through Record audio are automatically transcribed; audio

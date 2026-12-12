@@ -135,10 +135,10 @@ or service environment. Choose **Check again** on the same agent.
 
 ## Choose a browser for your message
 
-In the web console, turn on **Use Chrome** beside the message box. In the
-extension's side panel, it's already on. Turn it off there to chat without
-browser tools. The choice stays with this chat in this window, including
-follow-ups, until you change it or reload. Each Send uses the choice you
+In the web console, choose **+** (Add files and tools) → **Use Chrome**.
+In the extension's side panel, it's already on. Click **Chrome ×** in the
+message box to chat without browser tools. The choice stays with this
+chat in this window, including follow-ups, until you change it or reload. Each Send uses the choice you
 see. Changing it doesn't stop a message already sent or queued.
 
 To work on a page that's already open, **Share** it with this conversation
@@ -146,7 +146,7 @@ from the side panel, then ask, for example, “Check the total on the order
 page I shared.” Follow up normally. Opening the panel, picking an element,
 sharing a tab or mentioning Chrome in a message doesn't start browser work.
 
-**Browser options** shows the connection and this chat's tab counts. Choose
+**+ → Browser options** shows the connection and this chat's tab counts. Choose
 **Use isolated browser** instead for a separate browser without your Chrome
 logins. This needs a browser on the agent computer and the extension must
 have connected since the console started. The agent won't switch between

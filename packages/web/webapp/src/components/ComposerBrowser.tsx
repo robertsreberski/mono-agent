@@ -1,3 +1,4 @@
+import { Menu } from "@base-ui/react/menu";
 import { useAssistantRuntime } from "@assistant-ui/react";
 import { useContext, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api";
@@ -53,9 +54,7 @@ export function useComposerBrowser(settled: boolean, sendable: boolean, openSett
   const capture = useContext(BrowserSendContext);
   const choice = store.browserChoice;
   const mode = choice?.mode ?? "off";
-  const panel = useId();
-  const options = useRef<HTMLButtonElement>(null);
-  const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [problem, setProblem] = useState<string>();
   const [checking, setChecking] = useState(false);
   const active = useRef<AbortController | null>(null);
@@ -104,30 +103,48 @@ export function useComposerBrowser(settled: boolean, sendable: boolean, openSett
       setProblem(signal.aborted ? "Browser check timed out. Try again." : error instanceof Error ? error.message : "Couldn’t check the browser.");
     });
   };
-  const close = () => { setExpanded(false); options.current?.focus(); };
   const choose = (next: BrowserMode) => { active.current?.abort(); active.current = null; choice.choose(next); };
-  const control = visible && <div className="composer-browser" onKeyDown={event => {
-    if (expanded && event.key === "Escape") { event.stopPropagation(); close(); }
-  }}>
-    <div className="browser-choice-row">
-      <button type="button" className="browser-toggle" aria-pressed={mode === "shared"} aria-label="Use Chrome"
-        onClick={() => choose(mode === "shared" ? "off" : "shared")}>
-        <Icon name={mode === "shared" ? "check" : "globe"} size={14} />Use Chrome <span>{mode === "shared" ? "On" : "Off"}</span>
-      </button>
-      {mode === "isolated" && <button type="button" className="browser-toggle" aria-pressed="true" onClick={() => choose("off")} aria-label="Turn off isolated browser">Isolated ×</button>}
-      <button type="button" ref={options} className="browser-options" aria-controls={panel} aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}>Browser options <Icon name="chevron-down" size={12} /></button>
-    </div>
+  const menu = visible && <BrowserMenu mode={mode} choose={choose} threadId={store.selectedThreadId} openSettings={openSettings} />;
+  const label = mode === "shared" ? "Chrome" : "Isolated";
+  const indicator = visible && mode !== "off" && <button type="button" className="browser-indicator"
+    aria-label={`Turn off ${mode === "shared" ? "Chrome" : "isolated browser"} for new messages`}
+    title="Turn off for new messages" onClick={() => {
+      choose("off");
+      trigger.current?.focus({ preventScroll: true });
+    }}>{label}<Icon name="close" size={13} /></button>;
+  const feedback = visible && (checking || problem) && <div className="composer-browser">
     {checking && <span role="status">Checking browser tools…</span>}
     {problem && <div role="alert">{problem} {openSettings && <button type="button" onClick={openSettings}>Chrome settings</button>}</div>}
-    {expanded && <div id={panel} className="browser-choice-detail">
-      <BrowserDetail threadId={store.selectedThreadId} />
-      <p>Use Chrome lets the agent work with your logins for messages sent here in this window. To share the current tab, use Share in the Chrome panel.</p>
-      <button type="button" aria-pressed={mode === "isolated"} onClick={() => choose(mode === "isolated" ? "off" : "isolated")}>Use isolated browser</button> · No Chrome logins. Requires agent setup.
-      {openSettings && <div><button type="button" onClick={openSettings}>Chrome settings</button></div>}
-    </div>}
   </div>;
-  return { control, submit, checking };
+  return { trigger, menu, indicator, feedback, submit, checking };
+}
+
+function BrowserMenu({ mode, choose, threadId, openSettings }: {
+  mode: BrowserMode; choose: (next: BrowserMode) => void; threadId: string | null; openSettings?: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const panel = useId();
+  return <>
+    <Menu.CheckboxItem className="menu-item" checked={mode === "shared"} closeOnClick
+      onCheckedChange={checked => choose(checked ? "shared" : "off")}>
+      <Icon name="globe" size={16} />Use Chrome
+      <Menu.CheckboxItemIndicator className="menu-check"><Icon name="check" size={16} /></Menu.CheckboxItemIndicator>
+    </Menu.CheckboxItem>
+    <Menu.Item className="menu-item" aria-expanded={expanded} aria-controls={expanded ? panel : undefined}
+      closeOnClick={false} onClick={() => setExpanded(!expanded)}>
+      <Icon name="chevron-down" size={16} />Browser options
+    </Menu.Item>
+    {expanded && <div id={panel} className="browser-choice-detail">
+      <p className="attachment-menu-reason"><BrowserDetail threadId={threadId} /></p>
+      <p className="attachment-menu-reason">Chrome uses your logins for new messages in this chat and window. Share a tab separately in the panel.</p>
+      <Menu.CheckboxItem className="menu-item" checked={mode === "isolated"} closeOnClick
+        onCheckedChange={checked => choose(checked ? "isolated" : "off")}>
+        Use isolated browser<Menu.CheckboxItemIndicator className="menu-check"><Icon name="check" size={16} /></Menu.CheckboxItemIndicator>
+      </Menu.CheckboxItem>
+      <p className="attachment-menu-reason">No Chrome logins. Requires agent setup.</p>
+      {openSettings && <Menu.Item className="menu-item" onClick={openSettings}><Icon name="settings" size={16} />Chrome settings</Menu.Item>}
+    </div>}
+  </>;
 }
 
 function BrowserDetail({ threadId }: { threadId: string | null }) {

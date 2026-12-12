@@ -117,7 +117,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
     const root = inputRef.current?.closest(".composer-root");
     if (wasVoiceBusy.current && !voiceBusy && store.conversationVisible !== false
       && (document.activeElement === document.body || root?.contains(document.activeElement))) {
-      root?.querySelector<HTMLButtonElement>('[aria-label="Add attachment"]')?.focus({ preventScroll: true });
+      browser.trigger.current?.focus({ preventScroll: true });
     }
     wasVoiceBusy.current = voiceBusy;
   }, [voiceBusy]);
@@ -336,11 +336,14 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
               onKeyUp={(event) => captureSelection(event.currentTarget)}
               onClick={(event) => captureSelection(event.currentTarget)}
             />
+            {browser.indicator}
           </div>
-          {browser.control}
+          {browser.feedback}
           <div className="composer-toolbar">
             <div className="composer-tools">
-              {canUpload && !voiceBusy && <AttachmentMenu />}
+              {(canUpload || browser.menu) && <AttachmentMenu trigger={browser.trigger} canUpload={canUpload && !voiceBusy}>
+                {browser.menu}
+              </AttachmentMenu>}
               {!voiceBusy && <SkillBrowser
                 agentLabel={selectedAgent?.label}
                 registry={store.skillRegistry}

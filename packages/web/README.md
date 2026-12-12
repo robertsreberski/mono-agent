@@ -337,7 +337,7 @@ or browser bundle input.
 
 ### Voice messages (opt-in)
 
-Use **paperclip → Record audio → Stop recording** (the round square-icon button)
+Use **+ → Record audio → Stop recording** (the round square-icon button)
 to add a normal removable
 audio attachment. Keep typing or add other files, then use the ordinary **Send**.
 Stop never submits. There is no separate voice composer or voice-only Send.
@@ -1450,13 +1450,14 @@ required. Saved voice attempts instead use their own locked receipt flow;
 an explicit browser retry checks the current agent before rebinding the
 same destination, payload, mode and UUID to its fresh instance.
 
-**Use Chrome** starts off in the web composer and on only in a side-panel
+**+** (Add files and tools) → **Use Chrome** starts off in the web composer and on only in a side-panel
 embed whose immediate parent origin matches bootstrap's extension allowlist.
 A URL flag alone never enables it. The choice is per conversation and window;
 recorded drafts retain their own mode for explicit retries. A positive Send
 checks the selected agent's prerequisites (locally) and, for shared mode,
 Chrome's connection. A failed check keeps the draft. The control doesn't
-share the current tab. Choose isolated mode separately in **Browser options**.
+share the current tab. Choose isolated mode separately in **+ → Browser options**.
+Remove **Chrome ×** or **Isolated ×** to turn it off for future messages.
 
 Positive turns require a human send in an ordinary web conversation and a
 [one-use operator dispatch and owner check](./BROWSER-RELAY.md#agent-endpoint).

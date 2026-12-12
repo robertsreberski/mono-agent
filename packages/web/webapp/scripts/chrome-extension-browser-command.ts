@@ -643,11 +643,10 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const frame = panel.frameLocator("#console");
     await frame.getByRole("button", { name: "Open New conversation" }).click();
     await frame.getByRole("combobox", { name: "Message" }).waitFor();
-    const useChrome = frame.getByRole("button", { name: "Use Chrome", exact: true });
+    const useChrome = frame.getByRole("button", { name: "Turn off Chrome for new messages", exact: true });
     await useChrome.waitFor();
-    assert.equal(await useChrome.getAttribute("aria-pressed"), "true");
     await useChrome.click();
-    assert.equal(await useChrome.getAttribute("aria-pressed"), "false");
+    await useChrome.waitFor({ state: "hidden" });
     await composerShot(panel, "panel-off-400");
     // Record every pick status the panel shows: where it sits, whether anything covers the console, how long it stays.
     const watchStatus = (): void => {
@@ -774,32 +773,62 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await panelShot("synthetic-sidepanel-shared-360x800.png");
     // A different conversation defaults to Chrome in the verified panel. The
     // same conversation in a normal tab defaults off, even with a shared tab.
-    assert.equal(await useChrome.getAttribute("aria-pressed"), "true");
+    await useChrome.waitFor();
     await composerShot(panel, "panel-shared-360");
+    const panelTools = frame.getByRole("button", { name: "Add files and tools" });
+    await panel.setViewportSize({ width: 320, height: 720 });
+    await panelTools.click();
+    const panelChoice = frame.getByRole("menuitemcheckbox", { name: "Use Chrome" });
+    assert.equal(await panelChoice.getAttribute("aria-checked"), "true");
+    assert.equal(await panelChoice.evaluate(() => {
+      const inside = (node: any) => {
+        const box = node.getBoundingClientRect();
+        return box.width > 0 && box.left >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight && box.top >= 0;
+      };
+      return document.documentElement.scrollWidth <= window.innerWidth &&
+        Array.from(document.querySelectorAll(".attachment-menu, .browser-indicator, .composer-toolbar button")).every(inside);
+    }), true);
+    await composerShot(panel, "panel-menu-320");
+    await panel.keyboard.press("Escape");
+    await panelChoice.waitFor({ state: "hidden" });
+    await panel.setViewportSize({ width: 360, height: 800 });
     const desktop = await plain.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1, colorScheme: "light", reducedMotion: "reduce" });
     const consoleTab = await desktop.newPage();
     consoleTab.setDefaultTimeout(15_000);
     await consoleTab.goto(`${base}/?agent=example`);
     await consoleTab.getByRole("button", { name: "Open Fix the example checkout layout" }).first().click();
-    const webChoice = consoleTab.getByRole("button", { name: "Use Chrome", exact: true });
-    await webChoice.waitFor();
-    assert.equal(await webChoice.getAttribute("aria-pressed"), "false");
+    const webTools = consoleTab.getByRole("button", { name: "Add files and tools" });
+    const webChoice = consoleTab.getByRole("menuitemcheckbox", { name: "Use Chrome", exact: true });
+    const webOff = consoleTab.getByRole("button", { name: "Turn off Chrome for new messages" });
+    await webTools.waitFor();
+    assert.equal(await webOff.count(), 0);
     assert.equal(await consoleTab.locator(".shared-chrome-chip").count(), 0);
-    await consoleTab.getByRole("button", { name: "Browser options" }).click();
+    await composerShot(consoleTab, "web-idle-1280");
+    await webTools.click();
+    assert.equal(await webChoice.getAttribute("aria-checked"), "false");
+    await composerShot(consoleTab, "web-menu-1280");
+    await consoleTab.getByRole("menuitem", { name: "Browser options" }).click();
+    await consoleTab.getByRole("menuitem", { name: "Chrome settings" }).waitFor();
     const composerDetail = await until("the conversation's shared tab count", async () => {
       const text = await consoleTab.locator(".browser-choice-detail strong").textContent();
       return text?.includes("1 tab") ? text : undefined;
     });
     await shot(consoleTab, "synthetic-console-browser-options-1280x900.png");
     await composerShot(consoleTab, "web-options-1280");
-    if (shots || composerShots) {
-      await consoleTab.setViewportSize({ width: 390, height: 844 });
-      await consoleTab.getByRole("combobox", { name: "Message" }).waitFor();
-      await webChoice.click();
-      await consoleTab.getByRole("button", { name: "Browser options" }).click();
-      await shot(consoleTab, "synthetic-console-use-chrome-390x844.png");
-      await composerShot(consoleTab, "web-on-390");
-    }
+    await webChoice.click();
+    await webOff.waitFor();
+    await composerShot(consoleTab, "web-on-1280");
+    await webOff.click();
+    await consoleTab.setViewportSize({ width: 390, height: 844 });
+    await webTools.waitFor();
+    await composerShot(consoleTab, "web-idle-390");
+    await webTools.click();
+    await webChoice.waitFor();
+    await composerShot(consoleTab, "web-menu-390");
+    await webChoice.click();
+    await webOff.waitFor();
+    await shot(consoleTab, "synthetic-console-use-chrome-390x844.png");
+    await composerShot(consoleTab, "web-on-390");
     await desktop.close();
 
     // The agent's first turn in that conversation: BrowserStatus lists the shared tab before any browse; it is used only once selected.

@@ -7,10 +7,11 @@
   a delayed request without stopping one already accepted. Recorded retries
   keep their original message and browser choice when an agent restarts.
 
-- Turn on **Use Chrome** in the message box to work with your Chrome tabs.
-  It's on by default in the Chrome side panel, where you can turn it off
-  before sending. **Browser options** shows shared tab counts and offers an
-  isolated browser without your logins. The conversation title now shows
+- Choose **+ → Use Chrome** alongside Upload files and Record audio.
+  Remove the Chrome indicator to chat without browser tools.
+  Chrome is on by default in the side panel. **Browser options** shows
+  shared tab counts and offers an isolated browser without your logins.
+  The conversation title now shows
   only driving and handoffs. Failed picks no longer put duplicate upload
   notices over Send.
 
