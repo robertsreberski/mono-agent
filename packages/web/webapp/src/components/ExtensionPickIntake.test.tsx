@@ -1,31 +1,63 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+type UploadOutcome = "uploaded" | "failed" | "dropped" | "incomplete";
+type Chip = { file: File; status: { type: "requires-action" | "incomplete" } };
+
 /** One fake composer runtime shared by every intake, like the console's single assistant-ui runtime. */
 const runtime = vi.hoisted(() => ({
   thread: "thread-one" as string | null,
+  attachmentAccept: "text/markdown,image/png",
+  attachments: [] as Chip[],
+  // Log the initiating thread separately from the chips still in the composer.
   added: [] as Array<{ thread: string | null; name: string }>,
   /** Each upload waits here until the test settles it. */
-  gates: [] as Array<{ name: string; resolve: () => void; reject: (error: Error) => void }>,
+  gates: [] as Array<{ name: string; settle: (outcome: UploadOutcome) => void }>,
 }));
 
 vi.mock("@assistant-ui/react", () => ({
   useAssistantRuntime: () => mockRuntime,
 }));
 
-const mockRuntime = { thread: { composer: {
-      getState: () => ({ attachments: [] }),
-      addAttachment: (file: File) => {
-        const thread = runtime.thread;
-        return new Promise<void>((resolve, reject) => {
-          runtime.gates.push({
-            name: file.name,
-            resolve: () => { runtime.added.push({ thread, name: file.name }); resolve(); },
-            reject,
-          });
-        });
+const composer = {
+  getState: () => ({ attachmentAccept: runtime.attachmentAccept, attachments: runtime.attachments }),
+  addAttachment(file: File) {
+    const thread = runtime.thread;
+    return new Promise<void>((resolve, reject) => {
+      runtime.gates.push({
+        name: file.name,
+        settle(outcome) {
+          if (outcome === "failed") return reject(new Error("The example upload failed."));
+          // Picks publish no progress chip. A final yield can race a switch;
+          // leave its removal to the intake, not the mock.
+          if (outcome !== "dropped") {
+            const type = outcome === "uploaded" ? "requires-action" : "incomplete";
+            runtime.attachments = [...runtime.attachments, { file, status: { type } }];
+          }
+          if (outcome === "uploaded") runtime.added.push({ thread, name: file.name });
+          resolve();
+        },
+      });
+    });
+  },
+  getAttachmentByIndex(index: number) {
+    const chip = runtime.attachments[index];
+    return {
+      async remove() {
+        // Each removal targets the chip selected before asynchronous cleanup.
+        await Promise.resolve();
+        runtime.attachments = runtime.attachments.filter(item => item !== chip);
       },
-    } } };
+    };
+  },
+};
+const mockRuntime = { thread: { composer } };
+const chipNames = () => runtime.attachments.map(item => item.file.name);
+function addManualNote(): File {
+  const file = new File(["Manual note"], "picked-element.md", { type: "text/markdown" });
+  runtime.attachments.push({ file, status: { type: "requires-action" } });
+  return file;
+}
 
 import {
   enqueuePick, listenForExtensionPicks, allowedExtensionOrigins, resetExtensionBridgeForTests, type ExtensionPick,
@@ -55,11 +87,11 @@ function wireReports(): () => Array<[string, string]> {
 /** Let effects and promise chains run. */
 const flush = async (): Promise<void> => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
 
-const settleNext = async (ok = true): Promise<string> => {
+const settleNext = async (outcome: UploadOutcome = "uploaded"): Promise<string> => {
   const gate = runtime.gates.shift();
   if (gate === undefined) throw new Error("No upload is waiting.");
   await act(async () => {
-    if (ok) gate.resolve(); else gate.reject(new Error("The example upload failed."));
+    gate.settle(outcome);
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
   return gate.name;
@@ -75,6 +107,8 @@ describe("picks into the composer that owns them", () => {
     resetExtensionBridgeForTests();
     reports = wireReports();
     runtime.thread = "thread-one";
+    runtime.attachmentAccept = "text/markdown,image/png";
+    runtime.attachments = [];
     runtime.added = [];
     runtime.gates = [];
   });
@@ -114,6 +148,7 @@ describe("picks into the composer that owns them", () => {
     expect(reports()).toEqual([["pick-a", "interrupted"], ["pick-b", "waiting"]]);
     expect(runtime.gates).toEqual([]);
     expect(runtime.added).toEqual([{ thread: "thread-one", name: "picked-element.md" }]);
+    expect(chipNames()).toEqual([]);
     // Back on conversation one, B is added there, and only there.
     runtime.thread = "thread-one";
     view.rerender(intake(ONE, "thread-one"));
@@ -121,6 +156,7 @@ describe("picks into the composer that owns them", () => {
     await settleNext();
     await settleNext();
     expect(reports().at(-1)).toEqual(["pick-b", "attached"]);
+    expect(chipNames()).toEqual(["picked-element-2.md", "picked-element-2.png"]);
     expect(runtime.added.slice(1)).toEqual([{ thread: "thread-one", name: "picked-element-2.md" }, { thread: "thread-one", name: "picked-element-2.png" }]);
   });
 
@@ -145,29 +181,80 @@ describe("picks into the composer that owns them", () => {
     act(() => enqueuePick(pick("pick-a")));
     await flush();
     await settleNext();
+    expect(chipNames()).toEqual(["picked-element.md"]);
+    runtime.thread = "thread-two";
     view.rerender(intake(ONE, "thread-two"));
+    await flush();
+    expect(chipNames()).toEqual([]);
+    runtime.thread = "thread-one";
     view.rerender(intake(ONE, "thread-one"));
-    await settleNext();
+    expect(await settleNext()).toBe("picked-element.png");
     expect(reports()).toEqual([["pick-a", "interrupted"]]);
+    expect(chipNames()).toEqual([]);
+  });
+
+  it("removes a completed pair on switch without removing a separate file with the same name", async () => {
+    const manual = addManualNote();
+    const view = render(intake(ONE, "thread-one"));
+    act(() => enqueuePick(pick("pick-a")));
+    await flush();
+    await settleNext();
+    await settleNext();
+    expect(chipNames()).toEqual([manual.name, "picked-element.md", "picked-element.png"]);
+    view.rerender(intake(TWO, "thread-one"));
+    await flush();
+    expect(runtime.attachments).toHaveLength(1);
+    expect(runtime.attachments[0]?.file).toBe(manual);
+  });
+
+  it.each(["dropped", "incomplete"] as const)("rejects a resolved but %s note even with a same-name chip", async outcome => {
+    const manual = addManualNote();
+    render(intake(ONE, "thread-one"));
+    act(() => enqueuePick(pick("pick-a")));
+    await flush();
+    expect(await settleNext(outcome)).toBe(manual.name);
+    expect(reports()).toEqual([["pick-a", "failed"]]);
+    expect(runtime.gates).toEqual([]);
+  });
+
+  it("rejects an unsupported note MIME type before starting either upload", async () => {
+    runtime.attachmentAccept = "image/png";
+    render(intake(ONE, "thread-one"));
+    act(() => enqueuePick(pick("pick-a")));
+    await flush();
+    expect(reports()).toEqual([["pick-a", "failed"]]);
+    expect(runtime.gates).toEqual([]);
+  });
+
+  it("keeps the note but reports partial when the screenshot MIME type is unsupported", async () => {
+    runtime.attachmentAccept = "text/markdown";
+    render(intake(ONE, "thread-one"));
+    act(() => enqueuePick(pick("pick-a")));
+    await flush();
+    await settleNext();
+    expect(reports()).toEqual([["pick-a", "partial"]]);
+    expect(chipNames()).toEqual(["picked-element.md"]);
+    expect(runtime.gates).toEqual([]);
   });
 
   it("reports a failed note as failed and a failed screenshot as partial, and takes the user's retry after a failure", async () => {
     render(intake(ONE, "thread-one"));
     act(() => enqueuePick(pick("pick-a")));
     await flush();
-    await settleNext(false);
+    await settleNext("failed");
     expect(reports()).toEqual([["pick-a", "failed"]]);
     expect(runtime.gates).toEqual([]);
     act(() => enqueuePick(pick("pick-a")));
     await flush();
     await settleNext();
-    await settleNext(false);
+    await settleNext("failed");
     expect(reports().at(-1)).toEqual(["pick-a", "partial"]);
     // Delivered once more: it stays partial, nothing is added twice.
     act(() => enqueuePick(pick("pick-a")));
     await flush();
     expect(runtime.gates).toEqual([]);
     expect(reports().at(-1)).toEqual(["pick-a", "partial"]);
+    expect(chipNames()).toEqual(["picked-element-2.md"]);
   });
 
   it("puts a pick back when the composer cannot upload yet, and adds it once it can", async () => {
