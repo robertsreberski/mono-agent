@@ -531,6 +531,36 @@ describe("panel document supersession", () => {
     expect(older.messages("worker.target")).toEqual([]);
   });
 
+  it("keeps Share and Pick on a move to a vacated window without lowering its late-hello fence", async () => {
+    await boot();
+    const id = await openTab(fake.chrome.runtime.getURL("sidepanel.html"));
+    const moving = fake.connectPanel({ tab: { id, windowId: 1 } });
+    moving.send({ type: "panel.hello", windowId: 1 });
+    moving.send({ type: "panel.context", context: context() });
+    const delayed = fake.connectPanel();
+    const winner = await panelFor(2);
+    winner.disconnect();
+    fake.tabs.get(id)!.windowId = 2;
+    fake.events.tabsAttached.emit(id, { newWindowId: 2, newPosition: 0 });
+    delayed.send({ type: "panel.hello", windowId: 2 });
+    moving.send({ type: "panel.pick-toggle", on: true });
+    const tabId = await openTab(SITE, 2);
+    await settle(40);
+    expect(host.pickState(1).armed).toBe(false);
+    expect(host.pickState(2)).toEqual({ armed: true, toggle: true });
+    expect(delayed.messages("worker.superseded")).toHaveLength(1);
+    expect(targetTab(moving).tabId).toBe(tabId);
+    const requestId = await share(moving, tabId);
+    await relayAnswersShare();
+    expect(resultFor(moving, requestId)).toMatchObject({ ok: true });
+    const newer = await panelFor(1);
+    fake.tabs.get(id)!.windowId = 1;
+    fake.events.tabsAttached.emit(id, { newWindowId: 1, newPosition: 0 });
+    await settle(2);
+    expect(moving.messages("worker.superseded")).toHaveLength(1);
+    expect(newer.messages("worker.superseded")).toHaveLength(0);
+  });
+
   it("never reattaches a retired panel tab after moving windows", async () => {
     await boot();
     const id = await openTab(fake.chrome.runtime.getURL("sidepanel.html"));

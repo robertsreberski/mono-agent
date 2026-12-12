@@ -1053,16 +1053,20 @@ export class ExtensionHost {
   private attachPanel(binding: PanelBinding, windowId: number): void {
     if (binding.superseded || binding.closed) return;
     const before = binding.windowId;
-    if (before !== null && before !== windowId && this.windowPanels.get(before) === binding) {
+    const moving = this.isCurrent(binding) && before !== windowId;
+    if (moving && before !== null) {
       binding.notes?.close("panel");
       this.windowPanels.delete(before);
       void this.broadcastPickState(before);
     }
     binding.windowId = windowId;
     binding.toggle = false;
-    if ((this.panelRank.get(windowId) ?? 0) > binding.id) return this.supersede(binding);
-    this.panelRank.set(windowId, binding.id);
     const previous = this.windowPanels.get(windowId);
+    const rank = this.panelRank.get(windowId) ?? 0;
+    // High water fences an outstanding first hello, not a new Chrome move
+    // by a current winner. An actual newer occupant still takes precedence.
+    if ((moving ? previous?.id ?? 0 : rank) > binding.id) return this.supersede(binding);
+    this.panelRank.set(windowId, Math.max(rank, binding.id));
     if (previous !== undefined && previous !== binding) {
       this.supersede(previous);
     }
@@ -1184,7 +1188,7 @@ export class ExtensionHost {
   private async pushTarget(binding: PanelBinding): Promise<void> {
     if (!this.isCurrent(binding)) return;
     const target = await this.targetFor(binding.windowId!);
-    if (this.isCurrent(binding)) this.postPanel(binding, { type: "worker.target", target });
+    if (this.isCurrent(binding) && binding.windowId === target.windowId) this.postPanel(binding, { type: "worker.target", target });
   }
 
   /** The active tab of a window, as Chrome reports it now, with its true group membership. */
@@ -1250,7 +1254,7 @@ export class ExtensionHost {
   onTabAttached(tabId: number, windowId: number): void {
     this.retirePage(tabId);
     this.navEpochs.set(tabId, ++this.epochCounter);
-    for (const binding of this.panels) if (binding.ownTabId === tabId && !binding.closed) this.attachPanel(binding, windowId);
+    for (const binding of this.panels) if (binding.ownTabId === tabId && binding.hello && binding.windowId !== windowId) this.attachPanel(binding, windowId);
     void this.pushOverlay(tabId);
     this.scheduleTarget();
   }
