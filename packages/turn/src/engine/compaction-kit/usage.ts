@@ -1,7 +1,29 @@
 // Adapted from @earendil-works/pi-agent-core 0.99.2 (MIT).
 // Copyright (c) 2025 Mario Zechner. See harness/THIRD_PARTY_NOTICES.md.
 
-export function addUsage(left: any, right: any) {
+interface KnownSummaryUsage {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    totalTokens: number;
+    cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+    cacheWrite1h?: number;
+    reasoning?: number;
+    /** Numeric fields are known subtotals, not a claim of complete billing. */
+    partial?: true;
+}
+
+// A fully measured retry need not set `partial`, but a later incomplete
+// receipt still has to merge with that subtotal. Track it in memory only.
+const subtotals = new WeakSet<KnownSummaryUsage>();
+
+export function mergeSplitSummaryUsage(left: KnownSummaryUsage | undefined, right: KnownSummaryUsage | undefined, revisionAttempted: boolean): KnownSummaryUsage {
+    if (revisionAttempted || !left?.cost || !right?.cost || left.partial || right.partial || subtotals.has(left) || subtotals.has(right)) {
+        return sumKnownSummaryUsage(left, right);
+    }
+    // Preserve the established native projection for ordinary splits: absent
+    // cost components remain unknown (NaN serializes as null), not zero.
     return {
         input: left.input + right.input,
         output: left.output + right.output,
@@ -22,19 +44,6 @@ export function addUsage(left: any, right: any) {
             total: left.cost.total + right.cost.total,
         },
     };
-}
-
-interface KnownSummaryUsage {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    totalTokens: number;
-    cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
-    cacheWrite1h?: number;
-    reasoning?: number;
-    /** Numeric fields are known subtotals, not a claim of complete billing. */
-    partial?: true;
 }
 
 /** Preserve the native usage shape after a truncated request with missing usage.
@@ -64,5 +73,6 @@ export function sumKnownSummaryUsage(...parts: unknown[]): KnownSummaryUsage {
             else if (value !== undefined) sum.partial = true;
         }
     }
+    subtotals.add(sum);
     return sum;
 }

@@ -38,7 +38,7 @@ const hints: Record<FieldIdV1, AgentSettingsHint> = {
   "runtime.session.continuity.upkeep.extractionModel": { control: "model", defaultLabel: "Effective primary model" },
   "runtime.compaction.enabled": check("On"),
   "runtime.compaction.effort": select("Auto"),
-  "runtime.compaction.triggerRatio": { control: "percent", unit: "ratio", defaultLabel: "90% (headroom may trigger sooner)", defaultValue: 0.9, min: 0.2, max: 0.95 },
+  "runtime.compaction.triggerRatio": { control: "percent", unit: "ratio", defaultLabel: "95% (headroom or ceiling may trigger sooner)", defaultValue: 0.95, min: 0.2, max: 0.95 },
   "runtime.compaction.maxInputTokens": integer("400,000 tokens", "tokens", 0, 10_000_000, { nonzeroMin: 32_000, defaultValue: 400_000, zeroLabel: "No absolute ceiling; window-based compaction still applies" }),
   "runtime.compaction.keepRecentTokens": integer("Adaptive", "tokens", 4_000, 200_000),
   "runtime.compaction.summaryMaxTokens": integer("Adaptive", "tokens", 1_000, 64_000),

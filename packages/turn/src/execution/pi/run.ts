@@ -952,9 +952,10 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
         session: runState.session,
         policy,
       });
-      const cancelled = options.abortSignal?.aborted === true || terminal?.reason === "cancelled";
+      const committed = terminal?.status === "succeeded" && attempt?.applied === true;
+      const cancelled = !committed && (options.abortSignal?.aborted === true || terminal?.reason === "cancelled");
       const failed = !terminal || !["succeeded", "skipped"].includes(terminal.status) || cancelled
-        || (terminal.status === "succeeded" && attempt?.applied !== true);
+        || (terminal.status === "succeeded" && !committed);
       if (failed) {
         const diagnostic = manualCompactionDiagnostic(cancelled ? { reason: "cancelled" } : terminal);
         const failureKind = diagnostic.reason === "provider_error" ? "provider_error" : `compaction_${diagnostic.reason}`;

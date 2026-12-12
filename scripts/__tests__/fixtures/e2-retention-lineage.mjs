@@ -11,7 +11,7 @@ import { writeE2SummaryResult } from "../../lib/continuity-e2-summary-receipts.m
 import { digest } from "../../lib/continuity-recorded-schema.mjs";
 import { convertResponsesMessages } from "../../../packages/turn/node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js";
 
-export async function retentionLineage(root, protocol) {
+export async function retentionLineage(root, protocol, { prefixSummaryTarget } = {}) {
   const modules = await productionModules(ROOT), prompts = [], checkpoints = [];
   await mkdir(join(root, "work")); await mkdir(join(root, "e2-summary-results"), { mode: 0o700 });
   const protocolPath = join(root, "lineage-protocol.json"), bytes = JSON.stringify(protocol);
@@ -29,6 +29,11 @@ export async function retentionLineage(root, protocol) {
       return async (prompt, runtimeOptions) => {
         const generated = [], decorator = runtimeOptions.piModelsDecorator;
         return target.run(prompt, { ...runtimeOptions,
+          // A separate pack-boundary control uses an ordinary explicit policy
+          // on the prefix branch. The faux backend still fills its real cap.
+          ...(branch === 1 && prefixSummaryTarget !== undefined ? {
+            compaction: { ...runtimeOptions.compaction, summaryMaxTokens: prefixSummaryTarget },
+          } : {}),
           piModelsDecorator: models => {
             const routed = decorator(models);
             return new Proxy(routed, { get(original, method) {

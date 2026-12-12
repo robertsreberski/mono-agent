@@ -6,9 +6,9 @@ import { DEFAULT_MCP_CALL_MAX_TOTAL_TIMEOUT_MS } from "../tools/mcp/timeouts.js"
 // The engine owns compaction execution over native session evidence.
 
 const DEFAULT_CONTEXT_WINDOW = 128000;
-const DEFAULT_TRIGGER_RATIO = 0.90;
+const DEFAULT_TRIGGER_RATIO = 0.95;
 // Absolute proactive ceiling. Large-window models otherwise let one
-// conversation grow towards ~90% of a 1M window before compacting, paying for
+// conversation grow towards ~95% of a 1M window before compacting, paying for
 // that whole prefix on every request. The ceiling only moves the proactive
 // trigger; it never refuses a request or changes the usable window. 0 disables.
 const DEFAULT_MAX_INPUT_TOKENS = 400_000;
@@ -60,8 +60,8 @@ export function resolveAgentCompactionPolicy({ toolLimits = {}, compaction = {} 
   // Scale-aware reserve: the headroom leaves room for the pending response
   // and the compaction request itself, which is an absolute quantity — not a
   // quarter of an ever-growing window. At 10% with a 16k floor / 48k ceiling,
-  // a 200k-400k window reaches a configured 0.9, a 128k window is held at
-  // 87.5% by the floor, and very large windows stop reserving absurd amounts.
+  // a 200k-400k window is held at 90%, a 128k window is held at 87.5%,
+  // and very large windows stop reserving absurd amounts.
   const safetyHeadroom = clampInteger(contextWindow * 0.10, 16000, 16000, 48000);
   // Add a tiny scale-aware epsilon before flooring so decimal ratios such as
   // a configured ratio of 0.70 do not lose a token to IEEE-754 representation
@@ -70,11 +70,11 @@ export function resolveAgentCompactionPolicy({ toolLimits = {}, compaction = {} 
   const reserveTrigger = Math.max(1, contextWindow - safetyHeadroom);
   const windowTriggerTokens = Math.min(ratioTrigger, reserveTrigger);
   // The absolute ceiling binds only when it is strictly below the
-  // window-derived trigger, so smaller windows keep today's trigger exactly.
+  // window-derived trigger, so it does not affect smaller windows.
   const maxInputTokens = resolveMaxInputTokens(compaction.maxInputTokens);
   const ceilingBinds = maxInputTokens > 0 && maxInputTokens < windowTriggerTokens;
   const adaptiveKeepRecentTokens = clampInteger(contextWindow * 0.10, 4000, 4000, 20000);
-  const adaptiveSummaryMaxTokens = clampInteger(contextWindow * 0.04, 2000, 2000, 12000);
+  const adaptiveSummaryMaxTokens = clampInteger(contextWindow * 0.08, 2000, 2000, 16000);
   const adaptiveMinSavingsTokens = clampInteger(contextWindow * 0.10, 4000, 4000, 20000);
   return {
     enabled: compaction.enabled !== false,

@@ -5,6 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import { estimateTokens, shouldCompact } from "../../../engine/compaction-kit/compaction.js";
+import { CompactionError } from "../../../engine/compaction-kit/result.js";
 import { projectContext } from "../../../engine/request-projection.js";
 import {
   createCompactionAccounting,
@@ -321,6 +322,7 @@ export function createMidRunCompaction(runState: any, { harness, options, refere
       fixedOverheadTokens,
       abortSignal: options.abortSignal,
       allowWarmDegradation: !options.continuityRecording,
+      continuityRecording: options.continuityRecording,
       beforeAttempt: (hookEvent: any) => {
         const contextBefore = projectContext(hookEvent.branchEntries || [], { includeFailed: true }).messages!;
         measured = {
@@ -444,8 +446,8 @@ export function createMidRunCompaction(runState: any, { harness, options, refere
       // The compaction we handed Pi was not committed (cancelled run or a
       // durable failure). Report it and leave the run's accounting untouched.
       reportGuardedCompactionOutcome({
-        decision: { kind: "failed", diagnostic: { reason: event.status === "declined" ? "cancelled" : "commit_failed" }, error: new Error("Mid-run compaction was not committed") },
-        error: undefined,
+        decision,
+        error: event.status === "declined" ? new CompactionError("aborted", "Mid-run compaction was declined before commit.") : event.error,
         trigger: MID_RUN_TRIGGER,
         model: reference,
         operationId,
@@ -520,11 +522,11 @@ export function createMidRunCompaction(runState: any, { harness, options, refere
           status: "succeeded",
           created_at: Date.now(),
         });
-      } catch (err: any) {
+      } catch {
         runtimeWarnings?.push({
           warning_kind: "context_compaction_record_failed",
           source: "pi",
-          message: err?.message || String(err),
+          message: "Compaction was committed, but its recording callback failed.",
         });
       }
     }

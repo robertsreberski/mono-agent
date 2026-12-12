@@ -75,7 +75,7 @@ export const agentSettingsRegistry = {
   "runtime.session.continuity.upkeep.extractionModel": { hint: { control: "model", defaultLabel: "Effective primary model" }, parse: model, loaded: (c) => { const selected = cont(c)?.upkeep?.extractionModel; return selected === undefined ? undefined : modelReferenceKey(selected); }, when: upkeep, effects: ["upkeep-provider-changed", "custom-route-removed"] },
   "runtime.compaction.enabled": check("On", (c) => rc(c)?.enabled),
   "runtime.compaction.effort": select("Auto", ["auto", ...AGENT_SETTINGS_EFFORTS], (c) => rc(c)?.effort, compaction),
-  "runtime.compaction.triggerRatio": { hint: { control: "percent", unit: "ratio", defaultLabel: "90% (headroom may trigger sooner)", defaultValue: 0.9, min: 0.2, max: 0.95 }, parse: (n) => typeof n === "number" && n >= 0.2 && n <= 0.95 ? n : bad, loaded: (c) => rc(c)?.triggerRatio, when: compaction },
+  "runtime.compaction.triggerRatio": { hint: { control: "percent", unit: "ratio", defaultLabel: "95% (headroom or ceiling may trigger sooner)", defaultValue: 0.95, min: 0.2, max: 0.95 }, parse: (n) => typeof n === "number" && n >= 0.2 && n <= 0.95 ? n : bad, loaded: (c) => rc(c)?.triggerRatio, when: compaction },
   "runtime.compaction.maxInputTokens": integer("400,000 tokens", "tokens", 0, 10_000_000, (c) => rc(c)?.maxInputTokens, { nonzeroMin: 32_000, defaultValue: 400_000, zeroLabel: "No absolute ceiling; window-based compaction still applies", when: compaction }),
   "runtime.compaction.keepRecentTokens": integer("Adaptive", "tokens", 4_000, 200_000, (c) => rc(c)?.keepRecentTokens, { when: compaction }),
   "runtime.compaction.summaryMaxTokens": integer("Adaptive", "tokens", 1_000, 64_000, (c) => rc(c)?.summaryMaxTokens, { when: compaction }),

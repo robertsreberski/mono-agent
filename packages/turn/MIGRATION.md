@@ -186,15 +186,18 @@ re-registration or to reduce live-request funding. The separate frozen lookup
 contract still enforces its 272K input/payload/hold envelope.
 
 
-## Unreleased absolute compaction ceiling
+## Unreleased compaction defaults and absolute ceiling
 
+- Omitted `runtime.compaction.triggerRatio` now requests 95% of the effective
+  model window, with the same safety headroom and ceiling. Omitted
+  `summaryMaxTokens` derives 8% of the effective window, clamped to 2,000–16,000
+  tokens. Explicit overrides are unchanged.
 - `RuntimeCompactionPolicy.maxInputTokens` (config:
   `runtime.compaction.maxInputTokens`) defaults to `400000`. Proactive and mid-run
   compaction now trigger at `min(ratio trigger, reserve trigger, maxInputTokens)`.
   With default settings, windows up to about 444,000 tokens keep their
   window-derived trigger. Larger windows compact at 400,000 tokens instead of
-  near 90% of the window. Expect more frequent
-  summaries and a prompt-cache rebuild after each compaction on those models.
+  near the requested percentage of the window. Expect more frequent summaries and a prompt-cache rebuild after each compaction on those models.
 - It is a soft trigger only: it does not refuse requests, produce
   `context_limit` or change `contextWindow`, `contextWindowOverride`, output
   reserve or reactive overflow recovery. If the request's fixed overhead plus

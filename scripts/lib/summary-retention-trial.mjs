@@ -365,7 +365,7 @@ export async function runTrial({ dryRun = false, confirm = false, capUsd, models
   const budget = dryRun ? null : createTrialBudget(capUsd);
   const report = { schema: "summary-retention-trial-v1", scorerVersion: SCORER_VERSION, summaryFocus, dryRun, fixturesSha256: fixtures.sha256, assertionPolicy: fixtures.assertionPolicy,
     requestedEffort: effort, identity: catalog.map(({ model, catalog }) => ({ ...catalog, effectiveEffort: modules.summaryThinkingLevel(model, effort) })),
-    spendingDisclosure: "Reservations use one token per serialized input byte and the shipping providerMaxTokens output allowance (including adapter-added thinking) at maximum frozen catalog rates, without cache credit. Codex output ceiling is NOT enforced by the provider; the cap refuses further dispatch, but cannot interrupt an already sent request or guarantee its bill. Unknown outcomes retain reservations and stop. No retries.",
+    spendingDisclosure: "Reservations use one token per serialized input byte and the shipping providerMaxTokens output allowance (including adapter-added thinking) at maximum frozen catalog rates, without cache credit. Provider enforcement of the Codex output ceiling is not assumed; Pi sends max_output_tokens when supported. The spending cap refuses further dispatch, but cannot interrupt an already sent request or guarantee its bill. Unknown outcomes retain reservations and stop. No retries.",
     qualificationLimit: QUALIFICATION_LIMIT,
     models: [], chains: [], dispatches: [], budget: budget?.snapshot() ?? null, status: "running" };
   await publish(report);

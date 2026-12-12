@@ -2654,7 +2654,7 @@ describe("pi-native auto-compaction", () => {
   });
 
   // bigHistory(120, 8000): ~240 messages of ~2k estimated tokens, ~480k total —
-  // past the 400k ceiling and far below 90% of a 1M window.
+  // past the 400k ceiling and far below 95% of a 1M window.
   it("proactively compacts a 1M-window conversation at the absolute 400k ceiling", async () => {
     const base = setup({ contextWindow: 1_000_000 });
     const summaries: TranscriptContext[] = [];
@@ -2702,7 +2702,7 @@ describe("pi-native auto-compaction", () => {
     expect(calls).toBe(1);
     expect(result.capabilitiesUsed.context_compaction_applied).toBe(false);
     expect(result.diagnostics).toMatchObject({
-      context_compaction_trigger_tokens: 900_000,
+      context_compaction_trigger_tokens: 950_000,
       context_compaction_trigger_source: "ratio",
       context_compaction_max_input_tokens: 0,
     });
@@ -2867,6 +2867,33 @@ describe("pi-native auto-compaction", () => {
         expect(evidence.seal.result.failureKind).toBe("compaction_provider_overloaded");
         expect(JSON.stringify(evidence.seal)).not.toContain("fictional private fixture text");
       }
+    } finally { await raw.close(); }
+  });
+
+  it("keeps a durable manual cut successful when a recorder aborts the caller and throws", async () => {
+    const base = setup(), id = "manual-post-commit", controller = new AbortController();
+    faux!.setResponses([fauxAssistantMessage([fauxText("Fictional completed summary.")])]);
+    const recorded = vi.fn(async () => {
+      controller.abort();
+      throw new Error("Fictional downstream recording marker");
+    });
+    const result = await generateEngineTurnResponse("system", runOptions(base, {
+      manualCompaction: true, messages: bigHistory(60, 2000), abortSignal: controller.signal,
+      sessionId: id, providerSessionId: id, sessionKeepAlive: true, sessionsRoot,
+      sessionTurn: { kind: "host", ownerKey: id, historyBucket: id, turnId: "manual-complete", handleId: id, baseRevision: 0,
+        reconciliation: { version: 1, purpose: "compaction", fenceDigest: "a".repeat(64), initialInputId: null } },
+      onCompactionRecorded: recorded, resolvePiApiKey: async () => "faux-key",
+    }));
+    expect(recorded).toHaveBeenCalledOnce();
+    expect(result.manualCompaction).toMatchObject({ status: "succeeded" });
+    expect(result.cancelled).not.toBe(true);
+    expect(JSON.stringify(result)).not.toContain("Fictional downstream recording marker");
+    await refreshProviderSession(id);
+    const repo = new JsonlSessionRepo({ sessionsRoot }), raw = await repo.open(await repo.find(id), { repair: false });
+    try {
+      const evidence = await readTurnEvidence(raw, "manual-complete");
+      expect(evidence.operations.at(-1)?.status).toBe("completed");
+      expect(evidence.seal.outcome).toBe("completed");
     } finally { await raw.close(); }
   });
 

@@ -63,7 +63,11 @@ proactive or threshold cut. Warm production proactive, threshold and manual cuts
 instead treat summary size as guidance. A paid candidate can commit over the
 size target if it meets the existing savings checks, the 1-MiB record limit and
 the model context bound. A warm nonempty truncated draft can also commit with a
-note; abortion of the operation still prevents a commit.
+note; abortion of the operation still prevents a commit. Ordinary strict Codex
+pre-turn and threshold cuts can retry a single truncated part with tighter
+visible-size guidance. The part is regenerated from the original evidence, not
+from partial output, and must meet the existing acceptance checks. This does not
+extend authenticated cold-admission sequences or the standalone trial runner.
 
 For missing protected occurrences, a warm cut can first try one revision of
 newly generated history. The revision sees only the draft and missing
@@ -74,8 +78,11 @@ complete revision restores more exact occurrences. It never appends missing
 text itself. If the selected candidate omits tuples or exceeds its target, the
 cut reports success with a degradation note. Authenticated predecessor admission,
 strict continuity recording, inherited-prefix recovery, overflow, and reused
-history do not get this warm recovery. Codex receives visible-size instructions
-because its adapter does not put `maxTokens` on the wire.
+history do not get this warm recovery. Pi sends `max_output_tokens` for Codex
+unless model compatibility opts out. That cap covers reasoning as well as visible
+text. Ordinary Codex history and split-prefix requests get separate visible-size
+guidance when it fits without reducing useful answer room. A prefix-only request
+uses its own budget; it does not have to regenerate the reused history.
 
 A strict-path refusal is not permission to pay repeatedly:
 threshold cuts keep their existing fresh-assistant and meaningful-growth vetoes.
@@ -92,19 +99,20 @@ once across both paths until that shared baseline permits another attempt.
 
 | Automatic protected-refusal case | Summary calls (ordinary / generated split / reused split) |
 | --- | --- |
-| First eligible strict attempt in a shared growth step | 1–2 / 1–3 / 1 |
+| First eligible strict attempt in a shared growth step | 1–2 / 1–3 / 1–2 |
 | Further idle and mid-run checks combined, same protected tuples/model/policy and less than the shared transcript growth | **0 additional**, even as split cuts/prefixes advance or controllers change |
 
 Outside warm acceptance, manual, reactive-overflow and inherited-prefix recovery reuse missing/oversized
 generated output through legacy composition without another call. Protected
 truncation instead retries only the truncated part once with legacy caps and no
 protected frame: at most one extra call per cut, never a new whole-cut retry.
-Later parts are unprotected. Legacy-cap truncation (zero tuples or the retry
-after bypass) still fails and is cached by the provider failure guard for
+Later parts are unprotected. Terminal legacy-cap truncation (zero tuples or the
+retry after bypass) still fails and is cached by the provider failure guard for
 proactive checks. The single reactive attempt per overflowing run ignores that
 cooldown. Protecting truncation is a non-cached refusal.
-Thus ordinary/split-generated/split-reused cuts use 1/2/1 calls normally, at most
-2/3/2 after protected truncation. A warm automatic attempt with a revision
+Ordinary/split-generated/split-reused cuts use 1/2/1 calls normally. A bounded
+retry raises those limits to 2/3/2, including an exhausted retry of a prefix-only
+Codex request under strict recording. A warm automatic attempt with a revision
 adds one call to its original history/prefix requests. Actual inherited-prefix
 compaction runs through idle proactive or in-run threshold (reported as `proactive`), not only
 manual/overflow: `nonRetainablePrefixLength > 0` enables the same legacy bypass
@@ -122,8 +130,8 @@ predecessor when a split reuses history. Reseed carriage instead admits
 predecessor bytes as input when they cannot be quoted in the seed; it does not
 repair summaries. Provider request
 usage/cost and `generatedSummaryTokens` include a truncated request and its bounded
-legacy retry, or the original draft and its revision. The revision has a separate
-request row with a content-free `recoveryReason`. The `context_compaction`
+retry, or the original draft and its revision. Ordinary strict truncation retries
+and revisions have separate request rows with a content-free `recoveryReason`. The `context_compaction`
 event records the revision decision in `accounting.preservation.revision`:
 `accepted` or `rejected` with a reason (`provider_error`, `not_stop`, `empty`,
 `over_length` with composed bytes, `tuples_missing` with an occurrence count,
@@ -234,8 +242,10 @@ with zero-filled or absent usage are published as `unknown_outcome`, never settl
 as free requests. There are no retries, resume, fallback routes or attempts to
 rerun failures to green.
 
-**Codex does not enforce the requested output ceiling.** This is explicitly
-recorded in the output. The cap stops further dispatches; it cannot interrupt an
+**The trial does not assume provider enforcement of the output ceiling.** The
+pinned Pi Codex adapter sends `max_output_tokens` unless model compatibility
+opts out. It is a provider output cap, not a visible-text limit or a spend
+guarantee. The trial's spending cap stops further dispatches; it cannot interrupt an
 already sent request or guarantee that request's bill. Missing usage, provider
 failure, truncation, oversize input or accounting beyond the cap stops the trial.
 The script does not weaken the separate E2 controller's stricter route/funding

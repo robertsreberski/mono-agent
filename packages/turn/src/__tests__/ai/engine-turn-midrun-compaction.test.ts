@@ -193,7 +193,7 @@ describe("pi-native mid-run compaction (real harness)", () => {
 
 describe("pi-native mid-run compaction at the absolute ceiling (real harness, 1M window)", () => {
   // ~210k estimated tokens per round: two rounds cross the default 400k
-  // ceiling, far below 90% of the 1M window.
+  // ceiling, far below 95% of the 1M window.
   const LARGE_BULK = BULK.repeat(22).slice(0, 840_000);
 
   for (const ceiling of ["default", "disabled"] as const) {
@@ -237,7 +237,7 @@ describe("pi-native mid-run compaction at the absolute ceiling (real harness, 1M
           expect(setup.faux.state.callCount).toBe(4);
         } else {
           expect(compactionEvents).toHaveLength(0);
-          expect(result.diagnostics.context_compaction_trigger_tokens).toBe(900_000);
+          expect(result.diagnostics.context_compaction_trigger_tokens).toBe(950_000);
           expect(setup.faux.state.callCount).toBe(3);
         }
         expect(result.capabilitiesUsed.context_compaction_applied).toBe(ceiling === "default");

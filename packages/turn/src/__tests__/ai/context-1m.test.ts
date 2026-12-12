@@ -94,10 +94,10 @@ describe("native Pi 1M context", () => {
     expect(policy.contextWindow).toBe(CONTEXT_1M_TOKENS);
     expect(policy.triggerTokens).toBe(400_000);
     expect(policy.triggerSource).toBe("max_input_tokens");
-    // Opt-out restores the window-derived 0.90 trigger.
+    // Opt-out restores the window-derived 0.95 trigger.
     const optOut = resolveLiveCompactionPolicy({ harness: { getModel: () => runtime.model }, runtime, resolved, compaction: { maxInputTokens: 0 } });
     expect(optOut.contextWindow).toBe(CONTEXT_1M_TOKENS);
-    expect(optOut.triggerTokens).toBe(900_000);
+    expect(optOut.triggerTokens).toBe(950_000);
     for (const candidate of [policy, optOut]) {
       const checkpoint = piCompactionSettings(candidate);
       expect(shouldCompact(candidate.triggerTokens - 1, candidate.contextWindow, checkpoint)).toBe(false);

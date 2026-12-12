@@ -11,6 +11,10 @@ describe("persisted compaction marker divider", () => {
     expect(screen.getByRole("note", { name: "Context compacted · 183.4k → ≈41.3k tokens · manual" })).toBeVisible();
     rerender(<CompactionMarkerRow marker={{ ...marker, status: "skipped", trigger: "automatic", reason: "model_changed" }} />);
     expect(screen.getByRole("note", { name: "Context compaction skipped · Model changed. · automatic" })).toBeVisible();
+    rerender(<CompactionMarkerRow marker={{ ...marker, status: "skipped", trigger: "automatic", reason: "summary_budget_exceeded" }} />);
+    expect(screen.getByRole("note", { name: "Context compaction skipped · Summary exceeded its context budget. · automatic" })).toBeVisible();
+    rerender(<CompactionMarkerRow marker={{ ...marker, status: "failed", trigger: "automatic", reason: "output_truncated" }} />);
+    expect(screen.getByRole("note", { name: "Context compaction failed · Summary was cut off before completion. · automatic" })).toBeVisible();
     rerender(<CompactionMarkerRow marker={{ ...marker, status: "failed" }} />);
     expect(screen.getByRole("note", { name: "Context compaction failed · manual" })).toBeVisible();
     rerender(<CompactionMarkerRow marker={{ ...marker, status: "failed", reason: "outcome_unknown" }} />);

@@ -58,8 +58,9 @@ session authority; delegated runtimes do not inherit outer account defaults.
 Preflight and completion share one 60-second deadline. Unsupported required
 request caps skip before reservation. The named `ContinuityUpkeepBinding` type
 requires matching receipt model and budget operation identity.
-Codex has no wire output cap; selecting it via a conversation switch also selects
-that extraction behavior unless an override or `requireRequestCap` prevents it.
+Continuity upkeep treats Codex as a stream-abort route, not a verified request
+cap. A conversation switch can select that upkeep behavior unless an override
+or `requireRequestCap` prevents it.
 See [ledger bounds](../../docs/runtime/continuity-ledger.md).
 
 Compaction asks for historical events/corrections and pending items as compact
@@ -100,12 +101,23 @@ blocks/model or preservation-affecting summary policy (`summaryMaxTokens`,
 `keepRecentTokens`, `effort`, `compactionMinSavingsTokens`). Other policy changes,
 advancing a split cut, changing controller or fixed overhead cannot repay an
 unchanged refusal.
+Ordinary Codex pre-turn and threshold cuts under strict continuity recording
+can regenerate one truncated part with tighter visible-size guidance, from the
+same source input and within the existing request headroom. The history or
+prefix that did not truncate is not retried. The replacement must complete and
+pass the same protection, composition and savings checks; a partial draft never
+commits. This retry and history revision share a one-extra-request limit. It does
+not extend authenticated cold-admission or inherited-prefix request sequences.
+A split that reuses its previous history buys only the prefix request, plus at
+most one retry for that prefix; its visible target does not reserve space to
+regenerate the reused history.
+
 Outside the warm acceptance path, manual/overflow and inherited-prefix recovery bypass protection,
 issuing `historical_preservation_bypassed`: missing/oversized output is reused;
 protected truncation retries only that part once with legacy caps (at most one
-extra request). Zero-tuple and post-bypass legacy-cap truncation still fails and
-is cached by provider failureGuard, unchanged; only protecting truncation is a
-non-cached refusal. Unfitting protection bypasses before dispatch on every trigger;
+extra request). Terminal unprotected truncation enters the normal paid-failure
+cooldown; terminal protected truncation is a preservation refusal, which uses
+the separate proactive growth guard. Unfitting protection bypasses before dispatch on every trigger;
 emergency/inherited history requests also reserve at least half the cap for the
 other template sections. Protected-input headroom failures drop only the named
 frame before dispatch and use legacy caps. Inherited cuts reach idle proactive or
@@ -121,8 +133,12 @@ revision. A revision has its own request row with the triggering `recoveryReason
 The `context_compaction` event reports revision acceptance or a content-free
 rejection under `accounting.preservation.revision`, independently of the terminal
 cut reason. The missing count in the revision result describes the rejected
-replacement; the outer count describes the selected candidate. Codex receives visible-size guidance, not an enforced wire output limit. Recovered
-cuts keep native `usage` defined: known parts are summed, with `usage.partial: true`
+replacement; the outer count describes the selected candidate. The Codex adapter
+sends `max_output_tokens` when the model supports it; that cap includes reasoning,
+not just visible summary text. Ordinary history and split-prefix requests get
+concise visible-size guidance when it fits without losing useful answer headroom. The
+guidance leaves room for output variation and composed metadata without changing
+the acceptance budget. Recovered cuts keep native `usage` defined: known parts are summed, with `usage.partial: true`
 when any part is missing. Numeric subtotals are not complete billing:
 `accounting.requests` rows retain nullable cost/usage fields such as `costUsd`.
 Aggregate runtime `usage.compaction` and folded `usage` instead mark unknown
@@ -290,9 +306,11 @@ its canonical history revision and reports only bounded counts to the operator.
 Compaction recorders may be synchronous or awaitable. Normal, reactive and
 mid-run paths await recording before continuing; mid-run teardown drains any
 outstanding recording. An owned `onCompactionPreparing` callback stages evidence
-before the native cut and may refuse it. The later `onCompactionRecorded` runs
-after checkpoint sync. Its failure is a warning, not a rollback of the native
-cut; owner-held recovery can request the marked durable checkpoint with
+before the native cut. Cancellation during preparation prevents append; other
+preparation failures warn and let compaction proceed without the staged evidence.
+The later `onCompactionRecorded` runs after checkpoint sync. Its failure is a
+content-free warning, not a rollback of the native cut; owner-held recovery can
+request the marked durable checkpoint with
 `includeContinuity`. A request-bound recorder composes with, rather than
 replaces, the runtime host's recorder. No additional provider or summary call
 is made during checkpoint evidence recovery.
@@ -1813,7 +1831,10 @@ intent, approval constraints, open work, decisions, exact symbols, errors, and n
 action, distinguishing current instructions from superseded ones. Pi's prompts,
 cut rules and recent tail remain unchanged. Runtime summary reasoning/output
 preparation is independent of conversation effort. Empty, malformed,
-aborted and output-truncated summaries are rejected before persistence.
+aborted and output-truncated summaries are rejected before strict persistence.
+Terminal compaction diagnostics distinguish `output_truncated` from
+`summary_budget_exceeded`; runtime warnings and console markers do not expose
+provider error text.
 
 Each `context_compaction` event includes metadata-only `accounting` (version 2).
 Terminal events retain separately identified summary requests and their status,
@@ -1878,18 +1899,20 @@ Hosts pass the typed `RuntimeCompactionPolicy` through `runOptions.compaction`; 
 flat `runOptions.settings` inputs are rejected with migration instructions.
 The config-first host exposes this as `runtime.compaction.*` (there are no
 compaction environment variables). Omitted values resolve against effective window
-`W`: trigger ratio `0.90`; safety headroom `clamp(floor(W × 0.10), 16000, 48000)`;
+`W`: trigger ratio `0.95`; safety headroom `clamp(floor(W × 0.10), 16000, 48000)`;
 absolute ceiling `maxInputTokens` `400000`;
 retained context and minimum proactive savings `clamp(floor(W × 0.10), 4000, 20000)`;
-summary output `clamp(floor(W × 0.04), 2000, 12000)`. Explicit values retain their
-scalar validation bounds. `onCompactionRecorded(record)` fires only for accepted,
+summary output `clamp(floor(W × 0.08), 2000, 16000)` (16,000 from a 200,000-token
+window upward). Explicit values retain their scalar validation bounds. `onCompactionRecorded(record)` fires only for accepted,
 persisted automatic compactions.
 
 The proactive and mid-run trigger is
 `min(floor(W × triggerRatio), W − safetyHeadroom, maxInputTokens)`.
 `resolveAgentCompactionPolicy()` reports the window-only value as
 `windowTriggerTokens`, the resolved ceiling as `maxInputTokens` (`0` = disabled),
-and the binding arm as `triggerSource`. With default settings, windows up to
+and the binding arm as `triggerSource`. The default 95% is a requested ratio:
+a 272,000-token window still triggers at 244,800 due to headroom; at 1M with the
+ceiling disabled, the ratio binds at 950,000. With default settings, windows up to
 about 444,000 tokens keep their window-derived trigger. A 1M window compacts
 at 400,000 tokens and drains to summary + retained tail + fixed overhead. The
 ceiling is only a soft trigger. It

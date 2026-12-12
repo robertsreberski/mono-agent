@@ -13,7 +13,7 @@ const { values } = parseArgs({ options: {
   help: { type: "boolean" },
 } });
 if (values.help) {
-  console.log("Usage: node scripts/summary-retention-trial.mjs --dry-run [--models sol,luna] [--effort low] [--output new-report.json]\nPaid: --confirm --spend-cap-usd 12 --output NEW-report.json [--credential-file AUTH.json]. No retries/resume. Codex does NOT enforce the requested output ceiling.");
+  console.log("Usage: node scripts/summary-retention-trial.mjs --dry-run [--models sol,luna] [--effort low] [--output new-report.json]\nPaid: --confirm --spend-cap-usd 12 --output NEW-report.json [--credential-file AUTH.json]. No retries/resume. The trial does not assume provider enforcement of the requested output ceiling.");
 } else {
   let handle, reservedOutput = false, reportPublished = false;
   try {

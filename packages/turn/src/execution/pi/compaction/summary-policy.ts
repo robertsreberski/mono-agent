@@ -1,5 +1,5 @@
 import { usesGoogleThinkingLevel } from "@earendil-works/pi-ai/api/google-shared";
-import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, getSupportedThinkingLevels, normalizeContext } from "@earendil-works/pi-ai";
 import { adjustMaxTokensForThinking, clampMaxTokensToContext, MIN_ANSWER_TOKENS } from "@earendil-works/pi-ai/api/simple-options";
 
 /** Resolve summary policy independently of conversation reasoning. */
@@ -34,7 +34,9 @@ export function summaryRequestOptions(model: any, context: any, options: any = {
   const level = summaryThinkingLevel(model, effort);
   const textTargetTokens = options.maxTokens ?? model.maxTokens;
   const minimumAnswerTokens = Math.max(minimumUsefulAnswer ?? 0, Math.min(MIN_ANSWER_TOKENS, textTargetTokens));
-  const availableProviderTokens = clampMaxTokensToContext(model, { ...context, messages: context.messages ?? [] }, model.maxTokens);
+  // Pi's estimator reads the transcript, not the legacy systemPrompt/tools
+  // container. Count the same leading system message as the provider dispatch.
+  const availableProviderTokens = clampMaxTokensToContext(model, normalizeContext({ ...context, messages: context.messages ?? [] }), model.maxTokens);
   const google = ["google-generative-ai", "google-vertex", "google-gemini-cli"].includes(model.api) && level !== "off";
   const googleBudgetBased = google && !usesGoogleThinkingLevel(model);
   const legacy = level !== "off" && model.api === "anthropic-messages" && model.compat?.forceAdaptiveThinking !== true;

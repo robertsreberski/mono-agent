@@ -373,8 +373,11 @@ The normalized runtime map is an internal resolved form, not a JSON config field
 Summary reasoning uses `runtime.compaction.effort` (default `auto`: none when
 supported, otherwise low/the minimum supported level), independently of
 conversation effort. `runtime.compaction.failureCooldownMs` defaults to 900000;
-zero disables unchanged paid-failure suppression. The summary text target and
-its bounded adaptive thinking allowance are distinct from conversation output.
+zero disables unchanged paid-failure suppression. The default requested trigger
+is 95% of the effective window, subject to safety headroom and the absolute
+ceiling. The adaptive summary text target is 8% of the effective window, clamped
+to 2,000–16,000 tokens. The text target and its bounded adaptive thinking
+allowance are distinct from conversation output.
 
 
 `memory.profile.enabled` is a validated BuJo-only boolean, default off,
