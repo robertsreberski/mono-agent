@@ -72,6 +72,15 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     site = createServer((req, res) => {
       const name = (req.url ?? "/").replace(/\W/gu, "") || "root";
       res.writeHead(200, { "content-type": "text/html" });
+      if (name.startsWith("form")) {
+        // A fictional checkout: a field, a password, a delivery choice and a button.
+        res.end(`<!doctype html><title>Example Shop checkout</title><h1>Checkout</h1>
+          <label>Email <input id="email" type="email"></label>
+          <label>Password <input id="password" type="password"></label>
+          <label>Delivery <select id="delivery"><option>Standard</option><option>Express</option></select></label>
+          <button onclick="document.title='Example Shop delivery'">Continue</button>`);
+        return;
+      }
       res.end(`<!doctype html><title>fixture ${name}</title><h1>Hello from ${name}</h1>`);
     });
     await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
@@ -154,6 +163,78 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     };
   }
 
+  it("drives shared Chrome and an explicit isolated browser with the typed Browser tool, isolating sessions and leaving the user's tabs at cleanup", async () => {
+    const createClient: typeof createWebSharedBrowserClient = (scope) => createWebSharedBrowserClient(scope, { stateDir: handle.stateDir });
+    const shared = createSharedBrowserRuntimeExtension({
+      sourceId: "agent-one", policy: { allowedTools: ["*"], disallowedTools: [] }, createClient, workspace: root,
+      ...(process.env.AGENT_BROWSER_BIN === undefined ? {} : { browserCommand: process.env.AGENT_BROWSER_BIN }),
+    });
+    const [turnA, turnB] = [await typedTurn("Check out at the example shop"), await typedTurn("Look at the example shop too")];
+    const [boundA, boundB] = [await shared(turnA), await shared(turnB)];
+    const connect = async (bound: typeof boundA): Promise<Client> => {
+      const spec = (bound.runtimeOptions!.mcpServers as Record<string, { url: string }>)[SHARED_BROWSER_MCP_SERVER_NAME]!;
+      const client = new Client({ name: "smoke", version: "1" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(spec.url)) as never);
+      return client;
+    };
+    const [a, b] = [await connect(boundA), await connect(boundB)];
+    const browse = async (client: Client, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name: "Browser", arguments: args });
+      const structured = result.structuredContent as Record<string, unknown>;
+      log.push({ step: `Browser ${String(args.action)}${args.browser === "isolated" ? " (isolated)" : ""}`, ok: structured.ok, summary: structured.summary, error: structured.error });
+      return { result, structured, text: ((result.content as Array<{ type: string; text?: string }>).find((part) => part.type === "text")?.text ?? "") };
+    };
+    try {
+      const tabsBefore = await extension.tabCount();
+      const opened = await browse(a, { action: "open", url: `${siteUrl}/form` });
+      expect(opened.structured).toMatchObject({ schema: 1, browser: "shared", action: "open", ok: true, summary: "Opened “Example Shop checkout”",
+        tab: { targetId: expect.any(String), title: "Example Shop checkout", host: "127.0.0.1" } });
+      const snapshot = await browse(a, { action: "snapshot" });
+      expect(snapshot.structured).toMatchObject({ ok: true, kind: "read" });
+      let latest = snapshot.text;
+      const ref = (name: string): string => `@${[...latest.matchAll(/(?:textbox|combobox|button) "([^"]*)"[^\n]*?ref=(e\d+)/gu)].find((match) => match[1]!.trim() === name)?.[2] ?? "missing"}`;
+      // A flag-looking value is only ever text.
+      expect((await browse(a, { action: "fill", ref: ref("Email"), text: "--session elsewhere" })).structured).toMatchObject({ ok: true, summary: "Filled “Email”" });
+      expect((await browse(a, { action: "fill", ref: ref("Password"), text: "not-a-real-password" })).structured).toMatchObject({ ok: false, error: { code: "password_field_requires_user" } });
+      expect((await browse(a, { action: "select", ref: ref("Delivery"), values: ["Express"] })).structured).toMatchObject({ ok: true, summary: "Selected an option in “Delivery”" });
+      const after = await browse(a, { action: "snapshot" });
+      latest = after.text;
+      expect(after.text).toContain("--session elsewhere");
+      expect(after.text).not.toContain("not-a-real-password");
+      expect((await browse(a, { action: "click", ref: ref("Continue") })).structured).toMatchObject({ ok: true, summary: "Clicked “Continue”" });
+      // A ref from before the page changed is refused, not guessed.
+      expect((await browse(a, { action: "get_text", ref: "@e99" })).structured).toMatchObject({ ok: false, error: { code: "stale_ref" } });
+
+      // Another conversation's turn at the same time: its own session, its own group.
+      expect((await browse(b, { action: "open", url: `${siteUrl}/other-page` })).structured).toMatchObject({ ok: true, tab: { host: "127.0.0.1" } });
+      const listedA = await browse(a, { action: "tabs" });
+      const listedB = await browse(b, { action: "tabs" });
+      expect(listedA.text).toContain("/form");
+      expect(listedA.text).not.toContain("other-page");
+      expect(listedB.text).not.toContain("/form");
+      expect(await extension.tabCount()).toBe(tabsBefore + 2);
+
+      // Isolated only when asked; never the user's Chrome.
+      const isolated = await browse(a, { action: "open", url: `${siteUrl}/form-isolated`, browser: "isolated" });
+      expect(isolated.structured).toMatchObject({ browser: "isolated", ok: true, tab: { title: "Example Shop checkout", host: "127.0.0.1" } });
+      expect(isolated.structured.tab).not.toHaveProperty("targetId");
+      expect(await extension.tabCount()).toBe(tabsBefore + 2);
+      const screenshot = await a.callTool({ name: "Browser", arguments: { action: "screenshot", browser: "isolated" } });
+      expect((screenshot.content as Array<{ type: string }>).some((part) => part.type === "image")).toBe(true);
+    } finally {
+      await a.close();
+      await b.close();
+    }
+    const privateDirs = (): string[] => readdirSync(existsSync("/tmp") ? "/tmp" : tmpdir()).filter((name) => name.startsWith("mab-"));
+    const dirsBefore = privateDirs().length;
+    await boundA.cleanup?.();
+    await boundB.cleanup?.();
+    // Cleanup revoked first and closed the daemons; the user's tabs stay.
+    expect(await extension.tabCount()).toBeGreaterThanOrEqual(2);
+    expect(privateDirs().length).toBeLessThanOrEqual(dirsBefore - 3);
+    log.push({ step: "Browser cleanup", tabsKept: await extension.tabCount() });
+  }, 240_000);
+
   it("routes Bash agent-browser by environment alone, serves BrowserStatus and BrowserHandoff, gives subagents their own session, and revokes", async () => {
     const createClient: typeof createWebSharedBrowserClient = (scope) => createWebSharedBrowserClient(scope, { stateDir: handle.stateDir });
     const shared = createSharedBrowserRuntimeExtension({ sourceId: "agent-one", policy: { allowedTools: ["*"], disallowedTools: [] }, createClient });
@@ -162,13 +243,13 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
     const bound = await shared(input);
     const environment = bound.runtimeOptions!.toolEnvironment as ToolEnvironment;
     expect(environment.values.AGENT_BROWSER_CDP).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/internal\/v1\/browser\/[A-Za-z0-9_-]{43}\/cdp$/u);
-    expect(environment.values.AGENT_BROWSER_SESSION).toMatch(/^mono-[A-Za-z0-9]{1,8}$/u);
+    expect(environment.values.AGENT_BROWSER_SESSION).toMatch(/^mono-[0-9a-f]{16}$/u);
     expect(bound.decorateUserMessage!("x")).toContain("<shared_chrome status=\"connected\"");
     log.push({ step: "granted", session: environment.values.AGENT_BROWSER_SESSION });
 
     expect(await bash([`agent-browser --json open ${siteUrl}/conv-a-page`], environment.values)).toMatchObject({ success: true, data: { title: "fixture convapage" } });
     expect(await bash(["agent-browser --json get title"], environment.values)).toMatchObject({ success: true, data: { title: "fixture convapage" } });
-    expect(await extension.tabCount()).toBe(1);
+    expect(await extension.tabCount()).toBeGreaterThanOrEqual(1);
 
     // D7: a child keeps the endpoint with its own daemon session, in the same group.
     const child = subagentToolEnvironment(environment, 1);

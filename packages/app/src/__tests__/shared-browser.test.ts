@@ -6,7 +6,7 @@ import type { WebSharedBrowserConnection } from "@mono-agent/web";
 import { describe, expect, it, vi } from "vitest";
 
 import { composeRuntimeOptionExtensions } from "../composition/runtime-option-extensions.js";
-import { createSharedBrowserRuntimeExtension, isSharedBrowserToolAllowed, SHARED_BROWSER_MCP_SERVER_NAME } from "../request-tools/shared-browser.js";
+import { createSharedBrowserRuntimeExtension, isBrowserToolOffered, isSharedBrowserToolAllowed, SHARED_BROWSER_MCP_SERVER_NAME } from "../request-tools/shared-browser.js";
 
 const ENDPOINT = `ws://127.0.0.1:4100/internal/v1/browser/${"A".repeat(43)}/cdp`;
 const allowAll = { allowedTools: ["*"], disallowedTools: [] };
@@ -53,6 +53,18 @@ describe("shared Chrome turn wiring", () => {
     }
   });
 
+  it("offers Browser only beside Bash or Exec, by its own name or allow-all, never through the server wildcard", () => {
+    const offered = (allowedTools: string[], disallowedTools: string[] = []) => isBrowserToolOffered({ allowedTools, disallowedTools });
+    expect(offered(["*"])).toBe(true);
+    expect(offered(["Browser", "Bash"])).toBe(true);
+    expect(offered([`mcp__${SHARED_BROWSER_MCP_SERVER_NAME}__Browser`, "Exec"])).toBe(true);
+    expect(offered(["Browser"])).toBe(false);
+    expect(offered([`mcp__${SHARED_BROWSER_MCP_SERVER_NAME}__*`, "Bash"])).toBe(false);
+    expect(offered(["*"], ["Bash", "Exec"])).toBe(false);
+    expect(offered(["*"], ["Browser"])).toBe(false);
+    expect(offered(["*"], [`mcp__${SHARED_BROWSER_MCP_SERVER_NAME}__*`])).toBe(false);
+  });
+
   it("asks only for owner web turns the console marked, never cron, webhook, channel or forged turns", async () => {
     const createClient = vi.fn();
     const extension = createSharedBrowserRuntimeExtension({ sourceId: "agent-one", policy: allowAll, createClient });
@@ -85,17 +97,22 @@ describe("shared Chrome turn wiring", () => {
     const connection = connected();
     const extension = createSharedBrowserRuntimeExtension({ sourceId: "agent-one", policy: allowAll, createClient: vi.fn().mockResolvedValue(connection) });
     const bound = await extension(request());
-    expect(bound.runtimeOptions?.toolEnvironment).toEqual({ schema: 1, values: { AGENT_BROWSER_CDP: ENDPOINT, AGENT_BROWSER_SESSION: "mono-thread1a" } });
-    expect(bound.runtimeOptions?.hostCapabilities).toEqual({ BrowserStatus: { available: true }, BrowserHandoff: { available: true } });
+    expect(bound.runtimeOptions?.toolEnvironment).toEqual({ schema: 1, values: { AGENT_BROWSER_CDP: ENDPOINT, AGENT_BROWSER_SESSION: expect.stringMatching(/^mono-[0-9a-f]{16}$/u) } });
+    // A fresh daemon session per turn: another turn of the same thread never reuses it.
+    const nextTurn = await extension(request({ metadata: { source: "web", web: { threadId: "thread1abcdef", turnId: "turn-2", sharedBrowser: { schema: 1 } } } }));
+    const sessionOf = (options: typeof bound) => (options.runtimeOptions?.toolEnvironment as { values: Record<string, string> }).values.AGENT_BROWSER_SESSION;
+    expect(sessionOf(nextTurn)).not.toBe(sessionOf(bound));
+    await nextTurn.cleanup?.();
+    expect(bound.runtimeOptions?.hostCapabilities).toEqual({ Browser: { available: true }, BrowserStatus: { available: true }, BrowserHandoff: { available: true } });
     const decorated = bound.decorateUserMessage!("Check the example shop");
     expect(decorated.startsWith("Check the example shop\n\n<shared_chrome status=\"connected\" group=\"mono · Check the example shop\">")).toBe(true);
-    for (const rule of ["`agent-browser tab list`", "`agent-browser tab <id>`", "The user is driving this tab", "BrowserHandoff", "Shared Chrome is not connected", "Never read, set or clear cookies", "without --cdp, --session or connect"]) {
+    for (const rule of ["Use the Browser tool", "call BrowserHandoff", "`agent-browser tab list`", "`agent-browser tab <id>`", "The user is driving this tab", "BrowserHandoff", "Shared Chrome is not connected", "Never read, set or clear cookies", "without --cdp, --session or connect"]) {
       expect(decorated).toContain(rule);
     }
     expect(decorated).not.toContain(ENDPOINT);
     await withTools(bound, async (client) => {
       const listed = await client.listTools();
-      expect(listed.tools.map((tool) => tool.name)).toEqual(["BrowserStatus", "BrowserHandoff"]);
+      expect(listed.tools.map((tool) => tool.name)).toEqual(["Browser", "BrowserStatus", "BrowserHandoff"]);
       expect(JSON.stringify(listed)).not.toMatch(/capability|endpoint|token|127\.0\.0\.1/u);
       expect(textOf(await client.callTool({ name: "BrowserStatus", arguments: {} }))).toEqual(await connection.describe());
       const handoff = await client.callTool({ name: "BrowserHandoff", arguments: { reason: "Sign in to the example shop, then press Done.", targetId: "T1" } });
@@ -103,9 +120,9 @@ describe("shared Chrome turn wiring", () => {
       expect(connection.handoff).toHaveBeenCalledWith({ reason: "Sign in to the example shop, then press Done.", targetId: "T1" }, expect.any(AbortSignal));
       expect((await client.callTool({ name: "BrowserHandoff", arguments: { reason: "" } })).isError).toBe(true);
     });
-    expect(connection.revoke).not.toHaveBeenCalled();
-    await bound.cleanup?.();
     expect(connection.revoke).toHaveBeenCalledTimes(1);
+    await bound.cleanup?.();
+    expect(connection.revoke).toHaveBeenCalledTimes(2);
   });
 
   it("ends a waiting handoff with the turn", async () => {
@@ -137,13 +154,19 @@ describe("shared Chrome turn wiring", () => {
       expect(decorated).toContain(`<shared_chrome status="unavailable" reason="${reason}">`);
       expect(decorated).toContain("Shared Chrome is NOT available");
       expect(decorated).toContain("isolated headless browser without the user's logins");
+      expect(decorated).toContain("The Browser tool works only with browser: \"isolated\" this turn");
       expect(decorated).not.toContain("secret");
       expect(bound.runtimeOptions?.hostCapabilities).toEqual({
+        Browser: { available: true },
         BrowserStatus: { available: false, reason: "shared_chrome_unavailable" }, BrowserHandoff: { available: false, reason: "shared_chrome_unavailable" },
       });
       await withTools(bound, async (client) => {
         expect(textOf(await client.callTool({ name: "BrowserStatus", arguments: {} }))).toEqual({ connected: false, reason });
         expect((await client.callTool({ name: "BrowserHandoff", arguments: { reason: "Sign in." } })).isError).toBe(true);
+        // Shared is the default and is never silently replaced by an isolated browser.
+        const browsed = await client.callTool({ name: "Browser", arguments: { action: "open", url: "https://shop.example/" } });
+        expect(browsed.isError).toBe(true);
+        expect(browsed.structuredContent).toMatchObject({ schema: 1, browser: "shared", action: "open", ok: false, error: { code: "shared_chrome_unavailable" } });
       });
       await bound.cleanup?.();
       expect(onUnavailable).toHaveBeenLastCalledWith(reason);
@@ -181,7 +204,7 @@ describe("shared Chrome turn wiring", () => {
     const bound = await createSharedBrowserRuntimeExtension({
       sourceId: "agent-one", policy: { allowedTools: ["Bash"], disallowedTools: [] }, createClient: vi.fn().mockResolvedValue(connection),
     })(request());
-    expect(bound.runtimeOptions).toEqual({ toolEnvironment: { schema: 1, values: { AGENT_BROWSER_CDP: ENDPOINT, AGENT_BROWSER_SESSION: "mono-thread1a" } } });
+    expect(bound.runtimeOptions).toEqual({ toolEnvironment: { schema: 1, values: { AGENT_BROWSER_CDP: ENDPOINT, AGENT_BROWSER_SESSION: expect.stringMatching(/^mono-[0-9a-f]{16}$/u) } } });
     expect(bound.decorateUserMessage!("x")).not.toContain("BrowserStatus");
     await bound.cleanup?.();
     expect(connection.revoke).toHaveBeenCalledTimes(1);

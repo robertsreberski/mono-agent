@@ -41,6 +41,8 @@ export interface BrowserRelayOptions {
 /** What the agent's BrowserStatus tool reports about its conversation's group. */
 export interface SharedBrowserDescription {
   readonly connected: boolean;
+  /** The OS the connected Chrome runs on, when the extension says (for "Chrome on Mac"). */
+  readonly platform: BrowserExtensionInfo["platform"] | null;
   readonly group: { readonly title: string };
   readonly tabs: readonly SharedBrowserTab[];
   readonly driver: "agent" | "user" | "idle";
@@ -313,6 +315,7 @@ export class BrowserRelay {
     const handoff = [...this.handoffs.values()].find((item) => item.threadId === scope.threadId);
     return {
       connected: this.extension !== undefined,
+      platform: this.extension?.info.platform ?? null,
       group: { title: this.options.group(scope.threadId).title },
       tabs: session === undefined ? [] : await session.describeTabs(),
       driver: session?.status().driver ?? "idle",

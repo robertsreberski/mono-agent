@@ -476,7 +476,7 @@ describe("browser relay handoffs and status for the agent's tools", () => {
     const extension = h.connectExtension();
     const minted = h.relay.mint(scopeA);
     const capability = minted.status === "connected" ? minted.capability : "";
-    await expect(h.relay.describe(capability)).resolves.toEqual({ connected: true, group: { title: "mono · thread-a" }, tabs: [], driver: "idle", handoff: null });
+    await expect(h.relay.describe(capability)).resolves.toEqual({ connected: true, platform: null, group: { title: "mono · thread-a" }, tabs: [], driver: "idle", handoff: null });
     const client = new CdpClient();
     client.attach(h.relay.attachAgent(capability, client.link));
     const { pages } = await agentBrowserConnect(client);
@@ -487,7 +487,7 @@ describe("browser relay handoffs and status for the agent's tools", () => {
     extension.takeover("thread-a", shared.targetId, true);
     await settle();
     await expect(h.relay.describe(capability)).resolves.toEqual({
-      connected: true, group: { title: "mono · thread-a" }, driver: "user", handoff: null,
+      connected: true, platform: null, group: { title: "mono · thread-a" }, driver: "user", handoff: null,
       tabs: [
         { targetId: pages[0]!.targetId, title: "fixture convapage", url: "http://127.0.0.1:4000/conv-a-page", shared: false, userDriving: false, origin: "agent", active: true },
         { targetId: shared.targetId, title: "Shared page", url: "http://127.0.0.1:4000/user-shared", shared: true, userDriving: true, origin: "user", active: false },
