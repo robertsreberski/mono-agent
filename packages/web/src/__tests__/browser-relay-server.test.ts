@@ -241,10 +241,35 @@ describe("browser relay over the console's real sockets", () => {
     const status = await (await fetch(`${baseUrl}/api/v1/browser/status`)).json() as WebBrowserStatus;
     expect(status).toEqual({
       connected: true,
-      extension: { version: "0.0.0-test", protocol: 1, connectedAt: expect.any(String) },
+      extension: { version: "0.0.0-test", protocol: 1, connectedAt: expect.any(String), features: [] },
       groups: [{ threadId: turn.threadId, tabCount: 1, sharedTabCount: 0, agentConnected: true, driver: "agent" }],
       handoffs: [],
     });
+
+    // The owner's console reads one group (POST with the exact Origin), shows a tab, and takes a screenshot of it.
+    const view = (path: string, body: unknown, headers: Record<string, string> = { origin: baseUrl }) => fetch(`${baseUrl}/api/v1/browser/threads/${turn.threadId}${path}`, {
+      method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body),
+    });
+    expect((await view("", {}, {})).status).toBe(403);
+    const detailResponse = await view("", {});
+    expect(detailResponse.headers.get("cache-control")).toBe("no-store");
+    expect(await detailResponse.json()).toMatchObject({
+      connected: true, sessionOpen: true, platform: null, features: [],
+      tabs: [{ targetId, title: "clicked Morgan", host: "127.0.0.1", origin: "agent", active: true, userDriving: false }],
+    });
+    expect((await fetch(`${baseUrl}/api/v1/browser/threads/thread-unknown`, { method: "POST", headers: { "content-type": "application/json", origin: baseUrl }, body: "{}" })).status).toBe(404);
+    expect((await view("/focus", { targetId })).status).toBe(409);
+    expect((await view("/focus", { targetId: "x y" })).status).toBe(400);
+    expect((await view("/screenshot", { targetId }, {})).status).toBe(403);
+    expect((await view("/screenshot", { targetId, extra: true })).status).toBe(400);
+    const shot = await view("/screenshot", { targetId });
+    expect(shot.status).toBe(200);
+    expect(shot.headers.get("content-type")).toBe("image/jpeg");
+    expect(shot.headers.get("cache-control")).toBe("no-store");
+    const bytes = new Uint8Array(await shot.arrayBuffer());
+    expect([bytes[0], bytes[1]]).toEqual([0xff, 0xd8]);
+    expect((await view("/screenshot", { targetId })).status).toBe(429);
+    expect(events.join("")).not.toContain("synthetic");
     await waitFor(() => events.join("").includes("event: browser.changed"));
     expect(events.join("")).toMatch(/event: browser\.changed\ndata: .*"connected":true/u);
 

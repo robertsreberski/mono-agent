@@ -78,6 +78,10 @@ export interface SharedBrowserTab {
   /** Shared by the user and not yet selected by the agent. */
   readonly shared: boolean;
   readonly userDriving: boolean;
+  /** Who brought the tab into the group: an agent (opened it, or its popup) or the user (shared it). */
+  readonly origin: TabOrigin;
+  /** The tab an agent worked on most recently: where its next command lands. */
+  readonly active: boolean;
 }
 
 export interface ConversationSessionStatus {
@@ -153,6 +157,8 @@ export class ConversationSession {
   private lastAgentActivity = -Infinity;
   private activityTimer: ReturnType<typeof setTimeout> | undefined;
   private takeoverTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Bumped whenever the extension side is reset, so a late answer can be recognised as stale. */
+  private epochCounter = 0;
 
   constructor(options: ConversationSessionOptions) {
     this.options = options;
@@ -162,10 +168,13 @@ export class ConversationSession {
 
   get agentCount(): number { return this.agents.size; }
   get isOpen(): boolean { return this.state === "open"; }
+  /** Changes when the extension connection or this session's tabs are reset. */
+  get epoch(): number { return this.epochCounter; }
 
   /** Extension available: open the session now when agents are waiting, otherwise on first use. */
   attachExtension(port: ExtensionPort): void {
     this.extension = port;
+    this.epochCounter += 1;
     this.state = "closed";
     if (this.agents.size > 0) this.open();
   }
@@ -233,20 +242,74 @@ export class ConversationSession {
     return this.targets.has(targetId);
   }
 
-  /** The group's tabs as they are now (refreshed from the extension when the session is open). */
-  describeTabs(): Promise<SharedBrowserTab[]> {
-    const snapshot = (): SharedBrowserTab[] => [...this.targets.values()].map((target) => ({
+  /** The tab an agent drove most recently, if any tab was driven since the session opened. */
+  activeTargetId(): string | undefined {
+    let latest: Target | undefined;
+    for (const target of this.targets.values()) {
+      if (target.drivenAt > 0 && (latest === undefined || target.drivenAt > latest.drivenAt)) latest = target;
+    }
+    return latest?.targetId;
+  }
+
+  /** The group's tabs as the relay knows them now, without asking the extension anything. */
+  tabSnapshot(): SharedBrowserTab[] {
+    const active = this.activeTargetId();
+    return [...this.targets.values()].map((target) => ({
       targetId: target.targetId,
       title: typeof target.info.title === "string" ? target.info.title : "",
       url: typeof target.info.url === "string" ? target.info.url : "",
       shared: target.origin === "user" && !target.selected,
       userDriving: this.userDriving(target.targetId),
+      origin: target.origin,
+      active: target.targetId === active,
     }));
-    if (this.state !== "open" || this.extension === undefined) return Promise.resolve(snapshot());
-    return new Promise((resolve) => this.refreshTargets(() => resolve(snapshot())));
   }
 
-  fromExtension(frame: Exclude<ExtensionFrame, { type: "hello" } | { type: "ping" } | { type: "handoff.resolve" }>): void {
+  /**
+   * The group's tabs as they are now: refreshed from the extension when the
+   * session is open (`Target.getTargetInfo` is answered from `chrome.tabs`,
+   * without attaching a debugger). A closed session is never opened for this.
+   */
+  describeTabs(): Promise<SharedBrowserTab[]> {
+    if (this.state !== "open" || this.extension === undefined) return Promise.resolve(this.tabSnapshot());
+    return new Promise((resolve) => this.refreshTargets(() => resolve(this.tabSnapshot())));
+  }
+
+  /**
+   * A JPEG of exactly one tab, taken on that tab's own debugger session
+   * (`Page.captureScreenshot`): never another tab, and never by activating or
+   * focusing anything. Fails rather than opening a closed session.
+   */
+  captureScreenshot(targetId: string, timeoutMs: number): Promise<{ readonly data: string; readonly epoch: number }> {
+    const target = this.targets.get(targetId);
+    if (this.state !== "open" || this.extension === undefined || target === undefined) {
+      return Promise.reject(Object.assign(new Error("That tab is no longer in this conversation's group."), { code: "browser_tab_gone" }));
+    }
+    const epoch = this.epochCounter;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const id = this.ownCommand("Page.captureScreenshot", { format: "jpeg", quality: 70, captureBeyondViewport: false }, (message) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const data = message.result?.data;
+        if (message.error !== undefined || typeof data !== "string") {
+          reject(Object.assign(new Error("Chrome could not capture that tab."), { code: this.epochCounter === epoch ? "capture_failed" : "browser_tab_gone" }));
+          return;
+        }
+        resolve({ data, epoch });
+      }, target.sessionId);
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.pending.delete(id);
+        reject(Object.assign(new Error("Chrome did not render the tab in time."), { code: "capture_timeout" }));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+  }
+
+  fromExtension(frame: Exclude<ExtensionFrame, { type: "hello" } | { type: "ping" } | { type: "handoff.resolve" } | { type: "focus.result" }>): void {
     switch (frame.type) {
       case "session.opened":
         if (this.state !== "opening") return;
@@ -329,6 +392,7 @@ export class ConversationSession {
   private resetExtensionState(reason: string): void {
     this.clearOpenTimer();
     this.state = "closed";
+    this.epochCounter += 1;
     const pending = [...this.pending.values()];
     this.pending.clear();
     for (const command of pending) {
@@ -353,10 +417,11 @@ export class ConversationSession {
     for (const command of pending) command.own?.({ error: { code: ERROR_CODE, message: reason } });
   }
 
-  private ownCommand(method: string, params: Record<string, unknown>, done: (message: CdpMessage) => void, sessionId?: string): void {
+  private ownCommand(method: string, params: Record<string, unknown>, done: (message: CdpMessage) => void, sessionId?: string): number {
     const id = this.nextId++;
     this.pending.set(id, { agent: undefined, agentId: id, method, own: done, ...sessionOf(sessionId) });
     this.extension?.send({ type: "cdp", session: this.threadId, message: { id, method, params, ...sessionOf(sessionId) } });
+    return id;
   }
 
   /**

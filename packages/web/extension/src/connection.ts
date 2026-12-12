@@ -12,6 +12,10 @@ export interface RelayConnectionOptions {
   /** The console origin to connect to (read fresh for every attempt). */
   readonly consoleUrl: () => Promise<string>;
   readonly version: string;
+  /** The OS Chrome runs on (`chrome.runtime.getPlatformInfo().os`), reported in `hello`. */
+  readonly platform?: () => Promise<string | undefined>;
+  /** Optional abilities announced in `hello` (protocol 1 stays additive). */
+  readonly features?: readonly string[];
   readonly onFrame: (frame: RelayFrame) => void;
   /** The relay answered `hello` with `welcome`. */
   readonly onWelcome: () => void;
@@ -41,6 +45,14 @@ export class RelayConnection {
   get connected(): boolean { return this.welcomed; }
   get current(): ConnectionState { return this.state; }
 
+  private async helloInfo(): Promise<{ version: string; platform?: "mac" | "win" | "linux" | "cros"; features?: Array<"focus"> }> {
+    let os: string | undefined;
+    try { os = await this.options.platform?.(); } catch { os = undefined; }
+    const platform = os === "mac" || os === "win" || os === "linux" || os === "cros" ? os : undefined;
+    const features = (this.options.features ?? []).filter((feature): feature is "focus" => feature === "focus");
+    return { version: this.options.version, ...(platform === undefined ? {} : { platform }), ...(this.options.features === undefined ? {} : { features }) };
+  }
+
   /** Connect unless a socket is open or opening. */
   async ensure(): Promise<void> {
     this.stopped = false;
@@ -65,7 +77,9 @@ export class RelayConnection {
     this.setState({ consoleUrl, status: "connecting", detail: null });
     socket.addEventListener("open", () => {
       if (this.socket !== socket) return;
-      this.sendRaw(socket, { type: "hello", protocol: RELAY_PROTOCOL, extension: { version: this.options.version } });
+      void this.helloInfo().then((extension) => {
+        if (this.socket === socket) this.sendRaw(socket, { type: "hello", protocol: RELAY_PROTOCOL, extension });
+      });
     });
     socket.addEventListener("message", (event: MessageEvent) => {
       if (this.socket !== socket || typeof event.data !== "string") return;

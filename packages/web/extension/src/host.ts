@@ -120,6 +120,8 @@ export class ExtensionHost {
     this.connection = new RelayConnection({
       consoleUrl: () => this.consoleUrl(),
       version: options.version,
+      platform: async () => typeof chrome.runtime.getPlatformInfo === "function" ? (await chrome.runtime.getPlatformInfo()).os : undefined,
+      features: ["focus"],
       onFrame: (frame) => void this.ready.then(() => this.onFrame(frame)),
       onWelcome: () => void this.ready.then(() => this.onWelcome()),
       onLost: () => void this.ready.then(() => this.onLost()),
@@ -245,6 +247,9 @@ export class ExtensionHost {
         return;
       case "session.ended":
         void this.endSession(frame.session);
+        return;
+      case "focus":
+        void this.onFocus(frame.session, frame.requestId, frame.targetId);
         return;
       default:
     }
@@ -658,6 +663,33 @@ export class ExtensionHost {
   private async reveal(tabId: number): Promise<void> {
     const tab = await chrome.tabs.update(tabId, { active: true });
     if (tab?.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+  }
+
+  /**
+   * The user asked the console to show exactly this tab. Only a tab that is
+   * in this conversation's group now; the answer reports what Chrome says
+   * afterwards rather than assuming the tab came to the front.
+   */
+  private async onFocus(thread: string, requestId: string, targetId: string): Promise<void> {
+    const answer = (result: { ok: boolean; active?: boolean; windowFocused?: boolean; error?: { code: string } }): void => {
+      this.connection.send({ type: "focus.result", session: thread, requestId, ...result });
+    };
+    const record = this.sessions.get(thread);
+    const tab = this.tabByTarget(thread, targetId);
+    const inGroup = tab === undefined || record?.groupId == null ? undefined
+      : await chrome.tabs.get(tab.tabId).then((current) => current.groupId === record.groupId ? current : undefined, () => undefined);
+    if (tab === undefined || inGroup === undefined) {
+      answer({ ok: false, error: { code: "tab_not_found" } });
+      return;
+    }
+    try {
+      await this.reveal(tab.tabId);
+      const current = await chrome.tabs.get(tab.tabId);
+      const window = await chrome.windows.get(current.windowId);
+      answer({ ok: true, active: current.active === true && current.groupId === record?.groupId, windowFocused: window.focused === true });
+    } catch {
+      answer({ ok: false, error: { code: "focus_failed" } });
+    }
   }
 
   // ---- overlay, take-over, handoff -------------------------------------------

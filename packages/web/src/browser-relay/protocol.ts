@@ -44,9 +44,27 @@ export interface CdpMessage {
   readonly sessionId?: string;
 }
 
+/** The operating system Chrome runs on, as `chrome.runtime.getPlatformInfo()` names it (others are not reported). */
+export type BrowserPlatform = "mac" | "win" | "linux" | "cros";
+export const BROWSER_PLATFORMS: readonly BrowserPlatform[] = ["mac", "win", "linux", "cros"];
+/**
+ * Optional abilities an extension announces in `hello`. Protocol 1 stays
+ * additive: an extension without a feature simply never receives its frames.
+ * - `focus`: answers `focus` with `focus.result`.
+ */
+export type BrowserExtensionFeature = "focus";
+export const BROWSER_EXTENSION_FEATURES: readonly BrowserExtensionFeature[] = ["focus"];
+
+/** What the extension says about itself in `hello`. */
+export interface BrowserExtensionInfo {
+  readonly version: string;
+  readonly platform?: BrowserPlatform;
+  readonly features?: readonly BrowserExtensionFeature[];
+}
+
 /** Frames the extension sends. */
 export type ExtensionFrame =
-  | { readonly type: "hello"; readonly protocol: number; readonly extension: { readonly version: string } }
+  | { readonly type: "hello"; readonly protocol: number; readonly extension: BrowserExtensionInfo }
   | { readonly type: "ping" }
   /** Answer to `session.open`: the session exists and accepts CDP. */
   | { readonly type: "session.opened"; readonly session: string }
@@ -61,7 +79,16 @@ export type ExtensionFrame =
    */
   | { readonly type: "takeover"; readonly session: string; readonly targetId: string; readonly active: boolean }
   /** The user answered an agent's handoff request in the page banner. */
-  | { readonly type: "handoff.resolve"; readonly session: string; readonly handoffId: string; readonly outcome: "done" | "cancelled" };
+  | { readonly type: "handoff.resolve"; readonly session: string; readonly handoffId: string; readonly outcome: "done" | "cancelled" }
+  /**
+   * Answer to `focus`: `ok` when the tab was found and activated; `active` and
+   * `windowFocused` are what Chrome reports right after, so the console can
+   * tell the user whether the tab is actually in front.
+   */
+  | {
+    readonly type: "focus.result"; readonly session: string; readonly requestId: string; readonly ok: boolean;
+    readonly active?: boolean; readonly windowFocused?: boolean; readonly error?: { readonly code: string };
+  };
 
 /** How a handoff ended: the user's answer, its 10-minute limit, or its turn ending first. */
 export type BrowserHandoffOutcome = "done" | "cancelled" | "timeout" | "ended";
@@ -93,6 +120,12 @@ export type RelayFrame =
   | { readonly type: "session.ended"; readonly session: string; readonly reason: "archived" | "deleted" }
   /** The request ended (answered here or in the console, timed out, or its turn ended): remove the banner. */
   | { readonly type: "handoff.ended"; readonly session: string; readonly handoffId: string; readonly outcome: BrowserHandoffOutcome }
+  /**
+   * The user asked the console to bring this conversation's tab to the front
+   * (feature `focus`): activate exactly `targetId` if it is still in the
+   * session's group, focus its window, and answer with `focus.result`.
+   */
+  | { readonly type: "focus"; readonly session: string; readonly requestId: string; readonly targetId: string }
   /** Sent before the relay closes the socket for a protocol violation. */
   | { readonly type: "error"; readonly error: { readonly code: string; readonly message: string } };
 
@@ -119,7 +152,15 @@ export function parseExtensionFrame(text: string): ExtensionFrame | undefined {
       if (!Number.isSafeInteger(frame.protocol) || extension === undefined || !boundedString(extension.version, 64)) {
         throw new BrowserProtocolError("invalid_frame", "Invalid hello.");
       }
-      return { type: "hello", protocol: frame.protocol as number, extension: { version: extension.version as string } };
+      const platform = BROWSER_PLATFORMS.find((item) => item === extension.platform);
+      // Unknown features and platforms are ignored, never fatal: a newer extension stays compatible.
+      const features = Array.isArray(extension.features)
+        ? BROWSER_EXTENSION_FEATURES.filter((feature) => (extension.features as unknown[]).slice(0, 16).includes(feature))
+        : undefined;
+      return {
+        type: "hello", protocol: frame.protocol as number,
+        extension: { version: extension.version as string, ...(platform === undefined ? {} : { platform }), ...(features === undefined ? {} : { features }) },
+      };
     }
     case "ping":
       return { type: "ping" };
@@ -143,6 +184,21 @@ export function parseExtensionFrame(text: string): ExtensionFrame | undefined {
         throw new BrowserProtocolError("invalid_frame", "Invalid handoff.resolve.");
       }
       return { type: "handoff.resolve", session: sessionField(frame.session), handoffId: frame.handoffId as string, outcome: frame.outcome };
+    case "focus.result": {
+      const error = frame.error === undefined ? undefined : asRecord(frame.error);
+      if (!boundedString(frame.requestId, 64) || typeof frame.ok !== "boolean"
+        || (frame.active !== undefined && typeof frame.active !== "boolean")
+        || (frame.windowFocused !== undefined && typeof frame.windowFocused !== "boolean")
+        || (frame.error !== undefined && (error === undefined || !/^[a-z_]{1,64}$/u.test(String(error.code))))) {
+        throw new BrowserProtocolError("invalid_frame", "Invalid focus.result.");
+      }
+      return {
+        type: "focus.result", session: sessionField(frame.session), requestId: frame.requestId as string, ok: frame.ok,
+        ...(frame.active === undefined ? {} : { active: frame.active as boolean }),
+        ...(frame.windowFocused === undefined ? {} : { windowFocused: frame.windowFocused as boolean }),
+        ...(error === undefined ? {} : { error: { code: String(error.code) } }),
+      };
+    }
     default:
       return undefined;
   }

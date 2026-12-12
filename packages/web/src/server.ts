@@ -486,6 +486,54 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     }
   });
 
+  // One conversation's tab group, its exact-tab focus and an on-demand JPEG of
+  // one tab. POST with the exact Origin even for reads: tab titles are private
+  // and a GET carries no Origin to check. Nothing here is stored or broadcast.
+  const browserTabRequest = (req: Request): { readonly threadId: string; readonly targetId: string } => {
+    exactRequestOrigin(req);
+    const threadId = String(req.params.threadId);
+    service.assertSharedBrowserThread(threadId);
+    const body = req.body as Record<string, unknown> | undefined;
+    if (typeof body !== "object" || body === null || Array.isArray(body) || Object.keys(body).some((key) => key !== "targetId")
+      || typeof body.targetId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/u.test(body.targetId)) {
+      throw new WebConsoleError("invalid_browser_target", "Name the tab with its targetId.", 400);
+    }
+    return { threadId, targetId: body.targetId };
+  };
+  app.post("/api/v1/browser/threads/:threadId", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      const threadId = String(req.params.threadId);
+      service.assertSharedBrowserThread(threadId);
+      void browserRelay.threadDetail(threadId).then((detail) => { res.status(200).setHeader("Cache-Control", "no-store").json(detail); }, next);
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.post("/api/v1/browser/threads/:threadId/focus", (req, res, next) => {
+    try {
+      const { threadId, targetId } = browserTabRequest(req);
+      void browserRelay.focus(threadId, targetId).then((result) => { res.status(200).setHeader("Cache-Control", "no-store").json(result); }, next);
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.post("/api/v1/browser/threads/:threadId/screenshot", (req, res, next) => {
+    try {
+      const { threadId, targetId } = browserTabRequest(req);
+      void browserRelay.capture(threadId, targetId).then((image) => {
+        res.status(200)
+          .setHeader("Content-Type", "image/jpeg")
+          .setHeader("Cache-Control", "no-store")
+          .setHeader("X-Content-Type-Options", "nosniff")
+          .setHeader("Content-Disposition", "inline")
+          .end(image);
+      }, next);
+    } catch (error) {
+      next(error);
+    }
+  });
+
   app.get("/api/v1/bootstrap", (req, res, next) => {
     try {
       // One bucket, not every agent's conversations. An unknown or absent

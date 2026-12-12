@@ -60,7 +60,7 @@ describe("relay connection", () => {
   it("says hello with protocol 1 and the extension version, then answers session.open", async () => {
     await boot();
     expect(socket.url).toBe("ws://localhost:5050/api/v1/browser/extension");
-    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test" } }]);
+    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus"] } }]);
     socket.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example plans" } });
     await settle();
     expect(socket.frames("session.opened")).toEqual([{ type: "session.opened", session: THREAD }]);
@@ -345,5 +345,35 @@ describe("overlay, take-over and handoff", () => {
     socket.receive({ type: "handoff.ended", session: THREAD, handoffId: "handoff-2", outcome: "done" });
     await settle();
     expect(host.overlayFor(tabId).handoff).toBeNull();
+  });
+
+  it("brings exactly the conversation's tab to the front on request and reports what Chrome says", async () => {
+    await boot();
+    await openSession();
+    const created = await cdp("Target.createTarget", { url: "http://localhost:5173/plans", background: true });
+    const targetId = String(created?.result?.targetId);
+    const tabId = [...fake.tabs.keys()][0]!;
+    const other = await fake.userOpens("https://elsewhere.example/", "Elsewhere");
+    await fake.chrome.tabs.update(other, { active: true });
+    expect(fake.tabs.get(tabId)?.active).toBe(false);
+    socket.receive({ type: "focus", session: THREAD, requestId: "focus-1", targetId });
+    await settle();
+    expect(fake.tabs.get(tabId)?.active).toBe(true);
+    expect(socket.frames("focus.result")).toEqual([{ type: "focus.result", session: THREAD, requestId: "focus-1", ok: true, active: true, windowFocused: true }]);
+    // Another conversation's session, an unknown target, a tab dragged out: never focused.
+    socket.receive({ type: "focus", session: "thread-other", requestId: "focus-2", targetId });
+    socket.receive({ type: "focus", session: THREAD, requestId: "focus-3", targetId: "target-unknown" });
+    await settle();
+    fake.drag(tabId, -1);
+    await settle();
+    await fake.chrome.tabs.update(other, { active: true });
+    socket.receive({ type: "focus", session: THREAD, requestId: "focus-4", targetId });
+    await settle();
+    expect(socket.frames("focus.result").slice(1)).toEqual([
+      { type: "focus.result", session: "thread-other", requestId: "focus-2", ok: false, error: { code: "tab_not_found" } },
+      { type: "focus.result", session: THREAD, requestId: "focus-3", ok: false, error: { code: "tab_not_found" } },
+      { type: "focus.result", session: THREAD, requestId: "focus-4", ok: false, error: { code: "tab_not_found" } },
+    ]);
+    expect(fake.tabs.get(other)?.active).toBe(true);
   });
 });

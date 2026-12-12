@@ -32,6 +32,7 @@ export function createChromeFake() {
   let nextTab = 1;
   let nextGroup = 100;
   let commandHandler: (call: DebuggerCall) => unknown = () => ({});
+  const focusedWindow = { id: 0 };
 
   const events = {
     tabsUpdated: new FakeEvent<(tabId: number, change: { groupId?: number }, tab: Tab) => void>(),
@@ -81,6 +82,7 @@ export function createChromeFake() {
     runtime: {
       id: "fake-extension-id",
       getManifest: () => ({ version: "0.0.0-test" }),
+      getPlatformInfo: async () => ({ os: "mac", arch: "arm" }),
       getURL: (path: string) => `chrome-extension://fake-extension-id/${path}`,
       onMessage: events.message, onConnect: events.connect, onInstalled: events.installed, onStartup: events.startup,
       sendMessage: async () => undefined,
@@ -92,7 +94,11 @@ export function createChromeFake() {
     windows: {
       WINDOW_ID_CURRENT: -2,
       getLastFocused: async () => ({ id: 1 }),
-      update: async (id: number) => ({ id }),
+      update: async (id: number, change: { focused?: boolean } = {}) => {
+        if (change.focused === true) focusedWindow.id = id;
+        return { id };
+      },
+      get: async (id: number) => ({ id, focused: focusedWindow.id === id }),
     },
     tabs: {
       onUpdated: events.tabsUpdated, onCreated: events.tabsCreated, onRemoved: events.tabsRemoved,
@@ -179,7 +185,7 @@ export function createChromeFake() {
   };
 
   return {
-    chrome, events, tabs, groups, attached, calls, contentMessages, local, session,
+    chrome, events, tabs, groups, attached, calls, contentMessages, local, session, focusedWindow,
     onCommand(handler: (call: DebuggerCall) => unknown) { commandHandler = handler; },
     /** The user opens a tab (Cmd/Ctrl+T, a bookmark). */
     async userOpens(url: string, title = ""): Promise<number> {

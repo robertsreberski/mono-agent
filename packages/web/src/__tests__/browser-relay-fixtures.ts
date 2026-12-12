@@ -104,7 +104,16 @@ export class FakeExtension {
       return;
     }
     if (frame.type === "cdp" && !this.holdCommands) this.command(frame.session, frame.message);
+    if (frame.type === "focus") {
+      const tab = this.sessions.get(frame.session)?.tabs.get(frame.targetId);
+      this.toRelay(tab === undefined
+        ? { type: "focus.result", session: frame.session, requestId: frame.requestId, ok: false, error: { code: "tab_not_found" } }
+        : { type: "focus.result", session: frame.session, requestId: frame.requestId, ok: true, active: true, windowFocused: this.windowFocused });
+    }
   }
+
+  /** What the fake reports for the window after a focus request. */
+  windowFocused = true;
 
   private command(session: string, message: CdpMessage): void {
     const state = this.sessionState(session);
@@ -169,7 +178,8 @@ export class FakeExtension {
         reply({ targetInfo: { targetId: tab.targetId, type: "page", title: tab.title, url: tab.url, attached: true } });
         return;
       case "Page.captureScreenshot":
-        reply({ data: Buffer.from("fake png").toString("base64") });
+        // A synthetic JPEG: its SOI marker and nothing that came from a real page.
+        reply({ data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, ...Buffer.from(`synthetic ${tab.targetId}`), 0xff, 0xd9]).toString("base64") });
         return;
       case "Accessibility.getFullAXTree":
         reply({ nodes: [{ nodeId: "1", role: { type: "role", value: "heading" }, name: { type: "computedString", value: tab.title } }] });
