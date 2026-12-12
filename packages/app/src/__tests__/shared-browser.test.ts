@@ -95,8 +95,12 @@ describe("shared Chrome turn wiring", () => {
 
   it("routes Bash/Exec agent-browser to the relay by environment, tells the model the rules, and revokes at cleanup", async () => {
     const connection = connected();
-    const extension = createSharedBrowserRuntimeExtension({ sourceId: "agent-one", policy: allowAll, createClient: vi.fn().mockResolvedValue(connection) });
+    // The typed Browser tool gets its own capability, so its "current tab" is never the commands' tab.
+    const toolConnection = connected({ endpoint: `ws://127.0.0.1:4100/internal/v1/browser/${"B".repeat(43)}/cdp` });
+    const createClient = vi.fn(async (scope: { client?: string }) => scope.client === "tool" ? toolConnection : connection);
+    const extension = createSharedBrowserRuntimeExtension({ sourceId: "agent-one", policy: allowAll, createClient: createClient as never });
     const bound = await extension(request());
+    expect(createClient).toHaveBeenCalledWith({ sourceId: "agent-one", threadId: "thread1abcdef", turnId: "turn-1", client: "tool" });
     expect(bound.runtimeOptions?.toolEnvironment).toEqual({ schema: 1, values: { AGENT_BROWSER_CDP: ENDPOINT, AGENT_BROWSER_SESSION: expect.stringMatching(/^mono-[0-9a-f]{16}$/u) } });
     // A fresh daemon session per turn: another turn of the same thread never reuses it.
     const nextTurn = await extension(request({ metadata: { source: "web", web: { threadId: "thread1abcdef", turnId: "turn-2", sharedBrowser: { schema: 1 } } } }));
@@ -121,8 +125,10 @@ describe("shared Chrome turn wiring", () => {
       expect((await client.callTool({ name: "BrowserHandoff", arguments: { reason: "" } })).isError).toBe(true);
     });
     expect(connection.revoke).toHaveBeenCalledTimes(1);
+    expect(toolConnection.revoke).toHaveBeenCalledTimes(1);
     await bound.cleanup?.();
     expect(connection.revoke).toHaveBeenCalledTimes(2);
+    expect(toolConnection.revoke).toHaveBeenCalledTimes(2);
   });
 
   it("ends a waiting handoff with the turn", async () => {

@@ -1,5 +1,6 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,7 +8,7 @@ import type { SandboxPolicy } from "@mono-agent/turn/host/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BROWSER_INPUT_SCHEMA, browserCommands, browserSummary, validateBrowserInput } from "../request-tools/browser-actions.js";
-import { parseBatch } from "../request-tools/browser-cli.js";
+import { parseBatch, type BrowserCliOptions } from "../request-tools/browser-cli.js";
 import { createBrowserTool, type SharedChromeAccess } from "../request-tools/browser-tool.js";
 
 /**
@@ -21,7 +22,11 @@ const path = require("node:path");
 const dir = process.env.AGENT_BROWSER_SOCKET_DIR;
 const args = process.argv.slice(2);
 const session = args[args.indexOf("--session") + 1];
-fs.appendFileSync(path.join(path.dirname(process.argv[1]), "calls.log"), JSON.stringify({ args, env: Object.keys(process.env).sort(), cdp: process.env.AGENT_BROWSER_CDP ?? null }) + "\n");
+const home = path.dirname(process.argv[1]);
+const modeFile = path.join(home, "mode.json");
+const mode = fs.existsSync(modeFile) ? JSON.parse(fs.readFileSync(modeFile, "utf8")) : {};
+fs.appendFileSync(path.join(home, "calls.log"), JSON.stringify({ args, env: Object.keys(process.env).sort(), cdp: process.env.AGENT_BROWSER_CDP ?? null }) + "\n");
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 const stateFile = path.join(dir, session + ".state.json");
 const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : { url: "about:blank", title: "", typed: {} };
 fs.writeFileSync(path.join(dir, session + ".sock"), "");
@@ -30,26 +35,40 @@ let input = "";
 process.stdin.on("data", (chunk) => { input += chunk; });
 process.stdin.on("end", () => {
   const steps = [];
+  fs.writeFileSync(path.join(home, "last-batch.json"), input);
   for (const command of JSON.parse(input)) {
     const [name, ...rest] = command;
     let result = null, error = null;
     if (name === "open") { state.url = rest[0]; state.title = rest[0].includes("checkout") ? "Checkout" : "Example Shop"; result = { url: state.url, title: state.title }; }
-    else if (name === "snapshot") result = { refs: { e1: { role: "textbox", name: "Email" }, e2: { role: "button", name: "Continue" }, e3: { role: "textbox", name: "Password" }, e4: { role: "combobox", name: "Delivery" } }, snapshot: "- textbox \"Email\" [ref=e1]" };
+    else if (name === "snapshot") result = { refs: { e1: { role: "textbox", name: "Email" }, e2: { role: "button", name: "Continue" }, e3: { role: "textbox", name: "Password" }, e4: { role: "combobox", name: "Delivery" } }, snapshot: "- textbox \"Email\" [ref=e1]" + (mode.bigSnapshot ? "\n- paragraph: a fictional product description".repeat(200) : "") };
     else if (name === "get" && rest[0] === "url") result = { url: state.url };
     else if (name === "get" && rest[0] === "title") result = { title: state.title };
-    else if (name === "get" && rest[0] === "attr") result = { value: rest[1] === "@e3" && rest[2] === "type" ? "password" : "" };
+    else if (name === "get" && rest[0] === "attr" && mode.attr === "fail") error = "Element not found";
+    else if (name === "get" && rest[0] === "attr" && mode.attr === "garbled") result = { value: 7 };
+    else if (name === "get" && rest[0] === "attr") result = { value: rest[1] === "@e3" && rest[2] === "type" ? "password" : null };
     else if (name === "fill" || name === "type") { state.typed[rest[0]] = rest[1]; result = { filled: rest[0] }; }
-    else if (name === "click" && rest[0] === "@e2") { state.url = state.url + "#delivery"; result = { clicked: rest[0] }; }
+    else if (name === "click" && rest[0] === "@e2") { state.url = state.url + "#delivery"; state.title = "Results for " + String(state.typed["@e1"] ?? "").toUpperCase(); result = { clicked: rest[0] }; }
     else if (name === "click" && rest[0] === "@e1") { error = "Element is not visible: " + (state.typed["@e1"] ?? ""); }
     else if (name === "select") result = { selected: rest.slice(1) };
-    else if (name === "screenshot") { fs.writeFileSync(rest[0], Buffer.from([0x89, 0x50, 0x4e, 0x47])); result = { path: rest[0] }; }
+    else if (name === "screenshot") {
+      const shot = rest[0];
+      if (mode.screenshot === "large") fs.writeFileSync(shot, Buffer.concat([PNG, Buffer.alloc(6 * 1024 * 1024)]));
+      else if (mode.screenshot === "invalid") fs.writeFileSync(shot, "not an image");
+      else if (mode.screenshot === "symlink") fs.symlinkSync(mode.target, shot);
+      else if (mode.screenshot === "hardlink") fs.linkSync(mode.target, shot);
+      else if (mode.screenshot !== "missing") fs.writeFileSync(shot, mode.bigImage ? Buffer.concat([PNG, Buffer.alloc(8000)]) : PNG);
+      result = { path: shot };
+    }
     else if (name === "tab") result = { tabs: [{ tabId: "t1", title: state.title, url: state.url, active: true }] };
     else result = { ok: true };
     steps.push({ command, success: error === null, result: error === null ? result : null, error });
     if (error !== null && args.includes("--bail")) break;
+    if (mode.truncate === steps.length) break;
   }
   fs.writeFileSync(stateFile, JSON.stringify(state));
+  if (mode.exit === "silent") process.exit(3);
   console.log(JSON.stringify(steps));
+  if (mode.exit === "nonzero") process.exitCode = 1;
 });
 `;
 
@@ -87,7 +106,7 @@ function sharedAccess(overrides: Partial<{ connected: boolean; userDriving: bool
   });
 }
 
-function tool(shared?: SharedChromeAccess, extra: { sandboxPolicy?: SandboxPolicy; turn?: AbortController } = {}) {
+function tool(shared?: SharedChromeAccess, extra: { sandboxPolicy?: SandboxPolicy; turn?: AbortController; prepare?: BrowserCliOptions["prepare"] } = {}) {
   const created = createBrowserTool({
     shared, unavailableReason: "extension_not_connected", turnSignal: (extra.turn ?? new AbortController()).signal,
     cli: {
@@ -95,6 +114,7 @@ function tool(shared?: SharedChromeAccess, extra: { sandboxPolicy?: SandboxPolic
       hostEnv: { PATH: process.env.PATH, HOME: root, AGENT_BROWSER_PROFILE: "/should/not/leak", HTTPS_PROXY: "http://proxy" },
       ...(extra.sandboxPolicy === undefined ? {} : { sandboxPolicy: extra.sandboxPolicy }),
       // The real sandbox seam with no policy runs the command as is.
+      ...(extra.prepare === undefined ? {} : { prepare: extra.prepare }),
     },
   });
   cleanups.push(created.close);
@@ -126,7 +146,7 @@ describe("Browser actions", () => {
   });
 
   it("parses agent-browser batch answers and refusals", () => {
-    expect(parseBatch('[{"command":["get","url"],"success":true,"result":{"url":"u"},"error":null}]')).toEqual([{ ok: true, result: { url: "u" }, error: null }]);
+    expect(parseBatch('[{"command":["get","url"],"success":true,"result":{"url":"u"},"error":null}]')).toEqual([{ ok: true, ran: true, result: { url: "u" }, error: null }]);
     expect(() => parseBatch('{"success":false,"error":"Invalid JSON input"}')).toThrow(/Invalid JSON input/u);
   });
 });
@@ -238,4 +258,268 @@ describe("Browser tool, isolated", () => {
     cleanups.push(missing.close);
     expect((await missing.call({ action: "open", url: "https://shop.example/", browser: "isolated" })).structuredContent.error).toEqual({ code: "browser_command_missing" });
   });
+});
+
+describe("Browser tool fails closed", () => {
+  const setMode = async (mode: Record<string, unknown>): Promise<void> => { await writeFile(join(root, "mode.json"), JSON.stringify(mode)); };
+  const typedState = async (): Promise<Record<string, string>> => {
+    const entry = (await calls()).at(-1)!;
+    const dir = entry.args[entry.args.indexOf("--config") + 1]!.replace(/\/config\.json$/u, "");
+    const session = entry.args[entry.args.indexOf("--session") + 1]!;
+    return (JSON.parse(await readFile(join(dir, `${session}.state.json`), "utf8")) as { typed: Record<string, string> }).typed;
+  };
+
+  it("types only after both attribute reads succeed; an absent attribute is not a failed read", async () => {
+    const browser = tool(sharedAccess());
+    await browser.call({ action: "open", url: "https://shop.example/checkout" });
+    await browser.call({ action: "snapshot" });
+    for (const mode of [{ attr: "fail" }, { attr: "garbled" }, { truncate: 2 }]) {
+      await setMode(mode);
+      const refused = await browser.call({ action: "fill", ref: "@e1", text: "morgan@example.com" });
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent.error).toEqual({ code: "field_check_failed" });
+      expect(await typedState()).toEqual({});
+    }
+    await setMode({});
+    // The real CLI answers `value: null` for an attribute the element does not have.
+    expect((await browser.call({ action: "fill", ref: "@e1", text: "morgan@example.com" })).structuredContent).toMatchObject({ ok: true, summary: "Filled “Email”" });
+  });
+
+  it("checks the user is not driving this tool's tab immediately before a scripted action, after the page checks", async () => {
+    const shared = sharedAccess();
+    const browser = tool(shared);
+    await browser.call({ action: "open", url: "https://shop.example/checkout" });
+    await browser.call({ action: "snapshot" });
+    // The user takes the tab over while the field checks run: the check that
+    // decides comes after them, right before the fill.
+    shared.describe.mockImplementation(async () => {
+      const batch = existsSync(join(root, "last-batch.json")) ? await readFile(join(root, "last-batch.json"), "utf8") : "";
+      return {
+        connected: true, platform: "mac",
+        tabs: [{ targetId: "T1", title: "Checkout", url: "https://shop.example/checkout", userDriving: batch.includes("autocomplete"), active: true, origin: "agent" }],
+      };
+    });
+    expect((await browser.call({ action: "select", ref: "@e4", values: ["Express"] })).structuredContent.error).toBeUndefined();
+    expect((await browser.call({ action: "fill", ref: "@e1", text: "morgan@example.com" })).structuredContent.error).toEqual({ code: "user_driving" });
+    expect(await typedState()).toEqual({});
+  });
+
+  it("never keeps refs it could not bind to this tool's tab", async () => {
+    const shared = sharedAccess();
+    const browser = tool(shared);
+    await browser.call({ action: "open", url: "https://shop.example/checkout" });
+    shared.describe.mockRejectedValueOnce(new Error("console went away"));
+    const snapshot = await browser.call({ action: "snapshot" });
+    expect(snapshot.isError).toBe(true);
+    expect(snapshot.structuredContent).toMatchObject({ ok: false, action: "snapshot", error: { code: "shared_chrome_disconnected" } });
+    expect((await browser.call({ action: "click", ref: "@e2" })).structuredContent.error).toEqual({ code: "stale_ref" });
+    // No tab is this tool's yet (it drove none): the refs are not bound either.
+    shared.activeTarget = "none";
+    expect((await browser.call({ action: "snapshot" })).structuredContent.ok).toBe(true);
+    expect((await browser.call({ action: "click", ref: "@e2" })).structuredContent.error).toEqual({ code: "stale_ref" });
+  });
+
+  it("refuses a process that failed without an answer, or failed while claiming success", async () => {
+    const browser = tool(undefined);
+    await setMode({ exit: "silent" });
+    expect((await browser.call({ action: "open", url: "https://shop.example/", browser: "isolated" })).structuredContent).toMatchObject({ ok: false, error: { code: "browser_action_failed" } });
+    await setMode({ exit: "nonzero" });
+    expect((await browser.call({ action: "reload", browser: "isolated" })).structuredContent).toMatchObject({ ok: false, error: { code: "browser_action_failed" } });
+  });
+
+  it("starts nothing when the step is cancelled while the sandbox is being prepared", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const prepare: BrowserCliOptions["prepare"] = async (input) => {
+      await gate;
+      return { command: input.command.command, args: [...(input.command.args ?? [])], cwd: input.command.cwd, env: input.command.env } as never;
+    };
+    const browser = tool(undefined, { prepare });
+    const step = new AbortController();
+    const pending = browser.call({ action: "open", url: "https://shop.example/", browser: "isolated" }, step.signal);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    step.abort();
+    release();
+    expect((await pending).structuredContent.error).toEqual({ code: "browser_cancelled" });
+    expect(await calls()).toEqual([]);
+  });
+
+  it("keeps a screenshot only as a fresh, single-link PNG within the bound, and says why otherwise", async () => {
+    const browser = tool(undefined);
+    await browser.call({ action: "open", url: "https://shop.example/", browser: "isolated" });
+    const outside = join(root, "private-photo.png");
+    await writeFile(outside, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64"));
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ screenshot: "large" }, "screenshot_too_large"],
+      [{ screenshot: "invalid" }, "screenshot_invalid"],
+      [{ screenshot: "missing" }, "screenshot_failed"],
+      [{ screenshot: "symlink", target: outside }, "screenshot_unsafe"],
+      [{ screenshot: "hardlink", target: outside }, "screenshot_unsafe"],
+    ];
+    for (const [mode, code] of cases) {
+      await setMode(mode);
+      const shot = await browser.call({ action: "screenshot", browser: "isolated" });
+      expect(shot.isError).toBe(true);
+      expect(shot.structuredContent).toMatchObject({ ok: false, action: "screenshot", error: { code } });
+      expect(shot.content.some((part) => part.type === "image")).toBe(false);
+    }
+    const dir = (await calls()).at(-1)!.args.find((arg) => arg.endsWith("/config.json"))!.replace(/\/config\.json$/u, "");
+    // Nothing the host could not vouch for was left behind for the model; the outside file is untouched.
+    expect(readdirSync(dir).filter((name) => name.startsWith("shot-") && !lstatSync(join(dir, name)).isSymbolicLink())).toEqual([]);
+    expect(existsSync(outside)).toBe(true);
+    await setMode({});
+    const good = await browser.call({ action: "screenshot", browser: "isolated" });
+    expect(good.structuredContent).toMatchObject({ ok: true, summary: "Took a screenshot" });
+    expect(good.content.find((part) => part.type === "image")).toMatchObject({ mimeType: "image/png" });
+    expect(good._meta).toEqual({ "mono-agent/retain-structured-content": true });
+  });
+
+  it("signals no process by a pid file in its directory, and refuses a temporary root others can write", async () => {
+    const browser = tool(undefined);
+    await browser.call({ action: "open", url: "https://shop.example/", browser: "isolated" });
+    const entry = (await calls()).at(-1)!;
+    const dir = entry.args[entry.args.indexOf("--config") + 1]!.replace(/\/config\.json$/u, "");
+    const session = entry.args[entry.args.indexOf("--session") + 1]!;
+    const bystander = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+    try {
+      await writeFile(join(dir, `${session}.pid`), String(bystander.pid));
+      await browser.close();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(bystander.exitCode).toBeNull();
+      expect(bystander.signalCode).toBeNull();
+    } finally {
+      bystander.kill("SIGKILL");
+    }
+
+    const open = join(root, "open-root");
+    await mkdir(open);
+    await chmod(open, 0o777);
+    const policy = { mode: "workspace-write", tempRoot: open, network: { mode: "all", allowlist: [] } } as unknown as SandboxPolicy;
+    const passthrough: BrowserCliOptions["prepare"] = async (input) => ({ command: input.command.command, args: [...(input.command.args ?? [])], cwd: input.command.cwd, env: input.command.env }) as never;
+    expect((await tool(undefined, { sandboxPolicy: policy, prepare: passthrough }).call({ action: "open", url: "https://shop.example/", browser: "isolated" })).structuredContent.error)
+      .toEqual({ code: "browser_unavailable" });
+    // A missing sandbox temporary root is created, private.
+    const short = await mkdtemp(join(existsSync("/tmp") ? "/tmp" : tmpdir(), "btr-"));
+    cleanups.push(async () => { await rm(short, { recursive: true, force: true }); });
+    const missing = join(short, "n", "t");
+    const created = await tool(undefined, { sandboxPolicy: { ...policy, tempRoot: missing } as SandboxPolicy, prepare: passthrough })
+      .call({ action: "open", url: "https://shop.example/", browser: "isolated" });
+    expect(created.structuredContent).toMatchObject({ ok: true });
+    expect((await stat(missing)).mode & 0o077).toBe(0);
+  });
+
+  it("keeps typed text out of summaries and titles even when the page echoes it", async () => {
+    const browser = tool(undefined);
+    await browser.call({ action: "open", url: "https://shop.example/checkout", browser: "isolated" });
+    await browser.call({ action: "snapshot", browser: "isolated" });
+    await browser.call({ action: "fill", ref: "@e1", text: "Morgan Rivers", browser: "isolated" });
+    const clicked = await browser.call({ action: "click", ref: "@e2", browser: "isolated" });
+    expect(clicked.structuredContent).toMatchObject({ ok: true, tab: { title: "Results for [typed text]" } });
+    expect(JSON.stringify(clicked.structuredContent).toLowerCase()).not.toContain("morgan");
+  });
+});
+
+
+/**
+ * The real transport, end to end without a model: the Browser tool's MCP
+ * answers go through the turn's MCP bridge (raw compaction), the pi
+ * transcript preview, the conversation's tool-result projection and the
+ * console's store shape into the activity card's model. Large page reads,
+ * images, failures and BrowserStatus all reach the card as what they were.
+ */
+describe("Browser outcomes through the real transport to the card", () => {
+  it("keeps the bounded outcome of large reads, images and failures, and never shows a status call as nothing", async () => {
+    const turnDist = (path: string) => new URL(`../../../turn/dist/${path}`, import.meta.url).href;
+    const { initPiMcpTools, closePiMcpClients } = await import(turnDist("tools/mcp/tools.js")) as {
+      initPiMcpTools: (config: unknown, reserved: Set<string>, options: Record<string, unknown>) => Promise<{ clients: unknown[]; tools: Array<{ name: string; execute: (id: string, params: unknown, signal?: AbortSignal) => Promise<{ content: unknown[]; details: Record<string, unknown> }> }> }>;
+      closePiMcpClients: (clients: unknown[]) => Promise<void>;
+    };
+    const { compactToolRawResult } = await import(turnDist("providers/pi/events.js")) as { compactToolRawResult: (result: unknown, content: string) => unknown };
+    const { toolResultContent } = await import(turnDist("providers/pi/messages.js")) as { toolResultContent: (result: unknown) => string };
+    const { createToolContext } = await import(turnDist("tools/shared/tool-context.js")) as { createToolContext: (input?: Record<string, unknown>) => unknown };
+    const { streamEventFromRuntimeEvent } = await import(new URL("../../../conversation/dist/responder.js", import.meta.url).href) as {
+      streamEventFromRuntimeEvent: (event: unknown, context: { toolNames: Map<string, string> }) => Record<string, unknown> | undefined;
+    };
+    // The console's own card model (webapp source; not part of this package's build).
+    const card = await import(new URL("../../../web/webapp/src/browser-activity.ts", import.meta.url).href) as {
+      foldBrowserActivity: (parts: unknown[], source: Map<string, unknown>) => unknown[];
+      browserCardModel: (data: unknown, running: boolean) => {
+        readonly history: ReadonlyArray<{ readonly text: string; readonly state: string; readonly mode?: string; readonly agentScreenshot?: boolean }>;
+        readonly modes: readonly string[];
+        readonly lastTab?: { readonly targetId: string };
+      };
+    };
+    const { createSharedBrowserRuntimeExtension } = await import("../request-tools/shared-browser.js");
+
+    const shared = sharedAccess();
+    const bound = await createSharedBrowserRuntimeExtension({
+      sourceId: "agent-one", policy: { allowedTools: ["*"], disallowedTools: [] },
+      createClient: (async () => ({ status: "connected", group: { title: "mono · Example" }, handoff: vi.fn(), revoke: vi.fn(async () => undefined), ...shared })) as never,
+      browserCommand: command, workspace: root, browserCli: { hostEnv: { PATH: process.env.PATH, HOME: root } },
+    })({
+      request: {
+        conversationId: "web:thread1abcdef", userMessage: "Check the example shop", abortSignal: new AbortController().signal,
+        metadata: { source: "web", web: { threadId: "thread1abcdef", turnId: "turn-1", ownerText: "Check the example shop", sharedBrowser: { schema: 1 } } },
+      },
+      runId: "run", context: {} as never,
+    });
+    cleanups.push(async () => { await bound.cleanup?.(); });
+    const { clients, tools, warnings } = await initPiMcpTools(bound.runtimeOptions?.mcpServers, new Set(), { allowedTools: ["*"], ctx: createToolContext({ workspace: root }) }) as Awaited<ReturnType<typeof initPiMcpTools>> & { warnings: unknown[] };
+    expect(warnings).toEqual([]);
+    cleanups.push(async () => { await closePiMcpClients(clients); });
+    const byName = new Map(tools.map((entry) => [entry.name, entry]));
+    const parts: Array<Record<string, unknown>> = [];
+    let index = 0;
+    const call = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      const id = `call-${String(index += 1)}`;
+      const result = await byName.get(name)!.execute(id, args);
+      const content = toolResultContent(result);
+      const event = streamEventFromRuntimeEvent({
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: id, content, raw_result: compactToolRawResult(JSON.parse(JSON.stringify(result)), content), is_error: result.details.mcp_result_is_error === true }] },
+      }, { toolNames: new Map([[id, name]]) })!;
+      // As the console's store keeps a completed tool call.
+      const part = {
+        type: "tool-call", toolCallId: id, toolName: name, args, result: event.content,
+        ...(event.structuredContent === undefined ? {} : { structuredResult: event.structuredContent }),
+        status: event.isError === true ? "failed" : "complete",
+      };
+      parts.push(part);
+      return part;
+    };
+
+    await call("Browser", { action: "open", url: "https://shop.example/checkout" });
+    await writeFile(join(root, "mode.json"), JSON.stringify({ bigSnapshot: true }));
+    const read = await call("Browser", { action: "snapshot" });
+    expect(String(read.result).length).toBeGreaterThan(4_000);
+    await writeFile(join(root, "mode.json"), JSON.stringify({ bigImage: true }));
+    const shot = await call("Browser", { action: "screenshot", browser: "isolated" });
+    // The agent's own image stays in the conversation's record, as the card says ("kept").
+    expect(String(shot.result)).toContain("image/png");
+    expect(String(shot.result)).toContain("iVBORw0KGgo");
+    const failed = await call("Browser", { action: "fill", ref: "@e3", text: "fictional-secret" });
+    await call("BrowserStatus", {});
+    shared.connected = false;
+    await call("BrowserStatus", {});
+
+    // Each large answer still carries its own outcome.
+    expect(read.structuredResult).toMatchObject({ schema: 1, browser: "shared", action: "snapshot", ok: true, tab: { targetId: "T1" } });
+    expect(shot.structuredResult).toMatchObject({ schema: 1, browser: "isolated", action: "screenshot", ok: true });
+    expect(failed).toMatchObject({ status: "failed", structuredResult: { ok: false, error: { code: "password_field_requires_user" } } });
+    expect(JSON.stringify(parts.map((part) => part.structuredResult))).not.toContain("fictional-secret");
+
+    const [folded] = card.foldBrowserActivity(parts, new Map(parts.map((part) => [part.toolCallId as string, part])));
+    const model = card.browserCardModel((folded as { data: unknown }).data, false);
+    expect(model.history.map((item) => [item.text, item.state, item.mode ?? null])).toEqual([
+      ["Opened “Checkout”", "done", "shared"],
+      ["Read the page", "done", "shared"],
+      ["Took a screenshot", "done", "isolated"],
+      ["Left a password or code field for you", "failed", "shared"],
+      ["Checked Chrome", "done", null],
+      ["Checked Chrome: not connected", "failed", null],
+    ]);
+    expect(model.history[2]).toMatchObject({ agentScreenshot: true });
+    expect(model.modes).toEqual(["shared", "isolated"]);
+    expect(model.lastTab).toMatchObject({ targetId: "T1" });
+  }, 60_000);
 });

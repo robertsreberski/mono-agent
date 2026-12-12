@@ -201,8 +201,18 @@ turns never get them.
   (`tools.web.fetch.browserCommand`) through the turn's own sandbox, with a
   fresh private session per turn, and takes no selectors, script or cookie
   commands. It refuses to type into password and one-time-code fields: the
-  agent hands those to the user with `BrowserHandoff`. The console shows each
-  step as one Browser card in the conversation.
+  agent hands those to the user with `BrowserHandoff`. When it cannot confirm
+  a field's type, or the user is driving the tab its own session is on, it
+  does nothing (`field_check_failed`, `user_driving`). It holds its own
+  shared-Chrome capability, separate from `Bash` and `Exec`, so their tab is
+  never mistaken for its own. Its private session directory is writable from
+  the sandbox, so the host signals no process by a pid found there and keeps
+  a screenshot only as a fresh, single-link PNG of at most 5 MB. The console
+  shows each step as one Browser card in the conversation; each answer keeps
+  a small structured outcome for that card even when its page text or image
+  is too large to keep whole (an app-owned tool's `_meta`
+  `"mono-agent/retain-structured-content": true`, honoured only for private
+  request-scoped servers).
 - `BrowserStatus` reports the conversation's Chrome tab group: its tabs, which
   ones the user shared, and who is driving.
 - `BrowserHandoff({ reason, targetId? })` asks the user to sign in, solve a

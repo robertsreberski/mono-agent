@@ -202,6 +202,15 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
       expect(after.text).toContain("--session elsewhere");
       expect(after.text).not.toContain("not-a-real-password");
       expect((await browse(a, { action: "click", ref: ref("Continue") })).structured).toMatchObject({ ok: true, summary: "Clicked “Continue”" });
+      // The turn's commands open and drive another tab of the same group: the
+      // Browser tool's own tab stays its own, and it keeps acting there.
+      const formTab = (opened.structured.tab as { targetId: string }).targetId;
+      const commandEnv = (boundA.runtimeOptions!.toolEnvironment as { values: Record<string, string> }).values;
+      expect((await bash([`agent-browser --json tab new ${siteUrl}/commands-page`], commandEnv)).success).toBe(true);
+      const mine = await browse(a, { action: "snapshot" });
+      expect(mine.structured).toMatchObject({ ok: true, tab: { targetId: formTab } });
+      latest = mine.text;
+      expect((await browse(a, { action: "fill", ref: ref("Email"), text: "second value" })).structured).toMatchObject({ ok: true, tab: { targetId: formTab } });
       // A ref from before the page changed is refused, not guessed.
       expect((await browse(a, { action: "get_text", ref: "@e99" })).structured).toMatchObject({ ok: false, error: { code: "stale_ref" } });
 
@@ -212,15 +221,20 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
       expect(listedA.text).toContain("/form");
       expect(listedA.text).not.toContain("other-page");
       expect(listedB.text).not.toContain("/form");
-      expect(await extension.tabCount()).toBe(tabsBefore + 2);
+      expect(await extension.tabCount()).toBe(tabsBefore + 3);
 
       // Isolated only when asked; never the user's Chrome.
       const isolated = await browse(a, { action: "open", url: `${siteUrl}/form-isolated`, browser: "isolated" });
       expect(isolated.structured).toMatchObject({ browser: "isolated", ok: true, tab: { title: "Example Shop checkout", host: "127.0.0.1" } });
       expect(isolated.structured.tab).not.toHaveProperty("targetId");
-      expect(await extension.tabCount()).toBe(tabsBefore + 2);
+      expect(await extension.tabCount()).toBe(tabsBefore + 3);
       const screenshot = await a.callTool({ name: "Browser", arguments: { action: "screenshot", browser: "isolated" } });
+      expect(screenshot.structuredContent).toMatchObject({ ok: true, browser: "isolated", action: "screenshot" });
       expect((screenshot.content as Array<{ type: string }>).some((part) => part.type === "image")).toBe(true);
+      // And of shared Chrome, read back as a checked PNG from the private directory.
+      const sharedShot = await a.callTool({ name: "Browser", arguments: { action: "screenshot" } });
+      expect(sharedShot.structuredContent).toMatchObject({ ok: true, browser: "shared", action: "screenshot" });
+      expect((sharedShot.content as Array<{ type: string; mimeType?: string }>).find((part) => part.type === "image")).toMatchObject({ mimeType: "image/png" });
     } finally {
       await a.close();
       await b.close();

@@ -154,6 +154,19 @@ export function createSharedBrowserRuntimeExtension(options: {
     }
     if (connection.status === "unavailable") options.onUnavailable?.(connection.reason);
     const connected = connection.status === "connected" ? connection : undefined;
+    // The typed Browser tool holds its own capability, so its "current tab"
+    // is the one its own browser session drove, never the commands' tab.
+    let toolConnection: Extract<WebSharedBrowserConnection, { status: "connected" }> | undefined;
+    let toolUnavailable: string | undefined;
+    if (connected !== undefined && tools.includes("Browser")) {
+      try {
+        const granted = await (options.createClient ?? createWebSharedBrowserClient)({ sourceId: options.sourceId, threadId, turnId: web!.turnId as string, client: "tool" });
+        if (granted.status === "connected") toolConnection = granted;
+        else toolUnavailable = granted.reason;
+      } catch (error) {
+        toolUnavailable = errorCode(error);
+      }
+    }
 
     const unavailableReason = connection.status === "unavailable" ? connection.reason : "shared_browser_unavailable";
     const decoration = connected === undefined ? unavailableNotice(unavailableReason, tools.includes("Browser"))
@@ -168,13 +181,15 @@ export function createSharedBrowserRuntimeExtension(options: {
         values: { AGENT_BROWSER_CDP: connected.endpoint, AGENT_BROWSER_SESSION: bashSession },
       },
     };
-    const revoke = async (): Promise<void> => { await connected?.revoke(); };
+    const revoke = async (): Promise<void> => {
+      await Promise.all([connected?.revoke(), toolConnection?.revoke()]);
+    };
     if (tools.length === 0) return { runtimeOptions: environment, decorateUserMessage, cleanup: revoke };
 
     let closed = false;
     const browserTool = tools.includes("Browser") ? createBrowserTool({
-      shared: connected,
-      unavailableReason,
+      shared: toolConnection,
+      unavailableReason: toolUnavailable ?? unavailableReason,
       turnSignal: input.request.abortSignal,
       cli: {
         command: options.browserCommand ?? "agent-browser",
@@ -188,6 +203,9 @@ export function createSharedBrowserRuntimeExtension(options: {
     const extension = createRequestScopedMcpRuntimeExtension({
       serverName: SHARED_BROWSER_MCP_SERVER_NAME,
       startingMessage: "Shared Chrome tools are starting",
+      // Private: its URL is never echoed, and its tools may keep their small
+      // structured outcome when a large answer is compacted.
+      privateCapability: true,
       createServer: () => {
         const server = new McpServer({ name: SHARED_BROWSER_MCP_SERVER_NAME, version: "1.0.0" });
         for (const tool of tools) {

@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
 import { networkPolicyAllowsUrl } from "@mono-agent/turn/host/sandbox";
@@ -11,7 +11,11 @@ import {
 } from "./browser-actions.js";
 import { BrowserCliSession, type BrowserBatchStep, type BrowserCliOptions } from "./browser-cli.js";
 
-/** The shared-Chrome capability this turn holds (from `createWebSharedBrowserClient`). */
+/**
+ * The shared-Chrome capability the Browser tool holds (from
+ * `createWebSharedBrowserClient` with `client: "tool"`): its own, so the tab
+ * `describe` marks active is the one this tool's browser session drove last.
+ */
 export interface SharedChromeAccess {
   readonly endpoint: string;
   describe(): Promise<Record<string, unknown>>;
@@ -27,13 +31,21 @@ export interface BrowserToolOptions {
   readonly stepTimeoutMs?: number;
 }
 
+/**
+ * Asks the MCP bridge to keep the small structured outcome when it compacts
+ * a large raw result (page text, an image), so the console's activity card
+ * still knows what happened, where, and in which browser.
+ */
+const RETAIN_STRUCTURED = { "mono-agent/retain-structured-content": true } as const;
+
 interface CallToolResult {
   readonly content: Array<{ readonly type: "text"; readonly text: string } | { readonly type: "image"; readonly data: string; readonly mimeType: string }>;
   readonly structuredContent: BrowserStepResult & { readonly platform?: string };
   readonly isError?: true;
+  readonly _meta: typeof RETAIN_STRUCTURED;
 }
 
-/** The refs of the latest snapshot, bound to the page and tab it was taken on. */
+/** The refs of the latest snapshot, bound to the page and (shared Chrome) the tab it was taken on. */
 interface RefBook {
   readonly refs: ReadonlyMap<string, RefInfo>;
   readonly url: string;
@@ -42,8 +54,8 @@ interface RefBook {
 
 interface TabView { readonly targetId: string; readonly title: string; readonly url: string; readonly userDriving: boolean; readonly active: boolean }
 
-const STEP_TIMEOUT_MS = 30_000;
-const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
+/** `wait` may take 30 s by itself; the process, the checks and the answer need room on top. */
+const STEP_TIMEOUT_MS = 45_000;
 const MAX_ERROR_TEXT = 500;
 
 /**
@@ -58,7 +70,7 @@ export function createBrowserTool(options: BrowserToolOptions): { readonly call:
   const books = new Map<BrowserKind, RefBook>();
   let queue: Promise<unknown> = Promise.resolve();
   let closed = false;
-  /** Everything typed this turn, so no later error can echo it back either. */
+  /** Everything typed or chosen this turn, so no later summary, title or error can echo it back. */
   const typed = new Set<string>();
   const timeoutMs = options.stepTimeoutMs ?? STEP_TIMEOUT_MS;
 
@@ -101,13 +113,14 @@ export function createBrowserTool(options: BrowserToolOptions): { readonly call:
           schema: 1, browser: kind, action: input.action, kind: stepKind(input.action), ok: false, summary: failedSummary(input), error: { code },
           ...(extra.platform === undefined ? {} : { platform: extra.platform }),
         },
+        _meta: RETAIN_STRUCTURED,
       };
     };
     let platform: string | undefined;
     try {
       validateBrowserInput(input);
       for (const value of [...(input.action === "fill" || input.action === "type" ? [input.text] : []), ...(input.values ?? [])]) {
-        if (value !== undefined && value.length >= 2 && typed.size < 256) typed.add(value);
+        if (value !== undefined && value.trim().length >= 2 && typed.size < 256) typed.add(value.trim());
       }
       const action = REF_ACTIONS.has(input.action) && input.ref !== undefined && !input.ref.startsWith("@") ? { ...input, ref: `@${input.ref}` } : input;
       if (closed || options.turnSignal.aborted) throw new BrowserActionError("shared_browser_revoked", "This turn has ended.");
@@ -117,56 +130,76 @@ export function createBrowserTool(options: BrowserToolOptions): { readonly call:
       if (kind === "isolated") checkIsolatedNetwork(options.cli, action);
       const session = await sessionFor(kind);
       const book = books.get(kind);
+      const runOptions = { ...(signal === undefined ? {} : { signal }), timeoutMs };
 
-      // Before acting: the user is not driving the tab, the snapshot still
-      // describes the page and tab the agent is on, and a field that takes a
-      // secret is left to the user. Script-implemented actions (fill, select)
-      // are covered here, not only the relay's input pause.
+      // 1. In this browser session: the ref is from a snapshot of the page
+      //    it is on now, and a field that takes a secret is left to the
+      //    user. A check that did not run, or failed, stops the step: only
+      //    an attribute the page really does not have counts as absent.
       let element: RefInfo | undefined;
-      if (kind === "shared" && (ACTING.has(action.action) || REF_ACTIONS.has(action.action) || NAVIGATING.has(action.action))) {
-        const view = await describe();
-        platform = view.platform;
-        if (!view.connected) throw new BrowserActionError("shared_chrome_disconnected", "");
-        const here = view.tabs.find((tab) => tab.targetId === book?.targetId) ?? view.tabs.find((tab) => tab.active);
-        if (REF_ACTIONS.has(action.action) && book?.targetId !== undefined && !view.tabs.some((tab) => tab.targetId === book.targetId && tab.active)) {
-          books.delete(kind);
-          throw new BrowserActionError("target_changed", "");
-        }
-        if ((ACTING.has(action.action) || (NAVIGATING.has(action.action) && action.action !== "tab_new" && action.action !== "tab_select")) && here?.userDriving === true) {
-          throw new BrowserActionError("user_driving", "");
-        }
-      }
       if (REF_ACTIONS.has(action.action)) {
         element = book?.refs.get(action.ref!.slice(1));
-        if (book === undefined || element === undefined) throw new BrowserActionError("stale_ref", "");
+        if (book === undefined || element === undefined || (kind === "shared" && book.targetId === undefined)) {
+          books.delete(kind);
+          throw new BrowserActionError("stale_ref", "");
+        }
         const secret = action.action === "fill" || action.action === "type";
-        const checks = await session.run([["get", "url"], ...(secret ? [["get", "attr", action.ref!, "type"], ["get", "attr", action.ref!, "autocomplete"]] : [])], { ...(signal === undefined ? {} : { signal }), timeoutMs });
+        const checks = await session.run([["get", "url"], ...(secret ? [["get", "attr", action.ref!, "type"], ["get", "attr", action.ref!, "autocomplete"]] : [])], runOptions);
         if (checks[0]?.ok !== true || checks[0].result?.url !== book.url) {
           books.delete(kind);
           throw new BrowserActionError("stale_ref", "");
         }
         if (secret) {
-          const type = String(checks[1]?.result?.value ?? "").toLowerCase();
-          const autocomplete = String(checks[2]?.result?.value ?? "").toLowerCase();
-          if (type === "password" || /(?:^|\s)(?:one-time-code|current-password|new-password)(?:\s|$)/u.test(autocomplete)) {
+          const type = attributeValue(checks[1]);
+          const autocomplete = attributeValue(checks[2]);
+          if (type === undefined || autocomplete === undefined) throw new BrowserActionError("field_check_failed", "");
+          if (type.toLowerCase() === "password" || /(?:^|\s)(?:one-time-code|current-password|new-password)(?:\s|$)/u.test(autocomplete.toLowerCase())) {
             throw new BrowserActionError("password_field_requires_user", "");
           }
         }
+      } else if (kind === "shared" && ACTING.has(action.action)) {
+        // Touch the page this session is on, so the relay knows its tab.
+        const [here] = await session.run([["get", "url"]], runOptions);
+        if (here?.ok !== true) throw new BrowserActionError("browser_action_failed", here?.error ?? "");
+        if (book !== undefined && here.result?.url !== book.url) books.delete(kind);
       }
 
-      const screenshotPath = action.action === "screenshot" ? join(session.dir, `shot-${String(Date.now())}.png`) : undefined;
+      // 2. Immediately before acting on shared Chrome: the tab this tool's
+      //    own session is on (never another client's) is the one the refs
+      //    came from, and the user is not driving it. This covers actions
+      //    agent-browser performs by script (fill, select), not only input.
+      if (kind === "shared" && (ACTING.has(action.action) || REF_ACTIONS.has(action.action) || NAVIGATING.has(action.action))) {
+        const view = await describe();
+        platform = view.platform;
+        if (!view.connected) throw new BrowserActionError("shared_chrome_disconnected", "");
+        const here = view.tabs.find((tab) => tab.active);
+        if (REF_ACTIONS.has(action.action) && here?.targetId !== book?.targetId) {
+          books.delete(kind);
+          throw new BrowserActionError("target_changed", "");
+        }
+        if (ACTING.has(action.action) && here === undefined) throw new BrowserActionError("target_changed", "");
+        if ((ACTING.has(action.action) || (NAVIGATING.has(action.action) && action.action !== "tab_new" && action.action !== "tab_select")) && here?.userDriving === true) {
+          throw new BrowserActionError("user_driving", "");
+        }
+      }
+
+      // 3. The action, with the page's address and title after it.
+      const screenshotPath = action.action === "screenshot" ? join(session.dir, `shot-${randomBytes(12).toString("hex")}.png`) : undefined;
+      const startedAt = Date.now();
       const tail = action.action === "tabs" || action.action === "screenshot" ? [] : [["get", "url"], ["get", "title"]];
-      const steps = await session.run([...browserCommands(action, screenshotPath), ...tail], { ...(signal === undefined ? {} : { signal }), timeoutMs });
+      const steps = await session.run([...browserCommands(action, screenshotPath), ...tail], runOptions);
       const main = steps[0];
       if (main?.ok !== true) {
         if (NAVIGATING.has(action.action)) books.delete(kind);
         const code = kind === "shared" ? await classifySharedFailure(describe) : "browser_action_failed";
         throw new BrowserActionError(code, main?.error ?? "");
       }
-      const url = stringOf(steps.at(-2)?.result?.url) ?? stringOf(main.result?.url) ?? "";
-      const title = stringOf(steps.at(-1)?.result?.title) ?? stringOf(main.result?.title) ?? "";
+      const image = screenshotPath === undefined ? undefined : await session.takeScreenshot(screenshotPath, startedAt);
+      const url = (steps[1]?.ok === true ? stringOf(steps[1].result?.url) : undefined) ?? stringOf(main.result?.url) ?? "";
+      const title = (steps[2]?.ok === true ? stringOf(steps[2].result?.title) : undefined) ?? stringOf(main.result?.title) ?? "";
 
-      // Refs: a snapshot binds them to this page and tab; moving anywhere drops them.
+      // Refs: a snapshot binds them to this page and, on shared Chrome, to
+      // this session's tab; unbound refs are never kept. Moving anywhere drops them.
       if (action.action === "snapshot") {
         const refs = new Map<string, RefInfo>();
         const raw = main.result?.refs;
@@ -176,44 +209,46 @@ export function createBrowserTool(options: BrowserToolOptions): { readonly call:
             refs.set(ref, { role: typeof record.role === "string" ? record.role : "", name: typeof record.name === "string" ? record.name : "" });
           }
         }
-        let targetId: string | undefined;
+        books.delete(kind);
         if (kind === "shared") {
-          const view = await describe().catch(() => undefined);
-          platform = view?.platform ?? platform;
-          targetId = view?.tabs.find((tab) => tab.active)?.targetId;
+          const view = await describe();
+          platform = view.platform ?? platform;
+          const targetId = view.tabs.find((tab) => tab.active)?.targetId;
+          if (targetId !== undefined) books.set(kind, { refs, url, targetId });
+        } else {
+          books.set(kind, { refs, url });
         }
-        books.set(kind, { refs, url, ...(targetId === undefined ? {} : { targetId }) });
       } else if (NAVIGATING.has(action.action) || (ACTING.has(action.action) && url !== book?.url)) {
         books.delete(kind);
       }
 
       let tab: BrowserStepResult["tab"];
       let tabCount: number | undefined;
-      if (kind === "shared" && action.action !== "screenshot") {
+      if (kind === "shared") {
         const view = await describe().catch(() => undefined);
         platform = view?.platform ?? platform;
         const active = view?.tabs.find((candidate) => candidate.active);
-        if (active !== undefined) tab = { targetId: active.targetId, title: cleanLabel(active.title, 120), host: hostOf(active.url) };
+        if (active !== undefined) tab = { targetId: active.targetId, title: redact(cleanLabel(active.title, 120), typed), host: hostOf(active.url) };
         tabCount = view?.tabs.length;
       } else if (url.length > 0 || title.length > 0) {
-        tab = { title: cleanLabel(title, 120), host: hostOf(url) };
+        tab = { title: redact(cleanLabel(title, 120), typed), host: hostOf(url) };
       }
       if (action.action === "tabs") {
         const listed = Array.isArray(main.result?.tabs) ? main.result.tabs : [];
         tabCount = kind === "shared" ? tabCount ?? listed.length : listed.length;
       }
+      const summary = redact(browserSummary(action, {
+        ...(element === undefined ? {} : { element }),
+        title: tab?.title ?? cleanLabel(title, 120), host: tab?.host ?? hostOf(url),
+        ...(tabCount === undefined ? {} : { tabCount }),
+      }), typed);
       const structured: BrowserStepResult & { readonly platform?: string } = {
-        schema: 1, browser: kind, action: action.action, kind: stepKind(action.action), ok: true,
-        summary: browserSummary(action, {
-          ...(element === undefined ? {} : { element }),
-          title: tab?.title ?? cleanLabel(title, 120), host: tab?.host ?? hostOf(url),
-          ...(tabCount === undefined ? {} : { tabCount }),
-        }),
+        schema: 1, browser: kind, action: action.action, kind: stepKind(action.action), ok: true, summary,
         ...(tab === undefined ? {} : { tab }),
         ...(tabCount === undefined ? {} : { tabCount }),
         ...(platform === undefined ? {} : { platform }),
       };
-      return { content: await modelContent(action, main, url, title, screenshotPath, structured.summary), structuredContent: structured };
+      return { content: modelContent(action, main, url, title, image, summary), structuredContent: structured, _meta: RETAIN_STRUCTURED };
     } catch (error) {
       if (error instanceof BrowserActionError) return fail(error.code, error.message.length > 0 ? error.message : undefined, platform === undefined ? {} : { platform });
       return fail("browser_action_failed");
@@ -234,6 +269,13 @@ export function createBrowserTool(options: BrowserToolOptions): { readonly call:
       await Promise.all(all.map(async (session) => { await (await session.catch(() => undefined))?.close(); }));
     },
   };
+}
+
+/** An attribute read: its value, "" when the element has none, `undefined` when the read did not happen or failed. */
+function attributeValue(step: BrowserBatchStep | undefined): string | undefined {
+  if (step?.ok !== true || step.result === null) return undefined;
+  const value = step.result.value;
+  return value === null ? "" : typeof value === "string" ? value : undefined;
 }
 
 function checkIsolatedNetwork(cli: BrowserCliOptions, input: BrowserInput): void {
@@ -267,20 +309,24 @@ function failedSummary(input: BrowserInput): string {
   return verbs[input.action];
 }
 
-/** Text the agent typed this turn never comes back in an error. */
+/**
+ * Text the agent typed or chose this turn never comes back in a summary,
+ * title or error, whatever the case: a page that echoes it (a search
+ * results title, a field named after its value) shows "[typed text]".
+ */
 function redact(text: string, typed: ReadonlySet<string>): string {
-  let result = text;
-  for (const value of [...typed].sort((left, right) => right.length - left.length)) result = result.split(value).join("[typed text]");
-  return result;
+  if (typed.size === 0) return text;
+  const pattern = [...typed].sort((left, right) => right.length - left.length).map((value) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|");
+  return text.replace(new RegExp(pattern, "giu"), "[typed text]");
 }
 
 function stringOf(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-async function modelContent(
-  input: BrowserInput, step: BrowserBatchStep, url: string, title: string, screenshotPath: string | undefined, summary: string,
-): Promise<CallToolResult["content"]> {
+function modelContent(
+  input: BrowserInput, step: BrowserBatchStep, url: string, title: string, image: Buffer | undefined, summary: string,
+): CallToolResult["content"] {
   const result = step.result ?? {};
   const header = JSON.stringify({ ok: true, summary, ...(url.length > 0 ? { url } : {}), ...(title.length > 0 ? { title } : {}) });
   switch (input.action) {
@@ -297,15 +343,8 @@ async function modelContent(
       }) : [];
       return splitRequestScopedModelText(JSON.stringify({ ok: true, summary, tabs }));
     }
-    case "screenshot": {
-      try {
-        const image = await readFile(screenshotPath!);
-        if (image.length > MAX_SCREENSHOT_BYTES) return [{ type: "text", text: JSON.stringify({ ok: false, error: "screenshot_too_large" }) }];
-        return [{ type: "text", text: header }, { type: "image", data: image.toString("base64"), mimeType: "image/png" }];
-      } finally {
-        await rm(screenshotPath!, { force: true }).catch(() => undefined);
-      }
-    }
+    case "screenshot":
+      return [{ type: "text", text: header }, { type: "image", data: image!.toString("base64"), mimeType: "image/png" }];
     default:
       return [{ type: "text", text: header }];
   }
