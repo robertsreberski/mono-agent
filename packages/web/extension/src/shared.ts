@@ -279,10 +279,7 @@ export const STORAGE_CONSOLE_URL = "consoleUrl";
 
 // Design notes are never part of worker.state, the relay or the Quick Pick queue.
 export const NOTES_PORT = "design-notes:";
-export const NOTES_LIMITS = {
-  lifetime: 10 * 60_000, lease: 30_000, count: 8, comment: 1_000, strokes: 64, points: 512,
-  pixels: 4_000_000, screenshot: 8 * 1024 * 1024, images: 16 * 1024 * 1024, markdown: 512 * 1024,
-} as const;
+export { NOTES_LIMITS } from "../../src/browser-design-notes.js";
 export type PanelNotesRequest = { type: "panel.notes"; requestId: string } & (
   | { op: "start"; tabId: number; epoch: number; activation: number; context: PanelContext }
   | ({ session: string } & (
