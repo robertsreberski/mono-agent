@@ -352,6 +352,29 @@ describe("picks belong to one window's panel and one conversation", () => {
     expect(first).toBeGreaterThan(0);
   });
 
+  it("freezes the destination before the highlight paint wait and rejects a stale document at the same URL", async () => {
+    await boot();
+    const tabId = await openTab(`${SITE}/layout`);
+    const panel = await panelFor(1);
+    const send = fake.chrome.tabs.sendMessage;
+    vi.spyOn(fake.chrome.tabs, "sendMessage").mockImplementation(async (id, message, options) => {
+      if ((message as { paint?: boolean }).paint) {
+        panel.send({ type: "panel.context", context: context({ threadId: OTHER }) });
+        await settle(2);
+      }
+      return send(id, message, options);
+    });
+    contentPick(tabId, 1, { screenshotRefusal: "Note only" });
+    await settle(30);
+    expect(panel.last("worker.pick")?.pick).toMatchObject({ target: { threadId: THREAD } });
+    const capture = vi.spyOn(fake.chrome.tabs, "captureVisibleTab");
+    contentPick(tabId, 1, {}, { documentId: "previous-document" });
+    await settle(30);
+    expect(capture).not.toHaveBeenCalled();
+    expect(panel.messages("worker.pick")).toHaveLength(1);
+    expect(panel.last("worker.pick-failed")).toMatchObject({ message: expect.stringContaining("page changed") });
+  });
+
   it("refuses a pick from a subframe, a window without a panel, or a panel whose console has not said its conversation", async () => {
     await boot();
     const tabId = await openTab(`${SITE}/one`, 1);

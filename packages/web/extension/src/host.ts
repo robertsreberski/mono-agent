@@ -919,24 +919,49 @@ export class ExtensionHost {
     const target: PickTarget = { consoleGeneration: context.consoleGeneration, sourceId: context.sourceId, threadId: context.threadId, title: context.title };
     const element = message.element;
     const details = parsePickDetails(element.details) ?? null;
+    const nav = this.navEpochs.get(tabId);
+    const active = this.activeEpochs.get(windowId);
+    const stillThere = async (): Promise<boolean> => {
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      return tab !== undefined && tab.active === true && tab.windowId === windowId && tab.url === message.page.url && tab.pendingUrl === undefined
+        && this.navEpochs.get(tabId) === nav && this.activeEpochs.get(windowId) === active && this.windowPanels.get(windowId) === binding;
+    };
+    // Even an identical URL can be a new document. Never probe a replacement
+    // page or inject a content script to make this check succeed.
+    const probe = async (paint: boolean): Promise<string | undefined> => {
+      if (!documentId) return undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const response: unknown = await Promise.race([
+          chrome.tabs.sendMessage(tabId, { type: "worker.pick-check", crop: element.crop, paint } satisfies WorkerToContent, { documentId }),
+          new Promise((resolve) => { timer = setTimeout(() => resolve(undefined), 1_500); }),
+        ]);
+        return typeof response === "string" && response !== "inactive" ? response : undefined;
+      } catch { return undefined; } finally { clearTimeout(timer); }
+    };
+    const checked = await probe(true);
+    if (checked === undefined || !await stillThere()) {
+      this.postPanel(binding, { type: "worker.pick-failed", message: "The page changed. Pick the element again." });
+      return;
+    }
     let screenshot: string | null = null;
-    let screenshotError: string | null = element.screenshotRefusal;
+    let screenshotError: string | null = element.screenshotRefusal ?? (checked === "safe" ? null : checked);
     if (screenshotError === null) {
       try {
-        screenshot = await this.captureElement(tabId, windowId, message.page.url, element);
+        screenshot = await this.captureElement(windowId, element, stillThere, () => probe(false));
       } catch (error) {
-        screenshotError = error instanceof CaptureRefused ? error.message : `Chrome could not take the screenshot: ${String(error)}`;
+        screenshotError = error instanceof CaptureRefused ? error.message : "Chrome could not take the screenshot.";
       }
     }
     if (this.windowPanels.get(windowId) !== binding || binding.closed) return;
     const record = target.threadId === null ? undefined : this.sessions.get(target.threadId);
     const tab = this.tabs.get(tabId);
     const url = redactUrl(message.page.url);
-    const title = redactText(String(message.page.title).slice(0, 300));
+    const title = redactText(String(message.page.title));
     const pick: PanelPick = {
-      id: `pick-${String(this.now())}-${String(tabId)}`,
+      id: `pick-${crypto.randomUUID()}`,
       target,
-      page: { url: url.url, title: title.text, documentId },
+      page: { url: url.url, title: title.text.slice(0, 300), documentId },
       element: { selector: element.selector, html: element.html, text: element.text, rect: element.rect, details },
       screenshot,
       screenshotError,
@@ -952,15 +977,10 @@ export class ExtensionHost {
    * load, from before the capture until after it; and only when the image
    * has the page's size. Anything uncertain is a refusal, not a guess.
    */
-  private async captureElement(tabId: number, windowId: number, url: string, element: Extract<ContentToWorker, { type: "content.pick" }>["element"]): Promise<string | null> {
-    const navBefore = this.navEpochs.get(tabId) ?? 0;
-    const activeBefore = this.activeEpochs.get(windowId) ?? 0;
-    const stillThere = async (): Promise<boolean> => {
-      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-      return tab !== undefined && tab.active === true && tab.windowId === windowId && tab.url === url && tab.pendingUrl === undefined
-        && (this.navEpochs.get(tabId) ?? 0) === navBefore && (this.activeEpochs.get(windowId) ?? 0) === activeBefore;
-    };
-    if (!await stillThere()) throw new CaptureRefused("The tab changed before the screenshot could be taken.");
+  private async captureElement(
+    windowId: number, element: Extract<ContentToWorker, { type: "content.pick" }>["element"],
+    stillThere: () => Promise<boolean>, probe: () => Promise<string | undefined>,
+  ): Promise<string | null> {
     let capture: string;
     try {
       capture = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
@@ -968,7 +988,7 @@ export class ExtensionHost {
       // Chrome allows two captures a second: picks in quick succession wait for the next slot, once.
       if (!/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/u.test(String(error))) throw error;
       await new Promise((resolve) => setTimeout(resolve, CAPTURE_QUOTA_WAIT_MS));
-      if (!await stillThere()) throw new CaptureRefused("The tab changed before the screenshot could be taken.");
+      if (await probe() !== "safe" || !await stillThere()) throw new CaptureRefused("The tab changed before the screenshot could be taken.");
       try {
         capture = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
       } catch {
@@ -976,7 +996,7 @@ export class ExtensionHost {
       }
     }
     await new Promise((resolve) => setTimeout(resolve, CAPTURE_SETTLE_MS));
-    if (!await stillThere()) throw new CaptureRefused("The tab changed while the screenshot was taken.");
+    if (await probe() !== "safe" || !await stillThere()) throw new CaptureRefused("The tab changed while the screenshot was taken.");
     return await cropPng(capture, element.crop, element.devicePixelRatio, element.viewport);
   }
 

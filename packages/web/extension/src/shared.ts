@@ -149,6 +149,7 @@ export type ContentToWorker =
   | { readonly type: "content.pick-cancel" };
 
 export type WorkerToContent =
+  | { readonly type: "worker.pick-check"; readonly crop: PickRect; readonly paint: boolean }
   | { readonly type: "worker.state"; readonly overlay: OverlayState; readonly pick: PickState };
 
 /** The worker's answer to `content.hello`. */

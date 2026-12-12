@@ -29,6 +29,7 @@ describe("credentials in values", () => {
 
   it("redacts URL credentials but keeps the address readable", () => {
     expect(redactUrl("https://shop.example.test/checkout?token=abc&page=2#step")).toEqual({ url: "https://shop.example.test/checkout?token=[redacted]&page=2#step", redacted: 1 });
+    expect(redactUrl("//viewer:example@shop.example.test/a")).toEqual({ url: "//shop.example.test/a", redacted: 1 });
     expect(redactUrl("https://user:pass@shop.example.test/a")).toEqual({ url: "https://shop.example.test/a", redacted: 1 });
     expect(redactUrl("https://shop.example.test/cb#access_token=abc&state=x")).toEqual({ url: "https://shop.example.test/cb#[redacted]", redacted: 1 });
     expect(redactUrl("/plans?id=a3f9c2e1b7d84f6a9c0e2b4d6f8a1c3e&sort=asc")).toEqual({ url: "/plans?id=[redacted]&sort=asc", redacted: 1 });

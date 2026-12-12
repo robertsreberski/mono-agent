@@ -13,7 +13,7 @@
  *   stops Chrome's Option-click download of a link.
  */
 import { redactText } from "../../src/browser-pick.js";
-import { cropRect, pickDetails, redactedExcerpt, screenshotRefusal, uniqueSelector, visibleTextRedacted } from "./pick-dom.js";
+import { cropRect, cropRefusal, pickDetails, redactedExcerpt, screenshotRefusal, uniqueSelector, visibleTextRedacted } from "./pick-dom.js";
 import {
   AGENT_ACTIVE_MS, GROUP_CSS_COLORS,
   type ContentHello, type ContentToWorker, type OverlayState, type PickState, type WorkerToContent,
@@ -136,8 +136,15 @@ function start(): void {
     render();
   };
 
-  chrome.runtime.onMessage.addListener((message: WorkerToContent) => {
+  chrome.runtime.onMessage.addListener((message: WorkerToContent, _sender, respond) => {
     if (message.type === "worker.state") apply(message);
+    if (message.type !== "worker.pick-check") return false;
+    // Chrome routes this only to the clicked document. Let its highlight
+    // leave the screen *after* the worker has frozen the pick destination.
+    const check = () => respond(document.visibilityState === "visible" ? cropRefusal(document, message.crop) ?? "safe" : "inactive");
+    if (message.paint) requestAnimationFrame(() => requestAnimationFrame(check));
+    else check();
+    return true;
   });
   void send({ type: "content.hello" }).then((hello) => {
     if (hello !== undefined && hello !== null) apply(hello as ContentHello);
@@ -222,10 +229,7 @@ function start(): void {
       redactions: selector.redacted + excerpt.redacted + text.redacted,
       ...(details === undefined ? {} : { details }),
     };
-    // Let the highlight leave the screen before the worker captures it.
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      void send({ type: "content.pick", page: { url: location.href, title: document.title }, element });
-    }));
+    void send({ type: "content.pick", page: { url: location.href, title: document.title }, element });
   };
   for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "auxclick", "dblclick", "contextmenu"]) {
     window.addEventListener(type, suppress as EventListener, { capture: true });

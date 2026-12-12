@@ -146,6 +146,24 @@ describe("redaction", () => {
     expect(describeElement(tokenized)).toBe("button");
   });
 
+  it("does not leak protocol-relative credentials into excerpts, labels or text", () => {
+    const url = "//viewer:example@shop.example/orders?token=dummy";
+    document.body.innerHTML = `<a href="${url}" aria-label="${url}">${url}</a>`;
+    const link = $("a");
+    const note = JSON.stringify([uniqueSelector(link), htmlExcerpt(link), visibleText(link), pickDetails(link, window)]);
+    expect(note).not.toContain("viewer:example");
+    expect(note).not.toContain("dummy");
+  });
+
+  it("fails closed when the crop cannot be inspected completely or rounding can expose a field", () => {
+    const crop = { x: 0, y: 0, width: 100, height: 100 };
+    document.body.innerHTML = `<button>Save</button>${"<input>".repeat(500)}<input type="password">`;
+    expect(screenshotRefusal($("button"), crop)).toMatch(/Too many/u);
+    document.body.innerHTML = `<button>Save</button><input autocomplete="cc-number">`;
+    $("input").getBoundingClientRect = () => new DOMRect(100.2, 30, 60, 25);
+    expect(screenshotRefusal($("button"), crop)).toMatch(/payment/u);
+  });
+
   it("refuses a screenshot of a password, payment or one-time-code field, inside or next to the element", () => {
     document.body.innerHTML = `<form><label>Card <input id="card" autocomplete="cc-number"></label><button id="pay">Pay</button></form>
 <p id="far">Far away</p><input id="code" autocomplete="one-time-code"><input id="pw" type="password">`;

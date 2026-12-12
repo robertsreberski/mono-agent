@@ -116,6 +116,11 @@ export function isSecretKey(key: string): boolean {
 export function redactText(text: string): { readonly text: string; readonly redacted: number } {
   let redacted = 0;
   const out = text
+    .replace(/(?:https?:)?\/\/[^\s"'<>]+/giu, (url) => {
+      const result = redactUrl(url);
+      redacted += result.redacted;
+      return result.url;
+    })
     .replace(/ey[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*/gu, () => {
       redacted += 1;
       return REDACTED;
@@ -146,7 +151,7 @@ export function redactUrl(raw: string): { readonly url: string; readonly redacte
   const queryAt = beforeHash.indexOf("?");
   let base = queryAt === -1 ? beforeHash : beforeHash.slice(0, queryAt);
   let search = queryAt === -1 ? "" : beforeHash.slice(queryAt);
-  const userInfo = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*@)/iu.exec(base);
+  const userInfo = /^((?:[a-z][a-z0-9+.-]*:)?\/\/)([^/?#]*@)/iu.exec(base);
   if (userInfo !== null) {
     base = `${userInfo[1]!}${base.slice(userInfo[0].length)}`;
     redacted += 1;

@@ -162,7 +162,10 @@ export function createChromeFake() {
         return groupId;
       },
       ungroup: async (tabIds: number[]) => { for (const tabId of tabIds) setGroup(tabs.get(tabId)!, -1); },
-      sendMessage: async (tabId: number, message: unknown) => { contentMessages.push({ tabId, message }); },
+      sendMessage: async (tabId: number, message: unknown, options?: { documentId?: string }) => {
+        contentMessages.push({ tabId, message });
+        return options?.documentId === `doc-${String(tabId)}` ? "safe" : undefined;
+      },
       captureVisibleTab: async (windowId: number) => await capture.handler(windowId),
     },
     tabGroups: {

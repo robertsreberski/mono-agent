@@ -53,7 +53,7 @@ function isUnique(element: Element, selector: string): boolean {
 
 /** A name a selector may use: short, and nothing that reads like a credential. */
 const usableName = (value: string | null): value is string =>
-  value !== null && value.length > 0 && value.length <= 100 && !looksSecret(value);
+  value !== null && value.length > 0 && value.length <= 100 && !looksSecret(value) && !/[?@#]/u.test(value);
 
 /** Selectors that name this element by what it is, most stable first. */
 function anchorCandidates(element: Element): string[] {
@@ -203,7 +203,8 @@ export function htmlExcerpt(element: Element): string {
 
 /** The text a user sees in the element, whitespace collapsed, credentials redacted, at most {@link PICK_TEXT_MAX} characters. */
 export function visibleTextRedacted(element: Element): { readonly text: string; readonly redacted: number } {
-  const rendered = (element as HTMLElement).innerText;
+  if (element.matches("input, textarea, select, option")) return { text: "", redacted: 0 };
+  const rendered = element.querySelector("input, textarea, select") === null ? (element as HTMLElement).innerText : "";
   let raw = typeof rendered === "string" && rendered.length > 0 ? rendered : "";
   if (raw.length === 0) {
     // textContent would include the text of fields; read it from a copy without them.
@@ -240,12 +241,23 @@ export function screenshotRefusal(element: Element, crop: { x: number; y: number
   if (isSensitiveField(element)) return "The element is a password, payment or one-time-code field.";
   const inside = new Set(element.querySelectorAll("input, textarea, select"));
   if ([...inside].some(isSensitiveField)) return "The element contains a password, payment or one-time-code field.";
-  const fields = [...element.ownerDocument.querySelectorAll("input, textarea, select")].slice(0, 500);
+  if (element.getRootNode() !== element.ownerDocument) return "The element is inside a shadow root.";
+  return cropRefusal(element.ownerDocument, crop);
+}
+
+/** Recheck before and after capture, including after a wait for Chrome's quota. */
+export function cropRefusal(doc: Document, crop: { x: number; y: number; width: number; height: number }): string | null {
+  const fields = doc.querySelectorAll("input, textarea, select, iframe, object, embed");
+  if (fields.length > 500) return "Too many fields to check this screenshot safely.";
+  // The device-pixel crop rounds outwards, so allow a pixel on each edge.
+  const margin = 1 / (doc.defaultView?.devicePixelRatio || 1);
   for (const field of fields) {
-    if (!isSensitiveField(field)) continue;
+    const embedded = field.matches("iframe, object, embed");
+    if (!embedded && !isSensitiveField(field)) continue;
     const box = field.getBoundingClientRect();
     if (box.width <= 0 || box.height <= 0) continue;
-    if (box.right > crop.x && box.left < crop.x + crop.width && box.bottom > crop.y && box.top < crop.y + crop.height) {
+    if (box.right > crop.x - margin && box.left < crop.x + crop.width + margin && box.bottom > crop.y - margin && box.top < crop.y + crop.height + margin) {
+      if (embedded) return "An embedded page is inside the screenshot.";
       return "A password, payment or one-time-code field is next to the element.";
     }
   }
@@ -284,7 +296,7 @@ export function cropBox(
 export function describeElement(element: Element): string {
   let descriptor = element.localName;
   if (usableName(element.id)) descriptor += `#${element.id}`;
-  const classes = [...element.classList].filter((name) => name.length <= 40 && !looksSecret(name)).slice(0, PICK_DETAIL_LIMITS.classes);
+  const classes = [...element.classList].filter((name) => name.length <= 40 && usableName(name)).slice(0, PICK_DETAIL_LIMITS.classes);
   for (const name of classes) descriptor += `.${name}`;
   return descriptor.length <= PICK_DETAIL_LIMITS.descriptor ? descriptor : `${descriptor.slice(0, PICK_DETAIL_LIMITS.descriptor - 1)}…`;
 }
@@ -517,9 +529,9 @@ export function pickDetails(element: Element, view: Window): PickDetails {
   const label = element.getAttribute("aria-label");
   let name: string | null = null;
   if (label !== null && label.trim().length > 0) {
-    const result = redactText(label.trim().slice(0, PICK_DETAIL_LIMITS.name));
+    const result = redactText(label.trim());
     counter.redacted += result.redacted;
-    name = result.text;
+    name = result.text.slice(0, PICK_DETAIL_LIMITS.name);
   }
   const scheme = typeof view.matchMedia === "function" && view.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   return {
