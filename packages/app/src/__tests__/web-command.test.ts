@@ -2639,12 +2639,23 @@ describe("web console exposure contract", () => {
         return await fakeLauncherCodesign(args);
       },
     }));
+    // Model unrelated processes reusing the fixture PIDs. An incomparable
+    // incarnation keeps the real liveness probe fail-closed on every host.
+    const schema = process.platform === "darwin" ? "mono-agent.process-incarnation.v1" : "mono-agent.process-incarnation.v2";
+    const realKill = process.kill.bind(process);
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) =>
+      signal === 0 && (pid === 777 || pid === 778) ? true : realKill(pid, signal));
     let cached: string[] | undefined;
+    let now = 0;
+    const isAlive = (pid: number) => fixture.isAlive(pid === 778 ? 777 : pid);
     const chosenDeps: RunWebCommandDeps = { ...deps, prepareLauncher,
+      now: () => now,
+      sleep: async (ms) => { now += ms; },
       ensureManagedRuntime: async () => ({ cliPath, nodePath: "/managed/node", launchProof: "cHJvb2Y" }),
-      probeLauncher: async () => ({ service: { pid: 777, incarnation: { schema: "mono-agent.process-incarnation.v2", bootSessionId: "fixture", processStartId: "service" } },
-        worker: { pid: 778, incarnation: { schema: "mono-agent.process-incarnation.v2", bootSessionId: "fixture", processStartId: "worker" } } }),
-      isAlive: (pid) => fixture.isAlive(pid === 778 ? 777 : pid),
+      probeLauncher: async () => ({ service: { pid: 777, incarnation: { schema, bootSessionId: "fixture", processStartId: "service" } },
+        worker: { pid: 778, incarnation: { schema, bootSessionId: "fixture", processStartId: "worker" } } }),
+      isAlive,
+      isProcessLive: async ({ pid }) => isAlive(pid),
       launchctl: async (args) => {
         if (args[0] === "print" && [`gui/${uid}`, `user/${uid}`].includes(args[1] ?? "")) {
           return { code: 0, stdout: "\tservices = {\n\t}\n", stderr: "" };
@@ -2685,8 +2696,10 @@ describe("web console exposure contract", () => {
     expect(installed?.bundle).toBe(scenario === "success" ? sharedLauncherPaths(home).bundle : old.bundle);
     expect(installed?.layout).toBe(scenario === "success" ? "shared" : "bundled-v1");
     expect(cached?.[0]).toBe(installed?.executable);
-    expect(fixture.loaded.get(WEB_LAUNCHD_LABEL)).toBe(true);
+    expect(fixture.loaded.get(WEB_LAUNCHD_LABEL), captured.stderr).toBe(true);
     expect(fixture.loaded.get(WEB_MAINTENANCE_LAUNCHD_LABEL)).toBe(true);
+    expect(kill).not.toHaveBeenCalledWith(777, 0);
+    expect(kill).not.toHaveBeenCalledWith(778, 0);
     if (scenario === "success") expect(readPerServiceLauncher(home, WEB_LAUNCHD_LABEL), captured.stderr).toBeUndefined();
     else expect(await readdir(launcherPaths(home, WEB_LAUNCHD_LABEL).directory)).toEqual([old.bundleName]);
     if (scenario !== "success") {

@@ -1632,7 +1632,8 @@ function mergeWebAllowedHosts(configured: string | undefined, tailscaleDnsName: 
 
 function webWorkerOptions(deps: RunWebCommandDeps) {
   return { ...(deps.homeDir === undefined ? {} : { home: deps.homeDir }),
-    ...(deps.probeLauncher === undefined ? {} : { probe: deps.probeLauncher }) };
+    ...(deps.probeLauncher === undefined ? {} : { probe: deps.probeLauncher }),
+    ...(deps.isProcessLive === undefined ? {} : { isProcessLive: deps.isProcessLive }) };
 }
 
 async function readWebWorker(runner: LaunchctlRunner, uid: number, deps: RunWebCommandDeps) {
