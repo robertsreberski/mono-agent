@@ -1716,9 +1716,12 @@ lone surrogate always stay inline.
   cursor, never one long pass. Each slice examines at most 512 bodies, does one
   indexed `EXISTS` check per body, and returns at most 256 freed pages.
   1. Every batch starts a new mark generation (epoch) and then attempts a
-     passive main-database checkpoint. Online, the checkpoint is skipped when
-     over 64 MiB of WAL content is not yet checkpointed (measured in frames,
-     not file size), with at most one warning per hour giving counts only.
+     passive main-database checkpoint. Online, the console asks SQLite for
+     pending WAL frames (`wal_checkpoint(NOOP)`) without opening the shared
+     memory file itself, preserving SQLite's locks across processes.
+     It skips the checkpoint when pending content exceeds 64 MiB (regardless
+     of file size) or cannot be measured, including on SQLite before 3.51.0.
+     At most one warning per hour reports counts only (`-1` bytes if unknown).
   2. A body found unreferenced is marked with the batch's epoch. Reusing a
      body, or adding a reference to it, clears the mark.
   3. Under the main write lock, a body is deleted only when all of these hold:
