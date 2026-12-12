@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep browser requests separate from ordinary follow-ups. A queued browser
+  request needs its original connection; after a console restart, send it
+  again. Back up the stopped console before upgrading to storage schema 48.
+
 - In **Settings → Console → Chrome extension**, use **Check agent** to
   check the selected agent's browser policy, sandbox and `agent-browser`
   version separately from Chrome's connection. If the CLI is missing, copy

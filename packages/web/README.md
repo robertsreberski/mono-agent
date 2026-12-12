@@ -1685,6 +1685,16 @@ before the upgrade commits and on current-version opens. Step failures report
 only the version/name, not stored content. A version stamp is not an execution
 ledger; postconditions check the required effects.
 
+### Queued browser intent (schema 48)
+
+Before upgrading, stop the console and back up the complete state directory.
+Migration 48 adds one nullable checked `live_inputs.browser_mode` column.
+Old rows remain off (`NULL`). Only `shared` and `isolated` are stored, never
+credentials. Positive queued turns need their original in-memory connection
+fence; after a restart they fail visibly instead of replaying on another
+browser. Older binaries refuse schema 48. Roll back only by restoring the
+complete pre-upgrade backup with the service stopped.
+
 ### Tool payload storage (schema 47)
 
 Large tool payloads live outside `state.sqlite`. When a tool call, a

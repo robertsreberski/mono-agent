@@ -453,6 +453,7 @@ interface TurnRow {
 }
 
 interface LiveInputRow {
+  browser_mode: "shared" | "isolated" | null;
   id: string;
   thread_id: string;
   message_id: string;
@@ -3678,12 +3679,12 @@ export class WebStore {
   }
 
   /** Existing host turn/message association is the provenance; role alone is not. */
-  isOwnerConsoleTurn(threadId: string, turnId: string): boolean {
+  isOwnerConsoleTurn(threadId: string, turnId: string, messageId?: string): boolean {
     try {
       return this.database.prepare(`SELECT 1 FROM messages owner
         JOIN threads t ON t.id = owner.thread_id
-        WHERE t.id = ? AND t.trigger_kind IS NULL AND owner.turn_id = ? AND ${ownerMessageSql("owner")} LIMIT 1`)
-        .get(threadId, turnId) !== undefined;
+        WHERE t.id = ? AND t.trigger_kind IS NULL AND owner.turn_id = ? AND (? IS NULL OR owner.id = ?) AND ${ownerMessageSql("owner")} LIMIT 1`)
+        .get(threadId, turnId, messageId ?? null, messageId ?? null) !== undefined;
     } catch { throw new WebConsoleError("conversation_search_failed", "conversation_search_failed", 500); }
   }
 
@@ -5700,6 +5701,7 @@ export class WebStore {
     text: string,
     quote?: WebQuote,
     operatorText = text,
+    browserMode?: "shared" | "isolated",
   ): ReserveStoredLiveInputResult {
     threadId = this.resolveThreadId(threadId);
     const thread = this.requireThread(threadId);
@@ -5763,8 +5765,8 @@ export class WebStore {
       `).run(messageId, threadId, active?.id ?? null, serializeParts(parts), now, now);
       this.database.prepare(`
         INSERT INTO live_inputs (
-          id, thread_id, message_id, active_turn_id, text, model, effort, context_1m, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, thread_id, message_id, active_turn_id, text, model, effort, context_1m, status, created_at, updated_at, browser_mode
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id,
         threadId,
@@ -5777,6 +5779,7 @@ export class WebStore {
         status,
         now,
         now,
+        browserMode ?? null,
       );
       const title = deriveAutomaticTitle(text, []);
       this.database.prepare(`
@@ -5837,7 +5840,7 @@ export class WebStore {
     return this.transaction(() => {
       const result = this.database.prepare(`
         UPDATE live_inputs SET dispatch_started_at = ?, updated_at = ?
-        WHERE id = ? AND status = 'offered' AND active_turn_id = ? AND dispatch_started_at IS NULL
+        WHERE id = ? AND status = 'offered' AND active_turn_id = ? AND dispatch_started_at IS NULL AND browser_mode IS NULL
       `).run(now, now, id, activeTurnId);
       return result.changes === 1;
     });
@@ -5934,7 +5937,7 @@ export class WebStore {
     `).all() as unknown as Array<{ thread_id: string }>).map((row) => row.thread_id);
   }
 
-  promoteNextQueuedLiveInput(threadId: string): BeginStoredTurnResult | undefined {
+  promoteNextQueuedLiveInput(threadId: string): (BeginStoredTurnResult & { readonly browserMode?: "shared" | "isolated" }) | undefined {
     threadId = this.resolveThreadId(threadId);
     const active = this.database.prepare(
       "SELECT id FROM turns WHERE thread_id = ? AND status = 'running'",
@@ -5986,6 +5989,7 @@ export class WebStore {
       conversationId: `web:${threadId}`,
       text: row.text,
       userMessageId: row.message_id,
+      ...(row.browser_mode === null ? {} : { browserMode: row.browser_mode }),
       assistantMessageId,
       attachments: [],
       thread: this.requireThread(threadId),

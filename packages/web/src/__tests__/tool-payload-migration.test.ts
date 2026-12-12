@@ -124,11 +124,11 @@ describe("v46 → v47 tool payload migration", () => {
     const { stateDir, fixture } = await v46State();
     const legacy = rows(stateDir);
 
-    // ── Open: schema 47, no row rewritten, an empty payload file.
+    // ── Open: schema 48, no row rewritten, an empty payload file.
     const opened = await WebStore.open({ stateDir });
     expect(opened.toolPayloadStats()).toEqual({ bodies: 0, storedBytes: 0, references: 0 });
     opened.close();
-    expect(userVersion(stateDir)).toBe(47);
+    expect(userVersion(stateDir)).toBe(48);
     const atOpen = rows(stateDir);
     for (const [id, row] of legacy) expect(atOpen.get(id)?.parts_json).toBe(row.parts_json);
 
@@ -183,7 +183,7 @@ describe("v46 → v47 tool payload migration", () => {
     await expect(compactWebState({ stateDir, freeSpaceImpl: async () => 1024 })).rejects.toMatchObject({ code: "insufficient_space" });
     expect(rows(stateDir)).toEqual(backfilled);
     const dry = await compactWebState({ stateDir, dryRun: true });
-    expect(dry).toMatchObject({ dryRun: true, schemaVersion: 47 });
+    expect(dry).toMatchObject({ dryRun: true, schemaVersion: 48 });
     const compacted = await compactWebState({ stateDir });
     expect(compacted.after!.stateBytes).toBeLessThan(sizeBefore);
     expect(compacted.after!.stateBytes).toBeLessThan(compacted.before.stateBytes);
