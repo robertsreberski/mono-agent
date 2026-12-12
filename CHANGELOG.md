@@ -17,6 +17,7 @@
   shared tab counts and offers an isolated browser without your logins.
   The conversation title now shows only driving and handoffs. Failed
   picks no longer put duplicate upload notices over Send.
+  Keep **Stop sharing** readable in a narrow Chrome panel.
 
 - Keep browser requests separate from ordinary follow-ups. A queued browser
   request needs its original connection; after a console restart, send it

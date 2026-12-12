@@ -788,6 +788,8 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       return document.documentElement.scrollWidth <= window.innerWidth &&
         Array.from(document.querySelectorAll(".attachment-menu, .browser-indicator, .composer-toolbar button")).every(inside);
     }), true);
+    assert.equal(await tabAction.textContent(), "Stop sharing");
+    assert.equal(await tabAction.evaluate((button: any) => button.scrollWidth <= button.clientWidth), true, "Stop sharing fits at 320px");
     await composerShot(panel, "panel-menu-320");
     await panel.keyboard.press("Escape");
     await panelChoice.waitFor({ state: "hidden" });
