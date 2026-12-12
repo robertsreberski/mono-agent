@@ -4,7 +4,7 @@ import { createMcpToolPolicyGuard } from "./tool-policy.js";
 import { MAX_TOOL_RESULT_BYTES, wrapToolsWithBloatGuard } from "../../agent/tool-bloat.js";
 import { connectMcpClient, closeConnectedMcpClient } from "./connection.js";
 import { objectSchema } from "../shared/tool-schema.js";
-import { MCP_TEXT_RESULT_LIMIT, MCP_IMAGE_INLINE_MAX_BYTES, normalizeMcpToolParams, coerceMcpContent, mcpContentWasTruncated, compactRawMcpResult } from "./content.js";
+import { MCP_TEXT_RESULT_LIMIT, MCP_IMAGE_INLINE_MAX_BYTES, normalizeMcpToolParams, coerceMcpContent, mcpContentWasTruncated, compactRawMcpResult, mcpResultRetainsStructuredContent } from "./content.js";
 import { DEFAULT_MCP_CALL_MAX_TOTAL_TIMEOUT_MS } from "./timeouts.js";
 import { registerMcpAppForToolResult } from "./apps.js";
 import { APP_REPLY_PRESENTATION } from "./reply-presentation.js";
@@ -248,6 +248,7 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
               },
             });
           if (hint) content.push({ type: "text", text: hint.trim() });
+          const retainStructured = mcpResultRetainsStructuredContent(out, connected.privateCapabilityUrl === true);
           return {
             content,
             details: {
@@ -260,7 +261,10 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
               ...(out?.isError === true ? { mcp_result_is_error: true } : {}),
               mcp_call_duration_ms: mcpCallDurationMs,
               result_truncated: mcpContentWasTruncated(out, { textLimit }) || imageTruncations.length > 0,
-              raw: compactRawMcpResult(out),
+              // An app-owned request-scoped tool may keep its small structured
+              // outcome when the raw payload (page text, an image) is compacted.
+              raw: compactRawMcpResult(out, { retainStructuredContent: retainStructured }),
+              ...(retainStructured ? { structured_content_retained: true } : {}),
               ...(imageTruncations.length ? {
                 tool_payload_truncated: true,
                 tool_payload_original_bytes: imageTruncations.reduce((sum: any, event: any) => sum + (Number(event.original_bytes) || 0), 0),

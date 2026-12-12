@@ -21,7 +21,7 @@ interface Harness {
   clock: number;
   extension?: FakeExtension;
   handle?: ExtensionHandle;
-  connectExtension(): FakeExtension;
+  connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly "focus"[] }): FakeExtension;
   disconnectExtension(): void;
   agent(scope: BrowserTurnScope): Promise<CdpClient>;
 }
@@ -41,10 +41,10 @@ function harness(): Harness {
   relays.push(relay);
   const h = Object.assign(state, {
     relay, live, statuses,
-    connectExtension(): FakeExtension {
+    connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly "focus"[] }): FakeExtension {
       let handle: ExtensionHandle | undefined;
       const extension = new FakeExtension((frame) => queueMicrotask(() => handle?.receive(frame)));
-      handle = relay.attachExtension({ send: (frame) => extension.receive(frame), close: () => undefined }, "0.0.0-test");
+      handle = relay.attachExtension({ send: (frame) => extension.receive(frame), close: () => undefined }, info === undefined ? "0.0.0-test" : { version: "0.0.0-test", ...info });
       h.extension = extension;
       h.handle = handle;
       return extension;
@@ -393,7 +393,7 @@ describe("browser relay Target.* adapter", () => {
     h.live.add(scopeA.turnId);
     h.connectExtension();
     await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(h.statuses.at(-1)).toEqual({ connected: true, extension: { version: "0.0.0-test", protocol: 1, connectedAt: new Date(1_000_000).toISOString() }, groups: [], handoffs: [] });
+    expect(h.statuses.at(-1)).toEqual({ connected: true, extension: { version: "0.0.0-test", protocol: 1, connectedAt: new Date(1_000_000).toISOString(), features: [] }, groups: [], handoffs: [] });
     const agent = await h.agent(scopeA);
     await agentBrowserConnect(agent);
     await new Promise((resolve) => setTimeout(resolve, 80));
@@ -476,7 +476,7 @@ describe("browser relay handoffs and status for the agent's tools", () => {
     const extension = h.connectExtension();
     const minted = h.relay.mint(scopeA);
     const capability = minted.status === "connected" ? minted.capability : "";
-    await expect(h.relay.describe(capability)).resolves.toEqual({ connected: true, group: { title: "mono · thread-a" }, tabs: [], driver: "idle", handoff: null });
+    await expect(h.relay.describe(capability)).resolves.toEqual({ connected: true, platform: null, group: { title: "mono · thread-a" }, tabs: [], driver: "idle", handoff: null });
     const client = new CdpClient();
     client.attach(h.relay.attachAgent(capability, client.link));
     const { pages } = await agentBrowserConnect(client);
@@ -487,12 +487,178 @@ describe("browser relay handoffs and status for the agent's tools", () => {
     extension.takeover("thread-a", shared.targetId, true);
     await settle();
     await expect(h.relay.describe(capability)).resolves.toEqual({
-      connected: true, group: { title: "mono · thread-a" }, driver: "user", handoff: null,
+      connected: true, platform: null, group: { title: "mono · thread-a" }, driver: "user", handoff: null,
       tabs: [
-        { targetId: pages[0]!.targetId, title: "fixture convapage", url: "http://127.0.0.1:4000/conv-a-page", shared: false, userDriving: false },
-        { targetId: shared.targetId, title: "Shared page", url: "http://127.0.0.1:4000/user-shared", shared: true, userDriving: true },
+        { targetId: pages[0]!.targetId, title: "fixture convapage", url: "http://127.0.0.1:4000/conv-a-page", shared: false, userDriving: false, origin: "agent", active: true },
+        { targetId: shared.targetId, title: "Shared page", url: "http://127.0.0.1:4000/user-shared", shared: true, userDriving: true, origin: "user", active: false },
       ],
     });
+  });
+});
+
+describe("browser relay: each agent client's own tab", () => {
+  it("marks as active the tab each capability's own connections drove, never another client's", async () => {
+    const h = harness();
+    h.live.add(scopeA.turnId);
+    const extension = h.connectExtension();
+    const tool = h.relay.mint(scopeA, "tool");
+    const commands = h.relay.mint(scopeA);
+    if (tool.status !== "connected" || commands.status !== "connected") throw new Error("unavailable");
+    expect(tool.capability).not.toBe(commands.capability);
+    expect(h.relay.mint(scopeA, "tool")).toMatchObject({ capability: tool.capability });
+    // Before it drives anything, a capability has no current tab.
+    expect((await h.relay.describe(tool.capability)).tabs.filter((tab) => tab.active)).toEqual([]);
+    const toolClient = new CdpClient();
+    toolClient.attach(h.relay.attachAgent(tool.capability, toolClient.link));
+    const { pages } = await agentBrowserConnect(toolClient);
+    await toolClient.ok("Page.navigate", { url: "http://127.0.0.1:4000/tool-page" }, pages[0]!.sessionId);
+    // The turn's commands open and drive a second tab afterwards.
+    const commandClient = new CdpClient();
+    commandClient.attach(h.relay.attachAgent(commands.capability, commandClient.link));
+    await agentBrowserConnect(commandClient);
+    const { targetId: second } = await commandClient.ok("Target.createTarget", { url: "http://127.0.0.1:4000/command-page" }) as { targetId: string };
+    const { sessionId } = await commandClient.ok("Target.attachToTarget", { targetId: second, flatten: true }) as { sessionId: string };
+    await commandClient.ok("Runtime.evaluate", { expression: "1" }, sessionId);
+    await settle();
+    const active = async (capability: string) => (await h.relay.describe(capability)).tabs.filter((tab) => tab.active).map((tab) => tab.targetId);
+    expect(await active(tool.capability)).toEqual([pages[0]!.targetId]);
+    expect(await active(commands.capability)).toEqual([second]);
+    // The console's own view shows the tab any agent drove last.
+    expect((await h.relay.threadDetail("thread-a")).tabs.filter((tab) => tab.active).map((tab) => tab.targetId)).toEqual([second]);
+    // The tool's connection was not told about the commands' new tab (agent-browser
+    // would adopt it as its active page); it sees it on its next connection, behind its own.
+    expect(toolClient.eventsNamed("Target.targetCreated").map((event) => (event.params?.targetInfo as { targetId: string }).targetId)).not.toContain(second);
+    expect((await toolClient.command("Browser.getVersion")).error?.message).toBe(SHARED_CHROME_TABS_CHANGED);
+    const reconnected = new CdpClient();
+    reconnected.attach(h.relay.attachAgent(tool.capability, reconnected.link));
+    const { pages: relisted } = await agentBrowserConnect(reconnected);
+    expect(relisted.map((page) => page.targetId)).toEqual([pages[0]!.targetId, second]);
+    expect(await active(tool.capability)).toEqual([pages[0]!.targetId]);
+    // Both clients must rediscover the newly shared tab. Interleave the probes
+    // before either replacement connects: their preferred tabs must not cross.
+    extension.shareUserTab("thread-a", "http://127.0.0.1:4000/user-shared");
+    await settle();
+    expect((await reconnected.command("Browser.getVersion")).error?.message).toBe(SHARED_CHROME_TABS_CHANGED);
+    expect((await commandClient.command("Browser.getVersion")).error?.message).toBe(SHARED_CHROME_TABS_CHANGED);
+    const reconnect = async (capability: string) => {
+      const client = new CdpClient();
+      client.attach(h.relay.attachAgent(capability, client.link));
+      return (await agentBrowserConnect(client)).pages[0]!.targetId;
+    };
+    expect(await reconnect(tool.capability)).toBe(pages[0]!.targetId);
+    expect(await reconnect(commands.capability)).toBe(second);
+    // Revoking one client's capability leaves the other's.
+    h.relay.revoke(commands.capability);
+    expect(commandClient.closed).toMatchObject({ code: BROWSER_CLOSE_REVOKED });
+    expect(toolClient.closed).toBeUndefined();
+  });
+
+  it("answers a tab listing within its bound when the extension stops answering", async () => {
+    const h = harness();
+    h.live.add(scopeA.turnId);
+    const extension = h.connectExtension();
+    const minted = h.relay.mint(scopeA, "tool");
+    const capability = minted.status === "connected" ? minted.capability : "";
+    const client = new CdpClient();
+    client.attach(h.relay.attachAgent(capability, client.link));
+    const { pages } = await agentBrowserConnect(client);
+    await client.ok("Page.navigate", { url: "http://127.0.0.1:4000/conv-a-page" }, pages[0]!.sessionId);
+    extension.holdCommands = true;
+    const started = Date.now();
+    const described = await h.relay.describe(capability);
+    expect(Date.now() - started).toBeLessThan(4_500);
+    expect(described.tabs.map((tab) => tab.targetId)).toEqual([pages[0]!.targetId]);
+    const detail = await h.relay.threadDetail("thread-a");
+    expect(detail.tabs.map((tab) => tab.targetId)).toEqual([pages[0]!.targetId]);
+  }, 15_000);
+});
+
+describe("browser relay views for the owner's console", () => {
+  async function driven(h: Harness, extension: FakeExtension): Promise<{ readonly targetId: string; readonly capability: string }> {
+    h.live.add(scopeA.turnId);
+    const minted = h.relay.mint(scopeA);
+    const capability = minted.status === "connected" ? minted.capability : "";
+    const client = new CdpClient();
+    client.attach(h.relay.attachAgent(capability, client.link));
+    const { pages } = await agentBrowserConnect(client);
+    await client.ok("Page.navigate", { url: "https://shop.example/checkout?session=secret-token#step" }, pages[0]!.sessionId);
+    await settle();
+    void extension;
+    return { targetId: pages[0]!.targetId, capability };
+  }
+
+  it("reports one conversation's tabs by host only, and never opens a session or attaches anything to read them", async () => {
+    const h = harness();
+    const extension = h.connectExtension({ platform: "mac", features: ["focus"] });
+    const before = await h.relay.threadDetail("thread-a");
+    expect(before).toMatchObject({ connected: true, sessionOpen: false, platform: "mac", features: ["focus"], tabs: [], driver: "idle", handoff: null });
+    expect(extension.received.filter((frame) => frame.type === "session.open")).toEqual([]);
+    const { targetId } = await driven(h, extension);
+    const shared = extension.shareUserTab("thread-a", "https://mail.example/inbox/42");
+    extension.tab("thread-a", shared.targetId).title = "Inbox";
+    await settle();
+    const detail = await h.relay.threadDetail("thread-a");
+    expect(detail.sessionOpen).toBe(true);
+    expect(detail.tabs).toEqual([
+      { targetId, title: "fixture checkout", host: "shop.example", origin: "agent", active: true, userDriving: false },
+      { targetId: shared.targetId, title: "Inbox", host: "mail.example", origin: "user", active: false, userDriving: false },
+    ]);
+    expect(JSON.stringify(detail)).not.toContain("secret-token");
+    // Another conversation sees nothing of it.
+    expect((await h.relay.threadDetail("thread-b")).tabs).toEqual([]);
+    // The coarse status carries no titles or addresses.
+    expect(JSON.stringify(h.relay.status())).not.toMatch(/checkout|shop\.example|Inbox/u);
+    expect(h.relay.status().extension).toMatchObject({ platform: "mac", features: ["focus"] });
+  });
+
+  it("brings exactly one tab of the group to the front, and refuses other conversations, unknown tabs and old extensions", async () => {
+    const h = harness();
+    const extension = h.connectExtension({ platform: "mac", features: ["focus"] });
+    const { targetId } = await driven(h, extension);
+    await expect(h.relay.focus("thread-a", targetId)).resolves.toEqual({ active: true, windowFocused: true });
+    expect(extension.received.filter((frame) => frame.type === "focus")).toEqual([expect.objectContaining({ session: "thread-a", targetId })]);
+    extension.windowFocused = false;
+    await expect(h.relay.focus("thread-a", targetId)).resolves.toEqual({ active: true, windowFocused: false });
+    await expect(h.relay.focus("thread-b", targetId)).rejects.toMatchObject({ code: "browser_session_closed" });
+    await expect(h.relay.focus("thread-a", "TARGET-unknown")).rejects.toMatchObject({ code: "browser_tab_gone", status: 404 });
+    extension.closeTab("thread-a", targetId);
+    await settle();
+    await expect(h.relay.focus("thread-a", targetId)).rejects.toMatchObject({ code: "browser_tab_gone" });
+
+    const old = harness();
+    const oldExtension = old.connectExtension();
+    const oldTab = await driven(old, oldExtension);
+    await expect(old.relay.focus("thread-a", oldTab.targetId)).rejects.toMatchObject({ code: "browser_extension_outdated", status: 409 });
+  });
+
+  it("captures exactly the requested tab on its own session, paced, and keeps nothing", async () => {
+    const h = harness();
+    const extension = h.connectExtension({ platform: "mac", features: ["focus"] });
+    await expect(h.relay.capture("thread-a", "TARGET-1")).rejects.toMatchObject({ code: "browser_session_closed" });
+    const { targetId } = await driven(h, extension);
+    const statusesBefore = h.statuses.length;
+    const image = await h.relay.capture("thread-a", targetId);
+    expect([image[0], image[1]]).toEqual([0xff, 0xd8]);
+    const sent = extension.cdpCommands("thread-a").filter((message) => message.method === "Page.captureScreenshot");
+    expect(sent).toEqual([expect.objectContaining({ params: { format: "jpeg", quality: 70, captureBeyondViewport: false }, sessionId: extension.tab("thread-a", targetId).sessionId })]);
+    // No focus or activation was asked for, and nothing was announced.
+    expect(extension.cdpCommands("thread-a").some((message) => message.method === "Target.activateTarget")).toBe(false);
+    expect(extension.received.some((frame) => frame.type === "focus")).toBe(false);
+    await settle();
+    expect(h.statuses.slice(statusesBefore).every((status) => !JSON.stringify(status).includes("synthetic"))).toBe(true);
+    await expect(h.relay.capture("thread-a", targetId)).rejects.toMatchObject({ code: "browser_capture_busy", status: 429 });
+    h.clock += 2_500;
+    await expect(h.relay.capture("thread-a", "TARGET-unknown")).rejects.toMatchObject({ code: "browser_tab_gone" });
+    h.clock += 2_500;
+    // The tab leaves the group while Chrome is capturing: the answer is discarded.
+    extension.holdCommands = true;
+    const pending = h.relay.capture("thread-a", targetId);
+    await settle();
+    extension.closeTab("thread-a", targetId);
+    await settle();
+    extension.holdCommands = false;
+    h.disconnectExtension();
+    await expect(pending).rejects.toMatchObject({ code: "browser_tab_gone" });
   });
 });
 
@@ -532,6 +698,12 @@ describe("extension frame parsing", () => {
   it("accepts the v1 vocabulary strictly and ignores unknown frame types", () => {
     expect(parseExtensionFrame(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "1.0.0" } })))
       .toEqual({ type: "hello", protocol: 1, extension: { version: "1.0.0" } });
+    expect(parseExtensionFrame(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "1.1.0", platform: "mac", features: ["focus", "teleport"] } })))
+      .toEqual({ type: "hello", protocol: 1, extension: { version: "1.1.0", platform: "mac", features: ["focus"] } });
+    expect(parseExtensionFrame(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "1.1.0", platform: "beos" } })))
+      .toEqual({ type: "hello", protocol: 1, extension: { version: "1.1.0" } });
+    expect(parseExtensionFrame(JSON.stringify({ type: "focus.result", session: "thread-a", requestId: "R", ok: true, active: true, windowFocused: false })))
+      .toEqual({ type: "focus.result", session: "thread-a", requestId: "R", ok: true, active: true, windowFocused: false });
     expect(parseExtensionFrame(JSON.stringify({ type: "takeover", session: "thread-a", targetId: "T", active: true })))
       .toEqual({ type: "takeover", session: "thread-a", targetId: "T", active: true });
     expect(parseExtensionFrame(JSON.stringify({ type: "handoff.resolve", session: "thread-a", handoffId: "H", outcome: "cancelled" })))
@@ -546,6 +718,8 @@ describe("extension frame parsing", () => {
       JSON.stringify({ type: "cdp", session: "thread-a", message: { params: {} } }),
       JSON.stringify({ type: "cdp", session: "thread-a", message: { method: "X", params: [] } }),
       JSON.stringify({ type: "takeover", session: "thread-a", targetId: "T", active: "yes" }),
+      JSON.stringify({ type: "focus.result", session: "thread-a", requestId: "R", ok: "yes" }),
+      JSON.stringify({ type: "focus.result", session: "thread-a", requestId: "R", ok: false, error: { code: "Not a code!" } }),
       JSON.stringify(["hello"]),
     ]) {
       expect(() => parseExtensionFrame(bad), bad).toThrow(BrowserProtocolError);

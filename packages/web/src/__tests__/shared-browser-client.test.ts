@@ -133,8 +133,16 @@ describe("shared Chrome for owner web turns", () => {
     expect(connection.endpoint).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/internal\/v1\/browser\/[A-Za-z0-9_-]{43}\/cdp$/u);
     expect(connection.group.title).toMatch(/^mono · .{1,24}$/u);
     await expect(connection.describe()).resolves.toEqual({
-      connected: true, group: connection.group, tabs: [], driver: "idle", handoff: null,
+      connected: true, platform: null, group: connection.group, tabs: [], driver: "idle", handoff: null,
     });
+    // The typed Browser tool gets its own capability for the same turn; the commands' grant is unchanged.
+    const tool = await createWebSharedBrowserClient({ sourceId: "agent-one", ...turn, client: "tool" }, { stateDir: handle.stateDir });
+    if (tool.status !== "connected") throw new Error("expected a tool grant");
+    expect(tool.endpoint).not.toBe(connection.endpoint);
+    const again = await createWebSharedBrowserClient({ sourceId: "agent-one", ...turn }, { stateDir: handle.stateDir });
+    expect(again.status === "connected" ? again.endpoint : "").toBe(connection.endpoint);
+    await tool.revoke();
+    await expect(connection.describe()).resolves.toMatchObject({ connected: true });
 
     const waiting = connection.handoff({ reason: "Sign in to the example site, then press Done." });
     await waitFor(() => frames.some((frame) => frame.type === "handoff"));

@@ -1330,6 +1330,34 @@ export const api = {
   browserExtensionPackage: (signal?: AbortSignal) =>
     request<import("../../src/contracts.js").WebBrowserExtensionPackage>("/api/v1/browser/extension-package", { ...(signal ? { signal } : {}), cache: "no-store" }),
 
+  /**
+   * One conversation's tab group now: tabs by host only. POST so the server
+   * can check the exact Origin; reading it never opens a session.
+   */
+  browserThread: (threadId: string, signal?: AbortSignal) =>
+    request<import("../../src/contracts.js").WebBrowserThreadDetail>(`/api/v1/browser/threads/${encodeURIComponent(threadId)}`, {
+      method: "POST", body: "{}", cache: "no-store", ...(signal ? { signal } : {}),
+    }),
+
+  /** Bring exactly this tab of the conversation's group to the front in Chrome. */
+  focusBrowserTab: (threadId: string, targetId: string) =>
+    request<import("../../src/contracts.js").WebBrowserFocusResult>(`/api/v1/browser/threads/${encodeURIComponent(threadId)}/focus`, {
+      method: "POST", body: JSON.stringify({ targetId }), cache: "no-store",
+    }),
+
+  /**
+   * A JPEG of exactly this tab, taken now for this request. Never cached or
+   * stored: the caller shows it and lets it go.
+   */
+  browserScreenshot: async (threadId: string, targetId: string, signal?: AbortSignal): Promise<Blob> => {
+    const response = await send(`/api/v1/browser/threads/${encodeURIComponent(threadId)}/screenshot`, {
+      method: "POST", body: JSON.stringify({ targetId }), cache: "no-store", headers: { Accept: "image/jpeg" }, ...(signal ? { signal } : {}),
+    });
+    const blob = await response.blob();
+    if (blob.type !== "image/jpeg" || blob.size === 0) throw new ApiError("The console did not return an image.", 502);
+    return blob;
+  },
+
   /** Answer an agent's BrowserHandoff request from the console. */
   answerBrowserHandoff: (handoffId: string, outcome: "done" | "cancelled") =>
     request<import("../../src/contracts.js").WebBrowserStatus>(`/api/v1/browser/handoffs/${encodeURIComponent(handoffId)}`, {

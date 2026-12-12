@@ -1868,8 +1868,14 @@ Type `/` in an empty composer to open the keyboard-friendly command popover for 
 With the [mono-agent for Chrome](/observability/chrome-extension/) extension
 connected to this console, a turn you type in a web conversation can drive
 your own Chrome. Each conversation gets its own tab group, and the agent's
-`agent-browser` commands reach it through the console. Install the extension
-from **Settings → Console → Chrome extension**.
+`Browser` tool (and `agent-browser` commands) reach it through the console.
+Install the extension from **Settings → Console → Chrome extension**.
+
+Each turn's browser work shows as one **Browser** card: where (Chrome on your
+computer, or an isolated browser), its latest steps, and whether the agent
+needs you, with Done and Cancel, **Show tab** on a computer, and an
+on-demand, timestamped screenshot of that tab that is never saved. See
+[the Browser card](/observability/chrome-extension/#the-browser-card).
 
 The conversation header shows a chip:
 
@@ -1885,7 +1891,7 @@ The conversation header shows a chip:
 A browser that has never seen the extension shows no chip, and cron or webhook
 conversations never use shared Chrome. See
 [Tool Policy](/tools/policy/#browserstatus-and-browserhandoff) for the agent's
-`BrowserStatus` and `BrowserHandoff` tools.
+`Browser`, `BrowserStatus` and `BrowserHandoff` tools.
 
 ## Suggested quick replies
 

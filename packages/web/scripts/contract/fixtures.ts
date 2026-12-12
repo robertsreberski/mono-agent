@@ -86,7 +86,7 @@ const payloads = {
   "message.delta": delta, "turn.changed": { turn: thread.runState }, "attachment.changed": { attachment },
   "push.pending": { eventId: "push-example", threadId: thread.id, ackToken: "fictional-ack-token" },
   "console.appearance.changed": undefined,
-  "browser.changed": { connected: true, extension: { version: "0.1.0", protocol: 1, connectedAt: at },
+  "browser.changed": { connected: true, extension: { version: "0.1.0", protocol: 1, connectedAt: at, platform: "mac", features: ["focus"] },
     groups: [{ threadId: thread.id, tabCount: 2, sharedTabCount: 1, agentConnected: true, driver: "agent" }],
     handoffs: [{ handoffId: "handoff-example", threadId: thread.id, reason: "Sign in to the example site, then press Done.", expiresAt: at }] },
 } satisfies W.WebEventPayloadMap;
@@ -341,6 +341,19 @@ export const FIXTURES = [
   }),
   fixture("browser-extension-package-missing", "ApiBrowserExtensionPackage", { id: "kehghgpcncogfhnhfjcflnclopebgfcj", available: false, version: null, directory: null }),
   fixture("browser-handoff-resolution", "ApiBrowserHandoffResolution", { outcome: "done" }),
+  fixture("browser-thread-detail", "ApiBrowserThreadDetail", {
+    connected: true, sessionOpen: true, platform: "mac", features: ["focus"], group: { title: "mono · Example plans" }, driver: "agent",
+    tabs: [
+      { targetId: "target-example", title: "Example checkout", host: "shop.example", origin: "agent", active: true, userDriving: false },
+      { targetId: "target-shared", title: "Example inbox", host: "mail.example", origin: "user", active: false, userDriving: false },
+    ],
+    handoff: { handoffId: "handoff-example", reason: "Sign in to the example shop, then press Done.", expiresAt: at, targetId: "target-example" },
+  }),
+  fixture("browser-thread-detail-closed", "ApiBrowserThreadDetail", {
+    connected: true, sessionOpen: false, platform: null, features: [], group: { title: "mono · Example plans" }, driver: "idle", tabs: [], handoff: null,
+  }),
+  fixture("browser-tab-request", "ApiBrowserTabRequest", { targetId: "target-example" }),
+  fixture("browser-focus-result", "ApiBrowserFocusResult", { active: true, windowFocused: false }),
   fixture("compaction", "ApiCompaction", { status: "skipped", operationId: "compaction-example", trigger: "manual", reason: "nothing_to_compact" }),
   fixture("event-threads-invalidation", "ApiEvent", { id: "event-invalidate", version: 1, type: "threads.changed", at }),
   fixture("event-thread-removed", "ApiEvent", { id: "event-remove", version: 1, type: "thread.changed", at, threadId: thread.id, payload: { threadId: thread.id, removed: true } }),

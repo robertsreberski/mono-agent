@@ -23,6 +23,7 @@ import { RouteCapabilitiesProvider } from "./components/route-capabilities";
 import { ToolCallRepairProvider } from "./components/tool-call-repair";
 import { canSendInConsole, canUploadInConsole } from "./capabilities";
 import { clusterToolCalls } from "./activity-clustering";
+import { foldBrowserActivity } from "./browser-activity";
 import { hasReadableThoughtContent } from "./components/assistant-ui/Reasoning";
 import { useConsoleStore, useUploadLimits } from "./console-store";
 import { noteComposerAttachments } from "./composer-draft";
@@ -442,9 +443,16 @@ export const convertWebMessage = (
   const ordered = message.role === "assistant" && message.status === "complete" && !hasCronReplyContext
     ? layoutSettledReply(converted)
     : converted;
+  // One shared-browser card per turn, at its first browser call, built from the
+  // store's own calls (their status and structured results).
+  const browserCalls = new Map(message.parts.flatMap((part) => part.type === "tool-call" ? [[part.toolCallId, part] as const] : []));
+  const withBrowser = message.role === "assistant"
+    ? foldBrowserActivity(ordered, browserCalls).map((part) => part.type === "data-browser-activity"
+      ? { type: "data-browser-activity" as const, data: jsonObject(part.data) } : part) as typeof ordered
+    : ordered;
   // Cluster only adjacent calls after laying out the reply; prose and visible
   // ordering barriers must continue to split the activity bands.
-  const content = clusterToolCalls(ordered) as typeof ordered;
+  const content = clusterToolCalls(withBrowser) as typeof ordered;
   const status: ThreadMessageLike["status"] =
     message.status === "running"
       ? { type: "running" }

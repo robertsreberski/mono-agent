@@ -18,6 +18,8 @@ import { asRecord, parseCdpMessage } from "./protocol.js";
 export interface AgentLink {
   send(message: CdpMessage): void;
   close(code: number, reason: string): void;
+  /** This connection drove a tab (the relay tracks, per capability, which tab its own agent is on). */
+  drove?(targetId: string): void;
 }
 
 export interface ExtensionPort {
@@ -78,6 +80,10 @@ export interface SharedBrowserTab {
   /** Shared by the user and not yet selected by the agent. */
   readonly shared: boolean;
   readonly userDriving: boolean;
+  /** Who brought the tab into the group: an agent (opened it, or its popup) or the user (shared it). */
+  readonly origin: TabOrigin;
+  /** The tab an agent worked on most recently: where its next command lands. */
+  readonly active: boolean;
 }
 
 export interface ConversationSessionStatus {
@@ -110,6 +116,8 @@ const METHOD_NOT_FOUND = -32601;
 const MAX_PENDING = 1_024;
 const MAX_BUFFERED = 256;
 const MAX_AGENTS = 8;
+/** How long a tab listing waits for the extension before answering with what the relay knows. */
+const DESCRIBE_TIMEOUT_MS = 3_000;
 
 /** Browser-wide state an agent must never change through a tab (Playwright's `cdpPolicy` plus the clear-data family). */
 const BROWSER_STATE_METHODS = new Set([
@@ -142,17 +150,19 @@ export class ConversationSession {
   private readonly buffered: Array<{ agent: AgentConnection; message: CdpMessage }> = [];
   private readonly takeovers = new Map<string, number>();
   private readonly heldAttachments: Array<Record<string, unknown>> = [];
-  private readonly createdTargets = new Set<string>();
+  /** Tabs an agent opened (`Target.createTarget`), with the connection that opened them. */
+  private readonly createdTargets = new Map<string, AgentConnection | undefined>();
   private pendingCreates = 0;
   private nextId = 1;
   private driveSequence = 0;
   private extension: ExtensionPort | undefined;
   private state: "closed" | "opening" | "open" = "closed";
   private openTimer: ReturnType<typeof setTimeout> | undefined;
-  private reconnectHint: string | undefined;
   private lastAgentActivity = -Infinity;
   private activityTimer: ReturnType<typeof setTimeout> | undefined;
   private takeoverTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Bumped whenever the extension side is reset, so a late answer can be recognised as stale. */
+  private epochCounter = 0;
 
   constructor(options: ConversationSessionOptions) {
     this.options = options;
@@ -162,10 +172,13 @@ export class ConversationSession {
 
   get agentCount(): number { return this.agents.size; }
   get isOpen(): boolean { return this.state === "open"; }
+  /** Changes when the extension connection or this session's tabs are reset. */
+  get epoch(): number { return this.epochCounter; }
 
   /** Extension available: open the session now when agents are waiting, otherwise on first use. */
   attachExtension(port: ExtensionPort): void {
     this.extension = port;
+    this.epochCounter += 1;
     this.state = "closed";
     if (this.agents.size > 0) this.open();
   }
@@ -177,12 +190,15 @@ export class ConversationSession {
     this.options.onChange();
   }
 
-  addAgent(link: AgentLink): AgentHandle {
+  addAgent(link: AgentLink, previousTarget?: string): AgentHandle {
     if (this.agents.size >= MAX_AGENTS) {
       link.close(1013, "Too many shared Chrome connections for this conversation.");
       return { receive: () => undefined, close: () => undefined, closed: true };
     }
     const agent: AgentConnection = { link, discover: false, announced: new Set(), rediscover: false, closed: false };
+    // A replacement may connect before the old socket closes. Restore only
+    // this capability's tab, even if several clients rediscover at once.
+    if (previousTarget !== undefined && this.targets.has(previousTarget)) agent.lastTarget = previousTarget;
     this.agents.add(agent);
     if (this.extension !== undefined && this.state === "closed") this.open();
     this.options.onChange();
@@ -233,20 +249,89 @@ export class ConversationSession {
     return this.targets.has(targetId);
   }
 
-  /** The group's tabs as they are now (refreshed from the extension when the session is open). */
-  describeTabs(): Promise<SharedBrowserTab[]> {
-    const snapshot = (): SharedBrowserTab[] => [...this.targets.values()].map((target) => ({
+  /** The tab an agent drove most recently, if any tab was driven since the session opened. */
+  activeTargetId(): string | undefined {
+    let latest: Target | undefined;
+    for (const target of this.targets.values()) {
+      if (target.drivenAt > 0 && (latest === undefined || target.drivenAt > latest.drivenAt)) latest = target;
+    }
+    return latest?.targetId;
+  }
+
+  /** The group's tabs as the relay knows them now, without asking the extension anything. */
+  tabSnapshot(): SharedBrowserTab[] {
+    const active = this.activeTargetId();
+    return [...this.targets.values()].map((target) => ({
       targetId: target.targetId,
       title: typeof target.info.title === "string" ? target.info.title : "",
       url: typeof target.info.url === "string" ? target.info.url : "",
       shared: target.origin === "user" && !target.selected,
       userDriving: this.userDriving(target.targetId),
+      origin: target.origin,
+      active: target.targetId === active,
     }));
-    if (this.state !== "open" || this.extension === undefined) return Promise.resolve(snapshot());
-    return new Promise((resolve) => this.refreshTargets(() => resolve(snapshot())));
   }
 
-  fromExtension(frame: Exclude<ExtensionFrame, { type: "hello" } | { type: "ping" } | { type: "handoff.resolve" }>): void {
+  /**
+   * The group's tabs as they are now: refreshed from the extension when the
+   * session is open (`Target.getTargetInfo` is answered from `chrome.tabs`,
+   * without attaching a debugger). A closed session is never opened for this.
+   */
+  describeTabs(timeoutMs = DESCRIBE_TIMEOUT_MS): Promise<SharedBrowserTab[]> {
+    if (this.state !== "open" || this.extension === undefined) return Promise.resolve(this.tabSnapshot());
+    // An extension that stops answering never holds a reader: after the
+    // bound, the tabs are reported as the relay last knew them.
+    return new Promise((resolve) => {
+      let finished = false;
+      let ids: readonly number[] = [];
+      const finish = (): void => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        for (const id of ids) this.pending.delete(id);
+        resolve(this.tabSnapshot());
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      timer.unref?.();
+      ids = this.refreshTargets(finish);
+    });
+  }
+
+  /**
+   * A JPEG of exactly one tab, taken on that tab's own debugger session
+   * (`Page.captureScreenshot`): never another tab, and never by activating or
+   * focusing anything. Fails rather than opening a closed session.
+   */
+  captureScreenshot(targetId: string, timeoutMs: number): Promise<{ readonly data: string; readonly epoch: number }> {
+    const target = this.targets.get(targetId);
+    if (this.state !== "open" || this.extension === undefined || target === undefined) {
+      return Promise.reject(Object.assign(new Error("That tab is no longer in this conversation's group."), { code: "browser_tab_gone" }));
+    }
+    const epoch = this.epochCounter;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const id = this.ownCommand("Page.captureScreenshot", { format: "jpeg", quality: 70, captureBeyondViewport: false }, (message) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const data = message.result?.data;
+        if (message.error !== undefined || typeof data !== "string") {
+          reject(Object.assign(new Error("Chrome could not capture that tab."), { code: this.epochCounter === epoch ? "capture_failed" : "browser_tab_gone" }));
+          return;
+        }
+        resolve({ data, epoch });
+      }, target.sessionId);
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.pending.delete(id);
+        reject(Object.assign(new Error("Chrome did not render the tab in time."), { code: "capture_timeout" }));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+  }
+
+  fromExtension(frame: Exclude<ExtensionFrame, { type: "hello" } | { type: "ping" } | { type: "handoff.resolve" } | { type: "focus.result" }>): void {
     switch (frame.type) {
       case "session.opened":
         if (this.state !== "opening") return;
@@ -329,6 +414,7 @@ export class ConversationSession {
   private resetExtensionState(reason: string): void {
     this.clearOpenTimer();
     this.state = "closed";
+    this.epochCounter += 1;
     const pending = [...this.pending.values()];
     this.pending.clear();
     for (const command of pending) {
@@ -353,10 +439,11 @@ export class ConversationSession {
     for (const command of pending) command.own?.({ error: { code: ERROR_CODE, message: reason } });
   }
 
-  private ownCommand(method: string, params: Record<string, unknown>, done: (message: CdpMessage) => void, sessionId?: string): void {
+  private ownCommand(method: string, params: Record<string, unknown>, done: (message: CdpMessage) => void, sessionId?: string): number {
     const id = this.nextId++;
     this.pending.set(id, { agent: undefined, agentId: id, method, own: done, ...sessionOf(sessionId) });
     this.extension?.send({ type: "cdp", session: this.threadId, message: { id, method, params, ...sessionOf(sessionId) } });
+    return id;
   }
 
   /**
@@ -364,21 +451,19 @@ export class ConversationSession {
    * show each tab as it was when attached. Ask every tab for its current info
    * (allowed on a tab session) before answering.
    */
-  private refreshTargets(done: () => void): void {
+  private refreshTargets(done: () => void): number[] {
     const targets = [...this.targets.values()];
     let remaining = targets.length;
     if (remaining === 0) {
       done();
-      return;
+      return [];
     }
-    for (const target of targets) {
-      this.ownCommand("Target.getTargetInfo", {}, (message) => {
-        const info = targetInfoOf(message.result?.targetInfo);
-        if (info !== undefined && info.targetId === target.targetId) target.info = { ...target.info, ...info };
-        remaining -= 1;
-        if (remaining === 0) done();
-      }, target.sessionId);
-    }
+    return targets.map((target) => this.ownCommand("Target.getTargetInfo", {}, (message) => {
+      const info = targetInfoOf(message.result?.targetInfo);
+      if (info !== undefined && info.targetId === target.targetId) target.info = { ...target.info, ...info };
+      remaining -= 1;
+      if (remaining === 0) done();
+    }, target.sessionId));
   }
 
   private fromExtensionCdp(message: CdpMessage): void {
@@ -462,7 +547,7 @@ export class ConversationSession {
   private settleCreate(message: CdpMessage, creator: AgentConnection | undefined): void {
     this.pendingCreates = Math.max(0, this.pendingCreates - 1);
     const created = message.result?.targetId;
-    if (typeof created === "string") this.createdTargets.add(created);
+    if (typeof created === "string") this.createdTargets.set(created, creator);
     if (this.pendingCreates === 0) {
       for (const params of this.heldAttachments.splice(0)) {
         const info = targetInfoOf(params.targetInfo);
@@ -477,8 +562,11 @@ export class ConversationSession {
     const sessionId = params.sessionId as string;
     const existing = this.targets.get(info.targetId);
     const opener = info.openerId === undefined ? undefined : this.targets.get(info.openerId);
+    const created = this.createdTargets.has(info.targetId);
+    const creator = this.createdTargets.get(info.targetId);
+    this.createdTargets.delete(info.targetId);
     const origin: TabOrigin = existing?.origin
-      ?? (this.createdTargets.delete(info.targetId) ? "agent"
+      ?? (created ? "agent"
         : opener !== undefined ? (opener.origin === "agent" || opener.selected ? "agent" : "user")
           : params.tabOrigin === "agent" ? "agent" : "user");
     const target: Target = { targetId: info.targetId, sessionId, info, origin, selected: existing?.selected ?? false, drivenAt: existing?.drivenAt ?? 0 };
@@ -486,15 +574,21 @@ export class ConversationSession {
     this.sessionTargets.set(sessionId, info.targetId);
     for (const agent of this.agents) {
       if (!agent.discover || agent.announced.has(info.targetId)) continue;
-      if (origin === "agent") {
+      // agent-browser adopts every announced page as its active tab. So a tab
+      // is announced at once only to the connection it belongs to: the one
+      // that opened it, or for a popup the one on the page that opened it.
+      // Another client of the conversation (the turn's commands beside the
+      // Browser tool) must not be moved onto it; like a tab the user shared,
+      // it waits for that client's next connection, listed after its own tabs
+      // (see targetsFor).
+      const belongs = origin === "agent" && (created ? creator === undefined || creator === agent
+        : opener === undefined || agent.lastTarget === undefined || agent.lastTarget === opener.targetId);
+      if (belongs) {
         agent.announced.add(info.targetId);
         agent.link.send({ method: "Target.targetCreated", params: { targetInfo: { ...info, attached: false } } });
         // agent-browser adopts an announced page (a popup) as its active tab.
         if (opener !== undefined) this.drove(agent, info.targetId, false);
       } else {
-        // agent-browser adopts every announced page as its active tab. A tab
-        // the user shared waits for the agent's next connection, where it is
-        // listed after the agent's own tabs (see targetsFor).
         agent.rediscover = true;
       }
     }
@@ -580,9 +674,6 @@ export class ConversationSession {
         // refusal makes it reconnect and list targets again, at a point where
         // no command is half done.
         if (agent.rediscover) {
-          // Set now, not on close: the replacement connection can list targets
-          // before this socket's close reaches the relay.
-          if (agent.lastTarget !== undefined) this.reconnectHint = agent.lastTarget;
           fail(SHARED_CHROME_TABS_CHANGED);
           return;
         }
@@ -592,7 +683,7 @@ export class ConversationSession {
         agent.discover = params.discover === true;
         reply({});
         if (agent.discover) {
-          for (const target of this.targetsFor(agent, false)) {
+          for (const target of this.targetsFor(agent)) {
             agent.announced.add(target.targetId);
             agent.link.send({ method: "Target.targetCreated", params: { targetInfo: { ...target.info, attached: false } } });
           }
@@ -606,7 +697,7 @@ export class ConversationSession {
             fail(this.extension === undefined ? SHARED_CHROME_DISCONNECTED : "Shared Chrome closed this conversation's tab group.");
             return;
           }
-          const visible = this.targetsFor(agent, true);
+          const visible = this.targetsFor(agent);
           for (const target of visible) agent.announced.add(target.targetId);
           reply({ targetInfos: visible.map((target) => ({ ...target.info, attached: false })) });
         });
@@ -680,7 +771,7 @@ export class ConversationSession {
    * user shared. With no tab of its own, nothing is listed: the agent opens
    * one, and a later reconnect lists the shared tabs behind it.
    */
-  private targetsFor(agent: AgentConnection, consumeHint: boolean): Target[] {
+  private targetsFor(agent: AgentConnection): Target[] {
     const all = [...this.targets.values()];
     const own = all.filter((target) => target.origin === "agent" || target.selected);
     const shared = all.filter((target) => !own.includes(target));
@@ -689,8 +780,7 @@ export class ConversationSession {
       if (shared.length > 0) agent.rediscover = true;
       return [];
     }
-    const hinted = this.reconnectHint === undefined ? undefined : own.find((target) => target.targetId === this.reconnectHint);
-    if (consumeHint) this.reconnectHint = undefined;
+    const hinted = own.find((target) => target.targetId === agent.lastTarget);
     const first = hinted ?? own.reduce((latest, target) => target.drivenAt > latest.drivenAt ? target : latest, own[0]!);
     return [first, ...own.filter((target) => target !== first), ...shared];
   }
@@ -699,6 +789,7 @@ export class ConversationSession {
     const target = this.targets.get(targetId);
     if (target === undefined) return;
     agent.lastTarget = targetId;
+    agent.link.drove?.(targetId);
     target.drivenAt = ++this.driveSequence;
     if (explicit) target.selected = true;
   }

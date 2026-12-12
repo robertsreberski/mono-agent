@@ -232,11 +232,15 @@ export async function startWebNotificationIngress(
     try {
       if (browserRelay === undefined) throw new WebConsoleError("shared_browser_unavailable", "Shared Chrome is not available in this console.", 404);
       const body = asRecord(req.body);
-      if (body === undefined || Object.keys(body).some((key) => !["sourceId", "threadId", "turnId"].includes(key))
-        || [body.sourceId, body.threadId, body.turnId].some((item) => typeof item !== "string" || item.length === 0 || item.length > 128)) {
+      if (body === undefined || Object.keys(body).some((key) => !["sourceId", "threadId", "turnId", "client"].includes(key))
+        || [body.sourceId, body.threadId, body.turnId].some((item) => typeof item !== "string" || item.length === 0 || item.length > 128)
+        || (body.client !== undefined && body.client !== "commands" && body.client !== "tool")) {
         throw new WebConsoleError("invalid_shared_browser", "Invalid turn scope.", 400);
       }
-      const result = browserRelay.mint({ sourceId: body.sourceId as string, threadId: body.threadId as string, turnId: body.turnId as string });
+      const result = browserRelay.mint(
+        { sourceId: body.sourceId as string, threadId: body.threadId as string, turnId: body.turnId as string },
+        body.client === "tool" ? "tool" : "commands",
+      );
       if (result.status === "unavailable") {
         res.json(result);
         return;

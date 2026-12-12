@@ -4995,7 +4995,11 @@
           "extension": {
             "version": "0.1.0",
             "protocol": 1,
-            "connectedAt": "2030-01-02T12:00:00.000Z"
+            "connectedAt": "2030-01-02T12:00:00.000Z",
+            "platform": "mac",
+            "features": [
+              "focus"
+            ]
           },
           "groups": [
             {
@@ -5016,7 +5020,7 @@
           ]
         }
       },
-      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\"},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
+      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\",\"platform\":\"mac\",\"features\":[\"focus\"]},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
     },
     {
       "name": "event-agent-pin",
@@ -5086,7 +5090,11 @@
         "extension": {
           "version": "0.1.0",
           "protocol": 1,
-          "connectedAt": "2030-01-02T12:00:00.000Z"
+          "connectedAt": "2030-01-02T12:00:00.000Z",
+          "platform": "mac",
+          "features": [
+            "focus"
+          ]
         },
         "groups": [
           {
@@ -5142,6 +5150,77 @@
       "type": "ApiBrowserHandoffResolution",
       "value": {
         "outcome": "done"
+      }
+    },
+    {
+      "name": "browser-thread-detail",
+      "type": "ApiBrowserThreadDetail",
+      "value": {
+        "connected": true,
+        "sessionOpen": true,
+        "platform": "mac",
+        "features": [
+          "focus"
+        ],
+        "group": {
+          "title": "mono · Example plans"
+        },
+        "driver": "agent",
+        "tabs": [
+          {
+            "targetId": "target-example",
+            "title": "Example checkout",
+            "host": "shop.example",
+            "origin": "agent",
+            "active": true,
+            "userDriving": false
+          },
+          {
+            "targetId": "target-shared",
+            "title": "Example inbox",
+            "host": "mail.example",
+            "origin": "user",
+            "active": false,
+            "userDriving": false
+          }
+        ],
+        "handoff": {
+          "handoffId": "handoff-example",
+          "reason": "Sign in to the example shop, then press Done.",
+          "expiresAt": "2030-01-02T12:00:00.000Z",
+          "targetId": "target-example"
+        }
+      }
+    },
+    {
+      "name": "browser-thread-detail-closed",
+      "type": "ApiBrowserThreadDetail",
+      "value": {
+        "connected": true,
+        "sessionOpen": false,
+        "platform": null,
+        "features": [],
+        "group": {
+          "title": "mono · Example plans"
+        },
+        "driver": "idle",
+        "tabs": [],
+        "handoff": null
+      }
+    },
+    {
+      "name": "browser-tab-request",
+      "type": "ApiBrowserTabRequest",
+      "value": {
+        "targetId": "target-example"
+      }
+    },
+    {
+      "name": "browser-focus-result",
+      "type": "ApiBrowserFocusResult",
+      "value": {
+        "active": true,
+        "windowFocused": false
       }
     },
     {

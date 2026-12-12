@@ -4719,7 +4719,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7799-7831-src_api-contract.ts-7773-7832-src_api-contract.ts-7758-7832-src_api-contract.ts-7756-7834-src_api-contract.ts-7724-7835-src_api-contract.ts-495-11219-src_api-contract.ts-0-11220%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7799-7831-src_api-contract.ts-7773-7832-src_api-contract.ts-7758-7832-src_api-contract.ts-7756-7834-src_api-contract.ts-7724-7835-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397%3E"
         }
       },
       "required": [
@@ -4751,11 +4751,20 @@
     "ApiBrowserExtensionPackage": {
       "$ref": "#/definitions/WebBrowserExtensionPackage"
     },
+    "ApiBrowserFocusResult": {
+      "$ref": "#/definitions/WebBrowserFocusResult"
+    },
     "ApiBrowserHandoffResolution": {
       "$ref": "#/definitions/WebBrowserHandoffResolution"
     },
     "ApiBrowserStatus": {
       "$ref": "#/definitions/WebBrowserStatus"
+    },
+    "ApiBrowserTabRequest": {
+      "$ref": "#/definitions/WebBrowserTabRequest"
+    },
+    "ApiBrowserThreadDetail": {
+      "$ref": "#/definitions/WebBrowserThreadDetail"
     },
     "ApiCancel": {
       "type": "object",
@@ -4900,7 +4909,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6077-6107-src_api-contract.ts-6052-6108-src_api-contract.ts-6020-6109-src_api-contract.ts-495-11219-src_api-contract.ts-0-11220%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6077-6107-src_api-contract.ts-6052-6108-src_api-contract.ts-6020-6109-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -4924,7 +4933,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-5981-6018-src_api-contract.ts-5956-6019-src_api-contract.ts-5927-6020-src_api-contract.ts-495-11219-src_api-contract.ts-0-11220%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-5981-6018-src_api-contract.ts-5956-6019-src_api-contract.ts-5927-6020-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5244,7 +5253,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7991-8020-src_api-contract.ts-7965-8021-src_api-contract.ts-7950-8021-src_api-contract.ts-7948-8023-src_api-contract.ts-7920-8024-src_api-contract.ts-495-11219-src_api-contract.ts-0-11220%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7991-8020-src_api-contract.ts-7965-8021-src_api-contract.ts-7950-8021-src_api-contract.ts-7948-8023-src_api-contract.ts-7920-8024-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397%3E"
         }
       },
       "required": [
@@ -5810,7 +5819,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7287-7331-src_api-contract.ts-7261-7332-src_api-contract.ts-7246-7332-src_api-contract.ts-7244-7334-src_api-contract.ts-7220-7335-src_api-contract.ts-495-11219-src_api-contract.ts-0-11220%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7287-7331-src_api-contract.ts-7261-7332-src_api-contract.ts-7246-7332-src_api-contract.ts-7244-7334-src_api-contract.ts-7220-7335-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397%3E"
         }
       },
       "required": [
@@ -7086,7 +7095,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7287-7331-src_api-contract.ts-7261-7332-src_api-contract.ts-7246-7332-src_api-contract.ts-7244-7334-src_api-contract.ts-7220-7335-src_api-contract.ts-495-11219-src_api-contract.ts-0-11220>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7287-7331-src_api-contract.ts-7261-7332-src_api-contract.ts-7246-7332-src_api-contract.ts-7244-7334-src_api-contract.ts-7220-7335-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397>": {
       "anyOf": [
         {
           "type": "object",
@@ -7241,7 +7250,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7799-7831-src_api-contract.ts-7773-7832-src_api-contract.ts-7758-7832-src_api-contract.ts-7756-7834-src_api-contract.ts-7724-7835-src_api-contract.ts-495-11219-src_api-contract.ts-0-11220>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7799-7831-src_api-contract.ts-7773-7832-src_api-contract.ts-7758-7832-src_api-contract.ts-7756-7834-src_api-contract.ts-7724-7835-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7289,7 +7298,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7991-8020-src_api-contract.ts-7965-8021-src_api-contract.ts-7950-8021-src_api-contract.ts-7948-8023-src_api-contract.ts-7920-8024-src_api-contract.ts-495-11219-src_api-contract.ts-0-11220>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7991-8020-src_api-contract.ts-7965-8021-src_api-contract.ts-7950-8021-src_api-contract.ts-7948-8023-src_api-contract.ts-7920-8024-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397>": {
       "type": "object",
       "properties": {
         "type": {
@@ -12653,6 +12662,23 @@
       "additionalProperties": false,
       "description": "`GET /api/v1/browser/extension-package`: the unpacked \"mono-agent for Chrome\" build this console serves for installing (Settings → Console → Chrome extension). The download is `GET /api/v1/browser/extension-package/download`."
     },
+    "WebBrowserFocusResult": {
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "windowFocused": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "active",
+        "windowFocused"
+      ],
+      "additionalProperties": false,
+      "description": "What Chrome reported right after the console asked it to show a tab."
+    },
     "WebBrowserGroupStatus": {
       "type": "object",
       "properties": {
@@ -12717,6 +12743,30 @@
       "additionalProperties": false,
       "description": "An agent's open request for the user to act in shared Chrome (BrowserHandoff)."
     },
+    "WebBrowserHandoffDetail": {
+      "type": "object",
+      "properties": {
+        "handoffId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "handoffId",
+        "reason",
+        "expiresAt"
+      ],
+      "additionalProperties": false,
+      "description": "The waiting handoff of one conversation, as its detail shows it."
+    },
     "WebBrowserHandoffResolution": {
       "type": "object",
       "properties": {
@@ -12733,6 +12783,16 @@
       ],
       "additionalProperties": false,
       "description": "The console's answer to a pending handoff."
+    },
+    "WebBrowserPlatform": {
+      "type": "string",
+      "enum": [
+        "mac",
+        "win",
+        "linux",
+        "cros"
+      ],
+      "description": "The operating system the connected Chrome runs on."
     },
     "WebBrowserStatus": {
       "type": "object",
@@ -12753,6 +12813,17 @@
                 },
                 "connectedAt": {
                   "type": "string"
+                },
+                "platform": {
+                  "$ref": "#/definitions/WebBrowserPlatform",
+                  "description": "Absent when the extension did not say (an older build)."
+                },
+                "features": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Optional abilities the extension announced, such as `focus`."
                 }
               },
               "required": [
@@ -12789,6 +12860,134 @@
       ],
       "additionalProperties": false,
       "description": "Shared Chrome (\"mono-agent for Chrome\") as seen by the console's browser relay."
+    },
+    "WebBrowserTab": {
+      "type": "object",
+      "properties": {
+        "targetId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string",
+          "description": "Host name only, never a path or query. Empty for pages without one."
+        },
+        "origin": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "user"
+          ],
+          "description": "`agent` for tabs an agent opened, `user` for tabs the user shared into the group."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "The tab an agent worked on most recently."
+        },
+        "userDriving": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "targetId",
+        "title",
+        "host",
+        "origin",
+        "active",
+        "userDriving"
+      ],
+      "additionalProperties": false,
+      "description": "One tab of a conversation's group, as the owner's console shows it."
+    },
+    "WebBrowserTabRequest": {
+      "type": "object",
+      "properties": {
+        "targetId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "targetId"
+      ],
+      "additionalProperties": false,
+      "description": "`POST /api/v1/browser/threads/:threadId/focus` body; the answer is  {@link  WebBrowserFocusResult } . `POST …/screenshot` takes the same body and answers with an `image/jpeg` that is never stored."
+    },
+    "WebBrowserThreadDetail": {
+      "type": "object",
+      "properties": {
+        "connected": {
+          "type": "boolean"
+        },
+        "sessionOpen": {
+          "type": "boolean"
+        },
+        "platform": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebBrowserPlatform"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "group": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "additionalProperties": false
+        },
+        "tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WebBrowserTab"
+          }
+        },
+        "driver": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "user",
+            "idle"
+          ]
+        },
+        "handoff": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebBrowserHandoffDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "connected",
+        "sessionOpen",
+        "platform",
+        "features",
+        "group",
+        "tabs",
+        "driver",
+        "handoff"
+      ],
+      "additionalProperties": false,
+      "description": "`POST /api/v1/browser/threads/:threadId`: one conversation's group now. Reading it never opens a session or attaches a debugger; `sessionOpen` false means the relay has no tab list for it (no agent used it since Chrome connected)."
     },
     "WebCancelOrigin": {
       "type": "string",
@@ -13224,7 +13423,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-5981-6018-src_api-contract.ts-5956-6019-src_api-contract.ts-5927-6020-src_api-contract.ts-495-11219-src_api-contract.ts-0-11220>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-5981-6018-src_api-contract.ts-5956-6019-src_api-contract.ts-5927-6020-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397>": {
       "anyOf": [
         {
           "type": "object",
@@ -13275,7 +13474,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6077-6107-src_api-contract.ts-6052-6108-src_api-contract.ts-6020-6109-src_api-contract.ts-495-11219-src_api-contract.ts-0-11220>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6077-6107-src_api-contract.ts-6052-6108-src_api-contract.ts-6020-6109-src_api-contract.ts-495-11396-src_api-contract.ts-0-11397>": {
       "anyOf": [
         {
           "type": "object",

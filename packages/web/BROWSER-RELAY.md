@@ -39,7 +39,7 @@ Extension to relay:
 
 | Frame | Meaning |
 | --- | --- |
-| `{ type: "hello", protocol: 1, extension: { version } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. |
+| `{ type: "hello", protocol: 1, extension: { version, platform?, features? } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. `platform` is `chrome.runtime.getPlatformInfo().os` when it is `mac`, `win`, `linux` or `cros` (the console shows "Chrome on Mac"); `features` lists optional abilities (`focus`). Unknown platforms and features are ignored. |
 | `{ type: "ping" }` | Keep-alive; answered with `pong`. |
 | `{ type: "session.opened", session }` | Answer to `session.open`: the session accepts CDP. |
 | `{ type: "session.error", session, error: { message } }` | The session cannot be hosted. Waiting agent commands fail with the message. |
@@ -47,6 +47,7 @@ Extension to relay:
 | `{ type: "cdp", session, message }` | A CDP response or event for that session. |
 | `{ type: "takeover", session, targetId, active }` | The user is driving the tab (`active: true`, repeated while input continues) or handed it back (`active: false`). |
 | `{ type: "handoff.resolve", session, handoffId, outcome }` | The user answered a `handoff` banner: `outcome` is `done` or `cancelled`. |
+| `{ type: "focus.result", session, requestId, ok, active?, windowFocused?, error? }` | Answer to `focus` (feature `focus`): `ok` when the tab is in the session's group and was activated; `active` and `windowFocused` are what Chrome reports right after. `error.code` is `tab_not_found` or `focus_failed`. |
 
 Relay to extension:
 
@@ -60,6 +61,7 @@ Relay to extension:
 | `{ type: "handoff", session, handoffId, reason, targetId?, expiresAt }` | An agent needs the user (BrowserHandoff): show a banner with `reason` and Done / Cancel, on `targetId` when given (activate that tab), until `expiresAt`. Re-sent for every waiting request when the extension reconnects. |
 | `{ type: "handoff.ended", session, handoffId, outcome }` | Remove the banner: answered here or in the console (`done`, `cancelled`), `timeout`, or `ended` (its turn ended or the agent stopped waiting). |
 | `{ type: "session.ended", session, reason }` | The conversation was archived or deleted (`reason`): grey its group, keep the tabs, release their debuggers and forget the group (D2). Sent once per conversation; one that ended while the extension was away is reported on its next connection. |
+| `{ type: "focus", session, requestId, targetId }` | Sent only to an extension that announced `focus`: the user asked the console to show exactly this tab. Activate it and focus its window if it is in the session's group now; answer with `focus.result`. |
 | `{ type: "error", error: { code, message } }` | Sent before the relay closes the socket for a protocol violation. |
 
 `session` is the console thread id (1 to 128 characters of `A-Z a-z 0-9 . _ : -`).
@@ -94,7 +96,10 @@ contains only the conversation's tab group, with flat sessions.
 
 - Owner discovery mints a capability with `POST /internal/v1/browser/turns`
   on the loopback ingress, authorized by the ingress token, with body
-  `{ sourceId, threadId, turnId }`. Only a live turn the owner typed into an
+  `{ sourceId, threadId, turnId, client? }`. `client` is `commands` (the
+  default: the turn's Bash/Exec `agent-browser`) or `tool` (the typed
+  `Browser` tool); each client of a turn gets its own capability, so neither
+  sees the other's tab as its own. Only a live turn the owner typed into an
   ordinary web conversation is eligible (D10): the console marks those turns
   with `metadata.web.sharedBrowser: { schema: 1 }`, and only once the extension
   has connected since the console started. Cron and webhook threads, scheduled
@@ -115,8 +120,13 @@ contains only the conversation's tab group, with flat sessions.
 - The agent's tools call two more ingress routes with the capability as bearer
   (never the ingress token):
   - `POST /internal/v1/browser/status` returns
-    `{ connected, group: { title }, tabs: [{ targetId, title, url, shared, userDriving }], driver, handoff }`.
-    `shared` means the user shared the tab and the agent has not selected it.
+    `{ connected, platform, group: { title }, tabs: [{ targetId, title, url, shared, userDriving, origin, active }], driver, handoff }`.
+    `shared` means the user shared the tab and the agent has not selected it;
+    `origin` is `agent` or `user`; `active` marks the tab this capability's
+    own connections drove most recently (where its next command lands), never
+    a tab another client of the conversation drove, and no tab before it has
+    driven one. The listing waits at most 3 s for the extension, then answers
+    with the tabs as the relay last knew them.
   - `POST /internal/v1/browser/handoff` with `{ reason, targetId? }` blocks
     until the user answers and returns `{ outcome }`: `done` or `cancelled`,
     `timeout` after 10 minutes, or `ended` when the turn ends or the caller
@@ -212,6 +222,36 @@ relies on:
 The console serves the build at `GET /api/v1/browser/extension-package`
 (description) and `GET /api/v1/browser/extension-package/download` (zip).
 
+## The owner's console view of one group
+
+Three routes on the public console port, each a POST with the exact Origin
+(tab titles are private and a GET carries no Origin to check), for an
+existing, unarchived, ordinary web conversation (404 otherwise). Answers carry
+`Cache-Control: no-store`; nothing is stored, logged or broadcast.
+
+- `POST /api/v1/browser/threads/:threadId` with `{}`: the group now, as
+  `{ connected, sessionOpen, platform, features, group: { title }, tabs: [{ targetId, title, host, origin, active, userDriving }], driver, handoff }`.
+  `host` is the host name only, never a path or query. Reading it never opens
+  a session, attaches a debugger or touches another conversation; while the
+  relay has no open session for the conversation (no agent used it since
+  Chrome connected), `sessionOpen` is false and `tabs` is empty.
+- `POST /api/v1/browser/threads/:threadId/focus` with `{ targetId }`: bring
+  exactly that tab of the group to the front (feature `focus`; 409
+  `browser_extension_outdated` without it). Answers
+  `{ active, windowFocused }` as Chrome reports them; 404
+  `browser_tab_gone` when the tab left the group.
+- `POST /api/v1/browser/threads/:threadId/screenshot` with `{ targetId }`: an
+  `image/jpeg` of exactly that tab, taken now with `Page.captureScreenshot` on
+  that tab's own debugger session. Nothing is focused or activated to take it;
+  a background tab or a minimized window may not render in time (504
+  `browser_capture_timeout`). One capture at a time per conversation, at most
+  one every 2 s (429), at most 8 MiB. An answer from an extension that
+  reconnected, or for a tab that left the group meanwhile, is discarded (404).
+  The extension itself asks Chrome whether the tab is in the conversation's
+  group when the capture command arrives and again before it sends the image,
+  so a tab dragged out is never captured on the strength of a late tab event.
+  Needs an open session (409 `browser_session_closed`).
+
 ## Status
 
 `GET /api/v1/browser/status` and the `browser.changed` event on
@@ -220,13 +260,13 @@ The console serves the build at `GET /api/v1/browser/extension-package`
 ```json
 {
   "connected": true,
-  "extension": { "version": "0.1.0", "protocol": 1, "connectedAt": "2030-01-02T12:00:00.000Z" },
+  "extension": { "version": "0.1.0", "protocol": 1, "connectedAt": "2030-01-02T12:00:00.000Z", "platform": "mac", "features": ["focus"] },
   "groups": [{ "threadId": "thread-example", "tabCount": 2, "sharedTabCount": 1, "agentConnected": true, "driver": "agent" }],
   "handoffs": [{ "handoffId": "handoff-example", "threadId": "thread-example", "reason": "Sign in to the example site, then press Done.", "expiresAt": "2030-01-02T12:10:00.000Z" }]
 }
 ```
 
-The console shows this as a chip in the conversation header: off, on, agent
+The status carries no tab titles or addresses. The console shows it as a chip in the conversation header: off, on, agent
 driving, you driving, or "Chrome needs you" with Done and Cancel. It shows no
 chip until the browser has once seen the extension connected, and none on
 cron or webhook conversations.

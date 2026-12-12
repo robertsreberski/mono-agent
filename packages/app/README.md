@@ -1348,8 +1348,22 @@ A turn the owner typed in the web console uses the owner's own Chrome when the
 with `metadata.web.sharedBrowser`. `request-tools/shared-browser.ts` asks the
 console for a capability bound to that one turn (`createWebSharedBrowserClient`).
 When it is granted, `Bash` and `Exec` get `AGENT_BROWSER_CDP` and
-`AGENT_BROWSER_SESSION` (`mono-<thread>`), so an unchanged `agent-browser`
-drives the conversation's tab group with no flags. The model also gets a short
+`AGENT_BROWSER_SESSION` (`mono-<16 hex>`, fresh per turn), so an unchanged
+`agent-browser` drives the conversation's tab group with no flags.
+
+The same server offers the typed `Browser` tool (`request-tools/browser-tool.ts`,
+`browser-actions.ts`, `browser-cli.ts`) where `Bash` or `Exec` is allowed and
+the policy names `Browser` (or allows everything). Each action becomes JSON on
+`agent-browser batch` stdin in a fresh private session (own socket directory,
+empty config, exact environment) run through the turn's sandbox policy and
+engine. Shared Chrome is the default while connected; `browser: "isolated"`
+starts a separate session without the capability, subject to the sandbox
+network policy. Before acting it checks the latest snapshot still describes
+the page and tab, that the user is not driving it, and that a field to fill is
+not a password or one-time code. Each result carries a bounded schema-1
+`structuredContent` (action, readable summary, tab host and title, error code)
+that the console's Browser card reads; typed text never appears in it or in
+errors. Cleanup revokes the capability first, then closes the sessions. The model also gets a short
 `<shared_chrome>` note:
 
 - shared tabs appear in `tab list` and need `tab <id>`;

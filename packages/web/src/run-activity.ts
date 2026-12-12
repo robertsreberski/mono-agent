@@ -2,6 +2,7 @@ import { hasUpkeepTelemetry, messageUsageRollup } from "./message-cost.js";
 import { costAmount, knownCostAmount } from "./cost-wire.js";
 import { toolNameLeaf } from "@mono-agent/contracts";
 
+import { sharedBrowserToolKind } from "./browser-tools.js";
 import type { WebMessagePart, WebRunActivity } from "./contracts.js";
 
 /**
@@ -63,7 +64,8 @@ export const runActivityFromParts = (parts: readonly WebMessagePart[]): WebRunAc
   for (const part of parts) {
     if (part.type === "tool-call") {
       toolCallCount += 1;
-      if (part.status === "running" && isAskUserToolName(part.toolName)) asking = true;
+      // A BrowserHandoff waiting for the user is a question to the user, too.
+      if (part.status === "running" && (isAskUserToolName(part.toolName) || sharedBrowserToolKind(part.toolName) === "BrowserHandoff")) asking = true;
       continue;
     }
     if (part.type === "telemetry") {

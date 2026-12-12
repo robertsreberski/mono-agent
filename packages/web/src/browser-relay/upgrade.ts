@@ -126,7 +126,7 @@ function acceptExtension(relay: BrowserRelay, ws: WebSocket): void {
         fail(CLOSE_PROTOCOL_VERSION, "protocol_unsupported", `This console speaks mono-agent for Chrome protocol ${String(BROWSER_RELAY_PROTOCOL)}; update the extension or the console.`);
         return;
       }
-      handle = relay.attachExtension({ send, close: (code, reason) => ws.close(code, closeReason(reason)) }, frame.extension.version);
+      handle = relay.attachExtension({ send, close: (code, reason) => ws.close(code, closeReason(reason)) }, frame.extension);
       return;
     }
     handle.receive(frame);

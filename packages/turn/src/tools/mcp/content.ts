@@ -59,7 +59,17 @@ function truncateMcpText(text: any, limit: number = MCP_TEXT_RESULT_LIMIT) {
   };
 }
 
-export function compactRawMcpResult(out: any): any {
+/**
+ * The `_meta` key with which an app-owned request-scoped MCP tool asks that
+ * its small structured outcome survive compaction of a large raw result
+ * (page text, an image). Honoured only for private request-scoped servers.
+ */
+const MCP_RETAIN_STRUCTURED_CONTENT_META = "mono-agent/retain-structured-content";
+
+/** A retained structured outcome is a short, bounded record, far below the raw ceiling. */
+const MCP_RETAINED_STRUCTURED_LIMIT = 2_000;
+
+export function compactRawMcpResult(out: any, { retainStructuredContent = false }: { retainStructuredContent?: boolean } = {}): any {
   let text;
   try {
     text = JSON.stringify(out || {});
@@ -71,7 +81,29 @@ export function compactRawMcpResult(out: any): any {
     truncated: true,
     original_length: text.length,
     preview: `${text.slice(0, MCP_RAW_DETAIL_LIMIT)}\n[truncated raw MCP result]`,
+    ...(retainStructuredContent ? retainedStructuredContent(out) : {}),
   };
+}
+
+/** The result's structured outcome alone, when it is a plain record within its own small bound. */
+export function retainedStructuredContent(out: any): { structuredContent?: Record<string, unknown> } {
+  const structured = out?.structuredContent;
+  if (typeof structured !== "object" || structured === null || Array.isArray(structured)) return {};
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(structured);
+  } catch {
+    return {};
+  }
+  if (serialized === undefined || serialized.length > MCP_RETAINED_STRUCTURED_LIMIT) return {};
+  return { structuredContent: JSON.parse(serialized) as Record<string, unknown> };
+}
+
+/** Whether a private request-scoped server's result asked to keep its structured outcome. */
+export function mcpResultRetainsStructuredContent(out: any, privateRequestScoped: boolean): boolean {
+  if (!privateRequestScoped) return false;
+  const meta = out?._meta;
+  return typeof meta === "object" && meta !== null && meta[MCP_RETAIN_STRUCTURED_CONTENT_META] === true;
 }
 
 // MCP servers hand back screenshots at whatever size they captured — the

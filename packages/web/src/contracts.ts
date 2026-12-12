@@ -1299,13 +1299,77 @@ export interface WebBrowserExtensionPackage {
   readonly directory: string | null;
 }
 
+/** The operating system the connected Chrome runs on. */
+export type WebBrowserPlatform = "mac" | "win" | "linux" | "cros";
+
 /** Shared Chrome ("mono-agent for Chrome") as seen by the console's browser relay. */
 export interface WebBrowserStatus {
   readonly connected: boolean;
-  readonly extension: { readonly version: string; readonly protocol: number; readonly connectedAt: string } | null;
+  readonly extension: {
+    readonly version: string;
+    readonly protocol: number;
+    readonly connectedAt: string;
+    /** Absent when the extension did not say (an older build). */
+    readonly platform?: WebBrowserPlatform;
+    /** Optional abilities the extension announced, such as `focus`. */
+    readonly features?: readonly string[];
+  } | null;
   readonly groups: readonly WebBrowserGroupStatus[];
   /** Requests waiting for the user; the console can answer them even while Chrome is away. */
   readonly handoffs: readonly WebBrowserHandoff[];
+}
+
+/** One tab of a conversation's group, as the owner's console shows it. */
+export interface WebBrowserTab {
+  readonly targetId: string;
+  readonly title: string;
+  /** Host name only, never a path or query. Empty for pages without one. */
+  readonly host: string;
+  /** `agent` for tabs an agent opened, `user` for tabs the user shared into the group. */
+  readonly origin: "agent" | "user";
+  /** The tab an agent worked on most recently. */
+  readonly active: boolean;
+  readonly userDriving: boolean;
+}
+
+/**
+ * `POST /api/v1/browser/threads/:threadId`: one conversation's group now.
+ * Reading it never opens a session or attaches a debugger; `sessionOpen`
+ * false means the relay has no tab list for it (no agent used it since Chrome
+ * connected).
+ */
+export interface WebBrowserThreadDetail {
+  readonly connected: boolean;
+  readonly sessionOpen: boolean;
+  readonly platform: WebBrowserPlatform | null;
+  readonly features: readonly string[];
+  readonly group: { readonly title: string };
+  readonly tabs: readonly WebBrowserTab[];
+  readonly driver: "agent" | "user" | "idle";
+  readonly handoff: WebBrowserHandoffDetail | null;
+}
+
+/** The waiting handoff of one conversation, as its detail shows it. */
+export interface WebBrowserHandoffDetail {
+  readonly handoffId: string;
+  readonly reason: string;
+  readonly expiresAt: string;
+  readonly targetId?: string;
+}
+
+/**
+ * `POST /api/v1/browser/threads/:threadId/focus` body; the answer is
+ * {@link WebBrowserFocusResult}. `POST …/screenshot` takes the same body and
+ * answers with an `image/jpeg` that is never stored.
+ */
+export interface WebBrowserTabRequest {
+  readonly targetId: string;
+}
+
+/** What Chrome reported right after the console asked it to show a tab. */
+export interface WebBrowserFocusResult {
+  readonly active: boolean;
+  readonly windowFocused: boolean;
 }
 
 /** The console's answer to a pending handoff. */

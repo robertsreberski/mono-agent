@@ -309,6 +309,8 @@ export interface ChromeExtensionResult {
   readonly takeover: { readonly relayDriver: string; readonly agentPaused: boolean; readonly handedBack: boolean; readonly agentResumed: boolean };
   readonly handoff: readonly string[];
   readonly sharedTab: { readonly origin: string; readonly listedAfterOwn: boolean; readonly activeStayed: boolean };
+  /** The console's group view: hosts only, exact-tab focus, a no-store JPEG of one tab, nothing across conversations. */
+  readonly consoleView: { readonly hostsOnly: boolean; readonly focusedAgentTab: boolean; readonly screenshot: boolean; readonly crossThreadRefused: boolean };
   readonly reattach: { readonly detached: number; readonly commandAfter: boolean; readonly attachedAgain: boolean };
   readonly pick: { readonly attachments: readonly string[]; readonly pageClickSuppressed: boolean; readonly toggleAttachments: number };
   /** The panel's pick feedback: in its own bar, never over the framed console. */
@@ -369,6 +371,8 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
   const browser: BrowserContext = await chromium.launchPersistentContext(join(root, "profile"), {
     // No viewport emulation: pages get the real window's size, which is what the extension's captures show.
     channel: "chromium", headless: true, viewport: null, colorScheme: "light", reducedMotion: "reduce",
+    // A Chromium build other than the one this Playwright pins (CHROME_EXTENSION_E2E_CHROMIUM), when only that one is installed.
+    ...(process.env.CHROME_EXTENSION_E2E_CHROMIUM === undefined ? {} : { executablePath: process.env.CHROME_EXTENSION_E2E_CHROMIUM }),
     args: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`, "--window-size=1280,900", "--force-device-scale-factor=1"],
   });
   const plain = await chromium.launch();
@@ -390,7 +394,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await until("the extension to connect", async () => (await status()).connected);
     const snapshot = async () => await worker.evaluate(() => (globalThis as unknown as { monoAgentHost: { snapshot(): unknown } }).monoAgentHost.snapshot()) as {
       sessions: Array<{ thread: string; groupId: number | null; color: string | null; title: string }>;
-      tabs: Array<{ tabId: number; thread: string; origin: string; attached: boolean }>;
+      tabs: Array<{ tabId: number; thread: string; origin: string; attached: boolean; targetId: string | null }>;
     };
     const overlayFor = async (tabId: number) => await worker.evaluate((id) => (globalThis as unknown as { monoAgentHost: { overlayFor(id: number): unknown } }).monoAgentHost.overlayFor(id), tabId) as {
       driver: string | null; cursor: unknown; handoff: unknown;
@@ -501,6 +505,31 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const listed = ((await agent.run(["tabs"])).data as { tabs?: Array<{ url: string }> } | null)?.tabs ?? [];
     const activeUrl = String(((await agent.run(["url"])).data as { url?: string } | null)?.url);
     const sharedOrigin = (await snapshot()).tabs.find((tab) => tab.thread === turn.threadId && tab.origin === "user")?.origin ?? "missing";
+
+    // 5b. The console's own view of the group: exact-tab focus and an on-demand live view, through the real extension.
+    const consoleView = async (path: string, body: unknown) => await fetch(`${base}/api/v1/browser/threads/${turn.threadId}${path}`, {
+      method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify(body),
+    });
+    const sharedTab = (await snapshot()).tabs.find((tab) => tab.thread === turn.threadId && tab.origin === "user")!;
+    const detailBody = await (await consoleView("", {})).json() as { tabs: Array<{ targetId: string; host: string; origin: string }> };
+    const focused = await (await consoleView("/focus", { targetId: agentTab.targetId! })).json() as { active: boolean; windowFocused: boolean };
+    const agentActive = await worker.evaluate(async (tabId: number) => (await chrome.tabs.get(tabId)).active, agentTab.tabId) as boolean;
+    const shotResponse = await consoleView("/screenshot", { targetId: agentTab.targetId! });
+    const shotBytes = new Uint8Array(await shotResponse.arrayBuffer());
+    const otherThread = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "example" }) });
+    const otherId = ((await otherThread.json()) as { thread: { id: string } }).thread.id;
+    const crossThread = await fetch(`${base}/api/v1/browser/threads/${otherId}/focus`, {
+      method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ targetId: agentTab.targetId! }),
+    });
+    // Leave the conversation list as the later steps expect it.
+    await fetch(`${base}/api/v1/threads/${otherId}`, { method: "PATCH", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ archived: true }) });
+    await fetch(`${base}/api/v1/threads/${otherId}`, { method: "DELETE", headers: { origin: base } });
+    const consoleViewResult = {
+      hostsOnly: detailBody.tabs.every((tab) => !tab.host.includes("/")) && detailBody.tabs.some((tab) => tab.targetId === sharedTab.targetId && tab.origin === "user"),
+      focusedAgentTab: focused.active && agentActive,
+      screenshot: shotResponse.status === 200 && shotResponse.headers.get("cache-control") === "no-store" && shotBytes[0] === 0xff && shotBytes[1] === 0xd8,
+      crossThreadRefused: crossThread.status === 409 || crossThread.status === 404,
+    };
 
     // 6. R2/D8: a detached debugger comes back on the next command.
     const detached = await worker.evaluate(() => (globalThis as unknown as { monoAgentHost: { detachIdleTabs(): Promise<number> } }).monoAgentHost.detachIdleTabs());
@@ -659,6 +688,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
         listedAfterOwn: listed.length === 2 && listed[0]!.url.endsWith("/checkout") && listed[1]!.url.endsWith("/shared"),
         activeStayed: activeUrl.endsWith("/checkout"),
       },
+      consoleView: consoleViewResult,
       reattach: { detached, commandAfter: afterDetach.ok, attachedAgain },
       pick: { attachments, pageClickSuppressed, toggleAttachments },
       pickStatus,

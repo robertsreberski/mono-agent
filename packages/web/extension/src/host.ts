@@ -120,6 +120,8 @@ export class ExtensionHost {
     this.connection = new RelayConnection({
       consoleUrl: () => this.consoleUrl(),
       version: options.version,
+      platform: async () => typeof chrome.runtime.getPlatformInfo === "function" ? (await chrome.runtime.getPlatformInfo()).os : undefined,
+      features: ["focus"],
       onFrame: (frame) => void this.ready.then(() => this.onFrame(frame)),
       onWelcome: () => void this.ready.then(() => this.onWelcome()),
       onLost: () => void this.ready.then(() => this.onLost()),
@@ -246,6 +248,9 @@ export class ExtensionHost {
       case "session.ended":
         void this.endSession(frame.session);
         return;
+      case "focus":
+        void this.onFocus(frame.session, frame.requestId, frame.targetId);
+        return;
       default:
     }
   }
@@ -323,6 +328,23 @@ export class ExtensionHost {
       const child = sessionId === tab.session ? undefined : sessionId;
       if (child === undefined && method === "Target.getTargetInfo") {
         this.reply(thread, id, sessionId, { result: { targetInfo: await this.targetInfo(tab) } });
+        return;
+      }
+      if (method === "Page.captureScreenshot") {
+        // A picture of a tab leaves Chrome only while the tab is in this
+        // conversation's group, checked with Chrome itself when the command
+        // arrives and again before the image is sent: a tab dragged out of
+        // the group is never captured on the strength of a late tab event.
+        if (!await this.inOwnGroup(tab)) {
+          fail("That tab is no longer in this conversation's group.");
+          return;
+        }
+        const result = await this.tabCommand(tab, child, method, params);
+        if (!await this.inOwnGroup(tab)) {
+          fail("That tab is no longer in this conversation's group.");
+          return;
+        }
+        this.reply(thread, id, sessionId, { result });
         return;
       }
       this.reply(thread, id, sessionId, { result: await this.tabCommand(tab, child, method, params) });
@@ -655,9 +677,43 @@ export class ExtensionHost {
     return tab?.thread === thread ? tab : undefined;
   }
 
+  /** Whether Chrome says, now, that the tab is in its conversation's group. */
+  private async inOwnGroup(tab: TabRecord): Promise<boolean> {
+    const record = this.sessions.get(tab.thread);
+    if (record?.groupId == null || this.tabs.get(tab.tabId) !== tab) return false;
+    return await chrome.tabs.get(tab.tabId).then((current) => current.groupId === record.groupId, () => false);
+  }
+
   private async reveal(tabId: number): Promise<void> {
     const tab = await chrome.tabs.update(tabId, { active: true });
     if (tab?.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+  }
+
+  /**
+   * The user asked the console to show exactly this tab. Only a tab that is
+   * in this conversation's group now; the answer reports what Chrome says
+   * afterwards rather than assuming the tab came to the front.
+   */
+  private async onFocus(thread: string, requestId: string, targetId: string): Promise<void> {
+    const answer = (result: { ok: boolean; active?: boolean; windowFocused?: boolean; error?: { code: string } }): void => {
+      this.connection.send({ type: "focus.result", session: thread, requestId, ...result });
+    };
+    const record = this.sessions.get(thread);
+    const tab = this.tabByTarget(thread, targetId);
+    const inGroup = tab === undefined || record?.groupId == null ? undefined
+      : await chrome.tabs.get(tab.tabId).then((current) => current.groupId === record.groupId ? current : undefined, () => undefined);
+    if (tab === undefined || inGroup === undefined) {
+      answer({ ok: false, error: { code: "tab_not_found" } });
+      return;
+    }
+    try {
+      await this.reveal(tab.tabId);
+      const current = await chrome.tabs.get(tab.tabId);
+      const window = await chrome.windows.get(current.windowId);
+      answer({ ok: true, active: current.active === true && current.groupId === record?.groupId, windowFocused: window.focused === true });
+    } catch {
+      answer({ ok: false, error: { code: "focus_failed" } });
+    }
   }
 
   // ---- overlay, take-over, handoff -------------------------------------------

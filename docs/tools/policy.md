@@ -188,11 +188,31 @@ for label limits, persistence, and unsupported-destination behavior.
 
 ## BrowserStatus and BrowserHandoff
 
-`BrowserStatus` and `BrowserHandoff` are app-owned, request-scoped tools. They
+`Browser`, `BrowserStatus` and `BrowserHandoff` are app-owned, request-scoped tools. They
 are offered only on turns the owner typed in the web console once the
 "mono-agent for Chrome" extension has connected; cron, webhook and channel
 turns never get them.
 
+- `Browser({ action, … })` uses a web browser, one typed action per call
+  (`open`, `snapshot`, `click`, `fill`, `select`, `press`, `tabs`, …). By
+  default it drives the conversation's tab group in the user's Chrome; with
+  `browser: "isolated"` it uses a fresh browser without the user's logins that
+  closes when the turn ends, and only when asked. It runs `agent-browser`
+  (`tools.web.fetch.browserCommand`) through the turn's own sandbox, with a
+  fresh private session per turn, and takes no selectors, script or cookie
+  commands. It refuses to type into password and one-time-code fields: the
+  agent hands those to the user with `BrowserHandoff`. When it cannot confirm
+  a field's type, or the user is driving the tab its own session is on, it
+  does nothing (`field_check_failed`, `user_driving`). It holds its own
+  shared-Chrome capability, separate from `Bash` and `Exec`, so their tab is
+  never mistaken for its own. Its private session directory is writable from
+  the sandbox, so the host signals no process by a pid found there and keeps
+  a screenshot only as a fresh, single-link PNG of at most 5 MB. The console
+  shows each step as one Browser card in the conversation; each answer keeps
+  a small structured outcome for that card even when its page text or image
+  is too large to keep whole (an app-owned tool's `_meta`
+  `"mono-agent/retain-structured-content": true`, honoured only for private
+  request-scoped servers).
 - `BrowserStatus` reports the conversation's Chrome tab group: its tabs, which
   ones the user shared, and who is driving.
 - `BrowserHandoff({ reason, targetId? })` asks the user to sign in, solve a
@@ -200,13 +220,17 @@ turns never get them.
   presses Done or Cancel (in the page or the console), ten minutes pass, or the
   turn ends.
 
-Allow-all permits both. A restrictive `tools.allowedTools` must name them
-(qualified names `mcp__mono-agent-shared-browser__BrowserStatus` and
-`mcp__mono-agent-shared-browser__BrowserHandoff` also match), and deny wins.
+Allow-all permits all three. A restrictive `tools.allowedTools` must name them
+(qualified names such as `mcp__mono-agent-shared-browser__BrowserStatus` also
+match), and deny wins. `Browser` runs processes, so it is offered only when
+`Bash` or `Exec` is allowed too, and the server wildcard
+`mcp__mono-agent-shared-browser__*` does not grant it: name `Browser` (or allow
+everything).
 
 On those same turns the app sets `AGENT_BROWSER_CDP` and
-`AGENT_BROWSER_SESSION` for `Bash` and `Exec`, so `agent-browser` drives the
-user's Chrome. It does this when at least one of `Bash` or `Exec` is allowed,
+`AGENT_BROWSER_SESSION` (a fresh session name per turn) for `Bash` and `Exec`,
+so `agent-browser` drives the user's Chrome; those steps are ordinary Bash
+rows in the console, not part of the Browser card. It does this when at least one of `Bash` or `Exec` is allowed,
 even if both shared Chrome tools are denied.
 
 ## SetAgentLogo

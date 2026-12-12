@@ -1388,7 +1388,10 @@ agent's CDP client then connects to
 `ws://127.0.0.1:<ingress port>/internal/v1/browser/<capability>/cdp`. Setting
 `AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION` is enough for an unchanged
 `agent-browser` CLI. When the turn ends, is cancelled or its conversation is
-archived, the capability is revoked and its sockets close. The same
+archived, the capability is revoked and its sockets close. The owner's console reads one conversation's group (tabs by host only),
+brings exactly one of its tabs to the front, and takes an on-demand JPEG of one
+tab through `POST /api/v1/browser/threads/:threadId[/focus|/screenshot]`
+(exact Origin, `no-store`, never stored or broadcast). The same
 capability serves the agent's `BrowserStatus` tool and its blocking
 `BrowserHandoff` request. The user answers a handoff from the page banner or
 from the console (`POST /api/v1/browser/handoffs/:handoffId`); after ten
@@ -1981,11 +1984,17 @@ WebAttachment
 WebBootstrap
 WebBootstrapScope
 WebBrowserExtensionPackage
+WebBrowserFocusResult
 WebBrowserGroupStatus
 WebBrowserHandoff
+WebBrowserHandoffDetail
 WebBrowserHandoffOutcome
 WebBrowserHandoffResolution
+WebBrowserPlatform
 WebBrowserStatus
+WebBrowserTab
+WebBrowserTabRequest
+WebBrowserThreadDetail
 WebCapabilityActionInput
 WebCapabilityActionPreview
 WebCapabilityActionSaveInput

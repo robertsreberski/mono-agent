@@ -311,6 +311,9 @@ export async function buildResponder(
   const sharedBrowserExtension = observabilityContext.sourceId === undefined ? undefined : createSharedBrowserRuntimeExtension({
     sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
     ...(boundary.policy === undefined ? {} : { sandboxPolicy: boundary.policy }),
+    ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
+    browserCommand: coreConfig.tools.web?.fetch?.browserCommand ?? "agent-browser",
+    workspace: coreConfig.runtime.workspace,
     onUnavailable: (reason) => { controller.logger?.warn?.("Shared Chrome is unavailable for this web turn.", { reason }); },
   });
   const conversationTitleExtension = conversationTitleBase;

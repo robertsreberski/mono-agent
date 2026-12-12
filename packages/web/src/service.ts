@@ -1011,6 +1011,18 @@ export class WebService {
     this.sharedBrowserOffered = offered;
   }
 
+  /**
+   * The owner's console may look at (and act on) a conversation's tab group:
+   * an existing, unarchived, ordinary web conversation. Cron and webhook
+   * threads never have one (D10).
+   */
+  assertSharedBrowserThread(threadId: string): void {
+    const thread = this.store.getThread(threadId);
+    if (thread === undefined || thread.archivedAt !== null || thread.trigger !== undefined) {
+      throw new WebConsoleError("browser_thread_unavailable", "This conversation has no shared Chrome tab group.", 404);
+    }
+  }
+
   /** The tab group a conversation drives in shared Chrome: `mono · <title>`, in its project's colour when it has one. */
   sharedBrowserGroup(threadId: string): { readonly title: string; readonly color?: "grey" | "blue" | "purple" | "yellow" | "pink" } {
     const thread = this.store.getThread(threadId);

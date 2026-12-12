@@ -95,6 +95,40 @@
       "originPolicy": "exact"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/browser/threads/:threadId",
+      "requestType": "ApiEmpty",
+      "responseType": "ApiBrowserThreadDetail",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/browser/threads/:threadId/focus",
+      "requestType": "ApiBrowserTabRequest",
+      "responseType": "ApiBrowserFocusResult",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/browser/threads/:threadId/screenshot",
+      "requestType": "ApiBrowserTabRequest",
+      "responseType": "Binary",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact",
+      "responseContentType": "image/jpeg"
+    },
+    {
       "method": "PATCH",
       "path": "/api/v1/agents/:id",
       "requestType": "ApiPatchAgent",

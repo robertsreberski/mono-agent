@@ -3,7 +3,10 @@ import { randomBytes } from "node:crypto";
 import type { WebBrowserStatus } from "../contracts.js";
 import { WebConsoleError } from "../errors.js";
 import { ConversationSession, type AgentHandle, type AgentLink, type SharedBrowserTab } from "./conversation-session.js";
-import { BROWSER_RELAY_PROTOCOL, type BrowserGroupColor, type BrowserHandoffOutcome, type ExtensionFrame, type RelayFrame } from "./protocol.js";
+import {
+  BROWSER_RELAY_PROTOCOL,
+  type BrowserExtensionInfo, type BrowserGroupColor, type BrowserHandoffOutcome, type ExtensionFrame, type RelayFrame,
+} from "./protocol.js";
 
 /** The live web turn a shared-browser capability is bound to. */
 export interface BrowserTurnScope {
@@ -11,6 +14,14 @@ export interface BrowserTurnScope {
   readonly threadId: string;
   readonly turnId: string;
 }
+
+/**
+ * Which of a turn's agents holds a capability: its commands (Bash/Exec
+ * agent-browser) or the typed Browser tool. Each has its own capability, so
+ * each one's "current tab" is the tab its own browser session drove last,
+ * never another client's.
+ */
+export type BrowserCapabilityClient = "commands" | "tool";
 
 export type BrowserCapabilityResult =
   | { readonly status: "connected"; readonly capability: string; readonly group: { readonly title: string } }
@@ -38,11 +49,41 @@ export interface BrowserRelayOptions {
 /** What the agent's BrowserStatus tool reports about its conversation's group. */
 export interface SharedBrowserDescription {
   readonly connected: boolean;
+  /** The OS the connected Chrome runs on, when the extension says (for "Chrome on Mac"). */
+  readonly platform: BrowserExtensionInfo["platform"] | null;
   readonly group: { readonly title: string };
   readonly tabs: readonly SharedBrowserTab[];
   readonly driver: "agent" | "user" | "idle";
   readonly handoff: { readonly handoffId: string; readonly reason: string; readonly expiresAt: string } | null;
 }
+
+/**
+ * One conversation's tab group as the owner's console sees it: what the
+ * relay knows right now. Reading it never opens a session or attaches a
+ * debugger; a session that is not open reports no tabs.
+ */
+export interface BrowserThreadDetail {
+  readonly connected: boolean;
+  /** The relay has a live session with the extension for this conversation. */
+  readonly sessionOpen: boolean;
+  readonly platform: BrowserExtensionInfo["platform"] | null;
+  readonly features: readonly string[];
+  readonly group: { readonly title: string };
+  readonly tabs: ReadonlyArray<{
+    readonly targetId: string;
+    readonly title: string;
+    /** Host name only: never a path or query (which can carry capability tokens). */
+    readonly host: string;
+    readonly origin: "agent" | "user";
+    readonly active: boolean;
+    readonly userDriving: boolean;
+  }>;
+  readonly driver: "agent" | "user" | "idle";
+  readonly handoff: { readonly handoffId: string; readonly reason: string; readonly expiresAt: string; readonly targetId?: string } | null;
+}
+
+/** A capture refused or failed, with a stable code the console maps to plain text. */
+export class BrowserViewError extends WebConsoleError {}
 
 interface PendingHandoff {
   readonly handoffId: string;
@@ -60,6 +101,11 @@ const MAX_HANDOFF_REASON = 500;
 const MAX_CAPABILITIES = 256;
 const MAX_SESSIONS = 64;
 const MAX_ENDED_NOTICES = 256;
+/** Bounds on the user's on-demand screenshot of one tab. */
+export const BROWSER_CAPTURE_TIMEOUT_MS = 8_000;
+export const BROWSER_CAPTURE_MIN_INTERVAL_MS = 2_000;
+export const BROWSER_CAPTURE_MAX_BYTES = 8 * 1024 * 1024;
+export const BROWSER_FOCUS_TIMEOUT_MS = 3_000;
 /** WebSocket close codes in the private 4000-4999 range. */
 export const BROWSER_CLOSE_REVOKED = 4403;
 export const BROWSER_CLOSE_REPLACED = 4409;
@@ -73,8 +119,17 @@ export const BROWSER_CLOSE_STOPPING = 4503;
 export class BrowserRelay {
   private readonly options: BrowserRelayOptions;
   private readonly sessions = new Map<string, ConversationSession>();
-  private readonly capabilities = new Map<string, { readonly scope: BrowserTurnScope; readonly links: Set<AgentLink> }>();
-  private extension: { readonly link: ExtensionLink; readonly version: string; readonly connectedAt: string } | undefined;
+  private readonly capabilities = new Map<string, {
+    readonly scope: BrowserTurnScope;
+    readonly client: BrowserCapabilityClient;
+    readonly links: Set<AgentLink>;
+    /** The tab this capability's own connections drove last. */
+    lastTarget?: string;
+  }>();
+  private extension: { readonly link: ExtensionLink; readonly info: BrowserExtensionInfo; readonly connectedAt: string; readonly generation: number } | undefined;
+  private generation = 0;
+  private readonly focusRequests = new Map<string, { readonly threadId: string; readonly settle: (frame: Extract<ExtensionFrame, { type: "focus.result" }> | undefined) => void }>();
+  private readonly captures = new Map<string, { inFlight: boolean; lastAt: number }>();
   private readonly handoffs = new Map<string, PendingHandoff>();
   private statusTimer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
@@ -93,13 +148,16 @@ export class BrowserRelay {
   get extensionSeen(): boolean { return this.seen; }
 
   /** A newer extension connection replaces the current one (a restarted service worker). */
-  attachExtension(link: ExtensionLink, version: string): ExtensionHandle {
+  attachExtension(link: ExtensionLink, extension: BrowserExtensionInfo | string): ExtensionHandle {
     if (this.stopped) {
       link.close(BROWSER_CLOSE_STOPPING, "The console is stopping.");
       return { receive: () => undefined, closed: () => undefined };
     }
     const previous = this.extension;
-    const current = { link, version, connectedAt: new Date(this.options.now?.() ?? Date.now()).toISOString() };
+    const info = typeof extension === "string" ? { version: extension } : extension;
+    this.generation += 1;
+    this.settleFocusRequests();
+    const current = { link, info, connectedAt: new Date(this.options.now?.() ?? Date.now()).toISOString(), generation: this.generation };
     this.extension = current;
     this.seen = true;
     if (previous !== undefined) {
@@ -131,6 +189,11 @@ export class BrowserRelay {
           if (handoff?.threadId === frame.session) handoff.settle(frame.outcome);
           return;
         }
+        if (frame.type === "focus.result") {
+          const request = this.focusRequests.get(frame.requestId);
+          if (request?.threadId === frame.session) request.settle(frame);
+          return;
+        }
         this.sessions.get(frame.session)?.fromExtension(frame);
       },
       closed: () => {
@@ -138,6 +201,8 @@ export class BrowserRelay {
         closed = true;
         if (this.extension !== current) return;
         this.extension = undefined;
+        this.generation += 1;
+        this.settleFocusRequests();
         for (const [threadId, session] of this.sessions) {
           session.extensionLost();
           if (session.agentCount === 0) {
@@ -155,19 +220,19 @@ export class BrowserRelay {
    * capability exists while Chrome is absent: the caller says so to the agent
    * instead of handing it an endpoint that can only fail.
    */
-  mint(scope: BrowserTurnScope): BrowserCapabilityResult {
+  mint(scope: BrowserTurnScope, client: BrowserCapabilityClient = "commands"): BrowserCapabilityResult {
     this.options.assertTurn(scope);
     this.prune();
     if (this.extension === undefined) return { status: "unavailable", reason: "extension_not_connected" };
     const group = { title: this.options.group(scope.threadId).title };
     for (const [capability, entry] of this.capabilities) {
-      if (entry.scope.sourceId === scope.sourceId && entry.scope.threadId === scope.threadId && entry.scope.turnId === scope.turnId) {
+      if (entry.scope.sourceId === scope.sourceId && entry.scope.threadId === scope.threadId && entry.scope.turnId === scope.turnId && entry.client === client) {
         return { status: "connected", capability, group };
       }
     }
     if (this.capabilities.size >= MAX_CAPABILITIES) throw new WebConsoleError("shared_browser_busy", "Too many active shared Chrome capabilities.", 409);
     const capability = randomBytes(32).toString("base64url");
-    this.capabilities.set(capability, { scope: { sourceId: scope.sourceId, threadId: scope.threadId, turnId: scope.turnId }, links: new Set() });
+    this.capabilities.set(capability, { scope: { sourceId: scope.sourceId, threadId: scope.threadId, turnId: scope.turnId }, client, links: new Set() });
     return { status: "connected", capability, group };
   }
 
@@ -243,29 +308,42 @@ export class BrowserRelay {
       return undefined;
     }
     const session = this.sessionFor(entry.scope.threadId);
-    entry.links.add(link);
-    const handle = session.addAgent(link);
+    const tracked: AgentLink = {
+      send: (message) => link.send(message),
+      close: (code, reason) => link.close(code, reason),
+      drove: (targetId) => { entry.lastTarget = targetId; },
+    };
+    entry.links.add(tracked);
+    const handle = session.addAgent(tracked, entry.lastTarget);
     // Refused at the session's connection limit (and already closed).
-    if (handle.closed) entry.links.delete(link);
+    if (handle.closed) entry.links.delete(tracked);
     return {
       receive: (message) => handle.receive(message),
       close: () => {
-        entry.links.delete(link);
+        entry.links.delete(tracked);
         handle.close();
       },
       get closed() { return handle.closed; },
     };
   }
 
-  /** The capability's conversation group, for the agent's BrowserStatus tool. */
+  /**
+   * The capability's conversation group, for the agent's BrowserStatus and
+   * Browser tools. `active` marks the tab THIS capability's own connections
+   * drove last (none before they drove one): another agent client of the
+   * same conversation driving a different tab never moves it.
+   */
   async describe(capability: string): Promise<SharedBrowserDescription> {
     const scope = this.liveScope(capability);
+    const entry = this.capabilities.get(capability);
     const session = this.sessions.get(scope.threadId);
     const handoff = [...this.handoffs.values()].find((item) => item.threadId === scope.threadId);
+    const tabs = session === undefined ? [] : await session.describeTabs();
     return {
       connected: this.extension !== undefined,
+      platform: this.extension?.info.platform ?? null,
       group: { title: this.options.group(scope.threadId).title },
-      tabs: session === undefined ? [] : await session.describeTabs(),
+      tabs: tabs.map((tab) => ({ ...tab, active: entry?.lastTarget !== undefined && tab.targetId === entry.lastTarget })),
       driver: session?.status().driver ?? "idle",
       handoff: handoff === undefined ? null : { handoffId: handoff.handoffId, reason: handoff.reason, expiresAt: handoff.expiresAt },
     };
@@ -339,7 +417,11 @@ export class BrowserRelay {
     const extension = this.extension;
     return {
       connected: extension !== undefined,
-      extension: extension === undefined ? null : { version: extension.version, protocol: BROWSER_RELAY_PROTOCOL, connectedAt: extension.connectedAt },
+      extension: extension === undefined ? null : {
+        version: extension.info.version, protocol: BROWSER_RELAY_PROTOCOL, connectedAt: extension.connectedAt,
+        ...(extension.info.platform === undefined ? {} : { platform: extension.info.platform }),
+        features: [...(extension.info.features ?? [])],
+      },
       groups: [...this.sessions.values()].map((session) => {
         const status = session.status();
         return {
@@ -360,6 +442,125 @@ export class BrowserRelay {
     };
   }
 
+  /**
+   * What the owner's console shows about one conversation's group. Never
+   * opens a session, sends a command that attaches a debugger, or reports
+   * anything about another conversation.
+   */
+  async threadDetail(threadId: string): Promise<BrowserThreadDetail> {
+    const session = this.sessions.get(threadId);
+    const extension = this.extension;
+    const open = extension !== undefined && session?.isOpen === true;
+    const tabs = open ? await session.describeTabs() : [];
+    const handoff = [...this.handoffs.values()].find((item) => item.threadId === threadId);
+    return {
+      connected: extension !== undefined,
+      sessionOpen: open,
+      platform: extension?.info.platform ?? null,
+      features: [...(extension?.info.features ?? [])],
+      group: { title: this.options.group(threadId).title },
+      tabs: tabs.map((tab) => ({
+        targetId: tab.targetId, title: tab.title, host: hostOf(tab.url), origin: tab.origin, active: tab.active, userDriving: tab.userDriving,
+      })),
+      driver: session?.status().driver ?? "idle",
+      handoff: handoff === undefined ? null : {
+        handoffId: handoff.handoffId, reason: handoff.reason, expiresAt: handoff.expiresAt,
+        ...(handoff.targetId === undefined ? {} : { targetId: handoff.targetId }),
+      },
+    };
+  }
+
+  /**
+   * Bring exactly one tab of a conversation's group to the front, at the
+   * user's request. The tab must be in that group now; the answer says what
+   * Chrome reports afterwards, so a tab that did not come to the front is not
+   * claimed as focused.
+   */
+  async focus(threadId: string, targetId: string, timeoutMs = BROWSER_FOCUS_TIMEOUT_MS): Promise<{ readonly active: boolean; readonly windowFocused: boolean }> {
+    const { extension, session } = this.liveView(threadId, targetId);
+    if (!(extension.info.features ?? []).includes("focus")) {
+      throw new BrowserViewError("browser_extension_outdated", "Update mono-agent for Chrome to show tabs from the console.", 409);
+    }
+    const requestId = randomBytes(12).toString("base64url");
+    const result = await new Promise<Extract<ExtensionFrame, { type: "focus.result" }> | undefined>((resolve) => {
+      const timer = setTimeout(() => { this.focusRequests.delete(requestId); resolve(undefined); }, timeoutMs);
+      timer.unref?.();
+      this.focusRequests.set(requestId, {
+        threadId,
+        settle: (frame) => { clearTimeout(timer); this.focusRequests.delete(requestId); resolve(frame); },
+      });
+      extension.link.send({ type: "focus", session: threadId, requestId, targetId });
+    });
+    if (this.extension?.generation !== extension.generation || !session.hasTarget(targetId)) {
+      throw new BrowserViewError("browser_tab_gone", "That tab is no longer in this conversation's group.", 404);
+    }
+    if (result === undefined) throw new BrowserViewError("browser_focus_timeout", "Chrome did not answer in time.", 504);
+    if (!result.ok) {
+      throw result.error?.code === "tab_not_found"
+        ? new BrowserViewError("browser_tab_gone", "That tab is no longer in this conversation's group.", 404)
+        : new BrowserViewError("browser_focus_failed", "Chrome could not show that tab.", 502);
+    }
+    return { active: result.active === true, windowFocused: result.windowFocused === true };
+  }
+
+  /**
+   * A JPEG of exactly one tab of a conversation's group, at the user's
+   * request: taken on that tab's own debugger session, never by focusing
+   * anything, and never kept. One at a time per conversation, at most one
+   * every {@link BROWSER_CAPTURE_MIN_INTERVAL_MS}.
+   */
+  async capture(threadId: string, targetId: string): Promise<Buffer> {
+    const { extension, session } = this.liveView(threadId, targetId);
+    const now = this.options.now?.() ?? Date.now();
+    const pace = this.captures.get(threadId) ?? { inFlight: false, lastAt: -Infinity };
+    if (pace.inFlight || now - pace.lastAt < BROWSER_CAPTURE_MIN_INTERVAL_MS) {
+      throw new BrowserViewError("browser_capture_busy", "A screenshot was just taken; try again in a moment.", 429);
+    }
+    pace.inFlight = true;
+    pace.lastAt = now;
+    this.captures.set(threadId, pace);
+    while (this.captures.size > MAX_SESSIONS) this.captures.delete(this.captures.keys().next().value!);
+    let shot: { readonly data: string; readonly epoch: number };
+    try {
+      shot = await session.captureScreenshot(targetId, BROWSER_CAPTURE_TIMEOUT_MS);
+    } catch (error) {
+      const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "capture_failed";
+      throw code === "browser_tab_gone" ? new BrowserViewError(code, "That tab is no longer in this conversation's group.", 404)
+        : code === "capture_timeout" ? new BrowserViewError("browser_capture_timeout", "Chrome did not render the tab in time. A tab in the background or a minimized window may not render.", 504)
+          : new BrowserViewError("browser_capture_failed", "Chrome could not capture that tab.", 502);
+    } finally {
+      pace.inFlight = false;
+    }
+    // Discard an answer from a reconnected extension or a tab that left the group meanwhile.
+    if (this.extension?.generation !== extension.generation || session.epoch !== shot.epoch || !session.hasTarget(targetId)) {
+      throw new BrowserViewError("browser_tab_gone", "That tab is no longer in this conversation's group.", 404);
+    }
+    if (shot.data.length > Math.ceil(BROWSER_CAPTURE_MAX_BYTES * 4 / 3) + 4 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(shot.data)) {
+      throw new BrowserViewError("browser_capture_failed", "Chrome returned an image that is too large.", 502);
+    }
+    const image = Buffer.from(shot.data, "base64");
+    if (image.length === 0 || image.length > BROWSER_CAPTURE_MAX_BYTES || image[0] !== 0xff || image[1] !== 0xd8) {
+      throw new BrowserViewError("browser_capture_failed", "Chrome did not return a JPEG image.", 502);
+    }
+    return image;
+  }
+
+  /** The connected extension and an open session that holds `targetId` now, or an explicit refusal. */
+  private liveView(threadId: string, targetId: string): { readonly extension: NonNullable<BrowserRelay["extension"]>; readonly session: ConversationSession } {
+    const extension = this.stopped ? undefined : this.extension;
+    if (extension === undefined) throw new BrowserViewError("shared_browser_unavailable", "Shared Chrome is not connected.", 409);
+    const session = this.sessions.get(threadId);
+    if (session === undefined || !session.isOpen) {
+      throw new BrowserViewError("browser_session_closed", "No agent has used this conversation's tab group since Chrome connected.", 409);
+    }
+    if (!session.hasTarget(targetId)) throw new BrowserViewError("browser_tab_gone", "That tab is no longer in this conversation's group.", 404);
+    return { extension, session };
+  }
+
+  private settleFocusRequests(): void {
+    for (const request of [...this.focusRequests.values()]) request.settle(undefined);
+  }
+
   /** The ingress is stopping: drop agent sockets and every capability. */
   closeAgents(): void {
     for (const handoff of [...this.handoffs.values()]) handoff.settle("ended");
@@ -369,6 +570,7 @@ export class BrowserRelay {
 
   stop(): void {
     if (this.stopped) return;
+    this.settleFocusRequests();
     this.closeAgents();
     this.stopped = true;
     if (this.statusTimer !== undefined) clearTimeout(this.statusTimer);
@@ -426,6 +628,16 @@ export class BrowserRelay {
       if (!this.stopped) this.options.onStatus(this.status());
     }, 50);
     this.statusTimer.unref?.();
+  }
+}
+
+/** The host of a tab URL, or "" for anything without one (about:blank, data:, chrome:). */
+export function hostOf(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.hostname : "";
+  } catch {
+    return "";
   }
 }
 
