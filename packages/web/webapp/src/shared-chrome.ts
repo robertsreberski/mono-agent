@@ -67,13 +67,18 @@ export function useSharedChromeStatus(): { readonly status: WebBrowserStatus | n
   };
   useEffect(() => {
     const controller = new AbortController();
+    // A pushed change is newer than any read still in flight: a read that
+    // answers after one (Chrome reconnected meanwhile) is dropped.
+    let pushed = false;
     // A status the console cannot give (an older server, a failed read) only hides the chip; it never breaks the header.
     void Promise.resolve().then(() => api.browserStatus(controller.signal))
-      .then((next) => { if (isStatus(next)) apply(next); })
+      .then((next) => { if (isStatus(next) && !pushed && !controller.signal.aborted) apply(next); })
       .catch(() => undefined);
     const onChanged = (event: Event): void => {
       const detail = (event as CustomEvent<unknown>).detail;
-      if (isStatus(detail)) apply(detail);
+      if (!isStatus(detail)) return;
+      pushed = true;
+      apply(detail);
     };
     window.addEventListener(BROWSER_CHANGED_EVENT, onChanged);
     return () => {

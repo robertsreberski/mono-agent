@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { sharedChromeChip } from "./shared-chrome";
+import { api } from "./api";
+import { BROWSER_CHANGED_EVENT, sharedChromeChip, useSharedChromeStatus } from "./shared-chrome";
 
 type WebBrowserStatus = import("../../src/contracts.js").WebBrowserStatus;
 
@@ -34,5 +36,20 @@ describe("the shared Chrome chip state", () => {
     expect(sharedChromeChip(status({ groups: [group("agent")] }), { ...thread, trigger: { kind: "cron" } }, true)).toBeNull();
     expect(sharedChromeChip(null, thread, true)).toBeNull();
     expect(sharedChromeChip(status(), null, true)).toBeNull();
+  });
+});
+
+describe("the relay status the console follows", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("never lets a slow first read overwrite a newer pushed change (Chrome reconnected meanwhile)", async () => {
+    let answer!: (value: WebBrowserStatus) => void;
+    vi.spyOn(api, "browserStatus").mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const { result } = renderHook(() => useSharedChromeStatus());
+    const newer = status({ extension: { version: "0.1.0", protocol: 1, connectedAt: "2030-01-02T12:05:00.000Z" } });
+    act(() => { window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: newer })); });
+    await waitFor(() => expect(result.current.status?.extension?.connectedAt).toBe("2030-01-02T12:05:00.000Z"));
+    await act(async () => { answer(status({ connected: false, extension: null })); await Promise.resolve(); });
+    expect(result.current.status).toEqual(newer);
   });
 });

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Connect "mono-agent for Chrome" from **Settings → Console → Chrome
+  extension** without downloading or unzipping anything. On the console's
+  computer, the page walks through copying `chrome://extensions`, turning on
+  Developer mode and loading the folder the console ships with (with a copy
+  button and the folder-dialog shortcut for your OS), shows the exact address
+  to enter when the console does not run on port 5050, and waits until the
+  console itself sees the extension, then shows its version, protocol and
+  platform. **Test connection** checks the permissions and site access Chrome
+  granted without opening a tab. The page says when the extension is older
+  than the console's copy, when one of another protocol was refused, and when
+  two Chrome profiles keep replacing each other, and explains every permission
+  the extension asks for. On a phone or another device it shows the status
+  and where to set up, and never a folder path. The zip download remains
+  available to existing links.
+
 - Make strict automatic Codex compaction more reliable in tool-heavy threads:
   guide summaries to finish within their visible budget, retry a truncated part
   once when safe, and explain truncation or budget refusal without discarding

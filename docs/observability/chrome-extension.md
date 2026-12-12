@@ -28,24 +28,45 @@ does three things:
 
 ## Install
 
-The console serves the extension that matches its own version.
+The console ships the extension that matches its own version, in a folder on
+the console's computer. **Settings → Console → Chrome extension** walks you
+through connecting it; open it in Chrome on that computer. There is nothing to
+download or unzip.
 
-1. In the console, open **Settings → Console → Chrome extension**.
-2. Choose **Download .zip** and unzip it. When Chrome runs on the same
-   computer, you can use the folder shown there instead.
-3. In Chrome, open `chrome://extensions` and turn on **Developer mode**.
-4. Choose **Load unpacked** and select the `mono-agent-for-chrome` folder.
-5. Click the mono-agent icon in the toolbar (pin it first if you like). The side
-   panel opens with the console.
+1. **Open Chrome's extensions page.** Copy `chrome://extensions` from Settings
+   and paste it into Chrome's address bar (web pages cannot open it for you).
+2. **Turn on Developer mode**, at the top right of that page.
+3. **Load unpacked** and choose the folder Settings shows. Copy its path: in
+   the macOS folder dialog press <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>G</kbd>, paste
+   and press Return; on Windows paste it into the dialog's address bar; on Linux
+   press <kbd>Ctrl</kbd> <kbd>L</kbd> and paste. Then pin **mono-agent for
+   Chrome**; its icon opens the console in the side panel.
+4. **The console's address.** The extension looks for the console at
+   `http://localhost:5050`. When your console runs on another port, Settings
+   shows the exact address to enter in the extension's options (**Details →
+   Extension options** on its card, or right-click the icon → **Options**).
+5. **Wait for Chrome.** Settings follows the console's own record of the
+   connection and turns to **Connected** with the extension's version, its
+   protocol, Chrome's platform and the time it connected. **Test connection**
+   asks the extension for the permissions Chrome granted it and its site
+   access, and shows how long it took to answer; it opens no tab and drives
+   nothing.
 
-If your console does not run at `http://localhost:5050`, open the extension's
-options (right-click the icon, then **Options**) and enter its address. The
-Settings page shows **Connected** once the extension reached the console.
+Settings also says when the connected extension is older than the console's
+copy, when an extension of another protocol was refused, and when two Chrome
+profiles (or two copies) keep replacing each other's connection, with what to
+do. **What it can do in Chrome** lists every permission in the extension's
+manifest and what it is used for.
 
-To update, replace the folder with a newer download and press the reload
-button on the extension's card in `chrome://extensions`. If the side panel then
-says **Open the console in a tab to finish updating**, do that once: the
-console tab picks up the new version, and the side panel works again.
+Opened on a phone or another device, the page shows whether Chrome is
+connected and where to set it up; it never shows a folder on the console's
+computer.
+
+To update after the console updates, press ↻ on the extension's card in
+`chrome://extensions`. If Chrome says the folder is missing (an update moved
+it), remove the extension and load the folder Settings shows again. If the side
+panel then says **Open the console in a tab to finish updating**, do that once:
+the console tab picks up the new version, and the side panel works again.
 
 ## Conversations and tab groups
 
@@ -151,7 +172,11 @@ so in red until your next pick, and the Markdown note is still attached.
 
 | Symptom | What to do |
 | --- | --- |
-| Settings shows **Not connected** | Check that the console runs and that the extension's options name its address. Press **Reconnect** there. |
+| Settings stays on **Waiting for Chrome…** | Check that Chrome runs on the console's computer, Developer mode is on and the extension is turned on. Its options must name the address Settings shows; press **Reconnect** there. |
+| Settings says an extension of another protocol was refused | Remove that extension and load the folder Settings shows. |
+| Settings says **Connected · update** | Press ↻ on the extension's card. If Chrome says the folder is missing, remove it and load the folder again. |
+| **Test connection** warns about site access | On the extension's card choose **Details → Site access → On all sites**. |
+| Settings says connections keep replacing each other | Keep the extension in one Chrome profile and remove the other copy. |
 | The side panel stays empty or says **Open the console in a tab** | Open the console once in a normal tab, then reopen the side panel. |
 | An agent says shared Chrome is not connected | Open Chrome; the extension reconnects within 30 seconds of Chrome starting. |
 | An agent says the user is driving the tab | Press **Hand back** in that tab, or wait 30 seconds. |
