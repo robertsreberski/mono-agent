@@ -342,20 +342,25 @@ export class ExtensionHost {
       }
     }
     await this.save();
-    this.connection.send({ type: "session.opened", session: thread });
+    if (this.sessions.get(thread) === record) this.connection.send({ type: "session.opened", session: thread });
   }
 
   /** D2: the conversation was archived or deleted; its group turns grey and keeps its tabs. */
   private async endSession(thread: string): Promise<void> {
     const record = this.sessions.get(thread);
     if (record === undefined) return;
+    // Retire ownership synchronously. An immediate restore may open a fresh
+    // session while Chrome is still detaching the previous one's debugger.
+    this.sessions.delete(thread);
+    const detaching: Promise<void>[] = [];
     for (const tab of [...this.tabs.values()]) {
       if (tab.thread !== thread) continue;
-      await this.detach(tab, false);
       this.forgetTab(tab.tabId);
+      detaching.push(this.detach(tab, false));
+      void this.pushOverlay(tab.tabId);
     }
     for (const handoff of [...this.handoffs.values()]) if (handoff.thread === thread) this.handoffs.delete(handoff.handoffId);
-    this.sessions.delete(thread);
+    await Promise.all(detaching);
     if (record.groupId !== null) await this.styleGroup(record.groupId, { color: "grey" });
     await this.save();
   }

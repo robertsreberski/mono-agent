@@ -218,8 +218,20 @@ export class BrowserRelay {
             return;
           }
           preparing += 1;
-          void this.sessionFor(frame.session).ensureOpen(BROWSER_SHARE_OPEN_TIMEOUT_MS).then(
-            () => answer(true),
+          const session = this.sessionFor(frame.session);
+          const epoch = session.epoch;
+          void session.ensureOpen(BROWSER_SHARE_OPEN_TIMEOUT_MS).then(
+            () => {
+              if (this.extension !== current) return;
+              try {
+                this.options.assertShare(frame.session, frame.sourceId);
+              } catch {
+                answer(false, "thread_unavailable");
+                return;
+              }
+              if (this.sessions.get(frame.session) !== session || session.epoch !== epoch || !session.isOpen) answer(false, "open_failed");
+              else answer(true);
+            },
             () => answer(false, "open_failed"),
           ).finally(() => { preparing -= 1; });
           return;
@@ -314,6 +326,7 @@ export class BrowserRelay {
   threadEnded(threadId: string, reason: "archived" | "deleted"): void {
     this.revalidate(threadId);
     if (this.endedSent.has(threadId)) return;
+    this.sessions.get(threadId)?.threadEnded();
     const extension = this.extension;
     if (extension === undefined) {
       this.endedUnsent.set(threadId, reason);

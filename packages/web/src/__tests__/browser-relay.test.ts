@@ -863,6 +863,40 @@ describe("sharing a tab from the side panel", () => {
     expect(extension.shareAnswers().at(-1)).toEqual({ type: "share.ready", session: "thread-b", requestId: "fails", ok: false, error: { code: "open_failed" } });
   });
 
+  it("reopens a restored thread on the same connection without resurrecting its old tabs", async () => {
+    const h = harness();
+    const extension = h.connectExtension();
+    extension.prepareShare("thread-a", "agent-one", "first");
+    await settle();
+    extension.shareUserTab("thread-a", "https://example.org");
+    await settle();
+    h.relay.threadEnded("thread-a", "archived");
+    h.relay.threadResumed("thread-a");
+    extension.prepareShare("thread-a", "agent-one", "restored");
+    await settle();
+    expect(extension.received.filter((frame) => frame.type === "session.open")).toHaveLength(2);
+    expect(extension.shareAnswers().at(-1)).toMatchObject({ ok: true, requestId: "restored" });
+    expect((await h.relay.threadDetail("thread-a")).tabs).toEqual([]);
+  });
+
+  it("cancels a pending open on archive and rechecks eligibility immediately before ready", async () => {
+    const h = harness();
+    const extension = h.connectExtension();
+    extension.holdCommands = true;
+    extension.prepareShare("thread-a", "agent-one", "pending");
+    await settle();
+    h.relay.threadEnded("thread-a", "archived");
+    h.relay.threadResumed("thread-a");
+    await settle();
+    expect(extension.shareAnswers()).toEqual([expect.objectContaining({ ok: false, requestId: "pending" })]);
+    extension.holdCommands = false;
+    extension.prepareShare("thread-a", "agent-one", "check-again");
+    await Promise.resolve(); // prepare accepted; still waiting for the extension
+    h.shareable.clear();
+    await settle();
+    expect(extension.shareAnswers().at(-1)).toMatchObject({ ok: false, error: { code: "thread_unavailable" } });
+  });
+
   it("never answers a share on a newer extension connection", async () => {
     const h = harness();
     const first = h.connectExtension();

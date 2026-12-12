@@ -192,6 +192,12 @@ export class ConversationSession {
     this.options.onChange();
   }
 
+  /** Archive removes the extension's record, but not the socket. A restore must reopen. */
+  threadEnded(): void {
+    this.resetExtensionState("Shared Chrome ended this conversation's session.");
+    this.options.onChange();
+  }
+
   addAgent(link: AgentLink, previousTarget?: string): AgentHandle {
     if (this.agents.size >= MAX_AGENTS) {
       link.close(1013, "Too many shared Chrome connections for this conversation.");

@@ -102,6 +102,7 @@ export class FakeExtension {
   }
 
   private handle(frame: RelayFrame): void {
+    if (frame.type === "session.ended") this.sessions.delete(frame.session);
     if (frame.type === "session.open") {
       if (this.failOpen !== undefined) {
         this.toRelay({ type: "session.error", session: frame.session, error: { message: this.failOpen } });
