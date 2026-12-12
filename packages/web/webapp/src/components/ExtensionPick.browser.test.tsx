@@ -131,9 +131,9 @@ describe("Chrome side panel picks", () => {
     deliver(await pick({ id: "pick-here", target: { sourceId: alpha.sourceId, threadId: open.id } }));
     await waitFor(() => expect(results()).toEqual([["pick-here", "attached"]]));
     expect(chipNames()).toEqual(["picked-element.md", "picked-element.png"]);
-    // The same pick delivered again (a retry) is not attached twice.
+    // The same pick delivered again (a retry) is not attached twice: the panel hears it is attached.
     deliver(await pick({ id: "pick-here", target: { sourceId: alpha.sourceId, threadId: open.id } }));
-    await waitFor(() => expect(results().at(-1)).toEqual(["pick-here", "duplicate"]));
+    await waitFor(() => expect(results()).toEqual([["pick-here", "attached"], ["pick-here", "attached"]]));
     expect(chipNames()).toHaveLength(2);
   });
 

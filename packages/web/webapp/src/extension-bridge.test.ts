@@ -13,8 +13,10 @@ import {
   pickNote,
   PICK_WAIT_MS,
   postToExtension,
+  reportPickResult,
   reportWaitingPicks,
   resetExtensionBridgeForTests,
+  returnPendingPick,
   takePendingPicks,
   type ExtensionPick,
 } from "./extension-bridge";
@@ -189,10 +191,12 @@ describe("pick attachments", () => {
     expect(pickAttachmentFiles(pick()).map((file) => file.name)).toEqual(["picked-element-2.md"]);
   });
 
-  it("keeps at most five picks waiting for a composer, oldest dropped first", () => {
-    for (let index = 1; index <= 7; index += 1) enqueuePick(pick({ id: `pick-${String(index)}` }));
+  it("keeps at most five picks waiting for a composer, oldest dropped first and reported expired", () => {
+    const reports = wireReports();
+    for (let index = 1; index <= 7; index += 1) enqueuePick(pick({ id: `pick-${String(index)}` }), index);
+    expect(reports()).toEqual([["pick-1", "expired"], ["pick-2", "expired"]]);
     expect(hasPendingPicks()).toBe(true);
-    expect(takePendingPicks({ sourceId: "agent-one", threadId: null }).map((entry) => entry.pick.id)).toEqual(["pick-3", "pick-4", "pick-5", "pick-6", "pick-7"]);
+    expect(takePendingPicks({ sourceId: "agent-one", threadId: null }, 10).map((entry) => entry.pick.id)).toEqual(["pick-3", "pick-4", "pick-5", "pick-6", "pick-7"]);
     expect(hasPendingPicks()).toBe(false);
   });
 
@@ -214,12 +218,83 @@ describe("pick attachments", () => {
     expect(hasPendingPicks()).toBe(false);
   });
 
-  it("never takes the same pick twice in one console document", () => {
+  it("answers a repeated pick with what really became of it, and takes it again only after it failed, expired or was interrupted", () => {
     const reports = wireReports();
-    enqueuePick(pick({ id: "pick-again", target: { sourceId: "agent-one", threadId: "thread-one" } }));
-    enqueuePick(pick({ id: "pick-again", target: { sourceId: "agent-one", threadId: "thread-one" } }));
-    expect(takePendingPicks({ sourceId: "agent-one", threadId: "thread-one" })).toHaveLength(1);
-    expect(reports()).toEqual([["pick-again", "duplicate"]]);
+    const key = { sourceId: "agent-one", threadId: "thread-one" };
+    const again = () => enqueuePick(pick({ id: "pick-again", target: key }));
+    again();
+    again();
+    // Still queued: it waits, and there is one copy.
+    expect(reports()).toEqual([["pick-again", "waiting"]]);
+    const [taken] = takePendingPicks(key);
+    expect(taken?.pick.id).toBe("pick-again");
+    // Being added: a retry is told so, never "attached" before the uploads finished.
+    again();
+    expect(reports().at(-1)).toEqual(["pick-again", "adding"]);
+    expect(hasPendingPicks()).toBe(false);
+    reportPickResult("pick-again", "failed");
+    // Failed: the user's Add again is taken as a new attempt.
+    again();
+    expect(takePendingPicks(key)).toHaveLength(1);
+    reportPickResult("pick-again", "attached");
+    again();
+    expect(reports().at(-1)).toEqual(["pick-again", "attached"]);
+    expect(hasPendingPicks()).toBe(false);
+    // A partial pick stays partial (its note is in the message box).
+    enqueuePick(pick({ id: "pick-partial", target: key }));
+    takePendingPicks(key);
+    reportPickResult("pick-partial", "partial");
+    enqueuePick(pick({ id: "pick-partial", target: key }));
+    expect(reports().at(-1)).toEqual(["pick-partial", "partial"]);
+    // Interrupted (the conversation changed during the uploads): the retry is taken.
+    enqueuePick(pick({ id: "pick-cut", target: key }));
+    takePendingPicks(key);
+    reportPickResult("pick-cut", "interrupted");
+    enqueuePick(pick({ id: "pick-cut", target: key }));
+    expect(takePendingPicks(key).map((item) => item.pick.id)).toEqual(["pick-cut"]);
+  });
+
+  it("puts a returned pick back by age, keeps its expiry, and never returns one that already ended", () => {
+    const reports = wireReports();
+    const key = { sourceId: "agent-one", threadId: "thread-one" };
+    enqueuePick(pick({ id: "pick-old", target: key }), 1_000);
+    const [old] = takePendingPicks(key, 1_000);
+    for (let index = 1; index <= 5; index += 1) enqueuePick(pick({ id: `pick-${String(index)}`, target: { sourceId: "agent-one", threadId: "thread-two" } }), 2_000 + index);
+    // Returned into a full queue: the oldest (itself) is what goes, reported expired.
+    returnPendingPick(old!, 3_000);
+    expect(reports().at(-1)).toEqual(["pick-old", "expired"]);
+    expect(takePendingPicks(key, 3_000)).toEqual([]);
+    // A pick whose outcome is known is not queued again by a late return.
+    enqueuePick(pick({ id: "pick-done", target: key }), 4_000);
+    const [done] = takePendingPicks(key, 4_000);
+    reportPickResult("pick-done", "attached");
+    returnPendingPick(done!, 4_000);
+    expect(takePendingPicks(key, 4_000)).toEqual([]);
+    // A returned pick still expires from when it arrived, not from its return.
+    resetExtensionBridgeForTests();
+    const later = wireReports();
+    enqueuePick(pick({ id: "pick-wait", target: key }), 10_000);
+    const [wait] = takePendingPicks(key, 10_000);
+    returnPendingPick(wait!, 10_000 + PICK_WAIT_MS - 1);
+    expect(takePendingPicks({ sourceId: "agent-one", threadId: "thread-three" }, 10_000 + PICK_WAIT_MS)).toEqual([]);
+    expect(later().at(-1)).toEqual(["pick-wait", "expired"]);
+  });
+
+  it("wakes to expire the oldest waiting pick on time, even while newer picks keep arriving", () => {
+    vi.useFakeTimers({ now: 0 });
+    try {
+      const reports = wireReports();
+      const elsewhere = { sourceId: "agent-one", threadId: "thread-two" };
+      enqueuePick(pick({ id: "pick-first", target: elsewhere }));
+      vi.advanceTimersByTime(PICK_WAIT_MS - 1_000);
+      enqueuePick(pick({ id: "pick-second", target: elsewhere }));
+      vi.advanceTimersByTime(1_000);
+      expect(reports()).toEqual([["pick-first", "expired"]]);
+      vi.advanceTimersByTime(PICK_WAIT_MS);
+      expect(reports()).toEqual([["pick-first", "expired"], ["pick-second", "expired"]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

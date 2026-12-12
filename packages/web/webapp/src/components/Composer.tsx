@@ -277,7 +277,7 @@ export function Composer({ runSettings, notice }: {
           disabled={!canUpload || voiceBusy}
         >
           <AttachmentErrorListener />
-          <ExtensionPickIntake canUpload={canUpload && !voiceBusy} composerKey={pickComposerKey} inputRef={inputRef} />
+          <ExtensionPickIntake canUpload={canUpload && !voiceBusy} composerKey={pickComposerKey} runtimeThreadId={runtimeThreadId} inputRef={inputRef} />
           <ComposerAttachments><RecordingCapture /></ComposerAttachments>
           <RecordingDraft />
           <div className="composer-input-row">

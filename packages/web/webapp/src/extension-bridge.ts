@@ -39,8 +39,13 @@
  *   HTML excerpt), then the PNG screenshot — in the composer of exactly the
  *   `target` conversation; a pick for another conversation waits for it.
  * - console → panel `{ type: "mono-agent/pick-result", version: 1, id,
- *   outcome }`: `attached`, `partial` (note without screenshot), `waiting`,
- *   `failed`, `expired` or `duplicate`.
+ *   outcome }`: `attached`, `partial` (note without screenshot), `waiting`
+ *   (queued for its conversation), `adding` (uploads under way), `failed`,
+ *   `expired` or `interrupted` (the conversation changed while it was being
+ *   added, so whether it is in a message box is unknown). A pick delivered
+ *   again under the same id gets the outcome this document recorded for it
+ *   (never a second copy); after `failed`, `expired` or `interrupted` it is
+ *   taken again, as the user's explicit retry.
  */
 import { parsePickDetails, type PickDetails, type PickFlag, type PickNode } from "../../src/browser-pick.js";
 
@@ -54,7 +59,8 @@ export const PICK_RESULT_MESSAGE_TYPE = "mono-agent/pick-result";
 export const CONSOLE_FEATURES = Object.freeze(["pick-ack", "pick-details", "pick-target"]);
 /** How long a pick waits for its conversation's composer. */
 export const PICK_WAIT_MS = 10 * 60_000;
-const MAX_SEEN_PICKS = 64;
+/** Outcomes remembered per pick id, so a retry hears the truth; the oldest finished ones go first. */
+const MAX_LEDGER = 64;
 
 const EMBED_SESSION_KEY = "mono-agent.embed";
 const EXTENSION_ID = /^[a-p]{32}$/u;
@@ -78,7 +84,7 @@ export interface PickTargetKey {
   readonly threadId: string | null;
 }
 
-export type PickOutcome = "attached" | "partial" | "waiting" | "failed" | "expired" | "duplicate";
+export type PickOutcome = "attached" | "partial" | "waiting" | "adding" | "failed" | "expired" | "interrupted";
 
 export interface ExtensionPick {
   readonly id: string;
@@ -328,13 +334,31 @@ export interface PendingPick {
 
 let pending: PendingPick[] = [];
 const listeners = new Set<() => void>();
-/** Pick ids this document already took, so a repeated delivery is never attached twice. */
-const seen = new Set<string>();
+/**
+ * What this document did with each pick id: queued, being added, or how it
+ * ended. A repeated delivery answers from here instead of attaching again.
+ */
+type LedgerState = "queued" | "adding" | "attached" | "partial" | "failed" | "expired" | "interrupted";
+const ledger = new Map<string, LedgerState>();
+/** Outcomes after which the same pick may be taken again (the user pressed Add again). */
+const RETRYABLE: ReadonlySet<LedgerState> = new Set(["failed", "expired", "interrupted"]);
 let reporter: ((id: string, outcome: PickOutcome) => void) | undefined;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** Tell the panel what became of a pick (only while a panel listens). */
+function record(id: string, state: LedgerState): void {
+  ledger.delete(id);
+  ledger.set(id, state);
+  if (ledger.size <= MAX_LEDGER) return;
+  // Forget the oldest finished picks first; queued or in-progress ones are bounded by the queue.
+  for (const [key, value] of ledger) {
+    if (ledger.size <= MAX_LEDGER) break;
+    if (value !== "queued" && value !== "adding") ledger.delete(key);
+  }
+}
+
+/** Tell the panel what became of a pick (only while a panel listens), and remember it. */
 export function reportPickResult(id: string, outcome: PickOutcome): void {
+  if (outcome !== "waiting" && outcome !== "adding") record(id, outcome);
   reporter?.(id, outcome);
 }
 
@@ -345,31 +369,40 @@ const notifyExpired = (count: number): void => {
   }));
 };
 
+/** Drop picks past their wait, and the oldest beyond the queue's bound; then wake when the oldest left would expire. */
 function prune(now: number): void {
-  const expired = pending.filter((item) => now - item.receivedAt > PICK_WAIT_MS);
-  if (expired.length === 0) return;
-  pending = pending.filter((item) => !expired.includes(item));
+  const expired = pending.filter((item) => now - item.receivedAt >= PICK_WAIT_MS);
+  pending = pending.filter((item) => !expired.includes(item)).sort((a, b) => a.receivedAt - b.receivedAt);
+  while (pending.length > MAX_PENDING_PICKS) expired.push(pending.shift()!);
   for (const item of expired) reportPickResult(item.pick.id, "expired");
   notifyExpired(expired.length);
+  if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+  expiryTimer = undefined;
+  const oldest = pending[0];
+  if (oldest !== undefined) {
+    expiryTimer = setTimeout(() => { expiryTimer = undefined; prune(Date.now()); }, Math.max(0, oldest.receivedAt + PICK_WAIT_MS - now));
+  }
 }
 
-/** Queue a validated pick for the composer of its conversation. A pick this document already has is not taken again. */
+/**
+ * Queue a validated pick for the composer of its conversation. A pick this
+ * document already has answers with what became of it; one that failed,
+ * expired or was interrupted is taken again.
+ */
 export function enqueuePick(pick: ExtensionPick, now = Date.now()): void {
-  if (seen.has(pick.id)) {
-    reportPickResult(pick.id, "duplicate");
+  const known = ledger.get(pick.id);
+  if (known !== undefined && !RETRYABLE.has(known)) {
+    reporter?.(pick.id, known === "queued" ? "waiting" : known);
     return;
   }
-  seen.add(pick.id);
-  while (seen.size > MAX_SEEN_PICKS) seen.delete(seen.values().next().value!);
-  prune(now);
-  pending = [...pending, { pick, files: pickAttachmentFiles(pick), receivedAt: now, waitingReported: false }];
-  while (pending.length > MAX_PENDING_PICKS) {
-    const [dropped] = pending.splice(0, 1);
-    reportPickResult(dropped!.pick.id, "expired");
-    notifyExpired(1);
+  // Uploads can outlive a composer; never let a stalled runtime consume the whole ledger.
+  if ([...ledger.values()].filter((state) => state === "adding").length >= MAX_PENDING_PICKS) {
+    reportPickResult(pick.id, "failed");
+    return;
   }
-  if (expiryTimer !== undefined) clearTimeout(expiryTimer);
-  expiryTimer = setTimeout(() => { expiryTimer = undefined; prune(Date.now()); }, PICK_WAIT_MS + 1_000);
+  record(pick.id, "queued");
+  pending = [...pending, { pick, files: pickAttachmentFiles(pick), receivedAt: now, waitingReported: false }];
+  prune(now);
   for (const listener of listeners) listener();
 }
 
@@ -377,20 +410,30 @@ const belongsTo = (pick: ExtensionPick, key: PickTargetKey): boolean =>
   pick.target === undefined || (pick.target.sourceId === key.sourceId && pick.target.threadId === key.threadId);
 
 /**
- * Take the picks that belong to this composer. Picks for another
- * conversation stay queued, and the panel hears once that they wait.
+ * Take the picks that belong to this composer (they are being added from
+ * now on). Picks for another conversation stay queued, and the panel hears
+ * once that they wait.
  */
 export function takePendingPicks(key: PickTargetKey, now = Date.now()): readonly PendingPick[] {
   prune(now);
   const taken = pending.filter((item) => belongsTo(item.pick, key));
   pending = pending.filter((item) => !taken.includes(item));
+  for (const item of taken) record(item.pick.id, "adding");
   reportWaitingPicks();
+  prune(now);
   return taken;
 }
 
-/** Give back a pick taken for a composer that changed before it could be added. */
-export function returnPendingPick(item: PendingPick): void {
-  pending = [item, ...pending];
+/**
+ * Give back a pick taken for a composer that went away or changed before it
+ * could be added. It keeps its place by age and its expiry; the queue stays
+ * bounded.
+ */
+export function returnPendingPick(item: PendingPick, now = Date.now()): void {
+  if (ledger.get(item.pick.id) !== "adding") return;
+  record(item.pick.id, "queued");
+  pending = [...pending, item];
+  prune(now);
   for (const listener of listeners) listener();
 }
 
@@ -412,11 +455,11 @@ export function subscribeToPicks(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Test seam: forget queued picks, seen ids and the file-name sequence. */
+/** Test seam: forget queued picks, recorded outcomes and the file-name sequence. */
 export function resetExtensionBridgeForTests(): void {
   pending = [];
   pickSequence = 0;
-  seen.clear();
+  ledger.clear();
   listeners.clear();
   reporter = undefined;
   if (expiryTimer !== undefined) clearTimeout(expiryTimer);

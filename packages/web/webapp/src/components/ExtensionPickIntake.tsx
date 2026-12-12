@@ -1,5 +1,5 @@
 import { useAui } from "@assistant-ui/react";
-import { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import {
   hasPendingPicks, reportPickResult, reportWaitingPicks, returnPendingPick, subscribeToPicks, takePendingPicks, type PendingPick, type PickTargetKey,
 } from "../extension-bridge";
@@ -18,73 +18,96 @@ const pageLabel = (url: string, title: string): string => {
   try { return new URL(url).host; } catch { return "the page"; }
 };
 
-const sameKey = (a: PickTargetKey, b: PickTargetKey): boolean => a.sourceId === b.sourceId && a.threadId === b.threadId;
-
 /**
  * Moves elements picked in the Chrome side panel into this composer as
  * ordinary attachments (Markdown note, then screenshot), through the same
  * upload path as a chosen file — but only picks made for this composer's
- * conversation; others wait for theirs. Each attachment waits for its upload
- * (`addAttachment` settles when it is uploaded and rejects when it failed),
- * and the composer must still be the pick's before the screenshot follows
- * the note. The panel hears what happened.
+ * conversation; others wait for theirs.
+ *
+ * The composer owns a pick only while ALL of these hold: this intake is
+ * still mounted (the composer is keyed by conversation, so switching unmounts
+ * it), its key is the pick's conversation, and the assistant-ui runtime has
+ * settled on that conversation too (the store selects first; the runtime
+ * follows when the conversation loads). Ownership is checked before the note,
+ * between the note and the screenshot, and after the last upload. A pick not
+ * yet started goes back to the queue; one cut off part-way is reported
+ * `interrupted`, never `attached`. The panel hears what happened.
  */
-export function ExtensionPickIntake({ canUpload, composerKey, inputRef }: {
+export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, inputRef }: {
   readonly canUpload: boolean;
   readonly composerKey: PickTargetKey;
+  /** The conversation the assistant-ui runtime is on (`remoteId`; null for a new one). */
+  readonly runtimeThreadId: string | null;
   readonly inputRef?: RefObject<HTMLTextAreaElement | null>;
 }) {
   const aui = useAui();
   const version = useSyncExternalStore(subscribe, snapshot, snapshot);
-  const current = useRef(composerKey);
-  current.current = composerKey;
   const { sourceId, threadId } = composerKey;
+  const settled = runtimeThreadId === threadId;
+  // Invalidate synchronously at commit, including away-and-back transitions.
+  // New picks do not invalidate an upload already under way.
+  const generation = useRef(0);
+  useLayoutEffect(() => () => { generation.current += 1; }, [sourceId, threadId, runtimeThreadId, canUpload]);
   useEffect(() => {
     if (!hasPendingPicks()) return;
-    if (!canUpload) {
+    if (!canUpload || !settled) {
       reportWaitingPicks();
       return;
     }
     const key = { sourceId, threadId };
-    const composer = aui.composer();
+    const token = generation.current;
+    const owns = (): boolean => generation.current === token;
     const attach = async (item: PendingPick): Promise<void> => {
       const { pick, files } = item;
-      if (!sameKey(current.current, key)) {
-        // The conversation changed before this pick's turn came: it waits for its own composer again.
+      if (!owns()) {
+        // The conversation changed (or uploads stopped) before this pick's turn came: it waits for its own composer again.
         returnPendingPick(item);
         return;
       }
       const label = pageLabel(pick.page.url, pick.page.title);
       const [note, screenshot] = files;
       try {
-        await composer.addAttachment(note!);
+        await aui.composer().addAttachment(note!);
       } catch {
+        if (!owns()) {
+          reportPickResult(pick.id, "interrupted");
+          return;
+        }
         reportPickResult(pick.id, "failed");
         notice(`The picked element from ${label} could not be attached.`);
         return;
       }
+      if (!owns()) {
+        // The conversation changed while the note uploaded: whether the note
+        // stayed in that message box is unknown, and the picture must not
+        // follow it anywhere else.
+        reportPickResult(pick.id, "interrupted");
+        return;
+      }
       if (screenshot !== undefined) {
-        if (!sameKey(current.current, key)) {
-          // The conversation changed while the note uploaded: the picture must not follow it anywhere else.
-          reportPickResult(pick.id, "partial");
-          notice(`Only the note of the picked element from ${label} was added: the conversation changed.`);
-          return;
-        }
         try {
-          await composer.addAttachment(screenshot);
+          await aui.composer().addAttachment(screenshot);
         } catch {
+          if (!owns()) {
+            reportPickResult(pick.id, "interrupted");
+            return;
+          }
           reportPickResult(pick.id, "partial");
           notice(`The screenshot of the picked element from ${label} could not be attached.`);
+          return;
+        }
+        if (!owns()) {
+          reportPickResult(pick.id, "interrupted");
           return;
         }
       }
       reportPickResult(pick.id, "attached");
       // The chips are the confirmation; a toast would cover the composer
       // in a side panel. Focus invites the comment that goes with the pick.
-      if (sameKey(current.current, key)) inputRef?.current?.focus({ preventScroll: true });
+      inputRef?.current?.focus({ preventScroll: true });
     };
     const taken = takePendingPicks(key);
     void taken.reduce((chain, item) => chain.then(() => attach(item)), Promise.resolve());
-  }, [aui, canUpload, inputRef, version, sourceId, threadId]);
+  }, [aui, canUpload, settled, inputRef, version, sourceId, threadId]);
   return null;
 }
