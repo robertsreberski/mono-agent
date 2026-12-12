@@ -99,6 +99,8 @@ export function Composer({ runSettings, notice }: {
   const selectionUnavailable = store.selectionLoading || store.selectionError !== null;
   const canUpload = !selectionUnavailable
     && canUploadInConsole(connection, selectedAgent, selectedThread);
+  // The conversation a picked element must belong to before it lands here.
+  const pickComposerKey = useMemo(() => ({ sourceId: selectedAgentId ?? null, threadId: selectedThreadId ?? null }), [selectedAgentId, selectedThreadId]);
   // Server admission rejects both a new turn and live input during compaction.
   const compacting = runningManualCompaction(selectedThread);
   const canSend = useAuiState((state) => state.composer.canSend);
@@ -275,7 +277,7 @@ export function Composer({ runSettings, notice }: {
           disabled={!canUpload || voiceBusy}
         >
           <AttachmentErrorListener />
-          <ExtensionPickIntake canUpload={canUpload && !voiceBusy} inputRef={inputRef} />
+          <ExtensionPickIntake canUpload={canUpload && !voiceBusy} composerKey={pickComposerKey} inputRef={inputRef} />
           <ComposerAttachments><RecordingCapture /></ComposerAttachments>
           <RecordingDraft />
           <div className="composer-input-row">

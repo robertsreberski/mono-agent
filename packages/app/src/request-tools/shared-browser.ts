@@ -76,7 +76,7 @@ function connectedGuidance(groupTitle: string, tools: readonly SharedBrowserTool
       "agent-browser through Bash or Exec reaches the same tab group for things Browser does not do; the user does not see those steps.",
     ] : []),
     "Browser commands (agent-browser through Bash or Exec) drive the user's own Chrome in this conversation's tab group. The user is signed in to their sites there and may watch or take over. AGENT_BROWSER_CDP and AGENT_BROWSER_SESSION are already set: run agent-browser without --cdp, --session or connect.",
-    "- A tab the user shares appears in `agent-browser tab list` from your next command; switch to it with `agent-browser tab <id>` before acting on it.",
+    `- A tab the user shares (with Share in Chrome's side panel, or by dragging it into the group)${tools.includes("BrowserStatus") ? " is listed by BrowserStatus, and" : ""} appears in \`agent-browser tab list\` from your next command once you have a tab of your own; switch to it with \`agent-browser tab <id>\` before acting on it.`,
     `- "The user is driving this tab" means wait${tools.includes("BrowserHandoff") ? ", or call BrowserHandoff when you need the user to sign in, solve a CAPTCHA or approve a second factor" : " and ask the user"}; never work around it.`,
     "- \"Shared Chrome is not connected\" means stop browsing and tell the user. Switch to an isolated browser only explicitly, with the command that error names.",
     "- Never read, set or clear cookies, storage, permissions or browser settings, and never save or load browser state.",

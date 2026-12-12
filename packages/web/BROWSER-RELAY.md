@@ -39,7 +39,7 @@ Extension to relay:
 
 | Frame | Meaning |
 | --- | --- |
-| `{ type: "hello", protocol: 1, extension: { version, platform?, features? } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. `platform` is `chrome.runtime.getPlatformInfo().os` when it is `mac`, `win`, `linux` or `cros` (the console shows "Chrome on Mac"); `features` lists optional abilities (`focus`, `probe`). Unknown platforms and features are ignored. A hello refused for its protocol is remembered for the status (`refused`) until a compatible extension connects. |
+| `{ type: "hello", protocol: 1, extension: { version, platform?, features? } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. `platform` is `chrome.runtime.getPlatformInfo().os` when it is `mac`, `win`, `linux` or `cros` (the console shows "Chrome on Mac"); `features` lists optional abilities (`focus`, `probe`, `share`). Unknown platforms and features are ignored. A hello refused for its protocol is remembered for the status (`refused`) until a compatible extension connects. |
 | `{ type: "ping" }` | Keep-alive; answered with `pong`. |
 | `{ type: "session.opened", session }` | Answer to `session.open`: the session accepts CDP. |
 | `{ type: "session.error", session, error: { message } }` | The session cannot be hosted. Waiting agent commands fail with the message. |
@@ -48,13 +48,14 @@ Extension to relay:
 | `{ type: "takeover", session, targetId, active }` | The user is driving the tab (`active: true`, repeated while input continues) or handed it back (`active: false`). |
 | `{ type: "handoff.resolve", session, handoffId, outcome }` | The user answered a `handoff` banner: `outcome` is `done` or `cancelled`. |
 | `{ type: "probe.result", requestId, permissions, hostAccess }` | Answer to `probe` (feature `probe`): the API permissions Chrome granted (`chrome.permissions.getAll()`, at most 32 names; `null` when that call failed) and `hostAccess`: `all` when `<all_urls>` is granted, `some` when only some sites are, `none` when none are, `unknown` when Chrome failed to say. A failure is never reported as a missing grant. Read without opening a tab or attaching a debugger. |
+| `{ type: "share.prepare", session, sourceId, requestId }` | Sent only after a `welcome` that names `share`: the user pressed Share in the side panel that shows conversation `session` of agent `sourceId`. The relay checks that the conversation exists under exactly that id, belongs to that agent, is unarchived and is an ordinary web conversation, then opens its session (`session.open`, `Target.setAutoAttach`) with no agent connected, and answers `share.ready`. `requestId` is 1 to 64 characters of `A-Z a-z 0-9 _ -`. |
 | `{ type: "focus.result", session, requestId, ok, active?, windowFocused?, error? }` | Answer to `focus` (feature `focus`): `ok` when the tab is in the session's group and was activated; `active` and `windowFocused` are what Chrome reports right after. `error.code` is `tab_not_found` or `focus_failed`. |
 
 Relay to extension:
 
 | Frame | Meaning |
 | --- | --- |
-| `{ type: "welcome", protocol: 1, heartbeatMs: 20000 }` | Answer to `hello`. |
+| `{ type: "welcome", protocol: 1, heartbeatMs: 20000, features? }` | Answer to `hello`. `features` lists optional relay abilities (`share`); an extension sends a feature's frames only to a relay that names it. |
 | `{ type: "pong" }` | Answer to `ping`. |
 | `{ type: "session.open", session, group: { title, color? } }` | Create or resume the conversation's group. `title` is `mono · <conversation title>`; `color` is a `chrome.tabGroups.Color` from the conversation's project, absent when the extension should pick the first free colour. |
 | `{ type: "cdp", session, message }` | A CDP command for that session. |
@@ -64,6 +65,7 @@ Relay to extension:
 | `{ type: "session.ended", session, reason }` | The conversation was archived or deleted (`reason`): grey its group, keep the tabs, release their debuggers and forget the group (D2). Sent once per conversation; one that ended while the extension was away is reported on its next connection. |
 | `{ type: "probe", requestId }` | Sent only to an extension that announced `probe`, when the user presses **Test connection** in Settings (`POST /api/v1/browser/test`, exact Origin). Belongs to no conversation. The relay waits 3 s, runs one at a time, and discards an answer from a connection that was replaced or lost meanwhile (409 `browser_extension_reconnected`). |
 | `{ type: "focus", session, requestId, targetId }` | Sent only to an extension that announced `focus`: the user asked the console to show exactly this tab. Activate it and focus its window if it is in the session's group now; answer with `focus.result`. |
+| `{ type: "share.ready", session, requestId, ok, error? }` | Answer to `share.prepare`: `ok` once the session is open, else `error.code` `thread_unavailable`, `open_failed` or `busy` (more than 16 waiting). Never sent on a newer extension connection. Nothing is grouped by the relay; the extension groups the tab only after this answer, and only after checking the tab again. |
 | `{ type: "error", error: { code, message } }` | Sent before the relay closes the socket for a protocol violation. |
 
 `session` is the console thread id (1 to 128 characters of `A-Z a-z 0-9 . _ : -`).
@@ -218,6 +220,33 @@ relies on:
   "Hand back" or 30 s without input sends `active: false`.
 - **Overlay.** A closed shadow root on an element of its own, never an iframe:
   `chrome.debugger` detaches from a page that contains an extension frame (R3).
+- **Side panels and windows.** Each side panel says which window it belongs
+  to (`chrome.windows.getCurrent`; the panel page open as a tab belongs to its
+  tab's window, whatever it claims). The newest panel of a window wins; the
+  one it replaces is told so. Picking is armed only in windows with a panel,
+  the Pick button arms only its own window, and a pick goes only to the panel
+  of the picked tab's window, bound to the conversation that panel shows at
+  the click. Connection state is the only thing every panel receives.
+- **Share this tab.** Share acts on the active tab of the panel's window for
+  the conversation the panel shows. The worker checks the panel is still that
+  window's, the conversation is still the one shown, and the tab is still the
+  active one on the same page (no load since the panel showed it), is an
+  `http(s)` page that is not the console, not pinned, not in a private
+  window, and not in any group but this conversation's (another
+  conversation's or the user's own group is refused; nothing is moved). It
+  asks the relay with `share.prepare`, checks everything again, groups the
+  tab (creating the group in the tab's window; a group in another window is
+  refused) and reports success only when Chrome says the tab is in the
+  group. The tab is `tabOrigin: "user"`: the agent lists it behind its own
+  tabs and uses it only after selecting it (R6). Stop sharing ungroups exactly
+  the tab the panel showed from exactly the group it showed, also while the
+  console is away.
+- **Pick screenshots.** Taken only when the picked tab stayed the active tab
+  of its window, on the same load, from before the capture until after it
+  (tab switches and loads are counted, so a switch away and back is caught),
+  and when the image has the page's viewport size; never when a password,
+  payment or one-time-code field is the element, inside it, or inside the
+  crop. Otherwise the pick goes without one and says why.
 - **Keep-alive.** A `ping` every 15 s while connected, and a 30 s
   `chrome.alarms` alarm that reconnects a worker Chrome stopped (R9).
 

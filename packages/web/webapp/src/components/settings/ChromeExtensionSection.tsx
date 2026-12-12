@@ -36,7 +36,7 @@ const HOST_PERMISSION_TEXT: Readonly<Record<string, string>> = {
   "<all_urls>": "Asks for every site, so an agent can use the sites its conversation's tabs open; pages Chrome protects, such as chrome:// pages and the Chrome Web Store, stay off limits, and you can narrow it in Chrome. A small script runs in every http and https page: it shows the agent's frame and notices your input only in a conversation's tabs, and picks an element only while the side panel is open, when you Alt/Option-click or press Pick element first.",
 };
 /** What each optional ability a connected copy announces is for, in the user's words. */
-const FEATURE_NAME: Readonly<Record<string, string>> = { focus: "Show tab", probe: "the connection test" };
+const FEATURE_NAME: Readonly<Record<string, string>> = { focus: "Show tab", probe: "the connection test", share: "Share this tab" };
 const featureNames = (features: readonly string[]): string => {
   const names = features.map((feature) => FEATURE_NAME[feature] ?? feature);
   return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)!}`;
@@ -197,7 +197,7 @@ function TestResultList({ result, build }: { readonly result: TestResult; readon
               : "Chrome couldn't report its site access, so it wasn't checked. Run the test again."}
       </li>
       <li className={lacking.length === 0 ? "is-ok" : "is-warn"}>
-        {lacking.length === 0 ? "This copy supports Show tab in conversations." : `This copy doesn't support ${featureNames(lacking)}. Reload it (↻ on its card).`}
+        {lacking.length === 0 ? "This copy supports Show tab and Share this tab." : `This copy doesn't support ${featureNames(lacking)}. Reload it (↻ on its card).`}
       </li>
     </ul>
   );

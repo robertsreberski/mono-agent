@@ -163,6 +163,8 @@ export class ConversationSession {
   private takeoverTimer: ReturnType<typeof setTimeout> | undefined;
   /** Bumped whenever the extension side is reset, so a late answer can be recognised as stale. */
   private epochCounter = 0;
+  /** Callers of {@link ensureOpen} waiting for the session to open (or fail). */
+  private readonly openWaiters = new Set<{ readonly resolve: () => void; readonly reject: (error: Error) => void }>();
 
   constructor(options: ConversationSessionOptions) {
     this.options = options;
@@ -243,6 +245,27 @@ export class ConversationSession {
       agent.link.close(code, reason);
     }
     this.options.onChange();
+  }
+
+  /**
+   * Open the session now, without an agent: the user shares a tab from the
+   * side panel before any agent used this conversation. Resolves once the
+   * extension answered `session.opened` and `Target.setAutoAttach`; rejects
+   * when the extension is away, cannot open it, or `timeoutMs` passes.
+   */
+  ensureOpen(timeoutMs: number): Promise<void> {
+    if (this.extension === undefined) return Promise.reject(new Error(SHARED_CHROME_DISCONNECTED));
+    if (this.state === "open") return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        resolve: () => { clearTimeout(timer); this.openWaiters.delete(waiter); resolve(); },
+        reject: (error: Error) => { clearTimeout(timer); this.openWaiters.delete(waiter); reject(error); },
+      };
+      const timer = setTimeout(() => waiter.reject(new Error("Shared Chrome did not open this conversation's tab group in time.")), timeoutMs);
+      timer.unref?.();
+      this.openWaiters.add(waiter);
+      if (this.state === "closed") this.open();
+    });
   }
 
   hasTarget(targetId: string): boolean {
@@ -331,7 +354,7 @@ export class ConversationSession {
     });
   }
 
-  fromExtension(frame: Exclude<ExtensionFrame, { type: "hello" } | { type: "ping" } | { type: "handoff.resolve" } | { type: "focus.result" }>): void {
+  fromExtension(frame: Exclude<ExtensionFrame, { type: "hello" } | { type: "ping" } | { type: "handoff.resolve" } | { type: "focus.result" } | { type: "share.prepare" }>): void {
     switch (frame.type) {
       case "session.opened":
         if (this.state !== "opening") return;
@@ -345,6 +368,7 @@ export class ConversationSession {
           for (const { agent, message: buffered } of this.buffered.splice(0)) {
             if (!agent.closed) this.fromAgent(agent, buffered);
           }
+          for (const waiter of [...this.openWaiters]) waiter.resolve();
           this.options.onChange();
         });
         return;
@@ -383,6 +407,7 @@ export class ConversationSession {
 
   dispose(): void {
     this.clearOpenTimer();
+    for (const waiter of [...this.openWaiters]) waiter.reject(new Error("Shared Chrome closed this conversation's session."));
     if (this.activityTimer !== undefined) clearTimeout(this.activityTimer);
     if (this.takeoverTimer !== undefined) clearTimeout(this.takeoverTimer);
   }
@@ -437,6 +462,7 @@ export class ConversationSession {
     }
     // Own commands learn of the reset last, once the session state is consistent.
     for (const command of pending) command.own?.({ error: { code: ERROR_CODE, message: reason } });
+    for (const waiter of [...this.openWaiters]) waiter.reject(new Error(reason));
   }
 
   private ownCommand(method: string, params: Record<string, unknown>, done: (message: CdpMessage) => void, sessionId?: string): number {

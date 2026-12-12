@@ -1356,17 +1356,26 @@ only: it ignores any message whose `source` is not its parent window or whose
 origin is not an allowed `chrome-extension://` origin, and addresses its own
 messages to those origins only.
 
-- `{ type: "mono-agent/ready", version: 1 }` once booted. A panel that never
-  hears it should offer to open the console in a tab.
-- `{ type: "mono-agent/context", version: 1, threadId, sourceId, title }` when
-  the open conversation changes.
-- `{ type: "mono-agent/pick", version: 1, id, page: { url, title }, element:
-  { selector, html, text, rect? }, screenshot? }` from the panel, with an
-  `http(s)` page URL, bounded strings and an optional PNG `Blob`. The composer
-  receives it as ordinary attachments, `picked-element.png` and
-  `picked-element.md` (page, selector, box, text and HTML excerpt), through
-  the normal upload path; picks wait (at most five) until a composer that can
-  upload is open. Push-notification controls are hidden in the panel.
+- `{ type: "mono-agent/ready", version: 1, features }` once booted
+  (`pick-ack`, `pick-details`, `pick-target`). A panel that never hears it
+  should offer to open the console in a tab.
+- `{ type: "mono-agent/context", version: 1, threadId, sourceId, title,
+  shareable }` when the open conversation changes; `shareable` says whether it
+  may share a Chrome tab (an ordinary, unarchived web conversation).
+- `{ type: "mono-agent/pick", version: 1, id, target?, page: { url, title,
+  sharedHere? }, element: { selector, html, text, rect?, details? },
+  redactions?, screenshot?, screenshotOmitted? }` from the panel, with an
+  `http(s)` page URL, bounded strings, optional bounded layout `details`
+  (`src/browser-pick.ts`) and an optional PNG `Blob`. The composer of exactly
+  the `target` conversation receives it as ordinary attachments,
+  `picked-element.md` (page, selector, box, layout flags, computed styles,
+  parent chain, neighbours, a page-declared source hint or "not declared",
+  text and redacted HTML excerpt) and then `picked-element.png`, through the
+  normal upload path. A pick for another conversation waits (at most five, for
+  ten minutes, in memory only); a pick id is taken once per console document.
+- `{ type: "mono-agent/pick-result", version: 1, id, outcome }` back to the
+  panel: `attached`, `partial`, `waiting`, `failed`, `expired` or
+  `duplicate`. Push-notification controls are hidden in the panel.
 
 ### Shared Chrome browser relay
 
@@ -2391,8 +2400,16 @@ It checks:
   active;
 - a detached debugger that re-attaches on the next command;
 - an Alt/Option-click (and a Pick-button click) arriving in the side panel's
-  console as `picked-element.png` and `picked-element.md`, with the page never
+  console as `picked-element.md` and `picked-element.png`, with the page never
   seeing the click;
+- Share from the side panel in a conversation no agent has used yet: the tab
+  joins a new `mono · <title>` group as a shared tab, the agent's next turn
+  sees it in BrowserStatus and uses it only after selecting it, other
+  conversations' tabs and protected pages offer no Share, and Stop sharing
+  ungroups exactly that tab;
+- a rich pick of a fictional layout bug: clipping and covering flags,
+  computed styles, the parent chain, the page-declared source hint, and no
+  field value, hidden value or URL token in the note;
 - the served download carrying the pinned id;
 - Settings → Chrome extension on this computer showing the relay's connection
   and the shipped folder, and **Test connection** answering from the real

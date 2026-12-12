@@ -148,6 +148,8 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
   const browser = await chromium.launchPersistentContext(join(root, "profile"), {
     channel: "chromium", headless: true, viewport: { width: 400, height: 800 }, deviceScaleFactor: 1,
     colorScheme: "light", reducedMotion: "reduce",
+    // A Chromium build other than the one this Playwright pins (as chrome-extension-browser-command.ts), when only that one is installed.
+    ...(process.env.CHROME_EXTENSION_E2E_CHROMIUM === undefined ? {} : { executablePath: process.env.CHROME_EXTENSION_E2E_CHROMIUM }),
     args: [`--disable-extensions-except=${pinnedDir},${devDir}`, `--load-extension=${pinnedDir},${devDir}`],
   });
   const plain = await chromium.launch();

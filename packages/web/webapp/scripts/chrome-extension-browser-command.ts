@@ -66,12 +66,36 @@ async function until<T>(label: string, read: () => Promise<T | undefined | false
   throw new Error(`Timed out waiting for ${label}${last === undefined ? "" : `: ${String(last)}`}`);
 }
 
+/**
+ * A fictional order page with a layout bug: the Save button is wider than its
+ * card, which clips it, and a toast covers it. The card declares its source
+ * the way react-dev-inspector does in a development build; the form carries a
+ * prefilled name, a hidden token and a link with a token, none of which may
+ * reach a pick.
+ */
+const LAYOUT_PAGE = `<!doctype html><html><head><title>Example order · layout</title>
+<style>body{font:16px system-ui,sans-serif;margin:0;background:#f7f7f5;color:#222}main{max-width:720px;margin:48px auto;padding:32px;background:#fff;border-radius:12px}
+.card{display:flex;gap:12px;align-items:center;width:320px;padding:16px;border:1px solid #ddd;border-radius:10px;overflow:hidden;position:relative}
+.card button{flex-shrink:0;width:340px;font:inherit;padding:10px 16px;border:0;border-radius:8px;background:#2f6f4f;color:#fff}
+.toast{position:absolute;left:180px;top:12px;width:120px;padding:10px;background:#333;color:#fff;border-radius:8px;font-size:13px}
+label{display:block;margin:16px 0 6px;font-weight:600}input{font:inherit;padding:8px 10px;width:300px;border:1px solid #bbb;border-radius:6px}</style></head>
+<body><main><h1>Order summary</h1><p>A fictional order. Nothing here is real.</p>
+<form id="order"><label for="buyer">Name on order</label><input id="buyer" name="buyer" value="Avery Example" autocomplete="off">
+<input type="hidden" name="orderToken" value="tok_example_0123456789abcdef0123456789">
+<section class="card" data-inspector-relative-path="src/components/OrderSummary.tsx" data-inspector-line="42" data-inspector-column="7">
+<span class="label">Total 42.00</span><button type="button" id="save-order">Save order and continue</button><div class="toast">Saved draft</div></section>
+<p><a id="receipt" href="/receipt?token=example-receipt-token&amp;format=pdf">Receipt</a></p></form></main></body></html>`;
+
 /** Fixture "dev server" pages (fictional content). */
 function fixtureSite(): Server {
   return createHttpServer((req, res) => {
     const path = (req.url ?? "/").split("?")[0]!;
     const name = path.replace(/\W/gu, "") || "root";
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    if (path === "/layout") {
+      res.end(LAYOUT_PAGE);
+      return;
+    }
     res.end(`<!doctype html><html><head><title>Example shop · ${name}</title>
 <style>body{font:16px system-ui,sans-serif;margin:0;background:#f7f7f5;color:#222}main{max-width:720px;margin:48px auto;padding:32px;background:#fff;border-radius:12px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
 label{display:block;margin:16px 0 6px;font-weight:600}input{font:inherit;padding:8px 10px;width:320px;border:1px solid #bbb;border-radius:6px}
@@ -167,6 +191,11 @@ async function cdpScriptDriver(endpoint: string): Promise<AgentDriver> {
     const listed = await send("Target.getTargets");
     tabs = ((listed.targetInfos ?? []) as Array<{ targetId: string; url: string }>);
     if (tabs[0] !== undefined) await attach(tabs[0].targetId);
+    else {
+      // Nothing of its own is listed (a tab the user shared stays behind one): open a page, as agent-browser does.
+      const created = await send("Target.createTarget", { url: "about:blank" });
+      await attach(String(created.targetId));
+    }
     return opened;
   };
   const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<Record<string, unknown>> => new Promise((resolve, reject) => {
@@ -186,7 +215,7 @@ async function cdpScriptDriver(endpoint: string): Promise<AgentDriver> {
   const evaluate = async (expression: string): Promise<unknown> =>
     ((await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, page)).result as { value?: unknown } | undefined)?.value;
   const center = async (selector: string): Promise<{ x: number; y: number }> => await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`) as { x: number; y: number };
-  const run = async (command: string[]): Promise<AgentResult> => {
+  const run = async (command: string[], attempt = 0): Promise<AgentResult> => {
     try {
       await connect();
       await send("Browser.getVersion");
@@ -222,15 +251,23 @@ async function cdpScriptDriver(endpoint: string): Promise<AgentDriver> {
           tabs = (listed.targetInfos ?? []) as Array<{ targetId: string; url: string }>;
           return { ok: true, data: { tabs: tabs.map((tab, index) => ({ url: tab.url, active: index === 0 })) }, error: "" };
         }
+        case "tab": {
+          // `tab t2`: switch to the second listed tab, as agent-browser does (Page.bringToFront).
+          const chosen = tabs[Number(String(rest[0]).replace(/^t/u, "")) - 1];
+          if (chosen === undefined) return { ok: false, data: null, error: `no tab ${String(rest[0])}` };
+          await attach(chosen.targetId);
+          await send("Page.bringToFront", {}, page);
+          return { ok: true, data: {}, error: "" };
+        }
         default:
           return { ok: false, data: null, error: `unsupported ${String(verb)}` };
       }
     } catch (error) {
       // agent-browser reconnects on a refused liveness probe; so does this client.
-      if (String(error).includes("Shared Chrome tabs changed")) {
+      if (String(error).includes("Shared Chrome tabs changed") && attempt < 3) {
         socket?.close();
         socket = undefined;
-        return await run(command);
+        return await run(command, attempt + 1);
       }
       return { ok: false, data: null, error: String(error instanceof Error ? error.message : error) };
     }
@@ -313,6 +350,22 @@ export interface ChromeExtensionResult {
   readonly consoleView: { readonly hostsOnly: boolean; readonly focusedAgentTab: boolean; readonly screenshot: boolean; readonly crossThreadRefused: boolean };
   readonly reattach: { readonly detached: number; readonly commandAfter: boolean; readonly attachedAgain: boolean };
   readonly pick: { readonly attachments: readonly string[]; readonly pageClickSuppressed: boolean; readonly toggleAttachments: number };
+  /** Share this tab from the side panel, before any agent used the conversation; discovery, explicit selection; Stop sharing. */
+  readonly share: {
+    readonly offered: string; readonly groupTitle: string; readonly origin: string; readonly sameWindow: boolean;
+    readonly relay: { readonly tabCount: number; readonly sharedTabCount: number; readonly agentConnected: boolean };
+    readonly consoleChip: string;
+    readonly beforeFirstBrowse: { readonly shared: boolean; readonly active: boolean };
+    readonly agent: { readonly ownTabFirst: boolean; readonly sharedListed: boolean; readonly selectedTitle: string; readonly selectedNowOwn: boolean };
+    readonly otherConversation: { readonly row: string; readonly action: string | null; readonly groupKept: boolean };
+    readonly restricted: { readonly row: string; readonly action: string | null };
+    readonly stopped: { readonly ungrouped: boolean; readonly agentTabKept: boolean; readonly sharedTabCount: number };
+  };
+  /** A pick rich enough for a layout bug, redacted, in the panel's conversation. */
+  readonly richPick: {
+    readonly flags: readonly string[]; readonly source: string; readonly undeclared: boolean; readonly styles: boolean;
+    readonly parentChain: boolean; readonly leaked: readonly string[]; readonly redacted: boolean; readonly attachments: number; readonly status: readonly string[];
+  };
   /** The panel's pick feedback: in its own bar, never over the framed console. */
   readonly pickStatus: {
     readonly shown: readonly string[]; readonly inBar: boolean; readonly coversConsole: boolean; readonly clearedWithinMs: number;
@@ -409,6 +462,9 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const liveTurn = async (text: string) => {
       const created = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "example" }) });
       const threadId = ((await created.json()) as { thread: { id: string } }).thread.id;
+      return await liveTurnIn(threadId, text);
+    };
+    const liveTurnIn = async (threadId: string, text: string) => {
       const before = held.length;
       const submitted = await fetch(`${base}/api/v1/threads/${threadId}/submissions`, {
         method: "POST", headers: { "content-type": "application/json", origin: base },
@@ -501,7 +557,8 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       const [target] = await chrome.tabGroups.query({ title });
       await chrome.tabs.group({ groupId: target!.id, tabIds: [tab!.id!] });
     }, { url: `${siteUrl}/shared`, title: group.title });
-    await until("the shared tab in the registry", async () => (await snapshot()).tabs.some((tab) => tab.thread === turn.threadId && tab.origin === "user"))
+    // Registered, then announced to the relay (its target id resolved): only then can a listing include it.
+    await until("the shared tab in the registry", async () => (await snapshot()).tabs.some((tab) => tab.thread === turn.threadId && tab.origin === "user" && tab.targetId !== null))
       .catch(async (error: unknown) => {
         const groups = await worker.evaluate(async () => JSON.stringify(await Promise.all((await chrome.tabs.query({})).map((tab: { id: number; groupId: number; url: string }) => ({ id: tab.id, groupId: tab.groupId, url: tab.url })))));
         throw new Error(`${String(error)} ${JSON.stringify(await snapshot())} ${groups}`);
@@ -592,12 +649,14 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await until("the pick toggle", async () => await panel.getByRole("button", { name: "Pick element" }).getAttribute("aria-pressed") === "true");
     await checkout.bringToFront();
     await checkout.click("h1");
-    await until("the toggled pick", async () => await chips.count() >= 3, 15_000).catch(() => undefined);
+    // The note, then its screenshot: wait for both.
+    await until("the toggled pick", async () => await chips.count() >= 4, 15_000).catch(() => undefined);
     const toggleAttachments = await chips.count();
     await frame.getByRole("combobox", { name: "Message" }).fill("The note button overlaps the footer on narrow screens.");
     await panel.bringToFront();
     const picksShown = await until("both pick confirmations to clear", async () => {
-      const log = await statusLog();
+      // "Adding…" (pending) precedes each confirmation; the confirmations are what the user is told.
+      const log = (await statusLog()).filter((entry) => entry.kind === "done");
       return log.length >= 2 && log.every((entry) => entry.hiddenAt !== undefined) ? log : undefined;
     }, 10_000);
     await shot(panel, "synthetic-sidepanel-pick-chips-400x800.png");
@@ -621,6 +680,205 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       coversConsole: picksShown.some((entry) => entry.coversConsole),
       clearedWithinMs: Math.max(...picksShown.map((entry) => entry.hiddenAt! - entry.shownAt)) <= 2_500 ? 2_500 : -1,
       error: { kind: errorEntry?.kind ?? "missing", inBar: errorEntry?.inBar === true, coversConsole: errorEntry?.coversConsole !== false, stayed: errorStayed, clearedByPick },
+    };
+
+    // 7b. Share this tab from the side panel, in a conversation no agent has used yet.
+    type TabInfo = { id: number; windowId: number; groupId: number; active: boolean; url: string };
+    const findTab = async (prefix: string): Promise<TabInfo | null> => await worker.evaluate(async (start: string) => {
+      const tab = (await chrome.tabs.query({})).find((item: { url?: string }) => (item.url ?? "").startsWith(start));
+      return tab === undefined ? null : { id: tab.id, windowId: tab.windowId, groupId: tab.groupId, active: tab.active, url: tab.url };
+    }, prefix) as TabInfo | null;
+    const activate = async (tabId: number): Promise<void> => { await worker.evaluate(async (id: number) => { await chrome.tabs.update(id, { active: true }); }, tabId); };
+    const relayGroup = async (threadId: string) => (await (await fetch(`${base}/api/v1/browser/status`)).json() as {
+      groups: Array<{ threadId: string; tabCount: number; sharedTabCount: number; agentConnected: boolean }>;
+    }).groups.find((item) => item.threadId === threadId);
+    const shareCreated = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "example" }) });
+    const shareThreadId = ((await shareCreated.json()) as { thread: { id: string } }).thread.id;
+    const renamed = await fetch(`${base}/api/v1/threads/${shareThreadId}`, {
+      method: "PATCH", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ title: "Fix the example checkout layout" }),
+    });
+    assert.equal(renamed.status, 200, await renamed.clone().text());
+    const layoutPage = await browser.newPage();
+    await layoutPage.goto(`${siteUrl}/layout`);
+    const panelTab = (await findTab(`chrome-extension://${ID}/sidepanel.html`))!;
+    let layoutTab = (await findTab(`${siteUrl}/layout`))!;
+    // The panel page stands in for Chrome's side panel of the window it is in: keep the page it looks at in that window.
+    if (layoutTab.windowId !== panelTab.windowId) {
+      await worker.evaluate(async ({ tabId, windowId }: { tabId: number; windowId: number }) => { await chrome.tabs.move(tabId, { windowId, index: -1 }); }, { tabId: layoutTab.id, windowId: panelTab.windowId });
+    }
+    await panel.setViewportSize({ width: 360, height: 800 });
+    const back = frame.getByRole("button", { name: "Back to dashboard" });
+    if (await back.isVisible().catch(() => false)) await back.click();
+    await frame.getByRole("button", { name: "Open Fix the example checkout layout" }).click();
+    await frame.getByRole("combobox", { name: "Message" }).waitFor();
+    await activate(layoutTab.id);
+    const tabAction = panel.locator("#tab-action");
+    const tabText = panel.locator("#tab-text");
+    const panelShot = async (name: string): Promise<void> => {
+      if (shots) await panel.screenshot({ path: join(shots, name), animations: "disabled", timeout: 5_000 }).catch(() => undefined);
+    };
+    const offered = await until("the Share button for this tab", async () => {
+      const label = await tabAction.getAttribute("aria-label");
+      return await tabAction.isVisible() && label?.startsWith("Share ") === true ? `${(await tabAction.textContent()) ?? ""} | ${label}` : undefined;
+    });
+    await panelShot("synthetic-sidepanel-share-available-360x800.png");
+    // A real click event on the button; the panel page is a background tab here, as Chrome's side panel sits beside the page.
+    await tabAction.evaluate((button) => { (button as unknown as { click(): void }).click(); });
+    layoutTab = await until("the tab in the conversation's group", async () => {
+      const tab = await findTab(`${siteUrl}/layout`);
+      return tab !== null && tab.groupId !== -1 ? tab : undefined;
+    });
+    const shareGroup = await worker.evaluate(async (groupId: number) => await chrome.tabGroups.get(groupId), layoutTab.groupId) as { title: string; windowId: number };
+    const shareOrigin = (await snapshot()).tabs.find((tab) => tab.tabId === layoutTab.id)?.origin ?? "missing";
+    const relayAfterShare = await until("the relay to count the shared tab", async () => {
+      const found = await relayGroup(shareThreadId);
+      return found !== undefined && found.sharedTabCount === 1 ? found : undefined;
+    });
+    await until("the panel to show the tab as shared", async () => await tabAction.getAttribute("data-kind") === "unshare");
+    await panelShot("synthetic-sidepanel-shared-360x800.png");
+    // The console, as a normal desktop tab, shows the conversation's Chrome chip with the shared tab.
+    const desktop = await plain.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1, colorScheme: "light", reducedMotion: "reduce" });
+    const consoleTab = await desktop.newPage();
+    consoleTab.setDefaultTimeout(15_000);
+    await consoleTab.goto(`${base}/?agent=example`);
+    await consoleTab.getByRole("button", { name: "Open Fix the example checkout layout" }).first().click();
+    const chip = consoleTab.locator(".shared-chrome-chip").first();
+    const consoleChip = await until("the conversation's Chrome chip", async () => {
+      const text = (await chip.textContent().catch(() => null)) ?? "";
+      return text.includes("1 tab") ? text : undefined;
+    });
+    await shot(consoleTab, "synthetic-console-shared-chip-1280x900.png");
+    await desktop.close();
+
+    // The agent's first turn in that conversation: BrowserStatus lists the shared tab before any browse; it is used only once selected.
+    const shareTurn = await liveTurnIn(shareThreadId, "The checkout button looks clipped; take a look");
+    assert.equal(shareTurn.minted.status, "connected");
+    const described = await (await fetch(new URL("/internal/v1/browser/status", ingress.url), {
+      method: "POST", headers: { authorization: `Bearer ${shareTurn.minted.capability!}`, "content-type": "application/json" }, body: "{}",
+    })).json() as { tabs: Array<{ url: string; shared: boolean; active: boolean; origin: string }> };
+    const preBrowse = described.tabs.find((tab) => tab.url.startsWith(`${siteUrl}/layout`));
+    const shareDriver = binary === undefined ? await cdpScriptDriver(shareTurn.minted.endpoint!) : await agentBrowserDriver(binary, root, shareTurn.minted.endpoint!, "ext-share");
+    let agentView: ChromeExtensionResult["share"]["agent"];
+    try {
+      assert.ok((await shareDriver.run(["open", `${siteUrl}/own`])).ok);
+      const listedForShare = await until("the shared tab in the agent's tab list", async () => {
+        const tabs = ((await shareDriver.run(["tabs"])).data as { tabs?: Array<{ url: string }> } | null)?.tabs ?? [];
+        return tabs.some((tab) => tab.url.startsWith(`${siteUrl}/layout`)) ? tabs : undefined;
+      });
+      const sharedIndex = listedForShare.findIndex((tab) => tab.url.startsWith(`${siteUrl}/layout`));
+      const selected = await shareDriver.run(["tab", `t${String(sharedIndex + 1)}`]);
+      assert.ok(selected.ok, `select the shared tab: ${selected.error}`);
+      const selectedTitle = String(((await shareDriver.run(["title"])).data as { title?: string } | null)?.title);
+      const after = await (await fetch(new URL("/internal/v1/browser/status", ingress.url), {
+        method: "POST", headers: { authorization: `Bearer ${shareTurn.minted.capability!}`, "content-type": "application/json" }, body: "{}",
+      })).json() as { tabs: Array<{ url: string; shared: boolean; active: boolean }> };
+      agentView = {
+        ownTabFirst: listedForShare[0]?.url.endsWith("/own") === true,
+        sharedListed: sharedIndex > 0,
+        selectedTitle,
+        selectedNowOwn: after.tabs.some((tab) => tab.url.startsWith(`${siteUrl}/layout`) && !tab.shared),
+      };
+    } finally {
+      await shareDriver.close().catch(() => undefined);
+      shareTurn.finish();
+    }
+
+    // Another conversation's tab: the panel offers only Stop sharing there, and nothing moves.
+    const checkoutTab = (await findTab(`${siteUrl}/checkout`))!;
+    await activate(checkoutTab.id);
+    const otherRow = await until("the other conversation's row", async () => {
+      const text = (await tabText.textContent()) ?? "";
+      return text.startsWith("Shared with “Compare") ? text : undefined;
+    });
+    const otherAction = await tabAction.isVisible() ? await tabAction.textContent() : null;
+    await panelShot("synthetic-sidepanel-other-conversation-360x800.png");
+    const checkoutAfter = (await findTab(`${siteUrl}/checkout`))!;
+    // A page Chrome protects.
+    const blankId = await worker.evaluate(async (windowId: number) => (await chrome.tabs.create({ url: "about:blank", windowId, active: true })).id, panelTab.windowId) as number;
+    const restrictedRow = await until("the restricted row", async () => {
+      const text = (await tabText.textContent()) ?? "";
+      return text.startsWith("Chrome doesn't") ? text : undefined;
+    });
+    const restrictedAction = await tabAction.isVisible() ? await tabAction.textContent() : null;
+    await panelShot("synthetic-sidepanel-restricted-360x800.png");
+    await worker.evaluate(async (id: number) => { await chrome.tabs.remove(id); }, blankId);
+
+    // 7c. A rich pick of the layout bug lands in this conversation's message, redacted.
+    // Read back what the console uploaded (the request bodies are Blobs Playwright does not expose).
+    const uploadUrls: string[] = [];
+    const onUpload = (request: { method(): string; url(): string }): void => {
+      if (request.method() === "PUT" && /\/api\/v1\/uploads\/[^/]+\/content$/u.test(request.url())) uploadUrls.push(request.url());
+    };
+    browser.on("requestfinished", onUpload);
+    const uploadsSeen: string[] = [];
+    const readUploads = async (): Promise<void> => {
+      for (const url of uploadUrls.splice(0)) {
+        const response = await fetch(url);
+        const type = response.headers.get("content-type") ?? "";
+        uploadsSeen.push(type.startsWith("image/") ? `binary ${type}` : await response.text());
+      }
+    };
+    const chipsBefore = await chips.count();
+    await layoutPage.bringToFront();
+    await activate(layoutTab.id);
+    const statusFrom = (await statusLog()).length;
+    const pickOn = async (selector: string): Promise<void> => {
+      const before = uploadsSeen.filter((body) => body.startsWith("# Picked element")).length;
+      await layoutPage.click(selector, { modifiers: ["Alt"], position: { x: 12, y: 8 }, force: true });
+      await until(`the note for ${selector}`, async () => {
+        await readUploads();
+        return uploadsSeen.filter((body) => body.startsWith("# Picked element")).length > before;
+      }, 15_000)
+        .catch(async (error: unknown) => {
+          throw new Error(`${String(error)}; panel status ${JSON.stringify((await statusLog()).slice(-4))}; uploads ${String(uploadsSeen.length)} ${JSON.stringify(uploadsSeen.map((body) => body.slice(0, 40)))}; chips ${String(await chips.count())}; panels ${JSON.stringify((await snapshot() as unknown as { panels: unknown }).panels)}`);
+        });
+    };
+    await pickOn("#save-order");
+    await capture("synthetic-layout-page-1280x900.png");
+    await pickOn("#receipt");
+    await pickOn("#buyer");
+    browser.off("requestfinished", onUpload);
+    const notes = uploadsSeen.filter((body) => body.startsWith("# Picked element"));
+    const [buttonNote = "", receiptNote = "", buyerNote = ""] = notes;
+    await until("the pick chips", async () => await chips.count() >= chipsBefore + 6, 15_000).catch(() => undefined);
+    const richStatus = (await statusLog()).slice(statusFrom).map((entry) => entry.text);
+    await panelShot("synthetic-sidepanel-pick-details-360x800.png");
+    const everything = notes.join("\n");
+    if (shots) await writeFile(join(shots, "synthetic-pick-notes.md"), `${notes.join("\n---\n\n")}\n<!-- statuses: ${JSON.stringify(richStatus)} -->\n`);
+    const richPick: ChromeExtensionResult["richPick"] = {
+      flags: [...buttonNote.matchAll(/^- (Clipped by|Covered at its centre by) /gmu)].map((match) => match[1]!),
+      source: /- Source hint: ` ([^`]+) ` — declared on its (\w+) by the page's development build \(react-dev-inspector\); not verified\./u.exec(buttonNote)?.slice(1).join(" on ") ?? "missing",
+      undeclared: receiptNote.includes("- Source: not declared by this page."),
+      styles: buttonNote.includes("```css") && buttonNote.includes("flex-shrink: 0;"),
+      parentChain: buttonNote.includes("## Parent chain (nearest first)") && /1\. ` section\.card ` — .*display: flex.*overflow: hidden/u.test(buttonNote),
+      leaked: ["Avery Example", "tok_example_0123456789abcdef0123456789", "example-receipt-token"].filter((secret) => everything.includes(secret)),
+      redacted: receiptNote.includes("token=[redacted]") && buyerNote.includes('value="[redacted]"'),
+      attachments: (await chips.count()) - chipsBefore,
+      status: richStatus,
+    };
+
+    // 7d. Stop sharing, exactly that tab: the agent keeps its own.
+    await activate(layoutTab.id);
+    await until("Stop sharing on the shared tab", async () => await tabAction.getAttribute("data-kind") === "unshare" && (await tabText.textContent())?.startsWith("Shared with this conversation") === true);
+    await tabAction.evaluate((button) => { (button as unknown as { click(): void }).click(); });
+    const ungrouped = await until("the tab to leave the group", async () => (await findTab(`${siteUrl}/layout`))?.groupId === -1).catch(() => false);
+    const ownTab = await findTab(`${siteUrl}/own`);
+    const relayAfterStop = await until("the relay to drop the shared tab", async () => {
+      const found = await relayGroup(shareThreadId);
+      return found !== undefined && found.sharedTabCount === 0 ? found : undefined;
+    }).catch(() => undefined);
+    const share: ChromeExtensionResult["share"] = {
+      offered,
+      groupTitle: shareGroup.title,
+      origin: shareOrigin,
+      sameWindow: shareGroup.windowId === panelTab.windowId,
+      relay: { tabCount: relayAfterShare.tabCount, sharedTabCount: relayAfterShare.sharedTabCount, agentConnected: relayAfterShare.agentConnected },
+      consoleChip,
+      beforeFirstBrowse: { shared: preBrowse?.shared === true, active: preBrowse?.active === true },
+      agent: agentView,
+      otherConversation: { row: otherRow, action: otherAction, groupKept: checkoutAfter.groupId === checkoutTab.groupId && checkoutTab.groupId !== -1 },
+      restricted: { row: restrictedRow, action: restrictedAction },
+      stopped: { ungrouped: ungrouped === true, agentTabKept: ownTab !== null && ownTab.groupId === layoutTab.groupId, sharedTabCount: relayAfterStop?.sharedTabCount ?? -1 },
     };
 
     // 8. D1: the console serves the build for "Load unpacked"; the zip carries the pinned key.
@@ -724,6 +982,8 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       consoleView: consoleViewResult,
       reattach: { detached, commandAfter: afterDetach.ok, attachedAgain },
       pick: { attachments, pageClickSuppressed, toggleAttachments },
+      share,
+      richPick,
       pickStatus,
       download: { available: pkg.available && pkg.id === ID, zipId: chromeExtensionIdFromManifestKey(zipManifest.key), files: unpacked.names.map((name) => name.replace("mono-agent-for-chrome/", "")).sort() },
       connectChrome,

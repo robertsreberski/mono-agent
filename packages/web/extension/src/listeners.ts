@@ -35,8 +35,14 @@ export function registerListeners(host: ExtensionHost): void {
   chrome.debugger.onDetach.addListener((source, reason) => {
     void host.ready.then(() => host.onDebuggerDetach(source, reason));
   });
-  chrome.tabs.onUpdated.addListener((tabId, change) => {
-    if (change.groupId !== undefined) void host.ready.then(() => host.onTabGroupChanged(tabId, change.groupId!));
+  chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+    void host.ready.then(() => host.onTabUpdated(tabId, change, tab));
+  });
+  chrome.tabs.onActivated.addListener((info) => {
+    void host.ready.then(() => host.onTabActivated(info));
+  });
+  chrome.tabs.onAttached.addListener((tabId, info) => {
+    void host.ready.then(() => host.onTabAttached(tabId, info.newWindowId));
   });
   chrome.tabs.onCreated.addListener((tab) => {
     void host.ready.then(() => host.onTabCreated(tab));
@@ -47,15 +53,17 @@ export function registerListeners(host: ExtensionHost): void {
   chrome.tabGroups.onRemoved.addListener((group) => {
     void host.ready.then(() => host.onGroupRemoved(group.id));
   });
+  chrome.tabGroups.onUpdated.addListener(() => {
+    void host.ready.then(() => host.onGroupUpdated());
+  });
 
   chrome.runtime.onConnect.addListener((port) => {
     const sender = port.sender;
     // Only the extension's own side panel page (also when opened as a tab).
     if (port.name !== SIDE_PANEL_PORT || sender?.id !== chrome.runtime.id || !(sender.url ?? "").startsWith(chrome.runtime.getURL(""))) return;
-    void host.ready.then(() => {
-      host.onPanelConnected(port);
-      void host.connection.ensure();
-    });
+    // Listen at once: the panel says hello right away, and a message without a listener is lost.
+    host.onPanelConnected(port);
+    void host.ready.then(() => host.connection.ensure());
   });
 
   chrome.runtime.onMessage.addListener((message: ContentToWorker | OptionsToWorker, sender, respond) => {

@@ -56,18 +56,18 @@ const PERMISSIONS = ["alarms", "debugger", "scripting", "sidePanel", "storage", 
 const localPackage = (patch: Partial<ExtensionPackage> = {}): ExtensionPackage => ({
   id: "kehghgpcncogfhnhfjcflnclopebgfcj", available: true, version: "0.30.1", directory: FOLDER,
   permissions: PERMISSIONS, hostPermissions: ["<all_urls>"],
-  local: true, consoleUrl: "http://localhost:6060", defaultConsoleUrl: "http://localhost:5050", hostPlatform: "mac", features: ["focus", "probe"], ...patch,
+  local: true, consoleUrl: "http://localhost:6060", defaultConsoleUrl: "http://localhost:5050", hostPlatform: "mac", features: ["focus", "probe", "share"], ...patch,
 });
 const remotePackage = (patch: Partial<ExtensionPackage> = {}): ExtensionPackage => localPackage({ directory: null, local: false, hostPlatform: null, ...patch });
 
 const disconnected = (patch: Partial<BrowserStatus> = {}): BrowserStatus => ({ connected: false, extension: null, groups: [], handoffs: [], ...patch });
 const connected = (patch: Partial<NonNullable<BrowserStatus["extension"]>> = {}, status: Partial<BrowserStatus> = {}): BrowserStatus => ({
   connected: true, groups: [], handoffs: [],
-  extension: { version: "0.30.1", protocol: 1, connectedAt: "2030-01-02T10:02:00.000Z", platform: "mac", features: ["focus", "probe"], ...patch },
+  extension: { version: "0.30.1", protocol: 1, connectedAt: "2030-01-02T10:02:00.000Z", platform: "mac", features: ["focus", "probe", "share"], ...patch },
   ...status,
 });
 const testResult = (connectedAt = "2030-01-02T10:02:00.000Z", patch: Partial<TestResult> = {}): TestResult => ({
-  extension: { version: "0.30.1", protocol: 1, connectedAt, platform: "mac", features: ["focus", "probe"] },
+  extension: { version: "0.30.1", protocol: 1, connectedAt, platform: "mac", features: ["focus", "probe", "share"] },
   roundTripMs: 6, permissions: PERMISSIONS, hostAccess: "all", ...patch,
 });
 
@@ -144,7 +144,7 @@ describe("Connect Chrome in Settings", () => {
     expect(calls.test).toHaveBeenCalledTimes(1);
     expect([...checks.querySelectorAll("li")].map((item) => item.textContent)).toEqual([
       "The extension answered in 6 ms.", "Chrome granted the 7 permissions its manifest asks for.",
-      "Chrome granted its access to all sites (pages Chrome protects stay off limits).", "This copy supports Show tab in conversations.",
+      "Chrome granted its access to all sites (pages Chrome protects stay off limits).", "This copy supports Show tab and Share this tab.",
     ]);
     await userEvent.click(within(section).getByText("What it can do in Chrome"));
     for (const permission of PERMISSIONS) expect(within(section).getByText(permission, { selector: "code" })).toBeVisible();
@@ -214,9 +214,9 @@ describe("Connect Chrome in Settings", () => {
     const section = await openSection();
     await waitFor(() => expect(state()).toHaveTextContent("Connected · reload needed"));
     expect(section.textContent).not.toContain("Up to date");
-    expect(within(section).getByText("Lacks the connection test: reload it (see below).")).toBeVisible();
+    expect(within(section).getByText("Lacks the connection test and Share this tab: reload it (see below).")).toBeVisible();
     const attention = within(section).getByRole("region", { name: "Needs attention" });
-    expect(attention).toHaveTextContent("has the same version number as this console's, but is an earlier build: it lacks the connection test.");
+    expect(attention).toHaveTextContent("has the same version number as this console's, but is an earlier build: it lacks the connection test and Share this tab.");
     expect(attention).toHaveTextContent("Press ↻ on its card in chrome://extensions. If this page still says so afterwards, Chrome loads it from another folder: Remove it and Load unpacked the folder in the set-up steps below.");
     expect(within(section).queryByRole("button", { name: "Test connection" })).toBeNull();
     await capture("connect-chrome-desktop-reload-needed");
@@ -225,6 +225,23 @@ describe("Connect Chrome in Settings", () => {
     await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));
     expect(within(section).queryByRole("region", { name: "Needs attention" })).toBeNull();
     expect(within(section).getByRole("button", { name: "Test connection" })).toBeEnabled();
+  });
+
+  it("the same version from before Share this tab is not up to date, and its connection test says what it lacks", async () => {
+    await page.viewport(1280, 900);
+    const calls = mockConsole(localPackage(), connected({ features: ["focus", "probe"] }));
+    calls.test.mockResolvedValue(testResult(undefined, { extension: { ...testResult().extension, features: ["focus", "probe"] } }));
+    const section = await openSection();
+    await waitFor(() => expect(state()).toHaveTextContent("Connected · reload needed"));
+    expect(section.textContent).not.toContain("Up to date");
+    expect(within(section).getByText("Lacks Share this tab: reload it (see below).")).toBeVisible();
+    expect(within(section).getByRole("region", { name: "Needs attention" }))
+      .toHaveTextContent("has the same version number as this console's, but is an earlier build: it lacks Share this tab.");
+    // That copy can still run the test (it has the probe), which names what it lacks.
+    await userEvent.click(within(section).getByRole("button", { name: "Test connection" }));
+    const checks = await within(section).findByRole("list", { name: "Connection test" });
+    expect(calls.test).toHaveBeenCalledTimes(1);
+    expect([...checks.querySelectorAll("li")].at(-1)!.textContent).toBe("This copy doesn't support Share this tab. Reload it (↻ on its card).");
   });
 
   it("failed reads say so and recover; set-up and the test wait for a known local build", async () => {

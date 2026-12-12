@@ -12702,7 +12702,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The optional abilities this console's copy announces when it connects (`focus`, `probe`; `[]` without a build). A connected extension missing one is an older copy even when its version number matches."
+          "description": "The optional abilities this console's copy announces when it connects (`focus`, `probe`, `share`; `[]` without a build). A connected extension missing one is an older copy even when its version number matches."
         }
       },
       "required": [

@@ -67,6 +67,9 @@ function deliver(data: unknown, { origin = EXTENSION_ORIGIN, source = window.par
   window.dispatchEvent(new MessageEvent("message", { data, origin, source }));
 }
 
+const results = () => vi.mocked(window.parent.postMessage).mock.calls
+  .flatMap(([data]) => (data as { type?: string }).type === "mono-agent/pick-result" ? [[(data as { id: string }).id, (data as { outcome: string }).outcome]] : []);
+
 const chipNames = () => [...document.querySelectorAll(".composer-attachments .attachment-name")].map((node) => node.textContent);
 
 describe("Chrome side panel picks", () => {
@@ -104,9 +107,9 @@ describe("Chrome side panel picks", () => {
 
   it("announces itself and the open conversation only to the allowed extension origin", async () => {
     mount();
-    await waitFor(() => expect(parentPost).toHaveBeenCalledWith({ type: "mono-agent/ready", version: 1 }, EXTENSION_ORIGIN));
+    await waitFor(() => expect(parentPost).toHaveBeenCalledWith({ type: "mono-agent/ready", version: 1, features: ["pick-ack", "pick-details", "pick-target"] }, EXTENSION_ORIGIN));
     expect(parentPost).toHaveBeenCalledWith({
-      type: "mono-agent/context", version: 1, threadId: open.id, sourceId: alpha.sourceId, title: "Fictional checkout page",
+      type: "mono-agent/context", version: 1, threadId: open.id, sourceId: alpha.sourceId, title: "Fictional checkout page", shareable: true,
     }, EXTENSION_ORIGIN);
     expect(parentPost.mock.calls.every(([, origin]) => origin === EXTENSION_ORIGIN)).toBe(true);
   });
@@ -115,11 +118,51 @@ describe("Chrome side panel picks", () => {
     mount();
     await screen.findByRole("combobox", { name: "Message" });
     deliver(await pick());
-    await waitFor(() => expect(chipNames()).toEqual(["picked-element.png", "picked-element.md"]));
-    await waitFor(() => expect(uploads.map((upload) => upload.contentType)).toEqual(["image/png", "text/markdown"]));
+    await waitFor(() => expect(chipNames()).toEqual(["picked-element.md", "picked-element.png"]));
+    await waitFor(() => expect(uploads.map((upload) => upload.contentType)).toEqual(["text/markdown", "image/png"]));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Message" })));
     const labels = [...document.querySelectorAll(".composer-attachments .attachment-chip")].map((chip) => chip.getAttribute("aria-label"));
-    expect(labels).toEqual(["image attachment", "document attachment"]);
+    expect(labels).toEqual(["document attachment", "image attachment"]);
+  });
+
+  it("attaches a pick made for this conversation and tells the panel only once the uploads finished", async () => {
+    mount();
+    await screen.findByRole("combobox", { name: "Message" });
+    deliver(await pick({ id: "pick-here", target: { sourceId: alpha.sourceId, threadId: open.id } }));
+    await waitFor(() => expect(results()).toEqual([["pick-here", "attached"]]));
+    expect(chipNames()).toEqual(["picked-element.md", "picked-element.png"]);
+    // The same pick delivered again (a retry) is not attached twice.
+    deliver(await pick({ id: "pick-here", target: { sourceId: alpha.sourceId, threadId: open.id } }));
+    await waitFor(() => expect(results().at(-1)).toEqual(["pick-here", "duplicate"]));
+    expect(chipNames()).toHaveLength(2);
+  });
+
+  it("keeps a pick for another conversation waiting instead of attaching it here", async () => {
+    mount();
+    await screen.findByRole("combobox", { name: "Message" });
+    deliver(await pick({ id: "pick-elsewhere", target: { sourceId: alpha.sourceId, threadId: "thread-two" } }));
+    await waitFor(() => expect(results()).toEqual([["pick-elsewhere", "waiting"]]));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(chipNames()).toEqual([]);
+    expect(api.createUpload).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed upload of the note and never attaches its screenshot alone", async () => {
+    vi.mocked(uploadContent).mockImplementation(async (value) => {
+      if (value.contentType === "text/markdown") throw new Error("The example upload failed.");
+      return { ...value, uploaded: true };
+    });
+    mount();
+    await screen.findByRole("combobox", { name: "Message" });
+    deliver(await pick({ id: "pick-fails", target: { sourceId: alpha.sourceId, threadId: open.id } }));
+    await waitFor(() => expect(results()).toEqual([["pick-fails", "failed"]]));
+    expect(uploads.map((upload) => upload.contentType)).toEqual(["text/markdown"]);
+  });
+
+  it("says when the open conversation cannot share a Chrome tab", async () => {
+    storeMock.current = { ...store(), selectedThread: { ...open, archivedAt: "2030-01-02T12:00:00.000Z" } };
+    mount();
+    await waitFor(() => expect(parentPost).toHaveBeenCalledWith(expect.objectContaining({ type: "mono-agent/context", shareable: false }), EXTENSION_ORIGIN));
   });
 
   it("ignores picks from another origin, another window, or a malformed payload", async () => {
@@ -133,7 +176,7 @@ describe("Chrome side panel picks", () => {
     deliver(await pick({ screenshot: new Blob(["<svg/>"], { type: "image/svg+xml" }) }));
     deliver("mono-agent/pick");
     // A valid pick afterwards still arrives, so the ones above were dropped, not delayed.
-    deliver(await pick({ id: "pick-2", screenshot: undefined }));
+    deliver(await pick({ id: "pick-2", screenshot: undefined, screenshotOmitted: "The tab changed while the screenshot was taken." }));
     await waitFor(() => expect(chipNames()).toEqual(["picked-element.md"]));
     expect(api.createUpload).toHaveBeenCalledTimes(1);
   });

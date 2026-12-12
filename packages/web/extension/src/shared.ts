@@ -79,6 +79,23 @@ export function isSecureConsoleUrl(consoleUrl: string): boolean {
   return url.protocol === "https:" || url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
 }
 
+/** Hosts whose pages no extension may script or debug. */
+const PROTECTED_HOSTS = new Set(["chromewebstore.google.com", "chrome.google.com"]);
+
+/**
+ * Why a page cannot be shared with a conversation, or null when it can: only
+ * http(s) pages Chrome lets extensions use, and never the console itself.
+ */
+export function restrictedPage(url: string, consoleUrl: string): "chrome_page" | "console_page" | "file_page" | null {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return "chrome_page"; }
+  if (parsed.protocol === "file:") return "file_page";
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "chrome_page";
+  if (PROTECTED_HOSTS.has(parsed.hostname) && (parsed.hostname !== "chrome.google.com" || parsed.pathname.startsWith("/webstore"))) return "chrome_page";
+  try { if (parsed.origin === new URL(consoleUrl).origin) return "console_page"; } catch { /* no console URL */ }
+  return null;
+}
+
 // ---- content script <-> service worker -------------------------------------
 
 /** What the page overlay shows for one tab. */
@@ -94,19 +111,32 @@ export interface OverlayState {
 }
 
 export interface PickState {
-  /** The side panel is open: Alt/Option-click picks. */
+  /** The side panel is open in this tab's window: Alt/Option-click picks. */
   readonly armed: boolean;
-  /** The side panel's Pick button is on: the next click picks, no modifier needed. */
+  /** That panel's Pick button is on: the next click picks, no modifier needed. */
   readonly toggle: boolean;
 }
 
+export interface PickRect { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+
 export interface PickedElement {
   readonly selector: string;
+  /** Redacted HTML excerpt. */
   readonly html: string;
+  /** Redacted visible text. */
   readonly text: string;
   /** Viewport CSS pixels. */
-  readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+  readonly rect: PickRect;
+  /** The screenshot crop around the element, viewport CSS pixels. */
+  readonly crop: PickRect;
   readonly devicePixelRatio: number;
+  readonly viewport: { readonly width: number; readonly height: number };
+  /** Why no screenshot may be taken (a sensitive field in view), or null. */
+  readonly screenshotRefusal: string | null;
+  /** Values the content script replaced with `[redacted]` in the selector, text and HTML. */
+  readonly redactions: number;
+  /** `PickDetails` (src/browser-pick.ts); validated again by the worker. */
+  readonly details?: unknown;
 }
 
 export type ContentToWorker =
@@ -114,6 +144,7 @@ export type ContentToWorker =
   | { readonly type: "content.user-input"; readonly kind: string }
   | { readonly type: "content.takeover"; readonly active: boolean }
   | { readonly type: "content.handoff"; readonly handoffId: string; readonly outcome: "done" | "cancelled" }
+  /** `page.url` is the raw `location.href`; it never leaves the worker unredacted. */
   | { readonly type: "content.pick"; readonly page: { readonly url: string; readonly title: string }; readonly element: PickedElement }
   | { readonly type: "content.pick-cancel" };
 
@@ -130,22 +161,98 @@ export interface ContentHello {
 
 export const SIDE_PANEL_PORT = "sidepanel";
 
+/**
+ * The conversation the panel's console shows, as the console last said it.
+ * `consoleGeneration` counts the console documents the panel has loaded, so a
+ * reply from an older document is never mistaken for the current one.
+ */
+export interface PanelContext {
+  readonly consoleGeneration: number;
+  readonly sourceId: string | null;
+  readonly threadId: string | null;
+  readonly title: string | null;
+  /** The console says the conversation may share tabs (ordinary, unarchived); null from an older console. */
+  readonly shareable: boolean | null;
+}
+
+/** Where a pick must land: frozen when the click arrives, before any capture. */
+export interface PickTarget {
+  readonly consoleGeneration: number;
+  readonly sourceId: string;
+  readonly threadId: string | null;
+  readonly title: string | null;
+}
+
+export type RestrictedReason = "chrome_page" | "console_page" | "file_page" | "private_window" | "pinned";
+
+export type PanelTabGroup =
+  | { readonly kind: "none" }
+  | {
+    readonly kind: "conversation"; readonly groupId: number; readonly thread: string; readonly title: string;
+    readonly color: BrowserGroupColor; readonly origin: "agent" | "user";
+  }
+  /** A group that is not a live conversation's: the user's own, or an archived conversation's grey one. */
+  | { readonly kind: "other"; readonly groupId: number; readonly title: string };
+
+/** The active tab of the panel's window, as Chrome reports it now. */
+export interface PanelTab {
+  readonly tabId: number;
+  /** Changes on every load or navigation of the tab, so a request for an older page is refused. */
+  readonly epoch: number;
+  readonly host: string;
+  readonly title: string;
+  readonly restricted: RestrictedReason | null;
+  readonly group: PanelTabGroup;
+}
+
+export interface PanelTarget {
+  readonly windowId: number;
+  readonly relay: { readonly connected: boolean; readonly share: boolean };
+  readonly tab: PanelTab | null;
+}
+
+export type ShareErrorCode =
+  | "not_connected" | "console_outdated" | "context_changed" | "no_conversation" | "target_changed" | "restricted_page"
+  | "in_other_conversation" | "in_user_group" | "group_in_other_window" | "thread_unavailable" | "open_failed" | "busy"
+  | "timeout" | "group_edit_failed" | "not_shared" | "panel_replaced";
+
 export type PanelToWorker =
-  | { readonly type: "panel.pick-toggle"; readonly on: boolean };
+  | { readonly type: "panel.hello"; readonly windowId: number }
+  | { readonly type: "panel.context"; readonly context: PanelContext | null }
+  | { readonly type: "panel.pick-toggle"; readonly on: boolean }
+  | { readonly type: "panel.share"; readonly requestId: string; readonly tabId: number; readonly epoch: number; readonly context: PanelContext }
+  | { readonly type: "panel.unshare"; readonly requestId: string; readonly tabId: number; readonly epoch: number; readonly groupId: number };
 
 export interface PanelPick {
   readonly id: string;
-  readonly page: { readonly url: string; readonly title: string };
-  readonly element: { readonly selector: string; readonly html: string; readonly text: string; readonly rect: PickedElement["rect"] };
+  readonly target: PickTarget;
+  /** `url` is redacted; `documentId` scopes the page for later annotations. */
+  readonly page: { readonly url: string; readonly title: string; readonly documentId: string | null };
+  readonly element: {
+    readonly selector: string; readonly html: string; readonly text: string; readonly rect: PickRect;
+    readonly details: unknown;
+  };
   /** PNG of the element as a data URL (runtime messages cannot carry a Blob). */
   readonly screenshot: string | null;
+  /** Why there is no screenshot, when there is none. */
+  readonly screenshotError: string | null;
+  readonly redactions: number;
+  /** The tab is in the target conversation's group. */
+  readonly sharedHere: boolean;
 }
 
 export type WorkerToPanel =
   | { readonly type: "worker.pick"; readonly pick: PanelPick }
   | { readonly type: "worker.pick-state"; readonly pick: PickState }
   | { readonly type: "worker.connection"; readonly connection: ConnectionState }
-  | { readonly type: "worker.pick-failed"; readonly message: string };
+  | { readonly type: "worker.pick-failed"; readonly message: string }
+  | { readonly type: "worker.target"; readonly target: PanelTarget }
+  | {
+    readonly type: "worker.share-result"; readonly requestId: string; readonly action: "share" | "unshare"; readonly ok: boolean;
+    readonly title?: string; readonly error?: { readonly code: ShareErrorCode; readonly message: string };
+  }
+  /** Another panel took over this window (the newest one wins); this one no longer receives picks. */
+  | { readonly type: "worker.superseded" };
 
 // ---- options page <-> service worker ----------------------------------------
 

@@ -12,7 +12,8 @@
  *   The page never sees those clicks (capture-phase suppression), which also
  *   stops Chrome's Option-click download of a link.
  */
-import { htmlExcerpt, uniqueSelector, visibleText } from "./pick-dom.js";
+import { redactText } from "../../src/browser-pick.js";
+import { cropRect, pickDetails, redactedExcerpt, screenshotRefusal, uniqueSelector, visibleTextRedacted } from "./pick-dom.js";
 import {
   AGENT_ACTIVE_MS, GROUP_CSS_COLORS,
   type ContentHello, type ContentToWorker, type OverlayState, type PickState, type WorkerToContent,
@@ -55,6 +56,8 @@ button:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
   background: #1a73e8; color: #fff; font: 500 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; }
 [hidden] { display: none !important; }
 `;
+
+const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "Shift", "Control", "Meta"]);
 
 const CURSOR_SVG = `<svg viewBox="0 0 22 22" width="22" height="22" aria-hidden="true"><path d="M3 2 L3 18 L7.5 13.8 L10.6 20.4 L13.4 19.1 L10.3 12.6 L16.4 12.4 Z" fill="var(--group)" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
 
@@ -162,6 +165,8 @@ function start(): void {
   const reportInput = (event: Event): void => {
     if (!event.isTrusted || !overlay.owned || fromOverlay(event)) return;
     if (event instanceof MouseEvent && picking(event)) return;
+    // A modifier alone (Alt held to pick, Shift, Ctrl, Cmd) is not the user driving the page.
+    if (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key)) return;
     // Discrete input is always reported (the worker decides whose it was);
     // a wheel or touch gesture fires in bursts, so it is reported at most twice a second.
     const now = Date.now();
@@ -197,13 +202,25 @@ function start(): void {
     const target = pickTarget(event);
     if (target === undefined) return;
     highlight.hidden = true;
-    const rect = target.getBoundingClientRect();
+    const bounds = target.getBoundingClientRect();
+    const rect = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+    const crop = cropRect(rect);
+    const selector = redactText(uniqueSelector(target));
+    const excerpt = redactedExcerpt(target);
+    const text = visibleTextRedacted(target);
+    let details: unknown;
+    try { details = pickDetails(target, window); } catch { details = undefined; }
     const element = {
-      selector: uniqueSelector(target),
-      html: htmlExcerpt(target),
-      text: visibleText(target),
-      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      selector: selector.text,
+      html: excerpt.html,
+      text: text.text,
+      rect,
+      crop,
       devicePixelRatio: window.devicePixelRatio,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      screenshotRefusal: screenshotRefusal(target, crop),
+      redactions: selector.redacted + excerpt.redacted + text.redacted,
+      ...(details === undefined ? {} : { details }),
     };
     // Let the highlight leave the screen before the worker captures it.
     requestAnimationFrame(() => requestAnimationFrame(() => {

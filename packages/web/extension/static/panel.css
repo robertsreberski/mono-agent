@@ -13,7 +13,8 @@
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
 body { display: flex; flex-direction: column; }
-.bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex: none; }
+.bar { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex: none; }
+.bar .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; min-width: 0; }
 .connection { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); min-width: 0; flex: 1 1 auto; }
 .connection span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .connection i { width: 8px; height: 8px; border-radius: 50%; background: #9aa0a6; flex: none; }
@@ -22,6 +23,21 @@ body { display: flex; flex-direction: column; }
 button { font: inherit; cursor: pointer; border-radius: 999px; padding: 5px 12px; border: 1px solid var(--line); background: transparent; color: var(--fg); }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pick { flex: none; white-space: nowrap; }
+.retry-pick { flex: none; white-space: nowrap; }
+/* This window's active tab: what it is shared with, and the one action that applies. */
+.tab-row .swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.tab-row .tab-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.tab-row[data-tone="shared"] .tab-text { color: var(--fg); }
+.tab-row[data-tone="done"] .tab-text { color: #188038; }
+.tab-row[data-tone="error"] .tab-text { color: #d93025; }
+.tab-action { flex: 0 1 auto; max-width: 62%; min-height: 32px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-action[data-kind="share"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tab-action:disabled { opacity: .7; cursor: progress; }
+@media (prefers-color-scheme: dark) {
+  .tab-row[data-tone="done"] .tab-text { color: #81c995; }
+  .tab-row[data-tone="error"] .tab-text { color: #f28b82; }
+  .tab-action[data-kind="share"] { color: #1f1f1f; }
+}
 .pick[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
 .stage { position: relative; flex: 1; min-height: 0; }
 iframe { border: 0; width: 100%; height: 100%; display: block; }

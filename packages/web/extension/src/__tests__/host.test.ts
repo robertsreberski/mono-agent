@@ -60,7 +60,7 @@ describe("relay connection", () => {
   it("says hello with protocol 1 and the extension version, then answers session.open", async () => {
     await boot();
     expect(socket.url).toBe("ws://localhost:5050/api/v1/browser/extension");
-    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus", "probe"] } }]);
+    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus", "probe", "share"] } }]);
     socket.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example plans" } });
     await settle();
     expect(socket.frames("session.opened")).toEqual([{ type: "session.opened", session: THREAD }]);
@@ -235,7 +235,7 @@ describe("tab groups and ownership", () => {
     expect(group?.color).toBe("grey");
     expect(fake.tabs.size).toBe(1);
     expect(fake.attached.size).toBe(0);
-    expect(host.snapshot()).toEqual({ sessions: [], tabs: [] });
+    expect(host.snapshot()).toEqual({ sessions: [], tabs: [], panels: [] });
   });
 
   it("greys groups while the console is away and restores their colour on reconnect", async () => {

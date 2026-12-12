@@ -16,7 +16,10 @@ export class FakeEvent<T extends Listener> {
   emit(...args: Parameters<T>): void { for (const listener of this.listeners) (listener as (...values: Parameters<T>) => unknown)(...args); }
 }
 
-interface Tab { id: number; windowId: number; groupId: number; url: string; title: string; active: boolean; openerTabId?: number }
+interface Tab {
+  id: number; windowId: number; groupId: number; url: string; title: string; active: boolean; openerTabId?: number;
+  pinned?: boolean; incognito?: boolean; pendingUrl?: string;
+}
 interface Group { id: number; windowId: number; title: string; color: string; collapsed: boolean }
 
 export interface DebuggerCall { readonly tabId: number; readonly sessionId?: string; readonly method: string; readonly params?: Record<string, unknown> }
@@ -33,9 +36,12 @@ export function createChromeFake() {
   let nextGroup = 100;
   let commandHandler: (call: DebuggerCall) => unknown = () => ({});
   const focusedWindow = { id: 0 };
+  const capture: { handler: (windowId: number) => Promise<string> } = { handler: async () => "data:image/png;base64," };
 
   const events = {
-    tabsUpdated: new FakeEvent<(tabId: number, change: { groupId?: number }, tab: Tab) => void>(),
+    tabsUpdated: new FakeEvent<(tabId: number, change: { groupId?: number; status?: string; url?: string; pinned?: boolean }, tab: Tab) => void>(),
+    tabsActivated: new FakeEvent<(info: { tabId: number; windowId: number }) => void>(),
+    tabsAttached: new FakeEvent<(tabId: number, info: { newWindowId: number; newPosition: number }) => void>(),
     tabsCreated: new FakeEvent<(tab: Tab) => void>(),
     tabsRemoved: new FakeEvent<(tabId: number) => void>(),
     groupsRemoved: new FakeEvent<(group: Group) => void>(),
@@ -100,14 +106,19 @@ export function createChromeFake() {
     windows: {
       WINDOW_ID_CURRENT: -2,
       getLastFocused: async () => ({ id: 1 }),
+      getCurrent: async () => ({ id: 1 }),
       update: async (id: number, change: { focused?: boolean } = {}) => {
         if (change.focused === true) focusedWindow.id = id;
         return { id };
       },
-      get: async (id: number) => ({ id, focused: focusedWindow.id === id }),
+      get: async (id: number) => {
+        if (id <= 0 || id > 99) throw new Error(`No window with id: ${String(id)}.`);
+        return { id, focused: focusedWindow.id === id, type: "normal" };
+      },
     },
     tabs: {
       onUpdated: events.tabsUpdated, onCreated: events.tabsCreated, onRemoved: events.tabsRemoved,
+      onActivated: events.tabsActivated, onAttached: events.tabsAttached,
       create: async (options: { url?: string; active?: boolean; windowId?: number; openerTabId?: number }) => {
         const tab: Tab = { id: nextTab++, windowId: options.windowId ?? 1, groupId: -1, url: options.url ?? "about:blank", title: "", active: options.active !== false };
         if (options.openerTabId !== undefined) tab.openerTabId = options.openerTabId;
@@ -152,7 +163,7 @@ export function createChromeFake() {
       },
       ungroup: async (tabIds: number[]) => { for (const tabId of tabIds) setGroup(tabs.get(tabId)!, -1); },
       sendMessage: async (tabId: number, message: unknown) => { contentMessages.push({ tabId, message }); },
-      captureVisibleTab: async () => "data:image/png;base64,",
+      captureVisibleTab: async (windowId: number) => await capture.handler(windowId),
     },
     tabGroups: {
       onRemoved: events.groupsRemoved, onUpdated: events.groupsUpdated,
@@ -191,7 +202,26 @@ export function createChromeFake() {
   };
 
   return {
-    chrome, events, tabs, groups, attached, calls, contentMessages, local, session, focusedWindow,
+    chrome, events, tabs, groups, attached, calls, contentMessages, local, session, focusedWindow, capture,
+    /** The user switches to a tab in its window. */
+    activate(tabId: number): void {
+      const tab = tabs.get(tabId)!;
+      for (const other of tabs.values()) if (other.windowId === tab.windowId) other.active = other.id === tabId;
+      events.tabsActivated.emit({ tabId, windowId: tab.windowId });
+    },
+    /** The tab loads a page (a link, a reload: `url` may be the same). */
+    navigate(tabId: number, url: string): void {
+      const tab = tabs.get(tabId)!;
+      tab.url = url;
+      events.tabsUpdated.emit(tabId, { status: "loading", url }, copy(tab));
+      events.tabsUpdated.emit(tabId, { status: "complete" }, copy(tab));
+    },
+    /** A side panel (or the panel page open as a tab) connects to the worker. */
+    connectPanel(sender: { tab?: { id: number; windowId: number } } = {}): FakePort {
+      const port = new FakePort("sidepanel", { id: "fake-extension-id", url: "chrome-extension://fake-extension-id/sidepanel.html", ...sender });
+      events.connect.emit(port as never);
+      return port;
+    },
     onCommand(handler: (call: DebuggerCall) => unknown) { commandHandler = handler; },
     /** The user opens a tab (Cmd/Ctrl+T, a bookmark). */
     async userOpens(url: string, title = ""): Promise<number> {
@@ -221,6 +251,37 @@ export function createChromeFake() {
       }
     },
   };
+}
+
+/** A runtime Port as the worker sees it; the test plays the panel. */
+export class FakePort {
+  readonly received: Array<Record<string, unknown>> = [];
+  readonly onMessage = new FakeEvent<(message: unknown) => void>();
+  readonly onDisconnect = new FakeEvent<() => void>();
+  disconnected = false;
+
+  constructor(readonly name: string, readonly sender: Record<string, unknown>) {}
+
+  postMessage(message: unknown): void {
+    if (this.disconnected) throw new Error("Attempting to use a disconnected port object");
+    this.received.push(structuredClone(message) as Record<string, unknown>);
+  }
+
+  /** The panel sends a message to the worker. */
+  send(message: unknown): void { this.onMessage.emit(structuredClone(message)); }
+
+  disconnect(): void {
+    this.disconnected = true;
+    this.onDisconnect.emit();
+  }
+
+  messages(type: string): Array<Record<string, unknown>> {
+    return this.received.filter((message) => message.type === type);
+  }
+
+  last(type: string): Record<string, unknown> | undefined {
+    return this.messages(type).at(-1);
+  }
 }
 
 /** A WebSocket the test drives from the relay's side. */

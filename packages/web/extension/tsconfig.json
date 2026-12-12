@@ -12,5 +12,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["src/**/*.ts", "../src/browser-relay/protocol.ts"]
+  "include": ["src/**/*.ts", "../src/browser-relay/protocol.ts", "../src/browser-pick.ts"]
 }

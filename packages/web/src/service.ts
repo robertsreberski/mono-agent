@@ -1023,6 +1023,19 @@ export class WebService {
     }
   }
 
+  /**
+   * The user may share a tab with this conversation from the Chrome side
+   * panel: the conversation the panel shows exists under exactly this id (not
+   * an alias), belongs to `sourceId`, and is an unarchived, ordinary web
+   * conversation. Cron and webhook threads never get a tab group (D10).
+   */
+  assertSharedBrowserShare(threadId: string, sourceId: string): void {
+    const thread = this.store.getThread(threadId);
+    if (thread === undefined || thread.id !== threadId || thread.sourceId !== sourceId || thread.archivedAt !== null || thread.trigger !== undefined) {
+      throw new WebConsoleError("browser_thread_unavailable", "This conversation cannot share a Chrome tab.", 404);
+    }
+  }
+
   /** The tab group a conversation drives in shared Chrome: `mono · <title>`, in its project's colour when it has one. */
   sharedBrowserGroup(threadId: string): { readonly title: string; readonly color?: "grey" | "blue" | "purple" | "yellow" | "pink" } {
     const thread = this.store.getThread(threadId);

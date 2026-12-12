@@ -18,6 +18,19 @@
   extension asks for. On a phone or another device it shows the status and
   the `localhost` address to open on the console's computer for set-up, and
   never a folder path. The zip download remains available to existing links.
+- Share the tab in front of you with the conversation open in the Chrome side
+  panel, even before its agent has used a browser, and stop sharing it with
+  one click. Share names the conversation, acts only on that window's active
+  tab, and never moves a tab out of another group or window; protected pages,
+  pinned tabs, private windows and the console itself are refused with the
+  reason. The agent lists the tab and uses it only after choosing it.
+  Element picks now reach only the side panel of their own window and the
+  conversation it showed at the click, and carry layout details for visual
+  bugs (computed styles, box and viewport, parent chain, neighbours, clipped
+  and covered flags, a source file and line when the page's development build
+  declares one) with field values, hidden values and URL credentials redacted
+  and no screenshot of password or payment fields. The panel reports what the
+  console actually added and offers to add a pick again when unsure.
 
 - Make strict automatic Codex compaction more reliable in tool-heavy threads:
   guide summaries to finish within their visible budget, retry a truncated part

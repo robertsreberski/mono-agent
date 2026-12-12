@@ -16,9 +16,10 @@ it.skipIf(import.meta.env.VITE_EXTENSION_EMBED_SERVER !== "1")(
     expect(result).toEqual({
       pinnedId: "kehghgpcncogfhnhfjcflnclopebgfcj",
       frameBlockedForUnknownExtension: true,
-      embeddedAttachments: ["picked-element.png", "picked-element.md"],
-      sentAttachmentTypes: ["image/png", "text/markdown"],
-      messageTypes: ["mono-agent/ready", "mono-agent/context"],
+      embeddedAttachments: ["picked-element.md", "picked-element.png"],
+      sentAttachmentTypes: ["text/markdown", "image/png"],
+      // The pick (from an extension that names no target) lands in the open composer and is confirmed.
+      messageTypes: ["mono-agent/ready", "mono-agent/context", "mono-agent/pick-result"],
       embedModeSurvivesReload: true,
       proxyFramed: true,
       freshShellAfterPolicyChange: true,

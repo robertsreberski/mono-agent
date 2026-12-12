@@ -98,7 +98,7 @@ async function mint(handle: WebServerHandle, scope: { sourceId: string; threadId
 }
 
 /** The extension side over a real socket, driven by the in-memory fake's session logic. */
-async function connectExtension(baseUrl: string, protocol = 1, features?: readonly ("focus" | "probe")[]): Promise<{ socket: WebSocket; fake: FakeExtension; frames: RelayFrame[] }> {
+async function connectExtension(baseUrl: string, protocol = 1, features?: readonly ("focus" | "probe" | "share")[]): Promise<{ socket: WebSocket; fake: FakeExtension; frames: RelayFrame[] }> {
   const socket = new WebSocket(`${baseUrl.replace("http", "ws")}/api/v1/browser/extension`, { origin: EXTENSION_ORIGIN });
   sockets.push(socket);
   const frames: RelayFrame[] = [];
@@ -248,7 +248,7 @@ describe("browser relay over the console's real sockets", () => {
 
     const { fake, frames } = await connectExtension(baseUrl);
     await waitFor(() => frames.some((frame) => frame.type === "welcome"));
-    expect(frames[0]).toEqual({ type: "welcome", protocol: 1, heartbeatMs: 20_000 });
+    expect(frames[0]).toEqual({ type: "welcome", protocol: 1, heartbeatMs: 20_000, features: ["share"] });
     const turn = await startTurn(baseUrl);
     const scope = { sourceId: "agent-one", ...turn };
     const minted = await mint(handle, scope);
@@ -355,5 +355,31 @@ describe("browser relay over the console's real sockets", () => {
     expect((await fetch(`${baseUrl}/api/v1/threads/${turn.threadId}`, { method: "DELETE", headers: { origin: baseUrl } })).status).toBe(204);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(frames.filter((frame) => frame.type === "session.ended").map((frame) => (frame as { reason: string }).reason)).toEqual(["archived", "archived"]);
+  });
+
+  it("lets the side panel share only with an existing, unarchived conversation of the agent it names", async () => {
+    const { baseUrl } = await start();
+    const { fake, frames } = await connectExtension(baseUrl);
+    await waitFor(() => frames.some((frame) => frame.type === "welcome"));
+    expect(frames.find((frame) => frame.type === "welcome")).toMatchObject({ features: ["share"] });
+    const created = await fetch(`${baseUrl}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sourceId: "agent-one" }) });
+    const threadId = ((await created.json()) as { thread: { id: string } }).thread.id;
+    const answers = () => frames.filter((frame): frame is Extract<RelayFrame, { type: "share.ready" }> => frame.type === "share.ready");
+    fake.prepareShare(threadId, "agent-two", "wrong-agent");
+    fake.prepareShare("thread-unknown", "agent-one", "unknown");
+    await waitFor(() => answers().length === 2);
+    expect(answers().map((frame) => [frame.requestId, frame.ok, frame.error?.code])).toEqual([["wrong-agent", false, "thread_unavailable"], ["unknown", false, "thread_unavailable"]]);
+    // No turn has run in this conversation, yet sharing opens its group's session.
+    fake.prepareShare(threadId, "agent-one", "ok");
+    await waitFor(() => answers().length === 3);
+    expect(answers()[2]).toEqual({ type: "share.ready", session: threadId, requestId: "ok", ok: true });
+    expect(frames.find((frame) => frame.type === "session.open")).toMatchObject({ session: threadId, group: { title: expect.stringMatching(/^mono · /u) } });
+    const archived = await fetch(`${baseUrl}/api/v1/threads/${threadId}`, {
+      method: "PATCH", headers: { "content-type": "application/json", origin: baseUrl }, body: JSON.stringify({ archived: true }),
+    });
+    expect(archived.status).toBe(200);
+    fake.prepareShare(threadId, "agent-one", "archived");
+    await waitFor(() => answers().length === 4);
+    expect(answers()[3]).toMatchObject({ requestId: "archived", ok: false, error: { code: "thread_unavailable" } });
   });
 });

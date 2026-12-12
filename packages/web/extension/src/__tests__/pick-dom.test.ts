@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { cropBox, htmlExcerpt, PICK_HTML_MAX, PICK_TEXT_MAX, uniqueSelector, visibleText } from "../pick-dom.js";
+import { parsePickDetails } from "../../../src/browser-pick.js";
+import {
+  cropBox, cropRect, describeElement, htmlExcerpt, isSensitiveField, PICK_HTML_MAX, PICK_TEXT_MAX, pickDetails, redactedExcerpt,
+  screenshotRefusal, sourceHint, uniqueSelector, visibleText, visibleTextRedacted,
+} from "../pick-dom.js";
 
 const $ = (selector: string): Element => document.querySelector(selector)!;
 
@@ -89,8 +93,114 @@ describe("htmlExcerpt and visibleText", () => {
 
 describe("cropBox", () => {
   it("crops the element plus a margin in device pixels, clamped to the capture", () => {
-    expect(cropBox({ x: 100, y: 50, width: 40, height: 20 }, 2, { width: 2560, height: 1600 })).toEqual({ x: 184, y: 84, width: 112, height: 72 });
-    expect(cropBox({ x: 2, y: 2, width: 10, height: 10 }, 1, { width: 100, height: 100 })).toEqual({ x: 0, y: 0, width: 20, height: 20 });
+    expect(cropBox({ x: 100, y: 50, width: 40, height: 20 }, 2, { width: 2560, height: 1600 }, 8)).toEqual({ x: 184, y: 84, width: 112, height: 72 });
+    expect(cropBox({ x: 2, y: 2, width: 10, height: 10 }, 1, { width: 100, height: 100 }, 8)).toEqual({ x: 0, y: 0, width: 20, height: 20 });
     expect(cropBox({ x: 500, y: 500, width: 10, height: 10 }, 1, { width: 100, height: 100 })).toBeUndefined();
+  });
+
+  it("widens the crop around the element for context, and keeps tiny elements visible", () => {
+    expect(cropRect({ x: 100, y: 50, width: 40, height: 20 })).toEqual({ x: 76, y: 26, width: 88, height: 68 });
+    expect(cropRect({ x: 10, y: 10, width: 200, height: 100 })).toEqual({ x: -14, y: -14, width: 248, height: 148 });
+    expect(cropBox(cropRect({ x: 100, y: 50, width: 40, height: 20 }), 2, { width: 2560, height: 1600 })).toEqual({ x: 152, y: 52, width: 176, height: 136 });
+  });
+});
+
+describe("redaction", () => {
+  it("never copies field values, hidden values or credentials into the excerpt", () => {
+    const form = document.createElement("form");
+    form.innerHTML = `<input name="fullName" value="Avery Example"><input type="hidden" name="csrf" value="example-csrf-value">
+<input type="password" value="hunter2"><input type="submit" value="Save changes"><textarea name="note">Private note</textarea>
+<a href="/orders?token=abc123&amp;page=2" data-session-token="example-session-123">Orders</a>
+<img srcset="/a.png?sig=xyz 1x, /b.png 2x" src="https://cdn.example.test/p.png?key=k1" style="background: url('/bg.png?auth=z')">
+<div data-id="a3f9c2e1b7d84f6a9c0e2b4d6f8a1c3e" nonce="n0nce">ok</div>`;
+    document.body.append(form);
+    const { html, redacted } = redactedExcerpt(form);
+    for (const leaked of ["Avery Example", "example-csrf-value", "hunter2", "Private note", "abc123", "example-session-123", "xyz", "k1", "auth=z", "a3f9c2e1b7d84f6a9c0e2b4d6f8a1c3e", "n0nce"]) {
+      expect(html, leaked).not.toContain(leaked);
+    }
+    expect(html).toContain('value="Save changes"');
+    expect(html).toContain("token=[redacted]&amp;page=2");
+    expect(redacted).toBeGreaterThanOrEqual(10);
+    // The page itself is untouched.
+    expect(form.querySelector("input")!.getAttribute("value")).toBe("Avery Example");
+  });
+
+  it("reads no field contents into the text, and redacts credential-looking words", () => {
+    const box = document.createElement("div");
+    box.innerHTML = "<span>API key a3f9c2e1b7d84f6a9c0e2b4d6f8a1c3e</span><textarea>typed secret</textarea>";
+    document.body.append(box);
+    const { text, redacted } = visibleTextRedacted(box);
+    expect(text).not.toContain("a3f9c2e1b7d84f6a9c0e2b4d6f8a1c3e");
+    expect(text).not.toContain("typed secret");
+    expect(redacted).toBe(1);
+  });
+
+  it("does not build selectors from credential-looking names", () => {
+    const tokenized = document.createElement("button");
+    tokenized.id = "a3f9c2e1b7d84f6a9c0e2b4d6f8a1c3e";
+    tokenized.textContent = "Go";
+    document.body.append(tokenized);
+    const selector = uniqueSelector(tokenized);
+    expect(selector).not.toContain("a3f9c2e1b7d84f6a9c0e2b4d6f8a1c3e");
+    expect(document.querySelector(selector)).toBe(tokenized);
+    expect(describeElement(tokenized)).toBe("button");
+  });
+
+  it("refuses a screenshot of a password, payment or one-time-code field, inside or next to the element", () => {
+    document.body.innerHTML = `<form><label>Card <input id="card" autocomplete="cc-number"></label><button id="pay">Pay</button></form>
+<p id="far">Far away</p><input id="code" autocomplete="one-time-code"><input id="pw" type="password">`;
+    const box = (element: Element, rect: { x: number; y: number; width: number; height: number }) => {
+      element.getBoundingClientRect = () => ({ ...rect, left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, toJSON: () => rect }) as DOMRect;
+    };
+    box($("#card"), { x: 10, y: 10, width: 200, height: 30 });
+    box($("#code"), { x: 10, y: 600, width: 200, height: 30 });
+    box($("#pw"), { x: 10, y: 700, width: 200, height: 30 });
+    expect(isSensitiveField($("#pw"))).toBe(true);
+    expect(isSensitiveField($("#card"))).toBe(true);
+    expect(screenshotRefusal($("#pw"), { x: 0, y: 690, width: 300, height: 60 })).toMatch(/is a password/u);
+    expect(screenshotRefusal($("form"), { x: 0, y: 0, width: 300, height: 80 })).toMatch(/contains a password/u);
+    expect(screenshotRefusal($("#pay"), { x: 0, y: 30, width: 300, height: 60 })).toMatch(/next to the element/u);
+    expect(screenshotRefusal($("#far"), { x: 0, y: 300, width: 300, height: 60 })).toBeNull();
+  });
+});
+
+describe("source hints", () => {
+  it("reads a location the page's development build declares, on the element or its nearest ancestor", () => {
+    document.body.innerHTML = `<section data-inspector-relative-path="src/components/OrderSummary.tsx" data-inspector-line="42" data-inspector-column="7">
+<div><button id="save">Save</button></div></section>
+<div data-insp-path="/home/example/work/shop/src/pages/Cart.vue:18:5:div"><span id="cart">Cart</span></div>
+<div data-insp-path="C:\\Users\\example\\shop\\app\\routes\\home.tsx:3:1"><i id="win">x</i></div>
+<div data-inspector-relative-path="https://cdn.example.test/a.js" data-inspector-line="1"><b id="url">x</b></div>
+<div data-inspector-relative-path="src/a.tsx" data-inspector-line="zero"><b id="badline">x</b></div><p id="none">none</p>`;
+    expect(sourceHint($("#save"))).toEqual({ file: "src/components/OrderSummary.tsx", line: 42, column: 7, via: "react-dev-inspector", distance: 2, shortened: false });
+    // An absolute path names the developer's home: only the project tail is kept.
+    expect(sourceHint($("#cart"))).toEqual({ file: "src/pages/Cart.vue", line: 18, column: 5, via: "code-inspector", distance: 1, shortened: true });
+    expect(sourceHint($("#win"))).toEqual({ file: "app/routes/home.tsx", line: 3, column: 1, via: "code-inspector", distance: 1, shortened: true });
+    expect(sourceHint($("#url"))).toBeNull();
+    expect(sourceHint($("#badline"))).toBeNull();
+    expect(sourceHint($("#none"))).toBeNull();
+  });
+});
+
+describe("pick details", () => {
+  it("describes layout, neighbours by shape only, clipping and covering, within bounds", () => {
+    document.body.innerHTML = `<main><div class="card" style="overflow: hidden; display: flex; gap: 8px; padding: 12px">
+<span class="label">Secret label text</span><button id="save" class="primary" style="width: 400px; padding: 4px 8px; flex-shrink: 0">Save</button>
+<div class="toast">Saved</div></div></main>`;
+    const rect = (x: number, y: number, width: number, height: number) => () => ({ x, y, width, height, left: x, top: y, right: x + width, bottom: y + height, toJSON: () => ({}) }) as DOMRect;
+    $(".card").getBoundingClientRect = rect(0, 0, 300, 60);
+    $("#save").getBoundingClientRect = rect(100, 10, 400, 40);
+    $(".toast").getBoundingClientRect = rect(150, 10, 100, 40);
+    document.elementFromPoint = () => $(".toast");
+    const details = pickDetails($("#save"), window);
+    expect(details.element).toEqual({ descriptor: "button#save.primary", role: "button", name: null, inShadowRoot: false });
+    expect(details.styles).toMatchObject({ width: "400px", "flex-shrink": "0", padding: "4px 8px" });
+    expect(details.ancestors[0]).toMatchObject({ descriptor: "div.card", layout: { display: "flex", overflow: "hidden" } });
+    expect(details.siblings.before.map((node) => node.descriptor)).toEqual(["span.label"]);
+    expect(JSON.stringify(details)).not.toContain("Secret label text");
+    expect(details.flags).toEqual(expect.arrayContaining([{ kind: "clipped", by: "div.card", overflow: "hidden" }, { kind: "covered", by: "div.toast" }]));
+    expect(details.source).toBeNull();
+    // What the content script builds is exactly what the worker and the console accept.
+    expect(parsePickDetails(details)).toEqual(details);
   });
 });

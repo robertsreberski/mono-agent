@@ -4999,7 +4999,8 @@
             "platform": "mac",
             "features": [
               "focus",
-              "probe"
+              "probe",
+              "share"
             ]
           },
           "groups": [
@@ -5021,7 +5022,7 @@
           ]
         }
       },
-      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\",\"platform\":\"mac\",\"features\":[\"focus\",\"probe\"]},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
+      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\",\"platform\":\"mac\",\"features\":[\"focus\",\"probe\",\"share\"]},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
     },
     {
       "name": "event-agent-pin",
@@ -5095,7 +5096,8 @@
           "platform": "mac",
           "features": [
             "focus",
-            "probe"
+            "probe",
+            "share"
           ]
         },
         "groups": [
@@ -5171,7 +5173,8 @@
         "hostPlatform": "mac",
         "features": [
           "focus",
-          "probe"
+          "probe",
+          "share"
         ]
       }
     },
@@ -5201,7 +5204,8 @@
         "hostPlatform": null,
         "features": [
           "focus",
-          "probe"
+          "probe",
+          "share"
         ]
       }
     },
@@ -5233,7 +5237,8 @@
           "platform": "mac",
           "features": [
             "focus",
-            "probe"
+            "probe",
+            "share"
           ]
         },
         "roundTripMs": 4,
@@ -5260,7 +5265,8 @@
           "platform": "mac",
           "features": [
             "focus",
-            "probe"
+            "probe",
+            "share"
           ]
         },
         "roundTripMs": 6,

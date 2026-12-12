@@ -18,21 +18,27 @@ interface Harness {
   readonly relay: BrowserRelay;
   readonly live: Set<string>;
   readonly statuses: WebBrowserStatus[];
+  readonly shareable: Set<string>;
   clock: number;
   extension?: FakeExtension;
   handle?: ExtensionHandle;
-  connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly ("focus" | "probe")[] }): FakeExtension;
+  connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly ("focus" | "probe" | "share")[] }): FakeExtension;
   disconnectExtension(): void;
   agent(scope: BrowserTurnScope): Promise<CdpClient>;
 }
 
 function harness(): Harness {
   const live = new Set<string>();
+  /** `threadId sourceId` pairs the console lets the side panel share with. */
+  const shareable = new Set<string>(["thread-a agent-one", "thread-b agent-one"]);
   const statuses: WebBrowserStatus[] = [];
   const state: Partial<Harness> & { clock: number } = { clock: 1_000_000 };
   const relay = new BrowserRelay({
     assertTurn: (scope) => {
       if (!live.has(scope.turnId)) throw new WebConsoleError("console_tool_revoked", "The originating turn is no longer writable.", 403);
+    },
+    assertShare: (threadId, sourceId) => {
+      if (!shareable.has(`${threadId} ${sourceId}`)) throw new WebConsoleError("browser_thread_unavailable", "No.", 404);
     },
     group: (threadId) => ({ title: `mono · ${threadId}` }),
     onStatus: (status) => statuses.push(status),
@@ -40,8 +46,8 @@ function harness(): Harness {
   });
   relays.push(relay);
   const h = Object.assign(state, {
-    relay, live, statuses,
-    connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly ("focus" | "probe")[] }): FakeExtension {
+    relay, live, statuses, shareable,
+    connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly ("focus" | "probe" | "share")[] }): FakeExtension {
       let handle: ExtensionHandle | undefined;
       const extension = new FakeExtension((frame) => queueMicrotask(() => handle?.receive(frame)));
       handle = relay.attachExtension({ send: (frame) => extension.receive(frame), close: () => undefined }, info === undefined ? "0.0.0-test" : { version: "0.0.0-test", ...info });
@@ -762,6 +768,10 @@ describe("extension frame parsing", () => {
     expect(parseExtensionFrame(JSON.stringify({ type: "handoff.resolve", session: "thread-a", handoffId: "H", outcome: "cancelled" })))
       .toEqual({ type: "handoff.resolve", session: "thread-a", handoffId: "H", outcome: "cancelled" });
     expect(() => parseExtensionFrame(JSON.stringify({ type: "handoff.resolve", session: "thread-a", handoffId: "H", outcome: "timeout" }))).toThrow(BrowserProtocolError);
+    expect(parseExtensionFrame(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "1.2.0", features: ["focus", "share"] } })))
+      .toEqual({ type: "hello", protocol: 1, extension: { version: "1.2.0", features: ["focus", "share"] } });
+    expect(parseExtensionFrame(JSON.stringify({ type: "share.prepare", session: "thread-a", sourceId: "agent-one", requestId: "share-1" })))
+      .toEqual({ type: "share.prepare", session: "thread-a", sourceId: "agent-one", requestId: "share-1" });
     expect(parseExtensionFrame(JSON.stringify({ type: "future.feature", anything: 1 }))).toBeUndefined();
     expect(parseExtensionFrame(JSON.stringify({ type: "probe.result", requestId: "P", permissions: null, hostAccess: "unknown" })))
       .toEqual({ type: "probe.result", requestId: "P", permissions: null, hostAccess: "unknown" });
@@ -779,8 +789,89 @@ describe("extension frame parsing", () => {
       JSON.stringify({ type: "probe.result", requestId: "P", hostAccess: "all" }),
       JSON.stringify({ type: "probe.result", requestId: "P", permissions: ["tabs"], hostAccess: "maybe" }),
       JSON.stringify({ type: "probe.result", requestId: "P", permissions: ["not a permission!"], hostAccess: "all" }),
+      JSON.stringify({ type: "share.prepare", session: "thread-a", sourceId: "agent-one", requestId: "has space" }),
+      JSON.stringify({ type: "share.prepare", session: "thread-a", requestId: "share-1" }),
     ]) {
       expect(() => parseExtensionFrame(bad), bad).toThrow(BrowserProtocolError);
     }
+  });
+});
+
+describe("sharing a tab from the side panel", () => {
+  it("announces the share feature and opens an eligible conversation's session without any agent", async () => {
+    const h = harness();
+    const extension = h.connectExtension({ features: ["focus"] });
+    expect(extension.received[0]).toEqual({ type: "welcome", protocol: 1, heartbeatMs: 20_000, features: ["share"] });
+    extension.prepareShare("thread-a", "agent-one", "share-1");
+    await settle();
+    // The conversation's group is opened the same way an agent opens it: session.open, then auto-attach.
+    expect(extension.received.map((frame) => frame.type)).toContain("session.open");
+    expect(extension.cdpCommands("thread-a").map((message) => message.method)).toEqual(["Target.setAutoAttach"]);
+    expect(extension.shareAnswers()).toEqual([{ type: "share.ready", session: "thread-a", requestId: "share-1", ok: true }]);
+    // The tab the extension then groups is a shared tab of the conversation: counted, never anyone's active tab.
+    const shared = extension.shareUserTab("thread-a", "http://127.0.0.1:4000/layout");
+    await settle();
+    expect(h.relay.status().groups).toEqual([expect.objectContaining({ threadId: "thread-a", tabCount: 1, sharedTabCount: 1, agentConnected: false })]);
+    expect((await h.relay.threadDetail("thread-a")).tabs).toEqual([expect.objectContaining({ targetId: shared.targetId, origin: "user", active: false })]);
+    // A second share for an open session answers at once and opens nothing new.
+    extension.prepareShare("thread-a", "agent-one", "share-2");
+    await settle();
+    expect(extension.received.filter((frame) => frame.type === "session.open")).toHaveLength(1);
+    expect(extension.shareAnswers().at(-1)).toEqual({ type: "share.ready", session: "thread-a", requestId: "share-2", ok: true });
+  });
+
+  it("lets an agent discover a tab shared before its first browse, and use it only after selecting it", async () => {
+    const h = harness();
+    h.live.add(scopeA.turnId);
+    const extension = h.connectExtension();
+    extension.prepareShare("thread-a", "agent-one", "share-1");
+    await settle();
+    const shared = extension.shareUserTab("thread-a", "http://127.0.0.1:4000/layout");
+    await settle();
+    const minted = h.relay.mint(scopeA);
+    const described = await h.relay.describe((minted as { capability: string }).capability);
+    expect(described.tabs).toEqual([expect.objectContaining({ targetId: shared.targetId, shared: true, origin: "user", active: false })]);
+    const agent = await h.agent(scopeA);
+    const { pages } = await agentBrowserConnect(agent);
+    // The agent's first page is its own, never the shared one (R6).
+    expect(pages).toHaveLength(1);
+    expect(pages[0]!.targetId).not.toBe(shared.targetId);
+    await expect(agent.command("Browser.getVersion")).resolves.toMatchObject({ error: { message: SHARED_CHROME_TABS_CHANGED } });
+    agent.close();
+    const reconnected = await h.agent(scopeA);
+    const { pages: listed } = await agentBrowserConnect(reconnected);
+    expect(listed.map((page) => page.targetId)).toEqual([pages[0]!.targetId, shared.targetId]);
+    await reconnected.ok("Page.bringToFront", undefined, shared.sessionId);
+    expect((await h.relay.describe((minted as { capability: string }).capability)).tabs.find((tab) => tab.targetId === shared.targetId))
+      .toMatchObject({ shared: false, active: true });
+  });
+
+  it("refuses a conversation the console does not let the panel share, and reports a session that cannot open", async () => {
+    const h = harness();
+    const extension = h.connectExtension();
+    extension.prepareShare("thread-a", "source-b", "wrong-source");
+    extension.prepareShare("thread-archived", "agent-one", "archived");
+    await settle();
+    expect(extension.shareAnswers()).toEqual([
+      { type: "share.ready", session: "thread-a", requestId: "wrong-source", ok: false, error: { code: "thread_unavailable" } },
+      { type: "share.ready", session: "thread-archived", requestId: "archived", ok: false, error: { code: "thread_unavailable" } },
+    ]);
+    expect(extension.received.some((frame) => frame.type === "session.open")).toBe(false);
+    extension.failOpen = "No window to open the group in.";
+    extension.prepareShare("thread-b", "agent-one", "fails");
+    await settle();
+    expect(extension.shareAnswers().at(-1)).toEqual({ type: "share.ready", session: "thread-b", requestId: "fails", ok: false, error: { code: "open_failed" } });
+  });
+
+  it("never answers a share on a newer extension connection", async () => {
+    const h = harness();
+    const first = h.connectExtension();
+    first.holdCommands = true;
+    first.prepareShare("thread-a", "agent-one", "share-1");
+    await settle();
+    const second = h.connectExtension();
+    await settle();
+    expect(first.shareAnswers()).toEqual([]);
+    expect(second.shareAnswers()).toEqual([]);
   });
 });
