@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { rm, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { WebAgentSummary, WebMessagePart } from "../contracts.js";
 import { WebStore } from "../store.js";
@@ -428,6 +429,64 @@ describe("tool payload collection ordering", () => {
     }
   });
 
+  it("keeps the WAL index locked across online GC and an independent read-only connection", async () => {
+    const { store } = await storeWithMessages(1);
+    const writer = new DatabaseSync(store.paths.database);
+    try {
+      writer.exec("CREATE TABLE wal_probe (value INTEGER)");
+      expect(store.collectToolPayloadGarbage().durable).toBe(true);
+      const status = () => writer.prepare("PRAGMA main.wal_checkpoint(NOOP)").get();
+      const before = status();
+      expect(before?.log).toBeGreaterThan(0);
+      expect(before?.checkpointed).toBe(before?.log);
+
+      // POSIX locks belong to the process. A second connection here wouldn't
+      // notice a lost lock, but a separate process would rebuild the index,
+      // resetting the backfill count while the writer still has it mapped.
+      execFileSync(process.execPath, ["-e", `
+        const { DatabaseSync } = require("node:sqlite");
+        const reader = new DatabaseSync(process.argv[1], { readOnly: true });
+        reader.prepare("SELECT count(*) FROM messages").get();
+        reader.close();
+      `, store.paths.database], { timeout: 5_000, stdio: "pipe" });
+      expect(status()).toEqual(before);
+    } finally {
+      writer.close();
+      store.close();
+    }
+  });
+
+  it.each([
+    ["pre-NOOP SQLite", "sqlite_version", "SELECT '3.50.4' AS version"],
+    ["unknown SQLite version", "sqlite_version", "SELECT NULL AS version"],
+    ["invalid page size", "page_size", "SELECT 513 AS page_size"],
+    ["busy WAL", "wal_checkpoint(NOOP)", "SELECT 1 AS busy, 0 AS log, 0 AS checkpointed"],
+    ["missing WAL", "wal_checkpoint(NOOP)", "SELECT 0 AS busy, -1 AS log, -1 AS checkpointed"],
+    ["inconsistent counts", "wal_checkpoint(NOOP)", "SELECT 0 AS busy, 1 AS log, 2 AS checkpointed"],
+  ] as const)("skips the online checkpoint and deletion on %s", async (_name, probe, substitute) => {
+    const { store, stateDir, ids } = await storeWithMessages(1);
+    const database = (store as unknown as { database: DatabaseSync }).database;
+    const prepare = database.prepare.bind(database);
+    const calls = vi.spyOn(database, "prepare");
+    try {
+      writeLegacyParts(stateDir, ids[0]!, legacyParts());
+      store.backfillToolPayloads();
+      deleteMessage(stateDir, ids[0]!);
+      expect(store.collectToolPayloadGarbage({ graceMs: 0 }).marked).toBe(1);
+
+      calls.mockClear();
+      calls.mockImplementation((sql) => prepare(sql.includes(probe) ? substitute : sql));
+      expect(store.collectToolPayloadGarbage({ graceMs: 0 })).toMatchObject({ deleted: 0, durable: false, walGuardBytes: -1 });
+      expect(calls).not.toHaveBeenCalledWith(expect.stringMatching(/wal_checkpoint\(PASSIVE\)/iu));
+      if (probe === "sqlite_version") expect(calls).not.toHaveBeenCalledWith(expect.stringMatching(/wal_checkpoint/iu));
+      // Offline compaction still checkpoints and can collect the marked body.
+      expect(store.collectToolPayloadGarbage({ graceMs: 0, untilDone: true })).toMatchObject({ deleted: 1, durable: true });
+    } finally {
+      calls.mockRestore();
+      store.close();
+    }
+  });
+
   it("guards on uncheckpointed WAL content, so a high-water WAL file stops blocking deletion once checkpointed", async () => {
     const { store, stateDir, ids } = await storeWithMessages(1);
     store.close();
@@ -444,9 +503,13 @@ describe("tool payload collection ordering", () => {
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 72)
         INSERT INTO burst SELECT randomblob(1048576) FROM n;
         DROP TABLE burst;`);
+      const before = writer.prepare("PRAGMA main.wal_checkpoint(NOOP)").get()!;
+      const pageSize = Number(writer.prepare("PRAGMA main.page_size").get()!.page_size);
       const skipped = reopened.collectToolPayloadGarbage({ graceMs: 0 });
       expect(skipped).toMatchObject({ deleted: 0, durable: false });
       expect(skipped.walGuardBytes).toBeGreaterThan(64 * 1024 * 1024);
+      expect(skipped.walGuardBytes).toBe((Number(before.log) - Number(before.checkpointed)) * (pageSize + 24));
+      expect(writer.prepare("PRAGMA main.wal_checkpoint(NOOP)").get()).toEqual(before);
       // The burst is checkpointed, but the -wal file keeps its high-water size.
       writer.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
       expect((await stat(join(stateDir, "state.sqlite-wal"))).size).toBeGreaterThan(64 * 1024 * 1024);

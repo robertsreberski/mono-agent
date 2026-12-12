@@ -7,8 +7,6 @@ import type { WebCancelOrigin } from "./contracts.js";
 import { agentLogoUrl, type AgentLogo } from "./agent-logo.js";
 import { CONSOLE_READ_TOOL_NAMES, executeConsoleTool, type ConsoleToolScope, type ConsoleToolOperation, type ConsoleToolCommit } from "./console-tools.js";
 import { createECDH, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, openSync, readSync } from "node:fs";
-import { endianness } from "node:os";
 import { chmod, lstat, readdir, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -1490,7 +1488,7 @@ export class WebStore {
     readonly marked: number;
     readonly deleted: number;
     readonly durable: boolean;
-    /** Set when a batch skipped its checkpoint for this much uncheckpointed WAL content. */
+    /** Largest pending byte count that blocked a checkpoint, or -1 if unknown. */
     readonly walGuardBytes?: number;
   } {
     const store = this.payloadStore();
@@ -1510,7 +1508,7 @@ export class WebStore {
       const epoch = store.nextMarkEpoch();
       const checkpoint = this.checkpointMainDatabase(untilDone);
       const batchDurable = checkpoint === true;
-      if (typeof checkpoint === "object") walGuardBytes = Math.max(walGuardBytes ?? 0, checkpoint.walGuardBytes);
+      if (typeof checkpoint === "object") walGuardBytes = Math.max(walGuardBytes ?? -1, checkpoint.walGuardBytes);
       durable &&= batchDurable;
       const now = this.now();
       const graceCutoff = new Date(this.clock().getTime() - graceMs).toISOString();
@@ -1554,7 +1552,7 @@ export class WebStore {
    * checkpoint that copies the whole WAL syncs it and the database file.
    * `false` -- authorizing no deletion -- when it could not: an open
    * transaction, a reader pinning frames (a partial checkpoint), or, online,
-   * too much uncheckpointed WAL content to copy on the request path
+   * too much or unknown uncheckpointed WAL content on the request path
    * (`{ walGuardBytes }`).
    */
   private checkpointMainDatabase(offline: boolean): boolean | { readonly walGuardBytes: number } {
@@ -1569,35 +1567,45 @@ export class WebStore {
       if (pending > TOOL_PAYLOAD_ONLINE_CHECKPOINT_MAX_WAL_BYTES) return { walGuardBytes: pending };
     }
     try {
-      const result = this.database.prepare("PRAGMA wal_checkpoint(PASSIVE)").get() as { busy: number; log: number; checkpointed: number } | undefined;
-      return result !== undefined && Number(result.busy) === 0 && Number(result.log) === Number(result.checkpointed);
+      return this.pendingWalFrames("PASSIVE") === 0;
     } catch {
       return false;
     }
   }
 
+  /** NOOP only measures; only PASSIVE can establish durability for deletion. */
+  private pendingWalFrames(mode: "NOOP" | "PASSIVE"): number | undefined {
+    const result = this.database.prepare(`PRAGMA main.wal_checkpoint(${mode})`).get();
+    if (result?.busy !== 0) return undefined;
+    const { log, checkpointed } = result;
+    if (typeof log !== "number" || !Number.isSafeInteger(log) || log > 0x7fff_ffff
+      || typeof checkpointed !== "number" || !Number.isSafeInteger(checkpointed)
+      || checkpointed < 0 || checkpointed > log) return undefined;
+    return log - checkpointed;
+  }
+
   /**
-   * Bytes of WAL content not yet copied into the database: `(mxFrame -
-   * nBackfill)` frames, read from the documented WAL-index header at the start
-   * of `-shm` (https://sqlite.org/walformat.html; native byte order). A racy
-   * read is fine for a cost guard. `undefined` when the header is unreadable.
+   * Keep all WAL access inside SQLite. On POSIX, closing even a separate
+   * descriptor for -shm drops this process's locks and lets another process
+   * truncate the WAL index while SQLite still has it mapped.
    */
   private uncheckpointedWalBytes(): number | undefined {
-    let descriptor: number | undefined;
     try {
-      descriptor = openSync(`${this.paths.database}-shm`, "r");
-      const header = Buffer.alloc(100);
-      if (readSync(descriptor, header, 0, header.length, 0) < header.length) return undefined;
-      const read16 = (offset: number) => (endianness() === "LE" ? header.readUInt16LE(offset) : header.readUInt16BE(offset));
-      const read32 = (offset: number) => (endianness() === "LE" ? header.readUInt32LE(offset) : header.readUInt32BE(offset));
-      if (read32(0) !== 3_007_000 || header[12] !== 1) return undefined;
-      const pageSize = read16(14) === 1 ? 65_536 : read16(14);
-      const frames = Math.max(0, read32(16) - read32(96));
-      return frames * (pageSize + 24);
+      // Older SQLite silently treats an unknown checkpoint mode as PASSIVE,
+      // which would do the very work this online cost guard is meant to bound.
+      const version = this.database.prepare("SELECT sqlite_version() AS version").get()?.version;
+      if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:\.\d+)?$/u.test(version)) return undefined;
+      const parts = version.split(".").map(Number);
+      const [major = 0, minor = 0] = parts;
+      if (!parts.every(Number.isSafeInteger) || major < 3 || (major === 3 && minor < 51)) return undefined;
+
+      const pageSize = this.database.prepare("PRAGMA main.page_size").get()?.page_size;
+      if (typeof pageSize !== "number" || !Number.isInteger(pageSize) || pageSize < 512
+        || pageSize > 65_536 || (pageSize & (pageSize - 1)) !== 0) return undefined;
+      const frames = this.pendingWalFrames("NOOP");
+      return frames === undefined ? undefined : frames * (pageSize + 24); // 24-byte WAL frame header
     } catch {
       return undefined;
-    } finally {
-      if (descriptor !== undefined) closeSync(descriptor);
     }
   }
 

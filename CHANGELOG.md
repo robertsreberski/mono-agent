@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix a web console crash that could occur when another process read console
+  state after background tool payload cleanup.
+
 - Show live stages and estimated progress for manual and automatic context
   compaction. Let console operators open the exact saved, privacy-filtered
   summary and token savings when authorized and the summary is still retained.
