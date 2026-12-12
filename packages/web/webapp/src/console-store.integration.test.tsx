@@ -3045,10 +3045,11 @@ describe("ConsoleStoreProvider integration", () => {
         expect(store.current.context1M).toBe(true);
         act(() => { store.current.setContext1M(false); });
         expect(store.current.context1M).toBe(false);
-        // A listing or event describing the pre-write server state at the
-        // same revision used to overwrite the optimistic choice.
+        // An event at the same revision that disagrees with the pending
+        // choice used to overwrite it.
         act(() => FakeEventSource.latest?.emit("thread.changed", { version: 1, type: "thread.changed", threadId: used.id,
-          at: "2026-08-14T09:00:00.000Z", payload: { thread: used } }));
+          at: "2026-08-14T09:00:00.000Z", payload: { thread: { ...used, runContext1M: true } } }));
+        expect(store.current.selectedThread?.runContext1M).toBe(false);
         expect(store.current.context1M).toBe(false);
         await waitFor(() => expect(releases).toHaveLength(1));
         // The ON write answers first: it is the server's truth, not the operator's latest choice.

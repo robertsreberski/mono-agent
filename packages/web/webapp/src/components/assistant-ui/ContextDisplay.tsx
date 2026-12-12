@@ -80,7 +80,7 @@ function ContextWindowSection({ context, running, loading, id }: {
           : status === "unavailable" && context.noContextRuntime === "claude" ? "This runtime doesn't report its context size."
             : status === "unavailable" ? "No reply in this conversation has reported its context size."
               // Truthful about a capped 1M run: the denominator is what the run got.
-              : usage?.context1M === true && size !== undefined && size < CONTEXT_1M_TOKENS
+              : status === "current" && usage?.context1M === true && size !== undefined && size < CONTEXT_1M_TOKENS
                 ? `1M was requested; this run used a ${formatTokenCount(size)} window.` : undefined;
   return <section className="context-display-section" aria-labelledby={id}>
     <div className="context-display-section-heading"><h3 className="context-display-eyebrow" id={id}>Context window</h3>

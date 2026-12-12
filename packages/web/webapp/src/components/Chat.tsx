@@ -310,6 +310,7 @@ export function ModelControls() {
           providerStatus={catalogStatusByProvider}
           onProviderRequest={requestProvider}
           showModelChangeHint={showModelChangeHint}
+          nextTurnFeedback
           {...(hasRunOverride ? { onReset: resetRunOverride } : {})}
         />
       )}

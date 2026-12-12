@@ -44,6 +44,8 @@ export type ModelSelectorProps = {
   readonly providerStatus?: Readonly<Record<string, ProviderCatalogStatus>>;
   /** Explains the next-turn context rebuild for an existing conversation. */
   readonly showModelChangeHint?: boolean;
+  /** The value is the conversation's next-turn run setting, so a 1M choice is repeated on the trigger. */
+  readonly nextTurnFeedback?: boolean;
   /** Separate authored-value mode; conversation and composer defaults remain unchanged. */
   readonly editor?: {
     readonly label: string;
@@ -142,6 +144,7 @@ export function ModelSelector({
   context1M,
   onContext1MChange,
   showModelChangeHint = false,
+  nextTurnFeedback = false,
   editor,
 }: ModelSelectorProps) {
   const [internalOpen, setInternalOpen] = useState(false);
@@ -183,7 +186,7 @@ export function ModelSelector({
   const contextEnabled = context1M ?? selectedModel?.context1M ?? false;
   // Run controls describe the NEXT turn, so the trigger repeats a 1M choice
   // compactly; it is a request for that turn, not a measured window.
-  const showContextBadge = !editor && context1M === true && selectedModel?.supportsContext1M === true;
+  const showContextBadge = nextTurnFeedback && !editor && context1M === true && selectedModel?.supportsContext1M === true;
   const contextBadgeId = useId();
   const standardWindow = selectedModel?.standardContextWindow;
   const standardLabel = standardWindow !== undefined && Number.isFinite(standardWindow) && standardWindow > 0

@@ -8377,55 +8377,115 @@ describe("1M web selection", () => {
     } finally { await service.stop(); }
   });
 
-  it("keeps a catalog-only conversation's 1M selection after the console restarts", async () => {
+  describe("catalog-only 1M selections after a console restart", () => {
     const shortlist = "openai-codex:gpt-6-mini";
-    const catalogOnly = "openai-codex:gpt-6.1-sol";
-    const seen: Record<string, unknown>[] = [];
-    const modelRequests: string[] = [];
-    const upstream = operatorFetch({
-      turns: (body) => { seen.push(body); return `${JSON.stringify({ type: "finish", text: "synthetic answer" })}\n`; },
-      modelsPage: { models: [{ id: "gpt-6.1-sol", name: "Synthetic GPT", provider: "openai-codex", providerLabel: "Synthetic", supportsContext1M: true, context1M: false }], truncated: false },
-      onModelsRequest: (url) => modelRequests.push(url),
-    });
-    const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
-      const response = await upstream(input, init);
-      if (!String(input).endsWith("/v1/info")) return response;
-      const info = await response.json() as Record<string, unknown>;
-      return new Response(JSON.stringify({ ...info, model: shortlist, models: [shortlist], modelOptions: { [shortlist]: {} },
-        providers: [{ id: "openai-codex", label: "Synthetic" }] }), { headers: { "content-type": "application/json" } });
+    const codexOnly = "openai-codex:gpt-6.1-sol";
+    const codexRetired = "openai-codex:gpt-6.0-sol";
+    const openaiOnly = "openai:gpt-6-terra";
+    const advert = (provider: string, id: string) => ({ id, name: `Synthetic ${id}`, provider, providerLabel: "Synthetic", supportsContext1M: true, context1M: false });
+
+    const harness = async () => {
+      const seen: Record<string, unknown>[] = [];
+      const modelRequests: URL[] = [];
+      const catalogs: Record<string, { models: ReturnType<typeof advert>[] } | "fail"> = {
+        "openai-codex": { models: [advert("openai-codex", "gpt-6.1-sol"), advert("openai-codex", "gpt-6.0-sol")] },
+        openai: { models: [advert("openai", "gpt-6-terra")] },
+      };
+      let now = Date.parse("2030-01-01T09:00:00.000Z");
+      const upstream = operatorFetch({ turns: (body) => { seen.push(body); return `${JSON.stringify({ type: "finish", text: "synthetic answer" })}\n`; } });
+      const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/v1/models")) {
+          modelRequests.push(url);
+          const catalog = catalogs[url.searchParams.get("provider") ?? ""];
+          if (catalog === "fail") return Response.json({ error: { code: "unavailable", message: "Synthetic outage." } }, { status: 503 });
+          return Response.json({ models: catalog?.models ?? [], truncated: false });
+        }
+        const response = await upstream(input, init);
+        if (!url.pathname.endsWith("/v1/info")) return response;
+        const info = await response.json() as Record<string, unknown>;
+        return new Response(JSON.stringify({ ...info, model: shortlist, models: [shortlist], modelOptions: { [shortlist]: {} },
+          providers: [{ id: "openai-codex", label: "Synthetic" }, { id: "openai", label: "Synthetic" }, { id: "fictional", label: "Fictional" }] }),
+        { headers: { "content-type": "application/json" } });
+      };
+      const base = await temporaryRoot();
+      cleanup.push(base);
+      const options = { stateDir: join(base, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
+        discoverImpl: async () => [fakeDiscoveredAgent()], fetchImpl, clock: () => new Date(now) };
+      const first = await WebService.create(options);
+      await first.bootstrap();
+      const ids: Record<string, string> = {};
+      try {
+        // The picker fetched these catalogs before the operator chose from them.
+        await first.agentModels("agent-one", { provider: "openai-codex", limit: 50 });
+        await first.agentModels("agent-one", { provider: "openai", limit: 50 });
+        const choose = (model: string, context1M?: boolean) => {
+          const id = first.createThread("agent-one").id;
+          first.patchThread(id, { model, ...(context1M === undefined ? {} : { context1M }) });
+          return id;
+        };
+        // The oldest conversations hold the 1M choices; many newer ones use
+        // unrelated or already shortlisted models.
+        ids.codex = choose(codexOnly, true);
+        ids.retired = choose(codexRetired, true);
+        ids.openai = choose(openaiOnly, false);
+        for (let index = 0; index < 9; index += 1) choose(`fictional:model-${index}`);
+        for (let index = 0; index < 3; index += 1) choose(shortlist);
+      } finally { await first.stop(); }
+      modelRequests.length = 0;
+      return {
+        seen, modelRequests, catalogs, ids,
+        advance: (ms: number) => { now += ms; },
+        restart: async () => { const service = await WebService.create(options); await service.bootstrap(); return service; },
+      };
     };
-    const base = await temporaryRoot();
-    cleanup.push(base);
-    const options = { stateDir: join(base, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
-      discoverImpl: async () => [fakeDiscoveredAgent()], fetchImpl };
-    const first = await WebService.create(options);
-    await first.bootstrap();
-    let threadId: string;
-    try {
-      // The picker fetched this provider's catalog before the operator chose it.
-      await first.agentModels("agent-one", { provider: "openai-codex", limit: 50 });
-      threadId = first.createThread("agent-one").id;
-      first.patchThread(threadId, { model: catalogOnly });
-      expect(first.patchThread(threadId, { context1M: true }).runContext1M).toBe(true);
-    } finally { await first.stop(); }
-    modelRequests.length = 0;
-    // A restarted console has an empty catalog admission cache. No browser
-    // has opened the picker since; the stored conversation selection must
-    // still be honoured and editable.
-    const second = await WebService.create(options);
-    await second.bootstrap();
-    try {
-      const restoreRequests = modelRequests.length;
-      expect(restoreRequests).toBeGreaterThan(0);
-      // Attempted once per agent generation, not on every discovery refresh.
-      await second.refreshAgents();
-      expect(modelRequests).toHaveLength(restoreRequests);
-      second.submit(threadId, { submissionId: randomUUID(), text: "synthetic after restart", model: catalogOnly });
-      await waitFor(() => seen.length === 1);
-      expect(contextOf(seen[0])).toBe(true);
-      await waitFor(() => second.store.getThread(threadId)?.runState.status !== "running");
-      expect(second.patchThread(threadId, { context1M: false }).runContext1M).toBe(false);
-    } finally { await second.stop(); }
+
+    const dispatched = async (service: WebService, seen: Record<string, unknown>[], threadId: string, model: string) => {
+      const before = seen.length;
+      service.submit(threadId, { submissionId: randomUUID(), text: "synthetic after restart", model });
+      await waitFor(() => seen.length === before + 1);
+      await waitFor(() => service.store.getThread(threadId)?.runState.status !== "running");
+      return contextOf(seen.at(-1));
+    };
+
+    it("revalidates every persisted GPT selection on the 1M providers only, however old", async () => {
+      const run = await harness();
+      const service = await run.restart();
+      try {
+        expect(run.modelRequests.map((url) => url.searchParams.get("provider")).sort()).toEqual(["openai", "openai-codex"]);
+        expect(run.modelRequests.every((url) => !url.searchParams.has("q"))).toBe(true);
+        await service.refreshAgents();
+        expect(run.modelRequests).toHaveLength(2);
+        expect(await dispatched(service, run.seen, run.ids.codex!, codexOnly)).toBe(true);
+        expect(await dispatched(service, run.seen, run.ids.openai!, openaiOnly)).toBe(false);
+        expect(service.patchThread(run.ids.codex!, { context1M: false }).runContext1M).toBe(false);
+        expect(await dispatched(service, run.seen, run.ids.codex!, codexOnly)).toBe(false);
+        // Every persisted ref on one provider is restored from the same walk.
+        expect(await dispatched(service, run.seen, run.ids.retired!, codexRetired)).toBe(true);
+      } finally { await service.stop(); }
+    });
+
+    it("isolates a failing provider, retries it later and leaves retired refs unadmitted", async () => {
+      const run = await harness();
+      run.catalogs.openai = "fail";
+      run.catalogs["openai-codex"] = { models: [advert("openai-codex", "gpt-6.1-sol")] };
+      const service = await run.restart();
+      try {
+        expect(run.modelRequests.map((url) => url.searchParams.get("provider")).sort()).toEqual(["openai", "openai-codex"]);
+        expect(await dispatched(service, run.seen, run.ids.codex!, codexOnly)).toBe(true);
+        // The live catalog no longer serves this ref: its stored choice is not dispatched or editable.
+        expect(await dispatched(service, run.seen, run.ids.retired!, codexRetired)).toBeUndefined();
+        expect(() => service.patchThread(run.ids.retired!, { context1M: false })).toThrow(/1M context/u);
+        expect(await dispatched(service, run.seen, run.ids.openai!, openaiOnly)).toBeUndefined();
+        await service.refreshAgents();
+        expect(run.modelRequests).toHaveLength(2);
+        run.catalogs.openai = { models: [advert("openai", "gpt-6-terra")] };
+        run.advance(61_000);
+        await service.refreshAgents();
+        expect(run.modelRequests.slice(2).map((url) => url.searchParams.get("provider"))).toEqual(["openai"]);
+        expect(await dispatched(service, run.seen, run.ids.openai!, openaiOnly)).toBe(false);
+      } finally { await service.stop(); }
+    });
   });
 });
 

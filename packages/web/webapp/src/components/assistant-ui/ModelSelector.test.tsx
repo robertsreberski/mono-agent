@@ -479,3 +479,18 @@ it("disables other models on a stale catalog, so assistive tech sees them as una
   fireEvent.click(other);
   expect(change).not.toHaveBeenCalled();
 });
+
+it("repeats a 1M choice on the trigger only for next-turn run settings", () => {
+  const eligible: readonly ModelSelectorOption[] = [{ id: "synthetic:gpt", name: "Synthetic GPT", efforts, supportsContext1M: true, context1M: false }];
+  const props = { models: eligible, value: "synthetic:gpt", effort: "", context1M: true, onContext1MChange: vi.fn(), onValueChange: vi.fn(), onEffortChange: vi.fn() };
+  // A default for new conversations (unsaved settings) is not "the next reply".
+  const { rerender } = render(<ModelSelector {...props} />);
+  const trigger = screen.getByRole("button", { name: "Model and reasoning effort" });
+  expect(trigger.querySelector("[data-slot=model-selector-context-badge]")).toBeNull();
+  expect(trigger).not.toHaveAttribute("aria-describedby");
+  rerender(<ModelSelector {...props} nextTurnFeedback />);
+  expect(trigger.querySelector("[data-slot=model-selector-context-badge]")).toHaveTextContent("1M");
+  expect(trigger).toHaveAccessibleDescription("1M context window requested for the next reply");
+  rerender(<ModelSelector {...props} nextTurnFeedback context1M={false} />);
+  expect(trigger.querySelector("[data-slot=model-selector-context-badge]")).toBeNull();
+});

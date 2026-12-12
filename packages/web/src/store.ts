@@ -1756,21 +1756,23 @@ export class WebStore {
     return true;
   }
 
-  /** Console-owned reasons to retain a stopped source, collected once per refresh. */
   /**
-   * Distinct per-conversation model overrides for one agent, most recently
-   * active first. Catalog-only selections outlive the console's in-memory
-   * catalog cache, so discovery revalidates this bounded set.
+   * Every distinct per-conversation model override for one agent on the
+   * built-in providers whose GPT models can offer a 1M window. Eligibility is
+   * never inferred from the name: these are only the persisted refs whose
+   * live catalog advertisement discovery has to look up again after the
+   * console's in-memory catalog cache was lost.
    */
-  recentThreadRunModels(sourceId: string, limit: number): readonly string[] {
+  context1MCandidateRunModels(sourceId: string): readonly string[] {
     const rows = this.database.prepare(`
-      SELECT run_model, MAX(updated_at) AS last_active FROM threads
-      WHERE source_id = ? AND run_model IS NOT NULL AND archived_at IS NULL
-      GROUP BY run_model ORDER BY last_active DESC, run_model LIMIT ?
-    `).all(sourceId, limit) as unknown as { run_model: string }[];
+      SELECT DISTINCT run_model FROM threads
+      WHERE source_id = ? AND (run_model GLOB 'openai:gpt-*' OR run_model GLOB 'openai-codex:gpt-*')
+      ORDER BY run_model
+    `).all(sourceId) as unknown as { run_model: string }[];
     return rows.map((row) => row.run_model);
   }
 
+  /** Console-owned reasons to retain a stopped source, collected once per refresh. */
   retainedStoppedAgentSourceIds(): ReadonlySet<string> {
     const rows = this.database.prepare(`
       SELECT substr(key, length('agent_pin:') + 1) AS source_id

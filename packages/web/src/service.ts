@@ -230,8 +230,14 @@ const MODEL_CATALOG_CACHE_CAP = 2_048;
  * with slack for an older or independently implemented operator. */
 const MODEL_CATALOG_RESTORE_PAGE_SIZE = 100;
 const MODEL_CATALOG_RESTORE_PAGE_LIMIT = 5;
-/** Distinct conversation model overrides revalidated once per agent generation. */
-const MODEL_CATALOG_RESTORE_THREAD_LIMIT = 8;
+/**
+ * Built-in providers whose GPT models can offer the 1M window. Conversation
+ * overrides on them are revalidated after the catalog cache is lost; every
+ * other provider is left to the picker, exactly as before.
+ */
+const CONTEXT_1M_CATALOG_PROVIDERS = ["openai", "openai-codex"] as const;
+/** A provider whose revalidation failed is retried no sooner than this. */
+const MODEL_CATALOG_RESTORE_RETRY_MS = 60_000;
 const REPLY_ACCESS_TTL_MS = 10 * 60 * 1_000;
 /**
  * How coarsely a reply capability's expiry is quantised.
@@ -594,8 +600,11 @@ interface CatalogModelRecord {
 interface CatalogCacheEntry {
   readonly generation: string;
   readonly models: Map<string, CatalogModelRecord>;
-  /** Conversation overrides were revalidated for this generation. */
-  threadModelsRestored?: boolean;
+  /**
+   * Conversation-override revalidation per 1M-capable provider in this
+   * generation: `"done"`, or the time a failed attempt may be retried.
+   */
+  threadModelRestore?: Map<string, "done" | number>;
 }
 
 type PersistedCatalogTarget =
@@ -5438,17 +5447,18 @@ export class WebService {
   }
 
   /**
-   * The same revalidation for per-conversation overrides. A conversation that
-   * runs on a catalog-only model keeps its stored 1M choice, but whether that
-   * choice may be dispatched is judged against the catalog advertisement --
-   * and a restarted console (or a restarted agent) starts with an empty
-   * cache. Until some browser reopened the picker, the stored choice was
-   * silently dropped from every turn and a new choice was refused.
+   * The same revalidation for per-conversation overrides that can carry a 1M
+   * choice. Whether a stored choice may be dispatched -- or changed -- is
+   * judged against the live catalog advertisement, and a restarted console
+   * (or a restarted agent) starts with an empty cache: until some browser
+   * reopened the picker, a conversation on a catalog-only GPT model silently
+   * ran on the standard window and its choice could not be edited.
    *
-   * Bounded to the most recently active distinct overrides and attempted once
-   * per agent generation; refs the live catalog no longer serves stay
-   * unadmitted. Lookups are grouped by provider so several overrides on one
-   * provider share its pages.
+   * Only the two built-in 1M providers are walked, each with the existing
+   * bounded page window, admitting exact persisted refs and nothing else.
+   * Every such ref is a target, however old. Each provider succeeds or fails
+   * on its own; a failed one is retried after a delay rather than on every
+   * refresh, and a ref its live catalog no longer serves stays unadmitted.
    */
   private async restoreThreadModelAdmission(
     client: OperatorClient,
@@ -5457,33 +5467,41 @@ export class WebService {
     signal: AbortSignal,
   ): Promise<void> {
     const entry = this.modelCatalogCache.get(sourceId);
-    if (entry === undefined || entry.generation !== generation || entry.threadModelsRestored === true) return;
+    if (entry === undefined || entry.generation !== generation) return;
+    const restore = entry.threadModelRestore ??= new Map();
+    const now = this.currentDate().getTime();
+    const due = CONTEXT_1M_CATALOG_PROVIDERS.filter((provider) => {
+      const state = restore.get(provider);
+      return state === undefined || (state !== "done" && state <= now);
+    });
+    if (due.length === 0) return;
     // The persisted web default has its own revalidation just above.
     const webDefault = this.store.getAgent(sourceId)?.runSettings.override?.model;
-    const targets = this.store.recentThreadRunModels(sourceId, MODEL_CATALOG_RESTORE_THREAD_LIMIT)
+    const targets = this.store.context1MCandidateRunModels(sourceId)
       .filter((model) => model !== webDefault && !entry.models.has(model))
       .map(persistedCatalogTarget);
-    const boundedSignal = AbortSignal.any([signal, AbortSignal.timeout(INFO_TIMEOUT_MS)]);
-    try {
-      const byProvider = new Map<string, PersistedCatalogTarget[]>();
-      for (const target of targets) {
-        if (target.kind === "bare") {
-          const search = await client.models({ q: target.modelId, limit: MODEL_CATALOG_RESTORE_PAGE_SIZE, signal: boundedSignal });
-          this.admitModelPage(sourceId, generation, search, [target]);
-          continue;
+    for (const provider of due) {
+      const providerTargets = targets.filter((target) => target.kind === "canonical" && target.provider === provider);
+      try {
+        if (providerTargets.length > 0) {
+          await this.restorePersistedModelFromProvider(
+            client,
+            sourceId,
+            generation,
+            provider,
+            providerTargets,
+            AbortSignal.any([signal, AbortSignal.timeout(INFO_TIMEOUT_MS)]),
+          );
         }
-        byProvider.set(target.provider, [...byProvider.get(target.provider) ?? [], target]);
+        if (this.modelCatalogCache.get(sourceId) === entry) restore.set(provider, "done");
+      } catch (error) {
+        if (this.modelCatalogCache.get(sourceId) === entry) restore.set(provider, now + MODEL_CATALOG_RESTORE_RETRY_MS);
+        this.options.logger?.debug?.("Conversation model overrides could not be revalidated.", {
+          sourceId,
+          provider,
+          error: errorMessage(error),
+        });
       }
-      for (const [provider, providerTargets] of byProvider) {
-        await this.restorePersistedModelFromProvider(client, sourceId, generation, provider, providerTargets, boundedSignal);
-      }
-      if (this.modelCatalogCache.get(sourceId) === entry) entry.threadModelsRestored = true;
-    } catch (error) {
-      // Left unmarked: a transient failure is retried by the next refresh.
-      this.options.logger?.debug?.("Conversation model overrides could not be revalidated.", {
-        sourceId,
-        error: errorMessage(error),
-      });
     }
   }
 
@@ -5522,6 +5540,11 @@ export class WebService {
     page: WebModelPage,
     exactTargets?: readonly PersistedCatalogTarget[],
   ): boolean {
+    // Exact persisted refs only, by set membership.
+    // Keyed by the exact (provider, id) pair: a colon-bearing provider must
+    // never collide with a provider plus a colon-bearing model id.
+    const exactCanonical = new Set(exactTargets?.flatMap((target) => target.kind === "canonical" ? [JSON.stringify([target.provider, target.modelId])] : []));
+    const exactBare = new Set(exactTargets?.flatMap((target) => target.kind === "bare" ? [target.modelId] : []));
     const refs = page.models.flatMap((model) => {
       const record: CatalogModelRecord = {
         source: "page",
@@ -5533,9 +5556,8 @@ export class WebService {
       // turn is judged against metadata the page did advertise but under a
       // name nothing ever asks for.
       const reference = model.provider ? `${model.provider}:${model.id}` : model.id;
-      if (exactTargets !== undefined && !exactTargets.some((target) => target.kind === "canonical"
-        ? model.provider === target.provider && model.id === target.modelId
-        : model.id === target.modelId)) return [];
+      if (exactTargets !== undefined && !exactCanonical.has(JSON.stringify([model.provider, model.id]))
+        && !exactBare.has(model.id)) return [];
       const entries: (readonly [string, CatalogModelRecord])[] = [[model.id, record]];
       if (reference !== model.id) entries.push([reference, record]);
       return entries;

@@ -28,6 +28,15 @@ const plan = { agent: agent("alpha", { supportsProviderUsage: true }), providerI
 afterEach(() => { vi.clearAllMocks(); });
 
 describe("ContextDisplay", () => {
+  it("names a capped 1M window only for the current measurement", async () => {
+    const capped = { measuredModel: "synthetic:gpt", usage: { total: 150_000, contextWindow: 200_000, context1M: true } };
+    const { unmount } = render(<ContextDisplay context={{ status: "current", ...capped }} totals={typical} />);
+    expect(within(await open()).getByText("1M was requested; this run used a 200k window.")).toBeVisible();
+    unmount();
+    // While the next turn updates, the prior run's window is not "this run".
+    render(<ContextDisplay context={{ status: "updating", ...capped }} totals={typical} running />);
+    expect(within(await open()).queryByText(/1M was requested/u)).not.toBeInTheDocument();
+  });
   it("restores busy badge and dialog from the thread hint after a remount", async () => {
     const { unmount } = render(<ContextDisplay context={context} totals={typical} compactThreadId="thread-one" manualCompacting />);
     const badge = screen.getByRole("button", { name: /Context usage:.*compacting/u });
