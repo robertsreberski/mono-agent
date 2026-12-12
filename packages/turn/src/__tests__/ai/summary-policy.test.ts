@@ -101,11 +101,15 @@ it("reserves shared-cap reasoning room for other always-on reasoning families", 
   expect(policy.canDispatch).toBe(true);
 });
 
-it("puts the protected text target in the Codex developer message and uses Pi’s native wire cap", async () => {
+it.each([
+  { protectionActive: true, supportsMaxOutputTokens: true },
+  { protectionActive: false, supportsMaxOutputTokens: true },
+  { protectionActive: false, supportsMaxOutputTokens: false },
+])("guides Codex visible text independently of protection and wire-cap support (%j)", async ({ protectionActive, supportsMaxOutputTokens }) => {
   const { normalizeContext } = await import("@earendil-works/pi-ai");
   const { streamSimple } = await import("@earendil-works/pi-ai/api/openai-codex-responses");
   const codex = { ...model, provider: "openai-codex", api: "openai-codex-responses", id: "fictional-codex", name: "Fictional Codex", input: ["text"],
-    baseUrl: "https://fixture.invalid/v1", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as Model<"openai-codex-responses">;
+    baseUrl: "https://fixture.invalid/v1", compat: { supportsMaxOutputTokens }, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as Model<"openai-codex-responses">;
   const apiKey = `fictional.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fictional-account" } })).toString("base64url")}.fictional`;
   const requests: any[] = [], payload = vi.fn((_body: any) => { throw new Error("Captured before network"); });
   const network = vi.fn(() => { throw new Error("Unexpected network request"); });
@@ -114,15 +118,34 @@ it("puts the protected text target in the Codex developer message and uses Pi’
     const facade = summaryModels({ completeSimple: (selected: typeof codex, context: any, options: any) =>
       streamSimple(selected, normalizeContext(context), { ...options, apiKey, onPayload: payload }).result() }, {
       operationId: "fictional-wire-cap", focus: "", requests, effort: "low", guideVisibleSize: true,
-      unprotected: { preservation: { protectionActive: true, protectedTupleCount: 1 }, targets: [12000], minimumAnswerTokens: 1024 },
+      unprotected: { preservation: { protectionActive, protectedTupleCount: protectionActive ? 1 : 0 }, targets: [12_000], minimumAnswerTokens: 1024 },
     });
     await facade.completeSimple(codex, { systemPrompt: "Summarize fictional records.", messages: [] }, { maxTokens: 5763 });
     expect(requests[0]).toMatchObject({ providerMaxTokens: 8645, textTargetTokens: 5763, reasoningAllowance: 2882 });
     expect(payload).toHaveBeenCalledTimes(1);
     const body = payload.mock.calls[0]![0];
-    expect(body).toMatchObject({ reasoning: { effort: "low" }, max_output_tokens: 8645 });
-    expect(body.input[0]).toMatchObject({ role: "developer", content: expect.stringContaining("23052 UTF-16 characters") });
+    expect(body.reasoning.effort).toBe("low");
+    if (supportsMaxOutputTokens) expect(body.max_output_tokens).toBe(8645);
+    else expect(body).not.toHaveProperty("max_output_tokens");
+    expect(body.input[0]).toMatchObject({ role: "developer", content: expect.stringContaining(`${Math.floor(5763 * 0.8) * 4} UTF-16 characters`) });
     expect(body).not.toHaveProperty("instructions");
     expect(network).not.toHaveBeenCalled();
   } finally { vi.unstubAllGlobals(); }
+});
+
+it("does not give up a fitting summary request to install visible guidance", async () => {
+  const { estimateContextTokens } = await import("@earendil-works/pi-ai/utils/estimate");
+  const { normalizeContext } = await import("@earendil-works/pi-ai");
+  const context = { systemPrompt: "Fictional prompt.", messages: [] };
+  const input = estimateContextTokens(normalizeContext({ ...context, systemPrompt: `${context.systemPrompt}\n\n` })).tokens;
+  const codex = { ...model, api: "openai-codex-responses", contextWindow: input + 4096 + 3072 };
+  const completeSimple = vi.fn(async (_selected, _context, _options) => ({
+    role: "assistant", content: [{ type: "text", text: "Fictional summary." }], stopReason: "stop",
+  }));
+  const requests: any[] = [];
+  await summaryModels({ completeSimple }, { operationId: "fictional-exact-fit", focus: "", requests, guideVisibleSize: true })
+    .completeSimple(codex, context, { maxTokens: 2000 });
+  expect(completeSimple).toHaveBeenCalledOnce();
+  expect(completeSimple.mock.calls[0]![1].systemPrompt).not.toContain("Visible summary target");
+  expect(requests[0]).toMatchObject({ providerInvoked: true, providerMaxTokens: 3072, minimumAnswerTokens: 1024, reasoningAllowance: 2048 });
 });

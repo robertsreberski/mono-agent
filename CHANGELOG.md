@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Make strict automatic Codex compaction more reliable in tool-heavy threads:
+  guide summaries to finish within their visible budget, retry a truncated part
+  once when safe, and explain truncation or budget refusal without discarding
+  history. Default the requested trigger to 95% with existing headroom and
+  ceiling, and scale the adaptive summary target up to 16,000 tokens.
+
 - Ship "mono-agent for Chrome", the Chrome extension for the web console.
   Install it from Settings → Console → Chrome extension (download the zip or
   use the folder shown, then "Load unpacked"). It opens the console in

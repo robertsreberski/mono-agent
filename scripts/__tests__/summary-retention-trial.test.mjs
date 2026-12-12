@@ -503,7 +503,7 @@ describe("frozen fictional summary qualification", () => {
       expect(report.total).toMatchObject({ chains: 24, requests: 120, checkpoints: 96, coldReseeds: 72 });
       expect(report.identity.map(row => row.effectiveEffort)).toEqual(["low", "low"]);
       expect(report.identity.every(row => row.providerEnforcesOutputCeiling === false)).toBe(true);
-      expect(report.spendingDisclosure).toContain("NOT enforced");
+      expect(report.spendingDisclosure).toContain("not assumed");
       expect(report.total.estimatedUsd).toBeGreaterThan(0);
       expect(report.maximumMatrixUsd).toBeGreaterThan(report.total.estimatedUsd);
     } finally { vi.unstubAllGlobals(); }

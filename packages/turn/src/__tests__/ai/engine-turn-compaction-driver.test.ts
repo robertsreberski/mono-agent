@@ -498,9 +498,9 @@ describe("resolveLiveCompactionPolicy — window recognition", () => {
       contextWindow: 272_000,
       windowTriggerTokens: 244_800,
       triggerTokens: 244_800,
-      triggerSource: "ratio",
+      triggerSource: "reserve",
       keepRecentTokens: 20_000,
-      summaryMaxTokens: 10_880,
+      summaryMaxTokens: 16_000,
       compactionMinSavingsTokens: 20_000,
     });
   });
@@ -618,7 +618,7 @@ describe("runProactiveCompaction — absolute maxInputTokens ceiling on a 1M win
     promptText: "synthetic question", promptImages: [], reference: "faux:m", onEvent: () => {}, runtimeWarnings: warnings,
   });
 
-  it("compacts at the 400k ceiling instead of 90% of the window", async () => {
+  it("compacts at the 400k ceiling instead of 95% of the window", async () => {
     const fixture = millionHarness([userMessage(tokensOf(100_000)), userMessage(tokensOf(300_000)), userMessage(tokensOf(5_000))]);
     const runState = freshRunState(fixture.session, { policy: ceilingPolicy() });
     await proactive(runState, fixture.harness);
@@ -650,7 +650,7 @@ describe("runProactiveCompaction — absolute maxInputTokens ceiling on a 1M win
     await proactive(runState, fixture.harness);
     expect(fixture.harness.compact).not.toHaveBeenCalled();
     expect(runState.compaction.diagnostics).toMatchObject({
-      context_compaction_trigger_tokens: 900_000,
+      context_compaction_trigger_tokens: 950_000,
       context_compaction_trigger_source: "ratio",
       context_compaction_max_input_tokens: 0,
     });
@@ -667,7 +667,7 @@ describe("runProactiveCompaction — absolute maxInputTokens ceiling on a 1M win
       const runState = freshRunState(fixture.session, { policy: ceilingPolicy() });
       await proactive(runState, fixture.harness, tools);
       const floor = runState.compaction.diagnostics.context_compaction_trigger_floor_tokens as number;
-      expect(floor).toBeGreaterThanOrEqual(395_000 + 12_000 + 20_000 + 20_000);
+      expect(floor).toBeGreaterThanOrEqual(395_000 + 16_000 + 20_000 + 20_000);
       expect(runState.compaction.diagnostics.context_request_estimate_tokens).toBeGreaterThan(400_000);
       expect(runState.compaction.diagnostics).toMatchObject({
         context_compaction_trigger_tokens: floor,

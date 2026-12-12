@@ -38,6 +38,16 @@ describe("buildMonoAgentConfigView", () => {
       .toEqual(new Set(["json", "default"]));
   });
 
+  it("shows the requested trigger default without inventing a model-specific summary target", () => {
+    const trigger = "runtime.compaction.triggerRatio";
+    const summary = "runtime.compaction.summaryMaxTokens";
+    expect(field(buildView({}), trigger)).toMatchObject({ value: "0.95", source: "default" });
+    expect(field(buildView({}), summary)).toMatchObject({ value: "adaptive by model", source: "default" });
+    const explicit = buildView({ runtime: { compaction: { triggerRatio: 0.9, summaryMaxTokens: 7000 } } });
+    expect(field(explicit, trigger)).toMatchObject({ value: "0.9", source: "json" });
+    expect(field(explicit, summary)).toMatchObject({ value: "7000", source: "json" });
+  });
+
   it("shows the absolute compaction ceiling default, override and opt-out", () => {
     expect(field(buildView({}), "runtime.compaction.maxInputTokens")).toMatchObject({ value: "400000", source: "default" });
     expect(field(buildView({ runtime: { compaction: { maxInputTokens: 300_000 } } }), "runtime.compaction.maxInputTokens"))

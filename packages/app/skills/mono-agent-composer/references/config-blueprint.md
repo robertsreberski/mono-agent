@@ -46,11 +46,11 @@ effort. `runtime.fallbackModels` and `MONO_AGENT_FALLBACK_MODELS` were retired i
     "maxTurns": 0,                         // 0 or omitted means unlimited; 1-100 caps turns
     "compaction": {
       "enabled": true,                     // default true
-      "triggerRatio": 0.90,                // default 0.90; capped by safety headroom (10% of W, 16k-48k tokens)
+      "triggerRatio": 0.95,                // default 0.95; capped by safety headroom (10% of W, 16k-48k tokens)
       "maxInputTokens": 400000,            // default 400000 absolute proactive ceiling (soft trigger); 0 disables
       // Omit these three to derive model-window-aware defaults.
       "keepRecentTokens": 12800,
-      "summaryMaxTokens": 5120,
+      "summaryMaxTokens": 10240,
       "minSavingsTokens": 12800,
       "fixedOverheadEnabled": true,        // include system prompt, tool schemas, and current turn
       "contextWindowOverride": 128000      // optional persistent correction for bad provider metadata

@@ -1,11 +1,12 @@
 import { estimateContextTokens as estimateProviderContext } from "@earendil-works/pi-ai/utils/estimate";
 import { summaryRequestOptions } from "../../execution/pi/compaction/summary-policy.js";
+import { resolveAgentCompactionPolicy } from "../../agent/compaction.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { createModels, normalizeContext, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { JsonlSessionRepo } from "../../engine/session-store.js";
 import { createRunDriver } from "../../engine/run-driver.js";
 import { resolveRetainedSummaryAdmission } from "../../engine/retained-summary.js";
@@ -47,7 +48,9 @@ async function fixture(summary = history, inherited = false, admitted: boolean |
   faux.setResponses([fauxAssistantMessage([fauxText("Fictional run continued.")])]);
   const model = faux.getModel();
   const completeSimple = vi.fn(async (..._args: any[]): Promise<any> => answer("Legacy lossy summary."));
-  const driver = createRunDriver(raw, { model, models, systemPrompt: "Fictional rules.", tools: [], ...(access ? { retainedSummaryAccess: access } : {}), ...(inherited ? { inheritedProjection } : {}) });
+  const preparing = vi.fn(async () => {});
+  const driver = createRunDriver(raw, { model, models, systemPrompt: "Fictional rules.", tools: [],
+    ...(strictRecording ? { continuityRecording: true, onCompactionPreparing: preparing } : {}), ...(access ? { retainedSummaryAccess: access } : {}), ...(inherited ? { inheritedProjection } : {}) });
   if (admitted) {
     await driver.beginTurn("fictional-admission", "host", { kind: "host", ownerKey: "fictional-owner", historyBucket: "fictional-bucket", handleId: raw.metadata.id, turnId: "fictional-admission", baseRevision: 0 });
     await driver.admitRetainedSummary(candidate, seed!); await driver.endTurn("completed");
@@ -56,12 +59,12 @@ async function fixture(summary = history, inherited = false, admitted: boolean |
   const harness = { models: { completeSimple }, compactionFailureKey: root, getModel: () => model, waitForIdle: () => driver.waitForIdle(),
     setCompactionSettings: (settings: any) => driver.setCompactionSettings(settings),
     setMidRunCompactionArmed: (armed: boolean) => driver.setMidRunCompactionArmed(armed), subscribe: (listener: any) => driver.subscribe(listener),
-    on: (_type: string, handler: any) => driver.hooks.on("before_compaction", handler), compact: () => driver.compact(), prompt: vi.fn((text: string) => driver.prompt(text)) };
+    on: (_type: string, handler: any) => driver.hooks.on("before_compaction", handler), compact: (options?: Parameters<typeof driver.compact>[0]) => driver.compact(options), prompt: vi.fn((text: string) => driver.prompt(text)) };
   const events: any[] = [], warnings: any[] = [];
   const policy = { enabled: true, summaryMaxTokens: 1000, keepRecentTokens: 1000, compactionMinSavingsTokens: 0, effort: "none", failureCooldownMs: 900000 };
   const compact = (trigger: string, abortSignal?: AbortSignal) => tryCompact(harness, { trigger, abortSignal, ...(strictRecording ? { continuityRecording: true } : {}), onEvent: (event: any) => events.push(event), runtimeWarnings: warnings, session, policy });
   const grow = async () => { for (let i = 0; i < 2; i++) await raw.appendMessage({ role: "user", content: "Fictional context. ".repeat(2000), timestamp: 2 }); };
-  return { root, raw, session, harness, driver, faux, completeSimple, events, warnings, policy, compact, grow, access,
+  return { root, raw, session, harness, driver, faux, completeSimple, events, warnings, policy, compact, grow, access, preparing,
     close: async () => { await driver.close(); await raw.close(); await repo.close(); await rm(root, { recursive: true, force: true }); } };
 }
 
@@ -480,7 +483,7 @@ it.each([false, true])("counts the seed quotation, previous summary and protecte
     expect(prompt).toContain(JSON.stringify(history)); // Quoted copy in the actual seed pack.
     expect(prompt).toContain(`<previous-summary>\n${history}\n</previous-summary>`);
     expect(prompt).toContain("<protected-historical-tuples>");
-    const input = estimateProviderContext(context).tokens;
+    const input = estimateProviderContext(normalizeContext(context)).tokens;
     const recorded = f.events.at(-1).accounting.requests[0], minimum = recorded.minimumAnswerTokens;
     const model = { ...f.harness.getModel(), contextWindow: input + 4096 + minimum - 1, maxTokens: 10000 };
     const policy = (value: any) => summaryRequestOptions(model, value, { maxTokens: recorded.textTargetTokens }, "none", minimum);
@@ -488,7 +491,7 @@ it.each([false, true])("counts the seed quotation, previous summary and protecte
     expect(full.metadata.availableProviderTokens).toBe(minimum - 1); expect(full.canDispatch).toBe(false);
     for (const remove of [JSON.stringify(history), `<previous-summary>\n${history}\n</previous-summary>\n\n`, /<protected-historical-tuples>[\s\S]*?<\/protected-historical-tuples>\s*/u]) {
       const reduced = structuredClone(context); reduced.messages[0].content[0].text = prompt.replace(remove, "");
-      expect(estimateProviderContext(reduced).tokens).toBeLessThan(input);
+      expect(estimateProviderContext(normalizeContext(reduced)).tokens).toBeLessThan(input);
       expect(policy(reduced).canDispatch).toBe(true);
     }
   } finally { await f.close(); }
@@ -612,7 +615,7 @@ it.each([100, 300])("preflights the effective bypass frame at the exact destinat
     expect(context.messages[0].content[0].text).toContain(`<previous-summary>\n${source}\n</previous-summary>`);
     expect(JSON.stringify(context)).not.toContain("<protected-historical-tuples>");
     const model = low.harness.getModel();
-    model.contextWindow = estimateProviderContext(context).tokens + 4096 + recorded.minimumAnswerTokens;
+    model.contextWindow = estimateProviderContext(normalizeContext(context)).tokens + 4096 + recorded.minimumAnswerTokens;
     const options = { maxTokens: recorded.textTargetTokens };
     expect(summaryRequestOptions(model, context, options, "none", recorded.minimumAnswerTokens).canDispatch).toBe(true);
     const framed = structuredClone(context);
@@ -645,7 +648,7 @@ it("keeps the whole carry when only the dispatch frame-only input fallback fits"
     const unframed = structuredClone(framed);
     unframed.messages[0].content[0].text = unframed.messages[0].content[0].text.replace(frame, "");
     const model = low.harness.getModel(), legacyMinimum = low.policy.summaryMaxTokens;
-    model.contextWindow = estimateProviderContext(unframed).tokens + 4096 + legacyMinimum;
+    model.contextWindow = estimateProviderContext(normalizeContext(unframed)).tokens + 4096 + legacyMinimum;
     expect(summaryRequestOptions(model, framed, { maxTokens: recorded.textTargetTokens }, "none", recorded.minimumAnswerTokens).canDispatch).toBe(false);
     expect(summaryRequestOptions(model, unframed, { maxTokens: legacyMinimum }, "none", legacyMinimum).canDispatch).toBe(true);
     await low.grow();
@@ -829,4 +832,201 @@ it.each([
     expect(checkpoints).toHaveLength(abort.signal.aborted ? 1 : 2);
     if (!abort.signal.aborted) expect(checkpoints.at(-1).summary).toBe("Fictional omission.");
   } finally { await f.close(); }
+});
+
+function useCodexSummaryModel(f: Awaited<ReturnType<typeof fixture>>) {
+  const model = { ...f.harness.getModel(), id: "fictional-summarizer", provider: "openai-codex", api: "openai-codex-responses",
+    contextWindow: 240_000, maxTokens: 32_000, reasoning: true, thinkingLevelMap: { off: null, minimal: null } };
+  f.harness.getModel = () => model as ReturnType<typeof f.harness.getModel>;
+  f.policy.summaryMaxTokens = resolveAgentCompactionPolicy({}, model).summaryMaxTokens;
+}
+
+const visibleTarget = (context: { systemPrompt: string }) => Number(/Visible summary target: at most (\d+) UTF-16/u.exec(context.systemPrompt)?.[1]);
+
+// The engine cut lands inside a turn with old history and a tool-heavy prefix.
+async function seedToolHeavySplit(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.grow();
+  await f.grow();
+  await f.raw.appendMessage({ ...answer("Fictional archive analysis."), timestamp: 3,
+    content: [{ type: "toolCall", id: "fictional-read", name: "Read", arguments: { file_path: "/fictional/catalog" } }] });
+  await f.raw.appendMessage({ role: "toolResult", toolName: "Read", toolCallId: "fictional-read", isError: false,
+    content: [{ type: "text", text: "Fictional inventory row. ".repeat(9000) }], timestamp: 4 });
+  await f.raw.appendMessage({ ...answer("Fictional recent evidence. ".repeat(400)), timestamp: 5 });
+}
+
+it.each(["ordinary", "protected", "bypassed"])("recovers a strict Codex split history cap stop (%s) before dispatching its prefix", async (kind) => {
+  const prior = kind === "protected" ? history : kind === "bypassed"
+    ? `## Historical events and corrections\n- Fictional archive: ${"catalog ".repeat(10_000)}` : "## Goal\nReview fictional crates.";
+  const f = await strictFixture(prior);
+  try {
+    useCodexSummaryModel(f);
+    await seedToolHeavySplit(f);
+    const replacement = kind === "protected" ? history : "## Goal\nReview the new fictional inventory.";
+    const prefix = "## Context for Suffix\nCount the fictional crates.";
+    f.completeSimple.mockImplementationOnce(async (_model, _context, options) => ({
+      ...answer("DO NOT COMMIT partial draft."), stopReason: "length", usage: { ...answer("").usage, output: options.maxTokens },
+    })).mockResolvedValueOnce({ ...answer(replacement), usage: undefined }).mockResolvedValueOnce(answer(prefix));
+    const before = await f.raw.getEntries();
+    expect((await f.compact("proactive")).applied).toBe(true);
+    const terminal = f.events.at(-1);
+    expect(f.events.map(event => event.status)).toEqual(["running", "succeeded"]);
+    expect(terminal.accounting).toMatchObject({ splitTurn: true, afterSource: "persisted", usageIncluded: true });
+    expect(f.preparing).toHaveBeenCalledOnce();
+    const [original, retry, prefixRow] = terminal.accounting.requests;
+    expect(terminal.accounting.requests).toHaveLength(3);
+    expect(original).toMatchObject({ requestOrdinal: 1, reason: "output_truncated", status: "rejected", providerInvoked: true });
+    expect(original.output).toBe(original.textTargetTokens + original.reasoningAllowance);
+    expect(retry).toMatchObject({ requestOrdinal: 2, recoveryReason: "output_truncated", status: "succeeded", costUsd: null,
+      providerMaxTokens: original.providerMaxTokens, minimumAnswerTokens: original.minimumAnswerTokens });
+    expect(prefixRow).toMatchObject({ requestOrdinal: 3, status: "succeeded", providerInvoked: true });
+    expect(new Set(terminal.accounting.requests.map((row: any) => row.requestId)).size).toBe(3);
+    const [first, second, third] = f.completeSimple.mock.calls;
+    expect(second![1].messages).toBe(first![1].messages);
+    expect(visibleTarget(second![1])).toBeLessThan(visibleTarget(first![1]));
+    expect(visibleTarget(third![1])).toBeGreaterThan(0);
+    expect(third![1].messages[0].content[0].text).toContain("This is the PREFIX of a turn");
+    expect(first![2]).toMatchObject({ maxRetries: 0, transport: "sse", reasoning: "low", cacheRetention: "none" });
+    expect(first![1].messages[0].content[0].text).toContain(`<previous-summary>\n${prior}`);
+    if (kind === "bypassed") expect(terminal.accounting.preservation).toMatchObject({ bypassReason: "protected_history_unfits" });
+    if (kind === "protected") expect(terminal.accounting.preservation).toMatchObject({ protectionActive: true, missingTupleCount: 0 });
+    const entries = await f.raw.getEntries();
+    expect(entries.slice(0, -1)).toEqual(before);
+    expect(entries.at(-1)).toMatchObject({ type: "compaction", usage: { partial: true, output: original.output + prefixRow.output } });
+    expect(entries.at(-1).summary).toContain(replacement);
+    expect(entries.at(-1).summary).toContain(prefix);
+    expect(entries.at(-1).summary).not.toContain("DO NOT COMMIT");
+    const usage = createCompactionUsage();
+    usage.observe(terminal);
+    usage.observe(terminal);
+    expect(usage.slice()).toMatchObject({ output_tokens: original.output + prefixRow.output, cost_usd: null, known_cost_usd: 0, cost_partial: true });
+  } finally { await f.close(); }
+});
+
+it.each(["history length", "prefix length", "missing tuples", "savings veto", "cancelled"])("keeps strict history unchanged on %s", async (failure) => {
+  const protection = failure === "missing tuples";
+  const f = await strictFixture(protection ? history : "## Goal\nReview fictional crates.");
+  try {
+    useCodexSummaryModel(f);
+    await seedToolHeavySplit(f);
+    const before = await f.raw.getEntries();
+    const controller = new AbortController();
+    const truncated = { ...answer("Fictional partial draft"), stopReason: "length", errorMessage: "Fictional provider detail must not be shared" };
+    f.completeSimple.mockImplementationOnce(async () => {
+      if (failure === "cancelled") controller.abort(new Error("Fictional abort detail must not be shared"));
+      return truncated;
+    });
+    if (failure === "history length") f.completeSimple.mockResolvedValueOnce(truncated);
+    else f.completeSimple.mockResolvedValueOnce(answer("Fictional complete summary."));
+    if (failure === "prefix length") f.completeSimple.mockResolvedValueOnce(truncated);
+    if (failure === "savings veto") f.policy.compactionMinSavingsTokens = 500_000;
+    expect((await f.compact("proactive", controller.signal)).applied).toBe(false);
+    expect(await f.raw.getEntries()).toEqual(before);
+    expect(f.preparing).not.toHaveBeenCalled();
+    const terminal = f.events.at(-1);
+    expect(terminal).toMatchObject(failure === "cancelled" ? { status: "failed", reason: "cancelled" }
+      : protection ? { status: "skipped", reason: "protected_tuples_missing" }
+        : failure === "savings veto" ? { status: "skipped", reason: "insufficient_savings" }
+          : { status: "failed", reason: "output_truncated" });
+    const expectedCalls = failure === "cancelled" ? 1 : failure === "history length" || protection ? 2 : 3;
+    expect(f.completeSimple).toHaveBeenCalledTimes(expectedCalls);
+    expect(terminal.accounting.requests).toHaveLength(expectedCalls);
+    expect(terminal.accounting.requests.filter((row: any) => row.recoveryReason)).toHaveLength(failure === "cancelled" ? 0 : 1);
+    expect(JSON.stringify([...f.events, ...f.warnings])).not.toContain("must not be shared");
+    if (failure.endsWith("length")) {
+      expect(f.warnings).toContainEqual(expect.objectContaining({ reason: "output_truncated", message: "Summary was cut off; history unchanged." }));
+      await f.compact("proactive");
+      expect(f.events.at(-1).reason).toBe("recent_identical_failure");
+      expect(f.completeSimple).toHaveBeenCalledTimes(expectedCalls);
+    } else if (failure === "cancelled") {
+      expect((await f.compact("proactive")).applied).toBe(true);
+    }
+  } finally { await f.close(); }
+});
+
+it.each([true, false])("guides a near-budget strict unsplit Codex draft before metadata (follows guidance=%s)", async (followsGuidance) => {
+  const f = await strictFixture();
+  try {
+    useCodexSummaryModel(f);
+    const limit = f.policy.summaryMaxTokens;
+    const budget = createSummaryBudget(limit, estimateTokens);
+    const readFile = "/fictional/inventory/" + "archive/".repeat(400) + "index";
+    const metadata = formatFileOperations([readFile], []);
+    await f.raw.appendCompaction({ summary: history, tokensBefore: 20_000, retainedTail: [], details: { readFiles: [readFile] } });
+    for (let i = 0; i < 4; i++) await f.grow();
+    const before = await f.raw.getEntries();
+    const body = history + "\n\n## Critical Context\n";
+    const barelyOversized = body.padEnd((limit + 1 - budget.estimate(metadata)) * 4, "x");
+    expect(budget.estimate(barelyOversized)).toBeLessThan(limit);
+    expect(budget.estimate(barelyOversized + metadata)).toBe(limit + 1);
+    f.completeSimple.mockImplementationOnce(async (_model, context) => {
+      const cap = visibleTarget(context);
+      expect(cap).toBeGreaterThan(body.length);
+      expect(cap).toBeLessThan(barelyOversized.length);
+      return answer(followsGuidance ? barelyOversized.slice(0, cap) : barelyOversized);
+    });
+    expect((await f.compact("proactive")).applied).toBe(followsGuidance);
+    expect(f.completeSimple).toHaveBeenCalledOnce();
+    const terminal = f.events.at(-1);
+    expect(terminal.accounting).toMatchObject({ splitTurn: false, preservation: { missingTupleCount: 0 } });
+    if (followsGuidance) {
+      expect(terminal.status).toBe("succeeded");
+      expect((await f.raw.getEntries()).at(-1).summary).toContain(metadata);
+      expect(f.preparing).toHaveBeenCalledOnce();
+    } else {
+      expect(terminal).toMatchObject({ status: "skipped", reason: "summary_budget_exceeded",
+        accounting: { preservation: { revision: { status: "rejected", reason: "ineligible" }, finalSummaryEstimateTokens: limit + 1 } } });
+      expect(await f.raw.getEntries()).toEqual(before);
+      expect(f.preparing).not.toHaveBeenCalled();
+    }
+  } finally { await f.close(); }
+});
+
+it("does not extend the authenticated cold predecessor request sequence on truncation", async () => {
+  const f = await fixture(history, false, true, undefined, true);
+  try {
+    useCodexSummaryModel(f);
+    await seedToolHeavySplit(f);
+    const before = await f.raw.getEntries();
+    f.completeSimple.mockResolvedValue({ ...answer("Fictional partial summary."), stopReason: "length" });
+    expect((await f.compact("proactive")).applied).toBe(false);
+    expect(f.completeSimple).toHaveBeenCalledOnce();
+    expect(f.completeSimple.mock.calls[0]![1].systemPrompt).not.toContain("Visible summary target");
+    expect(f.events.at(-1)).toMatchObject({ status: "skipped", reason: "output_truncated" });
+    expect(await f.raw.getEntries()).toEqual(before);
+    expect(f.preparing).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+it("retries only the stopped prefix within a real strict mid-run checkpoint", async () => {
+  const f = await strictFixture();
+  useCodexSummaryModel(f);
+  const policy = { ...f.policy, contextWindow: 240_000, triggerTokens: 30_000 };
+  const runState = { session: f.session, sessionBaselineCount: 0, compaction: { policy, diagnostics: {}, applied: false, compactedThisRun: false, reactiveAttempted: false } };
+  const controller = createMidRunCompaction(runState, { harness: f.harness, options: { continuityRecording: true }, reference: "fictional:summarizer",
+    onEvent: (event: any) => f.events.push(event), runtimeWarnings: f.warnings });
+  try {
+    await seedToolHeavySplit(f);
+    f.driver.setTools([{ name: "Inventory", description: "Fictional inventory lookup", parameters: { type: "object", properties: {} },
+      execute: async () => ({ content: [{ type: "text", text: "Fictional tool result.".repeat(500) }] }) }]);
+    f.faux.setResponses([
+      fauxAssistantMessage([fauxText("Fictional inventory check."), fauxToolCall("Inventory", {}, { id: "inventory" })]),
+      fauxAssistantMessage([fauxText("Fictional run complete.")]),
+    ]);
+    f.completeSimple.mockResolvedValueOnce(answer(history))
+      .mockResolvedValueOnce({ ...answer("Fictional incomplete prefix."), stopReason: "length" })
+      .mockResolvedValueOnce(answer("Fictional complete prefix."));
+    expect(await controller.arm()).toBe(true);
+    expect((await f.driver.prompt("Fictional request for inventory verification.")).status).toBe("completed");
+    expect(f.completeSimple).toHaveBeenCalledTimes(3);
+    expect(f.events.map(event => event.status)).toEqual(["running", "succeeded"]);
+    expect(f.events.at(-1)).toMatchObject({ accounting: { midRun: true, splitTurn: true, requests: [
+      expect.objectContaining({ status: "succeeded" }), expect.objectContaining({ reason: "output_truncated", status: "rejected" }),
+      expect.objectContaining({ recoveryReason: "output_truncated", status: "succeeded" }),
+    ] } });
+    const [original, prefix, retry] = f.completeSimple.mock.calls;
+    expect(original![1].messages).not.toEqual(prefix![1].messages);
+    expect(retry![1].messages).toBe(prefix![1].messages);
+    expect(visibleTarget(retry![1])).toBeLessThan(visibleTarget(prefix![1]));
+    expect(f.preparing).toHaveBeenCalledOnce();
+  } finally { await controller.disarm(); await f.close(); }
 });

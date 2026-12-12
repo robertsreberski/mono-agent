@@ -2654,7 +2654,7 @@ describe("pi-native auto-compaction", () => {
   });
 
   // bigHistory(120, 8000): ~240 messages of ~2k estimated tokens, ~480k total —
-  // past the 400k ceiling and far below 90% of a 1M window.
+  // past the 400k ceiling and far below 95% of a 1M window.
   it("proactively compacts a 1M-window conversation at the absolute 400k ceiling", async () => {
     const base = setup({ contextWindow: 1_000_000 });
     const summaries: TranscriptContext[] = [];
@@ -2702,7 +2702,7 @@ describe("pi-native auto-compaction", () => {
     expect(calls).toBe(1);
     expect(result.capabilitiesUsed.context_compaction_applied).toBe(false);
     expect(result.diagnostics).toMatchObject({
-      context_compaction_trigger_tokens: 900_000,
+      context_compaction_trigger_tokens: 950_000,
       context_compaction_trigger_source: "ratio",
       context_compaction_max_input_tokens: 0,
     });

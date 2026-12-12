@@ -14,8 +14,10 @@ export function classifyCompactionFailure(error: unknown): AgentManualCompaction
     : httpStatus === 529 || httpStatus === 503 || /overload/.test(message) ? "provider_overloaded"
     : [401, 403].includes(httpStatus) || /auth/.test(code) ? "authentication"
     : /context.{0,30}(?:large|length|exceed)|prompt.{0,15}too.long|context_too_large/.test(message) ? "context_too_large"
-    : /insufficient.*headroom|cannot fit a useful answer/.test(message) ? "insufficient_headroom"
-    : /summary_refused|output_truncated|empty_summary|invalid_summary/.test(code + " " + message) ? "summary_refused"
+    : /insufficient.*headroom|cannot fit a useful answer/.test(code + " " + message) ? "insufficient_headroom"
+    : /\b(?:protected_summary_truncated|output_truncated)\b/.test(code + " " + message) ? "output_truncated"
+    : /\bsummary_budget_exceeded\b/.test(code + " " + message) ? "summary_budget_exceeded"
+    : /summary_refused|empty_summary|invalid_summary/.test(code + " " + message) ? "summary_refused"
     : /busy/.test(code) ? "busy" : "provider_error";
   return manualCompactionDiagnostic({ reason, httpStatus });
 }

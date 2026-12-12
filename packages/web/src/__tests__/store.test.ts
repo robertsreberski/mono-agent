@@ -2418,6 +2418,8 @@ describe("WebStore", () => {
       apply("fictional-guard", "skipped", "below_trigger");
       apply("fictional-paid", "skipped", "nothing_to_compact", { requests: [{ providerInvoked: true }] });
       apply("fictional-refused", "skipped", "protected_tuples_missing");
+      apply("fictional-cut-off", "failed", "output_truncated");
+      apply("fictional-over-budget", "skipped", "summary_budget_exceeded");
       apply("fictional-degraded", "succeeded", "protected_tuples_missing");
       apply("fictional-overshoot", "succeeded", "summary_budget_exceeded");
       apply("fictional-unsafe-note", "succeeded", "provider_error");
@@ -2426,6 +2428,7 @@ describe("WebStore", () => {
         .filter(part => part.type === "conversation-marker" && part.kind === "compaction");
       expect(markers.map(({ operationId, status, reason }) => [operationId, status, reason])).toEqual([
         ["fictional-paid", "skipped", "nothing_to_compact"], ["fictional-refused", "skipped", "protected_tuples_missing"],
+        ["fictional-cut-off", "failed", "output_truncated"], ["fictional-over-budget", "skipped", "summary_budget_exceeded"],
         ["fictional-degraded", "succeeded", "protected_tuples_missing"], ["fictional-overshoot", "succeeded", "summary_budget_exceeded"],
         ["fictional-unsafe-note", "succeeded", undefined],
       ]);

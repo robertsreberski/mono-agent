@@ -5,7 +5,7 @@ import { createBranchSummaryMessage, createCompactionSummaryMessage } from "./me
 import { buildContextEntries, sessionEntryToContextMessages } from "./context.js";
 import { CompactionError, err, ok } from "./result.js";
 import { historicalTuples, missingHistoricalTuples, omittedHistoricalTuples, planSummaryBudget, planSummaryProtection, protectedHistoricalInput, type PreservationDiagnostics, type SummaryRevisionRejection } from "./historical-preservation.js";
-import { addUsage, sumKnownSummaryUsage } from "./usage.js";
+import { sumKnownSummaryUsage } from "./usage.js";
 import { createFileOps, extractFileOpsFromMessage, serializeSummaryConversation, } from "./utils.js";
 function safeJsonStringify(value: any) {
     try {
@@ -637,13 +637,11 @@ export async function compactWithRequest(preparation: any, options: { model: any
     let historyText = reusedHistory;
     const protection = planSummaryProtection(plan, model, preparation.preservationFallback);
     if (protection.bypassReason) bypass(protection.bypassReason);
-    let recoveredTruncation = false;
     const generate = async (protectedCall: () => ReturnType<typeof generateSummaryWithRequest>, legacyCall: () => ReturnType<typeof generateSummaryWithRequest>) => {
       const result = await protectedCall();
       if (result.ok || result.error.code !== "output_truncated") return result;
       if (!preparation.preservationFallback) return refuse("output_truncated");
       bypass("output_truncated");
-      recoveredTruncation = true;
       // Retry only the truncated part, at most once across this cut. Bypass
       // marks later requests unprotected, so legacy truncation cannot loop.
       const legacy = await legacyCall();
@@ -749,8 +747,7 @@ export async function compactWithRequest(preparation: any, options: { model: any
       prefixText = turnPrefixResult.value.text;
       prefixTruncated = turnPrefixResult.value.truncated === true;
       summary = `${historyText}${separator}${prefixText}`;
-      summaryUsage = (recoveryAttempted || recoveredTruncation && generateHistory) ? sumKnownSummaryUsage(summaryUsage, turnPrefixResult.value.usage)
-        : summaryUsage ? addUsage(summaryUsage, turnPrefixResult.value.usage) : turnPrefixResult.value.usage;
+      summaryUsage = generateHistory ? sumKnownSummaryUsage(summaryUsage, turnPrefixResult.value.usage) : turnPrefixResult.value.usage;
     }
     summary += metadata;
     if (warm) {

@@ -7,6 +7,7 @@ import { classifyCompactionFailure } from "./manual-failure.js";
 // Mid-run compaction reuses these guards at completed model/tool boundaries.
 
 import { createHistorySummaryContext, createPrefixSummaryContext, calculateContextTokens, compact as compactPreparedContext, estimateProjectedContextTokens, estimateTokens, getLastAssistantUsage, prepareCompaction, shouldCompact, type RecoverHistorySummary } from "../../../engine/compaction-kit/compaction.js";
+import { CompactionError } from "../../../engine/compaction-kit/result.js";
 import { ENGINE_CONTEXT as BACKGROUND_CONTEXT } from "../../../engine/context.js";
 import { planSummaryBudget, planSummaryProtection } from "../../../engine/compaction-kit/historical-preservation.js";
 import { assembleSummaryContext, prepareSummaryInput, prepareSummaryRequest, summaryModels } from "./compaction-summary.js";
@@ -289,6 +290,7 @@ export function createGuardedCompactionHook({
   beforeSummary = null,
   abortSignal = undefined,
   allowWarmDegradation = false,
+  continuityRecording = false,
 }: any) {
   let decision: { kind: string; reason?: string; tokensBefore?: number | null; tokensAfter?: number | null; savings?: number | null; firstKeptEntryId?: string | null; retainedTailLength?: number; compaction?: any; error?: any; diagnostic?: AgentManualCompactionDiagnostic; warn?: boolean; retryAfterMs?: number; growthRequiredTokens?: number; } | null = null;
   const handler = async (event: any): Promise<{ cancel?: boolean; compaction?: any; retainedAuthorityUsed?: boolean }> => {
@@ -402,7 +404,7 @@ export function createGuardedCompactionHook({
         }
       }
       // The default remains strict for callers such as the E2 plan oracle.
-      warm = allowWarmDegradation && !event.retainedPredecessor && !(event.nonRetainablePrefixLength > 0)
+      warm = allowWarmDegradation && !continuityRecording && !event.retainedPredecessor && !(event.nonRetainablePrefixLength > 0)
         && (trigger === "proactive" || trigger === "manual");
       input.preparation.preservation = {};
       if (summaryBudget.tuples.length || summaryBudget.parsed.protectionUnavailable) accounting.preservation = input.preparation.preservation;
@@ -426,8 +428,8 @@ export function createGuardedCompactionHook({
         }
       }
       // The authenticated cold-admission protocol binds the original request
-      // and split receipts. Only eligible warm cuts may purchase a revision.
-      const warmProactive = trigger === "proactive" && !preservationFallback && !event.retainedPredecessor
+      // and split receipts. Keep revisions and truncation retries off that path.
+      const canReviseProactiveHistory = trigger === "proactive" && !preservationFallback && !event.retainedPredecessor
         && summaryBudget.protecting;
       const model = harness.getModel();
       const window = Math.min(model.contextWindow || Infinity, effectivePolicy.contextWindow || Infinity);
@@ -439,13 +441,23 @@ export function createGuardedCompactionHook({
       const { abortSignal: engineSignal, ...summaryContext } = event.context || BACKGROUND_CONTEXT;
       const signals: AbortSignal[] = [...new Set<AbortSignal>([engineSignal, event.signal, abortSignal].filter(Boolean))];
       const requestContext = { ...summaryContext, abortSignal: signals.length > 1 ? AbortSignal.any(signals) : signals[0] };
-      const recoverHistory: RecoverHistorySummary | undefined = (warmProactive || (warm && summaryBudget.tuples.length > 0)) ? (reason, context, options) =>
-        summaryModels(harness.models, { operationId, focus: "", requests: accounting.requests, recoveryReason: reason, effort: "none" })
-          .completeSimple(model, context, options) : undefined;
+      const recoverHistory: RecoverHistorySummary | undefined = (canReviseProactiveHistory || (warm && summaryBudget.tuples.length > 0)) ? async (reason, context, options) => {
+        if (accounting.requests.some((row: { recoveryReason?: string }) => row.recoveryReason === "output_truncated")) {
+          throw new CompactionError("summary_revision_ineligible", "Summary recovery already used for this cut");
+        }
+        return summaryModels(harness.models, { operationId, focus: "", requests: accounting.requests, recoveryReason: reason, effort: "none" })
+          .completeSimple(model, context, options);
+      } : undefined;
       const compacted = await compactPreparedContext(
         input.preparation,
         summaryModels(harness.models, { operationId, focus: input.focus, evidence: input.evidence, requests: accounting.requests, effort: effectivePolicy.effort,
-          guideVisibleSize: warm || warmProactive,
+          // A retained predecessor's request prompt is also derived by the
+          // lineage verifier. Keep that cold lane and inherited cuts unchanged.
+          guideVisibleSize: !event.retainedPredecessor && !(event.nonRetainablePrefixLength > 0),
+          protectedHistoryFloor: Math.ceil(summaryBudget.protectedText.length / 4) + summaryBudget.budget.minimum,
+          // Ordinary continuity cuts can regenerate a single stopped part.
+          // Cold/inherited, manual, reactive and warm paths keep their existing bounds.
+          retryTruncated: continuityRecording && trigger === "proactive" && !preservationFallback && !event.retainedPredecessor,
           allowWarmDegradation: warm,
           onDiagnostic: (diagnostic) => { summaryDiagnostic = diagnostic; },
           // Manual work shares the host response budget, not an SDK's shorter default.
@@ -463,6 +475,7 @@ export function createGuardedCompactionHook({
         requestContext,
         recoverHistory,
       );
+      if (requestContext.abortSignal?.aborted) throw new CompactionError("aborted", "Compaction aborted");
       if (warm && accounting.preservation === undefined && input.preparation.preservation.bypassReason) {
         accounting.preservation = input.preparation.preservation;
       }
@@ -525,7 +538,8 @@ export function createGuardedCompactionHook({
         message: "Historical protection unavailable for this summary format. Compact manually or start a new session; review the summary format before relying on preservation." });
       if (decision?.kind === "accepted") clearProactivePreservationRefusal(harness.compactionFailureKey, harness);
       else if (decision?.kind === "summary_refused") preservationGuard?.refused(accounting.requests.some((row: any) => row.providerInvoked));
-      failureGuard?.settle(decision?.kind, accounting.requests.length > 0, accounting.requests.at(-1)?.reason);
+      failureGuard?.settle(decision?.kind, accounting.requests.length > 0,
+        decision?.error?.code === "aborted" || decision?.diagnostic?.reason === "cancelled" ? "aborted" : accounting.requests.at(-1)?.reason);
     }
   };
   return { handler, getDecision: () => decision };
@@ -564,7 +578,7 @@ export function reportGuardedCompactionOutcome({
   }
   if (decision?.kind === "summary_refused") {
     runtimeWarnings?.push({ warning_kind: "context_compaction_refused", source: "pi", trigger, reason: decision.reason,
-      message: "Compaction refused; history unchanged. Raise summaryMaxTokens, compact manually, or start a new session." });
+      message: `${decision.reason === "output_truncated" ? "Summary was cut off" : decision.reason === "summary_budget_exceeded" ? "Summary exceeded its text budget" : "Compaction refused"}; history unchanged. Raise summaryMaxTokens, compact manually, or start a new session.` });
     emit(onEvent, { operationId, status: "skipped", trigger, model, reason: decision.reason });
     return { applied: false, tokensBefore: null, tokensAfter: null, reduced: null, nothingToCompact: false };
   }
@@ -646,7 +660,11 @@ export function reportGuardedCompactionOutcome({
         ? "context_compaction_busy"
         : "context_compaction_failed";
   const diagnostic = decision?.diagnostic ?? classifyCompactionFailure(effectiveError);
-  runtimeWarnings?.push({ warning_kind: warningKind, source: "pi", trigger, message: trigger === "manual" ? `Manual compaction: ${diagnostic.reason}` : message });
+  const safeMessage = nothingToCompact ? "Nothing to compact."
+    : diagnostic.reason === "output_truncated" ? "Summary was cut off; history unchanged."
+    : diagnostic.reason === "summary_budget_exceeded" ? "Summary exceeded its text budget; history unchanged."
+    : `Compaction failed: ${diagnostic.reason}.`;
+  runtimeWarnings?.push({ warning_kind: warningKind, source: "pi", trigger, ...diagnostic, message: safeMessage });
   emit(onEvent, {
     operationId,
     status: nothingToCompact ? "skipped" : "failed",
@@ -660,9 +678,9 @@ export function reportGuardedCompactionOutcome({
           ? "Compaction authentication failed."
           : busy
             ? "Context was busy and could not be compacted."
-            : code === "aborted"
+            : diagnostic.reason === "cancelled"
               ? "Compaction was cancelled."
-              : "Compaction failed.",
+              : safeMessage,
       }),
   });
   return { applied: false, tokensBefore: null, tokensAfter: null, reduced: null, nothingToCompact };
@@ -741,6 +759,7 @@ export async function tryCompact(harness: any, {
       fixedOverheadTokens,
       abortSignal,
       allowWarmDegradation: !continuityRecording,
+      continuityRecording,
     });
     readDecision = guarded.getDecision;
     removeHook = harness.on("session_before_compact", guarded.handler);

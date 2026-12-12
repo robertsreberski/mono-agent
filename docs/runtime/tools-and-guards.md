@@ -481,12 +481,13 @@ activity is reported separately as `context_compaction_midrun_armed`,
 request still exceeds the primary model's window, the run is classified as
 `context_limit`; the fallback router may then try the next configured model.
 
-This is automatic and configurable on the engine-turn adapter. Defaults resolve against the effective context window `W`: trigger ratio `0.90`, safety headroom
+This is automatic and configurable on the engine-turn adapter. Defaults resolve against the effective context window `W`: trigger ratio `0.95`, safety headroom
 `clamp(floor(W × 0.10), 16000, 48000)`, absolute ceiling `maxInputTokens`
 `400000`, retained context
 `clamp(floor(W × 0.10), 4000, 20000)`, summary output
-`clamp(floor(W × 0.04), 2000, 12000)`, and minimum proactive savings
-`clamp(floor(W × 0.10), 4000, 20000)`. Configure overrides in the agent's
+`clamp(floor(W × 0.08), 2000, 16000)`, and minimum proactive savings
+`clamp(floor(W × 0.10), 4000, 20000)`. The adaptive summary target reaches 16,000
+at a 200,000-token effective window. Configure overrides in the agent's
 `runtime.compaction` config; there are no compaction environment variables.
 See [Sessions & concurrency](/runtime/sessions-concurrency/) for how sessions persist, and [Fallback & failover](/runtime/fallback/) for window changes across the fallback chain.
 
@@ -495,11 +496,14 @@ See [Sessions & concurrency](/runtime/sessions-concurrency/) for how sessions pe
 The proactive trigger (before a turn and at mid-run checkpoints) is
 `min(floor(W × triggerRatio), W − safetyHeadroom, maxInputTokens)`. With default
 settings, windows up to about 444,000 tokens already trigger at or below 400,000,
-so the ceiling changes nothing for them. On larger windows the context is
-compacted at the ceiling rather than near 90% of the window. Without a ceiling, a multi-day conversation
-on a 1M-window model grew past 500,000 tokens without compacting, and every
+so the ceiling changes nothing for them. A 272,000-token window still triggers
+at 244,800 (90%) because of the safety reserve. With the ceiling disabled, a
+1M window reaches 950,000 rather than the old 900,000. On windows where the
+ceiling binds, context compacts there rather than near the requested percentage
+of the window. Without a ceiling, a multi-day conversation on a 1M-window model
+grew past 500,000 tokens without compacting, and every
 request carried that whole prefix. A 1M-window conversation now compacts at
-about 400,000 tokens. It drains to the summary (at most `summaryMaxTokens`), the
+about 400,000 tokens. It drains to the summary (targeted by `summaryMaxTokens`), the
 retained tail (`keepRecentTokens`) and the fixed request overhead, using the same
 guards as every other proactive compaction.
 
@@ -518,9 +522,8 @@ enough.
 
 The trade-off is deliberate: large-window conversations compact more often. Each
 compaction replaces the cached prompt prefix, so the next request rebuilds the
-provider prompt cache, and the summary is a separate paid request. Request
-shapes, reasoning and signed-thinking handling are unchanged. Set a larger value
-(for example `"maxInputTokens": 600000`) for one agent to compact later, or
+provider prompt cache, and the summary is a separate paid request. Set a larger
+value (for example `"maxInputTokens": 600000`) for one agent to compact later, or
 `"maxInputTokens": 0` to turn the ceiling off and keep only the ratio and
 safety-headroom trigger. Explicit values other than 0 must be 32,000–10,000,000.
 
@@ -529,6 +532,13 @@ Each proactive check reports `context_compaction_trigger_tokens`,
 `max_input_tokens_floor` when the overhead floor raised the ceiling),
 `context_compaction_max_input_tokens` (`0` when disabled) and, when raised,
 `context_compaction_trigger_floor_tokens`.
+
+Ordinary Codex history and split-prefix requests guide visible output separately from the
+provider output cap, which also includes reasoning where supported. Ordinary
+pre-turn and mid-run cuts under strict continuity recording can retry one
+truncated part with a tighter visible target. An incomplete reply never commits
+under strict recording; if a cut still fails, the runtime and console distinguish
+truncation from a complete summary that exceeded the composed text budget.
 
 ## Web research and WebFetch retry
 

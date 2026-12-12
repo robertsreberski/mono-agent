@@ -111,10 +111,10 @@ export function buildRuntimeSection(input: BuildMonoAgentConfigViewInput): Confi
       toField({
         id: "runtime.compaction.triggerRatio",
         label: "Compaction trigger ratio",
-        value: String(compaction.triggerRatio ?? 0.90),
+        value: String(compaction.triggerRatio ?? 0.95),
         jsonPresent: json.runtime?.compaction?.triggerRatio !== undefined,
         jsonValue: json.runtime?.compaction?.triggerRatio,
-        defaultValue: 0.90,
+        defaultValue: 0.95,
       }),
       toField({
         id: "runtime.compaction.maxInputTokens",

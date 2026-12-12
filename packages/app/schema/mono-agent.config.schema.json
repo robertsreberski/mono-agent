@@ -332,10 +332,10 @@
             "triggerRatio": {
               "description": "Fraction of the effective model context window used for the proactive trigger, additionally capped by adaptive safety headroom (10% of the window, 16,000-48,000 tokens).",
               "examples": [
-                0.9
+                0.95
               ],
               "type": "number",
-              "default": 0.9,
+              "default": 0.95,
               "minimum": 0.2,
               "maximum": 0.95
             },
@@ -366,9 +366,9 @@
               "maximum": 200000
             },
             "summaryMaxTokens": {
-              "description": "Combined generated-summary text target; omitted derives 4% of the effective window, clamped to 2,000-12,000 tokens. Adaptive thinking may add a bounded 2,048-8,192-token allowance per request, subject to model/context limits.",
+              "description": "Combined generated-summary text target; omitted derives 8% of the effective window, clamped to 2,000-16,000 tokens. Adaptive thinking may add a bounded 2,048-8,192-token allowance per request, subject to model/context limits.",
               "examples": [
-                5120
+                10240
               ],
               "type": "integer",
               "minimum": 1000,

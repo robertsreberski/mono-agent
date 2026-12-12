@@ -479,7 +479,7 @@ describe("config reference", () => {
     });
     expect(schemaNode(schema, "runtime", "compaction", "triggerRatio")).toMatchObject({
       type: "number",
-      default: 0.9,
+      default: 0.95,
       minimum: 0.2,
       maximum: 0.95,
     });
@@ -495,6 +495,7 @@ describe("config reference", () => {
     });
     expect(schemaNode(schema, "runtime", "compaction", "summaryMaxTokens")).toMatchObject({
       type: "integer",
+      description: expect.stringContaining("derives 8% of the effective window, clamped to 2,000-16,000 tokens"),
       minimum: 1_000,
       maximum: 64_000,
     });

@@ -14,6 +14,8 @@ describe("content-free compaction diagnostics", () => {
     [{ status: 429 }, { reason: "rate_limited", httpStatus: 429 }],
     [{ code: "auth" }, { reason: "authentication" }],
     [{ code: "summary_refused" }, { reason: "summary_refused" }],
+    [{ code: "summary_refused", message: "Compaction refused: summary_budget_exceeded." }, { reason: "summary_budget_exceeded" }],
+    [{ code: "output_truncated" }, { reason: "output_truncated" }],
     [{ message: "Summary cannot fit a useful answer" }, { reason: "insufficient_headroom" }],
   ])("classifies %j without copying prose", (error, expected) => {
     expect(classifyCompactionFailure(error)).toEqual(expected);
