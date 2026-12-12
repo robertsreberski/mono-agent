@@ -1219,10 +1219,14 @@ export const api = {
       { method: "POST", body: JSON.stringify(input) },
     ),
 
-  submit: async (threadId: string, submissionId: string, input: StartTurnInput) =>
+  submit: async (threadId: string, submissionId: string, input: StartTurnInput, browser?: import("./browser-choice").BrowserSend) =>
     request<SubmissionReceipt>(
-      `/api/v1/threads/${encodeURIComponent(threadId)}/submissions`,
-      { method: "POST", body: JSON.stringify({ submissionId, ...input }) },
+      `/api/v1/threads/${encodeURIComponent(threadId)}/composer-submissions`,
+      {
+        method: "POST", redirect: "error", cache: "no-store",
+        ...(browser?.instance ? { headers: { "X-Mono-Browser-Instance": browser.instance } } : {}),
+        body: JSON.stringify({ submissionId, ...input, browserMode: browser?.mode ?? "off" }),
+      },
     ),
 
   submission: async (threadId: string, submissionId: string) =>

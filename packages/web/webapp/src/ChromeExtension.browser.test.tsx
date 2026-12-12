@@ -33,7 +33,7 @@ it.skipIf(import.meta.env.VITE_CHROME_EXTENSION_E2E !== "1")(
         origin: "user",
         sameWindow: true,
         relay: { tabCount: 1, sharedTabCount: 1, agentConnected: false },
-        consoleChip: expect.stringContaining("Chrome on · 1 tab"),
+        composerDetail: "Chrome connected · 1 tab · 1 shared by you",
         beforeFirstBrowse: { shared: true, active: false },
         agent: { ownTabFirst: true, sharedListed: true, selectedTitle: "Example order · layout", selectedNowOwn: true },
         otherConversation: { row: "Shared with “Compare two example che…”", action: "Stop sharing", groupKept: true },

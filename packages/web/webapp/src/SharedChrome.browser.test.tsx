@@ -40,7 +40,7 @@ vi.mock("./components/Messages", () => ({
 import { api } from "./api";
 import { Chat } from "./components/Chat";
 import { WebRuntimeProvider } from "./runtime";
-import { BROWSER_CHANGED_EVENT, SHARED_CHROME_SEEN_KEY } from "./shared-chrome";
+import { BROWSER_CHANGED_EVENT } from "./shared-chrome";
 
 /** `VITE_SHARED_CHROME_SHOTS=<absolute dir>` keeps synthetic header screenshots; CI runs the assertions only. */
 const shotDirectory = import.meta.env.VITE_SHARED_CHROME_SHOTS as string | undefined;
@@ -107,14 +107,13 @@ describe.each([
   { label: "desktop", width: 1_440, height: 900 },
   { label: "phone", width: 390, height: 844 },
 ])("the shared Chrome chip at the $label viewport", ({ label, width, height }) => {
-  it("shows on, who is driving and off in the conversation header", async () => {
+  it("shows only who is driving in the conversation header", async () => {
     await page.viewport(width, height);
     vi.mocked(api.browserStatus).mockResolvedValue(status({ groups: [group("idle")] }));
     const { container } = mount();
-    const chip = await screen.findByRole("status", { name: "Shared Chrome: Chrome on · 2 tabs" });
-    expect(container.querySelector(".chat-metadata-row")).toContainElement(chip);
+    await waitFor(() => expect(api.browserStatus).toHaveBeenCalled());
+    expect(container.querySelector(".shared-chrome-chip")).toBeNull();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
-    expect(localStorage.getItem(SHARED_CHROME_SEEN_KEY)).toBe("1");
     await capture(`shared-chrome-${label}-on`);
 
     window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: status({ groups: [group("agent")] }) }));
@@ -126,7 +125,7 @@ describe.each([
     await capture(`shared-chrome-${label}-user-driving`);
 
     window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: status({ connected: false, extension: null }) }));
-    expect(await screen.findByRole("status", { name: "Shared Chrome: Chrome off" })).toBeVisible();
+    await waitFor(() => expect(document.querySelector(".shared-chrome-chip")).toBeNull());
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     await capture(`shared-chrome-${label}-off`);
   });
@@ -142,7 +141,7 @@ describe.each([
     await capture(`shared-chrome-${label}-needs-you`);
     await userEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(api.answerBrowserHandoff).toHaveBeenCalledWith("handoff-1", "done");
-    expect(await screen.findByRole("status", { name: "Shared Chrome: Chrome on · 2 tabs" })).toBeVisible();
+    await waitFor(() => expect(document.querySelector(".shared-chrome-chip")).toBeNull());
   });
 });
 

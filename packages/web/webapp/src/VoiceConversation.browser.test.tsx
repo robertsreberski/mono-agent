@@ -66,7 +66,7 @@ vi.mock("./api", async (original) => ({
   api: {
     bootstrap: vi.fn(), activeThreads: vi.fn(), thread: vi.fn(), threads: vi.fn(), messages: vi.fn(),
     createThread: vi.fn(), patchThread: vi.fn(), agentSkills: vi.fn(), agentModels: vi.fn(),
-    submit: vi.fn(), submission: vi.fn(), transcribe: vi.fn(), cancelTurn: vi.fn(), cronOverview: vi.fn(),
+    browserStatus: vi.fn(), browserReadiness: vi.fn(), submit: vi.fn(), submission: vi.fn(), transcribe: vi.fn(), cancelTurn: vi.fn(), cronOverview: vi.fn(),
     projects: vi.fn(), projectThreads: vi.fn(), listTags: vi.fn(), createUpload: vi.fn(), deleteUpload: vi.fn(),
   },
 }));
@@ -1215,5 +1215,134 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
       expect(document.activeElement).toBe(document.body);
       expect(focus.mock.contexts.filter((element) => element instanceof Node && shell.contains(element))).toHaveLength(0);
     } finally { focus.mockRestore(); }
+  });
+});
+
+
+describe("browser choice at Send", () => {
+  const instance = "00000000-0000-4000-8000-000000000022";
+  const report = { version: 1, cli: { state: "compatible", version: "0.33.1" },
+    policy: { browser: true, commands: true, status: true, handoff: true },
+    sandbox: { state: "off", sharedLoopback: true, isolatedNetwork: true } } as const;
+  const setup = async (selected?: ThreadSummary) => {
+    seed(selected);
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...await api.bootstrap(),
+      agents: [{ ...fixtureAgent, browserCheckInstance: instance, browserIntentInstance: instance }],
+      browserExtension: { ids: [], composerSubmissionVersion: 1, agentCheckVersion: 1 } });
+    vi.mocked(api.browserStatus).mockResolvedValue({ connected: true, extension: { protocol: 1, version: "1", connectedAt: "2030-01-02T00:00:00Z" }, groups: [], handoffs: [] });
+    vi.mocked(api.browserReadiness).mockResolvedValue(report);
+    mount();
+    const toggle = await screen.findByRole("button", { name: "Use Chrome" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(api.browserReadiness).not.toHaveBeenCalled();
+    return screen.getByRole("combobox", { name: "Message" });
+  };
+  it("keeps the draft on failure, checks only on Send, and carries the choice through birth and follow-ups", async () => {
+    const input = await setup();
+    vi.mocked(api.browserStatus).mockResolvedValueOnce({ connected: false, extension: null, groups: [], handoffs: [] });
+    await userEvent.fill(input, "Look at the order");
+    await send();
+    await screen.findByText(/Connect Chrome, or turn off/u);
+    expect(input).toHaveValue("Look at the order");
+    expect(api.createThread).not.toHaveBeenCalled();
+    await send();
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "shared", instance });
+    await waitFor(() => expect(store.selectedThreadId).toBe(created.id));
+    expect(await screen.findByRole("button", { name: "Use Chrome" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.fill(screen.getByRole("combobox", { name: "Message" }), "Now scroll down");
+    await send();
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.submit).mock.calls[1]?.[3]).toEqual({ mode: "shared", instance });
+    await userEvent.click(screen.getByRole("button", { name: "Use Chrome" }));
+    await userEvent.fill(screen.getByRole("combobox", { name: "Message" }), "Use Chrome $mono-agent-browser");
+    await send();
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(api.submit).mock.calls[2]?.[3]).toBeUndefined();
+  });
+  it("does not consume an edited draft, double-send or silently switch mode while a check is pending", async () => {
+    const input = await setup(created);
+    let answer!: (result: typeof report) => void;
+    vi.mocked(api.browserReadiness).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    await userEvent.fill(input, "Initial draft");
+    const form = input.closest("form")!;
+    act(() => { form.requestSubmit(); form.requestSubmit(); });
+    await waitFor(() => expect(api.browserReadiness).toHaveBeenCalledTimes(1));
+    await userEvent.fill(input, "New draft");
+    answer(report);
+    await screen.findByText(/draft changed/u);
+    expect(api.submit).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Browser options" }));
+    await userEvent.click(screen.getByRole("button", { name: "Use isolated browser" }));
+    await send();
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "isolated", instance });
+  });
+  it("keeps the positive mode on a keyboard send through the running conversation queue", async () => {
+    const input = await setup({ ...created, runState: { status: "running" } });
+    await userEvent.fill(input, "Now check the next page");
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "shared", instance });
+  });
+  it("holds the quote and uploaded file while the browser is unavailable, then sends one unchanged payload", async () => {
+    const input = await setup(created);
+    await userEvent.fill(input, "Check this attachment");
+    act(() => runtime.thread.composer.setQuote({ messageId: "order", text: "Quoted total" }));
+    await act(async () => runtime.thread.composer.addAttachment(new File(["Total"], "order.txt", { type: "text/plain" })));
+    vi.mocked(api.browserReadiness).mockResolvedValueOnce({ ...report, cli: { state: "missing" } });
+    await send();
+    await screen.findByText(/Check agent-browser setup/u);
+    expect(runtime.thread.composer.getState().attachments).toHaveLength(1);
+    expect(runtime.thread.composer.getState().quote?.text).toBe("Quoted total");
+    expect(api.submit).not.toHaveBeenCalled();
+    await send();
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.slice(2)).toMatchObject([
+      { text: "Check this attachment", attachmentIds: ["audio-upload-1"], quote: { text: "Quoted total" } },
+      { mode: "shared", instance },
+    ]);
+  });
+  it("never upgrades a legacy recorded attempt after selecting Chrome", async () => {
+    const saved = savedAttempt("previous-off", created.id);
+    await saveRecordedDraft(saved);
+    vi.mocked(api.submission).mockRejectedValue(new ApiError("Missing receipt", 404, "submission_not_found"));
+    await setup(created);
+    await screen.findByText("Retry without browser tools");
+    await userEvent.click(await screen.findByRole("button", { name: "Check / retry send" }));
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.[1]).toBe(saved.owner.submissionId);
+    expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toBeUndefined();
+    expect(api.browserReadiness).not.toHaveBeenCalled();
+  });
+  it("cancels a pending check when the user turns Chrome off without sending an off request", async () => {
+    const input = await setup(created);
+    let answer!: (result: typeof report) => void;
+    vi.mocked(api.browserReadiness).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    await userEvent.fill(input, "Keep this draft");
+    await send();
+    await waitFor(() => expect(api.browserReadiness).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: "Use Chrome" }));
+    expect(vi.mocked(api.browserReadiness).mock.calls[0]![2].aborted).toBe(true);
+    await act(async () => answer(report));
+    expect(input).toHaveValue("Keep this draft");
+    expect(api.submit).not.toHaveBeenCalled();
+  });
+  it("retains the recorded choice, refusing an opted-out retry", async () => {
+    await setup(created);
+    await record(); await stop();
+    vi.mocked(api.transcribe).mockRejectedValueOnce(new Error("Try again"));
+    await send();
+    await screen.findByText("Retry with Chrome");
+    await userEvent.click(screen.getByRole("button", { name: "Use Chrome" }));
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(/Select this recording’s browser mode/u);
+    expect(api.submit).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Use Chrome" }));
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "shared", instance });
   });
 });

@@ -1,23 +1,13 @@
 import { useAssistantRuntime } from "@assistant-ui/react";
-import { bindPickUpload } from "../attachment-adapter";
+import { bindPickUpload, PickUploadError } from "../attachment-adapter";
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import {
-  hasPendingPicks, reportPickResult, reportWaitingPicks, returnPendingPick, subscribeToPicks, takePendingPicks, type PendingPick, type PickTargetKey,
+  hasLegacyPick, dismissLegacyPick, hasPendingPicks, reportPickResult, reportWaitingPicks, returnPendingPick, subscribeToPicks, takePendingPicks, type PendingPick, type PickTargetKey,
 } from "../extension-bridge";
 
 let pickVersion = 0;
 const subscribe = (listener: () => void) => subscribeToPicks(() => { pickVersion += 1; listener(); });
 const snapshot = () => pickVersion;
-
-const notice = (message: string) => {
-  window.dispatchEvent(new CustomEvent("mono-agent:notice", { detail: { message, tone: "error" } }));
-};
-
-const pageLabel = (url: string, title: string): string => {
-  const trimmed = title.trim();
-  if (trimmed.length > 0) return trimmed.length > 60 ? `${trimmed.slice(0, 59)}…` : trimmed;
-  try { return new URL(url).host; } catch { return "the page"; }
-};
 
 /**
  * Moves elements picked in the Chrome side panel into this composer as
@@ -41,6 +31,7 @@ export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, i
   readonly runtimeThreadId: string | null;
   readonly inputRef?: RefObject<HTMLTextAreaElement | null>;
 }) {
+  const legacy = useSyncExternalStore(subscribeToPicks, hasLegacyPick, hasLegacyPick);
   const composer = useAssistantRuntime().thread.composer;
   const version = useSyncExternalStore(subscribe, snapshot, snapshot);
   const { sourceId, threadId } = composerKey;
@@ -74,9 +65,15 @@ export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, i
     const { owner, files: tracked } = lifetime.current!;
     const owns = (): boolean => generation.current === token && !owner.signal.aborted;
     const upload = async (file: File): Promise<void> => {
+      const accept = composer.getState().attachmentAccept.split(",").map(item => item.trim().toLowerCase());
+      if (!accept.some(item => item === "*" || item === "*/*" || item === file.type || item === `${file.type.split("/")[0]}/*`
+        || (item.startsWith(".") && file.name.toLowerCase().endsWith(item)))) throw new PickUploadError();
       tracked.add(file);
       bindPickUpload(file, owner.signal);
       await composer.addAttachment(file);
+      if (!owner.signal.aborted && !composer.getState().attachments.some(item => item.file === file && item.status.type !== "incomplete")) {
+        throw new PickUploadError();
+      }
       if (owner.signal.aborted) {
         // Catch a final yield already handed to assistant-ui at unmount.
         composer.getState().attachments.forEach((item, index) => {
@@ -91,7 +88,6 @@ export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, i
         returnPendingPick(item);
         return;
       }
-      const label = pageLabel(pick.page.url, pick.page.title);
       const [note, screenshot] = files;
       try {
         await upload(note!);
@@ -101,7 +97,6 @@ export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, i
           return;
         }
         reportPickResult(pick.id, "failed");
-        notice(`The picked element from ${label} could not be attached.`);
         return;
       }
       if (!owns()) {
@@ -120,7 +115,6 @@ export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, i
             return;
           }
           reportPickResult(pick.id, "partial");
-          notice(`The screenshot of the picked element from ${label} could not be attached.`);
           return;
         }
         if (!owns()) {
@@ -136,5 +130,7 @@ export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, i
     const taken = takePendingPicks(key);
     void taken.reduce((chain, item) => chain.then(() => attach(item)), Promise.resolve());
   }, [composer, canUpload, settled, inputRef, version, sourceId, threadId]);
-  return null;
+  return legacy ? <div role="alert" className="composer-browser">
+    Pick not added. Update the Chrome extension and pick again. <button type="button" onClick={dismissLegacyPick}>Dismiss</button>
+  </div> : null;
 }

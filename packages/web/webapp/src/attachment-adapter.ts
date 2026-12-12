@@ -14,6 +14,7 @@ type Wake = () => void;
 
 // A panel pick has its own progress and retry UI, and belongs to one composer
 // lifetime. File identity (never its name) distinguishes it from manual uploads.
+export class PickUploadError extends Error {}
 const pickUploads = new WeakMap<File, AbortSignal>();
 export function bindPickUpload(file: File, lifetime: AbortSignal): void {
   pickUploads.set(file, lifetime);
@@ -256,6 +257,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
       // A cancelled capture/retry must not emit a late error or resurrect a chip
       // through assistant-ui's adapter-error upsert after its owner has left.
       if (ownerSignal?.aborted) return;
+      if (pickSignal) throw new PickUploadError("Pick upload failed.");
       throw error;
     }
     if (ownerSignal?.aborted) { await this.failSend([{ id: reservation.id }]); return; }
@@ -336,6 +338,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
         void api.deleteUpload(reservation.id).catch(() => undefined);
       }
       if (ownerSignal?.aborted) return;
+      if (pickSignal) throw new PickUploadError("Pick upload failed.");
       throw failure;
     }
 

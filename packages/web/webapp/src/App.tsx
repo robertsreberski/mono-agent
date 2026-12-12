@@ -1061,7 +1061,7 @@ export function App() {
         aria-hidden={(settingsOpen || mobile && !conversationOpen) || undefined}
         inert={settingsOpen || mobile && !conversationOpen}
       >
-        <Chat onBack={showDashboard} />
+        <Chat onBack={showDashboard} openChromeSettings={() => openSettingsFromPalette("chrome-extension")} />
       </div>
 
       {/*

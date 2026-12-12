@@ -2239,8 +2239,6 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .shared-chrome-chip { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 0; padding: 3px 8px; border-radius: 999px; background: var(--surface-subtle); color: var(--text-soft); font-size: 10px; font-weight: 600; line-height: 1.4; white-space: nowrap; }
 .shared-chrome-chip i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); }
 .shared-chrome-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.shared-chrome-chip.is-off { color: var(--text-muted); }
-.shared-chrome-chip.is-off i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-muted); }
 .shared-chrome-chip.is-agent-driving i { box-shadow: 0 0 0 3px var(--accent-glow); animation: pulse 1.2s ease infinite; }
 .shared-chrome-chip.is-user-driving { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, var(--surface-subtle)); }
 .shared-chrome-chip.is-user-driving i { background: var(--warning); }
@@ -3075,3 +3073,16 @@ html.keyboard-viewport .skill-browser-popup {
    frame) the browser refuses push-permission prompts; the operator's normal
    console tab or installed app owns push, so its bell would be a dead control. */
 html[data-embed="sidepanel"] .header-notifications { display: none; }
+
+.composer-browser { margin: 0 2px 4px; color: var(--text-soft); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.browser-choice-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 5px; }
+.composer-browser button { padding: 4px; background: transparent; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; }
+.composer-browser button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.composer-browser button:hover { background: var(--surface-hover); }
+.composer-browser .browser-toggle, .composer-browser .browser-options { display: inline-flex; gap: 5px; align-items: center; color: var(--text-soft); min-height: 30px; }
+.composer-browser .browser-toggle { border: 1px solid var(--line); padding-inline: 8px; border-radius: 20px; }
+.composer-browser .browser-toggle span { font-size: 10px; }
+.composer-browser button[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.composer-browser [role=alert] { color: var(--danger); }
+.browser-choice-detail { margin-top: 4px; border-radius: 8px; padding: 8px; background: var(--surface-subtle); max-height: 24dvh; overflow-y: auto; }
+.browser-choice-detail p { margin: 4px 0; }

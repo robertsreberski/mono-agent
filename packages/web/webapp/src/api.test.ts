@@ -185,10 +185,10 @@ describe("turn overrides", () => {
     })).resolves.toEqual(receipt);
     await expect(api.submission("thread/one", receipt.submissionId)).resolves.toEqual(receipt);
 
-    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/threads/thread%2Fone/submissions");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/threads/thread%2Fone/composer-submissions");
     expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "POST" });
     expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))).toEqual({
-      submissionId: receipt.submissionId,
+      submissionId: receipt.submissionId, browserMode: "off",
       text: "One send",
       quote: { text: "Context", messageId: "message-1" },
       attachmentIds: ["upload-1"],

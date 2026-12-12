@@ -1,3 +1,4 @@
+import { useComposerBrowser } from "./ComposerBrowser";
 import {
   ComposerPrimitive,
   unstable_useComposerInput,
@@ -79,7 +80,8 @@ export const buildComposerCommands = ({
     : []),
 ];
 
-export function Composer({ runSettings, notice }: {
+export function Composer({ runSettings, notice, openChromeSettings }: {
+  readonly openChromeSettings?: () => void;
   readonly runSettings?: ReactNode;
   readonly notice?: ReactNode;
 } = {}) {
@@ -161,6 +163,8 @@ export function Composer({ runSettings, notice }: {
    */
   const runtimeThreadId = useAuiState((state) => state.threadListItem?.remoteId ?? null);
   const settled = runtimeThreadId === selectedThreadId;
+  const sendable = canSend && !compacting && !voiceBusy && !unattachedRecording && !incompleteRecording && !(isRunning && hasRecordedDraft);
+  const browser = useComposerBrowser(settled, sendable, openChromeSettings);
   const restorationRef = useRef<{ readonly key: string | null; readonly text: string } | null>(null);
   useLayoutEffect(() => {
     if (!settled) return;
@@ -258,7 +262,8 @@ export function Composer({ runSettings, notice }: {
   return (
     <ComposerPrimitive.Unstable_TriggerPopoverRoot>
       <ComposerPrimitive.Root className="composer-root" onSubmitCapture={(event) => {
-        if (compacting || voiceBusy || unattachedRecording || incompleteRecording) event.preventDefault();
+        if (!sendable) event.preventDefault();
+        else browser.submit(event);
       }}>
         <ComposerTriggerPopover commands={commands} />
         {skillQuery !== null && autocompleteSkills.length > 0 && (
@@ -308,6 +313,7 @@ export function Composer({ runSettings, notice }: {
               onClick={(event) => captureSelection(event.currentTarget)}
             />
           </div>
+          {browser.control}
           <div className="composer-toolbar">
             <div className="composer-tools">
               {canUpload && !voiceBusy && <AttachmentMenu />}
@@ -321,13 +327,13 @@ export function Composer({ runSettings, notice }: {
             </div>
             <div className="composer-actions">
               {runSettings}
-                <ComposerPrimitive.Send
+                <button type="submit"
                   className="composer-send"
                   aria-label="Send message"
-                  disabled={!canSend || compacting || voiceBusy || unattachedRecording || incompleteRecording || isRunning && hasRecordedDraft}
+                  disabled={!sendable || browser.checking}
                 >
                   <Icon name="send" size={16} />
-                </ComposerPrimitive.Send>
+                </button>
               {isRunning && !voiceBusy && (
                 <button
                   type="button"

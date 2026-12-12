@@ -224,8 +224,25 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
       await loaded;
       try { return proxy.contentWindow.location.pathname === "/api/v1/mcp-app-proxy"; } catch { return false; } finally { proxy.remove(); }
     })()`) === true;
-    await frame.getByRole("button", { name: "Send message" }).click();
+    // This older operator has no browser-intent capability. Panel default
+    // must not silently downgrade, send twice or lose the picked files.
+    const toggle = frame.getByRole("button", { name: "Use Chrome", exact: true });
+    const send = frame.getByRole("button", { name: "Send message" });
+    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+    await send.click();
+    await frame.getByText(/Reconnect or update the agent/u).waitFor();
+    assert.equal(turns.length, 0);
+    assert.equal(await chips.count(), 2);
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+    const response = panel.waitForResponse(item => item.url().endsWith("/composer-submissions"));
+    await send.click();
+    const submitted = await response;
+    assert.equal(submitted.request().postDataJSON().browserMode, "off");
+    assert.equal(submitted.request().headers()["x-mono-browser-instance"], undefined);
     await frame.getByRole("main").getByText("Noted the picked button.").waitFor();
+    assert.equal(turns.length, 1);
+    assert.equal(turns[0]?.browserIntent, undefined);
     const sentImage = frame.locator("main img").first();
     await sentImage.waitFor();
     await sentImage.evaluate((node) => (node as unknown as { decode(): Promise<void> }).decode());
@@ -240,6 +257,9 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     await reloaded;
     await consoleFrame.waitForLoadState("load");
     await frame.locator("#root > *").first().waitFor();
+    // Reload starts a new window-local choice, even with cached conversations.
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
     if (!embeddedAfterRoute) throw new Error("The framed console did not enter embed mode");
     const embedModeSurvivesReload = embeddedAfterRoute
       && await consoleFrame.evaluate('document.documentElement.dataset.embed === "sidepanel" && !location.search.includes("embed")') === true;

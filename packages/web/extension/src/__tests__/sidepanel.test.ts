@@ -31,7 +31,7 @@ beforeEach(async () => {
   vi.stubGlobal("chrome", { ...fake.chrome, runtime: { ...fake.chrome.runtime, connect: () => ({
     onMessage: messages, onDisconnect: new FakeEvent(), postMessage: vi.fn(),
   }) } });
-  document.body.innerHTML = ["status", "retry-pick", "pick", "connection", "fallback", "tab-row", "tab-text", "tab-swatch", "tab-action", "retry", "open-options", "open-console", "console"]
+  document.body.innerHTML = ["status", "earlier-picks", "retry-pick", "pick", "connection", "fallback", "tab-row", "tab-text", "tab-swatch", "tab-action", "retry", "open-options", "open-console", "console"]
     .map((id) => `<button id="${id}"></button>`).join("");
   Object.defineProperty(document.querySelector("#console"), "contentWindow", { value: peer });
   vi.stubGlobal("window", new EventTarget());
@@ -50,6 +50,7 @@ describe("side panel pick delivery", () => {
   it("retries a failure only on request, preserving the original id and target", () => {
     ready(); context(); pick(); result("failed");
     expect(status()).toContain("Couldn't add");
+    expect(document.querySelector("#status")!.getAttribute("aria-label")).toContain("could not attach");
     context("two"); retry().click();
     expect(postMessage).toHaveBeenCalledTimes(2);
     expect(postMessage.mock.calls[1]![0]).toMatchObject({ id: "sample", target: { threadId: "one" } });
@@ -79,6 +80,15 @@ describe("side panel pick delivery", () => {
     expect(status()).toContain("Not sure");
     retry().click(); result("waiting"); result("expired");
     expect(status()).toBe("Pick discarded");
+    expect(retry().hidden).toBe(true);
+  });
+  it("reports a failed earlier pick without replacing the current confirmation", () => {
+    ready(); context(); pick(); pick(1, "latest");
+    result("adding");
+    receive("pick-result", { id: "latest", outcome: "attached" });
+    result("failed");
+    expect(status()).toBe("Added to message");
+    expect(document.querySelector("#earlier-picks")!.textContent).toContain("Check earlier picks");
     expect(retry().hidden).toBe(true);
   });
   it("keeps a later failure's retry even when earlier picks time out or succeed", () => {

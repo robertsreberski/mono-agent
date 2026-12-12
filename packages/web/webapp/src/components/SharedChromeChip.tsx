@@ -7,15 +7,15 @@ import { sharedChromeChip, useSharedChromeStatus } from "../shared-chrome";
 const tabs = (count: number): string => count === 0 ? "" : ` · ${String(count)} ${count === 1 ? "tab" : "tabs"}`;
 
 /**
- * Shared Chrome in the conversation header: off, on, who is driving, or an
+ * Shared Chrome in the conversation header: who is driving, or an
  * agent waiting for the user (BrowserHandoff) with Done and Cancel.
  */
 export function SharedChromeChip() {
   const { selectedThread } = useConsoleStore();
-  const { status, seen, apply } = useSharedChromeStatus();
+  const { status, apply } = useSharedChromeStatus();
   const [answering, setAnswering] = useState(false);
   const [failed, setFailed] = useState(false);
-  const chip = sharedChromeChip(status, selectedThread ?? null, seen);
+  const chip = sharedChromeChip(status, selectedThread ?? null);
   if (chip === null) return null;
 
   if (chip.kind === "needs-you") {
@@ -41,13 +41,9 @@ export function SharedChromeChip() {
     );
   }
 
-  const [label, title] = chip.kind === "off"
-    ? ["Chrome off", "Shared Chrome is off: mono-agent for Chrome is not connected. Agents here use an isolated browser without your logins."]
-    : chip.kind === "user-driving"
-      ? [`You're driving${tabs(chip.tabCount)}`, "You took over a tab: the agent's input there is paused until you hand it back or stop for 30 seconds."]
-      : chip.kind === "agent-driving"
-        ? [`Agent driving${tabs(chip.tabCount)}`, "The agent is working in this conversation's Chrome tab group."]
-        : [`Chrome on${tabs(chip.tabCount)}`, "Shared Chrome is connected: browser commands in this conversation use its tab group in your Chrome."];
+  const [label, title] = chip.kind === "user-driving"
+    ? [`You're driving${tabs(chip.tabCount)}`, "You took over a tab: the agent's input there is paused until you hand it back or stop for 30 seconds."]
+    : [`Agent driving${tabs(chip.tabCount)}`, "The agent is working in this conversation's Chrome tab group."];
   return (
     <span className={`shared-chrome-chip is-${chip.kind}`} role="status" title={title} aria-label={`Shared Chrome: ${label}`}>
       <i aria-hidden="true" />

@@ -1,0 +1,73 @@
+import { createContext, useMemo, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { allowedExtensionOrigins, isSidePanelEmbed } from "./extension-bridge";
+import type { AgentSummary, Bootstrap, ThreadSummary } from "./types";
+
+type Store = ReturnType<typeof import("./console-store").useConsoleStore>;
+interface Draft {
+  readonly text: string;
+  readonly quote?: unknown;
+  readonly attachments: readonly { readonly id: string }[];
+}
+export const BrowserSendContext = createContext<((store: Store, draft: Draft) => boolean) | null>(null);
+
+export type BrowserMode = "off" | "shared" | "isolated";
+export interface BrowserSend {
+  readonly mode: BrowserMode;
+  readonly instance?: string;
+}
+export function browserMode(value: unknown): BrowserMode {
+  if (value === undefined) return "off"; // Older recorded drafts.
+  if (value === "off" || value === "shared" || value === "isolated") return value;
+  throw new Error("Unknown browser choice. Remove this recording rather than replaying it.");
+}
+
+/** A layout hint (including ?embed=sidepanel) is not evidence of a trusted parent. */
+export function verifiedPanel(ids: readonly string[] | undefined, embedded = isSidePanelEmbed(),
+  parentOrigin = window.location.ancestorOrigins?.[0]): boolean {
+  return embedded && !!parentOrigin && allowedExtensionOrigins(ids).has(parentOrigin);
+}
+
+const key = (source: string, thread: string | null) => JSON.stringify([source, thread]);
+
+/** Window-local preferences, never credentials. Identity of a draft entry is its edit revision. */
+export function useBrowserChoice(bootstrap: Bootstrap | null, source: string | null, thread: string | null,
+  threads: readonly ThreadSummary[], selected: AgentSummary | null, live = true) {
+  const choices = useRef(new Map<string, { mode: BrowserMode; panelDefault?: boolean }>());
+  const [, refresh] = useState(0);
+  const id = key(source ?? "", thread);
+  const panel = verifiedPanel(bootstrap?.browserExtension?.ids);
+  const defaultMode = panel ? "shared" : "off";
+  const choice = choices.current.get(id);
+  const mode = choice?.panelDefault && !panel ? "off" : choice?.mode ?? defaultMode;
+  // Pin the first usable default. A late bootstrap refresh must not enable an
+  // already visible composer. A revoked allowlist cannot keep a panel default.
+  useLayoutEffect(() => {
+    // The device snapshot omits the extension allowlist. It must not pin an
+    // unverified default before the first live bootstrap has arrived.
+    if (source && bootstrap && live && !choices.current.has(id)) choices.current.set(id, { mode: defaultMode, panelDefault: panel });
+    if (!panel) for (const [name, entry] of choices.current) {
+      if (entry.panelDefault) choices.current.set(name, { mode: "off" });
+    }
+    for (const item of threads) if (item.archivedAt) choices.current.delete(key(item.sourceId, item.id));
+  }, [bootstrap, defaultMode, id, live, panel, source, threads]);
+  const choose = useCallback((next: BrowserMode) => {
+    choices.current.set(id, { mode: next });
+    refresh(value => value + 1);
+  }, [id]);
+  const forget = useCallback((item: ThreadSummary) => { choices.current.delete(key(item.sourceId, item.id)); }, []);
+  const birth = useCallback((sourceId: string) => {
+    const draft = key(sourceId, null);
+    const entry = choices.current.get(draft);
+    return (created: ThreadSummary) => {
+      if (!entry || created.sourceId !== sourceId || entry !== choices.current.get(draft)) return;
+      const target = key(sourceId, created.id);
+      if (!choices.current.has(target)) choices.current.set(target, entry);
+      choices.current.delete(draft);
+    };
+  }, []);
+  const instance = selected?.browserIntentInstance;
+  return useMemo(() => {
+    const send: BrowserSend = mode === "off" ? { mode } : { mode, instance };
+    return { mode, panel, choose, forget, birth, send };
+  }, [birth, choose, forget, instance, mode, panel]);
+}

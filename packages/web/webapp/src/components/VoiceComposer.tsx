@@ -170,6 +170,7 @@ export function RecordingDraft() {
     {recorded?.checking && <p className="voice-ready" role="status">Checking saved send…</p>}
     {recorded?.busy && <div className="recording-draft voice-preparing" role="status"><span className="voice-spinner" aria-hidden="true" />Preparing message…</div>}
     {recorded?.pending && <div className="recorded-recovery" aria-label="Pending recorded message">
+      <span>{recorded.browserMode === "shared" ? "Retry with Chrome" : recorded.browserMode === "isolated" ? "Retry with isolated browser" : "Retry without browser tools"}</span>
       {recorded.text && <p className="recorded-recovery-text">{recorded.text}</p>}
       {recorded.files?.map(({ id, file, recorded: isRecording }) => !file.type.startsWith("audio/") ? <span key={id} className="attachment-chip">{file.name}</span> : <VoiceNote key={id} id={id} name={file.name} contentType={file.type} file={file} recorded={isRecording} />)}
       {!recorded.busy && !recorded.checking && <div className="recording-draft"><button type="button" className="attachment-retry" onClick={recorded.retry}>{recorded.uncertain ? "Check / retry send" : "Retry"}</button><button type="button" className="attachment-retry" onClick={recorded.remove}>Remove</button></div>}

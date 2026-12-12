@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Turn on **Use Chrome** in the message box to work with your Chrome tabs.
+  It's on by default in the Chrome side panel, where you can turn it off
+  before sending. **Browser options** shows shared tab counts and offers an
+  isolated browser without your logins. The conversation title now shows
+  only driving and handoffs. Failed picks no longer put duplicate upload
+  notices over Send.
+
 - Keep browser requests separate from ordinary follow-ups. A queued browser
   request needs its original connection; after a console restart, send it
   again. Back up the stopped console before upgrading to storage schema 48.
@@ -113,8 +120,8 @@
   `BrowserStatus` (the group's tabs and who is driving) and `BrowserHandoff`
   (ask the user to sign in or confirm, and wait up to ten minutes for Done or
   Cancel in the page or the console). Subagents, background jobs, cron,
-  webhook, wake and channel turns never inherit shared Chrome. The conversation header shows Chrome off, on, agent or
-  you driving, or "Chrome needs you" with Done and Cancel. Per-turn tool
+  webhook, wake and channel turns never inherit shared Chrome. The conversation
+  header shows who is driving or "Chrome needs you" with Done and Cancel. Per-turn tool
   environments from an ACP client and from host extensions now combine
   instead of replacing each other.
 

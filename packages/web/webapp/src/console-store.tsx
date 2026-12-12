@@ -1,3 +1,4 @@
+import { browserMode, useBrowserChoice, type BrowserSend, type BrowserMode } from "./browser-choice";
 import type { PatchWebConsoleAppearance } from "../../src/contracts.js";
 import { consoleHandoffTarget } from "./settings-navigation";
 /** Immutable destination/settings for an admitted attachment send, not UI selection. */
@@ -5,6 +6,7 @@ export interface AttachmentSubmissionSnapshot {
   readonly sourceId: string;
   readonly threadId: string | null;
   readonly submissionId: string;
+  readonly browserMode?: BrowserMode;
   readonly settings: Pick<StartTurnInput, "model" | "effort" | "inheritRunSettings" | "context1M">;
 }
 export interface AttachmentSubmissionSession {
@@ -372,6 +374,7 @@ interface ConsoleStoreValue {
   ) => Promise<void>;
   readonly sendLiveInput: (text: string) => Promise<void>;
   readonly selectionGeneration: number;
+  readonly browserChoice: ReturnType<typeof useBrowserChoice>;
   readonly captureAttachmentSubmission: (restored?: AttachmentSubmissionSnapshot) => AttachmentSubmissionSession;
   readonly sendSubmission: (
     input: StartTurnInput,
@@ -379,6 +382,7 @@ interface ConsoleStoreValue {
     target?: { readonly thread: ThreadSummary; readonly isCurrent: () => boolean },
     attemptId?: string,
     onDispatch?: () => void,
+    browser?: BrowserSend,
   ) => Promise<void>;
   readonly cancelTurn: (origin?: "user-stop" | "api") => Promise<void>;
   readonly setShowArchived: (show: boolean) => void;
@@ -1985,6 +1989,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   const pendingSubmissionPayloadsRef = useRef<Map<string, {
     readonly submissionId: string;
     readonly payload: string;
+    readonly browser: boolean;
   }>>(new Map());
   /**
    * Bumped by every selection the OPERATOR makes -- an agent, a conversation, a
@@ -5378,6 +5383,10 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     () => withPendingRunOverrides(projectedSelectedThread, selectedPendingRunOverrides),
     [projectedSelectedThread, selectedPendingRunOverrides],
   );
+  const browserChoice = useBrowserChoice(bootstrap, selectedAgentId, selectedThreadId, threads, selectedAgent, connection === "live");
+  const { birth: browserBirth, forget: forgetBrowser } = browserChoice;
+  const browserTargets = useRef(agents);
+  browserTargets.current = agents;
   const selectedCronOverview = cronOverviewSourceId === selectedAgentId
     ? cronOverview
     : null;
@@ -6092,6 +6101,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     readonly onSelectionInstalled: (proof: { readonly generation: number; readonly thread: ThreadSummary }) => void;
   }) => {
     if (!selectedAgentId) throw new Error("Select an agent before starting a conversation.");
+    const transferBrowser = selectedThreadRef.current === null ? browserBirth(selectedAgentId) : undefined;
     if (!owner || owner.isCurrent()) setNavigationScope("chats");
     const unresolved = selectionRequestRef.current;
     const supersedesRestoredRead = unresolved?.kind === "thread"
@@ -6175,6 +6185,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         setContext1MByContext((current) => { const next = { ...current }; delete next[draftPreferenceKey]; return next; });
         if (operatorSelectionRef.current === request.generation
           && selectedAgentRef.current === request.sourceId) {
+          transferBrowser?.(thread);
           beginOperatorSelection();
           // An owned birth replaces only its own restored read.
           restoredSelectionRef.current = null;
@@ -6206,6 +6217,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     }
   }, [
     beginOperatorSelection,
+    browserBirth,
     catalogByProvider,
     selectedAgent,
     context1MByContext,
@@ -6522,6 +6534,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         const issuedAt = removedThreadsRef.current.epoch();
         const thread = await enqueueThreadWrite(target.id, (signal) =>
           api.patchThread(target.id, { archived: true }, signal));
+        forgetBrowser(thread);
         applyThreadUpdate(thread, issuedAt);
         if (selectedThreadRef.current === target.id || selectedThreadRef.current === threadId) {
           const generation = beginOperatorSelection();
@@ -6556,6 +6569,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       beginOperatorSelection,
       enqueueThreadWrite,
       fetchThreadSummary,
+      forgetBrowser,
       installReplacementSelection,
       visibleThreads,
     ],
@@ -6599,6 +6613,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   const completeThreadRemoval = useCallback((thread: ThreadSummary, requestedId: string) => {
     // Nothing can write to it again, so its write generation is dead weight.
     overrideWriteRef.current.delete(thread.id);
+    forgetBrowser(thread);
     forgetComposerDraft(thread.sourceId, thread.id);
     forgetComposerDraft(thread.sourceId, requestedId);
     const preferenceKey = preferenceKeyForThread(thread.sourceId, thread.id);
@@ -6633,7 +6648,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       persistThreadId(thread.sourceId, null);
     }
     setActionError(null);
-  }, [beginOperatorSelection, installReplacementSelection, visibleThreads]);
+  }, [beginOperatorSelection, forgetBrowser, installReplacementSelection, visibleThreads]);
   // Assigned during render: it changes with the visible listing, and putting it
   // in the SSE effect's dependencies would tear down and reopen the event
   // stream every time a conversation moved.
@@ -7390,7 +7405,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   }, [applySubmissionReceipt]);
 
   const sendSubmission = useCallback(
-    async (input: StartTurnInput, onThreadResolved?: (threadId: string) => void, target?: { readonly thread: ThreadSummary; readonly isCurrent: () => boolean }, attemptId?: string, onDispatch?: () => void) => {
+    async (input: StartTurnInput, onThreadResolved?: (threadId: string) => void, target?: { readonly thread: ThreadSummary; readonly isCurrent: () => boolean }, attemptId?: string, onDispatch?: () => void, browser: BrowserSend = browserChoice.send) => {
       if (target && !target.isCurrent()) throw new Error("Conversation changed. Retry from the selected conversation.");
       let thread = target?.thread ?? selectedThread;
       if (!thread) thread = await createThread();
@@ -7398,6 +7413,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       const threadId = thread.id;
       onThreadResolved?.(threadId);
       const payload = JSON.stringify({
+        ...(browser.mode === "off" ? {} : { browserMode: browser.mode }),
         text: input.text ?? null,
         quote: input.quote ?? null,
         attachmentIds: input.attachmentIds ?? [],
@@ -7407,19 +7423,51 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         ...(input.context1M == null ? {} : { context1M: input.context1M }),
       });
       const pending = pendingSubmissionPayloadsRef.current.get(threadId);
+      // A missing receipt may race the original POST. Never turn uncertainty
+      // into a second submission with different browser authority.
+      if (!attemptId && pending && pending.payload !== payload && (browser.mode !== "off" || pending.browser)) {
+        const previous = await api.submission(threadId, pending.submissionId).catch(() => undefined);
+        if (previous?.threadId !== threadId || previous.submissionId !== pending.submissionId) {
+          const message = "Previous send not confirmed. Check this conversation before changing browser mode or message.";
+          setActionError(message);
+          throw new Error(message);
+        }
+        applySubmissionReceipt(previous);
+        forgetSubmissionRecoveryReference(sessionStorage, { threadId, submissionId: pending.submissionId });
+        pendingSubmissionPayloadsRef.current.delete(threadId);
+        const message = "Previous send resolved. Check the conversation before sending another message.";
+        setActionError(message);
+        throw new Error(message);
+      }
       const submissionId = attemptId ?? (pending?.payload === payload ? pending.submissionId : crypto.randomUUID());
-      pendingSubmissionPayloadsRef.current.set(threadId, { submissionId, payload });
+      if (!attemptId) pendingSubmissionPayloadsRef.current.set(threadId, { submissionId, payload, browser: browser.mode !== "off" });
       const reference: SubmissionRecoveryReference = { threadId, submissionId };
       rememberSubmissionRecoveryReference(sessionStorage, reference);
       let receiptKnown = false;
+      let dispatched = false;
       try {
         await settleThreadWrites(threadId);
         if (target && !target.isCurrent()) throw new Error("Conversation changed. Retry from the selected conversation.");
         let receipt: SubmissionReceipt;
         try {
+          if (browser.mode !== "off") {
+            const agent = browserTargets.current.find(item => item.sourceId === thread.sourceId);
+            if (!browser.instance || agent?.status !== "online" || agent.browserIntentInstance !== browser.instance) {
+              throw new ApiError("Browser access changed. Check the agent and try again.", 409, "browser_binding_failed");
+            }
+          }
           onDispatch?.();
-          receipt = await api.submit(threadId, submissionId, input);
+          dispatched = true;
+          receipt = browser.mode === "off" ? await api.submit(threadId, submissionId, input)
+            : await api.submit(threadId, submissionId, input, browser);
         } catch (error) {
+          if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !(error.status === 409 && (!error.code || error.code === "active_attachments_unsupported"))) {
+            // A pre-lookup rejection of a repeated POST cannot settle an
+            // earlier lost response. Keep that identity for receipt recovery.
+            receiptKnown = pending?.submissionId !== submissionId || error.code === "submission_conflict";
+            if (error.status === 404 && !error.code) throw new Error("Update the console and reload before sending.");
+            throw error;
+          }
           receipt = await api.submission(threadId, submissionId).catch(() => { throw error; });
         }
         receiptKnown = true;
@@ -7435,7 +7483,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         if (selectedThreadRef.current === threadId) setActionError(errorMessage(submissionError));
         throw submissionError;
       } finally {
-        if (receiptKnown) {
+        if (receiptKnown || !dispatched && pending?.submissionId !== submissionId) {
           forgetSubmissionRecoveryReference(sessionStorage, reference);
           if (pendingSubmissionPayloadsRef.current.get(threadId)?.submissionId === submissionId) {
             pendingSubmissionPayloadsRef.current.delete(threadId);
@@ -7443,13 +7491,17 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         }
       }
     },
-    [applySubmissionReceipt, createThread, selectedThread, settleThreadWrites],
+    [applySubmissionReceipt, browserChoice, createThread, selectedThread, settleThreadWrites],
   );
 
   const captureAttachmentSubmission = useCallback((restored?: AttachmentSubmissionSnapshot): AttachmentSubmissionSession => {
     if (!restored) requireResolvedSelection();
     const sourceId = restored?.sourceId ?? selectedAgentRef.current;
     if (!sourceId) throw new Error("Select an agent before sending.");
+    const mode = restored ? browserMode(restored.browserMode) : browserChoice.mode;
+    const browser: BrowserSend = restored
+      ? { mode, instance: browserTargets.current.find(agent => agent.sourceId === sourceId)?.browserIntentInstance }
+      : browserChoice.send;
     const generation = operatorSelectionRef.current;
     const visibilityGeneration = voiceVisibilityRef.current.generation;
     if (restored && !restored.threadId && selectedAgentRef.current !== sourceId) throw new Error("Select the recording’s agent before retrying.");
@@ -7489,16 +7541,16 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     };
     return {
       submissionId, assertCanSendAttachments, isCurrent, prepare,
-      snapshot: () => ({ sourceId, threadId: thread?.id ?? restored?.threadId ?? null, submissionId, settings }),
+      snapshot: () => ({ sourceId, threadId: thread?.id ?? restored?.threadId ?? null, submissionId, settings, browserMode: mode }),
       submit: async (text, attachmentIds = [], quote, onDispatch) => {
         const submissionSignal = operationSignal;
         const isActive = () => !submissionSignal?.aborted;
         await prepare();
         if (!thread || !isActive()) throw new Error("Audio preparation interrupted. Retry Send.");
-        await sendSubmission({ text, attachmentIds, quote, ...settings }, undefined, { thread, isCurrent: isActive }, submissionId, onDispatch);
+        await sendSubmission({ text, attachmentIds, quote, ...settings }, undefined, { thread, isCurrent: isActive }, submissionId, onDispatch, browser);
       },
     };
-  }, [context1M, createThread, effectiveEffort, effectiveModel, requireResolvedSelection, selectedThread, sendSubmission]);
+  }, [browserChoice, context1M, createThread, effectiveEffort, effectiveModel, requireResolvedSelection, selectedThread, sendSubmission]);
 
   const saveConsoleAppearance = useCallback(async (input: PatchWebConsoleAppearance) => {
     const identity = await boundedRequest((signal) => api.saveConsoleAppearance(input, signal), THREAD_READ_TIMEOUT_MS);
@@ -7513,6 +7565,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       bootstrap,
       saveConsoleAppearance,
       selectionGeneration: operatorSelectionGeneration,
+      browserChoice,
       captureAttachmentSubmission,
       agents,
       visibleAgents,
@@ -7704,6 +7757,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       sendLiveInput,
       sendSubmission,
       operatorSelectionGeneration,
+      browserChoice,
       captureAttachmentSubmission,
       conversationVisible,
       setConversationVisible,

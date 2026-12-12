@@ -1437,6 +1437,14 @@ an old route. Off keeps its previous submission hash; changing mode conflicts
 with an existing UUID. Resolve receipt uncertainty through the existing
 `GET /api/v1/threads/:id/submissions/:submissionId` before sending again.
 
+**Use Chrome** starts off in the web composer and on only in a side-panel
+embed whose immediate parent origin matches bootstrap's extension allowlist.
+A URL flag alone never enables it. The choice is per conversation and window;
+recorded drafts retain their own mode for explicit retries. A positive Send
+checks the selected agent's prerequisites (locally) and, for shared mode,
+Chrome's connection. A failed check keeps the draft. The control doesn't
+share the current tab. Choose isolated mode separately in **Browser options**.
+
 Positive turns require a human send in an ordinary web conversation and a
 [one-use operator dispatch and owner check](./BROWSER-RELAY.md#agent-endpoint).
 `metadata.web.sharedBrowser: { schema: 2, mode }` is only a hint. Shared needs
@@ -1473,16 +1481,13 @@ reconnects to list it behind its own tabs and selects it explicitly.
 
 `GET /api/v1/browser/status` and the `browser.changed` event report the
 connection, each group's tab counts and driver, and waiting handoffs. The
-conversation header shows them as a chip:
-
-- Chrome off;
-- Chrome on;
+composer's **Browser options** shows the connection and tab counts. The
+conversation header shows only activity and waiting handoffs:
 - Agent driving;
 - You're driving;
 - Chrome needs you, with Done and Cancel.
 
-A browser that has never seen the extension shows no chip, and cron or
-webhook conversations never show one. See
+Cron and webhook conversations never show a chip. See
 [BROWSER-RELAY.md](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/BROWSER-RELAY.md)
 for the extension protocol, the CDP rules and the agent endpoints.
 
