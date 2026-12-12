@@ -12,6 +12,13 @@ import type { UploadLimits, WebAttachment } from "./types";
 
 type Wake = () => void;
 
+// A panel pick has its own progress and retry UI, and belongs to one composer
+// lifetime. File identity (never its name) distinguishes it from manual uploads.
+const pickUploads = new WeakMap<File, AbortSignal>();
+export function bindPickUpload(file: File, lifetime: AbortSignal): void {
+  pickUploads.set(file, lifetime);
+}
+
 const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -241,21 +248,22 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
       type: contentType,
       lastModified: file.lastModified,
     });
-    const recordingSignal = this.recordingSignals.get(file);
+    const pickSignal = pickUploads.get(file);
+    const ownerSignal = pickSignal ?? this.recordingSignals.get(file);
     let reservation: WebAttachment;
-    try { reservation = await this.reserveUpload(normalizedFile, generation, recordingSignal); }
+    try { reservation = await this.reserveUpload(normalizedFile, generation, ownerSignal); }
     catch (error) {
       // A cancelled capture/retry must not emit a late error or resurrect a chip
       // through assistant-ui's adapter-error upsert after its owner has left.
-      if (recordingSignal?.aborted) return;
+      if (ownerSignal?.aborted) return;
       throw error;
     }
-    if (recordingSignal?.aborted) { await this.failSend([{ id: reservation.id }]); return; }
+    if (ownerSignal?.aborted) { await this.failSend([{ id: reservation.id }]); return; }
     this.files.set(reservation.id, normalizedFile);
     if (this.recorded.has(file)) {
       this.recorded.add(normalizedFile);
       noteRecordingDuration(normalizedFile, recordingDuration(file) ?? 0);
-      if (recordingSignal) this.recordingSignals.set(normalizedFile, recordingSignal);
+      if (ownerSignal) this.recordingSignals.set(normalizedFile, ownerSignal);
       this.recordings.set(reservation.id, { file: normalizedFile });
     }
 
@@ -270,9 +278,9 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     };
 
     const controller = new AbortController();
-    const abortRecording = () => controller.abort();
-    recordingSignal?.addEventListener("abort", abortRecording, { once: true });
-    if (recordingSignal?.aborted) controller.abort();
+    const abortOwnedUpload = () => controller.abort();
+    ownerSignal?.addEventListener("abort", abortOwnedUpload, { once: true });
+    if (ownerSignal?.aborted) controller.abort();
     const transfer = uploadContent(reservation, normalizedFile, (next) => {
       progress = next;
       signal();
@@ -280,13 +288,13 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     this.transfers.set(reservation.id, { controller, done: transfer });
     void transfer.then(
       (result) => {
-        recordingSignal?.removeEventListener("abort", abortRecording);
+        ownerSignal?.removeEventListener("abort", abortOwnedUpload);
         uploaded = result;
         settled = true;
         signal();
       },
       (error: unknown) => {
-        recordingSignal?.removeEventListener("abort", abortRecording);
+        ownerSignal?.removeEventListener("abort", abortOwnedUpload);
         failure = error;
         settled = true;
         signal();
@@ -294,7 +302,9 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     );
 
     while (!settled) {
-      yield {
+      // assistant-ui upserts the last yielded item as a retryable chip on
+      // error, even after reset. A pick must only publish a successful PUT.
+      if (!pickSignal) yield {
         id: reservation.id,
         type: attachmentType(contentType),
         name: file.name,
@@ -311,7 +321,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
       }
     }
 
-    if (recordingSignal?.aborted && !failure) {
+    if (ownerSignal?.aborted && !failure) {
       this.transfers.delete(reservation.id);
       await this.failSend([{ id: reservation.id }]);
       return;
@@ -325,7 +335,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
       if (!this.removing.has(reservation.id)) {
         void api.deleteUpload(reservation.id).catch(() => undefined);
       }
-      if (recordingSignal?.aborted) return;
+      if (ownerSignal?.aborted) return;
       throw failure;
     }
 
@@ -388,7 +398,10 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     }
     // Removal is a local composer action first. The server also expires staged
     // reservations, so a transient cleanup failure must not trap the chip.
-    await api.deleteUpload(attachment.id).catch(() => undefined);
+    const deletion = api.deleteUpload(attachment.id).catch(() => undefined);
+    // Do not keep a retired pick visible in a reused draft until a network
+    // round trip completes. Its local reservation is already gone.
+    if (!attachment.file || !pickUploads.has(attachment.file)) await deletion;
     this.removing.delete(attachment.id);
   }
 

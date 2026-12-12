@@ -1,4 +1,5 @@
-import { useAui } from "@assistant-ui/react";
+import { useAssistantRuntime } from "@assistant-ui/react";
+import { bindPickUpload } from "../attachment-adapter";
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import {
   hasPendingPicks, reportPickResult, reportWaitingPicks, returnPendingPick, subscribeToPicks, takePendingPicks, type PendingPick, type PickTargetKey,
@@ -40,13 +41,27 @@ export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, i
   readonly runtimeThreadId: string | null;
   readonly inputRef?: RefObject<HTMLTextAreaElement | null>;
 }) {
-  const aui = useAui();
+  const composer = useAssistantRuntime().thread.composer;
   const version = useSyncExternalStore(subscribe, snapshot, snapshot);
   const { sourceId, threadId } = composerKey;
   const settled = runtimeThreadId === threadId;
   // Invalidate synchronously at commit, including away-and-back transitions.
   // New picks do not invalidate an upload already under way.
   const generation = useRef(0);
+  const lifetime = useRef<{ owner: AbortController; files: WeakSet<File> } | null>(null);
+  useLayoutEffect(() => {
+    const owner = new AbortController();
+    const files = new WeakSet<File>();
+    lifetime.current = { owner, files };
+    return () => {
+      // The assistant-ui composer can survive an agent switch (new → new).
+      // Retire only this intake's files, including already completed pairs.
+      owner.abort();
+      composer.getState().attachments.forEach((item, index) => {
+        if (item.file && files.has(item.file)) void composer.getAttachmentByIndex(index).remove().catch(() => undefined);
+      });
+    };
+  }, [composer, sourceId, threadId, runtimeThreadId]);
   useLayoutEffect(() => () => { generation.current += 1; }, [sourceId, threadId, runtimeThreadId, canUpload]);
   useEffect(() => {
     if (!hasPendingPicks()) return;
@@ -56,7 +71,19 @@ export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, i
     }
     const key = { sourceId, threadId };
     const token = generation.current;
-    const owns = (): boolean => generation.current === token;
+    const { owner, files: tracked } = lifetime.current!;
+    const owns = (): boolean => generation.current === token && !owner.signal.aborted;
+    const upload = async (file: File): Promise<void> => {
+      tracked.add(file);
+      bindPickUpload(file, owner.signal);
+      await composer.addAttachment(file);
+      if (owner.signal.aborted) {
+        // Catch a final yield already handed to assistant-ui at unmount.
+        composer.getState().attachments.forEach((item, index) => {
+          if (item.file === file) void composer.getAttachmentByIndex(index).remove().catch(() => undefined);
+        });
+      }
+    };
     const attach = async (item: PendingPick): Promise<void> => {
       const { pick, files } = item;
       if (!owns()) {
@@ -67,7 +94,7 @@ export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, i
       const label = pageLabel(pick.page.url, pick.page.title);
       const [note, screenshot] = files;
       try {
-        await aui.composer().addAttachment(note!);
+        await upload(note!);
       } catch {
         if (!owns()) {
           reportPickResult(pick.id, "interrupted");
@@ -86,7 +113,7 @@ export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, i
       }
       if (screenshot !== undefined) {
         try {
-          await aui.composer().addAttachment(screenshot);
+          await upload(screenshot);
         } catch {
           if (!owns()) {
             reportPickResult(pick.id, "interrupted");
@@ -108,6 +135,6 @@ export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, i
     };
     const taken = takePendingPicks(key);
     void taken.reduce((chain, item) => chain.then(() => attach(item)), Promise.resolve());
-  }, [aui, canUpload, settled, inputRef, version, sourceId, threadId]);
+  }, [composer, canUpload, settled, inputRef, version, sourceId, threadId]);
   return null;
 }

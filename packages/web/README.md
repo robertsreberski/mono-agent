@@ -1362,7 +1362,7 @@ messages to those origins only.
 - `{ type: "mono-agent/context", version: 1, threadId, sourceId, title,
   shareable }` when the open conversation changes; `shareable` says whether it
   may share a Chrome tab (an ordinary, unarchived web conversation).
-- `{ type: "mono-agent/pick", version: 1, id, target?, page: { url, title,
+- `{ type: "mono-agent/pick", version: 1, id, target, page: { url, title,
   sharedHere? }, element: { selector, html, text, rect?, details? },
   redactions?, screenshot?, screenshotOmitted? }` from the panel, with an
   `http(s)` page URL, bounded strings, optional bounded layout `details`
@@ -1371,7 +1371,8 @@ messages to those origins only.
   `picked-element.md` (page, selector, box, layout flags, computed styles,
   parent chain, neighbours, a page-declared source hint or "not declared",
   text and redacted HTML excerpt) and then `picked-element.png`, through the
-  normal upload path. A pick for another conversation waits (at most five, for
+  normal upload path. Targetless picks from older extensions are refused;
+  update the extension before picking. A pick for another conversation waits (at most five, for
   ten minutes, in memory only). Retries reuse the id; each document remembers
   up to 64 outcomes, so a retry during an upload or after success cannot
   duplicate it while remembered.

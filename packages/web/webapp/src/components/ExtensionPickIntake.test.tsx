@@ -10,8 +10,11 @@ const runtime = vi.hoisted(() => ({
 }));
 
 vi.mock("@assistant-ui/react", () => ({
-  useAui: () => ({
-    composer: () => ({
+  useAssistantRuntime: () => mockRuntime,
+}));
+
+const mockRuntime = { thread: { composer: {
+      getState: () => ({ attachments: [] }),
       addAttachment: (file: File) => {
         const thread = runtime.thread;
         return new Promise<void>((resolve, reject) => {
@@ -22,9 +25,7 @@ vi.mock("@assistant-ui/react", () => ({
           });
         });
       },
-    }),
-  }),
-}));
+    } } };
 
 import {
   enqueuePick, listenForExtensionPicks, allowedExtensionOrigins, resetExtensionBridgeForTests, type ExtensionPick,

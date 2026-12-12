@@ -16,9 +16,9 @@ function receive(type: string, extra: Record<string, unknown> = {}) {
 const ready = (features: string[] = ["pick-target", "pick-ack"]) => receive("ready", { features });
 const context = (threadId = "one") => receive("context", { sourceId: "example", threadId, title: "Layout" });
 const result = (outcome: string) => receive("pick-result", { id: "sample", outcome });
-function pick(generation = 1) {
+function pick(generation = 1, id = "sample") {
   messages.emit({ type: "worker.pick", pick: {
-    id: "sample", target: { consoleGeneration: generation, sourceId: "example", threadId: "one", title: "Layout" },
+    id, target: { consoleGeneration: generation, sourceId: "example", threadId: "one", title: "Layout" },
     page: { url: "https://example.org", title: "Example", documentId: "document" },
     element: { selector: "button", html: "<button></button>", text: "", details: null, rect: { x: 0, y: 0, width: 32, height: 24 } },
     screenshot: "data:image/png;base64,AAAA", screenshotError: null, sharedHere: false, redactions: 0,
@@ -81,16 +81,31 @@ describe("side panel pick delivery", () => {
     expect(status()).toBe("Pick discarded");
     expect(retry().hidden).toBe(true);
   });
+  it("keeps a later failure's retry even when earlier picks time out or succeed", () => {
+    ready(); context(); pick(); pick(1, "slow"); pick(1, "latest");
+    receive("pick-result", { id: "latest", outcome: "failed" });
+    result("attached");
+    vi.advanceTimersByTime(10_001);
+    expect(status()).toContain("Couldn't add");
+    expect(retry().hidden).toBe(false);
+    retry().click();
+    expect(postMessage.mock.calls.at(-1)?.[0]).toMatchObject({ id: "latest" });
+  });
+  it("does not give a pick to a console which cannot bind its target", () => {
+    ready([]); context(); pick();
+    expect(status()).toContain("Update the console");
+    expect(postMessage).not.toHaveBeenCalled();
+  });
   it("waits for legacy context after ready; never reports success or sends to another conversation", () => {
-    ready([]); pick();
+    ready(["pick-target"]); pick();
     expect(postMessage).not.toHaveBeenCalled();
     context();
     expect(postMessage).toHaveBeenCalledTimes(1);
     expect(status()).toBe("Sent to the console");
-    ready([]); pick(2); context("two");
+    ready(["pick-target"]); pick(2); context("two");
     expect(status()).toContain("conversation changed");
     expect(postMessage).toHaveBeenCalledTimes(1);
-    ready([]); pick(3); vi.advanceTimersByTime(120_000); context();
+    ready(["pick-target"]); pick(3); vi.advanceTimersByTime(120_000); context();
     expect(status()).toBe("Pick discarded");
     expect(postMessage).toHaveBeenCalledTimes(1);
   });

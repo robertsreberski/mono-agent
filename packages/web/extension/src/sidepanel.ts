@@ -7,8 +7,8 @@
  * Picks reach this panel only from tabs of its own window, already bound to
  * the conversation the console showed when the element was clicked. The
  * panel delivers each to that conversation only and says what the console
- * confirmed; a console that does not confirm (an older one) gets the pick
- * only while it still shows that conversation.
+ * confirmed. Consoles without pick targeting must be updated before they
+ * can receive picks.
  */
 import { tabRowView, type TabRowState } from "./panel-model.js";
 import {
@@ -67,6 +67,8 @@ let queueTimer: ReturnType<typeof setTimeout> | undefined;
 const inFlight = new Map<string, Delivery>();
 /** The one pick the user may add again (failed, or unconfirmed when the console reloaded). */
 let retryable: PanelPick | undefined;
+/** Only the latest pick may update the shared status bar and retry action. */
+let statusPick: string | undefined;
 
 /**
  * Pick feedback lives in the panel's own bar, never over the framed console.
@@ -181,6 +183,7 @@ function message(pick: PanelPick): { readonly body: Record<string, unknown>; rea
 }
 
 function deliver(pick: PanelPick): void {
+  statusPick = pick.id;
   if (!ready || context === null) {
     queued.push({ pick, at: Date.now() });
     while (queued.length > MAX_QUEUED) queued.shift();
@@ -190,7 +193,11 @@ function deliver(pick: PanelPick): void {
   }
   const window = frame.contentWindow;
   if (window === null) return;
-  if (!consoleFeatures.has("pick-ack") || !consoleFeatures.has("pick-target")) {
+  if (!consoleFeatures.has("pick-target")) {
+    showStatus("Update the console to add picks", "error", "This console cannot confirm which conversation owns a pick.");
+    return;
+  }
+  if (!consoleFeatures.has("pick-ack")) {
     // An older console attaches to whatever composer it shows, unconfirmed: send only while that is the pick's conversation.
     if (!showsTarget(pick)) {
       showStatus("Not added: the conversation changed", "error", "The pick was made for another conversation than the one the console shows now. Pick again.");
@@ -223,12 +230,17 @@ function uncertain(id: string, why: string): void {
   // never acknowledge an attempt made in the old one.
   if (delivery.generation !== generation) inFlight.delete(id);
   else delivery.timer = setTimeout(() => inFlight.delete(id), QUEUE_TTL_MS);
-  showStatus("Not sure the pick was added", "error", `${why} Check the message box, or add it again.`, delivery.pick);
+  if (statusPick === id) showStatus("Not sure the pick was added", "error", `${why} Check the message box, or add it again.`, delivery.pick);
 }
 
 function onPickResult(id: string, outcome: string): void {
   const delivery = inFlight.get(id);
   if (delivery === undefined || delivery.generation !== generation) return;
+  if (statusPick !== id) {
+    clearTimeout(delivery.timer);
+    inFlight.delete(id);
+    return;
+  }
   const where = delivery.pick.target.title?.trim() || "its conversation";
   switch (outcome) {
     case "duplicate": // Earlier peers did not distinguish success from a repeated failure.
@@ -373,6 +385,7 @@ function connect(): void {
         showConnection(message.connection);
         return;
       case "worker.pick-failed":
+        statusPick = undefined;
         showStatus("Pick failed", "error", message.message);
         return;
       case "worker.target": {

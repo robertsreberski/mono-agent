@@ -31,7 +31,7 @@
  * - console → panel `{ type: "mono-agent/context", version: 1, threadId,
  *   sourceId, title, shareable }` whenever the open conversation changes (null
  *   fields when none is open; `shareable` when it may share a Chrome tab).
- * - panel → console `{ type: "mono-agent/pick", version: 1, id, target?: {
+ * - panel → console `{ type: "mono-agent/pick", version: 1, id, target: {
  *   sourceId, threadId }, page: { url, title, sharedHere? }, element: {
  *   selector, html, text, rect?, details? }, redactions?, screenshot?: Blob,
  *   screenshotOmitted? }`. The console turns it into composer attachments —
@@ -88,7 +88,7 @@ export type PickOutcome = "attached" | "partial" | "waiting" | "adding" | "faile
 
 export interface ExtensionPick {
   readonly id: string;
-  /** Absent only from an older extension: then the pick goes to the composer that is open. */
+  /** Absent from older extensions: refuse rather than guess a destination. */
   readonly target?: PickTargetKey;
   readonly page: { readonly url: string; readonly title: string; readonly sharedHere?: boolean };
   readonly element: {
@@ -390,6 +390,15 @@ function prune(now: number): void {
  * expired or was interrupted is taken again.
  */
 export function enqueuePick(pick: ExtensionPick, now = Date.now()): void {
+  if (pick.target?.sourceId == null) {
+    // Older extensions broadcast picks without a target. Even the current
+    // selection cannot prove this window or composer owns one.
+    reporter?.(pick.id, "failed");
+    window.dispatchEvent(new CustomEvent("mono-agent:notice", { detail: {
+      tone: "error", message: "Pick not added. Update the Chrome extension and pick again.",
+    } }));
+    return;
+  }
   const known = ledger.get(pick.id);
   if (known !== undefined && !RETRYABLE.has(known)) {
     reporter?.(pick.id, known === "queued" ? "waiting" : known);
@@ -407,7 +416,7 @@ export function enqueuePick(pick: ExtensionPick, now = Date.now()): void {
 }
 
 const belongsTo = (pick: ExtensionPick, key: PickTargetKey): boolean =>
-  pick.target === undefined || (pick.target.sourceId === key.sourceId && pick.target.threadId === key.threadId);
+  pick.target !== undefined && pick.target.sourceId === key.sourceId && pick.target.threadId === key.threadId;
 
 /**
  * Take the picks that belong to this composer (they are being added from

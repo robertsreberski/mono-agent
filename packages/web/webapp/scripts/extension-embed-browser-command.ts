@@ -77,7 +77,9 @@ const PICK_SCRIPT = `async ({ consoleOrigin }) => {
   g.fillStyle = "#2f6f4f"; g.beginPath(); g.roundRect(12, 10, 156, 36, 8); g.fill();
   g.fillStyle = "#ffffff"; g.font = "600 16px sans-serif"; g.fillText("Save changes", 40, 33);
   const screenshot = await canvas.convertToBlob({ type: "image/png" });
+  const { threadId, sourceId } = window.__fromConsole.findLast((message) => message.type === "mono-agent/context");
   window.__postToConsole({
+    target: { threadId, sourceId },
     type: "mono-agent/pick", version: 1, id: "pick-1",
     page: { url: "http://localhost:5173/settings/profile", title: "Profile settings — Example app" },
     element: { selector: "form#profile > button[type=submit]", text: "Save changes",

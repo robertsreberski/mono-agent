@@ -1,4 +1,5 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { useAssistantRuntime } from "@assistant-ui/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { agent, attachment, bootstrap, thread } from "../test/fixtures";
@@ -26,6 +27,8 @@ import { SidePanelBridge } from "./SidePanelBridge";
 import { WebRuntimeProvider } from "../runtime";
 import { resetExtensionBridgeForTests, setSidePanelEmbedForTests } from "../extension-bridge";
 
+let runtime: NonNullable<ReturnType<typeof useAssistantRuntime>>;
+function RuntimeProbe() { runtime = useAssistantRuntime()!; return null; }
 const alpha = agent("alpha");
 const open = thread("thread-one", "alpha", { title: "Fictional checkout page" });
 
@@ -55,7 +58,7 @@ async function screenshotPng(): Promise<Blob> {
 
 async function pick(overrides: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
   return {
-    type: "mono-agent/pick", version: 1, id: "pick-1",
+    type: "mono-agent/pick", version: 1, id: "pick-1", target: { sourceId: alpha.sourceId, threadId: open.id },
     page: { url: "http://localhost:5173/checkout", title: "Checkout — Example shop" },
     element: { selector: "#pay", html: "<button id=\"pay\">Pay now</button>", text: "Pay now", rect: { x: 10, y: 20, width: 80, height: 30 } },
     screenshot: await screenshotPng(),
@@ -103,7 +106,77 @@ describe("Chrome side panel picks", () => {
     vi.resetAllMocks();
   });
 
-  const mount = () => render(<WebRuntimeProvider><SidePanelBridge /><Composer /></WebRuntimeProvider>);
+  const app = () => <WebRuntimeProvider><RuntimeProbe /><SidePanelBridge /><Composer key={String(storeMock.current?.selectedAgentId)} /></WebRuntimeProvider>;
+  const mount = () => render(app());
+
+  function draft(id: string) {
+    const selectedAgent = agent(id);
+    storeMock.current = { ...store(), selectedAgent, selectedAgentId: id, selectedThread: null, selectedThreadId: null,
+      agents: [selectedAgent], visibleThreads: [], threads: [] };
+  }
+
+  it("refuses an older panel's targetless pick even if a different composer becomes available", async () => {
+    draft("alpha");
+    storeMock.current!.selectionLoading = true;
+    const notice = vi.fn();
+    window.addEventListener("mono-agent:notice", notice);
+    try {
+      const view = mount();
+      deliver(await pick({ target: undefined }));
+      await waitFor(() => expect(results()).toEqual([["pick-1", "failed"]]));
+      expect(notice.mock.calls[0]?.[0].detail.message).toMatch(/Update the Chrome extension/u);
+      draft("beta");
+      view.rerender(app());
+      expect(chipNames()).toEqual([]);
+      expect(api.createUpload).not.toHaveBeenCalled();
+    } finally { window.removeEventListener("mono-agent:notice", notice); }
+  });
+
+  it("retires successful and deferred picks when the agent switches between new drafts without losing unrelated files", async () => {
+    draft("alpha");
+    const view = mount();
+    const target = { sourceId: "alpha", threadId: null };
+    deliver(await pick({ target }));
+    await waitFor(() => expect(results()).toEqual([["pick-1", "attached"]]));
+    let reject!: (error: Error) => void;
+    const deferred = new Promise<WebAttachment>((_, fail) => { reject = fail; });
+    vi.mocked(uploadContent).mockImplementationOnce(async (_upload, _file, progress) => {
+      progress(0.5);
+      return deferred;
+    });
+    deliver(await pick({ target, id: "pending" }));
+    await waitFor(() => expect(uploadContent).toHaveBeenCalledTimes(3));
+    draft("beta");
+    view.rerender(app());
+    await waitFor(() => expect(chipNames()).toEqual([]));
+    // Same filename as the previous pick: cleanup must use file identity.
+    await act(async () => runtime.thread.composer.addAttachment(new File(["notes"], "picked-element.md", { type: "text/markdown" })));
+    reject(new Error("Cancelled upload"));
+    await waitFor(() => expect(results().at(-1)).toEqual(["pending", "interrupted"]));
+    expect(chipNames()).toEqual(["picked-element.md"]);
+    expect(screen.queryByText("Retry upload")).toBeNull();
+    expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
+  });
+
+  it("lets the user retry a failed PUT and send only the new pair through the real composer and adapter", async () => {
+    vi.mocked(uploadContent).mockImplementationOnce(async (_upload, _file, progress) => {
+      progress(0.5);
+      throw new Error("Example PUT failed");
+    });
+    mount();
+    const payload = await pick();
+    deliver(payload);
+    await waitFor(() => expect(results()).toEqual([["pick-1", "failed"]]));
+    expect(chipNames()).toEqual([]);
+    deliver(payload);
+    await waitFor(() => expect(results().at(-1)).toEqual(["pick-1", "attached"]));
+    expect(chipNames()).toEqual(["picked-element-2.md", "picked-element-2.png"]);
+    expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
+    await act(async () => { runtime.thread.composer.setText("Check this layout"); await runtime.thread.composer.send(); });
+    await waitFor(() => expect(storeMock.current!.sendSubmission).toHaveBeenCalledWith(
+      expect.objectContaining({ attachmentIds: ["upload-2", "upload-3"] }), expect.any(Function),
+    ));
+  });
 
   it("announces itself and the open conversation only to the allowed extension origin", async () => {
     mount();

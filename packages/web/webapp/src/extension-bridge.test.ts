@@ -193,7 +193,7 @@ describe("pick attachments", () => {
 
   it("keeps at most five picks waiting for a composer, oldest dropped first and reported expired", () => {
     const reports = wireReports();
-    for (let index = 1; index <= 7; index += 1) enqueuePick(pick({ id: `pick-${String(index)}` }), index);
+    for (let index = 1; index <= 7; index += 1) enqueuePick(pick({ id: `pick-${String(index)}`, target: { sourceId: "agent-one", threadId: null } }), index);
     expect(reports()).toEqual([["pick-1", "expired"], ["pick-2", "expired"]]);
     expect(hasPendingPicks()).toBe(true);
     expect(takePendingPicks({ sourceId: "agent-one", threadId: null }, 10).map((entry) => entry.pick.id)).toEqual(["pick-3", "pick-4", "pick-5", "pick-6", "pick-7"]);
