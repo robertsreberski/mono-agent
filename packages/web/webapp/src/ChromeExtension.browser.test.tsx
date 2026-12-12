@@ -57,7 +57,7 @@ it.skipIf(import.meta.env.VITE_CHROME_EXTENSION_E2E !== "1")(
       },
       download: {
         available: true, zipId: "kehghgpcncogfhnhfjcflnclopebgfcj",
-        files: ["background.js", "content.js", "icon.png", "manifest.json", "options.html", "options.js", "panel.css", "sidepanel.html", "sidepanel.js"],
+        files: ["background.js", "content.js", "icon-128.png", "icon-16.png", "icon-32.png", "icon-48.png", "manifest.json", "options.html", "options.js", "panel.css", "sidepanel.html", "sidepanel.js"],
       },
       connectChrome: {
         local: true, folderShown: true, state: "Connected", summary: true,
