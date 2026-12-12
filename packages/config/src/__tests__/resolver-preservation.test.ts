@@ -45,8 +45,9 @@ const valid: Record<string, unknown> = {
     runtime: { ...base.runtime, fallbacks: [{ model: "zebra:fictional", attempts: 2 }] } },
 };
 
-// Pin the view without the outage-budget row, including the approved 400k
-// compaction ceiling, field/section order, and absent-versus-present properties.
+// Pin the earlier view before the outage-budget row and the 95% requested
+// compaction trigger. The 400k ceiling, field/section order, and
+// absent-versus-present properties remain part of the frozen fingerprints.
 const legacyViews: Record<string, string> = {
   defaults: "3a5e97571eb3265d4b5745ecaacfa110fedf2639bef9c9fb6bdad783b3caf4cb",
   domains: "adcbaf209255f79b6582d0cf286350f0185f16ae2ff142cd95853c41322ecbd0",
@@ -77,15 +78,22 @@ const invalid: Record<string, { json: unknown; cwd?: string }> = {
 
 describe("resolver extraction preservation", () => {
   for (const [name, json] of Object.entries(valid)) {
-    it(`adds only the conversation outage-budget view row: ${name}`, () => {
+    it(`preserves the legacy view except for the outage-budget row and new compaction trigger default: ${name}`, () => {
       const config = resolveJsonMonoAgentConfig({ cwd: "/fictional/repo", json: json as MonoAgentConfigJson });
       const view = buildMonoAgentConfigView({ redacted: redactMonoAgentConfig(config), json: json as MonoAgentConfigJson });
-      const id = "providers.piNative.requestRetryBudgetMs";
-      expect(view.flatMap((section) => section.fields).filter((field) => field.id === id)).toEqual([
-        { id, label: "Pi request outage budget (ms)", value: "120000", source: "default" },
+      const budgetId = "providers.piNative.requestRetryBudgetMs";
+      const triggerId = "runtime.compaction.triggerRatio";
+      const fields = view.flatMap((section) => section.fields);
+      expect(fields.filter((field) => field.id === budgetId)).toEqual([
+        { id: budgetId, label: "Pi request outage budget (ms)", value: "120000", source: "default" },
       ]);
-      const withoutBudgetRow = view.map((section) => ({ ...section, fields: section.fields.filter((field) => field.id !== id) }));
-      expect(fingerprint(withoutBudgetRow)).toBe(legacyViews[name]);
+      expect(fields.filter((field) => field.id === triggerId)).toStrictEqual([
+        { id: triggerId, label: "Compaction trigger ratio", value: "0.95", source: "default" },
+      ]);
+      const legacyView = view.map((section) => ({ ...section, fields: section.fields
+        .filter((field) => field.id !== budgetId)
+        .map((field) => field.id === triggerId ? { ...field, value: "0.9" } : field) }));
+      expect(fingerprint(legacyView)).toBe(legacyViews[name]);
     });
     it(`preserves complete shapes and ordered views: ${name}`, () => {
       const config = resolveJsonMonoAgentConfig({ cwd: "/fictional/repo", json: json as MonoAgentConfigJson });
