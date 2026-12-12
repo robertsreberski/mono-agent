@@ -496,6 +496,70 @@ describe("browser relay handoffs and status for the agent's tools", () => {
   });
 });
 
+describe("browser relay: each agent client's own tab", () => {
+  it("marks as active the tab each capability's own connections drove, never another client's", async () => {
+    const h = harness();
+    h.live.add(scopeA.turnId);
+    h.connectExtension();
+    const tool = h.relay.mint(scopeA, "tool");
+    const commands = h.relay.mint(scopeA);
+    if (tool.status !== "connected" || commands.status !== "connected") throw new Error("unavailable");
+    expect(tool.capability).not.toBe(commands.capability);
+    expect(h.relay.mint(scopeA, "tool")).toMatchObject({ capability: tool.capability });
+    // Before it drives anything, a capability has no current tab.
+    expect((await h.relay.describe(tool.capability)).tabs.filter((tab) => tab.active)).toEqual([]);
+    const toolClient = new CdpClient();
+    toolClient.attach(h.relay.attachAgent(tool.capability, toolClient.link));
+    const { pages } = await agentBrowserConnect(toolClient);
+    await toolClient.ok("Page.navigate", { url: "http://127.0.0.1:4000/tool-page" }, pages[0]!.sessionId);
+    // The turn's commands open and drive a second tab afterwards.
+    const commandClient = new CdpClient();
+    commandClient.attach(h.relay.attachAgent(commands.capability, commandClient.link));
+    await agentBrowserConnect(commandClient);
+    const { targetId: second } = await commandClient.ok("Target.createTarget", { url: "http://127.0.0.1:4000/command-page" }) as { targetId: string };
+    const { sessionId } = await commandClient.ok("Target.attachToTarget", { targetId: second, flatten: true }) as { sessionId: string };
+    await commandClient.ok("Runtime.evaluate", { expression: "1" }, sessionId);
+    await settle();
+    const active = async (capability: string) => (await h.relay.describe(capability)).tabs.filter((tab) => tab.active).map((tab) => tab.targetId);
+    expect(await active(tool.capability)).toEqual([pages[0]!.targetId]);
+    expect(await active(commands.capability)).toEqual([second]);
+    // The console's own view shows the tab any agent drove last.
+    expect((await h.relay.threadDetail("thread-a")).tabs.filter((tab) => tab.active).map((tab) => tab.targetId)).toEqual([second]);
+    // The tool's connection was not told about the commands' new tab (agent-browser
+    // would adopt it as its active page); it sees it on its next connection, behind its own.
+    expect(toolClient.eventsNamed("Target.targetCreated").map((event) => (event.params?.targetInfo as { targetId: string }).targetId)).not.toContain(second);
+    expect((await toolClient.command("Browser.getVersion")).error?.message).toBe(SHARED_CHROME_TABS_CHANGED);
+    const reconnected = new CdpClient();
+    reconnected.attach(h.relay.attachAgent(tool.capability, reconnected.link));
+    const { pages: relisted } = await agentBrowserConnect(reconnected);
+    expect(relisted.map((page) => page.targetId)).toEqual([pages[0]!.targetId, second]);
+    expect(await active(tool.capability)).toEqual([pages[0]!.targetId]);
+    // Revoking one client's capability leaves the other's.
+    h.relay.revoke(commands.capability);
+    expect(commandClient.closed).toMatchObject({ code: BROWSER_CLOSE_REVOKED });
+    expect(toolClient.closed).toBeUndefined();
+  });
+
+  it("answers a tab listing within its bound when the extension stops answering", async () => {
+    const h = harness();
+    h.live.add(scopeA.turnId);
+    const extension = h.connectExtension();
+    const minted = h.relay.mint(scopeA, "tool");
+    const capability = minted.status === "connected" ? minted.capability : "";
+    const client = new CdpClient();
+    client.attach(h.relay.attachAgent(capability, client.link));
+    const { pages } = await agentBrowserConnect(client);
+    await client.ok("Page.navigate", { url: "http://127.0.0.1:4000/conv-a-page" }, pages[0]!.sessionId);
+    extension.holdCommands = true;
+    const started = Date.now();
+    const described = await h.relay.describe(capability);
+    expect(Date.now() - started).toBeLessThan(4_500);
+    expect(described.tabs.map((tab) => tab.targetId)).toEqual([pages[0]!.targetId]);
+    const detail = await h.relay.threadDetail("thread-a");
+    expect(detail.tabs.map((tab) => tab.targetId)).toEqual([pages[0]!.targetId]);
+  }, 15_000);
+});
+
 describe("browser relay views for the owner's console", () => {
   async function driven(h: Harness, extension: FakeExtension): Promise<{ readonly targetId: string; readonly capability: string }> {
     h.live.add(scopeA.turnId);

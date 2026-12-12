@@ -347,6 +347,32 @@ describe("overlay, take-over and handoff", () => {
     expect(host.overlayFor(tabId).handoff).toBeNull();
   });
 
+  it("captures a tab only while Chrome says it is in the conversation's group, at dispatch and at delivery", async () => {
+    await boot();
+    await openSession();
+    const created = await cdp("Target.createTarget", { url: "http://localhost:5173/plans", background: true });
+    const tabId = [...fake.tabs.keys()][0]!;
+    const session = `tab-${String(tabId)}`;
+    expect(String(created?.result?.targetId)).toBe(`target-${String(tabId)}`);
+    fake.onCommand((call) => call.method === "Page.captureScreenshot" ? { data: "/9j/AA==" } : {});
+    expect((await cdp("Page.captureScreenshot", { format: "jpeg" }, session))?.result).toEqual({ data: "/9j/AA==" });
+    // The tab left the group, and Chrome has not delivered the tab event yet.
+    fake.tabs.get(tabId)!.groupId = -1;
+    const before = fake.calls.length;
+    expect((await cdp("Page.captureScreenshot", { format: "jpeg" }, session))?.error?.message).toBe("That tab is no longer in this conversation's group.");
+    expect(fake.calls.slice(before).some((call) => call.method === "Page.captureScreenshot")).toBe(false);
+    // Back in the group, but dragged out while Chrome renders: the image is not sent.
+    fake.tabs.get(tabId)!.groupId = [...fake.groups.keys()][0]!;
+    fake.onCommand((call) => {
+      if (call.method !== "Page.captureScreenshot") return {};
+      fake.tabs.get(tabId)!.groupId = -1;
+      return { data: "/9j/BB==" };
+    });
+    const late = await cdp("Page.captureScreenshot", { format: "jpeg" }, session);
+    expect(late?.error?.message).toBe("That tab is no longer in this conversation's group.");
+    expect(JSON.stringify(late)).not.toContain("/9j/BB==");
+  });
+
   it("brings exactly the conversation's tab to the front on request and reports what Chrome says", async () => {
     await boot();
     await openSession();

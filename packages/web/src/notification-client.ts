@@ -345,10 +345,17 @@ const HANDOFF_REQUEST_TIMEOUT_MS = 11 * 60_000;
  * capability. A console without Chrome connected answers `unavailable`.
  */
 export async function createWebSharedBrowserClient(
-  scope: { readonly sourceId: string; readonly threadId: string; readonly turnId: string },
+  scope: {
+    readonly sourceId: string; readonly threadId: string; readonly turnId: string;
+    /** `tool`: the typed Browser tool's own capability, separate from the turn's commands (`commands`, the default). */
+    readonly client?: "commands" | "tool";
+  },
   options: DeliverWebNotificationOptions = {},
 ): Promise<WebSharedBrowserConnection> {
-  const issued = await ownerPost("/internal/v1/browser/turns", scope, options);
+  const issued = await ownerPost("/internal/v1/browser/turns", {
+    sourceId: scope.sourceId, threadId: scope.threadId, turnId: scope.turnId,
+    ...(scope.client === "tool" ? { client: "tool" } : {}),
+  }, options);
   if (issued.status === "unavailable") {
     return { status: "unavailable", reason: typeof issued.reason === "string" && /^[a-z_]{1,64}$/u.test(issued.reason) ? issued.reason : "shared_browser_unavailable" };
   }

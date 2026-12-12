@@ -330,6 +330,23 @@ export class ExtensionHost {
         this.reply(thread, id, sessionId, { result: { targetInfo: await this.targetInfo(tab) } });
         return;
       }
+      if (method === "Page.captureScreenshot") {
+        // A picture of a tab leaves Chrome only while the tab is in this
+        // conversation's group, checked with Chrome itself when the command
+        // arrives and again before the image is sent: a tab dragged out of
+        // the group is never captured on the strength of a late tab event.
+        if (!await this.inOwnGroup(tab)) {
+          fail("That tab is no longer in this conversation's group.");
+          return;
+        }
+        const result = await this.tabCommand(tab, child, method, params);
+        if (!await this.inOwnGroup(tab)) {
+          fail("That tab is no longer in this conversation's group.");
+          return;
+        }
+        this.reply(thread, id, sessionId, { result });
+        return;
+      }
       this.reply(thread, id, sessionId, { result: await this.tabCommand(tab, child, method, params) });
     } catch (error) {
       const cdp = cdpError(error);
@@ -658,6 +675,13 @@ export class ExtensionHost {
     const owner = this.childSessions.get(sessionId);
     const tab = owner === undefined ? undefined : this.tabs.get(owner);
     return tab?.thread === thread ? tab : undefined;
+  }
+
+  /** Whether Chrome says, now, that the tab is in its conversation's group. */
+  private async inOwnGroup(tab: TabRecord): Promise<boolean> {
+    const record = this.sessions.get(tab.thread);
+    if (record?.groupId == null || this.tabs.get(tab.tabId) !== tab) return false;
+    return await chrome.tabs.get(tab.tabId).then((current) => current.groupId === record.groupId, () => false);
   }
 
   private async reveal(tabId: number): Promise<void> {

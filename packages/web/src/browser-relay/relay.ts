@@ -15,6 +15,14 @@ export interface BrowserTurnScope {
   readonly turnId: string;
 }
 
+/**
+ * Which of a turn's agents holds a capability: its commands (Bash/Exec
+ * agent-browser) or the typed Browser tool. Each has its own capability, so
+ * each one's "current tab" is the tab its own browser session drove last,
+ * never another client's.
+ */
+export type BrowserCapabilityClient = "commands" | "tool";
+
 export type BrowserCapabilityResult =
   | { readonly status: "connected"; readonly capability: string; readonly group: { readonly title: string } }
   | { readonly status: "unavailable"; readonly reason: "extension_not_connected" };
@@ -111,7 +119,13 @@ export const BROWSER_CLOSE_STOPPING = 4503;
 export class BrowserRelay {
   private readonly options: BrowserRelayOptions;
   private readonly sessions = new Map<string, ConversationSession>();
-  private readonly capabilities = new Map<string, { readonly scope: BrowserTurnScope; readonly links: Set<AgentLink> }>();
+  private readonly capabilities = new Map<string, {
+    readonly scope: BrowserTurnScope;
+    readonly client: BrowserCapabilityClient;
+    readonly links: Set<AgentLink>;
+    /** The tab this capability's own connections drove last. */
+    lastTarget?: string;
+  }>();
   private extension: { readonly link: ExtensionLink; readonly info: BrowserExtensionInfo; readonly connectedAt: string; readonly generation: number } | undefined;
   private generation = 0;
   private readonly focusRequests = new Map<string, { readonly threadId: string; readonly settle: (frame: Extract<ExtensionFrame, { type: "focus.result" }> | undefined) => void }>();
@@ -206,19 +220,19 @@ export class BrowserRelay {
    * capability exists while Chrome is absent: the caller says so to the agent
    * instead of handing it an endpoint that can only fail.
    */
-  mint(scope: BrowserTurnScope): BrowserCapabilityResult {
+  mint(scope: BrowserTurnScope, client: BrowserCapabilityClient = "commands"): BrowserCapabilityResult {
     this.options.assertTurn(scope);
     this.prune();
     if (this.extension === undefined) return { status: "unavailable", reason: "extension_not_connected" };
     const group = { title: this.options.group(scope.threadId).title };
     for (const [capability, entry] of this.capabilities) {
-      if (entry.scope.sourceId === scope.sourceId && entry.scope.threadId === scope.threadId && entry.scope.turnId === scope.turnId) {
+      if (entry.scope.sourceId === scope.sourceId && entry.scope.threadId === scope.threadId && entry.scope.turnId === scope.turnId && entry.client === client) {
         return { status: "connected", capability, group };
       }
     }
     if (this.capabilities.size >= MAX_CAPABILITIES) throw new WebConsoleError("shared_browser_busy", "Too many active shared Chrome capabilities.", 409);
     const capability = randomBytes(32).toString("base64url");
-    this.capabilities.set(capability, { scope: { sourceId: scope.sourceId, threadId: scope.threadId, turnId: scope.turnId }, links: new Set() });
+    this.capabilities.set(capability, { scope: { sourceId: scope.sourceId, threadId: scope.threadId, turnId: scope.turnId }, client, links: new Set() });
     return { status: "connected", capability, group };
   }
 
@@ -294,30 +308,42 @@ export class BrowserRelay {
       return undefined;
     }
     const session = this.sessionFor(entry.scope.threadId);
-    entry.links.add(link);
-    const handle = session.addAgent(link);
+    const tracked: AgentLink = {
+      send: (message) => link.send(message),
+      close: (code, reason) => link.close(code, reason),
+      drove: (targetId) => { entry.lastTarget = targetId; },
+    };
+    entry.links.add(tracked);
+    const handle = session.addAgent(tracked);
     // Refused at the session's connection limit (and already closed).
-    if (handle.closed) entry.links.delete(link);
+    if (handle.closed) entry.links.delete(tracked);
     return {
       receive: (message) => handle.receive(message),
       close: () => {
-        entry.links.delete(link);
+        entry.links.delete(tracked);
         handle.close();
       },
       get closed() { return handle.closed; },
     };
   }
 
-  /** The capability's conversation group, for the agent's BrowserStatus tool. */
+  /**
+   * The capability's conversation group, for the agent's BrowserStatus and
+   * Browser tools. `active` marks the tab THIS capability's own connections
+   * drove last (none before they drove one): another agent client of the
+   * same conversation driving a different tab never moves it.
+   */
   async describe(capability: string): Promise<SharedBrowserDescription> {
     const scope = this.liveScope(capability);
+    const entry = this.capabilities.get(capability);
     const session = this.sessions.get(scope.threadId);
     const handoff = [...this.handoffs.values()].find((item) => item.threadId === scope.threadId);
+    const tabs = session === undefined ? [] : await session.describeTabs();
     return {
       connected: this.extension !== undefined,
       platform: this.extension?.info.platform ?? null,
       group: { title: this.options.group(scope.threadId).title },
-      tabs: session === undefined ? [] : await session.describeTabs(),
+      tabs: tabs.map((tab) => ({ ...tab, active: entry?.lastTarget !== undefined && tab.targetId === entry.lastTarget })),
       driver: session?.status().driver ?? "idle",
       handoff: handoff === undefined ? null : { handoffId: handoff.handoffId, reason: handoff.reason, expiresAt: handoff.expiresAt },
     };

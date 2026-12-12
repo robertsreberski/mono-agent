@@ -96,7 +96,10 @@ contains only the conversation's tab group, with flat sessions.
 
 - Owner discovery mints a capability with `POST /internal/v1/browser/turns`
   on the loopback ingress, authorized by the ingress token, with body
-  `{ sourceId, threadId, turnId }`. Only a live turn the owner typed into an
+  `{ sourceId, threadId, turnId, client? }`. `client` is `commands` (the
+  default: the turn's Bash/Exec `agent-browser`) or `tool` (the typed
+  `Browser` tool); each client of a turn gets its own capability, so neither
+  sees the other's tab as its own. Only a live turn the owner typed into an
   ordinary web conversation is eligible (D10): the console marks those turns
   with `metadata.web.sharedBrowser: { schema: 1 }`, and only once the extension
   has connected since the console started. Cron and webhook threads, scheduled
@@ -119,8 +122,11 @@ contains only the conversation's tab group, with flat sessions.
   - `POST /internal/v1/browser/status` returns
     `{ connected, platform, group: { title }, tabs: [{ targetId, title, url, shared, userDriving, origin, active }], driver, handoff }`.
     `shared` means the user shared the tab and the agent has not selected it;
-    `origin` is `agent` or `user`; `active` marks the tab an agent drove most
-    recently (where its next command lands).
+    `origin` is `agent` or `user`; `active` marks the tab this capability's
+    own connections drove most recently (where its next command lands), never
+    a tab another client of the conversation drove, and no tab before it has
+    driven one. The listing waits at most 3 s for the extension, then answers
+    with the tabs as the relay last knew them.
   - `POST /internal/v1/browser/handoff` with `{ reason, targetId? }` blocks
     until the user answers and returns `{ outcome }`: `done` or `cancelled`,
     `timeout` after 10 minutes, or `ended` when the turn ends or the caller
@@ -241,6 +247,9 @@ existing, unarchived, ordinary web conversation (404 otherwise). Answers carry
   `browser_capture_timeout`). One capture at a time per conversation, at most
   one every 2 s (429), at most 8 MiB. An answer from an extension that
   reconnected, or for a tab that left the group meanwhile, is discarded (404).
+  The extension itself asks Chrome whether the tab is in the conversation's
+  group when the capture command arrives and again before it sends the image,
+  so a tab dragged out is never captured on the strength of a late tab event.
   Needs an open session (409 `browser_session_closed`).
 
 ## Status
