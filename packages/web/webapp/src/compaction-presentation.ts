@@ -7,7 +7,7 @@ import { formatTokenCount } from "./usage";
 export const formatCompactionTokenCount = (value: number, exact: boolean): string =>
   exact ? value.toLocaleString() : `≈${formatTokenCount(value)}`;
 
-export { parseCompactionProgress };
+export { isCompactionOperationId, parseCompactionProgress };
 export type { AgentCompactionProgress } from "@mono-agent/contracts/compaction-progress";
 
 export function compactionPayload(value: unknown): Record<string, unknown> {

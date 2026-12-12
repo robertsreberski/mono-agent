@@ -1082,7 +1082,8 @@ describe("AssistantMessage grouped parts", () => {
     const rows = screen.getAllByRole("note");
     expect(rows).toHaveLength(4);
     expect(rows[0]).toHaveAccessibleName("Context compacted · ≈183.4k → ≈41.3k tokens · manual");
-    expect(within(rows[0]!).getByText("≈183.4k → ≈41.3k tokens")).toBeVisible();
+    expect(within(rows[0]!).getByText("Context compacted")).toHaveAttribute("title", expect.stringContaining("≈183.4k → ≈41.3k tokens"));
+    expect(rows[0]).toHaveTextContent(/^Context compacted$/);
     expect(screen.getByText("The answer is ready.").compareDocumentPosition(rows[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(rows[1]).toHaveAccessibleName("Context compaction skipped · automatic");
     expect(rows[1]!.compareDocumentPosition(screen.getByText("After.")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

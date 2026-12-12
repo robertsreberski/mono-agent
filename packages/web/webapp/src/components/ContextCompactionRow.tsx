@@ -1,8 +1,8 @@
-import { useState } from "react";
-import { formatCompactionTokenCount, parseCompactionProgress, type AgentCompactionProgress } from "../compaction-presentation";
+import { useRef, useState } from "react";
+import { formatCompactionTokenCount, isCompactionOperationId, parseCompactionProgress, type AgentCompactionProgress } from "../compaction-presentation";
 import { compactionFailureDetail, compactionSuccessDetail } from "../manual-compaction";
 import { CompactionPreviewAction } from "./CompactionPreview";
-import { Icon } from "./Icon";
+import { useCompactionFold } from "./compaction-motion";
 
 type Status = "running" | "succeeded" | "skipped" | "failed" | "interrupted";
 const tokens = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
@@ -37,14 +37,14 @@ function RunningProgress({ fact }: { readonly fact?: AgentCompactionProgress }) 
     current = { fact, percent: Math.max(current?.percent ?? 0, estimate(fact)) };
     setHighest(current);
   }
-  const stage = current ? stageLabel(current.fact) : "Stage not reported";
+  const stage = current ? stageLabel(current.fact) : "Compacting context…";
   const attempt = current?.fact.stage === "summarize" && current.fact.attempt > 1 ? current.fact.attempt : undefined;
   return <span className="compaction-progress">
     <span className="compaction-progress-info">
       <span role={current ? "status" : undefined}>{stage}
         {attempt !== undefined && <> <span className="compaction-progress-attempt">(attempt {attempt})</span></>}
       </span>
-      {current && <span aria-hidden="true" className="compaction-progress-estimate">{current.percent}% estimated</span>}
+      {current && <span aria-hidden="true" className="compaction-progress-estimate" title="Estimated progress">≈{current.percent}%</span>}
     </span>
     <span className="compaction-progress-track" role="progressbar" aria-label="Context compaction progress"
       aria-valuenow={current?.percent} aria-valuetext={current ? `About ${current.percent}% complete` : undefined}>
@@ -78,23 +78,20 @@ export function ContextCompactionRow({ payload, isRunning = false, awaitingOutco
   const progress = parseCompactionProgress(payload.progress);
   const fact = progress?.operationId === payload.operationId ? progress : undefined;
 
-  return <div className={`context-compaction-row is-${status}`} role="note"
-    aria-label={[label, counts, detail, trigger].filter(Boolean).join(" · ")}>
-    <span className="context-compaction-glyph" aria-hidden="true"><Icon name={status === "failed" || status === "interrupted" ? "alert" : "archive"} size={15} /></span>
-    <div className="context-compaction-content">
-      <div className="context-compaction-heading">
-        <span className="context-compaction-label">{label}</span>
-        <span className="context-compaction-trigger">{trigger}</span>
-      </div>
-      {status === "running" && !awaitingOutcome && <RunningProgress key={typeof payload.operationId === "string" ? payload.operationId : "undetailed"} fact={fact} />}
-      {status === "succeeded" && <div className="context-compaction-result">
-        {(counts !== undefined || detail !== undefined) && <div className="context-compaction-result-copy">
-          {counts !== undefined && <span className="context-compaction-counts">{counts}</span>}
-          {detail !== undefined && <span>{detail}</span>}
-        </div>}
-        <CompactionPreviewAction operationId={payload.operationId} trigger={trigger} markerId={markerId} />
-      </div>}
-      {status !== "succeeded" && detail !== undefined && <div className="context-compaction-detail">{detail}</div>}
-    </div>
+  const row = useRef<HTMLDivElement>(null);
+  const active = status === "running";
+  useCompactionFold(row, isCompactionOperationId(payload.operationId) ? `${trigger}:${payload.operationId}` : undefined,
+    active ? awaitingOutcome ? "waiting" : "active" : status === "succeeded" ? "saved" : "discard", fact?.sequence);
+  const description = [label, counts, detail, trigger].filter(Boolean).join(" · ");
+  return <div ref={row} className={`context-compaction-row is-${status}`} role="note" aria-label={description}>
+    {active ? <div className="context-compaction-card">
+      <div className="context-compaction-provenance">{trigger === "manual" ? "Manual compaction" : "Automatic compaction"}</div>
+      {awaitingOutcome ? <div className="context-compaction-checking">{label}</div>
+        : <RunningProgress key={typeof payload.operationId === "string" ? payload.operationId : "undetailed"} fact={fact} />}
+    </div> : status === "succeeded" ? <CompactionPreviewAction operationId={payload.operationId} trigger={trigger}
+      markerId={markerId} label={label} description={description} /> : <>
+      <span className="compaction-pill" title={description}>{label}</span>
+      {detail !== undefined && <span className="context-compaction-detail">{detail}</span>}
+    </>}
   </div>;
 }

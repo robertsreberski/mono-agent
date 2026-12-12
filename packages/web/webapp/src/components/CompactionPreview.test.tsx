@@ -16,7 +16,7 @@ it("uses the exact durable marker, loads once on activation, and renders only li
   vi.stubGlobal("fetch", fetch);
   render(<Result />);
   expect(fetch).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "View saved summary" }));
+  fireEvent.click(screen.getByRole("button", { name: "Context compacted — view saved summary" }));
   const dialog = await screen.findByRole("dialog", { name: "Saved compaction summary" });
   expect(await within(dialog).findByText("Some private details were removed.")).toBeVisible();
   expect(dialog.querySelector("pre")?.textContent).toBe(text);
@@ -35,7 +35,7 @@ it("does not round exact counts or savings in the preview", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ text: "Retained fictional summary", redacted: false,
     tokensBefore: 198_543, tokensAfter: 89_765, tokenCountsExact: true })));
   render(<Result />);
-  fireEvent.click(screen.getByRole("button", { name: "View saved summary" }));
+  fireEvent.click(screen.getByRole("button", { name: "Context compacted — view saved summary" }));
   const counts = await screen.findByLabelText("Token counts");
   for (const value of [198_543, 89_765, 108_778]) expect(within(counts).getByText(value.toLocaleString())).toBeVisible();
 });
@@ -43,11 +43,11 @@ it("does not round exact counts or savings in the preview", async () => {
 it("never offers reads for missing or unowned markers, failed operations or legacy hosts", () => {
   const fetch = vi.fn(); vi.stubGlobal("fetch", fetch);
   const { rerender } = render(<Result current={null} />);
-  expect(screen.queryByRole("button", { name: "View saved summary" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Context compacted — view saved summary" })).not.toBeInTheDocument();
   rerender(<Result id="different-operation" />);
-  expect(screen.queryByRole("button", { name: "View saved summary" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Context compacted — view saved summary" })).not.toBeInTheDocument();
   rerender(<Result status="failed" />);
-  expect(screen.queryByRole("button", { name: "View saved summary" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Context compacted — view saved summary" })).not.toBeInTheDocument();
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -61,13 +61,13 @@ it("aborts a superseded read, clears local content, and retries the read only", 
     .mockResolvedValueOnce(Response.json({ text: "Retained fictional summary", redacted: false, tokensBefore: 0, tokensAfter: 0, tokenCountsExact: true }));
   vi.stubGlobal("fetch", fetch);
   const { rerender } = render(<Result />);
-  fireEvent.click(screen.getByRole("button", { name: "View saved summary" }));
+  fireEvent.click(screen.getByRole("button", { name: "Context compacted — view saved summary" }));
   expect(screen.getByText("Loading saved summary…")).toBeVisible();
   rerender(<Result current={{ ...scope, scopeKey: "new-source" }} />);
   expect(usedSignal?.aborted).toBe(true);
   await act(async () => resolve(Response.json({ text: "Stale fictional payload", redacted: false })));
   expect(screen.queryByText("Stale fictional payload")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "View saved summary" }));
+  fireEvent.click(screen.getByRole("button", { name: "Context compacted — view saved summary" }));
   expect(await screen.findByText("Saved summary is unavailable.")).toBeVisible();
   expect(screen.queryByText("Never display this payload")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));

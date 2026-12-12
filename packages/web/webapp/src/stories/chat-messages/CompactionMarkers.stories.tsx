@@ -22,3 +22,8 @@ export const AutomaticSummarizing: Story = {
   render: () => <ContextCompactionRow isRunning payload={{ status: "running", trigger: "overflow", operationId: "abcdef01-2345-4678-89ab-cdef01234567",
     progress: { stage: "summarize", operationId: "abcdef01-2345-4678-89ab-cdef01234567", sequence: 5, part: "prefix", attempt: 2 } }} />,
 };
+
+
+export const ManualCheckingOutcome: Story = {
+  render: () => <ContextCompactionRow isRunning awaitingOutcome payload={{ status: "running", trigger: "manual" }} />,
+};

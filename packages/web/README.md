@@ -850,8 +850,12 @@ a stage. There is no timer or ETA. Older agents show indeterminate progress.
 Automatic stages use the existing turn stream; manual and scheduled stages update
 the running thread hint. The final divider distinguishes success, skips,
 failures, interruptions, and explicitly unknown outcomes.
-On an eligible successful divider, **View saved summary** opens a read-only,
-scrollable preview with token savings. The console reads it only on request,
+During work, a compact card leads with the current stage. On success it folds
+into a small, centered **Context compacted** pill; replayed history and reduced
+motion show the pill immediately. Only an eligible pill has a chevron and opens
+the read-only, scrollable preview with token savings. Other outcomes stay
+distinct, and older hosts can show an inert pill without offering a read. The
+console reads the summary only on request,
 shows retained text as literal text, and discards it on close or when the
 selected conversation or its authority changes. **Try again** rereads the saved
 checkpoint without running compaction again. A successful saved marker may

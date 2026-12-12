@@ -11,6 +11,7 @@ import { AssistantMessage, CompactionMarkerRow, SystemMessage, UserMessage } fro
 import { ModelMarkers } from "./ModelMarkers";
 import { autoMidTurnMessage } from "../test/auto-midturn";
 import { ContextDisplay } from "./assistant-ui/ContextDisplay";
+import { CompactionMotionScope } from "./compaction-motion";
 import { ManualCompactionMarker } from "./ManualCompactionMarker";
 import { thread } from "../test/fixtures";
 import "../styles.css";
@@ -86,7 +87,7 @@ describe("Transcript compaction", () => {
     const row = await screen.findByRole("note", { name: "Compacting context… · manual" });
     expect(row).toBeVisible();
     await commands.emulateReducedMotion("reduce");
-    expect(getComputedStyle(row.querySelector(".context-compaction-content")!).animationName).toBe("none");
+    expect(getComputedStyle(row.querySelector(".context-compaction-card")!).animationName).toBe("none");
     await commands.emulateReducedMotion(null);
     fireEvent.click(document.querySelector<HTMLElement>(".context-display-backdrop") ?? document.body);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Context usage" })).not.toBeInTheDocument());
@@ -182,7 +183,7 @@ const progressShots = import.meta.env.VITE_COMPACTION_PROGRESS_SHOTS as string |
 const touch = inject("providerUsageTouch");
 const fixtureOperation = "abcdef01-2345-4678-89ab-cdef01234567";
 const markerId = "fixture-retained-marker";
-function StagedConversation({ manual, fact, succeeded = false }: { manual: boolean; fact?: AgentCompactionProgress; succeeded?: boolean }) {
+function StagedConversation({ manual, fact, succeeded = false, live = true, longHistory = false }: { manual: boolean; fact?: AgentCompactionProgress; succeeded?: boolean; live?: boolean; longHistory?: boolean }) {
   const active = thread("thread", "alpha", manual && !succeeded ? { compaction: {
     status: "running", trigger: "manual", startedAt: answer.createdAt, progress: fact,
   } } : {});
@@ -200,19 +201,23 @@ function StagedConversation({ manual, fact, succeeded = false }: { manual: boole
   const stored: WebMessage = { ...answer, id: markerId, role: "system", parts: [{ type: "conversation-marker", kind: "compaction", at: answer.updatedAt,
     operationId: fixtureOperation, trigger: manual ? "manual" : "automatic", status: "succeeded", previewSupported: true,
     tokensBefore: 110_000, tokensAfter: 28_000, tokenCountsExact: false }] };
-  const messages = succeeded ? [question, message, stored] : [question, message];
+  const older = longHistory ? Array.from({ length: 20 }, (_, i): WebMessage => ({ ...answer, id: `greenhouse-history-${i}`, parts: [
+    { type: "text", text: `Fictional greenhouse log ${i + 1}. The planting beds are being checked for the winter season.` },
+  ] })) : [];
+  const messages = [...older, question, message, ...(succeeded ? [stored] : [])];
   const markerIds = compactionMarkerIdsForMessages(messages);
   const runtime = useExternalStoreRuntime<WebMessage>({ messages: visibleCompactionMessages(messages),
     convertMessage: value => convertWebMessage(value, { compactionMarkerIds: markerIds }), isRunning: !manual && !succeeded,
     onNew: async () => undefined });
-  return <CompactionPreviewScope value={{ threadId: "thread", scopeKey: "fixture-scope", markers: compactionPreviewMarkersForMessages(messages, "thread") }}>
+  return <CompactionMotionScope threadId="thread" live={live}>
+    <CompactionPreviewScope value={{ threadId: "thread", scopeKey: "fixture-scope", markers: compactionPreviewMarkersForMessages(messages, "thread") }}>
     <AssistantRuntimeProvider runtime={runtime}><main className="chat-panel" style={{ height: "100dvh" }}><ThreadPrimitive.Root className="thread-root">
-      <ThreadPrimitive.Viewport className="thread-viewport"><div className="message-column">
+      <ThreadPrimitive.Viewport className="thread-viewport" autoScroll><div className="message-column">
         <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage, SystemMessage }} />
         <ManualCompactionMarker thread={active} detail={{ thread: active, messages }} />
       </div></ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root></main></AssistantRuntimeProvider>
-  </CompactionPreviewScope>;
+  </CompactionPreviewScope></CompactionMotionScope>;
 }
 
 const luminance = (color: string): number => {
@@ -268,19 +273,88 @@ it.each(layouts)("keeps both inline variants legible and within bounds in %s at 
     assertLayout(active);
     const bar = within(active).getByRole("progressbar");
     expect(contrast(getComputedStyle(bar.firstElementChild!).backgroundColor, getComputedStyle(bar).backgroundColor)).toBeGreaterThanOrEqual(3);
-    assertContrast([within(active).getByText("Retrying this turn’s summary"), within(active).getByText("80% estimated"), within(active).getByText(kind)]);
+    assertContrast([within(active).getByText("Retrying this turn’s summary"), within(active).getByText("≈80%"), within(active).getByText(manual ? "Manual compaction" : "Automatic compaction")]);
     // Screenshot dark transcripts too; light 390/1440 cases are captured with the dialog test.
     if (progressShots && scheme === "dark") await page.screenshot({ path: `${progressShots}/compaction-${kind}-live-${shotDevice}-dark.png` });
     rerender(<StagedConversation key={kind} manual={manual} succeeded />);
     const saved = await screen.findByRole("note", { name: `Context compacted · ≈110k → ≈28k tokens · ${kind}` });
     expect(screen.getAllByRole("note")).toHaveLength(1);
     assertLayout(saved);
-    const action = within(saved).getByRole("button", { name: "View saved summary" });
+    const action = within(saved).getByRole("button", { name: "Context compacted — view saved summary" });
     expect(action.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     expect(action.getBoundingClientRect().width).toBeGreaterThanOrEqual(44);
-    assertContrast([action, within(saved).getByText("Context compacted"), within(saved).getByText("≈110k → ≈28k tokens")]);
+    const pill = within(saved).getByText("Context compacted");
+    const shape = pill.getBoundingClientRect();
+    expect(shape.width).toBeLessThan(160);
+    expect(shape.height).toBeGreaterThanOrEqual(24);
+    expect(shape.height).toBeLessThanOrEqual(28);
+    expect(Math.abs(shape.left + shape.width / 2 - (saved.getBoundingClientRect().left + saved.clientWidth / 2))).toBeLessThan(2);
+    expect(saved).toHaveTextContent(/^Context compacted$/);
+    expect(action).toHaveAttribute("title", expect.stringContaining("≈110k → ≈28k tokens"));
+    assertContrast([pill]);
     if (progressShots && scheme === "dark") await page.screenshot({ path: `${progressShots}/compaction-${kind}-saved-${shotDevice}-dark.png` });
   }
+});
+
+it.each([true, false])("folds a live card once without delaying the saved pill (manual=%s)", async manual => {
+  await page.viewport(touch ? 320 : 1440, touch ? 720 : 1000);
+  await commands.emulateReducedMotion("no-preference");
+  const animate = vi.spyOn(Element.prototype, "animate");
+  const active = { operationId: fixtureOperation, sequence: 6, stage: "save" } as const;
+  try {
+    const { rerender, unmount } = render(<StagedConversation manual={manual} fact={active} />);
+    const running = await screen.findByRole("note", { name: /Compacting context/u });
+    const from = running.getBoundingClientRect().height;
+    rerender(<StagedConversation manual={manual} succeeded />);
+    const saved = await screen.findByRole("note", { name: /^Context compacted/u });
+    expect(screen.getAllByRole("note")).toHaveLength(1);
+    expect(within(saved).getByRole("button", { name: "Context compacted — view saved summary" })).toBeVisible();
+    expect(animate).toHaveBeenCalledWith([{ height: `${Math.round(from)}px` }, { height: "26px" }], expect.objectContaining({ duration: 220 }));
+    await waitFor(() => expect(saved.getBoundingClientRect().height).toBe(26));
+    const calls = animate.mock.calls.length;
+    unmount();
+    render(<StagedConversation manual={manual} succeeded />);
+    expect(await screen.findByRole("note", { name: /^Context compacted/u })).toBeVisible();
+    expect(animate).toHaveBeenCalledTimes(calls);
+  } finally { animate.mockRestore(); }
+});
+
+it("keeps an older reading position while compaction completes below it", async () => {
+  await page.viewport(touch ? 320 : 1440, 620);
+  await commands.emulateReducedMotion("no-preference");
+  const fact = { operationId: fixtureOperation, sequence: 6, stage: "save" } as const;
+  const { rerender } = render(<StagedConversation manual={false} fact={fact} longHistory />);
+  await screen.findByText("Saving summary");
+  const viewport = document.querySelector<HTMLElement>(".thread-viewport")!;
+  const anchor = screen.getByText(/^Fictional greenhouse log 4\./u);
+  await waitFor(() => expect(viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight).toBeLessThan(2));
+  viewport.scrollTop = 160;
+  fireEvent.scroll(viewport); // Deliver the reader's upward scroll before changing transcript geometry.
+  expect(viewport.scrollTop).toBe(160);
+  const top = anchor.getBoundingClientRect().top;
+  rerender(<StagedConversation manual={false} succeeded longHistory />);
+  const saved = await screen.findByRole("note", { name: /^Context compacted/u });
+  await waitFor(() => expect(saved.getBoundingClientRect().height).toBe(26));
+  expect(viewport.scrollTop).toBe(160);
+  expect(anchor.getBoundingClientRect().top).toBe(top);
+});
+
+it.each(["reconnect", "reduced motion"] as const)("shows a saved pill instantly after %s", async mode => {
+  const animate = vi.spyOn(Element.prototype, "animate");
+  const fact = { operationId: fixtureOperation, sequence: 6, stage: "save" } as const;
+  try {
+    await commands.emulateReducedMotion(mode === "reduced motion" ? "reduce" : "no-preference");
+    const { rerender } = render(<StagedConversation manual fact={fact} />);
+    expect(await screen.findByText("Saving summary")).toBeVisible();
+    if (mode === "reconnect") {
+      rerender(<StagedConversation manual fact={fact} live={false} />);
+      rerender(<StagedConversation manual fact={fact} />);
+    }
+    rerender(<StagedConversation manual succeeded />);
+    const saved = await screen.findByRole("note", { name: /^Context compacted/u });
+    expect(saved.getBoundingClientRect().height).toBe(26);
+    expect(animate.mock.instances).not.toContain(saved);
+  } finally { animate.mockRestore(); }
 });
 
 describe("Stage and saved summary UX", () => {
@@ -316,23 +390,28 @@ describe("Stage and saved summary UX", () => {
     rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 2, stage: "prepare" }} />);
     expect(await screen.findByText("Retrying this turn’s summary")).toHaveTextContent("Retrying this turn’s summary (attempt 2)");
     expect(screen.getByText("(attempt 2)")).toBeVisible();
-    expect(screen.getByText("80% estimated")).toBeVisible();
+    expect(screen.getByText("≈80%")).toBeVisible();
     const kind = manual ? "manual" : "automatic", device = touch ? "phone" : "desktop";
     if (progressShots) await page.screenshot({ path: `${progressShots}/compaction-${kind}-live-${device}.png` });
     rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 6, stage: "save" }} />);
     await waitFor(() => expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "94"));
     expect(screen.getByText("Saving summary")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "View saved summary" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Context compacted — view saved summary" })).not.toBeInTheDocument();
     expect(Number.parseFloat(getComputedStyle(screen.getByRole("progressbar").firstElementChild!).transitionDuration)).toBeLessThan(0.01);
     expect(apiMock.compactionPreview).not.toHaveBeenCalled();
     rerender(<StagedConversation manual={manual} succeeded />);
-    const trigger = await screen.findByRole("button", { name: "View saved summary" });
+    const trigger = await screen.findByRole("button", { name: "Context compacted — view saved summary" });
     expect(screen.getAllByRole("note", { name: /Context compacted/u })).toHaveLength(1);
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     expect(trigger.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     if (progressShots) await page.screenshot({ path: `${progressShots}/compaction-${kind}-saved-${device}.png` });
-    if (touch) await commands.tapReplyOption("View saved summary");
-    else { trigger.focus(); await userEvent.keyboard("{Enter}"); }
+    if (touch) await commands.tapReplyOption("Context compacted — view saved summary");
+    else {
+      trigger.focus();
+      const pill = within(trigger).getByText("Context compacted");
+      expect(getComputedStyle(pill).outlineStyle).toBe("solid");
+      await userEvent.keyboard("{Enter}");
+    }
     const dialog = await screen.findByRole("dialog", { name: "Saved compaction summary" });
     const close = within(dialog).getByRole("button", { name: "Close saved summary" });
     await waitFor(() => expect(close).toHaveFocus());
@@ -350,7 +429,7 @@ describe("Stage and saved summary UX", () => {
     expect(document.querySelector(".compaction-preview-text")).toBeNull();
 
     // Deliberately test the pathological unbroken line on a separate read.
-    if (touch) await commands.tapReplyOption("View saved summary");
+    if (touch) await commands.tapReplyOption("Context compacted — view saved summary");
     else await userEvent.keyboard("{Enter}");
     const stressDialog = await screen.findByRole("dialog", { name: "Saved compaction summary" });
     await within(stressDialog).findByText(/Archived reference:/u);

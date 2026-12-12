@@ -1,5 +1,6 @@
 import { compactionPayload, compactionPreviewMarkersForMessages } from "./compaction-presentation";
 import { CompactionPreviewScope } from "./components/CompactionPreview";
+import { CompactionMotionScope } from "./components/compaction-motion";
 import { hasUpkeepTelemetry, messageUsageRollup } from "../../src/message-cost.js";
 import { sumThreadUsage } from "../../src/thread-usage.js";
 import { isLegacySilentCronMessage } from "./cron-visibility";
@@ -1093,7 +1094,9 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
                 files: recordedState ? attachmentAdapter.snapshotFiles(recordedState.attempt.attachments) : [],
                 retry: () => { if (recordedState) void runRecorded(recordedState); },
                 remove: () => { if (recordedState) void removeRecorded(recordedState); } }}>
-                <CompactionPreviewScope value={previewScope}>{children}</CompactionPreviewScope>
+                <CompactionMotionScope threadId={store.selectedThreadId} live={store.connection === "live"}>
+                  <CompactionPreviewScope value={previewScope}>{children}</CompactionPreviewScope>
+                </CompactionMotionScope>
               </RecordedAudioContext.Provider>
             </ReplyAccessProvider>
           </RouteCapabilitiesProvider>

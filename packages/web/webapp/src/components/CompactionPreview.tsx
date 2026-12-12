@@ -16,20 +16,27 @@ export function CompactionPreviewScope({ value, children }: { readonly value: Pr
   return <Scope.Provider value={value}>{children}</Scope.Provider>;
 }
 
-export function CompactionPreviewAction({ operationId, trigger, markerId }: {
+export function CompactionPreviewAction({ operationId, trigger, markerId, label, description }: {
   readonly operationId: unknown;
   readonly trigger: CompactionPreviewMarker["trigger"];
   readonly markerId?: string;
+  readonly label: string;
+  readonly description: string;
 }) {
   const scope = useContext(Scope);
   const binding = scope && typeof operationId === "string" ? scope.markers.get(operationId) : undefined;
-  if (!scope || !binding || binding.trigger !== trigger || (markerId !== undefined && binding.messageId !== markerId)) return null;
-  return <PreviewDialog key={JSON.stringify([scope.scopeKey, operationId, binding.messageId])} threadId={scope.threadId} markerId={binding.messageId} />;
+  if (!scope || !binding || binding.trigger !== trigger || (markerId !== undefined && binding.messageId !== markerId)) {
+    return <span className="compaction-pill" title={description}>{label}</span>;
+  }
+  return <PreviewDialog key={JSON.stringify([scope.scopeKey, operationId, binding.messageId])}
+    threadId={scope.threadId} markerId={binding.messageId} label={label} description={description} />;
 }
 
 type State = { status: "loading" | "unavailable" } | { status: "ready"; preview: WebCompactionPreview };
 
-function PreviewDialog({ threadId, markerId }: { readonly threadId: string; readonly markerId: string }) {
+function PreviewDialog({ threadId, markerId, label, description }: {
+  readonly threadId: string; readonly markerId: string; readonly label: string; readonly description: string;
+}) {
   const [state, setState] = useState<State | null>(null);
   const pending = useRef<AbortController | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -56,8 +63,8 @@ function PreviewDialog({ threadId, markerId }: { readonly threadId: string; read
     if (open) read();
     else { pending.current?.abort(); pending.current = null; setState(null); }
   }}>
-    <Dialog.Trigger className="compaction-preview-link" ref={trigger}>
-      <span>View saved summary</span> <Icon name="chevron" size={13} />
+    <Dialog.Trigger className="compaction-pill-action" ref={trigger} aria-label={`${label} — view saved summary`} title={description}>
+      <span className="compaction-pill">{label}<Icon name="chevron" size={12} /></span>
     </Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Backdrop className="compaction-preview-backdrop" />

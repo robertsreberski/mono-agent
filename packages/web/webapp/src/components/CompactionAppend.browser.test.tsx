@@ -82,11 +82,11 @@ it("exposes the exact inline action when the live message.changed marker append 
   await act(async () => Events.emit("message.delta", { messageId: inline.id, baseSeq: 1, seq: 2, status: "running", updatedAt: at,
     ops: [{ op: "set", index: 1, part: terminal }] }));
   expect(await screen.findByText("Context compacted")).toBeVisible();
-  expect(screen.queryByRole("button", { name: "View saved summary" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Context compacted — view saved summary" })).not.toBeInTheDocument();
   const readCount = vi.mocked(api.thread).mock.calls.length + vi.mocked(api.threadIfChanged).mock.calls.length;
   detail = { thread: selected, messages: [{ ...inline, seq: 2, parts: [inline.parts[0]!, terminal] }, marker] };
   await act(async () => Events.emit("message.changed", { messageId: marker.id, updatedAt: at }));
-  const action = await screen.findByRole("button", { name: "View saved summary" });
+  const action = await screen.findByRole("button", { name: "Context compacted — view saved summary" });
   expect(vi.mocked(api.thread).mock.calls.length + vi.mocked(api.threadIfChanged).mock.calls.length).toBeGreaterThan(readCount);
   expect(screen.getAllByRole("note", { name: /Context compacted/u })).toHaveLength(1);
   expect(api.compactionPreview).not.toHaveBeenCalled();
@@ -102,9 +102,9 @@ it("makes a paged-in standalone marker actionable without needing the original t
   open();
   expect(await screen.findByText("A synthetic greenhouse plan.")).toBeVisible();
   await act(async () => Events.emit("ready", {}));
-  expect(screen.queryByRole("button", { name: "View saved summary" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Context compacted — view saved summary" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
-  fireEvent.click(await screen.findByRole("button", { name: "View saved summary" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Context compacted — view saved summary" }));
   expect(await screen.findByText("Retained fictional greenhouse notes.")).toBeVisible();
   expect(api.compactionPreview).toHaveBeenCalledExactlyOnceWith(selected.id, marker.id, expect.any(AbortSignal));
 });
@@ -127,7 +127,7 @@ it.each(["open", "late"] as const)("retires a %s preview on same-process owner r
   open();
   await waitFor(() => expect(Events.current?.url).toContain(encodeURIComponent(selected.id)));
   await act(async () => Events.emit("ready", {}));
-  fireEvent.click(await screen.findByRole("button", { name: "View saved summary" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Context compacted — view saved summary" }));
   expect(await screen.findByText(state === "open" ? "Previously authorized fictional text." : "Loading saved summary…")).toBeVisible();
   vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([replacement], [selected], selected.id));
   await act(async () => Events.emit("agents.changed", {}));
@@ -135,7 +135,7 @@ it.each(["open", "late"] as const)("retires a %s preview on same-process owner r
   if (state === "late") await act(async () => finish({ text: "Previously authorized fictional text.", redacted: false }));
   expect(screen.queryByRole("dialog", { name: "Saved compaction summary" })).not.toBeInTheDocument();
   expect(screen.queryByText("Previously authorized fictional text.")).not.toBeInTheDocument();
-  fireEvent.click(await screen.findByRole("button", { name: "View saved summary" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Context compacted — view saved summary" }));
   expect(await screen.findByText("Retained fictional greenhouse notes.")).toBeVisible();
 });
 
@@ -171,4 +171,37 @@ it("does not mistake an idle bootstrap issued before SSE for a same-revision man
   expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
   await act(async () => Events.emit("thread.changed", { thread: hint({ operationId, sequence: 4, stage: "save" }) }));
   expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+});
+
+
+it("folds a manual footer into the saved system marker on actual message repair", async () => {
+  const idle = { ...selected, runState: { status: "idle" as const } };
+  const answer = { ...inline, status: "complete" as const, parts: [inline.parts[0]!] };
+  let detail: ThreadDetail = { thread: idle, messages: [answer] };
+  vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([source], [idle], idle.id));
+  vi.mocked(api.thread).mockImplementation(async () => detail);
+  vi.mocked(api.threadIfChanged).mockImplementation(async () => detail);
+  const animate = vi.spyOn(Element.prototype, "animate");
+  try {
+    open();
+    await screen.findByText("A synthetic greenhouse plan.");
+    await waitFor(() => expect(Events.current?.url).toContain(encodeURIComponent(idle.id)));
+    await act(async () => Events.emit("ready", {}));
+    const running: ThreadDetail["thread"] = { ...idle, compaction: { status: "running", trigger: "manual", startedAt: at,
+      progress: { stage: "save", operationId, sequence: 4 } } };
+    detail = { thread: running, messages: [answer] };
+    await act(async () => Events.emit("thread.changed", { thread: running }));
+    const liveNote = await screen.findByRole("note", { name: /Compacting context.*manual/u });
+    detail = { thread: idle, messages: [answer] };
+    await act(async () => Events.emit("thread.changed", { thread: idle }));
+    expect(await screen.findByText("Checking compaction outcome…")).toBeVisible();
+    detail = { thread: idle, messages: [answer, { ...marker, parts: [{ type: "conversation-marker", kind: "compaction", at,
+      operationId, trigger: "manual", status: "succeeded", previewSupported: true }] }] };
+    await act(async () => Events.emit("message.changed", { messageId: marker.id, updatedAt: at }));
+    const saved = await screen.findByRole("note", { name: "Context compacted · manual" });
+    expect(saved).not.toBe(liveNote);
+    expect(screen.getAllByRole("note")).toEqual([saved]);
+    expect(animate.mock.instances).toContain(saved);
+    expect(screen.getByRole("button", { name: "Context compacted — view saved summary" })).toBeVisible();
+  } finally { animate.mockRestore(); }
 });
