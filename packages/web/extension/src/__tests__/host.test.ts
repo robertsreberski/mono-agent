@@ -88,6 +88,27 @@ describe("relay connection", () => {
     expect(fake.calls).toEqual([]);
   });
 
+  it("says it does not know, rather than reporting grants missing, when Chrome's permissions API fails", async () => {
+    await boot();
+    const permissions = fake.chrome.permissions as { getAll: () => Promise<unknown>; contains: (query: unknown) => Promise<boolean> };
+    const { getAll, contains } = permissions;
+    permissions.getAll = async () => { throw new Error("permissions unavailable"); };
+    socket.receive({ type: "probe", requestId: "probe-fail-1" });
+    await settle();
+    // Site access is still read from contains(); the permission list is unknown.
+    expect(socket.frames("probe.result").at(-1)).toEqual({ type: "probe.result", requestId: "probe-fail-1", permissions: null, hostAccess: "all" });
+    permissions.contains = async () => { throw new Error("permissions unavailable"); };
+    socket.receive({ type: "probe", requestId: "probe-fail-2" });
+    await settle();
+    expect(socket.frames("probe.result").at(-1)).toEqual({ type: "probe.result", requestId: "probe-fail-2", permissions: null, hostAccess: "unknown" });
+    permissions.getAll = getAll;
+    socket.receive({ type: "probe", requestId: "probe-fail-3" });
+    await settle();
+    expect(socket.frames("probe.result").at(-1)).toMatchObject({ requestId: "probe-fail-3", hostAccess: "unknown" });
+    expect((socket.frames("probe.result").at(-1) as { permissions: string[] }).permissions).toContain("tabs");
+    permissions.contains = contains;
+  });
+
   it("connects to the console URL from the options page and reconnects when it changes", async () => {
     await boot({ prepare: (fake) => { fake.local.consoleUrl = "http://127.0.0.1:6060"; } });
     expect(socket.url).toBe("ws://127.0.0.1:6060/api/v1/browser/extension");

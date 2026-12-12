@@ -47,7 +47,7 @@ Extension to relay:
 | `{ type: "cdp", session, message }` | A CDP response or event for that session. |
 | `{ type: "takeover", session, targetId, active }` | The user is driving the tab (`active: true`, repeated while input continues) or handed it back (`active: false`). |
 | `{ type: "handoff.resolve", session, handoffId, outcome }` | The user answered a `handoff` banner: `outcome` is `done` or `cancelled`. |
-| `{ type: "probe.result", requestId, permissions, hostAccess }` | Answer to `probe` (feature `probe`): the API permissions Chrome granted (`chrome.permissions.getAll()`, at most 32 names) and `hostAccess`: `all` when `<all_urls>` is granted, `some` when only some sites are, `none` otherwise. Read without opening a tab or attaching a debugger. |
+| `{ type: "probe.result", requestId, permissions, hostAccess }` | Answer to `probe` (feature `probe`): the API permissions Chrome granted (`chrome.permissions.getAll()`, at most 32 names; `null` when that call failed) and `hostAccess`: `all` when `<all_urls>` is granted, `some` when only some sites are, `none` when none are, `unknown` when Chrome failed to say. A failure is never reported as a missing grant. Read without opening a tab or attaching a debugger. |
 | `{ type: "focus.result", session, requestId, ok, active?, windowFocused?, error? }` | Answer to `focus` (feature `focus`): `ok` when the tab is in the session's group and was activated; `active` and `windowFocused` are what Chrome reports right after. `error.code` is `tab_not_found` or `focus_failed`. |
 
 Relay to extension:

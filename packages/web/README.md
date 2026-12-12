@@ -1439,14 +1439,16 @@ the pinned id. The build is deterministic and ships in the npm package.
 The console offers it for installing (decision D1, unpacked):
 
 - `GET /api/v1/browser/extension-package` returns
-  `{ id, available, version, directory, permissions, hostPermissions, local, consoleUrl, defaultConsoleUrl, hostPlatform }`:
+  `{ id, available, version, directory, permissions, hostPermissions, local, consoleUrl, defaultConsoleUrl, hostPlatform, features }`:
   the pinned id, whether this console has a valid build, its manifest version
-  and permissions, and, only for a viewer on this computer (a loopback peer
-  naming a loopback Host, the extension's own admission rule), its folder for
-  Chrome's "Load unpacked", the loopback address Chrome reaches the console at
+  and permissions, the optional abilities the build announces (`features`; a
+  connected copy without one is an older build even at the same version), the
+  loopback address Chrome on the console's computer reaches it at
   (`http://localhost:<port>`, `null` when the console listens only on another
-  interface) and the OS for the folder-dialog shortcut. Another device gets
-  `local: false` and no path.
+  interface), and, only for a viewer on this computer (a loopback peer naming
+  a loopback Host, the extension's own admission rule), its folder for
+  Chrome's "Load unpacked" and the OS for the folder-dialog shortcut. Another
+  device gets `local: false` and no path.
 - `GET /api/v1/browser/extension-package/download` returns it as
   `mono-agent-for-chrome-<version>.zip` with one `mono-agent-for-chrome/`
   folder, or 404 `browser_extension_unavailable`. Kept for compatibility;
@@ -1454,7 +1456,8 @@ The console offers it for installing (decision D1, unpacked):
 - `POST /api/v1/browser/test` (exact Origin, `no-store`) is the user's
   connection test: one `probe` round trip to the connected extension within
   3 s, answered with the connection that answered, the round trip, the
-  permissions Chrome granted and its site access (`all`, `some`, `none`). 409
+  permissions Chrome granted (`null` when Chrome's permissions API failed) and
+  its site access (`all`, `some`, `none`, or `unknown` when it failed). 409
   `browser_extension_outdated` for an extension without the `probe` feature,
   409 `browser_extension_reconnected` when Chrome reconnected meanwhile, 429
   while one runs, 504 without an answer.
@@ -1464,8 +1467,12 @@ The console offers it for installing (decision D1, unpacked):
   shortcut), set the console address when it is not the default, then a live
   wait that turns into the relay's own record of the connection (version,
   protocol, platform, since), its compatibility with this console's copy, the
-  test, what needs attention (older copy, refused protocol, replacements) and
-  the manifest's permissions in words. On another device it is read-only.
+  test, what needs attention (older copy, a copy lacking an ability, refused
+  protocol, replacements) and the manifest's permissions in words. Set-up and
+  the test appear only once the console said this is its computer and it has
+  a build; a failed read says so with **Try again**. On another device the
+  page is read-only and says to open `http://localhost:<port>` in Chrome on
+  the console's computer.
 
 What the build contains:
 

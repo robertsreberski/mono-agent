@@ -1312,15 +1312,22 @@ export interface WebBrowserExtensionPackage {
    */
   readonly local: boolean;
   /**
-   * The address to enter in the extension's options to reach this console
-   * from Chrome on this computer, or `null` for another device or when the
-   * console does not listen on this computer's loopback address.
+   * The address Chrome on the console's computer reaches this console at
+   * (`http://localhost:<port>`), to enter in the extension's options and to
+   * open set-up there; `null` when the console does not listen on that
+   * computer's loopback address. Never a path.
    */
   readonly consoleUrl: string | null;
   /** The address the extension uses until it is told another. */
   readonly defaultConsoleUrl: string;
   /** The console computer's operating system, for this-computer viewers only (`null` otherwise or when unknown). */
   readonly hostPlatform: "mac" | "win" | "linux" | null;
+  /**
+   * The optional abilities this console's copy announces when it connects
+   * (`focus`, `probe`; `[]` without a build). A connected extension missing
+   * one is an older copy even when its version number matches.
+   */
+  readonly features: readonly string[];
 }
 
 /** The operating system the connected Chrome runs on. */
@@ -1368,10 +1375,10 @@ export interface WebBrowserTestResult {
     readonly features: readonly string[];
   };
   readonly roundTripMs: number;
-  /** The API permissions Chrome has granted the extension. */
-  readonly permissions: readonly string[];
-  /** All sites, only some (the user limited site access in Chrome), or none. */
-  readonly hostAccess: "all" | "some" | "none";
+  /** The API permissions Chrome has granted the extension; `null` when Chrome's permissions API failed to answer. */
+  readonly permissions: readonly string[] | null;
+  /** All sites, only some (the user limited site access in Chrome), none, or `unknown` when Chrome failed to say. */
+  readonly hostAccess: "all" | "some" | "none" | "unknown";
 }
 
 /** One tab of a conversation's group, as the owner's console shows it. */

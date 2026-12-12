@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { crc32, deflateRawSync } from "node:zlib";
 
 import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "./browser-extension.js";
-import { BROWSER_EXTENSION_DEFAULT_CONSOLE_URL } from "./browser-relay/protocol.js";
+import { BROWSER_EXTENSION_DEFAULT_CONSOLE_URL, BROWSER_EXTENSION_FEATURES } from "./browser-relay/protocol.js";
 import type { WebBrowserExtensionPackage } from "./contracts.js";
 
 /**
@@ -79,7 +79,8 @@ export async function describeExtensionPackage(directory: string): Promise<Exten
  * What Settings shows one viewer. Chrome connects only from the console's
  * own computer, so set-up (the folder, the address, the OS's folder
  * shortcut) is offered only to a viewer on that computer; another device
- * gets the build's version and permissions, never a local path.
+ * gets the build's version, permissions and the console's loopback address
+ * (where to open set-up), never a local path.
  */
 export function extensionPackageForViewer(build: ExtensionPackageBuild, viewer: {
   readonly local: boolean;
@@ -92,9 +93,11 @@ export function extensionPackageForViewer(build: ExtensionPackageBuild, viewer: 
     ...build,
     directory: viewer.local ? build.directory : null,
     local: viewer.local,
-    consoleUrl: viewer.local ? loopbackConsoleUrl(viewer.bound) : null,
+    // Not a path: another device needs it to say where set-up opens on the console's computer.
+    consoleUrl: loopbackConsoleUrl(viewer.bound),
     defaultConsoleUrl: BROWSER_EXTENSION_DEFAULT_CONSOLE_URL,
     hostPlatform: viewer.local ? hostPlatform : null,
+    features: build.available ? [...BROWSER_EXTENSION_FEATURES] : [],
   };
 }
 

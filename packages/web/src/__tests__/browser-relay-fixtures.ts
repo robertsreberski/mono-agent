@@ -118,7 +118,7 @@ export class FakeExtension {
   /** What the fake reports for the window after a focus request. */
   windowFocused = true;
   /** The fake's answer to the connection test; `undefined` leaves it unanswered. */
-  probeAnswer: { permissions: string[]; hostAccess: "all" | "some" | "none" } | undefined = { permissions: ["tabs", "debugger"], hostAccess: "all" };
+  probeAnswer: { permissions: string[] | null; hostAccess: "all" | "some" | "none" | "unknown" } | undefined = { permissions: ["tabs", "debugger"], hostAccess: "all" };
 
   private command(session: string, message: CdpMessage): void {
     const state = this.sessionState(session);

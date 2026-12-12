@@ -679,6 +679,9 @@ describe("browser relay: connection test and set-up status", () => {
     });
     // Nothing a conversation could see: no session, tab or debugger command.
     expect(extension.received.filter((frame) => frame.type !== "welcome" && frame.type !== "probe")).toEqual([]);
+    // Chrome's permissions API failed: passed on as unknown, never as missing grants.
+    extension.probeAnswer = { permissions: null, hostAccess: "unknown" };
+    await expect(h.relay.probe()).resolves.toMatchObject({ permissions: null, hostAccess: "unknown" });
 
     extension.probeAnswer = undefined;
     const first = h.relay.probe(200);
@@ -760,6 +763,8 @@ describe("extension frame parsing", () => {
       .toEqual({ type: "handoff.resolve", session: "thread-a", handoffId: "H", outcome: "cancelled" });
     expect(() => parseExtensionFrame(JSON.stringify({ type: "handoff.resolve", session: "thread-a", handoffId: "H", outcome: "timeout" }))).toThrow(BrowserProtocolError);
     expect(parseExtensionFrame(JSON.stringify({ type: "future.feature", anything: 1 }))).toBeUndefined();
+    expect(parseExtensionFrame(JSON.stringify({ type: "probe.result", requestId: "P", permissions: null, hostAccess: "unknown" })))
+      .toEqual({ type: "probe.result", requestId: "P", permissions: null, hostAccess: "unknown" });
     for (const bad of [
       "not json",
       JSON.stringify({ type: "hello", protocol: "1", extension: { version: "1" } }),
@@ -771,6 +776,9 @@ describe("extension frame parsing", () => {
       JSON.stringify({ type: "focus.result", session: "thread-a", requestId: "R", ok: "yes" }),
       JSON.stringify({ type: "focus.result", session: "thread-a", requestId: "R", ok: false, error: { code: "Not a code!" } }),
       JSON.stringify(["hello"]),
+      JSON.stringify({ type: "probe.result", requestId: "P", hostAccess: "all" }),
+      JSON.stringify({ type: "probe.result", requestId: "P", permissions: ["tabs"], hostAccess: "maybe" }),
+      JSON.stringify({ type: "probe.result", requestId: "P", permissions: ["not a permission!"], hostAccess: "all" }),
     ]) {
       expect(() => parseExtensionFrame(bad), bad).toThrow(BrowserProtocolError);
     }

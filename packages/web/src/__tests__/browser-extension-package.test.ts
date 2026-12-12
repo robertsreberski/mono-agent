@@ -69,8 +69,13 @@ describe("set-up for one viewer", () => {
       .toMatchObject({ consoleUrl: "http://localhost:6061", hostPlatform: "win" });
     // Bound only to another interface: Chrome on this computer cannot connect by its loopback address.
     expect(loopbackConsoleUrl({ address: "100.64.0.7", port: 5050 })).toBeNull();
-    expect(extensionPackageForViewer(build, { local: false, bound: { address: "0.0.0.0", port: 5050 }, platform: "darwin" }))
-      .toMatchObject({ directory: null, consoleUrl: null, hostPlatform: null, local: false, version: "0.30.1", permissions: ["tabs"] });
+    expect(extensionPackageForViewer(build, { local: true, bound: { address: "100.64.0.7", port: 5050 }, platform: "darwin" }))
+      .toMatchObject({ directory: "/opt/example/extension/dist", consoleUrl: null, local: true });
+    // Another device: no folder and no OS, but where set-up opens on the console's computer.
+    expect(extensionPackageForViewer(build, { local: false, bound: { address: "0.0.0.0", port: 6060 }, platform: "darwin" }))
+      .toMatchObject({ directory: null, consoleUrl: "http://localhost:6060", hostPlatform: null, local: false, version: "0.30.1", permissions: ["tabs"], features: ["focus", "probe"] });
+    expect(extensionPackageForViewer({ ...build, available: false, version: null, directory: null, permissions: [], hostPermissions: [] },
+      { local: true, bound: { address: "0.0.0.0", port: 5050 }, platform: "darwin" })).toMatchObject({ available: false, features: [] });
   });
 });
 
@@ -155,10 +160,11 @@ describe("serving the build (D1)", () => {
       permissions: [...EXTENSION_PERMISSIONS], hostPermissions: ["<all_urls>"],
       local: true, consoleUrl: `http://localhost:${String(handle.port)}`, defaultConsoleUrl: "http://localhost:5050",
       hostPlatform: process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : process.platform === "linux" ? "linux" : null,
+      features: ["focus", "probe"],
     });
     // Another device (here: a proxy on this computer serving another host name) never sees a local path.
     const remote = JSON.parse(await rawGet(handle.port, "/api/v1/browser/extension-package", "console.example")) as Record<string, unknown>;
-    expect(remote).toMatchObject({ available: true, version: "0.30.1", directory: null, local: false, consoleUrl: null, hostPlatform: null });
+    expect(remote).toMatchObject({ available: true, version: "0.30.1", directory: null, local: false, consoleUrl: `http://localhost:${String(handle.port)}`, hostPlatform: null });
     expect(JSON.stringify(remote)).not.toContain(dir);
     const download = await fetch(`${base}/api/v1/browser/extension-package/download`);
     expect(download.status).toBe(200);

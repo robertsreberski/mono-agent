@@ -342,20 +342,24 @@ export const FIXTURES = [
   fixture("browser-extension-package", "ApiBrowserExtensionPackage", {
     id: "kehghgpcncogfhnhfjcflnclopebgfcj", available: true, version: "0.30.1", directory: "/opt/example/node_modules/@mono-agent/web/extension/dist",
     permissions: ["alarms", "debugger", "scripting", "sidePanel", "storage", "tabGroups", "tabs"], hostPermissions: ["<all_urls>"],
-    local: true, consoleUrl: "http://localhost:6060", defaultConsoleUrl: "http://localhost:5050", hostPlatform: "mac",
+    local: true, consoleUrl: "http://localhost:6060", defaultConsoleUrl: "http://localhost:5050", hostPlatform: "mac", features: ["focus", "probe"],
   }),
   fixture("browser-extension-package-remote", "ApiBrowserExtensionPackage", {
     id: "kehghgpcncogfhnhfjcflnclopebgfcj", available: true, version: "0.30.1", directory: null,
     permissions: ["alarms", "debugger", "scripting", "sidePanel", "storage", "tabGroups", "tabs"], hostPermissions: ["<all_urls>"],
-    local: false, consoleUrl: null, defaultConsoleUrl: "http://localhost:5050", hostPlatform: null,
+    local: false, consoleUrl: "http://localhost:6060", defaultConsoleUrl: "http://localhost:5050", hostPlatform: null, features: ["focus", "probe"],
   }),
   fixture("browser-extension-package-missing", "ApiBrowserExtensionPackage", {
     id: "kehghgpcncogfhnhfjcflnclopebgfcj", available: false, version: null, directory: null, permissions: [], hostPermissions: [],
-    local: true, consoleUrl: "http://localhost:5050", defaultConsoleUrl: "http://localhost:5050", hostPlatform: "linux",
+    local: true, consoleUrl: "http://localhost:5050", defaultConsoleUrl: "http://localhost:5050", hostPlatform: "linux", features: [],
   }),
   fixture("browser-test-result", "ApiBrowserTestResult", {
     extension: { version: "0.30.1", protocol: 1, connectedAt: at, platform: "mac", features: ["focus", "probe"] },
     roundTripMs: 4, permissions: ["alarms", "debugger", "scripting", "sidePanel", "storage", "tabGroups", "tabs"], hostAccess: "all",
+  }),
+  fixture("browser-test-result-unknown", "ApiBrowserTestResult", {
+    extension: { version: "0.30.1", protocol: 1, connectedAt: at, platform: "mac", features: ["focus", "probe"] },
+    roundTripMs: 6, permissions: null, hostAccess: "unknown",
   }),
   fixture("browser-handoff-resolution", "ApiBrowserHandoffResolution", { outcome: "done" }),
   fixture("browser-thread-detail", "ApiBrowserThreadDetail", {

@@ -479,7 +479,7 @@ export class BrowserRelay {
         features: [...(extension.info.features ?? [])],
       },
       roundTripMs,
-      permissions: [...answer.permissions].sort(),
+      permissions: answer.permissions === null ? null : [...answer.permissions].sort(),
       hostAccess: answer.hostAccess,
     };
   }

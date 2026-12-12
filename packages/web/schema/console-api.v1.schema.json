@@ -12678,7 +12678,7 @@
             "string",
             "null"
           ],
-          "description": "The address to enter in the extension's options to reach this console from Chrome on this computer, or `null` for another device or when the console does not listen on this computer's loopback address."
+          "description": "The address Chrome on the console's computer reaches this console at (`http://localhost:<port>`), to enter in the extension's options and to open set-up there; `null` when the console does not listen on that computer's loopback address. Never a path."
         },
         "defaultConsoleUrl": {
           "type": "string",
@@ -12696,6 +12696,13 @@
             null
           ],
           "description": "The console computer's operating system, for this-computer viewers only (`null` otherwise or when unknown)."
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The optional abilities this console's copy announces when it connects (`focus`, `probe`; `[]` without a build). A connected extension missing one is an older copy even when its version number matches."
         }
       },
       "required": [
@@ -12708,7 +12715,8 @@
         "local",
         "consoleUrl",
         "defaultConsoleUrl",
-        "hostPlatform"
+        "hostPlatform",
+        "features"
       ],
       "additionalProperties": false,
       "description": "`GET /api/v1/browser/extension-package`: the unpacked \"mono-agent for Chrome\" build this console serves for installing (Settings → Console → Chrome extension). The download is `GET /api/v1/browser/extension-package/download`."
@@ -13031,20 +13039,28 @@
           "type": "number"
         },
         "permissions": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "The API permissions Chrome has granted the extension."
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The API permissions Chrome has granted the extension; `null` when Chrome's permissions API failed to answer."
         },
         "hostAccess": {
           "type": "string",
           "enum": [
             "all",
             "some",
-            "none"
+            "none",
+            "unknown"
           ],
-          "description": "All sites, only some (the user limited site access in Chrome), or none."
+          "description": "All sites, only some (the user limited site access in Chrome), none, or `unknown` when Chrome failed to say."
         }
       },
       "required": [

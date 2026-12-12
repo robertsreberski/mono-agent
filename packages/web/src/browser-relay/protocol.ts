@@ -58,8 +58,11 @@ export const BROWSER_PLATFORMS: readonly BrowserPlatform[] = ["mac", "win", "lin
 export type BrowserExtensionFeature = "focus" | "probe";
 export const BROWSER_EXTENSION_FEATURES: readonly BrowserExtensionFeature[] = ["focus", "probe"];
 
-/** How much of the web the extension may reach, as Chrome reports its granted host access. */
-export type BrowserHostAccess = "all" | "some" | "none";
+/**
+ * How much of the web the extension may reach, as Chrome reports its granted
+ * host access; `unknown` when Chrome's permissions API failed to answer.
+ */
+export type BrowserHostAccess = "all" | "some" | "none" | "unknown";
 
 /** What the extension says about itself in `hello`. */
 export interface BrowserExtensionInfo {
@@ -97,12 +100,12 @@ export type ExtensionFrame =
   }
   /**
    * Answer to `probe` (feature `probe`): the API permissions Chrome has
-   * granted the extension and how much of the web it may reach. Reading them
-   * opens no tab and attaches no debugger.
+   * granted the extension (`null` when Chrome could not say) and how much of
+   * the web it may reach. Reading them opens no tab and attaches no debugger.
    */
   | {
     readonly type: "probe.result"; readonly requestId: string;
-    readonly permissions: readonly string[]; readonly hostAccess: BrowserHostAccess;
+    readonly permissions: readonly string[] | null; readonly hostAccess: BrowserHostAccess;
   };
 
 /** How a handoff ended: the user's answer, its 10-minute limit, or its turn ending first. */
@@ -221,12 +224,16 @@ export function parseExtensionFrame(text: string): ExtensionFrame | undefined {
     }
     case "probe.result": {
       const permissions = frame.permissions;
-      if (!boundedString(frame.requestId, 64) || !Array.isArray(permissions) || permissions.length > 32
-        || !permissions.every((item) => typeof item === "string" && /^[A-Za-z][A-Za-z0-9._-]{0,63}$/u.test(item))
-        || (frame.hostAccess !== "all" && frame.hostAccess !== "some" && frame.hostAccess !== "none")) {
+      if (!boundedString(frame.requestId, 64)
+        || (permissions !== null && (!Array.isArray(permissions) || permissions.length > 32
+          || !permissions.every((item) => typeof item === "string" && /^[A-Za-z][A-Za-z0-9._-]{0,63}$/u.test(item))))
+        || (frame.hostAccess !== "all" && frame.hostAccess !== "some" && frame.hostAccess !== "none" && frame.hostAccess !== "unknown")) {
         throw new BrowserProtocolError("invalid_frame", "Invalid probe.result.");
       }
-      return { type: "probe.result", requestId: frame.requestId as string, permissions: [...permissions as string[]], hostAccess: frame.hostAccess };
+      return {
+        type: "probe.result", requestId: frame.requestId as string,
+        permissions: permissions === null ? null : [...permissions as string[]], hostAccess: frame.hostAccess,
+      };
     }
     default:
       return undefined;

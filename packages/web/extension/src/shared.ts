@@ -6,6 +6,8 @@
 
 export type { BrowserGroupColor, CdpMessage, ExtensionFrame, RelayFrame } from "../../src/browser-relay/protocol.js";
 import { BROWSER_EXTENSION_DEFAULT_CONSOLE_URL, type BrowserGroupColor } from "../../src/browser-relay/protocol.js";
+/** The optional abilities this build announces in `hello`; the console compares a connected copy against them. */
+export { BROWSER_EXTENSION_FEATURES } from "../../src/browser-relay/protocol.js";
 
 export const RELAY_PROTOCOL = 1;
 export const EXTENSION_SOCKET_PATH = "/api/v1/browser/extension";
