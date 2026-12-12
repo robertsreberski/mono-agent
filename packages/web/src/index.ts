@@ -123,6 +123,8 @@ export type {
   WebEvent,
   WebEventType,
   WebEventPayloadMap,
+  WebBrowserGroupStatus,
+  WebBrowserStatus,
   WebTypedEvent,
   WebLiveInputReceipt,
   WebSubmissionReceipt,

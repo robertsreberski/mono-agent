@@ -92,6 +92,7 @@ import {
   type WebEvent,
   type WebEventType,
   type WebEventPayloadMap,
+  type WebBrowserStatus,
   type WebLiveInputReceipt,
   type WebSubmissionReceipt,
   type WebMessage,
@@ -986,6 +987,29 @@ export class WebService {
       || ((scope.agentLogo === true || scope.datedSnippets === true || scope.readConversation === true) && !this.store.isOwnerConsoleTurn(scope.threadId, scope.turnId))) {
       throw new WebConsoleError("console_tool_revoked", scope.datedSnippets === true || scope.readConversation === true ? "console_tool_revoked" : "The originating turn is no longer writable.", 403);
     }
+  }
+
+  /**
+   * Shared Chrome follows console-tool eligibility: a live, non-trigger web
+   * turn of an unarchived conversation. Cron and webhook threads never get it.
+   */
+  assertSharedBrowserTurn(scope: { readonly sourceId: string; readonly threadId: string; readonly turnId: string }): void {
+    this.assertConsoleToolTurn({ sourceId: scope.sourceId, threadId: scope.threadId, turnId: scope.turnId });
+  }
+
+  /** The tab group a conversation drives in shared Chrome: `mono · <title>`, in its project's colour when it has one. */
+  sharedBrowserGroup(threadId: string): { readonly title: string; readonly color?: "grey" | "blue" | "purple" | "yellow" | "pink" } {
+    const thread = this.store.getThread(threadId);
+    const name = (thread?.title ?? "").trim() || "Conversation";
+    const title = `mono · ${name.length > 24 ? `${name.slice(0, 23)}…` : name}`;
+    const project = thread?.projectId === null || thread?.projectId === undefined ? undefined : this.store.getProject(thread.projectId);
+    const color = project?.color === "blue" ? "blue" : project?.color === "purple" ? "purple" : project?.color === "amber" ? "yellow"
+      : project?.color === "rose" ? "pink" : project?.color === "default" ? "grey" : undefined;
+    return color === undefined ? { title } : { title, color };
+  }
+
+  emitBrowserChanged(status: WebBrowserStatus): void {
+    this.emit("browser.changed", undefined, status);
   }
 
   /**

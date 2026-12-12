@@ -1260,7 +1260,26 @@ export type WebEventType =
   | "message.delta"
   | "turn.changed"
   | "attachment.changed"
-  | "push.pending";
+  | "push.pending"
+  | "browser.changed";
+
+/** One console conversation's tab group in shared Chrome, as the browser relay sees it. */
+export interface WebBrowserGroupStatus {
+  readonly threadId: string;
+  readonly tabCount: number;
+  /** Tabs the user shared into the group rather than ones an agent opened. */
+  readonly sharedTabCount: number;
+  readonly agentConnected: boolean;
+  /** `user` while the user has taken over a tab (agent input paused), `agent` during recent agent input. */
+  readonly driver: "agent" | "user" | "idle";
+}
+
+/** Shared Chrome ("mono-agent for Chrome") as seen by the console's browser relay. */
+export interface WebBrowserStatus {
+  readonly connected: boolean;
+  readonly extension: { readonly version: string; readonly protocol: number; readonly connectedAt: string } | null;
+  readonly groups: readonly WebBrowserGroupStatus[];
+}
 
 /**
  * The payload of every `thread.changed`/`threads.changed` that names a
@@ -1388,6 +1407,7 @@ export interface WebEventPayloadMap {
   readonly "turn.changed": { readonly turn: WebRunState };
   readonly "attachment.changed": { readonly attachment: WebAttachment } | { readonly attachmentId: string; readonly removed: true };
   readonly "push.pending": { readonly eventId: string; readonly threadId: string; readonly ackToken: string };
+  readonly "browser.changed": WebBrowserStatus;
 }
 
 /** Discriminated wire envelope. The legacy, permissive WebEvent remains unchanged. */

@@ -50,6 +50,17 @@
       "queryType": "ApiBootstrapQuery"
     },
     {
+      "method": "GET",
+      "path": "/api/v1/browser/status",
+      "requestType": "NoBody",
+      "responseType": "ApiBrowserStatus",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host"
+    },
+    {
       "method": "PATCH",
       "path": "/api/v1/agents/:id",
       "requestType": "ApiPatchAgent",

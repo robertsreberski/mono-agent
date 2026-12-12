@@ -4926,6 +4926,34 @@
       "frame": "id: event-12\nevent: console.appearance.changed\ndata: {\"id\":\"event-12\",\"version\":1,\"type\":\"console.appearance.changed\",\"at\":\"2030-01-02T12:00:00.000Z\"}\n\n"
     },
     {
+      "name": "event-browser.changed",
+      "type": "ApiEvent",
+      "value": {
+        "id": "event-13",
+        "version": 1,
+        "type": "browser.changed",
+        "at": "2030-01-02T12:00:00.000Z",
+        "payload": {
+          "connected": true,
+          "extension": {
+            "version": "0.1.0",
+            "protocol": 1,
+            "connectedAt": "2030-01-02T12:00:00.000Z"
+          },
+          "groups": [
+            {
+              "threadId": "thread-example",
+              "tabCount": 2,
+              "sharedTabCount": 1,
+              "agentConnected": true,
+              "driver": "agent"
+            }
+          ]
+        }
+      },
+      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\"},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}]}}\n\n"
+    },
+    {
       "name": "event-agent-pin",
       "type": "ApiEvent",
       "value": {
@@ -4984,6 +5012,36 @@
         }
       },
       "frame": "id: event-upload-remove\nevent: attachment.changed\ndata: {\"id\":\"event-upload-remove\",\"version\":1,\"type\":\"attachment.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"attachmentId\":\"upload-example\",\"removed\":true}}\n\n"
+    },
+    {
+      "name": "browser-status",
+      "type": "ApiBrowserStatus",
+      "value": {
+        "connected": true,
+        "extension": {
+          "version": "0.1.0",
+          "protocol": 1,
+          "connectedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "groups": [
+          {
+            "threadId": "thread-example",
+            "tabCount": 2,
+            "sharedTabCount": 1,
+            "agentConnected": true,
+            "driver": "agent"
+          }
+        ]
+      }
+    },
+    {
+      "name": "browser-status-disconnected",
+      "type": "ApiBrowserStatus",
+      "value": {
+        "connected": false,
+        "extension": null,
+        "groups": []
+      }
     },
     {
       "name": "compaction",

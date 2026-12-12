@@ -33,6 +33,8 @@ import { readAgentLogoBody } from "./agent-logo.js";
 import { resolveWebErrorResponse, WebConsoleError } from "./errors.js";
 import { collectKnownWebSecrets, createSecretSafeWebLogger, redactWebErrorMessage } from "./log-redaction.js";
 import type { WebService, WebServiceLogger } from "./service.js";
+import type { BrowserRelay } from "./browser-relay/relay.js";
+import { createAgentUpgradeHandler } from "./browser-relay/upgrade.js";
 
 const INGRESS_SCHEMA = 1;
 const INGRESS_HOST = "127.0.0.1";
@@ -60,6 +62,7 @@ export async function startWebNotificationIngress(
   service: WebService,
   logger?: WebServiceLogger,
   env?: NodeJS.ProcessEnv | Readonly<Record<string, string | undefined>>,
+  options: { readonly browserRelay?: BrowserRelay } = {},
 ): Promise<WebNotificationIngressHandle> {
   const knownSecrets = collectKnownWebSecrets(env ?? process.env);
   const safeLogger = createSecretSafeWebLogger(logger, knownSecrets);
@@ -222,6 +225,54 @@ export async function startWebNotificationIngress(
     res.json({ revoked: true });
   });
 
+  // Shared Chrome: owner discovery mints a capability for one live web turn;
+  // the agent's CDP client then connects to its own WebSocket path below.
+  const browserRelay = options.browserRelay;
+  app.post("/internal/v1/browser/turns", ownerOnly, express.json({ limit: 16 * 1024, strict: true }), (req, res, next) => {
+    try {
+      if (browserRelay === undefined) throw new WebConsoleError("shared_browser_unavailable", "Shared Chrome is not available in this console.", 404);
+      const body = asRecord(req.body);
+      if (body === undefined || Object.keys(body).some((key) => !["sourceId", "threadId", "turnId"].includes(key))
+        || [body.sourceId, body.threadId, body.turnId].some((item) => typeof item !== "string" || item.length === 0 || item.length > 128)) {
+        throw new WebConsoleError("invalid_shared_browser", "Invalid turn scope.", 400);
+      }
+      const result = browserRelay.mint({ sourceId: body.sourceId as string, threadId: body.threadId as string, turnId: body.turnId as string });
+      if (result.status === "unavailable") {
+        res.json(result);
+        return;
+      }
+      const bound = server.address();
+      if (bound === null || typeof bound === "string") throw new WebConsoleError("shared_browser_unavailable", "The ingress has no address.", 503);
+      res.json({
+        status: "connected",
+        endpoint: `ws://${INGRESS_HOST}:${String(bound.port)}/internal/v1/browser/${result.capability}/cdp`,
+        capability: result.capability,
+        group: result.group,
+      });
+    } catch (error) { next(error); }
+  });
+
+  // Like console tools, the capability authorizes its own revocation.
+  app.post("/internal/v1/browser/revoke", (req, res) => {
+    if (!localOnly(req, res)) return;
+    const presented = readAuthorizationBearer(req.header("authorization"));
+    if (presented !== undefined && !bearerTokensEqual(presented, token)) browserRelay?.revoke(presented);
+    res.json({ revoked: true });
+  });
+
+  const agentUpgrade = browserRelay === undefined ? undefined : createAgentUpgradeHandler(browserRelay, () => {
+    const bound = server.address();
+    return stopPromise !== undefined || bound === null || typeof bound === "string" ? undefined : bound.port;
+  });
+  if (agentUpgrade !== undefined) {
+    server.on("upgrade", (req, socket, head) => {
+      if (!agentUpgrade.handle(req, socket, head as Buffer)) {
+        socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        socket.destroy();
+      }
+    });
+  }
+
   // One-way mirror of what an owning agent process observed on a channel.
   app.post("/internal/v1/external-conversations", ownerOnly, express.json({ limit: 256 * 1024, strict: true }), (req, res, next) => {
     try {
@@ -355,6 +406,9 @@ export async function startWebNotificationIngress(
       stopPromise ??= (async () => {
         try {
           capabilities.clear();
+          // Upgraded sockets keep the server open; agents reconnect elsewhere or fail explicitly.
+          browserRelay?.closeAgents();
+          agentUpgrade?.close();
           await close(server);
           await Promise.allSettled([...active]);
         } finally {

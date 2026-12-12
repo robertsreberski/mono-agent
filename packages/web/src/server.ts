@@ -83,6 +83,8 @@ import {
   mcpAppProxyContentSecurityPolicy,
 } from "./mcp-app-proxy.js";
 import { browserExtensionOrigins, resolveBrowserExtensionIds } from "./browser-extension.js";
+import { BrowserRelay } from "./browser-relay/relay.js";
+import { createExtensionUpgradeHandler } from "./browser-relay/upgrade.js";
 import {
   startWebNotificationIngress,
   type WebNotificationIngressHandle,
@@ -92,6 +94,7 @@ import { WebService, type CreateWebServiceOptions, type WebServiceLogger, type W
 export const DEFAULT_WEB_HOST = "0.0.0.0";
 export const DEFAULT_WEB_PORT = 5050;
 const HEARTBEAT_INTERVAL_MS = 15_000;
+const BROWSER_RELAY_SWEEP_MS = 2_000;
 const MAX_SSE_CLIENTS = 64;
 const MAX_SSE_QUEUED_FRAMES = 256;
 const MAX_SSE_QUEUED_BYTES = 1024 * 1024;
@@ -255,6 +258,26 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   const extensionOrigins = browserExtensionOrigins(extensionIds);
   const mcpAppProxyPolicy = mcpAppProxyContentSecurityPolicy(extensionOrigins);
   const service = await WebService.create({ ...options, ...(options.logger === undefined ? {} : { logger }) });
+  // Shared Chrome: the extension connects to this server, agents to the
+  // loopback ingress with a capability bound to one live web turn.
+  const browserRelay = new BrowserRelay({
+    assertTurn: (scope) => service.assertSharedBrowserTurn(scope),
+    group: (threadId) => service.sharedBrowserGroup(threadId),
+    onStatus: (status) => service.emitBrowserChanged(status),
+  });
+  const unsubscribeBrowserRelay = service.subscribe((event) => {
+    if (event.threadId !== undefined && (event.type === "turn.changed" || event.type === "thread.changed")) browserRelay.revalidate(event.threadId);
+  });
+  // The events above revoke promptly; the sweep catches a turn that ended without one.
+  const browserRelaySweep = setInterval(() => browserRelay.revalidate(), BROWSER_RELAY_SWEEP_MS);
+  browserRelaySweep.unref();
+  const extensionUpgrade = createExtensionUpgradeHandler(browserRelay, extensionOrigins);
+  const stopBrowserRelay = (): void => {
+    clearInterval(browserRelaySweep);
+    unsubscribeBrowserRelay();
+    browserRelay.stop();
+    extensionUpgrade.close();
+  };
   let stored: ReturnType<typeof selectStartupAppearance>;
   let iconVersion: string;
   const consoleIdentity = (): WebConsoleIdentity => ({
@@ -272,6 +295,11 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     next();
   });
   const server = createServer(app);
+  server.on("upgrade", (req, socket, head: Buffer) => {
+    if (extensionUpgrade.handle(req, socket, head)) return;
+    socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    socket.destroy();
+  });
   server.headersTimeout = 15_000;
   server.requestTimeout = 5 * 60_000;
   server.keepAliveTimeout = 5_000;
@@ -400,6 +428,10 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       version: WEB_API_VERSION,
       push: service.webPushDegraded() ? "degraded" : "ok",
     });
+  });
+
+  app.get("/api/v1/browser/status", (_req, res) => {
+    res.status(200).json(browserRelay.status());
   });
 
   app.get("/api/v1/bootstrap", (req, res, next) => {
@@ -1669,6 +1701,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         ingressFailure = error;
       }
       for (const closeStream of [...activeStreams]) closeStream();
+      stopBrowserRelay();
       try {
         await closeServerBounded(server, 500);
         await Promise.allSettled([...activeOperations]);
@@ -1694,7 +1727,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     });
     // A competing listener must not consume this one-shot launch request.
     if (JSON.stringify(previous) !== JSON.stringify(stored)) service.store.writeConsoleAppearance(stored);
-    notificationIngress = await startWebNotificationIngress(service, logger, options.env ?? process.env);
+    notificationIngress = await startWebNotificationIngress(service, logger, options.env ?? process.env, { browserRelay });
     const url = `http://${hostForUrl(host)}:${address.port}/`;
     return {
       url,
@@ -1707,6 +1740,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     };
   } catch (error) {
     await notificationIngress?.stop().catch(() => undefined);
+    stopBrowserRelay();
     if (server.listening) await closeServerBounded(server, 500).catch(() => undefined);
     await service.stop();
     throw error;

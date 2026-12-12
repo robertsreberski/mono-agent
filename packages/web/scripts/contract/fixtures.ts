@@ -86,6 +86,8 @@ const payloads = {
   "message.delta": delta, "turn.changed": { turn: thread.runState }, "attachment.changed": { attachment },
   "push.pending": { eventId: "push-example", threadId: thread.id, ackToken: "fictional-ack-token" },
   "console.appearance.changed": undefined,
+  "browser.changed": { connected: true, extension: { version: "0.1.0", protocol: 1, connectedAt: at },
+    groups: [{ threadId: thread.id, tabCount: 2, sharedTabCount: 1, agentConnected: true, driver: "agent" }] },
 } satisfies W.WebEventPayloadMap;
 
 const hostUpdateStatus = {
@@ -316,12 +318,14 @@ export const FIXTURES = [
   fixture("cron-overview", "ApiCronOverview", { generatedAt: at, actionsEnabled: true, jobs: [{ jobId: "cron-example", conversationId: "cron-conversation-example", threadId: "cron-thread-example",
     expression: "0 9 * * 1", timezone: "UTC", configured: true, declaredEnabled: true, effectiveEnabled: true, health: "healthy" }] }),
   ...Object.entries(payloads).map(([type, payload], index) => ({ name: `event-${type}`, type: "ApiEvent" as const,
-    value: { id: `event-${index}`, version: 1, type, at, ...(type === "ready" || type === "agents.changed" || type === "console.appearance.changed" ? {} : { threadId: thread.id }),
+    value: { id: `event-${index}`, version: 1, type, at, ...(type === "ready" || type === "agents.changed" || type === "console.appearance.changed" || type === "browser.changed" ? {} : { threadId: thread.id }),
       ...(payload === undefined ? {} : { payload }) } })),
   fixture("event-agent-pin", "ApiEvent", { id: "event-pin", version: 1, type: "agents.changed", at, payload: { sourceId: thread.sourceId, pinned: true } }),
   fixture("event-tag-removed", "ApiEvent", { id: "event-tag-remove", version: 1, type: "tags.changed", at, payload: { tagId: tag.id, removed: true } }),
   fixture("event-project-removed", "ApiEvent", { id: "event-project-remove", version: 1, type: "projects.changed", at, payload: { projectId: project.id, removed: true } }),
   fixture("event-attachment-removed", "ApiEvent", { id: "event-upload-remove", version: 1, type: "attachment.changed", at, payload: { attachmentId: attachment.id, removed: true } }),
+  fixture("browser-status", "ApiBrowserStatus", payloads["browser.changed"]),
+  fixture("browser-status-disconnected", "ApiBrowserStatus", { connected: false, extension: null, groups: [] }),
   fixture("compaction", "ApiCompaction", { status: "skipped", operationId: "compaction-example", trigger: "manual", reason: "nothing_to_compact" }),
   fixture("event-threads-invalidation", "ApiEvent", { id: "event-invalidate", version: 1, type: "threads.changed", at }),
   fixture("event-thread-removed", "ApiEvent", { id: "event-remove", version: 1, type: "thread.changed", at, threadId: thread.id, payload: { threadId: thread.id, removed: true } }),

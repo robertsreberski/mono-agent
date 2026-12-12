@@ -32,6 +32,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("GET", "/mcp-app-proxy", "NoBody", "Html", [200], "host", { responseContentType: "text/html" }),
   route("POST", "/threads/:id/transcriptions", "Binary", "ApiTranscription", [200], "exact", { requiresOriginHeader: true }),
   route("GET", "/bootstrap", "NoBody", "ApiBootstrap", [200], "host", { queryType: "ApiBootstrapQuery" }),
+  route("GET", "/browser/status", "NoBody", "ApiBrowserStatus"),
   route("PATCH", "/agents/:id", "ApiPatchAgent", "ApiAgent"),
   route("PUT", "/agents/:id/logo", "Binary", "ApiAgent", [200], "exact"),
   route("DELETE", "/agents/:id/logo", "NoBody", "ApiAgent", [200], "exact"),
