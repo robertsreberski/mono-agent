@@ -77,7 +77,9 @@ const PICK_SCRIPT = `async ({ consoleOrigin }) => {
   g.fillStyle = "#2f6f4f"; g.beginPath(); g.roundRect(12, 10, 156, 36, 8); g.fill();
   g.fillStyle = "#ffffff"; g.font = "600 16px sans-serif"; g.fillText("Save changes", 40, 33);
   const screenshot = await canvas.convertToBlob({ type: "image/png" });
+  const { threadId, sourceId } = window.__fromConsole.findLast((message) => message.type === "mono-agent/context");
   window.__postToConsole({
+    target: { threadId, sourceId },
     type: "mono-agent/pick", version: 1, id: "pick-1",
     page: { url: "http://localhost:5173/settings/profile", title: "Profile settings — Example app" },
     element: { selector: "form#profile > button[type=submit]", text: "Save changes",
@@ -148,6 +150,8 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
   const browser = await chromium.launchPersistentContext(join(root, "profile"), {
     channel: "chromium", headless: true, viewport: { width: 400, height: 800 }, deviceScaleFactor: 1,
     colorScheme: "light", reducedMotion: "reduce",
+    // A Chromium build other than the one this Playwright pins (as chrome-extension-browser-command.ts), when only that one is installed.
+    ...(process.env.CHROME_EXTENSION_E2E_CHROMIUM === undefined ? {} : { executablePath: process.env.CHROME_EXTENSION_E2E_CHROMIUM }),
     args: [`--disable-extensions-except=${pinnedDir},${devDir}`, `--load-extension=${pinnedDir},${devDir}`],
   });
   const plain = await chromium.launch();

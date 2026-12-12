@@ -1,6 +1,6 @@
 import type { BrowserExtensionFeature } from "../../src/browser-relay/protocol.js";
 import {
-  extensionSocketUrl, PING_INTERVAL_MS, RELAY_PROTOCOL,
+  BROWSER_EXTENSION_FEATURES, extensionSocketUrl, PING_INTERVAL_MS, RELAY_PROTOCOL,
   type ConnectionState, type ExtensionFrame, type RelayFrame,
 } from "./shared.js";
 
@@ -18,8 +18,8 @@ export interface RelayConnectionOptions {
   /** Optional abilities announced in `hello` (protocol 1 stays additive). */
   readonly features?: readonly string[];
   readonly onFrame: (frame: RelayFrame) => void;
-  /** The relay answered `hello` with `welcome`. */
-  readonly onWelcome: () => void;
+  /** The relay answered `hello` with `welcome`, naming the optional relay features it has. */
+  readonly onWelcome: (features: readonly string[]) => void;
   /** The socket closed (after a welcome or not). */
   readonly onLost: () => void;
   readonly onState: (state: ConnectionState) => void;
@@ -50,7 +50,7 @@ export class RelayConnection {
     let os: string | undefined;
     try { os = await this.options.platform?.(); } catch { os = undefined; }
     const platform = os === "mac" || os === "win" || os === "linux" || os === "cros" ? os : undefined;
-    const features = (this.options.features ?? []).filter((feature): feature is BrowserExtensionFeature => feature === "focus" || feature === "probe");
+    const features = (this.options.features ?? []).filter((feature): feature is BrowserExtensionFeature => BROWSER_EXTENSION_FEATURES.includes(feature as BrowserExtensionFeature));
     return { version: this.options.version, ...(platform === undefined ? {} : { platform }), ...(this.options.features === undefined ? {} : { features }) };
   }
 
@@ -95,7 +95,8 @@ export class RelayConnection {
         this.attempt = 0;
         this.setState({ consoleUrl, status: "connected", detail: null });
         this.startPings(socket);
-        this.options.onWelcome();
+        const features = Array.isArray(frame.features) ? frame.features.filter((feature): feature is "share" => feature === "share") : [];
+        this.options.onWelcome(features);
         return;
       }
       if (frame.type === "pong") return;

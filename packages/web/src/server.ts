@@ -266,6 +266,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   // loopback ingress with a capability bound to one live web turn.
   const browserRelay = new BrowserRelay({
     assertTurn: (scope) => service.assertSharedBrowserTurn(scope),
+    assertShare: (threadId, sourceId) => service.assertSharedBrowserShare(threadId, sourceId),
     group: (threadId) => service.sharedBrowserGroup(threadId),
     onStatus: (status) => service.emitBrowserChanged(status),
   });

@@ -4,7 +4,7 @@ import type { WebBrowserStatus, WebBrowserTestResult } from "../contracts.js";
 import { WebConsoleError } from "../errors.js";
 import { ConversationSession, type AgentHandle, type AgentLink, type SharedBrowserTab } from "./conversation-session.js";
 import {
-  BROWSER_RELAY_PROTOCOL,
+  BROWSER_RELAY_FEATURES, BROWSER_RELAY_PROTOCOL,
   type BrowserExtensionInfo, type BrowserGroupColor, type BrowserHandoffOutcome, type ExtensionFrame, type RelayFrame,
 } from "./protocol.js";
 
@@ -41,6 +41,12 @@ export interface ExtensionHandle {
 export interface BrowserRelayOptions {
   /** Throws while the turn is not a live, eligible web turn. */
   readonly assertTurn: (scope: BrowserTurnScope) => void;
+  /**
+   * Throws unless the user may share a tab with this conversation from the
+   * side panel: an existing, unarchived, ordinary web conversation of exactly
+   * this agent (`sourceId`), named by its own id.
+   */
+  readonly assertShare: (threadId: string, sourceId: string) => void;
   readonly group: (threadId: string) => { readonly title: string; readonly color?: BrowserGroupColor };
   readonly onStatus: (status: WebBrowserStatus) => void;
   readonly now?: () => number;
@@ -101,6 +107,10 @@ const MAX_HANDOFF_REASON = 500;
 const MAX_CAPABILITIES = 256;
 const MAX_SESSIONS = 64;
 const MAX_ENDED_NOTICES = 256;
+/** Side-panel shares waiting for their session to open, per extension connection. */
+const MAX_SHARE_PREPARES = 16;
+/** How long a side-panel share waits for the conversation's session to open. */
+export const BROWSER_SHARE_OPEN_TIMEOUT_MS = 10_000;
 /** Bounds on the user's on-demand screenshot of one tab. */
 export const BROWSER_CAPTURE_TIMEOUT_MS = 8_000;
 export const BROWSER_CAPTURE_MIN_INTERVAL_MS = 2_000;
@@ -144,7 +154,7 @@ export class BrowserRelay {
   private stopped = false;
   private seen = false;
   /** Archived or deleted conversations the extension has not heard about yet (D2). */
-  private readonly endedUnsent = new Map<string, "archived" | "deleted">();
+  private readonly endedUnsent = new Map<string, { reason: "archived" | "deleted"; resumed: boolean }>();
   /** Conversations already reported ended, so repeated thread events send nothing. */
   private readonly endedSent = new Set<string>();
 
@@ -176,21 +186,58 @@ export class BrowserRelay {
       for (const session of this.sessions.values()) session.extensionLost();
       previous.link.close(BROWSER_CLOSE_REPLACED, "Replaced by a newer mono-agent for Chrome connection.");
     }
-    link.send({ type: "welcome", protocol: BROWSER_RELAY_PROTOCOL, heartbeatMs: 20_000 });
+    link.send({ type: "welcome", protocol: BROWSER_RELAY_PROTOCOL, heartbeatMs: 20_000, features: [...BROWSER_RELAY_FEATURES] });
     const port = { send: (frame: RelayFrame) => { if (this.extension === current) link.send(frame); } };
+    // Retire the old group before any pending agent can reopen this thread,
+    // even if the user already restored it while Chrome was away.
+    for (const [threadId, notice] of this.endedUnsent) {
+      port.send({ type: "session.ended", session: threadId, reason: notice.reason });
+      if (!notice.resumed) this.endedSent.add(threadId);
+    }
+    this.endedUnsent.clear();
     for (const session of this.sessions.values()) session.attachExtension(port);
     // A restarted service worker restores the banners of requests still waiting.
     for (const handoff of this.handoffs.values()) port.send(handoffFrame(handoff));
-    for (const [threadId, reason] of this.endedUnsent) {
-      port.send({ type: "session.ended", session: threadId, reason });
-      this.endedSent.add(threadId);
-    }
-    this.endedUnsent.clear();
     this.changed();
     let closed = false;
+    let preparing = 0;
     return {
       receive: (frame) => {
         if (closed || this.extension !== current) return;
+        if (frame.type === "share.prepare") {
+          const answer = (ok: boolean, code?: "thread_unavailable" | "open_failed" | "busy"): void => {
+            if (this.extension !== current) return;
+            port.send({ type: "share.ready", session: frame.session, requestId: frame.requestId, ok, ...(code === undefined ? {} : { error: { code } }) });
+          };
+          if (preparing >= MAX_SHARE_PREPARES) {
+            answer(false, "busy");
+            return;
+          }
+          try {
+            this.options.assertShare(frame.session, frame.sourceId);
+          } catch {
+            answer(false, "thread_unavailable");
+            return;
+          }
+          preparing += 1;
+          const session = this.sessionFor(frame.session);
+          const epoch = session.epoch;
+          void session.ensureOpen(BROWSER_SHARE_OPEN_TIMEOUT_MS).then(
+            () => {
+              if (this.extension !== current) return;
+              try {
+                this.options.assertShare(frame.session, frame.sourceId);
+              } catch {
+                answer(false, "thread_unavailable");
+                return;
+              }
+              if (this.sessions.get(frame.session) !== session || session.epoch !== epoch || !session.isOpen) answer(false, "open_failed");
+              else answer(true);
+            },
+            () => answer(false, "open_failed"),
+          ).finally(() => { preparing -= 1; });
+          return;
+        }
         if (frame.type === "ping") {
           link.send({ type: "pong" });
           return;
@@ -281,9 +328,10 @@ export class BrowserRelay {
   threadEnded(threadId: string, reason: "archived" | "deleted"): void {
     this.revalidate(threadId);
     if (this.endedSent.has(threadId)) return;
+    this.sessions.get(threadId)?.threadEnded();
     const extension = this.extension;
     if (extension === undefined) {
-      this.endedUnsent.set(threadId, reason);
+      this.endedUnsent.set(threadId, { reason, resumed: false });
       while (this.endedUnsent.size > MAX_ENDED_NOTICES) this.endedUnsent.delete(this.endedUnsent.keys().next().value!);
       return;
     }
@@ -295,7 +343,8 @@ export class BrowserRelay {
   /** The conversation is live again (restored from the archive). */
   threadResumed(threadId: string): void {
     this.endedSent.delete(threadId);
-    this.endedUnsent.delete(threadId);
+    const notice = this.endedUnsent.get(threadId);
+    if (notice !== undefined) notice.resumed = true;
   }
 
   /** Whether an upgrade presenting this capability may proceed; a stale one is revoked on the spot. */

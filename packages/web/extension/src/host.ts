@@ -1,10 +1,12 @@
+import { parsePickDetails, redactText, redactUrl } from "../../src/browser-pick.js";
 import { RelayConnection } from "./connection.js";
 import { cropBox } from "./pick-dom.js";
 import {
   AGENT_ACTIVE_MS, BROWSER_EXTENSION_FEATURES, DEBUGGER_IDLE_MS, DEFAULT_CONSOLE_URL, firstFreeColor, isGroupColor,
-  normalizeConsoleUrl, STORAGE_CONSOLE_URL,
+  normalizeConsoleUrl, restrictedPage, STORAGE_CONSOLE_URL,
   type BrowserGroupColor, type CdpMessage, type ConnectionState, type ContentHello, type ContentToWorker,
-  type OverlayState, type PanelPick, type PanelToWorker, type PickState, type RelayFrame, type WorkerToContent, type WorkerToPanel,
+  type OverlayState, type PanelContext, type PanelPick, type PanelTab, type PanelTabGroup, type PanelTarget, type PanelToWorker,
+  type PickState, type PickTarget, type RelayFrame, type ShareErrorCode, type WorkerToContent, type WorkerToPanel,
 } from "./shared.js";
 import { TakeoverTracker } from "./takeover.js";
 
@@ -72,6 +74,47 @@ interface TabRecord {
   readonly children: Set<string>;
 }
 
+/** One side panel connection, bound to the Chrome window it shows (D3 of the share/pick plan). */
+interface PanelBinding {
+  readonly id: number;
+  readonly port: chrome.runtime.Port;
+  /** The window the panel belongs to, once `panel.hello` was checked. */
+  windowId: number | null;
+  /** The panel document's own tab, when the panel page is open as a tab (diagnostics and tests). */
+  ownTabId: number | null;
+  /** The conversation the panel's console shows now. */
+  context: PanelContext | null;
+  toggle: boolean;
+  closed: boolean;
+  targetTimer: ReturnType<typeof setTimeout> | undefined;
+}
+
+/** How long a side-panel share waits for the console to open the conversation's session. */
+const SHARE_PREPARE_TIMEOUT_MS = 12_000;
+/** Lets Chrome deliver tab events that happened during a capture before the capture is trusted. */
+const CAPTURE_SETTLE_MS = 30;
+/** Chrome's `captureVisibleTab` quota is two calls a second. */
+const CAPTURE_QUOTA_WAIT_MS = 1_100;
+
+const SHARE_MESSAGES: Readonly<Record<ShareErrorCode, string>> = {
+  not_connected: "Not connected to the console.",
+  console_outdated: "This console cannot share tabs from the side panel yet. Update it, or drag the tab into the conversation's group.",
+  context_changed: "The conversation in the panel changed. Check it and try again.",
+  no_conversation: "Open a conversation in the panel first.",
+  target_changed: "The tab changed. Check it and try again.",
+  restricted_page: "Chrome does not let mono-agent use this page.",
+  in_other_conversation: "This tab is shared with another conversation. Stop sharing it there first.",
+  in_user_group: "This tab is in one of your tab groups. Drag it out of the group first.",
+  group_in_other_window: "This conversation's tabs are in another window. Drag the tab into that group instead.",
+  thread_unavailable: "This conversation cannot use Chrome.",
+  open_failed: "The console could not open this conversation's tab group.",
+  busy: "The console is busy. Try again in a moment.",
+  timeout: "The console did not answer in time.",
+  group_edit_failed: "Check the tab group. If needed, drag the tab out and try again.",
+  not_shared: "This tab is no longer shared with that conversation.",
+  panel_replaced: "Another mono-agent panel took over this window.",
+};
+
 interface HandoffRecord {
   readonly handoffId: string;
   readonly thread: string;
@@ -98,11 +141,24 @@ export class ExtensionHost {
   private readonly activity = new Map<number, { until: number; cursor: { x: number; y: number } | null }>();
   /** Tabs this worker is creating for an agent, before their group event arrives. */
   private readonly creating = new Set<number>();
+  /** A panel edit is not consent until confirmed. A failed rollback is not a user drag. */
+  private readonly unconfirmed = new Map<number, number>();
   /** When recent tabs were created, to tell an agent's popup from a tab the user drags in. */
   private readonly opened = new Map<number, number>();
   private readonly takeover: TakeoverTracker;
-  private readonly panels = new Set<chrome.runtime.Port>();
-  private pickToggle = false;
+  /** Every connected panel, and the one panel each window delivers to. */
+  private readonly panels = new Set<PanelBinding>();
+  private readonly windowPanels = new Map<number, PanelBinding>();
+  private nextPanelId = 1;
+  /** The relay answers `share.prepare` (its `welcome` named the feature). */
+  private relayShare = false;
+  private relayGeneration = 0;
+  private readonly shareWaits = new Map<string, (outcome: "ok" | ShareErrorCode) => void>();
+  private shareSequence = 0;
+  /** Bumped on every load or navigation of a tab, and on every tab switch in a window: a request or capture across one is refused. */
+  private readonly navEpochs = new Map<number, number>();
+  private readonly activeEpochs = new Map<number, number>();
+  private epochCounter = 0;
   private groupQueue: Promise<unknown> = Promise.resolve();
   private readonly debuggerIdleMs: number;
 
@@ -123,9 +179,18 @@ export class ExtensionHost {
       platform: async () => typeof chrome.runtime.getPlatformInfo === "function" ? (await chrome.runtime.getPlatformInfo()).os : undefined,
       features: [...BROWSER_EXTENSION_FEATURES],
       onFrame: (frame) => void this.ready.then(() => this.onFrame(frame)),
-      onWelcome: () => void this.ready.then(() => this.onWelcome()),
-      onLost: () => void this.ready.then(() => this.onLost()),
-      onState: (state) => this.broadcastPanels({ type: "worker.connection", connection: state }),
+      onWelcome: (features) => {
+        this.relayShare = features.includes("share");
+        void this.ready.then(() => this.onWelcome());
+      },
+      onLost: () => {
+        this.relayShare = false;
+        void this.ready.then(() => this.onLost());
+      },
+      onState: (state) => {
+        this.broadcastPanels({ type: "worker.connection", connection: state });
+        this.scheduleTarget();
+      },
       ...(options.WebSocketImpl === undefined ? {} : { WebSocketImpl: options.WebSocketImpl }),
     });
     this.ready = this.restore();
@@ -145,7 +210,7 @@ export class ExtensionHost {
   private async restore(): Promise<void> {
     const local = await chrome.storage.local.get(STORAGE_SESSIONS);
     const session = await chrome.storage.session.get([STORAGE_TABS, STORAGE_HANDOFFS]);
-    const storedSessions = (local[STORAGE_SESSIONS] ?? {}) as Record<string, Partial<SessionRecord>>;
+    const storedSessions = (local[STORAGE_SESSIONS] ?? {}) as Record<string, Partial<SessionRecord> & { unconfirmed?: number[] }>;
     const storedTabs = (session[STORAGE_TABS] ?? {}) as Record<string, { thread?: unknown; origin?: unknown }>;
     const storedHandoffs = (session[STORAGE_HANDOFFS] ?? {}) as Record<string, HandoffRecord>;
     // A previous worker's debuggers have no owner now.
@@ -162,24 +227,27 @@ export class ExtensionHost {
         color: isGroupColor(stored.color) ? stored.color : null,
         groupId: null, autoAttach: false,
       };
-      let group = typeof stored.groupId === "number" ? groups.find((item) => item.id === stored.groupId) : undefined;
-      let restoredAfterRestart = false;
-      if (group === undefined) {
-        // Group ids change when Chrome restarts and restores its groups: re-associate by exact title.
-        const matches = groups.filter((item) => item.title === record.title && !claimed.has(item.id));
-        if (matches.length === 1) {
-          group = matches[0];
-          restoredAfterRestart = true;
-        }
+      const sameBrowser = session[STORAGE_TABS] !== undefined;
+      let group = sameBrowser ? groups.find((item) => item.id === stored.groupId) : undefined;
+      if (!sameBrowser && !stored.unconfirmed?.length) {
+        // Both sides must be unique. Group and tab ids can be reused after a
+        // browser restart, and unresolved edits can no longer be identified.
+        const matches = groups.filter((item) => item.title === record.title);
+        const owners = Object.values(storedSessions).filter((item) => item.title === record.title);
+        if (matches.length === 1 && owners.length === 1) group = matches[0];
       }
       if (group !== undefined && !claimed.has(group.id)) {
         record.groupId = group.id;
         claimed.add(group.id);
         for (const tab of await chrome.tabs.query({ groupId: group.id })) {
           if (tab.id === undefined) continue;
+          if (stored.unconfirmed?.includes(tab.id)) {
+            this.unconfirmed.set(tab.id, group.id);
+            continue;
+          }
           const known = storedTabs[String(tab.id)];
           const origin: TabOrigin = known?.thread === thread && (known.origin === "agent" || known.origin === "user")
-            ? known.origin : restoredAfterRestart ? "agent" : "user";
+            ? known.origin : "user";
           this.registerTab(tab.id, thread, origin);
         }
       }
@@ -192,17 +260,19 @@ export class ExtensionHost {
   }
 
   private async save(): Promise<void> {
-    const sessions: Record<string, Omit<SessionRecord, "thread" | "autoAttach">> = {};
+    const sessions: Record<string, Omit<SessionRecord, "thread" | "autoAttach"> & { unconfirmed?: number[] }> = {};
     // Only conversations with a group need to outlive the worker; the relay re-sends
     // `session.open` before it uses any other.
     for (const record of this.sessions.values()) {
       if (record.groupId === null) continue;
-      sessions[record.thread] = { title: record.title, requestedColor: record.requestedColor, color: record.color, groupId: record.groupId };
+      const unconfirmed = [...this.unconfirmed].filter(([, group]) => group === record.groupId).map(([id]) => id);
+      sessions[record.thread] = { ...(unconfirmed.length ? { unconfirmed } : {}), title: record.title, requestedColor: record.requestedColor, color: record.color, groupId: record.groupId };
     }
     const tabs: Record<string, { thread: string; origin: TabOrigin }> = {};
     for (const tab of this.tabs.values()) tabs[String(tab.tabId)] = { thread: tab.thread, origin: tab.origin };
     await chrome.storage.local.set({ [STORAGE_SESSIONS]: sessions });
     await chrome.storage.session.set({ [STORAGE_TABS]: tabs, [STORAGE_HANDOFFS]: Object.fromEntries(this.handoffs) });
+    this.scheduleTarget();
   }
 
   // ---- relay frames -----------------------------------------------------------
@@ -216,6 +286,8 @@ export class ExtensionHost {
   }
 
   private onLost(): void {
+    this.relayGeneration += 1;
+    for (const settle of [...this.shareWaits.values()]) settle("not_connected");
     for (const record of this.sessions.values()) {
       record.autoAttach = false;
       if (record.groupId !== null) void this.styleGroup(record.groupId, { color: "grey" });
@@ -254,6 +326,9 @@ export class ExtensionHost {
       case "probe":
         void this.onProbe(frame.requestId);
         return;
+      case "share.ready":
+        this.shareWaits.get(frame.requestId)?.(frame.ok ? "ok" : frame.error?.code ?? "open_failed");
+        return;
       default:
     }
   }
@@ -275,20 +350,25 @@ export class ExtensionHost {
       }
     }
     await this.save();
-    this.connection.send({ type: "session.opened", session: thread });
+    if (this.sessions.get(thread) === record) this.connection.send({ type: "session.opened", session: thread });
   }
 
   /** D2: the conversation was archived or deleted; its group turns grey and keeps its tabs. */
   private async endSession(thread: string): Promise<void> {
     const record = this.sessions.get(thread);
     if (record === undefined) return;
+    // Retire ownership synchronously. An immediate restore may open a fresh
+    // session while Chrome is still detaching the previous one's debugger.
+    this.sessions.delete(thread);
+    const detaching: Promise<void>[] = [];
     for (const tab of [...this.tabs.values()]) {
       if (tab.thread !== thread) continue;
-      await this.detach(tab, false);
       this.forgetTab(tab.tabId);
+      detaching.push(this.detach(tab, false));
+      void this.pushOverlay(tab.tabId);
     }
     for (const handoff of [...this.handoffs.values()]) if (handoff.thread === thread) this.handoffs.delete(handoff.handoffId);
-    this.sessions.delete(thread);
+    await Promise.all(detaching);
     if (record.groupId !== null) await this.styleGroup(record.groupId, { color: "grey" });
     await this.save();
   }
@@ -560,6 +640,7 @@ export class ExtensionHost {
     }
     void this.save();
     void this.pushOverlay(tabId);
+    this.scheduleTarget();
   }
 
   private async createTab(record: SessionRecord, url: string, background: boolean): Promise<TabRecord> {
@@ -582,17 +663,21 @@ export class ExtensionHost {
 
   /** Put a tab in the conversation's group, creating and styling the group on first use. */
   private async addToGroup(record: SessionRecord, tabId: number, windowId: number): Promise<void> {
-    await this.serialized(async () => {
-      const exists = record.groupId !== null && await chrome.tabGroups.get(record.groupId).then(() => true, () => false);
-      if (exists) {
-        await retryEdit(() => chrome.tabs.group({ groupId: record.groupId!, tabIds: [tabId] }));
-        return;
-      }
-      record.groupId = await retryEdit(() => chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } }));
-      record.color = record.requestedColor ?? await this.freeColor(windowId, record.groupId);
-      const connected = this.connection.connected;
-      await retryEdit(() => chrome.tabGroups.update(record.groupId!, { title: record.title, color: connected ? record.color! : "grey", collapsed: false }));
-    });
+    await this.serialized(() => this.groupLocked(record, tabId, windowId));
+  }
+
+  /** {@link addToGroup}'s edit; the caller holds the group queue. */
+  private async groupLocked(record: SessionRecord, tabId: number, windowId: number): Promise<void> {
+    const group = record.groupId === null ? undefined : await chrome.tabGroups.get(record.groupId).catch(() => undefined);
+    if (group !== undefined) {
+      await retryEdit(() => chrome.tabs.group({ groupId: group.id, tabIds: [tabId] }));
+      if (group.collapsed) await retryEdit(() => chrome.tabGroups.update(group.id, { collapsed: false })).catch(() => undefined);
+      return;
+    }
+    record.groupId = await retryEdit(() => chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } }));
+    record.color = record.requestedColor ?? await this.freeColor(windowId, record.groupId);
+    const connected = this.connection.connected;
+    await retryEdit(() => chrome.tabGroups.update(record.groupId!, { title: record.title, color: connected ? record.color! : "grey", collapsed: false }));
   }
 
   private async freeColor(windowId: number, except: number): Promise<BrowserGroupColor> {
@@ -622,13 +707,15 @@ export class ExtensionHost {
   onTabGroupChanged(tabId: number, groupId: number): void {
     void this.serialized(async () => undefined).then(async () => {
       if (this.creating.has(tabId)) return;
+      // An event may predate a rollback or a subsequent drag. Trust live membership only.
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      if (tab === undefined || tab.groupId !== groupId || this.unconfirmed.get(tabId) === groupId) return;
+      if (this.unconfirmed.delete(tabId)) void this.save();
       const current = this.tabs.get(tabId);
       const owner = groupId === -1 ? undefined : [...this.sessions.values()].find((record) => record.groupId === groupId);
       if (current?.thread === owner?.thread) return;
       if (current !== undefined) this.removeTab(tabId);
       if (owner === undefined) return;
-      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-      if (tab === undefined) return;
       const opened = this.opened.get(tabId);
       const opener = tab.openerTabId === undefined ? undefined : this.tabs.get(tab.openerTabId);
       const popup = opened !== undefined && this.now() - opened <= POPUP_GROUPING_MS && opener?.thread === owner.thread && opener.origin === "agent";
@@ -654,6 +741,7 @@ export class ExtensionHost {
 
   onTabRemoved(tabId: number): void {
     this.opened.delete(tabId);
+    if (this.unconfirmed.delete(tabId)) void this.save();
     this.removeTab(tabId);
   }
 
@@ -754,12 +842,15 @@ export class ExtensionHost {
     };
   }
 
-  pickState(): PickState {
-    return { armed: this.panels.size > 0, toggle: this.panels.size > 0 && this.pickToggle };
+  /** Picking is armed in a window while a side panel is bound to it; its Pick button arms one plain click there. */
+  pickState(windowId: number | undefined): PickState {
+    const binding = windowId === undefined ? undefined : this.windowPanels.get(windowId);
+    return { armed: binding !== undefined, toggle: binding?.toggle === true };
   }
 
   private async pushOverlay(tabId: number): Promise<void> {
-    await sendToTab(tabId, { type: "worker.state", overlay: this.overlayFor(tabId), pick: this.pickState() });
+    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+    await sendToTab(tabId, { type: "worker.state", overlay: this.overlayFor(tabId), pick: this.pickState(tab?.windowId) });
   }
 
   private async onHandoff(thread: string, handoffId: string, reason: string, expiresAt: string, targetId: string | undefined): Promise<void> {
@@ -792,7 +883,7 @@ export class ExtensionHost {
     if (tabId === undefined) return undefined;
     switch (message.type) {
       case "content.hello":
-        return { overlay: this.overlayFor(tabId), pick: this.pickState() };
+        return { overlay: this.overlayFor(tabId), pick: this.pickState(sender.tab?.windowId) };
       case "content.user-input":
         if (this.tabs.has(tabId) && this.connection.connected) this.takeover.userInput(tabId);
         return undefined;
@@ -807,70 +898,500 @@ export class ExtensionHost {
         return undefined;
       }
       case "content.pick":
-        await this.onPick(tabId, sender.tab?.windowId, message);
+        if (sender.frameId !== 0 || sender.tab?.windowId === undefined) return undefined;
+        await this.onPick(tabId, sender.tab.windowId, sender.documentId ?? null, message);
         return undefined;
-      case "content.pick-cancel":
-        this.setPickToggle(false);
+      case "content.pick-cancel": {
+        const binding = sender.tab?.windowId === undefined ? undefined : this.windowPanels.get(sender.tab.windowId);
+        if (binding !== undefined) this.setPickToggle(binding, false);
         return undefined;
+      }
     }
   }
 
-  private async onPick(tabId: number, windowId: number | undefined, message: Extract<ContentToWorker, { type: "content.pick" }>): Promise<void> {
-    if (this.panels.size === 0) return;
-    this.setPickToggle(false);
-    let screenshot: string | null = null;
-    try {
-      const capture = await chrome.tabs.captureVisibleTab(windowId ?? chrome.windows.WINDOW_ID_CURRENT, { format: "png" });
-      screenshot = await cropPng(capture, message.element.rect, message.element.devicePixelRatio);
-    } catch (error) {
-      this.broadcastPanels({ type: "worker.pick-failed", message: `The element was picked without a screenshot: ${String(error)}` });
+  /**
+   * A pick from a tab's top frame. It belongs to the panel bound to that
+   * tab's window and to the conversation that panel shows at this moment:
+   * both are frozen here, before anything asynchronous, and the pick goes to
+   * that panel only (never another window's, never a replacement panel).
+   */
+  private async onPick(tabId: number, windowId: number, documentId: string | null, message: Extract<ContentToWorker, { type: "content.pick" }>): Promise<void> {
+    const binding = this.windowPanels.get(windowId);
+    if (binding === undefined || binding.closed) return;
+    this.setPickToggle(binding, false);
+    const context = binding.context;
+    if (context === null || context.sourceId === null) {
+      this.postPanel(binding, { type: "worker.pick-failed", message: "Wait for the console to load in this panel, then pick again." });
+      return;
     }
-    const pick: PanelPick = {
-      id: `pick-${String(this.now())}-${String(tabId)}`,
-      page: message.page,
-      element: { selector: message.element.selector, html: message.element.html, text: message.element.text, rect: message.element.rect },
-      screenshot,
+    const target: PickTarget = { consoleGeneration: context.consoleGeneration, sourceId: context.sourceId, threadId: context.threadId, title: context.title };
+    const element = message.element;
+    const details = parsePickDetails(element.details) ?? null;
+    const nav = this.navEpochs.get(tabId);
+    const active = this.activeEpochs.get(windowId);
+    const stillThere = async (): Promise<boolean> => {
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      return tab !== undefined && tab.active === true && tab.windowId === windowId && tab.url === message.page.url && tab.pendingUrl === undefined
+        && this.navEpochs.get(tabId) === nav && this.activeEpochs.get(windowId) === active && this.windowPanels.get(windowId) === binding;
     };
-    this.broadcastPanels({ type: "worker.pick", pick });
+    // Even an identical URL can be a new document. Never probe a replacement
+    // page or inject a content script to make this check succeed.
+    const probe = async (paint: boolean): Promise<string | undefined> => {
+      if (!documentId) return undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const response: unknown = await Promise.race([
+          chrome.tabs.sendMessage(tabId, { type: "worker.pick-check", crop: element.crop, paint } satisfies WorkerToContent, { documentId }),
+          new Promise((resolve) => { timer = setTimeout(() => resolve(undefined), 1_500); }),
+        ]);
+        return typeof response === "string" && response !== "inactive" ? response : undefined;
+      } catch { return undefined; } finally { clearTimeout(timer); }
+    };
+    const checked = await probe(true);
+    if (checked === undefined || !await stillThere()) {
+      this.postPanel(binding, { type: "worker.pick-failed", message: "The page changed. Pick the element again." });
+      return;
+    }
+    let screenshot: string | null = null;
+    let screenshotError: string | null = element.screenshotRefusal ?? (checked === "safe" ? null : checked);
+    if (screenshotError === null) {
+      try {
+        screenshot = await this.captureElement(windowId, element, stillThere, () => probe(false));
+      } catch (error) {
+        screenshotError = error instanceof CaptureRefused ? error.message : "Chrome could not take the screenshot.";
+      }
+    }
+    if (this.windowPanels.get(windowId) !== binding || binding.closed) return;
+    const record = target.threadId === null ? undefined : this.sessions.get(target.threadId);
+    const tab = this.tabs.get(tabId);
+    const url = redactUrl(message.page.url);
+    const title = redactText(String(message.page.title));
+    const pick: PanelPick = {
+      id: `pick-${crypto.randomUUID()}`,
+      target,
+      page: { url: url.url, title: title.text.slice(0, 300), documentId },
+      element: { selector: element.selector, html: element.html, text: element.text, rect: element.rect, details },
+      screenshot,
+      screenshotError,
+      redactions: element.redactions + url.redacted + title.redacted + (details?.redactions ?? 0),
+      sharedHere: tab !== undefined && record !== undefined && tab.thread === record.thread,
+    };
+    this.postPanel(binding, { type: "worker.pick", pick });
   }
+
+  /**
+   * Capture the picked tab's window and crop it to the element, but only
+   * when that tab stayed the active tab of its window, on the same page and
+   * load, from before the capture until after it; and only when the image
+   * has the page's size. Anything uncertain is a refusal, not a guess.
+   */
+  private async captureElement(
+    windowId: number, element: Extract<ContentToWorker, { type: "content.pick" }>["element"],
+    stillThere: () => Promise<boolean>, probe: () => Promise<string | undefined>,
+  ): Promise<string | null> {
+    let capture: string;
+    try {
+      capture = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
+    } catch (error) {
+      // Chrome allows two captures a second: picks in quick succession wait for the next slot, once.
+      if (!/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/u.test(String(error))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, CAPTURE_QUOTA_WAIT_MS));
+      if (await probe() !== "safe" || !await stillThere()) throw new CaptureRefused("The tab changed before the screenshot could be taken.");
+      try {
+        capture = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
+      } catch {
+        throw new CaptureRefused("Chrome allows only a few screenshots a second. Pick again in a moment.");
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, CAPTURE_SETTLE_MS));
+    if (await probe() !== "safe" || !await stillThere()) throw new CaptureRefused("The tab changed while the screenshot was taken.");
+    return await cropPng(capture, element.crop, element.devicePixelRatio, element.viewport);
+  }
+
+  // ---- side panels ------------------------------------------------------------
 
   onPanelConnected(port: chrome.runtime.Port): void {
-    this.panels.add(port);
-    port.onMessage.addListener((message: PanelToWorker) => {
-      if (message.type === "panel.pick-toggle") this.setPickToggle(message.on === true);
-    });
+    const binding: PanelBinding = {
+      id: this.nextPanelId++, port, windowId: null, ownTabId: port.sender?.tab?.id ?? null, context: null, toggle: false, closed: false, targetTimer: undefined,
+    };
+    this.panels.add(binding);
+    port.onMessage.addListener((message: PanelToWorker) => void this.onPanelMessage(binding, message));
     port.onDisconnect.addListener(() => {
-      this.panels.delete(port);
-      if (this.panels.size === 0) this.pickToggle = false;
-      void this.broadcastPickState();
+      binding.closed = true;
+      this.panels.delete(binding);
+      if (binding.targetTimer !== undefined) clearTimeout(binding.targetTimer);
+      if (binding.windowId !== null && this.windowPanels.get(binding.windowId) === binding) {
+        this.windowPanels.delete(binding.windowId);
+        void this.broadcastPickState(binding.windowId);
+      }
     });
-    port.postMessage({ type: "worker.connection", connection: this.connection.current } satisfies WorkerToPanel);
-    port.postMessage({ type: "worker.pick-state", pick: this.pickState() } satisfies WorkerToPanel);
-    void this.broadcastPickState();
+    this.postPanel(binding, { type: "worker.connection", connection: this.connection.current });
   }
 
-  private setPickToggle(on: boolean): void {
-    if (this.pickToggle === on) return;
-    this.pickToggle = on;
-    void this.broadcastPickState();
+  private async onPanelMessage(binding: PanelBinding, message: PanelToWorker): Promise<void> {
+    await this.ready;
+    if (binding.closed || typeof message !== "object" || message === null) return;
+    switch (message.type) {
+      case "panel.hello":
+        await this.bindPanel(binding, message.windowId);
+        return;
+      case "panel.context":
+        binding.context = parsePanelContext(message.context);
+        this.scheduleTarget(binding.windowId ?? undefined);
+        return;
+      case "panel.pick-toggle":
+        if (this.isCurrent(binding)) this.setPickToggle(binding, message.on === true);
+        return;
+      case "panel.share":
+        await this.onPanelShare(binding, message);
+        return;
+      case "panel.unshare":
+        await this.onPanelUnshare(binding, message);
+        return;
+      default:
+    }
   }
 
-  private async broadcastPickState(): Promise<void> {
-    this.broadcastPanels({ type: "worker.pick-state", pick: this.pickState() });
-    for (const tab of await chrome.tabs.query({})) {
+  /**
+   * Bind a panel to its window. A panel page open as a tab belongs to that
+   * tab's window, whatever it claims; Chrome's side panel names its own
+   * window (`chrome.windows.getCurrent`), which must exist. The newest panel
+   * of a window wins; the one it replaces is told so.
+   */
+  private async bindPanel(binding: PanelBinding, claimed: unknown): Promise<void> {
+    let windowId: number | undefined;
+    if (binding.ownTabId !== null) {
+      windowId = (await chrome.tabs.get(binding.ownTabId).catch(() => undefined))?.windowId;
+    } else if (typeof claimed === "number" && Number.isSafeInteger(claimed)) {
+      windowId = (await chrome.windows.get(claimed).catch(() => undefined))?.id;
+    }
+    if (windowId === undefined || binding.closed) return;
+    this.attachPanel(binding, windowId);
+  }
+
+  private attachPanel(binding: PanelBinding, windowId: number): void {
+    const before = binding.windowId;
+    if (before !== null && before !== windowId && this.windowPanels.get(before) === binding) {
+      this.windowPanels.delete(before);
+      void this.broadcastPickState(before);
+    }
+    binding.windowId = windowId;
+    binding.toggle = false;
+    const previous = this.windowPanels.get(windowId);
+    if (previous !== undefined && previous !== binding) {
+      previous.toggle = false;
+      this.postPanel(previous, { type: "worker.superseded" });
+    }
+    this.windowPanels.set(windowId, binding);
+    this.postPanel(binding, { type: "worker.pick-state", pick: this.pickState(windowId) });
+    void this.broadcastPickState(windowId);
+    this.scheduleTarget(windowId);
+  }
+
+  private isCurrent(binding: PanelBinding): boolean {
+    return !binding.closed && binding.windowId !== null && this.windowPanels.get(binding.windowId) === binding;
+  }
+
+  private setPickToggle(binding: PanelBinding, on: boolean): void {
+    if (binding.toggle === on || binding.windowId === null) return;
+    binding.toggle = on;
+    void this.broadcastPickState(binding.windowId);
+  }
+
+  /** Tell one window's panel and pages whether picking is armed there. */
+  private async broadcastPickState(windowId: number): Promise<void> {
+    const binding = this.windowPanels.get(windowId);
+    if (binding !== undefined) this.postPanel(binding, { type: "worker.pick-state", pick: this.pickState(windowId) });
+    for (const tab of await chrome.tabs.query({ windowId }).catch(() => [] as chrome.tabs.Tab[])) {
       if (tab.id !== undefined && /^https?:/u.test(tab.url ?? "")) void this.pushOverlay(tab.id);
     }
   }
 
+  private postPanel(binding: PanelBinding, message: WorkerToPanel): void {
+    if (binding.closed) return;
+    try { binding.port.postMessage(message); } catch { /* the panel closed */ }
+  }
+
+  /** Connection state is not about any window or conversation: every panel gets it. */
   private broadcastPanels(message: WorkerToPanel): void {
-    for (const port of this.panels) {
-      try { port.postMessage(message); } catch { /* the panel closed */ }
+    for (const binding of this.panels) this.postPanel(binding, message);
+  }
+
+  // ---- the panel's tab row ----------------------------------------------------
+
+  /** Refresh what a window's panel shows about its active tab (all windows when none is named), coalesced. */
+  scheduleTarget(windowId?: number): void {
+    for (const binding of this.panels) {
+      if (binding.windowId === null || (windowId !== undefined && binding.windowId !== windowId) || binding.targetTimer !== undefined) continue;
+      binding.targetTimer = setTimeout(() => {
+        binding.targetTimer = undefined;
+        void this.pushTarget(binding);
+      }, 50);
     }
   }
 
-  /** Test and diagnostics view of the registry. */
-  snapshot(): { sessions: Array<{ thread: string; groupId: number | null; color: string | null; title: string }>; tabs: Array<{ tabId: number; thread: string; origin: TabOrigin; attached: boolean; targetId: string | null }> } {
+  private async pushTarget(binding: PanelBinding): Promise<void> {
+    if (!this.isCurrent(binding)) return;
+    const target = await this.targetFor(binding.windowId!);
+    if (this.isCurrent(binding)) this.postPanel(binding, { type: "worker.target", target });
+  }
+
+  /** The active tab of a window, as Chrome reports it now, with its true group membership. */
+  async targetFor(windowId: number): Promise<PanelTarget> {
+    const relay = { connected: this.connection.connected, share: this.relayShare };
+    const observed = this.epochCounter;
+    const [tab] = await chrome.tabs.query({ active: true, windowId }).catch(() => [] as chrome.tabs.Tab[]);
+    if (tab?.id === undefined) return { windowId, relay, tab: null };
+    const epoch = this.navEpochs.get(tab.id) ?? 0;
+    const url = tab.url ?? tab.pendingUrl ?? "";
+    const consoleUrl = await this.consoleUrl();
+    const restricted = tab.incognito ? "private_window" : restrictedPage(url, consoleUrl) ?? (tab.pinned ? "pinned" : null);
+    let host = "";
+    try { host = /^https?:$/u.test(new URL(url).protocol) ? new URL(url).hostname : ""; } catch { /* no host */ }
+    const group = await this.groupOf(tab.id, tab.groupId ?? -1);
+    if (observed !== this.epochCounter) {
+      this.scheduleTarget(windowId);
+      return { windowId, relay, tab: null };
+    }
     return {
+      windowId, relay,
+      tab: {
+        tabId: tab.id, epoch, host, title: (tab.title ?? "").slice(0, 120), restricted, group,
+      } satisfies PanelTab,
+    };
+  }
+
+  private async groupOf(tabId: number, groupId: number): Promise<PanelTabGroup> {
+    if (groupId === -1) return { kind: "none" };
+    if (this.unconfirmed.get(tabId) === groupId) return { kind: "unconfirmed" };
+    const record = [...this.sessions.values()].find((item) => item.groupId === groupId);
+    if (record !== undefined) {
+      return {
+        kind: "conversation", groupId, thread: record.thread, title: record.title, color: this.connection.connected ? record.color ?? "grey" : "grey",
+        origin: this.tabs.get(tabId)?.origin ?? "user",
+      };
+    }
+    const group = await chrome.tabGroups.get(groupId).catch(() => undefined);
+    return { kind: "other", groupId, title: (group?.title ?? "").slice(0, 120) };
+  }
+
+  /** A tab started loading or navigated: requests and captures made for its previous page are stale. */
+  onTabUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo, tab?: chrome.tabs.Tab): void {
+    if (change.status === "loading" || change.url !== undefined) this.navEpochs.set(tabId, ++this.epochCounter);
+    if (change.groupId !== undefined) this.onTabGroupChanged(tabId, change.groupId);
+    if (change.url !== undefined || change.title !== undefined || change.status !== undefined || change.groupId !== undefined || change.pinned !== undefined) {
+      this.scheduleTarget(tab?.windowId);
+    }
+  }
+
+  onTabActivated(info: { tabId: number; windowId: number }): void {
+    this.activeEpochs.set(info.windowId, ++this.epochCounter);
+    this.scheduleTarget(info.windowId);
+  }
+
+  /** A tab moved between windows; a panel page open as that tab follows it. */
+  onTabAttached(tabId: number, windowId: number): void {
+    this.navEpochs.set(tabId, ++this.epochCounter);
+    for (const binding of this.panels) if (binding.ownTabId === tabId && !binding.closed) this.attachPanel(binding, windowId);
+    void this.pushOverlay(tabId);
+    this.scheduleTarget();
+  }
+
+  onGroupUpdated(): void {
+    this.scheduleTarget();
+  }
+
+  // ---- sharing from the side panel -------------------------------------------
+
+  /**
+   * Share exactly the tab the panel showed with exactly the conversation it
+   * showed. Checked when the request arrives, again right before Chrome is
+   * asked to group it (after the console opened the session), and the
+   * answer reports what Chrome says afterwards. Never moves a tab out of
+   * another group or window.
+   */
+  private async onPanelShare(binding: PanelBinding, request: Extract<PanelToWorker, { type: "panel.share" }>): Promise<void> {
+    const reply = (outcome: "ok" | ShareErrorCode, title?: string): void => this.postPanel(binding, {
+      type: "worker.share-result", requestId: String(request.requestId).slice(0, 64), action: "share", ok: outcome === "ok",
+      ...(title === undefined ? {} : { title }),
+      ...(outcome === "ok" ? {} : { error: { code: outcome, message: SHARE_MESSAGES[outcome] } }),
+    });
+    const context = parsePanelContext(request.context);
+    if (context === null || !Number.isSafeInteger(request.tabId) || !Number.isSafeInteger(request.epoch)) {
+      reply("context_changed");
+      return;
+    }
+    const thread = context.threadId;
+    const sourceId = context.sourceId;
+    if (thread === null || sourceId === null) {
+      reply("no_conversation");
+      return;
+    }
+    const windowId = binding.windowId;
+    const generation = this.relayGeneration;
+    const activeEpoch = this.activeEpochs.get(windowId ?? -1);
+    const original = binding.context;
+    const check = async (expectedGroup?: number): Promise<ShareErrorCode | { readonly tab: chrome.tabs.Tab; readonly already: boolean }> => {
+      const consoleUrl = await this.consoleUrl();
+      const tab = await chrome.tabs.get(request.tabId).catch(() => undefined);
+      if (!this.isCurrent(binding) || binding.windowId !== windowId) return "panel_replaced";
+      if (generation !== this.relayGeneration || !this.connection.connected) return "not_connected";
+      if (binding.context !== original || !sameContext(binding.context, context) || context.consoleOrigin !== new URL(consoleUrl).origin
+        || this.connection.current.consoleUrl !== consoleUrl) return "context_changed";
+      if (context.shareable === false) return "thread_unavailable";
+      if (tab === undefined || tab.windowId !== windowId || tab.active !== true || tab.pendingUrl !== undefined
+        || this.activeEpochs.get(tab.windowId) !== activeEpoch || (this.navEpochs.get(request.tabId) ?? 0) !== request.epoch) return "target_changed";
+      if (tab.incognito || tab.pinned || restrictedPage(tab.url ?? "", consoleUrl) !== null) return "restricted_page";
+      const groupId = tab.groupId ?? -1;
+      if (expectedGroup !== undefined) return groupId === expectedGroup ? { tab, already: true } : "group_edit_failed";
+      if (groupId === -1) return { tab, already: false };
+      if (this.unconfirmed.get(request.tabId) === groupId) return "group_edit_failed";
+      const owner = [...this.sessions.values()].find((record) => record.groupId === groupId);
+      if (owner === undefined) return "in_user_group";
+      return owner.thread === thread ? { tab, already: true } : "in_other_conversation";
+    };
+    const first = await check();
+    if (typeof first === "string") {
+      reply(first);
+      return;
+    }
+    if (!first.already) {
+      if (!this.connection.connected) {
+        reply("not_connected");
+        return;
+      }
+      if (!this.relayShare) {
+        reply("console_outdated");
+        return;
+      }
+      const prepared = await this.prepareShare(thread, sourceId);
+      if (prepared !== "ok") {
+        reply(prepared);
+        return;
+      }
+      const record = this.sessions.get(thread);
+      const outcome = await this.serialized(async (): Promise<"ok" | ShareErrorCode> => {
+        if (record === undefined || record !== this.sessions.get(thread)) return "open_failed";
+        const existing = record.groupId;
+        const group = existing === null ? undefined : await chrome.tabGroups.get(existing);
+        if (group !== undefined && group.windowId !== windowId) return "group_in_other_window";
+        const color = record.requestedColor ?? record.color ?? await this.freeColor(first.tab.windowId, -1);
+        let id: number | undefined;
+        let committed = false;
+        try {
+          if (existing !== null) {
+            // Persist before the edit: worker termination, navigation or a failed
+            // rollback must never turn this operation into implicit drag consent.
+            this.unconfirmed.set(request.tabId, existing);
+            await this.save();
+          }
+          const now = await check();
+          if (typeof now === "string") return now;
+          if (record !== this.sessions.get(thread) || record.groupId !== existing) return "open_failed";
+          if (now.already) return "ok";
+          // Chrome refusing a drag is a refusal, never permission to retry later.
+          id = await chrome.tabs.group({ tabIds: [request.tabId], ...(existing === null
+            ? { createProperties: { windowId: now.tab.windowId } } : { groupId: existing }) });
+          if (existing === null) await chrome.tabGroups.update(id, { title: record.title, color, collapsed: false });
+          const after = await check(id);
+          if (typeof after === "string") return after;
+          if (record !== this.sessions.get(thread) || record.groupId !== existing) return "open_failed";
+          record.groupId = id;
+          record.color = color;
+          if (this.tabs.has(request.tabId)) this.removeTab(request.tabId);
+          this.registerTab(request.tabId, thread, "user");
+          committed = true;
+          return "ok";
+        } finally {
+          if (!committed && id !== undefined) {
+            const current = await chrome.tabs.get(request.tabId);
+            if (current.groupId === id) {
+              if (current.windowId !== windowId) throw new Error("Tab moved during sharing.");
+              await chrome.tabs.ungroup([request.tabId]);
+              if ((await chrome.tabs.get(request.tabId)).groupId === id) throw new Error("Tab still grouped.");
+            }
+          }
+          if (existing !== null && this.unconfirmed.delete(request.tabId)) await this.save();
+        }
+      }).catch((): ShareErrorCode => "group_edit_failed");
+      if (outcome !== "ok") {
+        reply(outcome);
+        return;
+      }
+    }
+    // Success is what Chrome and the registry say now, not that a request went out.
+    const record = this.sessions.get(thread);
+    const registered = this.tabs.get(request.tabId);
+    if (record?.groupId == null || registered?.thread !== thread) {
+      reply("group_edit_failed");
+      return;
+    }
+    await this.save();
+    await this.announce(registered);
+    const final = await check(record.groupId);
+    if (typeof final === "string" || this.sessions.get(thread) !== record || this.tabs.get(request.tabId) !== registered) {
+      reply(typeof final === "string" ? final : "group_edit_failed");
+      return;
+    }
+    void this.pushOverlay(request.tabId);
+    reply("ok", record.title);
+  }
+
+  /** Ask the console to validate the conversation and open its session; resolves with its answer. */
+  private prepareShare(thread: string, sourceId: string): Promise<"ok" | ShareErrorCode> {
+    const requestId = `share-${String(++this.shareSequence)}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => settle("timeout"), SHARE_PREPARE_TIMEOUT_MS);
+      const settle = (outcome: "ok" | ShareErrorCode): void => {
+        if (!this.shareWaits.has(requestId)) return;
+        clearTimeout(timer);
+        this.shareWaits.delete(requestId);
+        resolve(outcome);
+      };
+      this.shareWaits.set(requestId, settle);
+      if (!this.connection.send({ type: "share.prepare", session: thread, sourceId, requestId })) settle("not_connected");
+    });
+  }
+
+  /**
+   * Stop sharing exactly the tab the panel showed, from exactly the
+   * conversation group it showed. A local edit: it works while the console
+   * is away too. The tab's other state is left alone.
+   */
+  private async onPanelUnshare(binding: PanelBinding, request: Extract<PanelToWorker, { type: "panel.unshare" }>): Promise<void> {
+    let title: string | undefined;
+    const outcome = await this.serialized(async (): Promise<"ok" | ShareErrorCode> => {
+      const tab = await chrome.tabs.get(request.tabId).catch(() => undefined);
+      if (!this.isCurrent(binding)) return "panel_replaced";
+      if (tab === undefined || tab.windowId !== binding.windowId || tab.active !== true || tab.pendingUrl !== undefined || (this.navEpochs.get(request.tabId) ?? 0) !== request.epoch) return "target_changed";
+      const record = [...this.sessions.values()].find((item) => item.groupId === request.groupId);
+      if (record === undefined || tab.groupId !== request.groupId) return "not_shared";
+      title = record.title;
+      try {
+        await chrome.tabs.ungroup([request.tabId]);
+      } catch {
+        return "group_edit_failed";
+      }
+      return "ok";
+    }).catch((): ShareErrorCode => "group_edit_failed");
+    const after = outcome === "ok" ? await chrome.tabs.get(request.tabId).catch(() => undefined) : undefined;
+    const done = outcome === "ok" && after?.groupId === -1 && this.isCurrent(binding);
+    this.postPanel(binding, {
+      type: "worker.share-result", requestId: String(request.requestId).slice(0, 64), action: "unshare", ok: done,
+      ...(title === undefined ? {} : { title }),
+      ...(done ? {} : { error: { code: outcome === "ok" ? "group_edit_failed" : outcome, message: SHARE_MESSAGES[outcome === "ok" ? "group_edit_failed" : outcome] } }),
+    });
+    this.scheduleTarget(binding.windowId ?? undefined);
+  }
+
+  /** Test and diagnostics view of the registry. */
+  snapshot(): {
+    sessions: Array<{ thread: string; groupId: number | null; color: string | null; title: string }>;
+    tabs: Array<{ tabId: number; thread: string; origin: TabOrigin; attached: boolean; targetId: string | null }>;
+    panels: Array<{ windowId: number | null; current: boolean; toggle: boolean; threadId: string | null }>;
+  } {
+    return {
+      panels: [...this.panels].map((binding) => ({ windowId: binding.windowId, current: this.isCurrent(binding), toggle: binding.toggle, threadId: binding.context?.threadId ?? null })),
       sessions: [...this.sessions.values()].map((record) => ({ thread: record.thread, groupId: record.groupId, color: record.color, title: record.title })),
       tabs: [...this.tabs.values()].map((tab) => ({ tabId: tab.tabId, thread: tab.thread, origin: tab.origin, attached: tab.attached, targetId: tab.targetId })),
     };
@@ -917,11 +1438,44 @@ export async function sendToTab(tabId: number, message: WorkerToContent): Promis
   }
 }
 
-/** Crop a visible-tab PNG to the element and return it as a PNG data URL. */
-async function cropPng(capture: string, rect: { x: number; y: number; width: number; height: number }, devicePixelRatio: number): Promise<string | null> {
+/** A screenshot that must not be attached, with the reason the panel shows. */
+class CaptureRefused extends Error {}
+
+/** A panel context from the panel page, strictly shaped, or null. */
+function parsePanelContext(value: unknown): PanelContext | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const id = (item: unknown): string | null | undefined => item === null ? null : typeof item === "string" && /^[A-Za-z0-9._:-]{1,128}$/u.test(item) ? item : undefined;
+  const sourceId = typeof record.sourceId === "string" && record.sourceId.length > 0 && record.sourceId.length <= 256 ? record.sourceId : record.sourceId === null ? null : undefined;
+  const threadId = id(record.threadId);
+  const title = record.title === null ? null : typeof record.title === "string" ? record.title.slice(0, 300) : undefined;
+  const shareable = record.shareable === null || record.shareable === undefined ? null : typeof record.shareable === "boolean" ? record.shareable : undefined;
+  if (typeof record.consoleOrigin !== "string" || !Number.isSafeInteger(record.consoleGeneration) || sourceId === undefined || threadId === undefined || title === undefined || shareable === undefined) return null;
+  return { consoleOrigin: record.consoleOrigin, consoleGeneration: record.consoleGeneration as number, sourceId, threadId, title, shareable };
+}
+
+function sameContext(current: PanelContext | null, expected: PanelContext): boolean {
+  return current !== null && current.consoleOrigin === expected.consoleOrigin && current.shareable === expected.shareable && current.consoleGeneration === expected.consoleGeneration && current.sourceId === expected.sourceId && current.threadId === expected.threadId;
+}
+
+/**
+ * Crop a visible-tab PNG to the element's crop rectangle and return it as a
+ * PNG data URL. Refuses an image whose size is not the page's viewport at its
+ * device pixel ratio: then it is not a picture of this page as measured.
+ */
+async function cropPng(
+  capture: string,
+  crop: { x: number; y: number; width: number; height: number },
+  devicePixelRatio: number,
+  viewport: { width: number; height: number },
+): Promise<string | null> {
   const blob = await (await fetch(capture)).blob();
   const bitmap = await createImageBitmap(blob);
-  const box = cropBox(rect, devicePixelRatio, bitmap);
+  const scale = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  if (Math.abs(bitmap.width - viewport.width * scale) > 2 || Math.abs(bitmap.height - viewport.height * scale) > 2) {
+    throw new CaptureRefused("The screenshot did not match the page's size (zoom or a resize during the pick).");
+  }
+  const box = cropBox(crop, scale, bitmap);
   if (box === undefined) return null;
   const canvas = new OffscreenCanvas(box.width, box.height);
   const context = canvas.getContext("2d");

@@ -1334,7 +1334,7 @@ export interface WebBrowserExtensionPackage {
   readonly hostPlatform: "mac" | "win" | "linux" | null;
   /**
    * The optional abilities this console's copy announces when it connects
-   * (`focus`, `probe`; `[]` without a build). A connected extension missing
+   * (`focus`, `probe`, `share`; `[]` without a build). A connected extension missing
    * one is an older copy even when its version number matches.
    */
   readonly features: readonly string[];

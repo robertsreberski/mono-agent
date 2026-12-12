@@ -12,7 +12,7 @@ declare module "@vitest/browser/context" {
 // (packages/web/extension/dist) in Chromium with a throwaway profile. Opt in
 // after `pnpm --filter @mono-agent/web... run build`.
 it.skipIf(import.meta.env.VITE_CHROME_EXTENSION_E2E !== "1")(
-  "drives real tabs through the built extension and the console relay, with overlay, take-over, handoff, pick and install", async () => {
+  "drives real tabs through the built extension and the console relay, with overlay, take-over, handoff, pick, share and install", async () => {
     const result = await commands.checkChromeExtension();
     expect(result).toEqual({
       extensionId: "kehghgpcncogfhnhfjcflnclopebgfcj",
@@ -26,7 +26,31 @@ it.skipIf(import.meta.env.VITE_CHROME_EXTENSION_E2E !== "1")(
       sharedTab: { origin: "user", listedAfterOwn: true, activeStayed: true },
       consoleView: { hostsOnly: true, focusedAgentTab: true, screenshot: true, crossThreadRefused: true },
       reattach: { detached: 1, commandAfter: true, attachedAgain: true },
-      pick: { attachments: ["picked-element.png", "picked-element.md"], pageClickSuppressed: true, toggleAttachments: 4 },
+      pick: { attachments: ["picked-element.md", "picked-element.png"], pageClickSuppressed: true, toggleAttachments: 4 },
+      share: {
+        offered: "Share with “Fix the example checkout…” | Share 127.0.0.1 with the conversation “Fix the example checkout layout”",
+        groupTitle: "mono · Fix the example checkou…",
+        origin: "user",
+        sameWindow: true,
+        relay: { tabCount: 1, sharedTabCount: 1, agentConnected: false },
+        consoleChip: expect.stringContaining("Chrome on · 1 tab"),
+        beforeFirstBrowse: { shared: true, active: false },
+        agent: { ownTabFirst: true, sharedListed: true, selectedTitle: "Example order · layout", selectedNowOwn: true },
+        otherConversation: { row: "Shared with “Compare two example che…”", action: "Stop sharing", groupKept: true },
+        restricted: { row: "Chrome doesn't let mono-agent use this page.", action: null },
+        stopped: { ungrouped: true, agentTabKept: true, sharedTabCount: 0 },
+      },
+      richPick: {
+        flags: ["Clipped by", "Covered at its centre by"],
+        source: "src/components/OrderSummary.tsx:42:7 on parent",
+        undeclared: true,
+        styles: true,
+        parentChain: true,
+        leaked: [],
+        redacted: true,
+        attachments: 6,
+        status: expect.arrayContaining(["Added to message"]),
+      },
       pickStatus: {
         shown: ["Added to message", "Added to message"], inBar: true, coversConsole: false, clearedWithinMs: 2_500,
         error: { kind: "error", inBar: true, coversConsole: false, stayed: true, clearedByPick: true },
@@ -39,7 +63,7 @@ it.skipIf(import.meta.env.VITE_CHROME_EXTENSION_E2E !== "1")(
         local: true, folderShown: true, state: "Connected", summary: true,
         test: [
           "The extension answered in <n> ms.", "Chrome granted the 7 permissions its manifest asks for.",
-          "Chrome granted its access to all sites (pages Chrome protects stay off limits).", "This copy supports Show tab in conversations.",
+          "Chrome granted its access to all sites (pages Chrome protects stay off limits).", "This copy supports Show tab and Share this tab.",
         ],
         tabsUnchanged: true, debuggerUnchanged: true, remoteHidesFolder: true,
       },

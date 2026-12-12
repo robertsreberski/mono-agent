@@ -73,7 +73,7 @@ describe("set-up for one viewer", () => {
       .toMatchObject({ directory: "/opt/example/extension/dist", consoleUrl: null, local: true });
     // Another device: no folder and no OS, but where set-up opens on the console's computer.
     expect(extensionPackageForViewer(build, { local: false, bound: { address: "0.0.0.0", port: 6060 }, platform: "darwin" }))
-      .toMatchObject({ directory: null, consoleUrl: "http://localhost:6060", hostPlatform: null, local: false, version: "0.30.1", permissions: ["tabs"], features: ["focus", "probe"] });
+      .toMatchObject({ directory: null, consoleUrl: "http://localhost:6060", hostPlatform: null, local: false, version: "0.30.1", permissions: ["tabs"], features: ["focus", "probe", "share"] });
     expect(extensionPackageForViewer({ ...build, available: false, version: null, directory: null, permissions: [], hostPermissions: [] },
       { local: true, bound: { address: "0.0.0.0", port: 5050 }, platform: "darwin" })).toMatchObject({ available: false, features: [] });
   });
@@ -160,7 +160,7 @@ describe("serving the build (D1)", () => {
       permissions: [...EXTENSION_PERMISSIONS], hostPermissions: ["<all_urls>"],
       local: true, consoleUrl: `http://localhost:${String(handle.port)}`, defaultConsoleUrl: "http://localhost:5050",
       hostPlatform: process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : process.platform === "linux" ? "linux" : null,
-      features: ["focus", "probe"],
+      features: ["focus", "probe", "share"],
     });
     // Another device (here: a proxy on this computer serving another host name) never sees a local path.
     const remote = JSON.parse(await rawGet(handle.port, "/api/v1/browser/extension-package", "console.example")) as Record<string, unknown>;

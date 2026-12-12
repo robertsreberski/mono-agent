@@ -14,9 +14,12 @@ does three things:
 - **Shared Chrome for agents.** A conversation's agent can open and use tabs in
   your Chrome, with your logins. Each conversation gets its own tab group, and
   you can watch, take over, or hand a tab back at any time.
+- **Share this tab.** Share the page you are looking at with the conversation
+  open in the side panel, and stop sharing it with one click.
 - **Pick & comment.** Alt/Option-click any element on a page (or press **Pick
-  element** in the side panel, then click it), and a screenshot of it plus its
-  selector, text and HTML land in your message as two attachments.
+  element** in the side panel, then click it), and a note with its selector,
+  layout details and HTML plus a screenshot land in your message as two
+  attachments.
 
 ## Requirements
 
@@ -90,6 +93,28 @@ conversation's project, or the first colour no other group uses.
 - **Closing the group** ends the agent's access to those tabs. The next time
   the agent needs a browser, it starts a new group.
 
+## Share this tab
+
+The side panel's second row is about the tab in front of you, in that
+window:
+
+- **Share with “conversation”** puts the tab in the conversation's group,
+  creating the group if the conversation has none yet, even before the agent
+  has used a browser. The button names the conversation it shares with. The
+  agent sees the tab (BrowserStatus lists it) and uses it only after it
+  chooses it.
+- **Stop sharing** on a shared tab takes it out of the group. It works while
+  the console is away too.
+- A tab already in another conversation's group shows that conversation and
+  offers only Stop sharing. A tab in one of your own tab groups, a pinned tab,
+  a tab in a private window, the console itself and pages Chrome protects
+  cannot be shared; the row says why.
+- If the conversation's group is in another window, drag the tab into it
+  instead: Share never moves a tab between windows or out of another group.
+- If the tab navigates, another tab comes to the front, or the panel switches
+  conversations while you press Share, nothing happens and the row asks you to
+  check and try again.
+
 ## The Browser card
 
 Each turn that uses the browser shows one **Browser** card in the
@@ -157,11 +182,32 @@ With the side panel open:
 - Or press **Pick element** in the side panel and click an element. Press Esc
   to cancel.
 
-The open conversation's message box gets two attachments: a PNG of the element
-and a Markdown note with the page, the element's CSS selector, its text and an
-excerpt of its HTML. Add your comment and send. The side panel's top bar says
-**Added to message** for a moment; if the screenshot could not be taken, it says
-so in red until your next pick, and the Markdown note is still attached.
+Picking works in the windows where the side panel is open, and each pick goes
+to that window's side panel only, into the conversation it showed when you
+clicked. If you switch conversations before it arrives, it waits for that
+conversation (up to ten minutes) instead of landing in another one. Picking
+does not share the tab.
+
+The message box gets two attachments: a Markdown note, then a PNG of the
+element with some context around it. The note has the page, the element's
+CSS selector, its box and the viewport, layout flags (clipped by a parent,
+covered by another element, wider than the page), its computed layout and
+typography styles, its parent chain and neighbours (their shape, never their
+text), its text, and an excerpt of its HTML. When the page's development
+build declares where the element comes from (react-dev-inspector or
+code-inspector-plugin attributes), the note gives that file and line as an
+unverified hint; otherwise it says none was declared. Nothing is fetched.
+
+Values typed into or prefilled in form fields, hidden values, and
+credential-looking values and URL parameters are replaced with `[redacted]`.
+No screenshot is taken when a password, payment or one-time-code field is the
+element or is next to it, or when the tab changed while it was taken; the
+note says why.
+
+The side panel's top bar says **Adding…** and then **Added to message** once
+the console has the attachments. **Added without screenshot** stays in red
+with the reason; **Not sure the pick was added** (for example after the
+console reloaded) and **Couldn't add the pick** offer **Add again**.
 
 ## Limits
 
@@ -171,7 +217,8 @@ so in red until your next pick, and the Markdown note is still attached.
   cookies, permissions or other browser-wide settings, but it can read what
   those pages show.
 - Pages Chrome protects, such as `chrome://` pages and the Chrome Web Store,
-  cannot be used by agents or picked from.
+  cannot be used by agents, shared or picked from. Picks work in the page's
+  top frame, not inside its iframes.
 - Chrome on another computer (for example over Tailscale) is not supported yet.
 
 ## Troubleshooting

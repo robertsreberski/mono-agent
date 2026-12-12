@@ -34,7 +34,7 @@ export class FakeExtension {
 
   constructor(private readonly toRelay: (frame: ExtensionFrame) => void) {}
 
-  hello(protocol = 1, features?: readonly ("focus" | "probe")[]): void {
+  hello(protocol = 1, features?: readonly ("focus" | "probe" | "share")[]): void {
     this.toRelay({ type: "hello", protocol, extension: { version: "0.0.0-test", ...(features === undefined ? {} : { platform: "mac" as const, features }) } });
   }
 
@@ -46,6 +46,16 @@ export class FakeExtension {
 
   cdpCommands(session?: string): CdpMessage[] {
     return this.received.flatMap((frame) => frame.type === "cdp" && (session === undefined || frame.session === session) ? [frame.message] : []);
+  }
+
+  /** The user pressed Share in the side panel (relay feature `share`). */
+  prepareShare(session: string, sourceId: string, requestId: string): void {
+    this.toRelay({ type: "share.prepare", session, sourceId, requestId });
+  }
+
+  /** The relay's answers to `share.prepare`. */
+  shareAnswers(): Array<Extract<RelayFrame, { type: "share.ready" }>> {
+    return this.received.flatMap((frame) => frame.type === "share.ready" ? [frame] : []);
   }
 
   /** The user drags a tab into the conversation's group. */
@@ -92,6 +102,7 @@ export class FakeExtension {
   }
 
   private handle(frame: RelayFrame): void {
+    if (frame.type === "session.ended") this.sessions.delete(frame.session);
     if (frame.type === "session.open") {
       if (this.failOpen !== undefined) {
         this.toRelay({ type: "session.error", session: frame.session, error: { message: this.failOpen } });

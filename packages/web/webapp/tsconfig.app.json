@@ -40,6 +40,7 @@
         "../src/push-preview.ts",
         "../src/notification-format.ts",
         "../src/browser-tools.ts",
+        "../src/browser-pick.ts",
         "../src/project-context.ts",
         "../src/contracts.ts",
         "../src/managed-settings.ts",

@@ -54,15 +54,25 @@ export const BROWSER_PLATFORMS: readonly BrowserPlatform[] = ["mac", "win", "lin
  * additive: an extension without a feature simply never receives its frames.
  * - `focus`: answers `focus` with `focus.result`.
  * - `probe`: answers `probe` with `probe.result` (the console's connection test).
+ * - `share`: shares a tab from its side panel with `share.prepare`.
  */
-export type BrowserExtensionFeature = "focus" | "probe";
-export const BROWSER_EXTENSION_FEATURES: readonly BrowserExtensionFeature[] = ["focus", "probe"];
+export type BrowserExtensionFeature = "focus" | "probe" | "share";
+export const BROWSER_EXTENSION_FEATURES: readonly BrowserExtensionFeature[] = ["focus", "probe", "share"];
 
 /**
  * How much of the web the extension may reach, as Chrome reports its granted
  * host access; `unknown` when Chrome's permissions API failed to answer.
  */
 export type BrowserHostAccess = "all" | "some" | "none" | "unknown";
+/**
+ * Optional abilities the relay announces in `welcome`; an extension that sees
+ * none of them must not send their frames (an older console ignores them).
+ * - `share`: answers `share.prepare` with `share.ready`.
+ */
+export type BrowserRelayFeature = "share";
+export const BROWSER_RELAY_FEATURES: readonly BrowserRelayFeature[] = ["share"];
+/** Why the relay refused to prepare a share. */
+export type BrowserShareRefusal = "thread_unavailable" | "open_failed" | "busy";
 
 /** What the extension says about itself in `hello`. */
 export interface BrowserExtensionInfo {
@@ -90,6 +100,12 @@ export type ExtensionFrame =
   /** The user answered an agent's handoff request in the page banner. */
   | { readonly type: "handoff.resolve"; readonly session: string; readonly handoffId: string; readonly outcome: "done" | "cancelled" }
   /**
+   * The user pressed Share in the side panel showing conversation `session`
+   * of agent `sourceId` (relay feature `share`): validate the conversation and
+   * open its session, then answer `share.ready`. Nothing is grouped yet.
+   */
+  | { readonly type: "share.prepare"; readonly session: string; readonly sourceId: string; readonly requestId: string }
+  /**
    * Answer to `focus`: `ok` when the tab was found and activated; `active` and
    * `windowFocused` are what Chrome reports right after, so the console can
    * tell the user whether the tab is actually in front.
@@ -113,7 +129,7 @@ export type BrowserHandoffOutcome = "done" | "cancelled" | "timeout" | "ended";
 
 /** Frames the relay sends. */
 export type RelayFrame =
-  | { readonly type: "welcome"; readonly protocol: typeof BROWSER_RELAY_PROTOCOL; readonly heartbeatMs: number }
+  | { readonly type: "welcome"; readonly protocol: typeof BROWSER_RELAY_PROTOCOL; readonly heartbeatMs: number; readonly features?: readonly BrowserRelayFeature[] }
   | { readonly type: "pong" }
   | { readonly type: "session.open"; readonly session: string; readonly group: { readonly title: string; readonly color?: BrowserGroupColor } }
   | { readonly type: "cdp"; readonly session: string; readonly message: CdpMessage }
@@ -149,6 +165,14 @@ export type RelayFrame =
    * answer `probe.result` at once. Belongs to no conversation.
    */
   | { readonly type: "probe"; readonly requestId: string }
+  /**
+   * Answer to `share.prepare`: `ok` once the conversation's session is open
+   * (after `session.open` and `Target.setAutoAttach`), else why not.
+   */
+  | {
+    readonly type: "share.ready"; readonly session: string; readonly requestId: string; readonly ok: boolean;
+    readonly error?: { readonly code: BrowserShareRefusal };
+  }
   /** Sent before the relay closes the socket for a protocol violation. */
   | { readonly type: "error"; readonly error: { readonly code: string; readonly message: string } };
 
@@ -207,6 +231,11 @@ export function parseExtensionFrame(text: string): ExtensionFrame | undefined {
         throw new BrowserProtocolError("invalid_frame", "Invalid handoff.resolve.");
       }
       return { type: "handoff.resolve", session: sessionField(frame.session), handoffId: frame.handoffId as string, outcome: frame.outcome };
+    case "share.prepare":
+      if (typeof frame.requestId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/u.test(frame.requestId) || !boundedString(frame.sourceId, 256)) {
+        throw new BrowserProtocolError("invalid_frame", "Invalid share.prepare.");
+      }
+      return { type: "share.prepare", session: sessionField(frame.session), sourceId: frame.sourceId as string, requestId: frame.requestId };
     case "focus.result": {
       const error = frame.error === undefined ? undefined : asRecord(frame.error);
       if (!boundedString(frame.requestId, 64) || typeof frame.ok !== "boolean"

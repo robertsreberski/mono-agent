@@ -11,8 +11,12 @@ import {
   parsePickMessage,
   pickAttachmentFiles,
   pickNote,
+  PICK_WAIT_MS,
   postToExtension,
+  reportPickResult,
+  reportWaitingPicks,
   resetExtensionBridgeForTests,
+  returnPendingPick,
   takePendingPicks,
   type ExtensionPick,
 } from "./extension-bridge";
@@ -82,6 +86,72 @@ describe("pick messages", () => {
   });
 });
 
+/** Listen like the side panel bridge does, and return what the console reported to the panel. */
+function wireReports(): () => Array<[string, string]> {
+  const parent = { postMessage: vi.fn() } as unknown as Window;
+  const win = { parent, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as Window;
+  listenForExtensionPicks(win, allowedExtensionOrigins([ID]), () => undefined);
+  return () => vi.mocked(parent.postMessage).mock.calls.map(([data]) => [(data as { id: string }).id, (data as { outcome: string }).outcome]);
+}
+
+const details = {
+  schema: 1,
+  element: { descriptor: "button#save.primary", role: "button", name: "Save order", inShadowRoot: false },
+  viewport: { width: 1280, height: 900, devicePixelRatio: 2, scrollX: 0, scrollY: 340, colorScheme: "light" },
+  styles: { display: "inline-block", width: "400px", "flex-shrink": "0" },
+  ancestors: [{ descriptor: "div.card", box: { x: 0, y: 600, width: 300, height: 60 }, layout: { display: "flex", overflow: "hidden" } }],
+  siblings: { before: [{ descriptor: "span.label", box: { x: 12, y: 610, width: 80, height: 20 }, layout: { display: "inline" } }], after: [] },
+  children: { count: 0, first: [] },
+  flags: [{ kind: "clipped", by: "div.card", overflow: "hidden" }, { kind: "covered", by: "div.toast" }],
+  source: { file: "src/components/OrderSummary.tsx", line: 42, column: 7, via: "react-dev-inspector", distance: 1, shortened: false },
+  redactions: 0,
+} as const;
+
+describe("pick targets and details", () => {
+  it("accepts the target, sharing state, details, redaction count and screenshot reason", () => {
+    const parsed = parsePickMessage(message({
+      target: { sourceId: "agent-one", threadId: "thread-one" },
+      page: { url: "https://shop.example/checkout", title: "Checkout", sharedHere: false },
+      element: { selector: "#pay", html: "", text: "", details },
+      redactions: 3,
+      screenshotOmitted: "A password, payment or one-time-code field is next to the element.",
+    }));
+    expect(parsed).toMatchObject({
+      target: { sourceId: "agent-one", threadId: "thread-one" }, page: { sharedHere: false }, element: { details }, redactions: 3,
+      screenshotOmitted: "A password, payment or one-time-code field is next to the element.",
+    });
+    // Invalid details cost the details, not the pick.
+    expect(parsePickMessage(message({ element: { selector: "#pay", html: "", text: "", details: { schema: 1 } } }))?.element).toEqual({
+      selector: "#pay", html: "", text: "", detailsInvalid: true,
+    });
+    for (const bad of [{ target: { sourceId: "agent-one", threadId: "has space" } }, { target: "thread-one" }, { redactions: -1 }, { screenshotOmitted: "" }]) {
+      expect(parsePickMessage(message(bad)), JSON.stringify(bad)).toBeUndefined();
+    }
+  });
+
+  it("writes the layout facts, the declared source and the sharing state into the note", () => {
+    const parsed = parsePickMessage(message({
+      target: { sourceId: "agent-one", threadId: "thread-one" },
+      page: { url: "https://shop.example/checkout?token=[redacted]", title: "Checkout", sharedHere: true },
+      element: { selector: "#save", html: "<button id=\"save\">Save</button>", text: "Save", rect: { x: 100, y: 610, width: 400, height: 40 }, details },
+      redactions: 2,
+    }))!;
+    const note = pickNote(parsed);
+    expect(note).toContain("- Element: ` button#save.primary ` (button, “Save order”)");
+    expect(note).toContain("- Box: 400×40 at (100, 610) · viewport 1280×900 at 2× · scrolled to (0, 340) · light scheme");
+    expect(note).toContain("- Source hint: ` src/components/OrderSummary.tsx:42:7 ` — declared on its parent by the page's development build (react-dev-inspector); not verified.");
+    expect(note).toContain("- Tab: shared with this conversation");
+    expect(note).toContain("- Redacted: 2 values");
+    expect(note).toContain("## Layout flags\n\n- Clipped by ` div.card ` (overflow: hidden)\n- Covered at its centre by ` div.toast `");
+    expect(note).toContain("```css\ndisplay: inline-block;\nwidth: 400px;\nflex-shrink: 0;\n```");
+    expect(note).toContain("1. ` div.card ` — 300×60 at (0, 600); display: flex; overflow: hidden");
+    expect(note).toContain("- Before: ` span.label ` — 80×20 at (12, 610); display: inline");
+    const undeclared = pickNote({ ...parsed, element: { ...parsed.element, details: { ...parsed.element.details!, source: null } }, page: { ...parsed.page, sharedHere: false } });
+    expect(undeclared).toContain("- Source: not declared by this page.");
+    expect(undeclared).toContain("- Tab: not shared with this conversation.");
+  });
+});
+
 describe("pick attachments", () => {
   const pick = (overrides: Partial<ExtensionPick> = {}): ExtensionPick => ({
     id: "pick-1",
@@ -113,19 +183,118 @@ describe("pick attachments", () => {
     ].join("\n"));
   });
 
-  it("names the screenshot and note per pick, screenshot first", () => {
+  it("names the note and screenshot per pick, note first", () => {
     const screenshot = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
-    const [png, note] = pickAttachmentFiles(pick({ screenshot }));
+    const [note, png] = pickAttachmentFiles(pick({ screenshot }));
     expect([png?.name, png?.type, note?.name, note?.type]).toEqual(["picked-element.png", "image/png", "picked-element.md", "text/markdown"]);
     expect(note?.size).toBe(new TextEncoder().encode(pickNote(pick({ screenshot }))).length);
     expect(pickAttachmentFiles(pick()).map((file) => file.name)).toEqual(["picked-element-2.md"]);
   });
 
-  it("keeps at most five picks waiting for a composer, oldest dropped first", () => {
-    for (let index = 1; index <= 7; index += 1) enqueuePick(pick({ id: `pick-${String(index)}` }));
+  it("keeps at most five picks waiting for a composer, oldest dropped first and reported expired", () => {
+    const reports = wireReports();
+    for (let index = 1; index <= 7; index += 1) enqueuePick(pick({ id: `pick-${String(index)}`, target: { sourceId: "agent-one", threadId: null } }), index);
+    expect(reports()).toEqual([["pick-1", "expired"], ["pick-2", "expired"]]);
     expect(hasPendingPicks()).toBe(true);
-    expect(takePendingPicks().map((entry) => entry.pick.id)).toEqual(["pick-3", "pick-4", "pick-5", "pick-6", "pick-7"]);
+    expect(takePendingPicks({ sourceId: "agent-one", threadId: null }, 10).map((entry) => entry.pick.id)).toEqual(["pick-3", "pick-4", "pick-5", "pick-6", "pick-7"]);
     expect(hasPendingPicks()).toBe(false);
+  });
+
+  it("gives a pick only to its own conversation's composer, says it waits, and expires it", () => {
+    const reports = wireReports();
+    const forOne = pick({ id: "pick-one", target: { sourceId: "agent-one", threadId: "thread-one" } });
+    const forDraft = pick({ id: "pick-draft", target: { sourceId: "agent-one", threadId: null } });
+    enqueuePick(forOne, 1_000);
+    enqueuePick(forDraft, 1_000);
+    expect(takePendingPicks({ sourceId: "agent-one", threadId: "thread-two" }, 2_000)).toEqual([]);
+    expect(takePendingPicks({ sourceId: "agent-two", threadId: "thread-one" }, 2_000)).toEqual([]);
+    expect(reports()).toEqual([["pick-one", "waiting"], ["pick-draft", "waiting"]]);
+    expect(takePendingPicks({ sourceId: "agent-one", threadId: "thread-one" }, 3_000).map((entry) => entry.pick.id)).toEqual(["pick-one"]);
+    reportWaitingPicks();
+    // Each waiting pick says so once; an unopened conversation's pick expires.
+    expect(reports()).toHaveLength(2);
+    expect(takePendingPicks({ sourceId: "agent-one", threadId: "thread-one" }, 1_000 + PICK_WAIT_MS + 1)).toEqual([]);
+    expect(reports().at(-1)).toEqual(["pick-draft", "expired"]);
+    expect(hasPendingPicks()).toBe(false);
+  });
+
+  it("answers a repeated pick with what really became of it, and takes it again only after it failed, expired or was interrupted", () => {
+    const reports = wireReports();
+    const key = { sourceId: "agent-one", threadId: "thread-one" };
+    const again = () => enqueuePick(pick({ id: "pick-again", target: key }));
+    again();
+    again();
+    // Still queued: it waits, and there is one copy.
+    expect(reports()).toEqual([["pick-again", "waiting"]]);
+    const [taken] = takePendingPicks(key);
+    expect(taken?.pick.id).toBe("pick-again");
+    // Being added: a retry is told so, never "attached" before the uploads finished.
+    again();
+    expect(reports().at(-1)).toEqual(["pick-again", "adding"]);
+    expect(hasPendingPicks()).toBe(false);
+    reportPickResult("pick-again", "failed");
+    // Failed: the user's Add again is taken as a new attempt.
+    again();
+    expect(takePendingPicks(key)).toHaveLength(1);
+    reportPickResult("pick-again", "attached");
+    again();
+    expect(reports().at(-1)).toEqual(["pick-again", "attached"]);
+    expect(hasPendingPicks()).toBe(false);
+    // A partial pick stays partial (its note is in the message box).
+    enqueuePick(pick({ id: "pick-partial", target: key }));
+    takePendingPicks(key);
+    reportPickResult("pick-partial", "partial");
+    enqueuePick(pick({ id: "pick-partial", target: key }));
+    expect(reports().at(-1)).toEqual(["pick-partial", "partial"]);
+    // Interrupted (the conversation changed during the uploads): the retry is taken.
+    enqueuePick(pick({ id: "pick-cut", target: key }));
+    takePendingPicks(key);
+    reportPickResult("pick-cut", "interrupted");
+    enqueuePick(pick({ id: "pick-cut", target: key }));
+    expect(takePendingPicks(key).map((item) => item.pick.id)).toEqual(["pick-cut"]);
+  });
+
+  it("puts a returned pick back by age, keeps its expiry, and never returns one that already ended", () => {
+    const reports = wireReports();
+    const key = { sourceId: "agent-one", threadId: "thread-one" };
+    enqueuePick(pick({ id: "pick-old", target: key }), 1_000);
+    const [old] = takePendingPicks(key, 1_000);
+    for (let index = 1; index <= 5; index += 1) enqueuePick(pick({ id: `pick-${String(index)}`, target: { sourceId: "agent-one", threadId: "thread-two" } }), 2_000 + index);
+    // Returned into a full queue: the oldest (itself) is what goes, reported expired.
+    returnPendingPick(old!, 3_000);
+    expect(reports().at(-1)).toEqual(["pick-old", "expired"]);
+    expect(takePendingPicks(key, 3_000)).toEqual([]);
+    // A pick whose outcome is known is not queued again by a late return.
+    enqueuePick(pick({ id: "pick-done", target: key }), 4_000);
+    const [done] = takePendingPicks(key, 4_000);
+    reportPickResult("pick-done", "attached");
+    returnPendingPick(done!, 4_000);
+    expect(takePendingPicks(key, 4_000)).toEqual([]);
+    // A returned pick still expires from when it arrived, not from its return.
+    resetExtensionBridgeForTests();
+    const later = wireReports();
+    enqueuePick(pick({ id: "pick-wait", target: key }), 10_000);
+    const [wait] = takePendingPicks(key, 10_000);
+    returnPendingPick(wait!, 10_000 + PICK_WAIT_MS - 1);
+    expect(takePendingPicks({ sourceId: "agent-one", threadId: "thread-three" }, 10_000 + PICK_WAIT_MS)).toEqual([]);
+    expect(later().at(-1)).toEqual(["pick-wait", "expired"]);
+  });
+
+  it("wakes to expire the oldest waiting pick on time, even while newer picks keep arriving", () => {
+    vi.useFakeTimers({ now: 0 });
+    try {
+      const reports = wireReports();
+      const elsewhere = { sourceId: "agent-one", threadId: "thread-two" };
+      enqueuePick(pick({ id: "pick-first", target: elsewhere }));
+      vi.advanceTimersByTime(PICK_WAIT_MS - 1_000);
+      enqueuePick(pick({ id: "pick-second", target: elsewhere }));
+      vi.advanceTimersByTime(1_000);
+      expect(reports()).toEqual([["pick-first", "expired"]]);
+      vi.advanceTimersByTime(PICK_WAIT_MS);
+      expect(reports()).toEqual([["pick-first", "expired"], ["pick-second", "expired"]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

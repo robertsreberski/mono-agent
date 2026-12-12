@@ -1,0 +1,112 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createChromeFake, FakeEvent } from "./chrome-fake.js";
+import { DEFAULT_CONSOLE_URL, type WorkerToPanel } from "../shared.js";
+
+const messages = new FakeEvent<(message: WorkerToPanel) => void>();
+const postMessage = vi.fn();
+const peer = { postMessage } as unknown as Window;
+const status = () => document.querySelector("#status")!.textContent;
+const retry = () => document.querySelector<HTMLButtonElement>("#retry-pick")!;
+function receive(type: string, extra: Record<string, unknown> = {}) {
+  window.dispatchEvent(new MessageEvent("message", {
+    origin: new URL(DEFAULT_CONSOLE_URL).origin, source: peer, data: { version: 1, type: `mono-agent/${type}`, ...extra },
+  }));
+}
+const ready = (features: string[] = ["pick-target", "pick-ack"]) => receive("ready", { features });
+const context = (threadId = "one") => receive("context", { sourceId: "example", threadId, title: "Layout" });
+const result = (outcome: string) => receive("pick-result", { id: "sample", outcome });
+function pick(generation = 1, id = "sample") {
+  messages.emit({ type: "worker.pick", pick: {
+    id, target: { consoleGeneration: generation, sourceId: "example", threadId: "one", title: "Layout" },
+    page: { url: "https://example.org", title: "Example", documentId: "document" },
+    element: { selector: "button", html: "<button></button>", text: "", details: null, rect: { x: 0, y: 0, width: 32, height: 24 } },
+    screenshot: "data:image/png;base64,AAAA", screenshotError: null, sharedHere: false, redactions: 0,
+  } });
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  const fake = createChromeFake();
+  vi.stubGlobal("chrome", { ...fake.chrome, runtime: { ...fake.chrome.runtime, connect: () => ({
+    onMessage: messages, onDisconnect: new FakeEvent(), postMessage: vi.fn(),
+  }) } });
+  document.body.innerHTML = ["status", "retry-pick", "pick", "connection", "fallback", "tab-row", "tab-text", "tab-swatch", "tab-action", "retry", "open-options", "open-console", "console"]
+    .map((id) => `<button id="${id}"></button>`).join("");
+  Object.defineProperty(document.querySelector("#console"), "contentWindow", { value: peer });
+  vi.stubGlobal("window", new EventTarget());
+  await import("../sidepanel.js");
+  await Promise.resolve();
+});
+afterEach(() => {
+  messages.listeners.clear();
+  postMessage.mockReset();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.resetModules();
+});
+
+describe("side panel pick delivery", () => {
+  it("retries a failure only on request, preserving the original id and target", () => {
+    ready(); context(); pick(); result("failed");
+    expect(status()).toContain("Couldn't add");
+    context("two"); retry().click();
+    expect(postMessage).toHaveBeenCalledTimes(2);
+    expect(postMessage.mock.calls[1]![0]).toMatchObject({ id: "sample", target: { threadId: "one" } });
+    result("waiting"); vi.advanceTimersByTime(11_000);
+    expect(status()).toContain("Waiting");
+    result("partial");
+    expect(status()).toBe("Added without screenshot");
+    expect(retry().hidden).toBe(true);
+  });
+  it("honours late results without blindly replaying or mistaking duplicate or adding for success", () => {
+    ready(); context(); pick(); vi.advanceTimersByTime(10_001);
+    expect(status()).toContain("Not sure");
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    retry().click(); result("adding");
+    expect(status()).toContain("Adding");
+    result("duplicate");
+    expect(status()).toContain("Not sure");
+    result("attached");
+    expect(status()).toBe("Added to message");
+    expect(retry().hidden).toBe(true);
+  });
+  it("ignores a previous generation's ACK, and shows interrupted and expired outcomes", () => {
+    ready(); context(); pick(); ready(); context(); result("attached");
+    expect(status()).toContain("Not sure");
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    retry().click(); result("interrupted");
+    expect(status()).toContain("Not sure");
+    retry().click(); result("waiting"); result("expired");
+    expect(status()).toBe("Pick discarded");
+    expect(retry().hidden).toBe(true);
+  });
+  it("keeps a later failure's retry even when earlier picks time out or succeed", () => {
+    ready(); context(); pick(); pick(1, "slow"); pick(1, "latest");
+    receive("pick-result", { id: "latest", outcome: "failed" });
+    result("attached");
+    vi.advanceTimersByTime(10_001);
+    expect(status()).toContain("Couldn't add");
+    expect(retry().hidden).toBe(false);
+    retry().click();
+    expect(postMessage.mock.calls.at(-1)?.[0]).toMatchObject({ id: "latest" });
+  });
+  it("does not give a pick to a console which cannot bind its target", () => {
+    ready([]); context(); pick();
+    expect(status()).toContain("Update the console");
+    expect(postMessage).not.toHaveBeenCalled();
+  });
+  it("waits for legacy context after ready; never reports success or sends to another conversation", () => {
+    ready(["pick-target"]); pick();
+    expect(postMessage).not.toHaveBeenCalled();
+    context();
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(status()).toBe("Sent to the console");
+    ready(["pick-target"]); pick(2); context("two");
+    expect(status()).toContain("conversation changed");
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    ready(["pick-target"]); pick(3); vi.advanceTimersByTime(120_000); context();
+    expect(status()).toBe("Pick discarded");
+    expect(postMessage).toHaveBeenCalledTimes(1);
+  });
+});
