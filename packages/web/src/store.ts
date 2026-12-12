@@ -1131,6 +1131,8 @@ export class WebStore {
   }
   private readonly usageMemo = new Map<string, MessageUsageRollup>();
   private readonly streamSnapshots = new Map<string, WebMessage>();
+  /** Invisible, bounded replay fences for benign skips, scoped to active turns. */
+  private readonly hiddenCompactionSkips = new Map<string, ReadonlySet<string>>();
   readonly paths: WebStatePaths;
   private readonly database: DatabaseSync;
   private readonly clock: () => Date;
@@ -1219,6 +1221,7 @@ export class WebStore {
     // connection this is about to close.
     this.partsWriteStatements.clear();
     this.streamSnapshots.clear();
+    this.hiddenCompactionSkips.clear();
     this.toolPayloads?.close();
     this.database.close();
   }
@@ -5966,10 +5969,12 @@ export class WebStore {
   }
 
   applyStreamFrames(turnId: string, frames: readonly AgentStreamWireFrame[]): StoredMessageWrite {
+    let hiddenSkips: Set<string> | undefined;
     // Each attempt validates turn lifecycle and message ownership under the
     // same writer lock as the sequence guard. A different SQLite writer may
     // settle or reparent the assistant between a conflict rollback and retry.
     const persist = (): StoredMessageWrite => this.transaction(() => {
+      hiddenSkips = undefined; // Restart from committed fences on a sequence retry.
       let turn = this.requireTurn(turnId);
       const message = (turn.status === "running" ? this.streamSnapshots.get(turnId) : undefined)
         ?? this.requireMessage(turn.assistant_message_id);
@@ -5980,6 +5985,7 @@ export class WebStore {
       if (turn.status !== "running") return { message };
       const parts = [...message.parts];
       const recoveredSteers: WebMessage[] = [];
+      const compactionMarkers: Record<string, unknown>[] = [];
       let actualModel: string | undefined;
       let actualEffort: string | undefined;
       let actualEffectiveEffort: string | undefined;
@@ -5995,6 +6001,12 @@ export class WebStore {
         } else if (frame.kind === "replace") {
           replaceWholeText(parts, frame.text);
         } else if (frame.kind === "event") {
+          if (frame.event.type === "runtime_telemetry" && frame.event.kind === "context_compaction") {
+            hiddenSkips ??= new Set(this.hiddenCompactionSkips.get(turnId));
+            const terminal = upsertContextCompaction(parts, frame.event, hiddenSkips);
+            if (terminal !== undefined) compactionMarkers.push(terminal);
+            continue;
+          }
           applyEvent(
             parts,
             frame.event,
@@ -6113,12 +6125,7 @@ export class WebStore {
       }
       this.storeToolPayloadBodies(bodies);
       const now = this.now();
-      // A terminal compaction may be replayed or updated by later frames. One
-      // durable row per operation is written in the same transaction as the answer.
-      for (const frame of frames) if (frame.kind === "event"
-        && frame.event.type === "runtime_telemetry" && frame.event.kind === "context_compaction") {
-        this.insertCompactionMarker(turn.thread_id, now, frame.event.data);
-      }
+      for (const terminal of compactionMarkers) this.insertCompactionMarker(turn.thread_id, now, terminal);
       const serialized = serializeParts(parts);
       // The cache is optimistic, never authoritative. A stale sequence writes
       // nothing; roll back routing changes too, reread, and replay the frames.
@@ -6150,8 +6157,13 @@ export class WebStore {
         if (error !== STREAM_SEQUENCE_CONFLICT) throw error;
         write = persist(); // One fresh read under BEGIN IMMEDIATE; no unbounded retry.
       }
-      if (write.delta === undefined) this.streamSnapshots.delete(turnId);
-      else this.streamSnapshots.set(turnId, write.message);
+      if (write.delta === undefined) {
+        this.streamSnapshots.delete(turnId);
+        this.hiddenCompactionSkips.delete(turnId);
+      } else {
+        this.streamSnapshots.set(turnId, write.message);
+        if (hiddenSkips?.size) this.hiddenCompactionSkips.set(turnId, hiddenSkips);
+      }
       return write;
     } catch (error) {
       this.streamSnapshots.delete(turnId);
@@ -7553,6 +7565,7 @@ export class WebStore {
     const turn = this.requireTurn(turnId);
     if (turn.status !== "running") return undefined;
     this.streamSnapshots.delete(turnId);
+    this.hiddenCompactionSkips.delete(turnId);
     const existing = this.requireMessage(turn.assistant_message_id);
     let parts = [...existing.parts];
     if (finalText !== undefined && finalText.length > 0) reconcileFinalText(parts, finalText);
@@ -8842,7 +8855,11 @@ function cronRunParts(
     : retained.filter((part) => part.type === "text" || part.type === "error" || part.type === "attachment"
       || part.type === "mcp_app" || part.type === "failure" || part.type === "process-job"
       || part.type === "process-job-wake");
-  for (const event of run.projection === "detail" ? run.events : []) applyEvent(parts, event);
+  const hiddenCompactionSkips = new Set<string>();
+  for (const event of run.projection === "detail" ? run.events : []) {
+    if (event.type === "runtime_telemetry" && event.kind === "context_compaction") upsertContextCompaction(parts, event, hiddenCompactionSkips);
+    else applyEvent(parts, event);
+  }
   const preserveLoadedText = run.projection === "summary"
     && run.fieldsTruncated?.includes("text") === true
     && priorActivityLoaded;
@@ -9342,10 +9359,6 @@ function applyEvent(
     if (data !== undefined) parts.push({ type: "telemetry", event: event.type, kind: "continuity_upkeep", data });
     return;
   }
-  if (event.type === "runtime_telemetry" && event.kind === "context_compaction") {
-    upsertContextCompaction(parts, event);
-    return;
-  }
   if (event.type === "usage_update" && supersedeUsageUpdate(parts, event)) return;
   parts.push({ type: "telemetry", event: event.type, data: event });
 }
@@ -9454,11 +9467,17 @@ function contextCompactionOperationId(value: unknown): string | undefined {
   return typeof operationId === "string" && operationId.length > 0 ? operationId : undefined;
 }
 
+const MAX_HIDDEN_COMPACTION_SKIPS = 64;
+const isTerminalCompaction = (status: unknown): boolean => status === "succeeded" || status === "failed" || status === "skipped";
+
+/** A durable marker may be made only from the same first accepted terminal as the inline row. */
 function upsertContextCompaction(
   parts: WebMessagePart[],
   event: Extract<AgentStreamEvent, { type: "runtime_telemetry" }>,
-): void {
+  hiddenSkips?: Set<string>,
+): Record<string, unknown> | undefined {
   const operationId = contextCompactionOperationId(event);
+  if (operationId !== undefined && hiddenSkips?.has(operationId)) return;
   const index = operationId === undefined ? -1 : parts.findIndex(
     part => part.type === "telemetry" && contextCompactionOperationId(part.data) === operationId,
   );
@@ -9467,14 +9486,18 @@ function upsertContextCompaction(
   const previous = index < 0 ? undefined : parts[index];
   const old = previous?.type === "telemetry" ? (previous.data as { data?: Record<string, unknown> } | undefined)?.data : undefined;
   const { status, reason, httpStatus } = value;
-  if (old && old.status !== "running" && status !== old.status) return; // Terminal wins over stale progress or a conflicting replay.
-  if (isBenignAutomaticCompactionSkip(value)) {
-    if (index >= 0) parts.splice(index, 1);
-    return;
-  }
+  if (old && isTerminalCompaction(old.status)) return;
   const progress = parseCompactionProgress(value.progress);
   if (value.progress !== undefined && (!progress || progress.operationId !== operationId || status !== "running"
     || (value.trigger !== "proactive" && value.trigger !== "overflow"))) return;
+  if (isBenignAutomaticCompactionSkip(value)) {
+    if (index >= 0) parts.splice(index, 1);
+    if (hiddenSkips && operationId !== undefined && operationId.length <= 128) {
+      if (hiddenSkips.size >= MAX_HIDDEN_COMPACTION_SKIPS) hiddenSkips.delete(hiddenSkips.values().next().value!);
+      hiddenSkips.add(operationId);
+    }
+    return;
+  }
   const priorProgress = parseCompactionProgress(old?.progress);
   if (status === "running" && priorProgress && (!progress || progress.sequence <= priorProgress.sequence)) return;
   // Keep the existing accounting and token facts, not arbitrary event properties.
@@ -9488,6 +9511,7 @@ function upsertContextCompaction(
   const next: WebMessagePart = { type: "telemetry", event: event.type, data: safeEvent };
   if (index < 0) parts.push(next);
   else parts[index] = next;
+  return isTerminalCompaction(status) ? safeEvent.data : undefined;
 }
 
 function existingToolName(parts: readonly WebMessagePart[], id: string): string | undefined {
