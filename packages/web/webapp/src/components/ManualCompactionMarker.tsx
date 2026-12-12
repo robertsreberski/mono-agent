@@ -1,39 +1,33 @@
 import { useEffect, useState } from "react";
 import type { ThreadDetail, ThreadSummary } from "../types";
 import { runningManualCompaction } from "../manual-compaction";
-import { isContextCompactionPart } from "../process-job-presentation";
+import { parseCompactionProgress } from "../compaction-presentation";
+import { manualCompactionResults } from "../manual-compaction-order";
+import { ContextCompactionRow } from "./ContextCompactionRow";
 
-/** Transient only: the final result is rendered from the persisted assistant part. */
+/** Transient only: the final result comes from the same transcript path as automatic compaction. */
 export function ManualCompactionMarker({ thread, detail }: {
   readonly thread: ThreadSummary | null; readonly detail: ThreadDetail | null;
 }) {
-  const runningAt = runningManualCompaction(thread) ? thread!.compaction!.startedAt : undefined;
-  const [held, setHeld] = useState<{ readonly threadId: string; readonly at: string } | null>(null);
+  const running = runningManualCompaction(thread) ? thread!.compaction! : undefined;
+  const progress = parseCompactionProgress(running?.progress);
+  const operationId = progress?.operationId;
+  const [held, setHeld] = useState<{ readonly threadId: string; readonly at: string; readonly operationId?: string } | null>(null);
   useEffect(() => {
     if (thread === null) { setHeld(null); return; }
-    if (runningAt !== undefined) { setHeld({ threadId: thread.id, at: runningAt }); return; }
+    if (running) { setHeld({ threadId: thread.id, at: running.startedAt, operationId }); return; }
     if (held !== null && held.threadId !== thread.id) { setHeld(null); return; }
     if (held === null) return;
-    // message.changed precedes the clear event but its single-message repair is
-    // asynchronous. Bridge that read, then expire on an agent error (no result).
+    // Bridge the asynchronous marker repair, not another live save stage.
     const timeout = window.setTimeout(() => setHeld(null), 3_000);
     return () => window.clearTimeout(timeout);
-  }, [thread?.id, runningAt, held?.threadId, held?.at]);
-  const pendingAt = runningAt ?? (held !== null && held.threadId === thread?.id ? held.at : undefined);
-  if (pendingAt === undefined) return null;
-  const startedAt = Date.parse(pendingAt);
-  const hasResult = detail !== null && detail.thread.id === thread?.id && detail.messages.some((message) => message.parts.some((part) => {
-    if (part.type === "conversation-marker" && part.kind === "compaction")
-      return part.trigger === "manual" && Date.parse(part.at) >= startedAt;
-    if (message.role !== "assistant") return false;
-    if (part.type !== "telemetry" || !isContextCompactionPart(part)) return false;
-    const outer = part.data as { data?: { trigger?: unknown; timestamp?: unknown } } | undefined;
-    const payload = outer?.data;
-    return payload?.trigger === "manual" && typeof payload.timestamp === "number" && payload.timestamp >= startedAt;
-  }));
+  }, [thread?.id, running?.startedAt, operationId, held?.threadId, held?.at]);
+  const pending = running ? { at: running.startedAt, operationId } : held?.threadId === thread?.id ? held : null;
+  if (!pending) return null;
+  const hasResult = detail !== null && detail.thread.id === thread?.id && detail.messages.some(message =>
+    manualCompactionResults(message).some(result => pending.operationId !== undefined && result.operationId === pending.operationId
+      || result.at >= Date.parse(pending.at) && (pending.operationId === undefined || (!running && result.status !== "succeeded"))));
   if (hasResult) return null;
-  return <div className="context-compaction-row is-running is-transient" role="note"
-    aria-label="Compacting context… · manual">
-    <span className="context-compaction-content">Compacting context… · manual</span>
-  </div>;
+  return <ContextCompactionRow key={`${thread?.id}:${pending.at}`} isRunning awaitingOutcome={!running}
+    payload={{ status: "running", trigger: "manual", operationId: pending.operationId, progress }} />;
 }

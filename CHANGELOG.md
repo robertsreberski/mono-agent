@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Show real stages during context compaction and let console operators open
-  the saved, privacy-filtered summary and token counts when authorized and
-  the summary is still retained.
+- Show live stages and estimated progress for manual and automatic context
+  compaction. Let console operators open the exact saved, privacy-filtered
+  summary and token savings when authorized and the summary is still retained.
 
 - Connect "mono-agent for Chrome" from **Settings → Console → Chrome
   extension** without downloading or unzipping anything. On the console's

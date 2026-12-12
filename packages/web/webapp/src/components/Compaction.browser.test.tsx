@@ -1,11 +1,13 @@
 import { AssistantRuntimeProvider, ThreadPrimitive, useExternalStoreRuntime } from "@assistant-ui/react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { commands, page } from "@vitest/browser/context";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { commands, page, userEvent } from "@vitest/browser/context";
 import { useCallback, useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { convertWebMessage } from "../runtime";
+import { afterEach, describe, expect, inject, it, vi } from "vitest";
+import { compactionMarkerIdsForMessages, convertWebMessage, visibleCompactionMessages } from "../runtime";
+import { compactionPreviewMarkersForMessages, type AgentCompactionProgress } from "../compaction-presentation";
+import { CompactionPreviewScope } from "./CompactionPreview";
 import type { WebMessage } from "../types";
-import { AssistantMessage, CompactionMarkerRow, UserMessage } from "./Messages";
+import { AssistantMessage, CompactionMarkerRow, SystemMessage, UserMessage } from "./Messages";
 import { ModelMarkers } from "./ModelMarkers";
 import { autoMidTurnMessage } from "../test/auto-midturn";
 import { ContextDisplay } from "./assistant-ui/ContextDisplay";
@@ -20,7 +22,7 @@ declare module "@vitest/browser/context" {
   }
 }
 
-const apiMock = vi.hoisted(() => ({ compactThread: vi.fn(), threadUsage: vi.fn() }));
+const apiMock = vi.hoisted(() => ({ compactThread: vi.fn(), threadUsage: vi.fn(), compactionPreview: vi.fn() }));
 vi.mock("../api", async (original) => ({ ...(await original<typeof import("../api")>()), api: apiMock }));
 const answer: WebMessage = {
   id: "answer", threadId: "thread", role: "assistant", status: "complete", attachments: [],
@@ -73,7 +75,7 @@ function CompactConversation({ slow = false, onRelease, initialMessage = answer,
     /></div>}
   </AssistantRuntimeProvider>;
 }
-afterEach(async () => { vi.clearAllMocks(); await commands.emulateReducedMotion(null); await page.viewport(1440, 1000); });
+afterEach(async () => { vi.clearAllMocks(); await commands.emulateReducedMotion(null); await commands.emulateColorScheme(null); await page.viewport(1440, 1000); });
 describe("Transcript compaction", () => {
   it.each([[1440, 1000, "desktop"], [390, 844, "phone"]])("keeps a running manual operation visible after closing the dialog at %ipx", async (width, height, label) => {
     await page.viewport(width, height);
@@ -172,5 +174,128 @@ describe("Compaction marker and unknown context visual states", () => {
     </div></div></div>);
     expect(screen.getByRole("note", { name: /Context compacted/u })).toBeVisible();
     if (shotDirectory) await page.screenshot({ path: `${shotDirectory}/markers-desktop.png` });
+  });
+});
+
+
+const progressShots = import.meta.env.VITE_COMPACTION_PROGRESS_SHOTS as string | undefined;
+const touch = inject("providerUsageTouch");
+const fixtureOperation = "abcdef01-2345-4678-89ab-cdef01234567";
+const markerId = "fixture-retained-marker";
+function StagedConversation({ manual, fact, succeeded = false }: { manual: boolean; fact?: AgentCompactionProgress; succeeded?: boolean }) {
+  const active = thread("thread", "alpha", manual && !succeeded ? { compaction: {
+    status: "running", trigger: "manual", startedAt: answer.createdAt, progress: fact,
+  } } : {});
+  const receipt = { operationId: fixtureOperation, trigger: manual ? "manual" : "proactive", status: succeeded ? "succeeded" : "running",
+    progress: succeeded ? undefined : fact, tokensBefore: 110_000, tokensAfter: 28_000, tokenCountsExact: false };
+  const message: WebMessage = { ...answer, status: !manual && !succeeded ? "running" : "complete", parts: [
+    { type: "text", text: "The greenhouse plan is ready. I kept the decisions we need for the next round." },
+    ...(manual && !succeeded ? [] : [{ type: "telemetry" as const, event: "runtime_telemetry",
+      data: { kind: "context_compaction", data: receipt } }]),
+  ] };
+  const stored: WebMessage = { ...answer, id: markerId, role: "system", parts: [{ type: "conversation-marker", kind: "compaction", at: answer.updatedAt,
+    operationId: fixtureOperation, trigger: manual ? "manual" : "automatic", status: "succeeded", previewSupported: true,
+    tokensBefore: 110_000, tokensAfter: 28_000, tokenCountsExact: false }] };
+  const messages = succeeded ? [message, stored] : [message];
+  const markerIds = compactionMarkerIdsForMessages(messages);
+  const runtime = useExternalStoreRuntime<WebMessage>({ messages: visibleCompactionMessages(messages),
+    convertMessage: value => convertWebMessage(value, { compactionMarkerIds: markerIds }), isRunning: !manual && !succeeded,
+    onNew: async () => undefined });
+  return <CompactionPreviewScope value={{ threadId: "thread", scopeKey: "fixture-scope", markers: compactionPreviewMarkersForMessages(messages, "thread") }}>
+    <AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Root className="thread-root">
+      <ThreadPrimitive.Viewport className="thread-viewport"><div className="message-column">
+        <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage, SystemMessage }} />
+        <ManualCompactionMarker thread={active} detail={{ thread: active, messages }} />
+      </div></ThreadPrimitive.Viewport>
+    </ThreadPrimitive.Root></AssistantRuntimeProvider>
+  </CompactionPreviewScope>;
+}
+
+const luminance = (color: string): number => {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = color;
+  context.fillRect(0, 0, 1, 1);
+  const rgb = [...context.getImageData(0, 0, 1, 1).data].slice(0, 3).map(byte => byte / 255)
+    .map(channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * rgb[0]! + 0.7152 * rgb[1]! + 0.0722 * rgb[2]!;
+};
+const contrast = (foreground: string, background: string): number => {
+  const [a, b] = [luminance(foreground), luminance(background)].sort((first, second) => second - first);
+  return (a! + 0.05) / (b! + 0.05);
+};
+
+it.each(["light", "dark"] as const)("keeps progress text and fill legible in %s", async scheme => {
+  await commands.emulateColorScheme(scheme);
+  render(<StagedConversation manual fact={{ operationId: fixtureOperation, sequence: 1, stage: "prepare" }} />);
+  const bar = await screen.findByRole("progressbar");
+  const stage = screen.getByText("Preparing context");
+  expect(contrast(getComputedStyle(bar.firstElementChild!).backgroundColor, getComputedStyle(bar).backgroundColor)).toBeGreaterThanOrEqual(3);
+  expect(contrast(getComputedStyle(stage).color, getComputedStyle(document.body).backgroundColor)).toBeGreaterThanOrEqual(4.5);
+});
+
+describe("Stage and saved summary UX", () => {
+  it.each([true, false])("keeps real progress monotone and opens an exact, accessible saved summary (manual=%s)", async manual => {
+    const width = touch ? 390 : 1440, height = touch ? 844 : 1000;
+    await page.viewport(width, height);
+    await commands.emulateReducedMotion("reduce");
+    await commands.emulateColorScheme("light");
+    const sample = [
+      "GREENHOUSE PLANNING",
+      "Goal\nPlan a small winter planting that can be maintained with one weekly visit.",
+      "Decisions\n• Keep the north bed open for winter greens.\n• Use the sheltered shelf for seed starts.\n• Leave the west aisle clear for the watering cart.",
+      "Open items\n1. Confirm the irrigation route before ordering supplies.\n2. Compare the seed tray sizes against the shelf measurements.",
+      "Next step\nDraft a short supply list. Hold the order until the route and measurements are confirmed.",
+    ].join("\n\n");
+    const long = `${sample}\n\nArchived reference:\n${"fictionalreference".repeat(220)}`;
+    apiMock.compactionPreview.mockResolvedValue({ text: long, redacted: true, tokensBefore: 110_000, tokensAfter: 28_000, tokenCountsExact: false });
+    const { rerender } = render(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 1, stage: "prepare" }} />);
+    const bar = await screen.findByRole("progressbar", { name: "Context compaction progress" });
+    expect(bar).toHaveAttribute("aria-valuenow", "12");
+    expect(screen.getByText("Preparing context")).toBeVisible();
+    rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 2, stage: "summarize", part: "history", attempt: 1 }} />);
+    expect(await screen.findByText("Summarizing history")).toBeVisible();
+    rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 3, stage: "validate" }} />);
+    await waitFor(() => expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "80"));
+    rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 4, stage: "summarize", part: "prefix", attempt: 1 }} />);
+    expect(await screen.findByText("Summarizing turn prefix")).toBeVisible();
+    expect(bar).toHaveAttribute("aria-valuenow", "80");
+    rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 5, stage: "summarize", part: "prefix", attempt: 2 }} />);
+    expect(await screen.findByText("Retrying turn prefix summary · attempt 2")).toBeVisible();
+    expect(bar).toHaveAttribute("aria-valuenow", "80");
+    rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 2, stage: "prepare" }} />);
+    expect(await screen.findByText("Retrying turn prefix summary · attempt 2")).toBeVisible();
+    const kind = manual ? "manual" : "automatic", device = touch ? "phone" : "desktop";
+    if (progressShots) await page.screenshot({ path: `${progressShots}/compaction-${kind}-live-${device}.png` });
+    rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 6, stage: "save" }} />);
+    await waitFor(() => expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "94"));
+    expect(screen.queryByRole("button", { name: "View saved summary" })).not.toBeInTheDocument();
+    expect(Number.parseFloat(getComputedStyle(screen.getByRole("progressbar").firstElementChild!).transitionDuration)).toBeLessThan(0.01);
+    expect(apiMock.compactionPreview).not.toHaveBeenCalled();
+    rerender(<StagedConversation manual={manual} succeeded />);
+    const trigger = await screen.findByRole("button", { name: "View saved summary" });
+    expect(screen.getAllByRole("note", { name: /Context compacted/u })).toHaveLength(1);
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(trigger.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    if (progressShots && manual === touch) await page.screenshot({ path: `${progressShots}/compaction-${kind}-saved-${device}.png` });
+    if (touch) await commands.tapReplyOption("View saved summary");
+    else { trigger.focus(); await userEvent.keyboard("{Enter}"); }
+    const dialog = await screen.findByRole("dialog", { name: "Saved compaction summary" });
+    const close = within(dialog).getByRole("button", { name: "Close saved summary" });
+    await waitFor(() => expect(close).toHaveFocus());
+    expect(await within(dialog).findByText("≈82k")).toBeVisible();
+    expect(within(dialog).getByText("Some private details were removed.")).toBeVisible();
+    expect(apiMock.compactionPreview).toHaveBeenCalledExactlyOnceWith("thread", markerId, expect.any(AbortSignal));
+    const body = within(dialog).getByRole("region", { name: "Saved summary content" });
+    expect(body.clientWidth).toBeLessThan(width);
+    expect(body.scrollWidth).toBe(body.clientWidth);
+    expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+    if (progressShots) await page.screenshot({ path: `${progressShots}/compaction-${kind}-preview-${device}.png` });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    if (!touch) await waitFor(() => expect(trigger).toHaveFocus());
+    expect(document.querySelector(".compaction-preview-text")).toBeNull();
+    await commands.emulateColorScheme(null);
   });
 });

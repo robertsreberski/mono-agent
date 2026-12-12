@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { ContextCompactionRow } from "../../components/ContextCompactionRow";
 import { CompactionMarkerRow } from "../../components/Messages";
 
 export default { title: "Chat & Messages/CompactionMarkers", component: CompactionMarkerRow, tags: ["autodocs"] } satisfies Meta<typeof CompactionMarkerRow>;
@@ -16,3 +17,8 @@ export const ManualOutcomeUnknown: Story = { args: { marker: { ...noCounts, stat
 export const ProviderOverloaded: Story = { args: { marker: { ...noCounts, status: "failed", reason: "provider_overloaded", httpStatus: 529 } } };
 export const ConversationTooLarge: Story = { args: { marker: { ...noCounts, status: "failed", reason: "context_too_large" } } };
 export const Cancelled: Story = { args: { marker: { ...noCounts, status: "failed", reason: "cancelled" } } };
+
+export const AutomaticSummarizing: Story = {
+  render: () => <ContextCompactionRow isRunning payload={{ status: "running", trigger: "overflow", operationId: "abcdef01-2345-4678-89ab-cdef01234567",
+    progress: { stage: "summarize", operationId: "abcdef01-2345-4678-89ab-cdef01234567", sequence: 5, part: "prefix", attempt: 2 } }} />,
+};

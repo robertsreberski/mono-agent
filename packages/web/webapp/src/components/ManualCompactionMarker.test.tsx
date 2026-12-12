@@ -39,7 +39,7 @@ describe("transient manual compaction marker", () => {
       } } },
     ] }] };
     rerender(<ManualCompactionMarker thread={{ ...active, compaction: undefined }} detail={detail} />);
-    expect(screen.getByRole("note", { name: "Compacting context… · manual" })).toBeVisible();
+    expect(screen.getByRole("note", { name: "Checking compaction outcome… · manual" })).toBeVisible();
     rerender(<ManualCompactionMarker thread={{ ...active, compaction: undefined }} detail={completed} />);
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });

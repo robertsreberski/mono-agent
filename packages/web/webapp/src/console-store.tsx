@@ -52,7 +52,7 @@ import {
   type CronReplyRecoveryReference,
 } from "./cron-reply-recovery";
 import { currentDataMode } from "./data-mode";
-import { createManualCompactionOrder, manualCompactionResultTimestamp } from "./manual-compaction-order";
+import { createManualCompactionOrder, manualCompactionResults } from "./manual-compaction-order";
 import { runningManualCompaction } from "./manual-compaction";
 import { recordDataUsage } from "./data-usage";
 import { recordServerTime } from "./server-clock";
@@ -3489,9 +3489,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   }, [reconcileSelectedListing]);
 
   const noteManualCompactionResult = useCallback((threadId: string, messages: readonly WebMessage[]) => {
-    const timestamps = messages.map(manualCompactionResultTimestamp)
-      .filter((value): value is number => value !== undefined);
-    if (!timestamps.some((at) => compactionOrderRef.current.clear(threadId, at))) return;
+    const results = messages.flatMap(manualCompactionResults);
+    if (!results.some(result => compactionOrderRef.current.clear(threadId, result.at, result.operationId))) return;
     const held = threadCacheRef.current.get(threadId);
     if (held !== undefined && threadCacheRef.current.patchThread(threadId,
       compactionOrderRef.current.accept(held.thread))) publishDetail(threadId);

@@ -1,3 +1,4 @@
+import { MAX_COMPACTION_PREVIEW_BYTES } from "@mono-agent/contracts/compaction-progress";
 import { parseSettingsV2Effects, parseSettingsV2Preview, parseSettingsV2Saved, parseSettingsV2Snapshot,
   SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_CRON_HEADER, SETTINGS_V2_CRON_HEADER_VALUE, SETTINGS_V2_ENDPOINTS_HEADER, SETTINGS_V2_ENDPOINTS_HEADER_VALUE, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2Preview, type SettingsV2SaveInput,
 } from "../../../channel-operator/src/agent-settings-v2.js";
@@ -9,7 +10,7 @@ import type { WebCapabilityActionsSnapshot, WebCapabilityActionInput, WebCapabil
 import type { WebCapabilitySetupSnapshot } from "./types.js";
 import { normalizeBrowserCosts } from "../../src/cost-wire.js";
 import { parseProviderUsageSnapshot, parseProviderUsageHistory, parseUsageHistoryRange, type UsageHistoryRange } from "@mono-agent/contracts/provider-usage";
-import type { PatchWebConsoleAppearance, WebConsoleIdentity, WebThreadUsage, WebUsageSlice, WebUsageAnalytics } from "../../src/contracts.js";
+import type { PatchWebConsoleAppearance, WebConsoleIdentity, WebCompactionPreview, WebThreadUsage, WebUsageSlice, WebUsageAnalytics } from "../../src/contracts.js";
 import type { TagSummary, TagColor, ProjectColor } from "./types";
 import type {
   ActiveThreads,
@@ -556,6 +557,40 @@ export const api = {
     );
   },
 
+  /** Intentional private read; bypass transcript caches and generic response instrumentation. */
+  compactionPreview: async (threadId: string, markerId: string, signal: AbortSignal): Promise<WebCompactionPreview | undefined> => {
+    const response = await fetch(`/api/v1/threads/${encodeURIComponent(threadId)}/compactions/${encodeURIComponent(markerId)}/preview`, {
+      method: "POST", body: "{}", cache: "no-store", redirect: "error", signal,
+      headers: { Accept: "application/json", "Content-Type": "application/json", "X-Mono-Agent-Web-Origin": window.location.origin },
+    });
+    if (!response.ok || response.body === null || !response.headers.get("content-type")?.startsWith("application/json")) {
+      await response.body?.cancel(); return;
+    }
+    const reader = response.body.getReader(), decoder = new TextDecoder("utf-8", { fatal: true });
+    let source = "", bytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > 6 * MAX_COMPACTION_PREVIEW_BYTES + 512) return;
+        source += decoder.decode(value, { stream: true });
+      }
+      source += decoder.decode();
+    } finally { await reader.cancel().catch(() => undefined); }
+    if (signal.aborted) return;
+    // Never let an invalid JSON error echo a fragment of the private response.
+    let body: Record<string, unknown> | null;
+    try { body = recordOf(JSON.parse(source)); } catch { return; }
+    if (typeof body?.text !== "string" || !body.text.trim() || typeof body.redacted !== "boolean"
+      || new TextEncoder().encode(body.text).byteLength > MAX_COMPACTION_PREVIEW_BYTES) return;
+    const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+    const before = count(body.tokensBefore), after = count(body.tokensAfter);
+    return { text: body.text, redacted: body.redacted,
+      ...(before === undefined ? {} : { tokensBefore: before }), ...(after === undefined ? {} : { tokensAfter: after }),
+      ...(typeof body.tokenCountsExact === "boolean" ? { tokenCountsExact: body.tokenCountsExact } : {}),
+    };
+  },
   /** Promptless manual compaction of one idle conversation; returns counts only. */
   compactThread: (threadId: string) => request<import("@mono-agent/contracts").AgentManualCompactionResult>(
     `/api/v1/threads/${encodeURIComponent(threadId)}/compact`,

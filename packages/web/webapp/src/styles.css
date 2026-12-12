@@ -1168,11 +1168,50 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
    so it reads as the log's own voice rather than as another answer: no card, no
    disclosure, and text soft enough that the tool names stay the scan targets. */
 .activity-note { margin: 0; padding: 0 2px; color: var(--text-soft); font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
-.context-compaction-row { display: flex; align-items: center; gap: 12px; margin: 22px 0; color: var(--text-muted); font-size: 10.5px; font-weight: 600; line-height: 1.3; text-align: center; }
-.context-compaction-row::before, .context-compaction-row::after { content: ""; flex: 1; min-width: 12px; height: 1px; background: color-mix(in srgb, var(--text-muted) 20%, transparent); }
-.context-compaction-content { max-width: 80%; overflow-wrap: anywhere; }
-.context-compaction-row.is-transient .context-compaction-content { animation: pulse 1.2s ease infinite; }
-@media (prefers-reduced-motion: reduce) { .context-compaction-row.is-transient .context-compaction-content { animation: none; } }
+.context-compaction-row { display: flex; align-items: center; gap: clamp(6px, 2vw, 12px); margin: 22px 0; color: var(--text-muted); font-size: 11px; font-weight: 600; line-height: 1.4; text-align: center; }
+.context-compaction-row::before, .context-compaction-row::after { content: ""; flex: 1; min-width: 8px; height: 1px; background: color-mix(in srgb, var(--text-muted) 24%, transparent); }
+.context-compaction-content { min-width: 0; max-width: 92%; overflow-wrap: anywhere; }
+.compaction-progress { display: block; width: clamp(220px, 70vw, 300px); max-width: 100%; margin: 7px auto 0; color: var(--text-soft); }
+.compaction-progress-info { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; text-align: start; }
+.compaction-progress-info > :first-child { min-width: 0; }
+.compaction-progress-info > :only-child { flex: 1; text-align: center; }
+.compaction-progress-estimate { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; font-weight: 500; }
+.compaction-progress-track { display: block; position: relative; height: 5px; margin-top: 5px; overflow: hidden; border-radius: 6px; background: color-mix(in srgb, var(--text-muted) 28%, var(--surface)); }
+.compaction-progress-fill { height: 100%; display: block; border-radius: inherit; background: var(--accent); transition: width 180ms ease-out; }
+.compaction-progress-fill[data-indeterminate] { width: 24%; margin-inline: auto; opacity: .7; }
+@media (prefers-reduced-motion: reduce) { .compaction-progress-fill { transition: none; } }
+.compaction-preview-trigger, .compaction-preview-close {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 44px;
+  color: var(--text); background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 9px;
+  cursor: pointer; font-family: inherit; font-size: 12px; font-weight: 650;
+}
+.compaction-preview-trigger { margin-top: 6px; padding: 4px 11px; }
+.compaction-preview-trigger svg, .compaction-preview-close svg { flex: none; }
+.compaction-preview-trigger:hover, .compaction-preview-close:hover { background: var(--surface-hover); border-color: var(--line-strong); }
+.compaction-preview-trigger:focus-visible, .compaction-preview-close:focus-visible, .compaction-preview-body:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.compaction-preview-backdrop { position: fixed; inset: 0; z-index: 210; background: rgba(7, 10, 8, 0.52); backdrop-filter: blur(4px); }
+.compaction-preview-dialog {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 211;
+  width: min(660px, calc(100vw - 28px)); max-height: min(720px, calc(var(--app-viewport-height, 100dvh) - 36px));
+  display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden;
+  background: var(--surface-raised); color: var(--text); border: 1px solid var(--line-strong); border-radius: 16px; box-shadow: var(--shadow-lg);
+}
+.compaction-preview-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 17px 18px; border-bottom: 1px solid var(--line); }
+.compaction-preview-header h2 { margin: 0; font-size: 17px; line-height: 1.3; }
+.compaction-preview-header p { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.45; }
+.compaction-preview-close { flex: none; }
+.compaction-preview-body { min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 18px; font-size: 13px; }
+.compaction-preview-body:focus-visible { outline-offset: -3px; }
+.compaction-preview-body p { margin: 0 0 7px; color: var(--text-soft); line-height: 1.5; }
+.compaction-preview-counts { margin: 0 0 13px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.compaction-preview-counts > div { min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-subtle); }
+.compaction-preview-counts dt { font-size: 11px; color: var(--text-muted); }
+.compaction-preview-counts dd { margin: 3px 0 0; font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.compaction-preview-text { margin: 10px 0 0; padding: 12px; color: var(--text); background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 9px; font: inherit; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .compaction-preview-header, .compaction-preview-body { padding-inline: 12px; }
+  .compaction-preview-counts > div { padding-inline: 7px; }
+}
 .context-compaction-row.is-failed .context-compaction-label, .context-compaction-row.is-interrupted .context-compaction-label { color: var(--danger); }
 .cron-run-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 9px; margin-top: 10px; padding-top: 8px; color: var(--text-muted); border-top: 1px solid var(--line); font-size: 9.5px; scroll-margin-top: 140px; }
 .cron-run-link { color: var(--accent); font-weight: 700; text-decoration: none; }

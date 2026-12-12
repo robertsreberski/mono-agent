@@ -16,6 +16,19 @@ describe("console compaction ordering", () => {
     const next = { ...running, compaction: { ...running.compaction!, startedAt: "2026-09-28T10:10:00Z" } };
     expect(order.accept(next).compaction?.startedAt).toBe(next.compaction.startedAt);
   });
+  it("keeps the newest validated fact and requires exact terminal identity when available", () => {
+    const order = createManualCompactionOrder();
+    const operationId = "abcdef01-2345-4678-89ab-cdef01234567";
+    const stage = { ...running, compaction: { ...running.compaction!, progress: { stage: "save" as const, operationId, sequence: 4 } } };
+    expect(order.accept(stage).compaction?.progress).toEqual(stage.compaction.progress);
+    expect(order.accept(running).compaction?.progress).toEqual(stage.compaction.progress);
+    expect(order.accept({ ...stage, compaction: { ...stage.compaction, progress: { stage: "prepare", operationId, sequence: 1 } } }).compaction?.progress?.stage).toBe("save");
+    expect(order.clear(running.id, Date.parse(running.compaction!.startedAt) + 1, "old-operation")).toBe(false);
+    expect(order.clear(running.id, Date.parse(running.compaction!.startedAt), operationId)).toBe(true);
+    expect(order.accept(stage).compaction).toBeUndefined();
+    const next = { ...stage, compaction: { ...stage.compaction, progress: { stage: "prepare" as const, sequence: 1, operationId: "abcdef02-2345-4678-89ab-cdef01234567" } } };
+    expect(order.accept(next).compaction?.progress).toEqual(next.compaction.progress);
+  });
   it("clears on the persisted result but does not confuse an older result with this run", () => {
     const order = createManualCompactionOrder();
     order.accept(running);

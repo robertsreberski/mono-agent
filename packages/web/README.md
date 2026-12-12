@@ -844,9 +844,17 @@ but not a web service restart. The composer blocks sends until it clears; extern
 still drain afterward. The
 transcript shows a transient running divider and then the persisted result.
 New agents report content-free prepare, summarize, validate, and save stages.
-Actual summary part dispatches include their part and attempt; a stage is not
-proof of commit. Automatic stages use the existing turn stream; manual and
-scheduled stages update the running thread hint. A successful saved marker may
+The divider labels the current stage, distinguishes summary parts and actual
+retries, and shows a clearly estimated percentage and bar when the agent reports
+a stage. There is no timer or ETA. Older agents show indeterminate progress.
+Automatic stages use the existing turn stream; manual and scheduled stages update
+the running thread hint. The final divider distinguishes success, skips,
+failures, interruptions, and explicitly unknown outcomes.
+On an eligible successful divider, **View saved summary** opens a read-only,
+scrollable preview with token savings. The console reads it only on request,
+shows retained text as literal text, and discards it on close or when the
+selected conversation or its authority changes. **Try again** rereads the saved
+checkpoint without running compaction again. A successful saved marker may
 support `POST /api/v1/threads/:id/compactions/:markerId/preview` with an empty
 JSON object and exact console origin. Exact origin protects the browser
 request; it is not user authentication. Like other console APIs, this route
