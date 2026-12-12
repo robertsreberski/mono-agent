@@ -356,6 +356,16 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
+    return this.completed(attachment);
+  }
+
+  parkCompleted(attachment: Attachment): CompleteAttachment[] {
+    // A pick may already have retired its reservation during unmount.
+    if (!this.uploads.get(attachment.id)?.uploaded) return [];
+    return [this.completed(attachment)];
+  }
+
+  private completed(attachment: Attachment): CompleteAttachment {
     const upload = this.uploads.get(attachment.id);
     if (!upload?.uploaded) throw new Error(`${attachment.name} has not finished uploading.`);
     const contentUrl =

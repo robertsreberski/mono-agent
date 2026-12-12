@@ -1011,9 +1011,13 @@ describe("ConsoleStoreProvider integration", () => {
     expect(first![1]).not.toBe(second![1]);
     expect(second![3]).toEqual({ mode: "shared", instance });
     act(() => store.current.browserChoice.choose("off"));
-    await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Previous send not confirmed");
+    await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Review the previous send");
     vi.mocked(api.submission).mockResolvedValue({ threadId: selected.id, submissionId: second![1], outcome: "turn" });
-    await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Previous send resolved");
+    act(() => store.current.submissionReview.current!.check());
+    await waitFor(() => expect(store.current.submissionReview.current?.status).toBe("accepted"));
+    await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Review the previous send");
+    act(() => store.current.submissionReview.current!.acknowledge());
+    expect(store.current.submissionReview.current).toBeUndefined();
     expect(api.submit).toHaveBeenCalledTimes(2);
     expect(sessionStorage.getItem("mono-agent.web.pending-submissions") ?? "").not.toContain("shared");
   });

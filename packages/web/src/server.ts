@@ -1612,6 +1612,15 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     }
   });
 
+  app.post("/api/v1/threads/:id/submissions/:submissionId/close-unsent", (req, res, next) => {
+    try {
+      if (!req.headers.origin) throw new WebConsoleError("origin_required", "An exact console Origin is required.", 403);
+      exactRequestOrigin(req);
+      if (req.originalUrl.includes("?") || Object.keys(requireRecord(req.body)).length !== 0) throw invalidBody("Expected an empty object.");
+      res.status(200).json(service.closeUnsentSubmission(pathParam(req.params.id), parseSubmissionId(pathParam(req.params.submissionId))));
+    } catch (error) { next(error); }
+  });
+
   app.get("/api/v1/threads/:id/submissions/:submissionId", (req, res, next) => {
     try {
       const receipt = service.submission(

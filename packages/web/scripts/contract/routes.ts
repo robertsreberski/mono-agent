@@ -140,6 +140,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("POST", "/threads/:id/turns", "ApiStartTurn", "ApiStartedTurn", [202]),
   route("POST", "/threads/:id/composer-submissions", "ApiComposerSubmission", "ApiSubmissionReceipt", [202], "exact", { resultStatuses: [202, 409], requiresOriginHeader: true, requiresPositiveBrowserInstanceHeader: true }),
   route("POST", "/threads/:id/submissions", "ApiStartSubmission", "ApiSubmissionReceipt", [202], "host", { resultStatuses: [202, 409] }),
+  route("POST", "/threads/:id/submissions/:submissionId/close-unsent", "ApiEmpty", "ApiSubmissionReceipt", [200], "exact", { requiresOriginHeader: true }),
   route("GET", "/threads/:id/submissions/:submissionId", "NoBody", "ApiSubmissionReceipt"),
   route("POST", "/threads/:id/live-input", "ApiLiveInput", "ApiLiveInputReceipt", [202]),
   route("POST", "/threads/:id/cancel", "ApiCancel", "ApiCancelled", [202]),

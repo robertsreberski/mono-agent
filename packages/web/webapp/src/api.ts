@@ -1229,10 +1229,17 @@ export const api = {
       },
     ),
 
-  submission: async (threadId: string, submissionId: string) =>
-    request<SubmissionReceipt>(
+  closeUnsentSubmission: (threadId: string, submissionId: string) =>
+    withRequestTimeout(10_000, signal => request<SubmissionReceipt>(
+      `/api/v1/threads/${encodeURIComponent(threadId)}/submissions/${encodeURIComponent(submissionId)}/close-unsent`,
+      { method: "POST", body: "{}", redirect: "error", cache: "no-store", signal },
+    )),
+
+  submission: (threadId: string, submissionId: string) =>
+    withRequestTimeout(10_000, signal => request<SubmissionReceipt>(
       `/api/v1/threads/${encodeURIComponent(threadId)}/submissions/${encodeURIComponent(submissionId)}`,
-    ),
+      { redirect: "error", cache: "no-store", signal },
+    )),
 
   liveInput: async (threadId: string, text: string) =>
     request<LiveInputReceipt>(

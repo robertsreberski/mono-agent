@@ -3134,6 +3134,23 @@ export class WebService {
     return this.submissionReceipt(claimed.submission);
   }
 
+  /** GET 404 can race a delayed POST. Only an explicit user decision can
+   * retire the unused UUID. Never change an existing receipt or cancel work
+   * the server has already accepted. Neither branch starts a turn. */
+  closeUnsentSubmission(threadId: string, submissionId: string): WebSubmissionReceipt {
+    if (this.stopped) throw new WebConsoleError("web_service_stopping", "The web service is stopping.", 409);
+    const thread = this.store.getThread(threadId);
+    if (!thread || thread.id !== threadId) throw new WebConsoleError("thread_not_found", "Conversation not found.", 404);
+    const existing = this.store.webSubmission(threadId, submissionId);
+    if (existing) return this.submissionReceipt(existing);
+    // Same synchronous claim as submit, with a domain outside JSON payloads.
+    const claimed = this.store.claimWebSubmission({
+      threadId, submissionId, payloadSha256: createHash("sha256").update("closed-before-submission").digest("hex"),
+      create: () => ({ outcome: "rejected" }),
+    });
+    return this.submissionReceipt(claimed.submission);
+  }
+
   submission(threadId: string, submissionId: string): WebSubmissionReceipt {
     const stored = this.store.webSubmission(threadId, submissionId);
     if (stored === undefined) throw new WebConsoleError("submission_not_found", "Submission not found.", 404);

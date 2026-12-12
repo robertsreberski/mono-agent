@@ -66,7 +66,7 @@ vi.mock("./api", async (original) => ({
   api: {
     bootstrap: vi.fn(), activeThreads: vi.fn(), thread: vi.fn(), threads: vi.fn(), messages: vi.fn(),
     createThread: vi.fn(), patchThread: vi.fn(), agentSkills: vi.fn(), agentModels: vi.fn(),
-    browserStatus: vi.fn(), browserReadiness: vi.fn(), submit: vi.fn(), submission: vi.fn(), transcribe: vi.fn(), cancelTurn: vi.fn(), cronOverview: vi.fn(),
+    closeUnsentSubmission: vi.fn(), browserStatus: vi.fn(), browserReadiness: vi.fn(), submit: vi.fn(), submission: vi.fn(), transcribe: vi.fn(), cancelTurn: vi.fn(), cronOverview: vi.fn(),
     projects: vi.fn(), projectThreads: vi.fn(), listTags: vi.fn(), createUpload: vi.fn(), deleteUpload: vi.fn(),
   },
 }));
@@ -1329,6 +1329,86 @@ describe("browser choice at Send", () => {
     await act(async () => answer(report));
     expect(input).toHaveValue("Keep this draft");
     expect(api.submit).not.toHaveBeenCalled();
+  });
+  it("blocks a lost shared send after reload until the accepted receipt is reviewed, without consuming the draft", async () => {
+    const input = await setup(created);
+    vi.mocked(api.submit).mockRejectedValueOnce(new Error("Lost response"));
+    vi.mocked(api.submission).mockRejectedValue(new Error("Receipt pending"));
+    await userEvent.fill(input, "Check the total");
+    await send();
+    await screen.findByRole("button", { name: "Check receipt" });
+    const id = vi.mocked(api.submit).mock.calls[0]![1];
+    expect(JSON.parse(sessionStorage.getItem("mono-agent.web.pending-submissions")!)).toEqual([{ threadId: created.id, submissionId: id }]);
+    cleanup();
+    let answer!: () => void;
+    vi.mocked(api.submission).mockImplementationOnce(() => new Promise(resolve => {
+      answer = () => resolve({ threadId: created.id, submissionId: id, outcome: "turn" });
+    }));
+    mount();
+    expect(await screen.findByRole("button", { name: "Use Chrome" })).toHaveAttribute("aria-pressed", "false");
+    const draft = screen.getByRole("combobox", { name: "Message" });
+    await userEvent.fill(draft, "Edited after reload");
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    await act(async () => answer());
+    const reviewed = await screen.findByRole("button", { name: "I’ve checked" });
+    expect(api.submit).toHaveBeenCalledTimes(1);
+    expect(draft).toHaveValue("Edited after reload");
+    await userEvent.click(reviewed);
+    expect(sessionStorage.getItem("mono-agent.web.pending-submissions")).toBeNull();
+    expect(api.submit).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  });
+  it("keeps the changed draft, quote and completed upload in its own conversation while resolving a missing receipt", async () => {
+    const id = crypto.randomUUID();
+    sessionStorage.setItem("mono-agent.web.pending-submissions", JSON.stringify([{ threadId: created.id, submissionId: id }]));
+    vi.mocked(api.submission).mockRejectedValue(new ApiError("Unknown", 404, "submission_not_found"));
+    const input = await setup(created);
+    await userEvent.fill(input, "Updated draft");
+    await act(async () => runtime.thread.composer.addAttachment(new File(["Total"], "order.txt", { type: "text/plain" })));
+    act(() => runtime.thread.composer.setQuote({ messageId: "total", text: "Quoted total" }));
+    let answer!: () => void;
+    vi.mocked(api.submission).mockImplementationOnce(() => new Promise((_, reject) => { answer = () => reject(new Error("Missing")); }));
+    await userEvent.click(screen.getByRole("button", { name: "Check receipt" }));
+    act(() => store.selectThread(other.id));
+    await waitFor(() => expect(store.detail?.thread.id).toBe(other.id));
+    expect(screen.queryByText("order.txt")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Previous send" })).toBeNull();
+    await act(async () => answer());
+    act(() => store.selectThread(created.id));
+    await waitFor(() => expect(store.detail?.thread.id).toBe(created.id));
+    await screen.findByText("order.txt");
+    expect(api.deleteUpload).not.toHaveBeenCalled();
+    expect(runtime.thread.composer.getState().quote?.text).toBe("Quoted total");
+    expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("Updated draft");
+    expect(api.submit).not.toHaveBeenCalled();
+    vi.mocked(api.closeUnsentSubmission).mockResolvedValue({ threadId: created.id, submissionId: id, outcome: "rejected" });
+    await userEvent.click(screen.getByRole("button", { name: "Close if unsent" }));
+    expect(api.submit).not.toHaveBeenCalled();
+    await send();
+    expect(vi.mocked(api.submit).mock.calls[0]![1]).not.toBe(id);
+    expect(vi.mocked(api.submit).mock.calls[0]![3]).toEqual({ mode: "shared", instance });
+  });
+  it("rebinds an explicit recorded retry only after checking the original UUID and current agent", async () => {
+    await setup(created);
+    await record(); await stop();
+    vi.mocked(api.submit).mockRejectedValueOnce(new Error("Lost acknowledgement"));
+    vi.mocked(api.submission).mockRejectedValue(new Error("Missing receipt"));
+    await send();
+    await screen.findByRole("button", { name: "Check / retry send" });
+    const first = vi.mocked(api.submit).mock.calls[0]!;
+    const next = crypto.randomUUID();
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...await api.bootstrap(), agents: [{ ...fixtureAgent, browserCheckInstance: next, browserIntentInstance: next }] });
+    act(() => store.retry());
+    await waitFor(() => expect(store.selectedAgent?.browserIntentInstance).toBe(next));
+    expect(api.submit).toHaveBeenCalledTimes(1);
+    vi.mocked(api.submission).mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Check / retry send" }));
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(2));
+    expect(api.submission).toHaveBeenCalledWith(created.id, first[1]);
+    expect(vi.mocked(api.submission).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.browserReadiness).mock.invocationCallOrder.at(-1)!);
+    expect(vi.mocked(api.submit).mock.calls[1]).toEqual([...first.slice(0, 3), { mode: "shared", instance: next }]);
+    expect(api.transcribe).toHaveBeenCalledTimes(1);
   });
   it("retains the recorded choice, refusing an opted-out retry", async () => {
     await setup(created);

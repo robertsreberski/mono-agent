@@ -1,3 +1,4 @@
+import { useSubmissionReview } from "./submission-review";
 import { browserMode, useBrowserChoice, type BrowserSend, type BrowserMode } from "./browser-choice";
 import type { PatchWebConsoleAppearance } from "../../src/contracts.js";
 import { consoleHandoffTarget } from "./settings-navigation";
@@ -60,7 +61,6 @@ import { recordDataUsage } from "./data-usage";
 import { recordServerTime } from "./server-clock";
 import {
   forgetSubmissionRecoveryReference,
-  readSubmissionRecoveryReferences,
   rememberSubmissionRecoveryReference,
   type SubmissionRecoveryReference,
 } from "./submission-recovery";
@@ -374,6 +374,7 @@ interface ConsoleStoreValue {
   ) => Promise<void>;
   readonly sendLiveInput: (text: string) => Promise<void>;
   readonly selectionGeneration: number;
+  readonly submissionReview: ReturnType<typeof useSubmissionReview>;
   readonly browserChoice: ReturnType<typeof useBrowserChoice>;
   readonly captureAttachmentSubmission: (restored?: AttachmentSubmissionSnapshot) => AttachmentSubmissionSession;
   readonly sendSubmission: (
@@ -1989,7 +1990,6 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   const pendingSubmissionPayloadsRef = useRef<Map<string, {
     readonly submissionId: string;
     readonly payload: string;
-    readonly browser: boolean;
   }>>(new Map());
   /**
    * Bumped by every selection the OPERATOR makes -- an agent, a conversation, a
@@ -7379,30 +7379,12 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     return message;
   }, [publishDetail, refreshSelectedThread]);
 
-  useEffect(() => {
-    const inFlight = new Set<string>();
-    const recover = (): void => {
-      for (const reference of readSubmissionRecoveryReferences(sessionStorage)) {
-        const key = `${reference.threadId}\0${reference.submissionId}`;
-        if (inFlight.has(key)) continue;
-        inFlight.add(key);
-        void api.submission(reference.threadId, reference.submissionId).then((receipt) => {
-          applySubmissionReceipt(receipt);
-          forgetSubmissionRecoveryReference(sessionStorage, reference);
-        }).catch(() => {
-          // Keep the reference for a later focus/online check. Recovery never
-          // resubmits the immutable payload automatically.
-        }).finally(() => { inFlight.delete(key); });
-      }
-    };
-    recover();
-    window.addEventListener("focus", recover);
-    window.addEventListener("online", recover);
-    return () => {
-      window.removeEventListener("focus", recover);
-      window.removeEventListener("online", recover);
-    };
-  }, [applySubmissionReceipt]);
+  const clearPendingSubmission = useCallback(({ threadId, submissionId }: SubmissionRecoveryReference) => {
+    if (pendingSubmissionPayloadsRef.current.get(threadId)?.submissionId === submissionId) {
+      pendingSubmissionPayloadsRef.current.delete(threadId);
+    }
+  }, []);
+  const submissionReview = useSubmissionReview(selectedThreadId, applySubmissionReceipt, clearPendingSubmission);
 
   const sendSubmission = useCallback(
     async (input: StartTurnInput, onThreadResolved?: (threadId: string) => void, target?: { readonly thread: ThreadSummary; readonly isCurrent: () => boolean }, attemptId?: string, onDispatch?: () => void, browser: BrowserSend = browserChoice.send) => {
@@ -7423,24 +7405,12 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         ...(input.context1M == null ? {} : { context1M: input.context1M }),
       });
       const pending = pendingSubmissionPayloadsRef.current.get(threadId);
-      // A missing receipt may race the original POST. Never turn uncertainty
-      // into a second submission with different browser authority.
-      if (!attemptId && pending && pending.payload !== payload && (browser.mode !== "off" || pending.browser)) {
-        const previous = await api.submission(threadId, pending.submissionId).catch(() => undefined);
-        if (previous?.threadId !== threadId || previous.submissionId !== pending.submissionId) {
-          const message = "Previous send not confirmed. Check this conversation before changing browser mode or message.";
-          setActionError(message);
-          throw new Error(message);
-        }
-        applySubmissionReceipt(previous);
-        forgetSubmissionRecoveryReference(sessionStorage, { threadId, submissionId: pending.submissionId });
-        pendingSubmissionPayloadsRef.current.delete(threadId);
-        const message = "Previous send resolved. Check the conversation before sending another message.";
-        setActionError(message);
-        throw new Error(message);
+      const unresolved = submissionReview.find(threadId);
+      if (!attemptId && unresolved && (unresolved.status !== "unknown" || pending?.submissionId !== unresolved.submissionId || pending.payload !== payload)) {
+        throw new Error("Review the previous send before sending another message.");
       }
       const submissionId = attemptId ?? (pending?.payload === payload ? pending.submissionId : crypto.randomUUID());
-      if (!attemptId) pendingSubmissionPayloadsRef.current.set(threadId, { submissionId, payload, browser: browser.mode !== "off" });
+      if (!attemptId) pendingSubmissionPayloadsRef.current.set(threadId, { submissionId, payload });
       const reference: SubmissionRecoveryReference = { threadId, submissionId };
       rememberSubmissionRecoveryReference(sessionStorage, reference);
       let receiptKnown = false;
@@ -7469,6 +7439,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
             throw error;
           }
           receipt = await api.submission(threadId, submissionId).catch(() => { throw error; });
+          if (receipt?.threadId !== threadId || receipt.submissionId !== submissionId
+            || !["turn", "live-input", "rejected"].includes(receipt.outcome)) throw error;
         }
         receiptKnown = true;
         const rejection = applySubmissionReceipt(receipt);
@@ -7485,13 +7457,14 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       } finally {
         if (receiptKnown || !dispatched && pending?.submissionId !== submissionId) {
           forgetSubmissionRecoveryReference(sessionStorage, reference);
-          if (pendingSubmissionPayloadsRef.current.get(threadId)?.submissionId === submissionId) {
-            pendingSubmissionPayloadsRef.current.delete(threadId);
-          }
+          clearPendingSubmission(reference);
+          submissionReview.release(reference);
+        } else if (!attemptId && dispatched) {
+          submissionReview.track(reference);
         }
       }
     },
-    [applySubmissionReceipt, browserChoice, createThread, selectedThread, settleThreadWrites],
+    [applySubmissionReceipt, browserChoice, clearPendingSubmission, createThread, selectedThread, settleThreadWrites, submissionReview],
   );
 
   const captureAttachmentSubmission = useCallback((restored?: AttachmentSubmissionSnapshot): AttachmentSubmissionSession => {
@@ -7566,6 +7539,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       saveConsoleAppearance,
       selectionGeneration: operatorSelectionGeneration,
       browserChoice,
+      submissionReview,
       captureAttachmentSubmission,
       agents,
       visibleAgents,
@@ -7758,6 +7732,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       sendSubmission,
       operatorSelectionGeneration,
       browserChoice,
+      submissionReview,
       captureAttachmentSubmission,
       conversationVisible,
       setConversationVisible,

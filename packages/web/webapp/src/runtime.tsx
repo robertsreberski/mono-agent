@@ -1,5 +1,6 @@
+import { forgetSubmissionRecoveryReference } from "./submission-recovery";
 import { ApiError } from "./api";
-import { BrowserSendContext, browserMode } from "./browser-choice";
+import { BrowserSendContext, KeepReviewDraft, browserMode } from "./browser-choice";
 import { checkBrowserSend } from "./components/ComposerBrowser";
 import { compactionPayload, compactionPreviewMarkersForMessages } from "./compaction-presentation";
 import { CompactionPreviewScope } from "./components/CompactionPreview";
@@ -58,6 +59,7 @@ type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject;
 type JsonObject = { readonly [key: string]: JsonValue };
 
 interface ComposerRecovery {
+  readonly parked?: boolean;
   readonly id: number;
   readonly text: string;
   readonly attachments: readonly CompleteAttachment[];
@@ -75,7 +77,7 @@ const mergeComposerText = (recovered: string, current: string): string => {
 };
 
 const canRestoreRecovery = (
-  recovery: ComposerRecovery,
+  recovery: Pick<ComposerRecovery, "agentId" | "threadId">,
   selection: { readonly agentId: string | null; readonly threadId: string | null },
 ): boolean =>
   recovery.agentId === selection.agentId &&
@@ -560,6 +562,19 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
     [attachmentAdapter],
   );
 
+  const keepDraft = useCallback<NonNullable<ContextType<typeof KeepReviewDraft>>>((files, rawQuote) => {
+    const context = { agentId: store.selectedAgentId, threadId: store.selectedThreadId };
+    if (!context.threadId || canRestoreRecovery(context, selectionRef.current)) return;
+    const attachments = files.flatMap(file => file.status.type === "requires-action"
+      ? attachmentAdapter.parkCompleted(file) : []);
+    const quote = quoteFromMetadata(rawQuote);
+    if (!attachments.length && !quote) return;
+    attachmentAdapter.beginSend(attachments);
+    attachmentAdapter.recoverSend(attachments);
+    const id = ++recoveryIdRef.current;
+    setRecoveries(current => [...current, { ...context, id, parked: true, text: "", attachments, quote }]);
+  }, [store.selectedAgentId, store.selectedThreadId, attachmentAdapter]);
+
   type RecordedState = { saved?: boolean; memoryOnly?: boolean; attempt: RecordedSubmissionAttempt; agentId: string | null; busy: boolean; checking?: boolean; removed?: boolean; error?: string; uncertain: boolean };
   const recordedRef = useRef<RecordedState[]>([]);
   const [recordedStates, setRecordedStates] = useState<RecordedState[]>([]);
@@ -592,7 +607,12 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
       else throw error;
     }
   };
+  const forgetRecordedReference = (state: RecordedState) => {
+    const { threadId, submissionId } = state.attempt.owner.snapshot();
+    if (threadId) forgetSubmissionRecoveryReference(sessionStorage, { threadId, submissionId });
+  };
   const retireRecorded = async (state: RecordedState) => {
+    forgetRecordedReference(state);
     if (state.saved) await removeRecordedDraft(state.attempt.owner.submissionId);
     recordedRef.current = recordedRef.current.filter(item => item !== state);
     attachmentAdapter.completeSend(state.attempt.attachments);
@@ -652,6 +672,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
               if (storeRef.current.browserChoice !== current.browserChoice || storeRef.current.selectionGeneration !== current.selectionGeneration) {
                 throw new Error("Browser choice changed. Check this conversation before retrying.");
               }
+              state.attempt.rebind(current.captureAttachmentSubmission(state.attempt.snapshot().owner));
             }
           }
           await state.attempt.send(draft => persistRecorded(state, draft));
@@ -710,6 +731,9 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
       const states: RecordedState[] = drafts.map(draft => ({ saved: true, attempt: attemptFromDraft(draft), agentId: draft.owner.sourceId,
         busy: false, checking: draft.dispatched, uncertain: draft.dispatched,
         error: draft.dispatched ? undefined : "Recording recovered on this device. Retry to send, or Remove." }));
+      // Durable voice attempts own their UUID, lock and receipt resolution.
+      // Never let an ordinary draft close or reuse one of those IDs.
+      for (const { owner } of drafts) if (owner.threadId) storeRef.current.submissionReview?.release({ threadId: owner.threadId, submissionId: owner.submissionId });
       recordedRef.current.push(...states);
       // Reading bytes is the readiness boundary. Slow receipt checks belong only
       // to their own drafts, never to another conversation's new Send.
@@ -740,6 +764,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
     return () => { active = false; };
   }, [attemptFromDraft, publishRecorded]);
   const forgetRecorded = async (state: RecordedState, pending = false) => {
+    forgetRecordedReference(state);
     state.removed = true;
     recordedRef.current = recordedRef.current.filter(item => item !== state);
     attachmentAdapter.completeSend(state.attempt.attachments); publishRecorded();
@@ -800,7 +825,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
         agentId: sender.selectedAgentId,
         threadId: sender.selectedThreadId,
       };
-      if (store.selectionLoading || store.selectionError !== null || sender.selectionGeneration !== store.selectionGeneration
+      if (store.submissionReview?.current || store.selectionLoading || store.selectionError !== null || sender.selectionGeneration !== store.selectionGeneration
         || sender.selectedAgentId !== store.selectedAgentId || sender.selectedThreadId !== store.selectedThreadId
         || (!admitted && store.browserChoice && store.browserChoice.mode !== "off")
         || (admitted && (admitted.text !== text || admitted.quote?.messageId !== quote?.messageId || admitted.quote?.text !== quote?.text
@@ -1063,7 +1088,8 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
     // this effect rehydrates them, so the context transition cannot dispose the
     // upload or restore it into a different same-agent conversation.
     if (turnStarting) return;
-    const recovery = recoveries[0];
+    const recovery = recoveries.find(item => !item.parked || (canRestoreRecovery(item, selectionRef.current)
+      && !store.selectionLoading && runtime.thread.getState().threadId === item.threadId));
     if (!recovery) return;
 
     if (!canRestoreRecovery(recovery, selectionRef.current)) {
@@ -1109,7 +1135,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
         await attachmentAdapter.failSend(recovery.attachments);
       }
     })();
-  }, [attachmentAdapter, recoveries, runtime, selectedCanUpload, turnStarting]);
+  }, [attachmentAdapter, attachmentContext, recoveries, runtime, selectedCanUpload, store.selectionLoading, store.detail, turnStarting]);
 
   // A detail can lag behind a selection during navigation. Never lend its
   // transcript another agent's model scale, including a same-ID local model.
@@ -1138,11 +1164,13 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
                   error: recordedState?.error, notice: recordedNotice, uncertain: Boolean(recordedState?.uncertain),
                   pending: Boolean(recordedState), text: recordedState?.attempt.text,
                   files: recordedState ? attachmentAdapter.snapshotFiles(recordedState.attempt.attachments) : [],
-                  browserMode: recordedState?.attempt.owner.snapshot().browserMode,
+                  recordingsLoaded: recordedLoaded, browserMode: recordedState?.attempt.owner.snapshot().browserMode,
                   retry: () => { if (recordedState) void runRecorded(recordedState, true); },
                   remove: () => { if (recordedState) void removeRecorded(recordedState); } }}>
                   <CompactionMotionScope threadId={store.selectedThreadId} live={store.connection === "live"}>
-                    <CompactionPreviewScope value={previewScope}>{children}</CompactionPreviewScope>
+                    <KeepReviewDraft.Provider value={keepDraft}>
+                      <CompactionPreviewScope value={previewScope}>{children}</CompactionPreviewScope>
+                    </KeepReviewDraft.Provider>
                   </CompactionMotionScope>
                 </RecordedAudioContext.Provider>
               </BrowserSendContext.Provider>

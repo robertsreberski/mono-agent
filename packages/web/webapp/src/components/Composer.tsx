@@ -1,10 +1,11 @@
+import { KeepReviewDraft } from "../browser-choice";
 import { useComposerBrowser } from "./ComposerBrowser";
 import {
   ComposerPrimitive,
   unstable_useComposerInput,
   useAuiState,
 } from "@assistant-ui/react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { canUploadInConsole } from "../capabilities";
 import {
   composerDraftKey,
@@ -163,7 +164,19 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
    */
   const runtimeThreadId = useAuiState((state) => state.threadListItem?.remoteId ?? null);
   const settled = runtimeThreadId === selectedThreadId;
-  const sendable = canSend && !compacting && !voiceBusy && !unattachedRecording && !incompleteRecording && !(isRunning && hasRecordedDraft);
+  const review = store.submissionReview?.current;
+  // Ordinary navigation disposes editable uploads. While an earlier receipt
+  // blocks Send, park completed files for this exact chat in this window.
+  const keepDraft = useContext(KeepReviewDraft);
+  const files = useAuiState(state => state.composer.attachments);
+  const quote = useAuiState(state => state.composer.quote);
+  const parked = useRef({ keepDraft, files, quote, review, settled });
+  parked.current = { keepDraft, files, quote, review, settled };
+  useLayoutEffect(() => () => {
+    const last = parked.current;
+    if (last.review && last.settled) last.keepDraft?.(last.files, last.quote);
+  }, []);
+  const sendable = !review && canSend && !compacting && !voiceBusy && !unattachedRecording && !incompleteRecording && !(isRunning && hasRecordedDraft);
   const browser = useComposerBrowser(settled, sendable, openChromeSettings);
   const restorationRef = useRef<{ readonly key: string | null; readonly text: string } | null>(null);
   useLayoutEffect(() => {
@@ -285,6 +298,17 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
           <ExtensionPickIntake canUpload={canUpload && !voiceBusy} composerKey={pickComposerKey} runtimeThreadId={runtimeThreadId} inputRef={inputRef} />
           <ComposerAttachments><RecordingCapture /></ComposerAttachments>
           <RecordingDraft />
+          {review && <div className="submission-review" role="group" aria-label="Previous send">
+            {review.status === "checking" || !recorded?.recordingsLoaded ? <span role="status">Checking the previous send…</span>
+              : review.status === "accepted" ? <>
+                <span role="status">The previous message arrived. Check the conversation before sending this draft again.</span>
+                <button type="button" onClick={review.acknowledge}>I’ve checked</button>
+              </> : <>
+                <span role="status">Previous send unconfirmed. Close it if it hasn’t arrived yet. This won’t stop an accepted message or send this draft.</span>
+                <button type="button" onClick={review.check}>Check receipt</button>
+                <button type="button" onClick={review.close}>Close if unsent</button>
+              </>}
+          </div>}
           <div className="composer-input-row">
             <ComposerPrimitive.Input
               ref={inputRef}

@@ -29,11 +29,23 @@ export class RecordedSubmissionAttempt {
   dispatched = false;
   threadId: string | null;
   private composed?: string;
-  readonly owner: AttachmentSubmissionSession;
+  private session: AttachmentSubmissionSession;
+  get owner(): AttachmentSubmissionSession { return this.session; }
+  /** Only the explicit retry path, after receipt lookup and a fresh preflight,
+   * may replace the ephemeral target. Keep the attempt and its payload intact. */
+  rebind(session: AttachmentSubmissionSession): void {
+    const before = this.snapshot().owner;
+    const after = session.snapshot();
+    if (this.submissionPending || before.submissionId !== after.submissionId || before.threadId !== after.threadId
+      || before.sourceId !== after.sourceId || before.browserMode !== after.browserMode || before.settings !== after.settings) {
+      throw new Error("Recording destination changed. Check the conversation before retrying.");
+    }
+    this.session = session;
+  }
   private readonly adapter: WebUploadAttachmentAdapter;
   constructor(owner: AttachmentSubmissionSession, adapter: WebUploadAttachmentAdapter,
     input: { text: string; attachments: readonly CompleteAttachment[]; quote?: WebQuote; threadId: string | null }) {
-    this.owner = owner; this.adapter = adapter;
+    this.session = owner; this.adapter = adapter;
     this.text = input.text;
     this.attachments = input.attachments.map((value) => ({ ...value }));
     this.quote = input.quote && { ...input.quote };

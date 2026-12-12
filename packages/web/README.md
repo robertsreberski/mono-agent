@@ -1437,6 +1437,19 @@ an old route. Off keeps its previous submission hash; changing mode conflicts
 with an existing UUID. Resolve receipt uncertainty through the existing
 `GET /api/v1/threads/:id/submissions/:submissionId` before sending again.
 
+The tab retains only the thread and submission IDs for ordinary recovery,
+not the submitted body, browser mode or a grant. After an uncertain response
+or reload, check the receipt **before** consuming a different draft. The
+operator confirms seeing a recovered acceptance; never erase the editable
+draft on its basis. **Close if unsent** explicitly calls exact-Origin
+`POST /api/v1/threads/:id/submissions/:submissionId/close-unsent` with `{}`.
+This returns the existing receipt or atomically claims the unused UUID as
+rejected, so an overtaken POST cannot arrive later and start a second turn.
+It neither submits the draft nor cancels accepted work. No new schema is
+required. Saved voice attempts instead use their own locked receipt flow;
+an explicit browser retry checks the current agent before rebinding the
+same destination, payload, mode and UUID to its fresh instance.
+
 **Use Chrome** starts off in the web composer and on only in a side-panel
 embed whose immediate parent origin matches bootstrap's extension allowlist.
 A URL flag alone never enables it. The choice is per conversation and window;

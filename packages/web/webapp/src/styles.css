@@ -3086,3 +3086,7 @@ html[data-embed="sidepanel"] .header-notifications { display: none; }
 .composer-browser [role=alert] { color: var(--danger); }
 .browser-choice-detail { margin-top: 4px; border-radius: 8px; padding: 8px; background: var(--surface-subtle); max-height: 24dvh; overflow-y: auto; }
 .browser-choice-detail p { margin: 4px 0; }
+
+.submission-review { margin: 4px; padding: 8px; border-radius: 8px; background: var(--surface-subtle); color: var(--text-soft); font-size: 12px; line-height: 1.4; }
+.submission-review span { display: block; }
+.submission-review button { min-height: 32px; padding-inline: 5px; background: transparent; color: var(--accent); font-weight: 600; cursor: pointer; }

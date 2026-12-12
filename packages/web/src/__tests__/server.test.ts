@@ -2339,6 +2339,35 @@ describe("web HTTP server", () => {
     finishTurn();
   });
 
+  it("closes only unclaimed submission IDs and never replaces an accepted receipt", async () => {
+    const turns: Record<string, unknown>[] = [];
+    const { baseUrl } = await start({ host: "127.0.0.1", fetchImpl: operatorFetch({ onTurn: body => turns.push(body) }) });
+    const threadId = await createThread(baseUrl, "agent-one");
+    const path = `${baseUrl}/api/v1/threads/${threadId}`;
+    const headers = { origin: baseUrl, "content-type": "application/json" };
+    const close = (id: string, body = "{}", origin = baseUrl) => fetch(`${path}/submissions/${id}/close-unsent`, {
+      method: "POST", headers: { ...headers, origin }, body,
+    });
+    const post = (submissionId: string, browserMode = "off") => fetch(`${path}/composer-submissions`, {
+      method: "POST", headers, body: JSON.stringify({ submissionId, text: "One request", browserMode }),
+    });
+    const missing = "11111111-1111-4111-8111-111111111111";
+    expect((await close(missing, "{}", "https://example.test")).status).toBe(403);
+    expect((await close(missing, '{"browserMode":"off"}')).status).toBe(400);
+    expect((await close("invalid")).status).toBe(400);
+    expect((await fetch(`${path}/submissions/${missing}`)).status).toBe(404);
+    const closed = await close(missing);
+    expect(closed.headers.get("cache-control")).toContain("no-store");
+    expect(await json(closed)).toEqual({ submissionId: missing, threadId, outcome: "rejected" });
+    expect(await json(await close(missing))).toMatchObject({ outcome: "rejected" });
+    for (const mode of ["shared", "off", "isolated"]) expect((await post(missing, mode)).status).toBe(409);
+    expect(turns).toHaveLength(0);
+    const accepted = "22222222-2222-4222-8222-222222222222";
+    const original = await json(await post(accepted)) as { messageId: string };
+    expect(await json(await close(accepted))).toMatchObject({ outcome: "turn", messageId: original.messageId });
+    expect(turns).toHaveLength(1);
+  });
+
   it("serves one idempotent no-store submission receipt and validates its UUID on POST and GET", async () => {
     const turns: Record<string, unknown>[] = [];
     const { baseUrl, root } = await start({

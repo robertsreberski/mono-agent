@@ -8,6 +8,7 @@ interface Draft {
   readonly quote?: unknown;
   readonly attachments: readonly { readonly id: string }[];
 }
+export const KeepReviewDraft = createContext<((attachments: readonly import("@assistant-ui/react").Attachment[], quote: unknown) => void) | null>(null);
 export const BrowserSendContext = createContext<((store: Store, draft: Draft) => boolean) | null>(null);
 
 export type BrowserMode = "off" | "shared" | "isolated";
