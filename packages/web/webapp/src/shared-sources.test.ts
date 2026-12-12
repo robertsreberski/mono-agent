@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
 const webapp = process.cwd();
-describe.each(["provider-usage", "upkeep-accounting"])("standalone browser contract resolution: %s", contract => {
+describe.each(["compaction-progress", "provider-usage", "upkeep-accounting"])("standalone browser contract resolution: %s", contract => {
   const specifier = `@mono-agent/contracts/${contract}`;
   const canonical = resolve(webapp, `../../contracts/src/${contract}.ts`);
   it.each(["vite.config.ts", "vitest.browser.config.ts"])("maps the exact pure contract source in %s", async (configFile) => {

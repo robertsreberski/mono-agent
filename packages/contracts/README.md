@@ -654,6 +654,18 @@ withSettingsJsonLock
 writeSettingsJson
 ```
 
+**`@mono-agent/contracts/compaction-progress`**
+
+```text
+AgentCompactionPreview
+AgentCompactionProgress
+COMPACTION_PROGRESS_MEDIA_TYPE
+MAX_COMPACTION_PREVIEW_BYTES
+MAX_COMPACTION_PROGRESS_SEQUENCE
+isCompactionOperationId
+parseCompactionProgress
+```
+
 **`@mono-agent/contracts/provider-usage`**
 
 ```text
@@ -717,6 +729,11 @@ without a `kind` field. Mixed-version network clients are not promised compatibi
 with internal Agent/AgentManage projections, whose discriminant and instance identity
 are required. Detached subagent projections optionally carry `steerSettlements`:
 final delivery facts keyed by offer ID, without the steer text.
+
+The browser-safe `@mono-agent/contracts/compaction-progress` entrypoint exposes
+`parseCompactionProgress()` for content-free stage updates, operation ID
+validation, and the separate preview type and byte limit. Progress updates
+never carry summary text.
 
 The browser-safe `@mono-agent/contracts/provider-usage` entrypoint exposes
 the same strict parser and usage DTOs without the Node-only root helpers.

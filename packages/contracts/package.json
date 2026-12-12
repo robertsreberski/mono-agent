@@ -20,6 +20,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./compaction-progress": {
+      "types": "./dist/compaction-progress.d.ts",
+      "import": "./dist/compaction-progress.js"
+    },
     "./provider-usage": {
       "types": "./dist/provider-usage.d.ts",
       "import": "./dist/provider-usage.js"

@@ -2461,9 +2461,11 @@ The contract tests cover route registration/origin-policy parity, SSE envelopes,
 all rendered message part kinds and the shared delta conformance vectors.
 
 The frontend's standalone install does not depend on ancestor workspace
-`node_modules` or built framework packages. Both Vite configs resolve only
-`@mono-agent/contracts/provider-usage` to its canonical, dependency-free
-TypeScript source; the app's TypeScript path mapping uses that same file.
+`node_modules` or built framework packages. Both Vite configs and the app's
+TypeScript paths map `@mono-agent/contracts/compaction-progress`,
+`@mono-agent/contracts/provider-usage` and `@mono-agent/contracts/upkeep-accounting`
+to their canonical, dependency-free TypeScript sources. Outside the standalone
+build, the same imports resolve through the contracts package's explicit exports.
 Keep runtime imports off the Node-only contracts barrel. The standalone
 manifest declares the Node types needed by its config/test tooling.
 
@@ -2476,7 +2478,7 @@ pnpm --dir packages/web/webapp run test:standalone
 It creates and removes an OS-temp source fixture with no ancestor dependencies,
 installs only the frozen webapp dependencies and Chromium into that fixture,
 then runs focused unit checks, typecheck, production build and the full browser
-suite. It copies the canonical contract source and the existing pure web helpers,
+suite. It copies the canonical contract sources and the existing pure web helpers,
 not a contracts package install or dist tree. Normal local browser tests still use
 `pnpm --dir packages/web/webapp run test:browser`.
 

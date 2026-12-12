@@ -5,6 +5,8 @@
 - Show live stages and estimated progress for manual and automatic context
   compaction. Let console operators open the exact saved, privacy-filtered
   summary and token savings when authorized and the summary is still retained.
+  Expose the browser-safe progress parser and preview type through
+  `@mono-agent/contracts/compaction-progress`.
 
 - Connect "mono-agent for Chrome" from **Settings → Console → Chrome
   extension** without downloading or unzipping anything. On the console's
