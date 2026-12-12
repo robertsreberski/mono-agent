@@ -35,6 +35,7 @@ const ID = CHROME_EXTENSION_ID;
 declare const chrome: any;
 declare const document: any;
 declare const window: any;
+declare const MutationObserver: any;
 /* eslint-enable @typescript-eslint/no-explicit-any */
 interface ChromeGroup { readonly id: number; readonly title?: string; readonly color: string }
 interface ChromeTab { readonly id?: number; readonly url?: string }
@@ -310,6 +311,11 @@ export interface ChromeExtensionResult {
   readonly sharedTab: { readonly origin: string; readonly listedAfterOwn: boolean; readonly activeStayed: boolean };
   readonly reattach: { readonly detached: number; readonly commandAfter: boolean; readonly attachedAgain: boolean };
   readonly pick: { readonly attachments: readonly string[]; readonly pageClickSuppressed: boolean; readonly toggleAttachments: number };
+  /** The panel's pick feedback: in its own bar, never over the framed console. */
+  readonly pickStatus: {
+    readonly shown: readonly string[]; readonly inBar: boolean; readonly coversConsole: boolean; readonly clearedWithinMs: number;
+    readonly error: { readonly kind: string; readonly inBar: boolean; readonly coversConsole: boolean; readonly stayed: boolean; readonly clearedByPick: boolean };
+  };
   readonly download: { readonly available: boolean; readonly zipId: string; readonly files: readonly string[] };
   readonly disconnect: { readonly agentError: boolean; readonly mint: string; readonly reconnected: boolean };
   readonly archived: { readonly color: string; readonly tabsKept: boolean };
@@ -511,12 +517,41 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const frame = panel.frameLocator("#console");
     await frame.getByRole("button", { name: "Open New conversation" }).click();
     await frame.getByRole("combobox", { name: "Message" }).waitFor();
+    // Record every pick status the panel shows: where it sits, whether anything covers the console, how long it stays.
+    const watchStatus = (): void => {
+      type Entry = { text: string; kind: string; inBar: boolean; coversConsole: boolean; shownAt: number; hiddenAt?: number };
+      const log: Entry[] = [];
+      (window as unknown as { pickStatusLog: Entry[] }).pickStatusLog = log;
+      const status = document.querySelector("#status");
+      const consoleFrame = document.querySelector("#console");
+      const covers = (): boolean => {
+        const box = consoleFrame.getBoundingClientRect();
+        // The composer's Send button sits at the frame's bottom right; probe there, the centre and every corner.
+        const points = [[box.right - 24, box.bottom - 24], [box.left + 24, box.bottom - 24], [box.left + box.width / 2, box.top + box.height / 2], [box.left + 24, box.top + 24], [box.right - 24, box.top + 24]];
+        const own = status.getBoundingClientRect();
+        const overlaps = own.width > 0 && own.bottom > box.top && own.top < box.bottom && own.right > box.left && own.left < box.right;
+        return overlaps || points.some(([x, y]) => document.elementFromPoint(x, y) !== consoleFrame);
+      };
+      // Every status write replaces the text node, so each one is a childList record.
+      new MutationObserver((records: readonly { readonly type: string }[]) => {
+        const last = log.at(-1);
+        if (!status.hidden && status.textContent !== "" && records.some((record) => record.type === "childList")) {
+          if (last !== undefined && last.hiddenAt === undefined) last.hiddenAt = performance.now();
+          log.push({ text: status.textContent ?? "", kind: status.dataset.kind ?? "", inBar: status.closest("header.bar") !== null, coversConsole: covers(), shownAt: performance.now() });
+        } else if (status.hidden && last !== undefined && last.hiddenAt === undefined) last.hiddenAt = performance.now();
+      }).observe(status, { attributes: true, childList: true, characterData: true, subtree: true });
+    };
+    await panel.evaluate(watchStatus);
+    type StatusEntry = { text: string; kind: string; inBar: boolean; coversConsole: boolean; shownAt: number; hiddenAt?: number };
+    const statusLog = async (): Promise<StatusEntry[]> => await panel.evaluate(() => (window as unknown as { pickStatusLog: StatusEntry[] }).pickStatusLog);
     await checkout.bringToFront();
     await checkout.click("#note", { modifiers: ["Alt"] });
     const chips = frame.locator(".composer-attachments .attachment-chip");
     await frame.locator('.composer-attachments .attachment-chip[aria-label="image attachment"]').waitFor();
     await frame.locator('.composer-attachments .attachment-chip[aria-label="document attachment"]').waitFor();
     const attachments = await chips.locator(".attachment-name").allInnerTexts();
+    // The confirmation is visible now; keep a picture of it (best effort: the panel is a background tab here).
+    if (shots) await panel.screenshot({ path: join(shots, "synthetic-sidepanel-pick-status-400x800.png"), animations: "disabled", timeout: 5_000 }).catch(() => undefined);
     const pageClickSuppressed = await checkout.evaluate(() => document.querySelector("#note").dataset.clicks === undefined);
     // The panel's Pick button arms one plain click.
     await panel.bringToFront();
@@ -528,7 +563,32 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const toggleAttachments = await chips.count();
     await frame.getByRole("combobox", { name: "Message" }).fill("The note button overlaps the footer on narrow screens.");
     await panel.bringToFront();
+    const picksShown = await until("both pick confirmations to clear", async () => {
+      const log = await statusLog();
+      return log.length >= 2 && log.every((entry) => entry.hiddenAt !== undefined) ? log : undefined;
+    }, 10_000);
     await shot(panel, "synthetic-sidepanel-pick-chips-400x800.png");
+    // A pick that lost its screenshot: the error stays in the bar (not over the console) until the next Pick.
+    const errorFrom = (await statusLog()).length;
+    await worker.evaluate(() => (globalThis as unknown as { monoAgentHost: { broadcastPanels(message: unknown): void } }).monoAgentHost
+      .broadcastPanels({ type: "worker.pick-failed", message: "The element was picked without a screenshot: Error: example capture failure" }));
+    const panelStatus = panel.locator("header.bar #status");
+    await panelStatus.waitFor();
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    const errorStayed = await panelStatus.isVisible();
+    await shot(panel, "synthetic-sidepanel-pick-error-400x800.png");
+    const errorEntry = (await statusLog())[errorFrom];
+    await panel.getByRole("button", { name: "Pick element" }).click();
+    const clearedByPick = await until("the Pick toggle to clear the error", async () => await panelStatus.isHidden());
+    await panel.getByRole("button", { name: "Pick element" }).click();
+    await until("the pick toggle off", async () => await panel.getByRole("button", { name: "Pick element" }).getAttribute("aria-pressed") === "false");
+    const pickStatus: ChromeExtensionResult["pickStatus"] = {
+      shown: picksShown.map((entry) => entry.text),
+      inBar: picksShown.every((entry) => entry.inBar),
+      coversConsole: picksShown.some((entry) => entry.coversConsole),
+      clearedWithinMs: Math.max(...picksShown.map((entry) => entry.hiddenAt! - entry.shownAt)) <= 2_500 ? 2_500 : -1,
+      error: { kind: errorEntry?.kind ?? "missing", inBar: errorEntry?.inBar === true, coversConsole: errorEntry?.coversConsole !== false, stayed: errorStayed, clearedByPick },
+    };
 
     // 8. D1: the console serves the build for "Load unpacked"; the zip carries the pinned key.
     const pkg = await (await fetch(`${base}/api/v1/browser/extension-package`)).json() as { available: boolean; id: string };
@@ -601,6 +661,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       },
       reattach: { detached, commandAfter: afterDetach.ok, attachedAgain },
       pick: { attachments, pageClickSuppressed, toggleAttachments },
+      pickStatus,
       download: { available: pkg.available && pkg.id === ID, zipId: chromeExtensionIdFromManifestKey(zipManifest.key), files: unpacked.names.map((name) => name.replace("mono-agent-for-chrome/", "")).sort() },
       disconnect: {
         agentError: !gone.ok && gone.error.includes("Shared Chrome is not connected") && gone.error.includes("env -u AGENT_BROWSER_CDP"),

@@ -9,6 +9,7 @@
 <body>
 <header class="bar">
   <span class="connection" id="connection" role="status" aria-live="polite"><i aria-hidden="true"></i><span>Connecting…</span></span>
+  <span class="status" id="status" role="status" aria-live="polite" hidden></span>
   <button type="button" id="pick" class="pick" aria-pressed="false" title="Pick an element in the page (or hold Alt/Option and click)">Pick element</button>
 </header>
 <main class="stage">
@@ -23,7 +24,6 @@
     </div>
   </section>
 </main>
-<p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
 <script type="module" src="sidepanel.js"></script>
 </body>
 </html>

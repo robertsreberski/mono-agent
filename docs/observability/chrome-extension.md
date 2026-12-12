@@ -102,7 +102,9 @@ With the side panel open:
 
 The open conversation's message box gets two attachments: a PNG of the element
 and a Markdown note with the page, the element's CSS selector, its text and an
-excerpt of its HTML. Add your comment and send.
+excerpt of its HTML. Add your comment and send. The side panel's top bar says
+**Added to message** for a moment; if the screenshot could not be taken, it says
+so in red until your next pick, and the Markdown note is still attached.
 
 ## Limits
 

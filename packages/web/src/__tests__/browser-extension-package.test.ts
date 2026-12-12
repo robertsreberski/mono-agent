@@ -64,6 +64,9 @@ describe("the mono-agent for Chrome build", () => {
     expect(await readFile(join(dir, "content.js"), "utf8")).not.toMatch(/^\s*(?:import|export)\s/mu);
     const panel = await readFile(join(dir, "sidepanel.html"), "utf8");
     expect(panel).toContain('allow="microphone; clipboard-read; clipboard-write"');
+    // Pick feedback sits in the panel's own bar; nothing is laid over the framed console's composer.
+    expect(panel).toMatch(/<header class="bar">(?:(?!<\/header>)[\s\S])*id="status"[\s\S]*<\/header>/u);
+    expect(panel.slice(panel.indexOf("</main>"))).not.toMatch(/<(?!\/main>|script\b|\/body>|\/html>)[a-z]/u);
   });
 
   it("is deterministic", async () => {

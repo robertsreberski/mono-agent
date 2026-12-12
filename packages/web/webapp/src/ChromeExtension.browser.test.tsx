@@ -26,6 +26,10 @@ it.skipIf(import.meta.env.VITE_CHROME_EXTENSION_E2E !== "1")(
       sharedTab: { origin: "user", listedAfterOwn: true, activeStayed: true },
       reattach: { detached: 1, commandAfter: true, attachedAgain: true },
       pick: { attachments: ["picked-element.png", "picked-element.md"], pageClickSuppressed: true, toggleAttachments: 4 },
+      pickStatus: {
+        shown: ["Added to message", "Added to message"], inBar: true, coversConsole: false, clearedWithinMs: 2_500,
+        error: { kind: "error", inBar: true, coversConsole: false, stayed: true, clearedByPick: true },
+      },
       download: {
         available: true, zipId: "kehghgpcncogfhnhfjcflnclopebgfcj",
         files: ["background.js", "content.js", "icon.png", "manifest.json", "options.html", "options.js", "panel.css", "sidepanel.html", "sidepanel.js"],

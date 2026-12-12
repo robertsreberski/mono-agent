@@ -15,19 +15,41 @@ const frame = document.querySelector<HTMLIFrameElement>("#console")!;
 const fallback = document.querySelector<HTMLElement>("#fallback")!;
 const pickButton = document.querySelector<HTMLButtonElement>("#pick")!;
 const connection = document.querySelector<HTMLElement>("#connection")!;
-const notice = document.querySelector<HTMLElement>("#notice")!;
+const status = document.querySelector<HTMLElement>("#status")!;
 
 let consoleUrl = DEFAULT_CONSOLE_URL;
 let ready = false;
 let readyTimer: ReturnType<typeof setTimeout> | undefined;
-let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+let statusTimer: ReturnType<typeof setTimeout> | undefined;
+/** Why the worker could not attach a screenshot to the pick that follows. */
+let screenshotError: string | undefined;
 const queued: PanelPick[] = [];
 
-function say(text: string): void {
-  notice.textContent = text;
-  notice.hidden = false;
-  if (noticeTimer !== undefined) clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => { notice.hidden = true; }, 4_000);
+/** How long a pick confirmation stays in the bar; the composer's chips are the lasting confirmation. */
+const PICK_STATUS_MS = 2_000;
+
+/**
+ * Pick feedback lives in the panel's own bar, never over the framed console.
+ * A confirmation clears after {@link PICK_STATUS_MS}; a pending pick or an
+ * error stays until the next pick or Pick toggle replaces it.
+ */
+function showStatus(text: string, kind: "done" | "pending" | "error", detail = text): void {
+  if (statusTimer !== undefined) clearTimeout(statusTimer);
+  statusTimer = undefined;
+  status.textContent = text;
+  status.title = detail;
+  status.dataset.kind = kind;
+  status.hidden = false;
+  if (kind === "done") statusTimer = setTimeout(clearStatus, PICK_STATUS_MS);
+}
+
+function clearStatus(): void {
+  if (statusTimer !== undefined) clearTimeout(statusTimer);
+  statusTimer = undefined;
+  status.hidden = true;
+  status.textContent = "";
+  status.title = "";
+  delete status.dataset.kind;
 }
 
 function load(): void {
@@ -67,7 +89,13 @@ function deliver(pick: PanelPick): void {
     ...(screenshot === undefined || screenshot.size > LIMITS.screenshotBytes ? {} : { screenshot }),
   };
   frame.contentWindow?.postMessage(message, new URL(consoleUrl).origin);
-  say(`Picked ${pick.element.selector} — added to the message.`);
+  if ("screenshot" in message) showStatus("Added to message", "done");
+  else {
+    // The pick still went in; say so, but keep the missing screenshot visible.
+    showStatus("Added without screenshot", "error",
+      screenshotError ?? (screenshot === undefined ? "The element was picked without a screenshot." : "The screenshot was too large to attach."));
+  }
+  screenshotError = undefined;
 }
 
 window.addEventListener("message", (event: MessageEvent) => {
@@ -96,7 +124,7 @@ port.onMessage.addListener((message: WorkerToPanel) => {
       if (ready) deliver(message.pick);
       else {
         queued.push(message.pick);
-        say("Picked — the console is still loading.");
+        showStatus("Console loading…", "pending");
       }
       return;
     case "worker.pick-state":
@@ -106,11 +134,13 @@ port.onMessage.addListener((message: WorkerToPanel) => {
       showConnection(message.connection);
       return;
     case "worker.pick-failed":
-      say(message.message);
+      screenshotError = message.message;
+      showStatus("Screenshot failed", "error", message.message);
   }
 });
 
 pickButton.addEventListener("click", () => {
+  if (status.dataset.kind === "error") clearStatus();
   port.postMessage({ type: "panel.pick-toggle", on: pickButton.getAttribute("aria-pressed") !== "true" } satisfies PanelToWorker);
 });
 document.querySelector("#open-console")!.addEventListener("click", () => void chrome.tabs.create({ url: consoleUrl }));
