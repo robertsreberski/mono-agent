@@ -175,7 +175,8 @@ function start(): void {
   }
 
   const fromOverlay = (event: Event): boolean => event.composedPath().includes(host);
-  const picking = (event: MouseEvent | PointerEvent): boolean => notes.armed || (pick.armed && (pick.toggle || event.altKey));
+  const picking = (event: MouseEvent | PointerEvent): boolean => notes.armed
+    ? event.button === 0 && event.type !== "contextmenu" : pick.armed && (pick.toggle || event.altKey);
   const pickTarget = (event: Event): Element | undefined => {
     const target = event.composedPath().find((node): node is Element => node instanceof Element);
     return target === undefined || target === host ? undefined : target;
@@ -192,19 +193,21 @@ function start(): void {
   // D4: the user's own input in a tab of a conversation group.
   const reportInput = (event: Event): void => {
     if (!event.isTrusted || !overlay.owned || fromOverlay(event)) return;
-    if (event instanceof MouseEvent && picking(event)) return;
+    // WheelEvent is also a MouseEvent, but never a consumed click. Wait
+    // for a pan rather than claiming takeover on an armed single tap.
+    if (event.type === "pointerdown" && event instanceof MouseEvent && picking(event)) return;
     if (event.type === "touchstart" && notes.armed) return;
     // A modifier alone (Alt held to pick, Shift, Ctrl, Cmd) is not the user driving the page.
     if (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key)) return;
     // Discrete input is always reported (the worker decides whose it was);
     // a wheel or touch gesture fires in bursts, so it is reported at most twice a second.
     const now = Date.now();
-    if ((event.type === "wheel" || event.type === "touchstart") && now - lastInputReport < 500) return;
+    if ((event.type === "wheel" || event.type.startsWith("touch")) && now - lastInputReport < 500) return;
     lastInputReport = now;
     reported += 1;
     void send({ type: "content.user-input", kind: event.type });
   };
-  for (const type of ["pointerdown", "keydown", "wheel", "touchstart"]) {
+  for (const type of ["pointerdown", "keydown", "wheel", "touchstart", "touchmove"]) {
     window.addEventListener(type, reportInput, { capture: true, passive: true });
   }
 

@@ -1,4 +1,4 @@
-import { cropRect, pickMetadata, screenshotRefusal } from "./pick-dom.js";
+import { cropRect, inNotesEditor, pickMetadata, screenshotRefusal } from "./pick-dom.js";
 import { NOTES_LIMITS, NOTES_PORT, type NotesCommand, type PageNoteEvent, type PickRect } from "./shared.js";
 
 type Navigation = EventTarget & { readonly currentEntry?: { readonly id?: string } };
@@ -12,6 +12,8 @@ interface PendingMark {
   readonly width: number;
   readonly height: number;
   readonly scale: number;
+  readonly visualWidth: number | undefined;
+  readonly visualHeight: number | undefined;
 }
 
 function visible(element: Element, box: DOMRect): boolean {
@@ -186,8 +188,7 @@ export class PageNotes {
       return true;
     }
     if (event.key !== "Enter" || !(target instanceof HTMLElement) || target !== document.activeElement || target === document.body
-      || target === document.documentElement || document.designMode === "on" || target.isContentEditable
-      || target.closest("input,textarea,select,[contenteditable],[role=textbox],[role=combobox]")
+      || target === document.documentElement || document.designMode === "on" || inNotesEditor(target)
       || chrome.dom.openOrClosedShadowRoot(target)?.activeElement
       || !visible(target, target.getBoundingClientRect())) return false;
     this.mark(target);
@@ -199,7 +200,8 @@ export class PageNotes {
     const arm = this.arm!;
     const { x, y, width, height } = target.getBoundingClientRect();
     const rect = { x, y, width, height };
-    const mark = { arm, target, rect, width: innerWidth, height: innerHeight, scrollX, scrollY, scale: devicePixelRatio };
+    const mark = { arm, target, rect, width: innerWidth, height: innerHeight, scrollX, scrollY, scale: devicePixelRatio,
+      visualWidth: window.visualViewport?.width, visualHeight: window.visualViewport?.height };
     this.arm = undefined;
     this.pending = mark;
     this.clearHighlight();
@@ -208,11 +210,12 @@ export class PageNotes {
       // A refused field, selection or embedded document must not become an
       // alternate source of its private contents through HTML or labels.
       const refusal = this.checkCrop(mark);
-      const metadata = refusal || target.matches("input, textarea, select, iframe, object, embed")
-        || target.querySelector("input, textarea, select, iframe, object, embed")
-        ? { selector: "[redacted]", html: "", text: "", redactions: 1 } : pickMetadata(target, window);
-      this.post({ op: "mark", action: arm.action, page: { url: location.href, title: refusal ? "" : document.title }, element: {
-        ...metadata, rect, crop: cropRect(rect), devicePixelRatio, viewport: { width: innerWidth, height: innerHeight }, screenshotRefusal: refusal,
+      const metadata = refusal ? { selector: "[redacted]", html: "", text: "", redactions: 1 } : pickMetadata(target, window);
+      // A page title or the id/classes of a nearby sibling outside the crop
+      // can reflect an editor value. Neither belongs to the marked element.
+      const details = metadata.details && { ...metadata.details, siblings: { before: [], after: [] } };
+      this.post({ op: "mark", action: arm.action, page: { url: location.href, title: "" }, element: {
+        ...metadata, ...(details ? { details } : {}), rect, crop: cropRect(rect), devicePixelRatio, viewport: { width: innerWidth, height: innerHeight }, screenshotRefusal: refusal,
       } });
     } catch {
       this.post({ op: "cancel", action: arm.action });
@@ -225,6 +228,14 @@ export class PageNotes {
     if (!visible(mark.target, box) || mark.scrollX !== scrollX || mark.scrollY !== scrollY || mark.scale !== devicePixelRatio
       || mark.width !== innerWidth || mark.height !== innerHeight || mark.rect.x !== box.x || mark.rect.y !== box.y
       || mark.rect.width !== box.width || mark.rect.height !== box.height) return "The element moved.";
+    // A pinch or visual pan changes the capture origin/scale without a
+    // layout resize. Normal desktop zoom changes DPR, not visual scale.
+    const view = window.visualViewport;
+    const root = document.compatMode === "BackCompat" ? document.body : document.documentElement;
+    if (!view || !root || view.scale !== 1 || view.offsetLeft !== 0 || view.offsetTop !== 0
+      || view.pageLeft !== scrollX || view.pageTop !== scrollY || view.width !== mark.visualWidth || view.height !== mark.visualHeight
+      || !(view.width > 0 && view.height > 0 && view.width <= innerWidth + 0.5 && view.height <= innerHeight + 0.5)
+      || !(Math.abs(view.width - root.clientWidth) <= 0.5 && Math.abs(view.height - root.clientHeight) <= 0.5)) return "The visual viewport could not be mapped safely.";
     if (this.overlayBusy(cropRect(mark.rect))) return "An extension overlay is visible.";
     return screenshotRefusal(mark.target, cropRect(mark.rect), this.host, true);
   }

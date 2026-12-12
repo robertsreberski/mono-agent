@@ -305,6 +305,7 @@ async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOri
       if (message.type === "worker.notes") {
         const { pick, ...event } = message;
         events.push({ ...event, hasImage: pick?.screenshot?.startsWith("data:image/png;base64,") === true,
+          leaked: JSON.stringify(pick ?? {}).includes("321456"),
           omitted: pick?.screenshotError, redacted: pick?.element?.selector === "[redacted]" });
       }
     });
@@ -375,11 +376,66 @@ async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOri
     document.querySelector("h1").replaceWith(document.querySelector("h1").cloneNode(true));
   });
   assert.equal((await result(first, "missing")).number, 1);
+  // Test actual isolated-world editor detection (including main-world
+  // EditContext), not just markup redaction in a simulated DOM.
+  for (const kind of ["textbox", "editContext"]) {
+    await page.evaluate(kind => {
+      const field = document.createElement("div");
+      field.id = "custom";
+      field.textContent = "321456";
+      field.setAttribute("aria-label", "321456");
+      if (kind === "textbox") field.setAttribute("role", kind);
+      else field.editContext = new window.EditContext();
+      document.querySelector("main").append(field);
+    }, kind);
+    const custom = await arm(true);
+    await page.click("#custom");
+    const refused = await result(custom, "marked");
+    assert.equal(refused.hasImage, false, kind);
+    assert.equal(refused.redacted, true, kind);
+    assert.equal(refused.leaked, false, kind);
+    await page.evaluate(() => document.getElementById("custom").remove());
+  }
+  const gestures = await page.context().newCDPSession(page);
+  try {
+    await gestures.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1.5 });
+    await page.waitForFunction(() => window.visualViewport.scale > 1);
+    const scaled = await arm(true);
+    await page.click("h1");
+    const zoomed = await result(scaled, "marked");
+    assert.equal(zoomed.hasImage, false);
+    assert.match(zoomed.omitted, /visual viewport/u);
+    await gestures.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
+    await page.waitForFunction(() => window.visualViewport.scale === 1);
+    await page.evaluate(() => { document.body.style.minHeight = "200vh"; });
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd", y?: number) => gestures.send("Input.dispatchTouchEvent", {
+      type, touchPoints: y === undefined ? [] : [{ x: 360, y }],
+    });
+    const tap = await arm(false);
+    await touch("touchStart", 150);
+    await touch("touchEnd");
+    await result(tap, "marked");
+    assert.equal((await contentState(page))?.reported, before!.reported);
+    const pan = await arm(false);
+    await page.mouse.wheel(0, 60);
+    await until("wheel takeover while armed", async () => (await contentState(page))?.reported === before!.reported + 1);
+    await page.waitForTimeout(550); // input report throttle
+    await touch("touchStart", 550);
+    await touch("touchMove", 400);
+    await touch("touchMove", 280);
+    await touch("touchEnd");
+    await until("touch pan takeover while armed", async () => (await contentState(page))!.reported > before!.reported + 1);
+    await page.keyboard.press("Escape");
+    await result(pan, "cancelled");
+    await page.evaluate(() => { document.body.style.minHeight = ""; window.scrollTo(0, 0); });
+  } finally { await gestures.detach(); }
+  const afterScrolling = await contentState(page);
   await page.focus("#buyer");
-  await arm(false);
+  const keyboard = await arm(false);
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Escape");
-  assert.equal((await contentState(page))?.reported, before!.reported + 1);
+  await result(keyboard, "cancelled");
+  assert.equal((await contentState(page))?.reported, afterScrolling!.reported + 1);
   await result(await send("validate"), "validated");
   const address = page.url();
   for (const op of ["pushState", "replaceState", "back", "forward"]) {

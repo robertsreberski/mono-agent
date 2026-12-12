@@ -12,11 +12,19 @@ let shadow: ShadowRoot;
 let navigation: EventTarget & { currentEntry: { id: string } };
 const base = { type: "worker.notes", session: "example" } as const;
 const key = (overrides = {}) => ({ isTrusted: true, key: "Enter", ...overrides } as KeyboardEvent);
+const viewport = () => ({ scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: scrollX, pageTop: scrollY, width: innerWidth, height: innerHeight });
+const probe = () => notes.command({ ...base, op: "probe", action: "mark", paint: false });
 const arm = () => notes.command({ ...base, op: "arm", action: "mark", screenshot: true });
 
 beforeEach(async () => {
   vi.useFakeTimers();
   document.body.innerHTML = "<button>Save</button><input value='fictional'>";
+  document.title = "";
+  vi.stubGlobal("visualViewport", viewport());
+  for (const root of [document.documentElement, document.body]) {
+    Object.defineProperty(root, "clientWidth", { configurable: true, value: innerWidth });
+    Object.defineProperty(root, "clientHeight", { configurable: true, value: innerHeight });
+  }
   button = document.querySelector("button")!;
   button.focus();
   Object.defineProperty(button, "getBoundingClientRect", { value: () => new DOMRect(100, 100, 80, 40) });
@@ -100,4 +108,62 @@ describe("isolated marks", () => {
     vi.spyOn(document, "getSelection").mockReturnValue({ isCollapsed: false } as Selection);
     expect(cropRefusal(document, box, undefined, true)).toContain("selection");
   });
+});
+
+
+describe("private editors and viewport mapping", () => {
+  it.each(["direct", "ancestor", "descendant", "adjacent", "overflow", "shadow", "editContext"])("does not project %s editor data", async kind => {
+    const editor = document.createElement("div");
+    editor.setAttribute("role", "custom TEXTBOX");
+    editor.textContent = editor.id = document.title = "321456";
+    button.setAttribute("aria-label", "321456");
+    if (kind === "direct") button.setAttribute("role", "searchbox");
+    if (kind === "editContext") Object.defineProperty(button, "editContext", { value: {} });
+    if (kind === "ancestor") { document.body.append(editor); editor.append(button); }
+    if (kind === "descendant") button.append(editor);
+    if (kind === "adjacent" || kind === "overflow" || kind === "shadow") {
+      const container = document.createElement("div");
+      document.body.append(container);
+      if (kind === "shadow") {
+        const root = container.attachShadow({ mode: "closed" });
+        root.append(editor);
+        vi.spyOn(chrome.dom, "openOrClosedShadowRoot").mockImplementation(node => node === container ? root : null);
+      } else container.append(editor);
+      const visible = kind === "overflow" ? editor.appendChild(document.createElement("span")) : editor;
+      Object.defineProperty(visible, "getBoundingClientRect", { value: () => new DOMRect(80, 90, 8, 24) });
+    }
+    await arm();
+    if (["direct", "ancestor", "editContext"].includes(kind)) expect(notes.keyboard(key(), button)).toBe(false);
+    notes.mark(button);
+    expect(channel.received[0]).toMatchObject({ op: "mark", page: { title: "" }, element: { selector: "[redacted]", html: "", text: "",
+      screenshotRefusal: expect.stringContaining("private") } });
+    expect(JSON.stringify(channel.received)).not.toContain("321456");
+    expect(await probe()).not.toBe("safe");
+  });
+
+  it("keeps a safe button at ordinary zoom, without echoing unrelated field identifiers", async () => {
+    vi.stubGlobal("devicePixelRatio", 1.25);
+    const field = document.querySelector("input")!;
+    field.id = document.title = "321456";
+    await arm(); notes.mark(button);
+    expect(channel.received[0]).toMatchObject({ element: { text: "Save", devicePixelRatio: 1.25, screenshotRefusal: null } });
+    expect(JSON.stringify(channel.received)).not.toContain("321456");
+    expect(await probe()).toBe("safe");
+    button.setAttribute("role", "combobox");
+    expect(await probe()).not.toBe("safe");
+  });
+
+  it.each([null, { scale: 2 }, { offsetLeft: 3 }, { offsetTop: 4 }, { width: 120 }, { height: NaN }, { pageLeft: 1 }, { pageTop: 1 }])(
+    "refuses unknown or non-identity visual mapping at mark and probe: %j", async change => {
+      const changed = change && { ...viewport(), ...change };
+      vi.stubGlobal("visualViewport", changed);
+      await arm(); notes.mark(button);
+      expect(channel.received[0]).toMatchObject({ element: { screenshotRefusal: expect.stringContaining("viewport") } });
+      await notes.command({ ...base, op: "cancel", numbers: [] });
+      vi.stubGlobal("visualViewport", viewport());
+      await arm(); notes.mark(button);
+      expect(await probe()).toBe("safe");
+      vi.stubGlobal("visualViewport", changed);
+      expect(await probe()).not.toBe("safe");
+    });
 });
