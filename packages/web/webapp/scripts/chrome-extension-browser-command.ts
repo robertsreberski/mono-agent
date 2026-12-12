@@ -748,6 +748,11 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       return text.includes("1 tab") ? text : undefined;
     });
     await shot(consoleTab, "synthetic-console-shared-chip-1280x900.png");
+    if (shots) {
+      await consoleTab.setViewportSize({ width: 390, height: 844 });
+      await consoleTab.getByRole("combobox", { name: "Message" }).waitFor();
+      await shot(consoleTab, "synthetic-console-shared-chip-390x844.png");
+    }
     await desktop.close();
 
     // The agent's first turn in that conversation: BrowserStatus lists the shared tab before any browse; it is used only once selected.
@@ -856,6 +861,22 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       attachments: (await chips.count()) - chipsBefore,
       status: richStatus,
     };
+
+    // A failed note PUT must leave no broken chip. Only an explicit retry
+    // inserts the pair, via the same real panel/console bridge and adapter.
+    const beforeRetry = await chips.count();
+    await browser.route("**/api/v1/uploads/*/content", async (route) => {
+      assert.equal(route.request().method(), "PUT");
+      await route.fulfill({ status: 503, body: "Synthetic upload failure" });
+    }, { times: 1 });
+    await layoutPage.click("#receipt", { modifiers: ["Alt"], force: true });
+    const retryPick = panel.locator("#retry-pick");
+    await retryPick.waitFor();
+    assert.equal(await chips.count(), beforeRetry);
+    await panelShot("synthetic-sidepanel-retry-360x800.png");
+    await retryPick.evaluate((button) => { (button as unknown as { click(): void }).click(); });
+    await until("the explicitly retried pick", async () => await chips.count() === beforeRetry + 2);
+    assert.equal(await frame.locator(".attachment-chip.is-error").count(), 0);
 
     // 7d. Stop sharing, exactly that tab: the agent keeps its own.
     await activate(layoutTab.id);

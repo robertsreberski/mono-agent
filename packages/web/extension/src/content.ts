@@ -12,8 +12,7 @@
  *   The page never sees those clicks (capture-phase suppression), which also
  *   stops Chrome's Option-click download of a link.
  */
-import { redactText } from "../../src/browser-pick.js";
-import { cropRect, cropRefusal, pickDetails, redactedExcerpt, screenshotRefusal, uniqueSelector, visibleTextRedacted } from "./pick-dom.js";
+import { cropRect, cropRefusal, pickMetadata, screenshotRefusal } from "./pick-dom.js";
 import {
   AGENT_ACTIVE_MS, GROUP_CSS_COLORS,
   type ContentHello, type ContentToWorker, type OverlayState, type PickState, type WorkerToContent,
@@ -141,7 +140,7 @@ function start(): void {
     if (message.type !== "worker.pick-check") return false;
     // Chrome routes this only to the clicked document. Let its highlight
     // leave the screen *after* the worker has frozen the pick destination.
-    const check = () => respond(document.visibilityState === "visible" ? cropRefusal(document, message.crop) ?? "safe" : "inactive");
+    const check = () => respond(document.visibilityState === "visible" ? cropRefusal(document, message.crop, host) ?? "safe" : "inactive");
     if (message.paint) requestAnimationFrame(() => requestAnimationFrame(check));
     else check();
     return true;
@@ -212,22 +211,13 @@ function start(): void {
     const bounds = target.getBoundingClientRect();
     const rect = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
     const crop = cropRect(rect);
-    const selector = redactText(uniqueSelector(target));
-    const excerpt = redactedExcerpt(target);
-    const text = visibleTextRedacted(target);
-    let details: unknown;
-    try { details = pickDetails(target, window); } catch { details = undefined; }
     const element = {
-      selector: selector.text,
-      html: excerpt.html,
-      text: text.text,
+      ...pickMetadata(target, window),
       rect,
       crop,
       devicePixelRatio: window.devicePixelRatio,
       viewport: { width: window.innerWidth, height: window.innerHeight },
-      screenshotRefusal: screenshotRefusal(target, crop),
-      redactions: selector.redacted + excerpt.redacted + text.redacted,
-      ...(details === undefined ? {} : { details }),
+      screenshotRefusal: screenshotRefusal(target, crop, host),
     };
     void send({ type: "content.pick", page: { url: location.href, title: document.title }, element });
   };

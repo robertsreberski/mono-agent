@@ -250,7 +250,10 @@ relies on:
   (tab switches and loads are counted, so a switch away and back is caught),
   and when the image has the page's viewport size; never when a password,
   payment or one-time-code field is the element, inside it, or inside the
-  crop. Otherwise the pick goes without one and says why.
+  crop. The check traverses nested component roots, including closed ones,
+  excluding the extension overlay itself. Editable drafts, selections,
+  embedded pages and incomplete inspection also preclude a screenshot.
+  When refused, the pick goes without a screenshot and says why.
 - **Keep-alive.** A `ping` every 15 s while connected, and a 30 s
   `chrome.alarms` alarm that reconnects a worker Chrome stopped (R9).
 

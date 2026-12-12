@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { parsePickDetails } from "../../../src/browser-pick.js";
 import {
-  cropBox, cropRect, describeElement, htmlExcerpt, isSensitiveField, PICK_HTML_MAX, PICK_TEXT_MAX, pickDetails, redactedExcerpt,
+  cropBox, cropRect, cropRefusal, pickMetadata, describeElement, htmlExcerpt, isSensitiveField, PICK_HTML_MAX, PICK_TEXT_MAX, pickDetails, redactedExcerpt,
   screenshotRefusal, sourceHint, uniqueSelector, visibleText, visibleTextRedacted,
 } from "../pick-dom.js";
 
@@ -179,6 +179,62 @@ describe("redaction", () => {
     expect(screenshotRefusal($("form"), { x: 0, y: 0, width: 300, height: 80 })).toMatch(/contains a password/u);
     expect(screenshotRefusal($("#pay"), { x: 0, y: 30, width: 300, height: 60 })).toMatch(/next to the element/u);
     expect(screenshotRefusal($("#far"), { x: 0, y: 300, width: 300, height: 60 })).toBeNull();
+  });
+});
+
+describe("private content in a pick", () => {
+  const crop = { x: 5, y: 5, width: 100, height: 100 };
+  const placeInCrop = (element: Element) => { element.getBoundingClientRect = () => new DOMRect(10, 10, 30, 30); };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("checks nested payment components including closed roots and excludes only the overlay itself", () => {
+    document.body.innerHTML = "<main><button>Pay</button><example-card></example-card><mono-agent-overlay></mono-agent-overlay></main>";
+    const outer = $("example-card").attachShadow({ mode: "open" });
+    const nested = outer.appendChild(document.createElement("example-number"));
+    const closed = nested.attachShadow({ mode: "closed" });
+    const field = closed.appendChild(document.createElement("input"));
+    field.setAttribute("autocomplete", "cc-number");
+    placeInCrop(field);
+    const overlay = $("mono-agent-overlay");
+    const inspect = vi.fn((node: HTMLElement) => node === nested ? closed : node.shadowRoot);
+    vi.stubGlobal("chrome", { dom: { openOrClosedShadowRoot: inspect } });
+    expect(screenshotRefusal($("main"), crop, overlay)).toMatch(/payment/u);
+    expect(screenshotRefusal($("button"), crop, overlay)).toMatch(/payment/u);
+    expect(cropRefusal(document, crop, overlay)).toMatch(/payment/u);
+    expect(inspect).not.toHaveBeenCalledWith(overlay);
+    vi.stubGlobal("chrome", {});
+    expect(cropRefusal(document, crop, overlay)).not.toBeNull();
+  });
+
+  it.each(["otp_code", "otpCode", "otp1", "userOTP", "verificationCode"])("treats %s as a sensitive control without autocomplete", (name) => {
+    document.body.innerHTML = `<form><input name="${name}" aria-label="ExamplePrivate" value="ExamplePrivate"><button>Next</button></form>`;
+    placeInCrop($("input"));
+    expect(screenshotRefusal($("input"), crop)).toMatch(/one-time-code/u);
+    expect(cropRefusal(document, crop)).toMatch(/one-time-code/u);
+    for (const selector of ["form", "input", "button"]) expect(JSON.stringify(pickMetadata($(selector), window))).not.toContain("ExamplePrivate");
+  });
+
+  it("strips option state, labels, attributes and text in direct and containing picks", () => {
+    document.body.innerHTML = `<form><select><optgroup label="ExamplePrivate"><option value="ExamplePrivate" label="ExamplePrivate" selected>ExamplePrivate</option></optgroup></select></form>`;
+    placeInCrop($("select"));
+    for (const selector of ["form", "select", "option", "optgroup"]) {
+      const target = $(selector);
+      expect(JSON.stringify([pickMetadata(target, window), htmlExcerpt(target), visibleText(target)])).not.toMatch(/ExamplePrivate|selected/u);
+      expect(screenshotRefusal(target, crop)).not.toBeNull();
+    }
+  });
+
+  it("keeps editable drafts out of direct, descendant, containing and adjacent picks", () => {
+    document.body.innerHTML = `<main><section contenteditable="plaintext-only" id="ExamplePrivate" aria-label="ExamplePrivate">
+      <span class="ExamplePrivate" data-inspector-relative-path="src/ExamplePrivate.tsx" data-inspector-line="7">ExamplePrivate</span>
+      </section><button>Save</button></main>`;
+    placeInCrop($("section"));
+    for (const selector of ["section", "span", "main", "button"]) {
+      const target = $(selector);
+      expect(JSON.stringify([pickMetadata(target, window), htmlExcerpt(target), visibleText(target)])).not.toContain("ExamplePrivate");
+      expect(screenshotRefusal(target, crop)).not.toBeNull();
+    }
+    expect(cropRefusal(document, crop)).toMatch(/private/u);
   });
 });
 

@@ -30,6 +30,27 @@ const URL_ATTRIBUTES = new Set(["href", "src", "action", "formaction", "poster",
 /** Input types whose `value` is a label, not something a person typed or a server filled in. */
 const LABEL_INPUT_TYPES = new Set(["button", "submit", "reset", "image"]);
 
+const PRIVATE_CONTENT = "[contenteditable], option, optgroup";
+const inPrivateContent = (element: Element): boolean => element.ownerDocument.designMode === "on"
+  || element.closest(PRIVATE_CONTENT) !== null || (element as HTMLElement).isContentEditable === true;
+
+/** Never serialize an editable subtree or its page-declared metadata. */
+export function pickMetadata(target: Element, view: Window) {
+  if (inPrivateContent(target) || target.querySelector("[contenteditable]") || isSensitiveField(target)) {
+    return { selector: REDACTED, html: REDACTED, text: "", redactions: 1 };
+  }
+  const selector = redactText(uniqueSelector(target));
+  const excerpt = redactedExcerpt(target);
+  const text = visibleTextRedacted(target);
+  let details: PickDetails | undefined;
+  try { details = pickDetails(target, view); } catch { details = undefined; }
+  return {
+    selector: selector.text, html: excerpt.html, text: text.text,
+    redactions: selector.redacted + excerpt.redacted + text.redacted,
+    ...(details === undefined ? {} : { details }),
+  };
+}
+
 /** A CSS string literal for an attribute selector. */
 function quoted(value: string): string {
   return `"${value.replace(/\\/gu, "\\\\").replace(/"/gu, "\\\"").replace(/\n/gu, "\\a ")}"`;
@@ -167,14 +188,25 @@ function redactCssUrls(value: string): { text: string; redacted: number } {
  * values shortened, cut to {@link PICK_HTML_MAX} characters.
  */
 export function redactedExcerpt(element: Element): { readonly html: string; readonly redacted: number } {
+  if (inPrivateContent(element)) return { html: REDACTED, redacted: 1 };
   const clone = element.cloneNode(true) as Element;
+  let redacted = 0;
+  for (const privateNode of clone.querySelectorAll(PRIVATE_CONTENT)) {
+    privateNode.parentNode?.removeChild(privateNode);
+    redacted += 1;
+  }
   for (const dropped of [...clone.querySelectorAll(DROPPED_ELEMENTS)]) dropped.remove();
   const walker = clone.ownerDocument.createTreeWalker(clone, 0x80 /* NodeFilter.SHOW_COMMENT */);
   const comments: Node[] = [];
   for (let comment = walker.nextNode(); comment !== null; comment = walker.nextNode()) comments.push(comment);
   for (const comment of comments) comment.parentNode?.removeChild(comment);
-  let redacted = 0;
   for (const node of [clone, ...clone.querySelectorAll("*")]) {
+    if (isSensitiveField(node)) {
+      for (const attribute of [...node.attributes]) node.removeAttribute(attribute.name);
+      node.textContent = "";
+      redacted += 1;
+      continue;
+    }
     if (node.localName === "textarea" && (node.textContent ?? "").length > 0) {
       node.textContent = REDACTED;
       redacted += 1;
@@ -203,13 +235,13 @@ export function htmlExcerpt(element: Element): string {
 
 /** The text a user sees in the element, whitespace collapsed, credentials redacted, at most {@link PICK_TEXT_MAX} characters. */
 export function visibleTextRedacted(element: Element): { readonly text: string; readonly redacted: number } {
-  if (element.matches("input, textarea, select, option")) return { text: "", redacted: 0 };
-  const rendered = element.querySelector("input, textarea, select") === null ? (element as HTMLElement).innerText : "";
+  if (inPrivateContent(element) || element.matches("input, textarea, select")) return { text: "", redacted: 0 };
+  const rendered = element.querySelector(`input, textarea, select, ${PRIVATE_CONTENT}`) === null ? (element as HTMLElement).innerText : "";
   let raw = typeof rendered === "string" && rendered.length > 0 ? rendered : "";
   if (raw.length === 0) {
     // textContent would include the text of fields; read it from a copy without them.
     const clone = element.cloneNode(true) as Element;
-    for (const field of [...clone.querySelectorAll("textarea, input, select, script, style")]) field.remove();
+    for (const field of [...clone.querySelectorAll(`textarea, input, select, script, style, ${PRIVATE_CONTENT}`)]) field.parentNode?.removeChild(field);
     raw = clone.localName === "textarea" ? "" : clone.textContent ?? "";
   }
   const { text, redacted } = redactText(raw.replace(/\s+/gu, " ").trim());
@@ -221,7 +253,7 @@ export function visibleText(element: Element): string {
 }
 
 const SENSITIVE_AUTOCOMPLETE = /(?:^|\s)(?:cc-[a-z-]+|one-time-code|current-password|new-password)(?:\s|$)/u;
-const SENSITIVE_NAME = /pass(?:word|wd)?|card.?num|cc.?num|cvc|cvv|csc|ssn|iban|one.?time|otp\b|pin\b/iu;
+const SENSITIVE_NAME = /pass(?:word|wd)?|card.?num|cc.?num|cvc|cvv|csc|ssn|iban|one.?time|otp|verification.?code|security.?code|pin\b/iu;
 
 /** A field whose picture can show a secret: a password, payment card, one-time code or similar. */
 export function isSensitiveField(element: Element): boolean {
@@ -230,37 +262,58 @@ export function isSensitiveField(element: Element): boolean {
   if (type === "password") return true;
   const autocomplete = (element.getAttribute("autocomplete") ?? "").toLowerCase();
   if (SENSITIVE_AUTOCOMPLETE.test(autocomplete)) return true;
-  return [element.getAttribute("name"), element.id, autocomplete].some((value) => value !== null && SENSITIVE_NAME.test(value));
+  return [element.getAttribute("name"), element.id, autocomplete, element.getAttribute("aria-label"), element.getAttribute("placeholder")].some((value) => value !== null && SENSITIVE_NAME.test(value));
 }
 
 /**
  * Why a screenshot of this crop must not be attached, if it must not: the
  * element is or contains a sensitive field, or one is inside the crop.
  */
-export function screenshotRefusal(element: Element, crop: { x: number; y: number; width: number; height: number }): string | null {
+type Crop = { x: number; y: number; width: number; height: number };
+
+export function screenshotRefusal(element: Element, crop: Crop, overlay?: Element): string | null {
+  if (inPrivateContent(element) || element.querySelector("[contenteditable]")) return "The element contains editable or private content.";
   if (isSensitiveField(element)) return "The element is a password, payment or one-time-code field.";
-  const inside = new Set(element.querySelectorAll("input, textarea, select"));
-  if ([...inside].some(isSensitiveField)) return "The element contains a password, payment or one-time-code field.";
+  if ([...element.querySelectorAll("input, textarea, select")].some(isSensitiveField)) return "The element contains a password, payment or one-time-code field.";
   if (element.getRootNode() !== element.ownerDocument) return "The element is inside a shadow root.";
-  return cropRefusal(element.ownerDocument, crop);
+  return cropRefusal(element.ownerDocument, crop, overlay);
 }
 
-/** Recheck before and after capture, including after a wait for Chrome's quota. */
-export function cropRefusal(doc: Document, crop: { x: number; y: number; width: number; height: number }): string | null {
-  const fields = doc.querySelectorAll("input, textarea, select, iframe, object, embed");
-  if (fields.length > 500) return "Too many fields to check this screenshot safely.";
+/** Inspect the actual document, including nested open and closed component
+ * roots. Never read field values. Repeat before and after the capture. */
+export function cropRefusal(doc: Document, crop: Crop, overlay?: Element): string | null {
+  const uncertain = "The page could not be checked safely for private fields.";
+  if (doc.designMode === "on") return uncertain;
   // The device-pixel crop rounds outwards, so allow a pixel on each edge.
   const margin = 1 / (doc.defaultView?.devicePixelRatio || 1);
-  for (const field of fields) {
-    const embedded = field.matches("iframe, object, embed");
-    if (!embedded && !isSensitiveField(field)) continue;
-    const box = field.getBoundingClientRect();
-    if (box.width <= 0 || box.height <= 0) continue;
-    if (box.right > crop.x - margin && box.left < crop.x + crop.width + margin && box.bottom > crop.y - margin && box.top < crop.y + crop.height + margin) {
-      if (embedded) return "An embedded page is inside the screenshot.";
-      return "A password, payment or one-time-code field is next to the element.";
+  const roots: (Document | ShadowRoot)[] = [doc];
+  let count = 0;
+  let fields = 0;
+  try {
+    const dom = globalThis.chrome?.dom;
+    if (overlay !== undefined && !dom?.openOrClosedShadowRoot) return uncertain;
+    for (const root of roots) {
+      const walker = doc.createTreeWalker(root, 1 /* NodeFilter.SHOW_ELEMENT */);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if (++count > 5_000) return uncertain;
+        if (node === overlay || !(node instanceof HTMLElement)) continue;
+        const shadow = dom?.openOrClosedShadowRoot?.(node) ?? node.shadowRoot;
+        if (shadow) roots.push(shadow);
+        if (!node.matches("input, textarea, select, iframe, object, embed, [contenteditable]") && !node.isContentEditable) continue;
+        if (++fields > 500) return "Too many fields to check this screenshot safely.";
+        const embedded = node.matches("iframe, object, embed");
+        const privateContent = node.localName === "select" || inPrivateContent(node);
+        if (!embedded && !privateContent && !isSensitiveField(node)) continue;
+        const box = node.getBoundingClientRect();
+        if (box.width <= 0 || box.height <= 0) continue;
+        if (box.right > crop.x - margin && box.left < crop.x + crop.width + margin && box.bottom > crop.y - margin && box.top < crop.y + crop.height + margin) {
+          if (embedded) return "An embedded page is inside the screenshot.";
+          if (privateContent) return "Editable or private content is inside the screenshot.";
+          return "A password, payment or one-time-code field is next to the element.";
+        }
+      }
     }
-  }
+  } catch { return uncertain; }
   return null;
 }
 
@@ -294,6 +347,7 @@ export function cropBox(
 
 /** `tag#id.class.class`, leaving out ids and classes that read like credentials. */
 export function describeElement(element: Element): string {
+  if (inPrivateContent(element) || isSensitiveField(element)) return REDACTED;
   let descriptor = element.localName;
   if (usableName(element.id)) descriptor += `#${element.id}`;
   const classes = [...element.classList].filter((name) => name.length <= 40 && usableName(name)).slice(0, PICK_DETAIL_LIMITS.classes);
