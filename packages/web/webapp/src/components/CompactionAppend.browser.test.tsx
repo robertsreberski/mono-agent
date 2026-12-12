@@ -106,3 +106,33 @@ it("makes a paged-in standalone marker actionable without needing the original t
   expect(await screen.findByText("Retained fictional greenhouse notes.")).toBeVisible();
   expect(api.compactionPreview).toHaveBeenCalledExactlyOnceWith(selected.id, marker.id, expect.any(AbortSignal));
 });
+
+
+it.each(["open", "late"] as const)("retires a %s preview on same-process owner rotation", async state => {
+  const original = { ...source, generation: "fixture-process", compactionPreviewGeneration: "fixture-web-projection-a" };
+  const replacement = { ...original, compactionPreviewGeneration: "fixture-web-projection-b" };
+  const detail = { thread: selected, messages: [marker] };
+  vi.mocked(api.thread).mockResolvedValue(detail);
+  vi.mocked(api.threadIfChanged).mockResolvedValue(detail);
+  vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([original], [selected], selected.id));
+  let finish!: (value: { text: string; redacted: boolean }) => void;
+  let usedSignal: AbortSignal | undefined;
+  vi.mocked(api.compactionPreview).mockImplementationOnce(async (_thread, _marker, signal) => {
+    usedSignal = signal;
+    return state === "open" ? { text: "Previously authorized fictional text.", redacted: false }
+      : await new Promise(resolve => { finish = resolve; });
+  });
+  open();
+  await waitFor(() => expect(Events.current?.url).toContain(encodeURIComponent(selected.id)));
+  await act(async () => Events.emit("ready", {}));
+  fireEvent.click(await screen.findByRole("button", { name: "View saved summary" }));
+  expect(await screen.findByText(state === "open" ? "Previously authorized fictional text." : "Loading saved summary…")).toBeVisible();
+  vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([replacement], [selected], selected.id));
+  await act(async () => Events.emit("agents.changed", {}));
+  await waitFor(() => expect(usedSignal?.aborted).toBe(true));
+  if (state === "late") await act(async () => finish({ text: "Previously authorized fictional text.", redacted: false }));
+  expect(screen.queryByRole("dialog", { name: "Saved compaction summary" })).not.toBeInTheDocument();
+  expect(screen.queryByText("Previously authorized fictional text.")).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: "View saved summary" }));
+  expect(await screen.findByText("Retained fictional greenhouse notes.")).toBeVisible();
+});

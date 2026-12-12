@@ -488,7 +488,7 @@ interface AgentConnection {
   readonly pid: number | undefined;
   /** Process-only identity, never the endpoint-plus-process connection digest. */
   readonly processGeneration: string;
-  readonly preview?: { readonly owner: PreviewOwner; readonly client: OperatorClient };
+  readonly preview?: { readonly owner: PreviewOwner; readonly client: OperatorClient; readonly uiGeneration: string };
   readonly startedAt: string;
   /** Process plus endpoint identity; unlike a summary generation, an endpoint move retires this client. */
   readonly generation: string;
@@ -917,7 +917,7 @@ export class WebService {
       restart,
       ...(providerAuth ? { supportsProviderAuth: true as const } : {}),
       ...(connection?.info.supportsManualCompaction === true ? { supportsManualCompaction: true as const } : {}),
-      ...(agent.status === "online" && connection?.preview !== undefined ? { supportsCompactionPreview: true as const } : {}),
+      ...(agent.status === "online" && connection?.preview !== undefined ? { supportsCompactionPreview: true as const, compactionPreviewGeneration: connection.preview.uiGeneration } : {}),
       ...(capabilitySetup ? { supportsCapabilitySetup: true as const } : {}),
       ...(connection?.info.supportsCredentialSetup === true ? { supportsCredentialSetup: true as const } : {}),
       ...(agent.status === "online" && connection?.info.agentSettingsVersion === 1 && connection.pid !== undefined
@@ -961,7 +961,7 @@ export class WebService {
       projected.supportsProviderUsageHistoryClear === true ? "providerUsageHistoryClear" : "",
       projected.supportsProviderAuth === true ? "providerAuth" : "",
       projected.supportsManualCompaction === true ? "manualCompaction" : "",
-      projected.supportsCompactionPreview === true ? "compactionPreview" : "",
+      projected.compactionPreviewGeneration ?? "",
       projected.supportsProviderAuthChecks === true ? "providerAuthChecks" : "",
     ].join("|");
   }
@@ -2775,7 +2775,8 @@ export class WebService {
       if (authority.owner.isCurrent && !await authority.owner.isCurrent().catch(() => false)) return false;
       const current = this.connections.get(thread.sourceId);
       return !this.stopped && current?.generation === connection.generation
-        && samePreviewOwner(authority.owner, current.preview?.owner);
+        && current.preview?.uiGeneration === authority.uiGeneration
+        && samePreviewOwner(authority.owner, current.preview.owner);
     };
     if (!await currentAuthority()) throw unavailable();
     const preview = await authority.client.getCompactionPreview(this.conversationIdForThread(thread.id), marker.operationId)
@@ -4434,9 +4435,11 @@ export class WebService {
         // from a stall that this pass has just disproved.
         this.probeFailures.delete(agent.source.sourceId);
         const owner = previewOwner(agent);
+        const previousPreview = this.connections.get(agent.source.sourceId)?.preview;
         const preview = owner && info.supportsCompactionPreview === true && info.compactionPreviewInstance === owner.instance
           && (owner.instance === undefined || (owner.receiptKey !== undefined && info.pid === agent.source.pid && info.startedAt === agent.source.startedAt))
-          ? { owner, client: new OperatorClient({ baseUrl: owner.endpoint, compactionPreviewBearer: owner.bearer,
+          ? { owner, uiGeneration: previousPreview && samePreviewOwner(previousPreview.owner, owner) ? previousPreview.uiGeneration : randomUUID(),
+              client: new OperatorClient({ baseUrl: owner.endpoint, compactionPreviewBearer: owner.bearer,
               ...(owner.instance !== undefined && owner.receiptKey !== undefined ? { compactionPreviewProof: { instance: owner.instance, receiptKey: owner.receiptKey } } : {}),
               ...(this.options.fetchImpl === undefined ? {} : { fetchImpl: this.options.fetchImpl }) }) } : undefined;
         nextConnections.set(agent.source.sourceId, { client, info, pid: agent.source.pid, startedAt: agent.source.startedAt,

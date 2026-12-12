@@ -953,7 +953,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
     && selectedDetail.thread.trigger?.kind !== "cron" && previewAgent?.sourceId === selectedDetail.thread.sourceId
     && previewAgent.status === "online" && previewAgent.supportsCompactionPreview === true
     ? { threadId: selectedDetail.thread.id, markers: previewMarkers,
-        scopeKey: JSON.stringify([selectedDetail.thread.id, previewAgent.sourceId, previewAgent.generation]) }
+        scopeKey: JSON.stringify([selectedDetail.thread.id, previewAgent.sourceId, previewAgent.generation, previewAgent.compactionPreviewGeneration]) }
     : null, [selectedDetail, previewMarkers, previewAgent, store.connection]);
 
   const presentation = useMemo(

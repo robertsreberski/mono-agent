@@ -12370,6 +12370,10 @@
           "const": true,
           "description": "Agent and console have the private saved-summary read capability."
         },
+        "compactionPreviewGeneration": {
+          "type": "string",
+          "description": "Ephemeral UI invalidation tag. Random, non-authorizing and unrelated to any credential."
+        },
         "supportsCapabilitySetup": {
           "type": "boolean",
           "const": true

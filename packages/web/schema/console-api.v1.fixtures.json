@@ -2713,6 +2713,8 @@
             "status": "online",
             "pinned": false,
             "supportsAttachments": true,
+            "supportsCompactionPreview": true,
+            "compactionPreviewGeneration": "2a0321b7-1b9a-4f90-bd03-7902be2839eb",
             "runSettings": {
               "config": {},
               "override": null,

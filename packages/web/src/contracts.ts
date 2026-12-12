@@ -212,6 +212,8 @@ export interface WebAgentSummary {
   readonly supportsManualCompaction?: true;
   /** Agent and console have the private saved-summary read capability. */
   readonly supportsCompactionPreview?: true;
+  /** Ephemeral UI invalidation tag. Random, non-authorizing and unrelated to any credential. */
+  readonly compactionPreviewGeneration?: string;
   readonly supportsCapabilitySetup?: true;
   readonly supportsCapabilityActions?: true;
   readonly agentSettingsVersion?: 1;

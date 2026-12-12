@@ -1,3 +1,4 @@
+import { COMPACTION_PREVIEW_CHALLENGE_HEADER, COMPACTION_PREVIEW_RECEIPT_HEADER, compactionPreviewReceipt } from "@mono-agent/channel-operator/client";
 import { request as httpRequest } from "node:http";
 import { logoPng } from "./agent-logo-fixture.js";
 import { parseNotificationRequest } from "../notification-ingress.js";
@@ -758,6 +759,61 @@ describe("WebService", () => {
       await expect(service.getCompactionPreview(thread.id, marker)).rejects.toMatchObject({ code: "compaction_preview_unavailable" });
       expect(previewReads).toBe(1);
     } finally { unblock(); await service.stop(); }
+  });
+
+  it("publishes a stable independent preview generation until a same-process owner rotates", async () => {
+    const operationId = randomUUID();
+    const base = fakeDiscoveredAgent();
+    const newOwner = () => ({ instance: randomUUID(), bearer: `fixture-bearer-${randomUUID()}`, receiptKey: `fixture-sign-${randomUUID()}`,
+      endpoint: "http://127.0.0.1:45123/gui", async isCurrent() { return true; } });
+    let owner = newOwner(), conversationId = "";
+    let enter!: () => void, release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let calls = 0;
+    const service = await createService({
+      discoverImpl: async () => [{ ...base, compactionPreviewCredential: { ...owner } }],
+      fetchImpl: (async (input, init) => {
+        const servedBy = owner;
+        if (String(input).endsWith("/v1/info")) return Response.json({ schema: 1, pid: base.source.pid, startedAt: base.source.startedAt,
+          capabilities: { compactionPreview: { version: 1, instance: servedBy.instance } } });
+        const challenge = new Headers(init?.headers).get(COMPACTION_PREVIEW_CHALLENGE_HEADER)!;
+        const text = JSON.stringify({ text: "A fictional retained cut.", redacted: false });
+        if (++calls === 1) { enter(); await gate; }
+        return new Response(text, { headers: { [COMPACTION_PREVIEW_RECEIPT_HEADER]:
+          compactionPreviewReceipt(servedBy.receiptKey, servedBy.instance, challenge, conversationId, operationId, text) } });
+      }) as typeof fetch,
+    });
+    const events: WebEvent[] = [];
+    const unsubscribe = service.subscribe(event => { if (event.type === "agents.changed") events.push(event); });
+    const projected = async () => (await service.bootstrap()).agents[0]!;
+    try {
+      const original = await projected();
+      expect(original.compactionPreviewGeneration).toEqual(expect.any(String));
+      await service.refreshAgents();
+      expect((await projected()).compactionPreviewGeneration).toBe(original.compactionPreviewGeneration);
+      expect(events).toHaveLength(0);
+      const thread = service.createThread("agent-one");
+      conversationId = `web:${thread.id}`;
+      service.store.recordManualCompaction(thread.id, { status: "succeeded", trigger: "manual", operationId, previewSupported: true });
+      const marker = service.store.getThreadDetail(thread.id)!.messages[0]!.id;
+      const denied = expect(service.getCompactionPreview(thread.id, marker)).rejects.toMatchObject({ code: "compaction_preview_unavailable" });
+      await entered;
+      const previousOwner = owner;
+      owner = newOwner();
+      await service.refreshAgents();
+      const updated = await projected();
+      expect(updated).toMatchObject({ generation: original.generation, supportsCompactionPreview: true });
+      expect(updated.compactionPreviewGeneration).not.toBe(original.compactionPreviewGeneration);
+      expect(events).toHaveLength(1);
+      for (const { instance, receiptKey, bearer } of [owner, previousOwner]) {
+        expect(JSON.stringify({ original, updated, events })).not.toContain(instance);
+        expect(JSON.stringify({ original, updated, events })).not.toContain(receiptKey);
+        expect(JSON.stringify({ original, updated, events })).not.toContain(bearer);
+      }
+      release(); await denied;
+      await expect(service.getCompactionPreview(thread.id, marker)).resolves.toMatchObject({ text: "A fictional retained cut." });
+    } finally { release(); unsubscribe(); await service.stop(); }
   });
 
   it("does not give a discovered preview credential to an operator with a different process or incarnation", async () => {
