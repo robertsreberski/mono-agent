@@ -2516,9 +2516,26 @@ tab (`chrome.sidePanel.open()` needs a user gesture), and Chrome's debugging
 bar does not appear in headless Chromium. The worker's unit tests (a
 `chrome.*` fake, `extension/src/__tests__`) run with the package tests.
 
-The app-side turn path has its own opt-in smoke in `@mono-agent/app`, with the
-same prerequisites. A positive submission to a real console uses a synthetic
-operator transport; the app claims the dispatch, mints both shared grants
+To test **Send** itself, build the app and web packages with the standalone
+webapp dependencies installed. Use a trusted `agent-browser` 0.33.1 on `PATH`
+(or `AGENT_BROWSER_BIN`) and Playwright's full Chromium (or set
+`CHROME_EXTENSION_E2E_CHROMIUM` to its executable):
+
+```bash
+BROWSER_SEND_SMOKE=1 pnpm --dir packages/app exec vitest run src/__tests__/browser-send-smoke.test.ts
+```
+
+This loads the built panel in an extension tab in a disposable profile. It
+shares a fictional page, presses Send and follows the protected operator
+request through the configured responder, Pi and private MCP server to the
+real CLI. A scripted provider lists tabs first, selects the shared page by
+its returned tab id and reads it. A second Send with Chrome off checks that
+browser tools disappear in the same session. Only the agent discovery record
+and model responses are scripted; there is no CDP fallback.
+
+A separate lower-level smoke in `@mono-agent/app` exercises the relay. A
+positive submission to a real console uses a synthetic operator transport;
+the app claims the dispatch, mints both shared grants
 and confirms binding with the real owner. The real `Bash` tool then runs `agent-browser` with no
 routing flags. The smoke also covers subagent exclusion, `BrowserStatus`,
 a `BrowserHandoff` answered from the console, the 401 after cleanup revokes,
