@@ -1,3 +1,4 @@
+import type { BrowserExtensionFeature } from "../../src/browser-relay/protocol.js";
 import {
   extensionSocketUrl, PING_INTERVAL_MS, RELAY_PROTOCOL,
   type ConnectionState, type ExtensionFrame, type RelayFrame,
@@ -45,11 +46,11 @@ export class RelayConnection {
   get connected(): boolean { return this.welcomed; }
   get current(): ConnectionState { return this.state; }
 
-  private async helloInfo(): Promise<{ version: string; platform?: "mac" | "win" | "linux" | "cros"; features?: Array<"focus"> }> {
+  private async helloInfo(): Promise<{ version: string; platform?: "mac" | "win" | "linux" | "cros"; features?: BrowserExtensionFeature[] }> {
     let os: string | undefined;
     try { os = await this.options.platform?.(); } catch { os = undefined; }
     const platform = os === "mac" || os === "win" || os === "linux" || os === "cros" ? os : undefined;
-    const features = (this.options.features ?? []).filter((feature): feature is "focus" => feature === "focus");
+    const features = (this.options.features ?? []).filter((feature): feature is BrowserExtensionFeature => feature === "focus" || feature === "probe");
     return { version: this.options.version, ...(platform === undefined ? {} : { platform }), ...(this.options.features === undefined ? {} : { features }) };
   }
 

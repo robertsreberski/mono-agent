@@ -36,6 +36,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("GET", "/browser/extension-package", "NoBody", "ApiBrowserExtensionPackage"),
   route("GET", "/browser/extension-package/download", "NoBody", "Binary", [200], "host", { responseContentType: "application/zip" }),
   route("POST", "/browser/handoffs/:handoffId", "ApiBrowserHandoffResolution", "ApiBrowserStatus", [200], "exact"),
+  route("POST", "/browser/test", "ApiEmpty", "ApiBrowserTestResult", [200], "exact"),
   route("POST", "/browser/threads/:threadId", "ApiEmpty", "ApiBrowserThreadDetail", [200], "exact"),
   route("POST", "/browser/threads/:threadId/focus", "ApiBrowserTabRequest", "ApiBrowserFocusResult", [200], "exact"),
   route("POST", "/browser/threads/:threadId/screenshot", "ApiBrowserTabRequest", "Binary", [200], "exact", { responseContentType: "image/jpeg" }),

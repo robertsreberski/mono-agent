@@ -98,7 +98,7 @@ async function mint(handle: WebServerHandle, scope: { sourceId: string; threadId
 }
 
 /** The extension side over a real socket, driven by the in-memory fake's session logic. */
-async function connectExtension(baseUrl: string, protocol = 1): Promise<{ socket: WebSocket; fake: FakeExtension; frames: RelayFrame[] }> {
+async function connectExtension(baseUrl: string, protocol = 1, features?: readonly ("focus" | "probe")[]): Promise<{ socket: WebSocket; fake: FakeExtension; frames: RelayFrame[] }> {
   const socket = new WebSocket(`${baseUrl.replace("http", "ws")}/api/v1/browser/extension`, { origin: EXTENSION_ORIGIN });
   sockets.push(socket);
   const frames: RelayFrame[] = [];
@@ -109,7 +109,7 @@ async function connectExtension(baseUrl: string, protocol = 1): Promise<{ socket
     fake.receive(frame);
   });
   await new Promise<void>((resolve, reject) => { socket.once("open", () => resolve()); socket.once("error", reject); });
-  fake.hello(protocol);
+  fake.hello(protocol, features);
   return { socket, fake, frames };
 }
 
@@ -193,6 +193,38 @@ describe("browser relay over the console's real sockets", () => {
     const closed = await new Promise<{ code: number }>((resolve) => socket.once("close", (code) => resolve({ code })));
     expect(closed.code).toBe(4426);
     expect(frames).toEqual([{ type: "error", error: { code: "protocol_unsupported", message: expect.stringContaining("protocol 1") } }]);
+    // Set-up can say what to reload, not just "not connected".
+    const status = await (await fetch(`${baseUrl}/api/v1/browser/status`)).json() as WebBrowserStatus;
+    expect(status).toMatchObject({ connected: false, refused: { version: "0.0.0-test", protocol: 2, at: expect.any(String) } });
+  });
+
+  it("tests the connection on the user's request from this exact console origin, and tells an older extension to reload", async () => {
+    const { baseUrl } = await start();
+    const test = async (headers: Record<string, string>) => await fetch(`${baseUrl}/api/v1/browser/test`, {
+      method: "POST", headers: { "content-type": "application/json", ...headers }, body: "{}",
+    });
+    expect((await test({ origin: baseUrl })).status).toBe(409);
+    const old = await connectExtension(baseUrl);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const outdated = await test({ origin: baseUrl });
+    expect(outdated.status).toBe(409);
+    expect(await outdated.json()).toMatchObject({ error: { code: "browser_extension_outdated" } });
+    old.socket.close();
+    const { frames } = await connectExtension(baseUrl, 1, ["focus", "probe"]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await test({})).status).toBe(403);
+    expect((await test({ origin: "http://evil.example" })).status).toBe(403);
+    const answered = await test({ origin: baseUrl });
+    expect(answered.status).toBe(200);
+    expect(answered.headers.get("cache-control")).toBe("no-store");
+    const result = await answered.json() as Record<string, unknown>;
+    const status = await (await fetch(`${baseUrl}/api/v1/browser/status`)).json() as WebBrowserStatus;
+    expect(result).toEqual({
+      extension: { version: "0.0.0-test", protocol: 1, connectedAt: status.extension!.connectedAt, platform: "mac", features: ["focus", "probe"] },
+      roundTripMs: expect.any(Number), permissions: ["debugger", "tabs"], hostAccess: "all",
+    });
+    // One probe frame, and nothing for any conversation.
+    expect(frames.filter((frame) => frame.type !== "welcome")).toEqual([{ type: "probe", requestId: expect.any(String) }]);
   });
 
   it("runs a turn-bound agent CDP session end to end and revokes it when the turn ends", async () => {

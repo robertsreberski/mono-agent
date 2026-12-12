@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import type { WebBrowserStatus } from "../contracts.js";
+import type { WebBrowserStatus, WebBrowserTestResult } from "../contracts.js";
 import { WebConsoleError } from "../errors.js";
 import { ConversationSession, type AgentHandle, type AgentLink, type SharedBrowserTab } from "./conversation-session.js";
 import {
@@ -106,6 +106,10 @@ export const BROWSER_CAPTURE_TIMEOUT_MS = 8_000;
 export const BROWSER_CAPTURE_MIN_INTERVAL_MS = 2_000;
 export const BROWSER_CAPTURE_MAX_BYTES = 8 * 1024 * 1024;
 export const BROWSER_FOCUS_TIMEOUT_MS = 3_000;
+/** The user's connection test waits this long for the extension's answer. */
+export const BROWSER_PROBE_TIMEOUT_MS = 3_000;
+/** Replacements kept for the status, so the console can tell two profiles taking turns. */
+const MAX_REPLACEMENTS_REPORTED = 5;
 /** WebSocket close codes in the private 4000-4999 range. */
 export const BROWSER_CLOSE_REVOKED = 4403;
 export const BROWSER_CLOSE_REPLACED = 4409;
@@ -130,6 +134,11 @@ export class BrowserRelay {
   private generation = 0;
   private readonly focusRequests = new Map<string, { readonly threadId: string; readonly settle: (frame: Extract<ExtensionFrame, { type: "focus.result" }> | undefined) => void }>();
   private readonly captures = new Map<string, { inFlight: boolean; lastAt: number }>();
+  private probeRequest: { readonly requestId: string; readonly settle: (frame: Extract<ExtensionFrame, { type: "probe.result" }> | undefined) => void } | undefined;
+  /** The last extension refused for its protocol, until a compatible one connects. */
+  private refused: { readonly version: string; readonly protocol: number; readonly at: string } | undefined;
+  /** When connections replaced the one before them, newest last. */
+  private readonly replacedAt: string[] = [];
   private readonly handoffs = new Map<string, PendingHandoff>();
   private statusTimer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
@@ -160,7 +169,10 @@ export class BrowserRelay {
     const current = { link, info, connectedAt: new Date(this.options.now?.() ?? Date.now()).toISOString(), generation: this.generation };
     this.extension = current;
     this.seen = true;
+    this.refused = undefined;
     if (previous !== undefined) {
+      this.replacedAt.push(current.connectedAt);
+      if (this.replacedAt.length > MAX_REPLACEMENTS_REPORTED) this.replacedAt.shift();
       for (const session of this.sessions.values()) session.extensionLost();
       previous.link.close(BROWSER_CLOSE_REPLACED, "Replaced by a newer mono-agent for Chrome connection.");
     }
@@ -192,6 +204,10 @@ export class BrowserRelay {
         if (frame.type === "focus.result") {
           const request = this.focusRequests.get(frame.requestId);
           if (request?.threadId === frame.session) request.settle(frame);
+          return;
+        }
+        if (frame.type === "probe.result") {
+          if (this.probeRequest?.requestId === frame.requestId) this.probeRequest.settle(frame);
           return;
         }
         this.sessions.get(frame.session)?.fromExtension(frame);
@@ -413,6 +429,61 @@ export class BrowserRelay {
     return true;
   }
 
+  /**
+   * An extension said hello in a protocol this console does not speak (the
+   * upgrade refused it). Kept for the status until a compatible one connects,
+   * so set-up can say what to reload instead of just "not connected".
+   */
+  noteRefusedHello(extension: BrowserExtensionInfo, protocol: number): void {
+    if (this.stopped) return;
+    this.refused = { version: extension.version, protocol, at: new Date(this.options.now?.() ?? Date.now()).toISOString() };
+    this.changed();
+  }
+
+  /**
+   * The user's connection test: one `probe` round trip to the connected
+   * extension, answered with what Chrome granted it. Opens no tab, attaches
+   * no debugger, belongs to no conversation. An answer from a connection
+   * that was replaced or lost meanwhile is never reported as this one's.
+   */
+  async probe(timeoutMs = BROWSER_PROBE_TIMEOUT_MS): Promise<WebBrowserTestResult> {
+    const extension = this.stopped ? undefined : this.extension;
+    if (extension === undefined) throw new BrowserViewError("shared_browser_unavailable", "Shared Chrome is not connected.", 409);
+    if (!(extension.info.features ?? []).includes("probe")) {
+      throw new BrowserViewError("browser_extension_outdated", "This version of mono-agent for Chrome cannot run the test; reload it from the folder shown in Settings.", 409);
+    }
+    if (this.probeRequest !== undefined) throw new BrowserViewError("browser_test_busy", "A connection test is already running.", 429);
+    const requestId = randomBytes(12).toString("base64url");
+    const started = performance.now();
+    const answer = await new Promise<Extract<ExtensionFrame, { type: "probe.result" }> | undefined>((resolve) => {
+      const timer = setTimeout(() => settle(undefined), timeoutMs);
+      timer.unref?.();
+      const settle = (frame: Extract<ExtensionFrame, { type: "probe.result" }> | undefined): void => {
+        if (this.probeRequest?.requestId !== requestId) return;
+        clearTimeout(timer);
+        this.probeRequest = undefined;
+        resolve(frame);
+      };
+      this.probeRequest = { requestId, settle };
+      extension.link.send({ type: "probe", requestId });
+    });
+    const roundTripMs = Math.max(0, Math.round(performance.now() - started));
+    if (this.extension?.generation !== extension.generation) {
+      throw new BrowserViewError("browser_extension_reconnected", "Chrome reconnected during the test; run it again.", 409);
+    }
+    if (answer === undefined) throw new BrowserViewError("browser_test_timeout", "mono-agent for Chrome did not answer the test in time.", 504);
+    return {
+      extension: {
+        version: extension.info.version, protocol: BROWSER_RELAY_PROTOCOL, connectedAt: extension.connectedAt,
+        ...(extension.info.platform === undefined ? {} : { platform: extension.info.platform }),
+        features: [...(extension.info.features ?? [])],
+      },
+      roundTripMs,
+      permissions: answer.permissions === null ? null : [...answer.permissions].sort(),
+      hostAccess: answer.hostAccess,
+    };
+  }
+
   status(): WebBrowserStatus {
     const extension = this.extension;
     return {
@@ -439,6 +510,8 @@ export class BrowserRelay {
         expiresAt: handoff.expiresAt,
         ...(handoff.targetId === undefined ? {} : { targetId: handoff.targetId }),
       })),
+      ...(this.refused === undefined ? {} : { refused: { ...this.refused } }),
+      ...(this.replacedAt.length === 0 ? {} : { replacedAt: [...this.replacedAt] }),
     };
   }
 
@@ -559,6 +632,7 @@ export class BrowserRelay {
 
   private settleFocusRequests(): void {
     for (const request of [...this.focusRequests.values()]) request.settle(undefined);
+    this.probeRequest?.settle(undefined);
   }
 
   /** The ingress is stopping: drop agent sockets and every capability. */

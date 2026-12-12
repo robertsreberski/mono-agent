@@ -1439,14 +1439,40 @@ the pinned id. The build is deterministic and ships in the npm package.
 The console offers it for installing (decision D1, unpacked):
 
 - `GET /api/v1/browser/extension-package` returns
-  `{ id, available, version, directory }`: the pinned id, whether this console
-  has a valid build, its manifest version, and its folder for Chrome's "Load
-  unpacked" (`null` without a build).
+  `{ id, available, version, directory, permissions, hostPermissions, local, consoleUrl, defaultConsoleUrl, hostPlatform, features }`:
+  the pinned id, whether this console has a valid build, its manifest version
+  and permissions, the optional abilities the build announces (`features`; a
+  connected copy without one is an older build even at the same version), the
+  loopback address Chrome on the console's computer reaches it at
+  (`http://localhost:<port>`, `null` when the console listens only on another
+  interface), and, only for a viewer on this computer (a loopback peer naming
+  a loopback Host, the extension's own admission rule), its folder for
+  Chrome's "Load unpacked" and the OS for the folder-dialog shortcut. Another
+  device gets `local: false` and no path.
 - `GET /api/v1/browser/extension-package/download` returns it as
   `mono-agent-for-chrome-<version>.zip` with one `mono-agent-for-chrome/`
-  folder, or 404 `browser_extension_unavailable`.
-- Settings → Console → Chrome extension shows both, the connection state and
-  the install steps (`?settings=chrome-extension`).
+  folder, or 404 `browser_extension_unavailable`. Kept for compatibility;
+  Settings no longer offers it.
+- `POST /api/v1/browser/test` (exact Origin, `no-store`) is the user's
+  connection test: one `probe` round trip to the connected extension within
+  3 s, answered with the connection that answered, the round trip, the
+  permissions Chrome granted (`null` when Chrome's permissions API failed) and
+  its site access (`all`, `some`, `none`, or `unknown` when it failed). 409
+  `browser_extension_outdated` for an extension without the `probe` feature,
+  409 `browser_extension_reconnected` when Chrome reconnected meanwhile, 429
+  while one runs, 504 without an answer.
+- Settings → Console → Chrome extension (`?settings=chrome-extension`) is
+  **Connect Chrome**: copy `chrome://extensions`, turn on Developer mode, Load
+  unpacked the shipped folder (with a copy button and the OS's folder
+  shortcut), set the console address when it is not the default, then a live
+  wait that turns into the relay's own record of the connection (version,
+  protocol, platform, since), its compatibility with this console's copy, the
+  test, what needs attention (older copy, a copy lacking an ability, refused
+  protocol, replacements) and the manifest's permissions in words. Set-up and
+  the test appear only once the console said this is its computer and it has
+  a build; a failed read says so with **Try again**. On another device the
+  page is read-only and says to open `http://localhost:<port>` in Chrome on
+  the console's computer.
 
 What the build contains:
 
@@ -2368,6 +2394,10 @@ It checks:
   console as `picked-element.png` and `picked-element.md`, with the page never
   seeing the click;
 - the served download carrying the pinned id;
+- Settings → Chrome extension on this computer showing the relay's connection
+  and the shipped folder, and **Test connection** answering from the real
+  extension without opening a tab or attaching a debugger; a request naming
+  another host gets no folder path;
 - the explicit error and an `unavailable` mint once the extension leaves;
 - the grey, still-open group of an archived conversation.
 

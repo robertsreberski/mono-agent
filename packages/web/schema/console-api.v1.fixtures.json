@@ -4998,7 +4998,8 @@
             "connectedAt": "2030-01-02T12:00:00.000Z",
             "platform": "mac",
             "features": [
-              "focus"
+              "focus",
+              "probe"
             ]
           },
           "groups": [
@@ -5020,7 +5021,7 @@
           ]
         }
       },
-      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\",\"platform\":\"mac\",\"features\":[\"focus\"]},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
+      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\",\"platform\":\"mac\",\"features\":[\"focus\",\"probe\"]},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
     },
     {
       "name": "event-agent-pin",
@@ -5093,7 +5094,8 @@
           "connectedAt": "2030-01-02T12:00:00.000Z",
           "platform": "mac",
           "features": [
-            "focus"
+            "focus",
+            "probe"
           ]
         },
         "groups": [
@@ -5126,13 +5128,81 @@
       }
     },
     {
+      "name": "browser-status-refused",
+      "type": "ApiBrowserStatus",
+      "value": {
+        "connected": false,
+        "extension": null,
+        "groups": [],
+        "handoffs": [],
+        "refused": {
+          "version": "0.29.0",
+          "protocol": 0,
+          "at": "2030-01-02T12:00:00.000Z"
+        },
+        "replacedAt": [
+          "2030-01-02T12:00:00.000Z"
+        ]
+      }
+    },
+    {
       "name": "browser-extension-package",
       "type": "ApiBrowserExtensionPackage",
       "value": {
         "id": "kehghgpcncogfhnhfjcflnclopebgfcj",
         "available": true,
         "version": "0.30.1",
-        "directory": "/opt/example/node_modules/@mono-agent/web/extension/dist"
+        "directory": "/opt/example/node_modules/@mono-agent/web/extension/dist",
+        "permissions": [
+          "alarms",
+          "debugger",
+          "scripting",
+          "sidePanel",
+          "storage",
+          "tabGroups",
+          "tabs"
+        ],
+        "hostPermissions": [
+          "<all_urls>"
+        ],
+        "local": true,
+        "consoleUrl": "http://localhost:6060",
+        "defaultConsoleUrl": "http://localhost:5050",
+        "hostPlatform": "mac",
+        "features": [
+          "focus",
+          "probe"
+        ]
+      }
+    },
+    {
+      "name": "browser-extension-package-remote",
+      "type": "ApiBrowserExtensionPackage",
+      "value": {
+        "id": "kehghgpcncogfhnhfjcflnclopebgfcj",
+        "available": true,
+        "version": "0.30.1",
+        "directory": null,
+        "permissions": [
+          "alarms",
+          "debugger",
+          "scripting",
+          "sidePanel",
+          "storage",
+          "tabGroups",
+          "tabs"
+        ],
+        "hostPermissions": [
+          "<all_urls>"
+        ],
+        "local": false,
+        "consoleUrl": "http://localhost:6060",
+        "defaultConsoleUrl": "http://localhost:5050",
+        "hostPlatform": null,
+        "features": [
+          "focus",
+          "probe"
+        ]
       }
     },
     {
@@ -5142,7 +5212,60 @@
         "id": "kehghgpcncogfhnhfjcflnclopebgfcj",
         "available": false,
         "version": null,
-        "directory": null
+        "directory": null,
+        "permissions": [],
+        "hostPermissions": [],
+        "local": true,
+        "consoleUrl": "http://localhost:5050",
+        "defaultConsoleUrl": "http://localhost:5050",
+        "hostPlatform": "linux",
+        "features": []
+      }
+    },
+    {
+      "name": "browser-test-result",
+      "type": "ApiBrowserTestResult",
+      "value": {
+        "extension": {
+          "version": "0.30.1",
+          "protocol": 1,
+          "connectedAt": "2030-01-02T12:00:00.000Z",
+          "platform": "mac",
+          "features": [
+            "focus",
+            "probe"
+          ]
+        },
+        "roundTripMs": 4,
+        "permissions": [
+          "alarms",
+          "debugger",
+          "scripting",
+          "sidePanel",
+          "storage",
+          "tabGroups",
+          "tabs"
+        ],
+        "hostAccess": "all"
+      }
+    },
+    {
+      "name": "browser-test-result-unknown",
+      "type": "ApiBrowserTestResult",
+      "value": {
+        "extension": {
+          "version": "0.30.1",
+          "protocol": 1,
+          "connectedAt": "2030-01-02T12:00:00.000Z",
+          "platform": "mac",
+          "features": [
+            "focus",
+            "probe"
+          ]
+        },
+        "roundTripMs": 6,
+        "permissions": null,
+        "hostAccess": "unknown"
       }
     },
     {

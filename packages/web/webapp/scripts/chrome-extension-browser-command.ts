@@ -4,9 +4,9 @@ import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer as createHttpServer, type Server } from "node:http";
+import { createServer as createHttpServer, request as httpRequest, type Server } from "node:http";
 import { createServer as createNetServer } from "node:net";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import type { BrowserContext, Page, Worker } from "playwright";
@@ -319,6 +319,10 @@ export interface ChromeExtensionResult {
     readonly error: { readonly kind: string; readonly inBar: boolean; readonly coversConsole: boolean; readonly stayed: boolean; readonly clearedByPick: boolean };
   };
   readonly download: { readonly available: boolean; readonly zipId: string; readonly files: readonly string[] };
+  readonly connectChrome: {
+    readonly local: boolean; readonly folderShown: boolean; readonly state: string; readonly summary: boolean;
+    readonly test: readonly string[]; readonly tabsUnchanged: boolean; readonly debuggerUnchanged: boolean; readonly remoteHidesFolder: boolean;
+  };
   readonly disconnect: { readonly agentError: boolean; readonly mint: string; readonly reconnected: boolean };
   readonly archived: { readonly color: string; readonly tabsKept: boolean };
   readonly readyFallback: boolean;
@@ -624,16 +628,45 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const zip = Buffer.from(await (await fetch(`${base}/api/v1/browser/extension-package/download`)).arrayBuffer());
     const unpacked = unzip(zip, ["mono-agent-for-chrome/manifest.json"]);
     const zipManifest = JSON.parse(String(unpacked.files["mono-agent-for-chrome/manifest.json"])) as { key: string };
-    for (const [width, height] of [[1440, 900], [390, 844]] as const) {
-      const normal = await plain.newContext({ viewport: { width, height }, deviceScaleFactor: 1, isMobile: width < 600, hasTouch: width < 600, colorScheme: "light", reducedMotion: "reduce" });
-      const tab = await normal.newPage();
-      tab.setDefaultTimeout(15_000);
-      await tab.goto(`${base}/?agent=example&settings=chrome-extension`);
-      await tab.getByText("Load unpacked").first().waitFor();
-      await tab.getByText(/^Connected · version /u).first().waitFor();
-      await shot(tab, `synthetic-settings-chrome-extension-${String(width)}x${String(height)}.png`);
-      await normal.close();
-    }
+    // Connect Chrome in Settings, on this computer, against the live relay
+    // and the built extension: the connection the page shows is the relay's,
+    // and the test is one real probe round trip (no tab, no debugger). No
+    // screenshot here: this page shows this machine's real folder path.
+    const settings = await plain.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1, colorScheme: "light", reducedMotion: "reduce" });
+    const settingsTab = await settings.newPage();
+    settingsTab.setDefaultTimeout(15_000);
+    await settingsTab.goto(`${base}/?agent=example&settings=chrome-extension`);
+    const connectState = settingsTab.locator(".connect-chrome-state");
+    await until("Settings to show the relay's connection", async () => /^Connected/u.test(await connectState.textContent() ?? ""));
+    const packageInfo = await (await fetch(`${base}/api/v1/browser/extension-package`)).json() as { local: boolean; directory: string | null };
+    await settingsTab.getByText("Set-up steps", { exact: true }).click();
+    const folderShown = packageInfo.directory !== null && await settingsTab.getByText(packageInfo.directory, { exact: true }).isVisible();
+    const browserShape = async () => await worker.evaluate(async () => ({
+      tabs: (await chrome.tabs.query({})).length,
+      attached: (await chrome.debugger.getTargets()).filter((target: { attached: boolean }) => target.attached).length,
+    }));
+    const beforeTest = await browserShape();
+    await settingsTab.getByRole("button", { name: "Test connection" }).click();
+    const checks = settingsTab.getByRole("list", { name: "Connection test" });
+    await checks.waitFor();
+    const testLines = (await checks.locator("li").allInnerTexts()).map((line) => line.replace(/\d+ ms/u, "<n> ms"));
+    const afterTest = await browserShape();
+    const remoteInfo = await new Promise<string>((resolve, reject) => {
+      const req = httpRequest({ host: "127.0.0.1", port: Number(new URL(base).port), path: "/api/v1/browser/extension-package", headers: { host: `${hostname()}:${new URL(base).port}` } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    const connectChrome: ChromeExtensionResult["connectChrome"] = {
+      local: packageInfo.local, folderShown, state: (await connectState.textContent()) ?? "",
+      summary: await settingsTab.getByText(/^mono-agent for Chrome [\d.]+ · protocol 1 · Chrome on /u).first().isVisible(),
+      test: testLines, tabsUnchanged: afterTest.tabs === beforeTest.tabs, debuggerUnchanged: afterTest.attached <= beforeTest.attached,
+      remoteHidesFolder: packageInfo.directory !== null && !remoteInfo.includes(packageInfo.directory) && /"local":false/u.test(remoteInfo),
+    };
+    await settings.close();
 
     // 9. Chrome leaves: the agent gets the explicit error, and a new turn is told shared Chrome is off.
     await worker.evaluate(() => (globalThis as unknown as { monoAgentHost: { connection: { stop(): void } } }).monoAgentHost.connection.stop());
@@ -693,6 +726,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       pick: { attachments, pageClickSuppressed, toggleAttachments },
       pickStatus,
       download: { available: pkg.available && pkg.id === ID, zipId: chromeExtensionIdFromManifestKey(zipManifest.key), files: unpacked.names.map((name) => name.replace("mono-agent-for-chrome/", "")).sort() },
+      connectChrome,
       disconnect: {
         agentError: !gone.ok && gone.error.includes("Shared Chrome is not connected") && gone.error.includes("env -u AGENT_BROWSER_CDP"),
         mint: second.minted.status, reconnected,

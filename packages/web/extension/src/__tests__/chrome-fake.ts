@@ -78,6 +78,8 @@ export function createChromeFake() {
     }
   };
 
+  /** What Chrome granted: the manifest's permissions and, unless the user limited site access, all sites. */
+  const granted = { permissions: ["alarms", "debugger", "scripting", "sidePanel", "storage", "tabGroups", "tabs"], origins: ["<all_urls>"] };
   const chrome = {
     runtime: {
       id: "fake-extension-id",
@@ -88,6 +90,10 @@ export function createChromeFake() {
       sendMessage: async () => undefined,
     },
     storage: { local: storageArea(local, "local"), session: storageArea(session, "session"), onChanged: events.storageChanged },
+    permissions: {
+      getAll: async () => ({ permissions: [...granted.permissions], origins: [...granted.origins] }),
+      contains: async (query: { origins?: string[] }) => (query.origins ?? []).every((origin) => granted.origins.includes(origin)),
+    },
     alarms: { create: async () => undefined, onAlarm: events.alarm },
     sidePanel: { setPanelBehavior: async () => undefined },
     scripting: { executeScript: async () => [] },
@@ -193,6 +199,7 @@ export function createChromeFake() {
       tabs.get(tab.id)!.title = title;
       return tab.id;
     },
+    granted,
     /** The user drags a tab into (or out of, with -1) a group. */
     drag(tabId: number, groupId: number): void { setGroup(tabs.get(tabId)!, groupId); },
     /** Chrome restarted: tab and group ids change; groups come back with their titles. */

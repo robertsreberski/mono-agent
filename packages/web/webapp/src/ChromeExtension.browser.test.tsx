@@ -35,6 +35,14 @@ it.skipIf(import.meta.env.VITE_CHROME_EXTENSION_E2E !== "1")(
         available: true, zipId: "kehghgpcncogfhnhfjcflnclopebgfcj",
         files: ["background.js", "content.js", "icon.png", "manifest.json", "options.html", "options.js", "panel.css", "sidepanel.html", "sidepanel.js"],
       },
+      connectChrome: {
+        local: true, folderShown: true, state: "Connected", summary: true,
+        test: [
+          "The extension answered in <n> ms.", "Chrome granted the 7 permissions its manifest asks for.",
+          "Chrome granted its access to all sites (pages Chrome protects stay off limits).", "This copy supports Show tab in conversations.",
+        ],
+        tabsUnchanged: true, debuggerUnchanged: true, remoteHidesFolder: true,
+      },
       disconnect: { agentError: true, mint: "unavailable", reconnected: true },
       archived: { color: "grey", tabsKept: true },
       readyFallback: true,

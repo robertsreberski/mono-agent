@@ -151,6 +151,7 @@ export interface WebApiDtos {
   readonly ApiBrowserThreadDetail: W.WebBrowserThreadDetail;
   readonly ApiBrowserTabRequest: W.WebBrowserTabRequest;
   readonly ApiBrowserFocusResult: W.WebBrowserFocusResult;
+  readonly ApiBrowserTestResult: W.WebBrowserTestResult;
   readonly ApiEventPayloadMap: W.WebEventPayloadMap;
   readonly ApiDeltaVectors: readonly { readonly name: string; readonly prev: readonly W.WebMessagePart[]; readonly next: readonly W.WebMessagePart[]; readonly ops: readonly W.WebMessageDeltaOp[] }[];
   readonly ApiHostUpdate: W.WebHostUpdateView;

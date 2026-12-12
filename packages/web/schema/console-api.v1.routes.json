@@ -96,6 +96,17 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/browser/test",
+      "requestType": "ApiEmpty",
+      "responseType": "ApiBrowserTestResult",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/browser/threads/:threadId",
       "requestType": "ApiEmpty",
       "responseType": "ApiBrowserThreadDetail",

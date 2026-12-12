@@ -1358,6 +1358,15 @@ export const api = {
     return blob;
   },
 
+  /**
+   * Test the connection to "mono-agent for Chrome": one round trip, started
+   * by the user. Opens no tab and attaches no debugger.
+   */
+  browserTest: (signal?: AbortSignal) =>
+    request<import("../../src/contracts.js").WebBrowserTestResult>("/api/v1/browser/test", {
+      method: "POST", body: "{}", cache: "no-store", ...(signal ? { signal } : {}),
+    }),
+
   /** Answer an agent's BrowserHandoff request from the console. */
   answerBrowserHandoff: (handoffId: string, outcome: "done" | "cancelled") =>
     request<import("../../src/contracts.js").WebBrowserStatus>(`/api/v1/browser/handoffs/${encodeURIComponent(handoffId)}`, {
