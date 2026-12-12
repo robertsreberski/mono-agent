@@ -5328,8 +5328,10 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       setAdoptedSeenEpoch((epoch) => epoch + 1);
     });
   }, []);
-  const selectedThread =
-    threads.find((thread) => thread.id === selectedThreadId) ?? detail?.thread ?? null;
+  const selectedSummary = threads.find((thread) => thread.id === selectedThreadId) ?? detail?.thread ?? null;
+  // Detail can settle a same-revision hint without replacing unrelated sidebar
+  // fields. Use the ordered hint even if this bucket still holds the old row.
+  const selectedThread = selectedSummary === null ? null : compactionOrderRef.current.overlay(selectedSummary);
   const selectedCronOverview = cronOverviewSourceId === selectedAgentId
     ? cronOverview
     : null;
