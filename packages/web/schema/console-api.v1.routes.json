@@ -96,6 +96,18 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/agents/:id/browser/check",
+      "requestType": "ApiEmpty",
+      "responseType": "ApiBrowserReadiness",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact",
+      "requiresBrowserInstanceHeader": true
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/browser/test",
       "requestType": "ApiEmpty",
       "responseType": "ApiBrowserTestResult",

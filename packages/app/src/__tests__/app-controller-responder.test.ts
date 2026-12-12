@@ -1,3 +1,4 @@
+import { browserReadinessFor } from "../channels/browser-readiness.js";
 import { ToolHistoryReader, ToolHistoryWriter } from "@mono-agent/conversation";
 import { createJsonlRunRecorder } from "@mono-agent/observability";
 import { handleToolsHistoryRequest } from "./fixtures/history-scopes.js";
@@ -272,6 +273,7 @@ describe("reply artifact responder composition", () => {
       browserOptions = createBrowser.mock.lastCall?.[0];
       createBrowser.mockRestore();
     });
+    expect(browserReadinessFor(responder, "fixture-private-roots")).toBeUndefined();
     const response = await responder.respond({
       conversationId: "composition-private-roots",
       text: "Try every configured private path.",
@@ -351,6 +353,17 @@ describe("reply artifact responder composition", () => {
 const PI_ROUTE = "openai-codex:gpt-5.6-sol";
 const PI_FALLBACK_ROUTE = "ollama:qwen3:8b";
 describe("process-job mixed fallback route guard", () => {
+  it("binds readiness only to the final responder with the matching TUI source", async () => {
+    const fixture = await createRouteGuardFixture(PI_ROUTE, undefined, "none", true, false, false, true);
+    try {
+      const operator = browserReadinessFor(fixture.responder, "browser-agent");
+      expect(await operator?.check(new AbortController().signal)).toMatchObject({
+        cli: { state: "not_checked" }, policy: { browser: false, commands: false },
+      });
+      expect(browserReadinessFor(fixture.responder, "another-agent")).toBeUndefined();
+      expect(browserReadinessFor({ ...fixture.responder }, "browser-agent")).toBeUndefined();
+    } finally { await fixture.dispose(); }
+  });
   it("selects the same model-owned endpoint block for promptless compaction as for a web turn", async () => {
     const baseModel = parseMonoRuntimeModelReference("openai:gpt-4.1");
     const model = "anthropic:claude-sonnet-4-6";
@@ -476,6 +489,7 @@ async function createRouteGuardFixture(
   sandboxEngineAvailable = true,
   unsafe = false,
   off = false,
+  tui = false,
 ): Promise<{
   readonly responder: Awaited<ReturnType<typeof buildResponder>>;
   readonly providerRunCounts: readonly number[];
@@ -638,10 +652,10 @@ async function createRouteGuardFixture(
       return createRequestModelOverrideRuntimeOptions(controller, coreConfigInput);
     },
     buildRuntimeForModel: () => () => runtime,
-    observabilityContext: async () => ({}),
+    observabilityContext: async () => tui ? { sourceId: "browser-agent" } : {},
     recordSessionEvent() {},
   };
-  const responder = await buildResponder(controller, coreConfig, "slack");
+  const responder = await buildResponder(controller, coreConfig, tui ? "tui" : "slack");
   return {
     responder,
     providerRunCounts,

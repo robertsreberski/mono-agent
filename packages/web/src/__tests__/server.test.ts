@@ -220,6 +220,37 @@ describe("conversation wake schedule HTTP", () => {
   });
 });
 
+describe("browser prerequisite check", () => {
+  it("uses the verified operator, strips process data and never executes via bootstrap, stale or arbitrary input", async () => {
+    const result = { version: 1, policy: { browser: true, commands: true, status: true, handoff: true },
+      sandbox: { state: "off", sharedLoopback: true, isolatedNetwork: true }, cli: { state: "missing" } } as const;
+    const check = vi.fn(async () => result);
+    const operator = await startTuiAdapter({ port: 0, browserReadiness: { sourceId: "agent-one", check },
+      responder: { respond: async () => ({ text: "unused" }) } });
+    try {
+      const source = { ...fakeDiscoveredAgent().source, pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
+      const { baseUrl } = await start({ discoverImpl: async () => [fakeDiscoveredAgent({ source, baseUrl: operator.baseUrl })], fetchImpl: fetch });
+      const bootstrap = await json(await fetch(`${baseUrl}/api/v1/bootstrap`));
+      expect(bootstrap.browserExtension).toMatchObject({ agentCheckVersion: 1 });
+      const instance = (bootstrap.agents as { browserCheckInstance: string }[])[0]!.browserCheckInstance;
+      expect(instance).toBeTruthy();
+      const post = (body = "{}", extra: Record<string, string> = {}, query = "") => fetch(`${baseUrl}/api/v1/agents/agent-one/browser/check${query}`, {
+        method: "POST", headers: { origin: baseUrl, "Content-Type": "application/json", "X-Mono-Browser-Instance": instance, ...extra }, body,
+      });
+      expect((await post("{}", { origin: "https://example.org" })).status).toBe(403);
+      expect((await post("{}", { "X-Mono-Browser-Instance": "stale" })).status).toBe(409);
+      expect((await post("{}", { "Content-Type": "text/plain" })).status).toBe(400);
+      expect((await post("{}", {}, "?command=other")).status).toBe(400);
+      for (const body of ["", "[]", '{"path":"other"}', "not json"]) expect((await post(body)).status).toBe(400);
+      expect(check).not.toHaveBeenCalled();
+      const accepted = await post();
+      expect(accepted.headers.get("cache-control")).toContain("no-store");
+      expect(await json(accepted)).toEqual(result);
+      expect(check).toHaveBeenCalledOnce();
+    } finally { await operator.stop(); }
+  });
+});
+
 describe("web HTTP server", () => {
   it("requires exact-origin persisted message/part binding before a proposal can request one restart", async () => {
     let restarts = 0;
@@ -679,7 +710,7 @@ describe("web HTTP server", () => {
     expect(proxy.headers.get("content-security-policy")).toContain(`frame-ancestors 'self' ${origins}`);
     expect(proxy.headers.get("x-frame-options")).toBeNull();
     const bootstrap = await json(await fetch(`${baseUrl}/api/v1/bootstrap`));
-    expect(bootstrap.browserExtension).toEqual({ ids: [CHROME_EXTENSION_ID, otherDevId, devId] });
+    expect(bootstrap.browserExtension).toEqual({ agentCheckVersion: 1, ids: [CHROME_EXTENSION_ID, otherDevId, devId] });
     expect(chromeExtensionIdFromManifestKey(CHROME_EXTENSION_MANIFEST_KEY)).toBe(CHROME_EXTENSION_ID);
   });
 

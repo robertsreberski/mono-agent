@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- In **Settings → Console → Chrome extension**, use **Check agent** to
+  check the selected agent's browser policy, sandbox and `agent-browser`
+  version separately from Chrome's connection. If the CLI is missing, copy
+  private setup steps for the agent computer, then check again. Opening
+  Settings runs no command, installs nothing and opens no tab.
+
 - Fix strict automatic Codex compaction when protected history nearly fills
   its share of a split summary. Use spare room for a shorter retry without
   raising the summary budget or crowding out the turn prefix.

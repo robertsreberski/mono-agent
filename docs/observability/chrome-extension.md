@@ -77,6 +77,62 @@ it), remove the extension and load the folder Settings shows again. If the side
 panel then says **Open the console in a tab to finish updating**, do that once:
 the console tab picks up the new version, and the side panel works again.
 
+## Check the selected agent
+
+**Connected** means Chrome answered the console. It does not mean the agent
+can run its browser tools. From the console computer, choose the agent in
+Settings, then **Console → Chrome extension → Check agent**. Check the name
+beside **Browser tools**. This checks the running service's configuration,
+not your terminal. It runs only the configured CLI with `--version`; it does
+not open a tab or test access to any site. The side panel and picking page
+elements do not require the CLI.
+
+- **Not allowed:** ask the agent owner to review tool policy. `Browser` also
+  requires either `Bash` or `Exec`; `BrowserStatus` and `BrowserHandoff` have
+  separate permissions. A sandbox must permit the local relay at `127.0.0.1`.
+  The check never changes these permissions.
+- **Cannot verify:** check the loopback connection and running agent. Older
+  agents need an update and restart. Windows does not support this supervised
+  check. For a failed command, check its ownership, executable permissions and
+  the agent service's `PATH`.
+- **Missing or old CLI:** reuse a trusted installation if available. The
+  version check accepts stable 0.x releases from 0.33.1; the setup below is
+  pinned to 0.33.1. A version match alone does not test newer releases.
+
+For macOS or Linux (arm64 or x64), run this optional command in a POSIX shell
+as the agent account, from a trusted directory outside the workspace, with
+Node 24 or newer and npm. It uses a new private folder, skips package scripts
+and uses the native executable shipped in the package. Stop if that folder
+already exists or the version check fails. No global installation, `sudo` or
+separate Chromium download is needed for shared Chrome.
+
+```sh
+(
+  set -eu
+  umask 077
+  target=$(node -p 'process.platform + (process.platform === "linux" && !process.report.getReport().header.glibcVersionRuntime ? "-musl" : "") + "-" + process.arch')
+  case "$target" in
+    darwin-arm64|darwin-x64|linux-arm64|linux-x64|linux-musl-arm64|linux-musl-x64) ;;
+    *) echo "Unsupported platform"; exit 1 ;;
+  esac
+  prefix="$HOME/.local/mono-agent-browser/0.33.1"
+  mkdir -p "$HOME/.local/mono-agent-browser"
+  mkdir "$prefix"
+  npm install --prefix "$prefix" --global=false --ignore-scripts --no-save --no-audit --no-fund agent-browser@0.33.1
+  bin="$prefix/node_modules/agent-browser/bin/agent-browser-$target"
+  chmod u+x "$bin"
+  test "$("$bin" --version)" = "agent-browser 0.33.1"
+  echo "$bin"
+)
+```
+
+Set `tools.web.fetch.browserCommand` in the agent's local configuration to
+the printed absolute path (not a shell command). This also selects WebFetch's
+executable if browser rendering is already enabled. Leave rendering unchanged.
+Commands run separately through a shell still use that shell's `PATH`.
+Validate the configuration and restart the agent after changing its configuration
+or service environment. Choose **Check again** on the same agent.
+
 ## Conversations and tab groups
 
 When an agent in a web conversation uses a browser, its tabs open in a tab

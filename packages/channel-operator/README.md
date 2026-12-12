@@ -150,6 +150,14 @@ not advertise the capability.
   `capabilities.restart` is always `{ supported, reason? }` on new agents:
   only a supervised, verified worker advertises `supported: true`.
   Older or malformed capability records are unsupported to clients.
+- A loopback-only adapter with a browser prerequisite checker advertises
+  `capabilities.browserReadiness: { version: 1, sourceId, instance }` without
+  running it. A native loopback client can `POST {basePath}/v1/browser/check`
+  with `X-Mono-Browser-Instance` matching that adapter and exactly `{}` as
+  JSON. No query or browser Origin is accepted. The instance is a public
+  freshness fence, not a credential. The response is a bounded, non-cacheable
+  report with process identity for verification, never an executable path,
+  process output or access to a tab. No caller-supplied command is accepted.
 - `POST {basePath}/v1/restart` accepts exactly `{}` without an operator key. The CLI host
   rechecks supervisor ownership, this PID, loaded worker identity and on-failure
   relaunch policy; unverifiable workers refuse with `409` and a short reason.
@@ -485,6 +493,8 @@ AgentSettingsService
 AgentSettingsSnapshot
 AgentSettingsUndoReason
 AgentSettingsValue
+BrowserReadiness
+BrowserReadinessOperator
 CREDENTIAL_CARDS
 CREDENTIAL_LISTENERS_HEADER
 CapabilityActionError
@@ -641,6 +651,7 @@ TuiSkillInfo
 TuiSkillRegistry
 TuiSkillUnavailableReason
 ValueByFieldV1
+browserVersionState
 compactionPreviewCredentialDirectory
 compactionPreviewCredentialKeys
 isAgentSettingsOperationId
@@ -653,6 +664,7 @@ parseAgentSettingsSaveAndRestartResult
 parseAgentSettingsSaveInput
 parseAgentSettingsSaved
 parseAgentSettingsSnapshot
+parseBrowserReadiness
 parseCapabilityActionInput
 parseCapabilityActionPreview
 parseCapabilityActionSaveInput
@@ -726,6 +738,8 @@ AgentSettingsService
 AgentSettingsSnapshot
 AgentSettingsUndoReason
 AgentSettingsValue
+BrowserReadiness
+BrowserReadinessOperator
 COMPACTION_PREVIEW_CHALLENGE_HEADER
 COMPACTION_PREVIEW_RECEIPT_HEADER
 CREDENTIAL_CARDS
@@ -836,6 +850,7 @@ SettingsV2Snapshot
 SettingsV2Unavailable
 SettingsV2Value
 ValueByFieldV1
+browserVersionState
 compactionPreviewReceipt
 fetchLongLivedHostWake
 fetchLongLivedTurn
@@ -849,6 +864,7 @@ parseAgentSettingsSaveAndRestartResult
 parseAgentSettingsSaveInput
 parseAgentSettingsSaved
 parseAgentSettingsSnapshot
+parseBrowserReadiness
 parseCapabilityActionInput
 parseCapabilityActionPreview
 parseCapabilityActionSaveInput

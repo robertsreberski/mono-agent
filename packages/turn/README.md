@@ -195,6 +195,12 @@ commands. The host must durably attest before releasing a target; a rejected or
 unresolved owned command never falls back to ordinary foreground execution. This
 seam alone is not a restart-recovery implementation.
 
+`runPreparedProbe` on the tools entry is for short host diagnostics, not a
+model tool. It starts an already prepared command with an exact environment,
+4 KiB combined output ceiling, five-second deadline and the POSIX process-group
+supervisor. The caller owns preparation and cleanup and must withhold cleanup
+if group exit could not be confirmed. Windows probes fail closed.
+
 Create one runtime for a host, parse a model reference, and run a turn:
 
 ```js
@@ -1127,6 +1133,7 @@ requestToolProcessEnvironment
 requireToolContext
 resolveRgPath
 resolveSandboxPolicy
+runPreparedProbe
 updateToolContext
 webFetchToolImpl
 webSearchToolImpl

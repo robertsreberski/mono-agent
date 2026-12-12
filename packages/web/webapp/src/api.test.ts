@@ -202,6 +202,19 @@ describe("turn overrides", () => {
   });
 });
 
+it("sends an empty, fenced browser check only to the selected agent", async () => {
+  const fetchMock = vi.fn(async () => Response.json({ version: 1 }));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const signal = new AbortController().signal;
+    await api.browserReadiness("agent/one", "instance", signal);
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/agents/agent%2Fone/browser/check", {
+      method: "POST", body: "{}", signal, redirect: "error", cache: "no-store",
+      headers: { Accept: "application/json", "Content-Type": "application/json", "X-Mono-Browser-Instance": "instance" },
+    });
+  } finally { vi.unstubAllGlobals(); }
+});
+
 describe("agent run defaults", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

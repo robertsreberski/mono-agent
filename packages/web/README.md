@@ -1417,6 +1417,15 @@ It is admitted only from a loopback peer, with a loopback Host and an allowed
 versioned JSON frames. Inside each conversation it speaks plain CDP with flat
 sessions.
 
+The separate **Check agent** action in Chrome extension Settings requires
+`browserExtension.agentCheckVersion: 1` in bootstrap and the selected online
+agent's `browserCheckInstance`. `POST /api/v1/agents/:id/browser/check`
+requires a loopback viewer, exact console origin, the current instance in
+`X-Mono-Browser-Instance`, and `{}` as JSON. It checks the source, process and
+endpoint generation, projecting only policy, sandbox and CLI facts. A passing
+check expires after a minute or when the target or connection changes. No
+relay capability is issued. See the [operator setup guide](https://docs.mono-agent.dev/observability/chrome-extension/).
+
 Agents never reach that socket. Once the extension has connected, every turn
 the owner types into an ordinary web conversation is dispatched with
 `metadata.web.sharedBrowser: { schema: 1 }`. Cron and webhook threads,
@@ -2059,6 +2068,7 @@ WebBrowserHandoffDetail
 WebBrowserHandoffOutcome
 WebBrowserHandoffResolution
 WebBrowserPlatform
+WebBrowserReadiness
 WebBrowserStatus
 WebBrowserTab
 WebBrowserTabRequest

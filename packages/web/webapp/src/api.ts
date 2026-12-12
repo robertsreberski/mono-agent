@@ -1361,6 +1361,12 @@ export const api = {
   browserStatus: (signal?: AbortSignal) =>
     request<import("../../src/contracts.js").WebBrowserStatus>("/api/v1/browser/status", { ...(signal ? { signal } : {}), cache: "no-store" }),
 
+  /** Explicit selected-agent check; never call from background refresh. */
+  browserReadiness: (sourceId: string, instance: string, signal: AbortSignal) =>
+    request<import("../../src/contracts.js").WebBrowserReadiness>(`/api/v1/agents/${encodeURIComponent(sourceId)}/browser/check`, {
+      method: "POST", body: "{}", headers: { "X-Mono-Browser-Instance": instance }, signal, cache: "no-store", redirect: "error",
+    }),
+
   /** The unpacked "mono-agent for Chrome" build this console offers (Settings → Console → Chrome extension). */
   browserExtensionPackage: (signal?: AbortSignal) =>
     request<import("../../src/contracts.js").WebBrowserExtensionPackage>("/api/v1/browser/extension-package", { ...(signal ? { signal } : {}), cache: "no-store" }),

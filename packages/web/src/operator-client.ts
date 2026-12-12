@@ -1,3 +1,4 @@
+import { parseBrowserReadiness } from "@mono-agent/channel-operator/client";
 import { randomUUID } from "node:crypto";
 import { parseSettingsV2Groups, parseSettingsV2Preview, parseSettingsV2RestartResult, parseSettingsV2Saved, parseSettingsV2Snapshot,
   SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_RESPONSE_BYTES, SETTINGS_V2_CRON_HEADER, SETTINGS_V2_CRON_HEADER_VALUE, SETTINGS_V2_ENDPOINTS_HEADER, SETTINGS_V2_ENDPOINTS_HEADER_VALUE, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2RestartInput, type SettingsV2SaveInput,
@@ -182,6 +183,7 @@ export interface OperatorInfo {
   readonly startedAt?: string;
   /** Always fail closed on older or malformed producers. */
   readonly restart: OperatorRestartSupport;
+  readonly browserReadiness?: { readonly instance: string; readonly sourceId: string };
   readonly supportsCapabilitySetup?: true;
   readonly supportsCapabilityActions?: true;
   readonly agentSettingsVersion?: 1;
@@ -343,6 +345,7 @@ export class OperatorClient {
     const mcpApps = parseMcpAppsCapability(capabilities?.mcpApps);
     const contextImport = parseContextImportCapability(capabilities?.contextImport);
     const preview = record(capabilities?.compactionPreview);
+    const browser = record(capabilities?.browserReadiness);
     return {
       schema: body.schema,
       ...(build === undefined ? {} : { build }),
@@ -380,6 +383,10 @@ export class OperatorClient {
       ...(settingsGroups.length ? { agentSettingsV2Groups: settingsGroups } : {}),
       ...(agentSettings?.version === 1 && agentSettings.preview === true && agentSettings.save === true && agentSettings.undo === true ? { agentSettingsVersion: 1 as const } : {}),
       ...(record(capabilities?.capabilityActions)?.version === 1 && record(capabilities?.capabilityActions)?.preview === true && record(capabilities?.capabilityActions)?.save === true ? { supportsCapabilityActions: true as const } : {}),
+      ...(browser?.version === 1 && typeof browser.instance === "string"
+        && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(browser.instance)
+        && typeof browser.sourceId === "string" && browser.sourceId.length > 0 && browser.sourceId.length <= 512
+        ? { browserReadiness: { instance: browser.instance, sourceId: browser.sourceId } } : {}),
       ...(record(capabilities?.capabilitySetup)?.version === 1
         && record(capabilities?.capabilitySetup)?.read === true ? { supportsCapabilitySetup: true as const } : {}),
       ...(record(capabilities?.providerUsage)?.version === 1 ? {
@@ -547,6 +554,15 @@ export class OperatorClient {
       if (known !== undefined && error instanceof WebConsoleError && known.status === error.status) throw new WebConsoleError(error.code, known.message, known.status);
       throw new WebConsoleError("capability_action_failed", "Capability action outcome could not be confirmed; refresh and inspect settings before retrying.", 502);
     }
+  }
+
+  async browserReadiness(instance: string, signal: AbortSignal) {
+    const response = await this.request(`${this.baseUrl}/v1/browser/check`, {
+      method: "POST", body: "{}", signal, headers: { ...this.headers(true), "X-Mono-Browser-Instance": instance },
+    });
+    const body = await readBoundedBody(response, 4096, "invalid_browser_readiness");
+    if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") throw new Error();
+    return parseBrowserReadiness(JSON.parse(body));
   }
 
   async capabilitySetup(signal?: AbortSignal): Promise<CapabilitySetupSnapshot> {

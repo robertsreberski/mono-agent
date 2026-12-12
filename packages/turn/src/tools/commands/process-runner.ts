@@ -685,3 +685,29 @@ export function combinedProcessOutput(result: { stdout?: string; stderr?: string
   if (stdout && stderr) return `STDOUT:\n${stdout}\nSTDERR:\n${stderr}`;
   return stdout || stderr || "(no output)";
 }
+
+/**
+ * Short host diagnostics, not model commands. Use the same gated group and
+ * re-attestation as jobs: a wrapper exiting isn't proof its target is gone.
+ * Keep sandbox resources until the whole group has demonstrably exited.
+ */
+export async function runPreparedProbe(
+  prepared: SpawnSpec,
+  signal: AbortSignal,
+): Promise<import("../../contracts/process.js").ProcessJobProcessResult> {
+  signal.throwIfAborted();
+  if (process.platform === "win32") throw new Error("Probe process group supervision unavailable.");
+  const handle = startPreparedProcess(prepared, {
+    waitForProcessGroup: true, exactEnvironment: true, signal, maxBufferBytes: 4096, timeoutMs: 5_000,
+  });
+  try {
+    prepared.bindSandboxSocketLifetime?.(new Promise<void>((resolve) => {
+      void handle.completion.then((result) => { if (result.groupExitConfirmed || handle.pid === null) resolve(); });
+    }));
+    if (signal.aborted) handle.cancel();
+    else void handle.release().catch(handle.cancel);
+  } catch {
+    handle.cancel();
+  }
+  return await handle.completion;
+}

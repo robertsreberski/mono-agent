@@ -947,6 +947,10 @@ export class WebService {
       ...(providerAuth ? { supportsProviderAuth: true as const } : {}),
       ...(connection?.info.supportsManualCompaction === true ? { supportsManualCompaction: true as const } : {}),
       ...(agent.status === "online" && connection?.preview !== undefined ? { supportsCompactionPreview: true as const, compactionPreviewGeneration: connection.preview.uiGeneration } : {}),
+      ...(agent.status === "online" && connection?.info.browserReadiness?.sourceId === agent.sourceId
+        && connection.pid !== undefined && agent.generation === connection.processGeneration
+        && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
+        ? { browserCheckInstance: connection.info.browserReadiness.instance } : {}),
       ...(capabilitySetup ? { supportsCapabilitySetup: true as const } : {}),
       ...(connection?.info.supportsCredentialSetup === true ? { supportsCredentialSetup: true as const } : {}),
       ...(agent.status === "online" && connection?.info.agentSettingsVersion === 1 && connection.pid !== undefined
@@ -977,6 +981,7 @@ export class WebService {
     return [
       JSON.stringify(projected.restart),
       JSON.stringify(projected.build),
+      projected.browserCheckInstance ?? "",
       projected.supportsCapabilitySetup === true ? "capabilitySetup" : "",
       projected.supportsCredentialSetup === true ? "credentialSetup" : "",
       projected.supportsCapabilityActions === true ? "capabilityActions" : "",
@@ -2554,6 +2559,32 @@ export class WebService {
     if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt || (input !== undefined && (result.process.startedAt !== input.process.startedAt || !("action" in result) || result.action !== input.action)) || this.connections.get(sourceId)?.generation !== connection.generation
       || this.store.getAgent(sourceId)?.generation !== connection.processGeneration) throw new WebConsoleError("agent_generation_changed", "The agent restarted; reopen settings. A submitted save may have completed.", 409);
     return result;
+  }
+
+  async browserReadiness(sourceId: string, instance: string, caller: AbortSignal): Promise<import("./contracts.js").WebBrowserReadiness> {
+    const connection = this.connections.get(sourceId);
+    if (!connection) throw new WebConsoleError("agent_unavailable", "Agent offline. Reconnect and check again.", 409);
+    const current = () => {
+      const agent = this.store.getAgent(sourceId);
+      if (this.stopped || !agent || agent.status !== "online") {
+        throw new WebConsoleError("agent_unavailable", "Agent offline. Reconnect and check again.", 409);
+      }
+      if (this.connections.get(sourceId)?.generation !== connection.generation
+        || this.decorateProjectedCapabilities(agent).browserCheckInstance !== instance) {
+        throw new WebConsoleError("agent_generation_changed", "Reopen settings to verify this agent.", 409);
+      }
+    };
+    current();
+    const signal = AbortSignal.any([caller, AbortSignal.timeout(7_000)]);
+    const report = await connection.client.browserReadiness(instance, signal).catch(() => {
+      throw new WebConsoleError("browser_check_failed", "Could not check the running agent.", 502);
+    });
+    current();
+    if (signal.aborted || report.process.pid !== connection.pid || report.process.startedAt !== connection.startedAt) {
+      throw new WebConsoleError("agent_generation_changed", "Reopen settings to verify this agent.", 409);
+    }
+    const { version, cli, policy, sandbox } = report;
+    return { version, cli, policy, sandbox };
   }
 
   async capabilitySetup(sourceId: string): Promise<CapabilitySetupSnapshot> {

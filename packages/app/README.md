@@ -1343,6 +1343,17 @@ title remains the fallback.
 
 ### Shared Chrome for web turns
 
+**Check agent** in the console's Chrome extension Settings checks only the
+selected running agent. The TUI responder exposes this diagnostic separately
+from WebFetch liveness. `request-tools/browser-readiness.ts` checks tool policy,
+service executable trust, protected state and loopback network policy. It runs
+only the configured `tools.web.fetch.browserCommand` (default `agent-browser`)
+with `--version`, in the agent workspace with a private empty config, exact
+environment and the agent's sandbox. There is no unsafe host fallback. The
+five-second check admits one probe at a time; the slot stays occupied through
+cleanup. It does not install software, grant browser access or launch Chrome.
+See [private CLI setup](https://docs.mono-agent.dev/observability/chrome-extension/).
+
 A turn the owner typed in the web console uses the owner's own Chrome when the
 "mono-agent for Chrome" extension is connected. The console marks such turns
 with `metadata.web.sharedBrowser`. `request-tools/shared-browser.ts` asks the

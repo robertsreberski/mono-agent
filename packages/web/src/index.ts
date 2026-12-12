@@ -129,6 +129,7 @@ export type {
   WebEventPayloadMap,
   WebBrowserGroupStatus,
   WebBrowserStatus,
+  WebBrowserReadiness,
   WebBrowserHandoff,
   WebBrowserHandoffResolution,
   WebBrowserExtensionPackage,

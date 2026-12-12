@@ -20,8 +20,8 @@ type BrowserStatus = import("../../src/contracts.js").WebBrowserStatus;
 type TestResult = import("../../src/contracts.js").WebBrowserTestResult;
 
 const storeMock = vi.hoisted(() => ({
-  loading: false,
-  bootstrap: { threads: [], console: { hostName: "console-host", displayName: "console-host", theme: "ocean" as const, appearance: { name: "Garden Console", theme: "ocean" as const, monogram: "GC" }, build: { version: "0.30.1", commit: "a".repeat(40) } } },
+  loading: false, connection: "live",
+  bootstrap: { browserExtension: { ids: [], agentCheckVersion: 1 }, threads: [], console: { hostName: "console-host", displayName: "console-host", theme: "ocean" as const, appearance: { name: "Garden Console", theme: "ocean" as const, monogram: "GC" }, build: { version: "0.30.1", commit: "a".repeat(40) } } },
   error: null, actionError: null as string | null, clearActionError: vi.fn(),
   agents: [], visibleAgents: [], selectedAgent: null, selectionLoading: false, selectionError: null, selectedThread: null, hasRunningThread: false,
   openProjectId: null as string | null, openProjectById: vi.fn(), closeProject: vi.fn(), showArchived: false, showOfflineAgents: false, hiddenOfflineAgentCount: 0,
@@ -96,7 +96,7 @@ async function openSection(): Promise<HTMLElement> {
 
 let themed = false;
 beforeEach(() => {
-  storeMock.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true } }) as never;
+  storeMock.selectedAgent = agent("atlas", { label: "Atlas", browserCheckInstance: "12345678-1234-1234-1234-123456789012", restart: { supported: true } }) as never;
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -106,6 +106,81 @@ afterEach(async () => {
 });
 
 const state = (): HTMLElement => document.querySelector<HTMLElement>(".connect-chrome-state")!;
+
+const ready = { version: 1, cli: { state: "compatible", version: "0.33.1" },
+  policy: { browser: true, commands: true, handoff: true, status: true },
+  sandbox: { state: "native", sharedLoopback: true, isolatedNetwork: true } } as const;
+
+describe("Agent check in Chrome Settings", () => {
+  it.each([[1280, 900], [390, 844], [320, 760]])("checks explicitly, guides setup and rechecks at %ipx", async (width, height) => {
+    await page.viewport(width, height);
+    const { clipboard, test } = mockConsole(localPackage(), connected());
+    const check = vi.spyOn(api, "browserReadiness").mockResolvedValueOnce({ ...ready, cli: { state: "missing" } }).mockResolvedValue(ready);
+    const section = await openSection();
+    const button = await within(section).findByRole("button", { name: "Check agent" });
+    const region = within(section).getByRole("region", { name: "Agent prerequisites" });
+    expect(region).toHaveTextContent("Atlas");
+    expect(region).toHaveTextContent("Not checked");
+    expect(check).not.toHaveBeenCalled();
+    await userEvent.click(button);
+    expect(check).toHaveBeenCalledWith("atlas", "12345678-1234-1234-1234-123456789012", expect.any(AbortSignal));
+    expect(state()).toHaveTextContent(/^Connected$/u);
+    expect(region).toHaveTextContent("Can’t find agent-browser");
+    await userEvent.click(within(region).getByText("Set up on the agent computer"));
+    const copy = within(region).getByRole("button", { name: "Copy the agent setup command" });
+    await userEvent.click(copy);
+    const recipe = clipboard.mock.lastCall?.[0];
+    expect(recipe).toContain("--global=false --ignore-scripts");
+    expect(recipe).toContain("agent-browser@0.33.1");
+    expect(recipe).not.toMatch(/sudo|npx|agent-browser install|Atlas/u);
+    expect(section.scrollWidth).toBeLessThanOrEqual(section.clientWidth + 1);
+    expect(copy.getBoundingClientRect().right).toBeLessThanOrEqual(width);
+    if (width < 640) region.scrollIntoView({ block: "start" });
+    await capture(`agent-setup-${width}`);
+    await userEvent.click(within(region).getByRole("button", { name: "Check again" }));
+    expect(region).toHaveTextContent("Agent prerequisites passed · agent-browser 0.33.1");
+    expect(test).not.toHaveBeenCalled();
+    expect(check).toHaveBeenCalledTimes(2);
+    await capture(`agent-checked-${width}`);
+    push(disconnected());
+    await waitFor(() => expect(section).not.toHaveTextContent("Agent prerequisites passed"));
+  });
+
+  it("keeps policy, timeout, sandbox and transient errors distinct; discards a late check on replacement", async () => {
+    await page.viewport(1280, 900);
+    mockConsole(localPackage(), connected());
+    let resolve!: (value: typeof ready) => void;
+    const pending = new Promise<typeof ready>(done => { resolve = done; });
+    const check = vi.spyOn(api, "browserReadiness").mockResolvedValueOnce({ ...ready, cli: { state: "not_checked" }, policy: { ...ready.policy, commands: false } })
+      .mockResolvedValueOnce({ ...ready, cli: { state: "timeout" } })
+      .mockResolvedValueOnce({ ...ready, sandbox: { ...ready.sandbox, sharedLoopback: false } })
+      .mockRejectedValueOnce(new Error("private error"))
+      .mockReturnValueOnce(pending);
+    const section = await openSection();
+    await userEvent.click(await within(section).findByRole("button", { name: "Check agent" }));
+    expect(section).toHaveTextContent("Browser not allowed");
+    const again = async () => userEvent.click(within(section).getByRole("button", { name: "Check again" }));
+    await again(); expect(section).toHaveTextContent("Check timed out");
+    await again(); expect(section).toHaveTextContent("Sandbox blocks");
+    await again(); expect(section).toHaveTextContent("Couldn’t check. Try again.");
+    expect(section).not.toHaveTextContent("private error");
+    await again();
+    const signal = check.mock.lastCall![2];
+    push(connected({ connectedAt: "2030-01-02T10:15:00.000Z" }));
+    await waitFor(() => expect(signal.aborted).toBe(true));
+    await act(async () => resolve(ready));
+    expect(section).not.toHaveTextContent("Agent prerequisites passed");
+  });
+
+  it.each([["offline", "Agent offline"], ["online", "update and restart"]] as const)("withholds a check for %s without a verified target", async (status, note) => {
+    storeMock.selectedAgent = agent("atlas", { label: "Atlas", status }) as never;
+    await page.viewport(1280, 900);
+    mockConsole(localPackage(), connected());
+    const section = await openSection();
+    await waitFor(() => expect(section).toHaveTextContent(note));
+    expect(within(section).queryByRole("button", { name: "Check agent" })).toBeNull();
+  });
+});
 
 describe("Connect Chrome in Settings", () => {
   it.each([["light"], ["dark"]] as const)("desktop: guides set-up from the shipped folder, waits for the relay, then proves the connection (%s)", async (scheme) => {

@@ -1,3 +1,5 @@
+import { browserVersionState, type BrowserReadiness } from "@mono-agent/channel-operator/client";
+import { runPreparedProbe } from "@mono-agent/turn/tools";
 import { spawn } from "node:child_process";
 import { constants as fsConstants, existsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, stat, unlink } from "node:fs/promises";
@@ -104,6 +106,41 @@ export class BrowserCliSession {
     } catch (error) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
       throw error instanceof BrowserActionError ? error : new BrowserActionError("browser_unavailable", "The browser's private directory could not be prepared.");
+    }
+  }
+
+  /** A private config and the execution allowlist, but no session, CDP,
+   * daemon, batch or close command. Only the trusted command and --version. */
+  static async checkVersion(
+    options: BrowserCliOptions, signal: AbortSignal, unchanged: () => Promise<boolean>,
+  ): Promise<BrowserReadiness["cli"]> {
+    const probe = await BrowserCliSession.create("shared", options);
+    let prepared: Awaited<ReturnType<typeof prepareSandboxedCommand>> | undefined;
+    let safeToClean = true;
+    try {
+      signal.throwIfAborted();
+      const env = probe.environment();
+      prepared = await (options.prepare ?? prepareSandboxedCommand)({
+        ...(options.sandboxPolicy === undefined ? {} : { policy: options.sandboxPolicy }),
+        ...(options.sandboxEngine === undefined ? {} : { engine: options.sandboxEngine }),
+        command: { command: options.command, args: ["--version"], cwd: options.workspace, env },
+      });
+      if (options.sandboxPolicy?.mode === "native" && !prepared.sandboxed) throw new Error("Sandbox unavailable.");
+      signal.throwIfAborted();
+      if (!await unchanged()) return { state: "failed" };
+      const result = await runPreparedProbe({ ...prepared, env: prepared.env ?? env }, signal);
+      safeToClean = result.groupExitConfirmed !== false;
+      if (result.timedOut || result.aborted) return { state: "timeout" };
+      if (!safeToClean || result.code !== 0 || result.signal || result.spawnError || result.bufferExceeded) return { state: "failed" };
+      const version = /^agent-browser v?(\d+\.\d+\.\d+)(?:\r?\n)?$/u.exec(result.stdout)?.[1];
+      if (!version || result.stderr.trim()) return { state: "unverified" };
+      const state = browserVersionState(version);
+      return state === "unverified" ? { state } : { state, version };
+    } finally {
+      if (safeToClean) {
+        try { await prepared?.cleanup?.(); }
+        finally { await rm(probe.dir, { recursive: true, force: true }); }
+      }
     }
   }
 

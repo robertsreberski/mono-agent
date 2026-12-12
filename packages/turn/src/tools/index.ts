@@ -22,3 +22,5 @@ export { resolveRgPath } from "./shared/ripgrep.js";
 export * from "./shared/tool-context.js";
 
 export { normalizeBackgroundBashTimeoutMs, normalizeBackgroundTimeoutMs, normalizeBashTimeoutMs, normalizeProcessTimeoutMs } from "./commands/command-timeouts.js";
+
+export { runPreparedProbe } from "./commands/process-runner.js";

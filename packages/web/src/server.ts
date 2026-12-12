@@ -422,6 +422,24 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     res.end(req.method === "HEAD" ? undefined : asset.bytes);
   });
 
+  // Before the general JSON parser: require an actual empty object on the
+  // wire, not an empty body that body-parser has normalized to one.
+  app.post("/api/v1/agents/:id/browser/check", (req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    exactRequestOrigin(req);
+    if (!isLoopbackRequest(req)) throw new WebConsoleError("local_only", "Check from the console computer.", 403);
+    next();
+  }, express.raw({ type: "application/json", limit: 32, inflate: false }), (req, res, next) => {
+    const instance = req.header("X-Mono-Browser-Instance");
+    if (!instance || req.originalUrl.includes("?") || !Buffer.isBuffer(req.body) || !/^[ \n\t\r]*\{[ \n\t\r]*\}[ \n\t\r]*$/u.test(req.body.toString("utf8"))) {
+      throw new WebConsoleError("invalid_request", "Check requires the current agent and an empty JSON object.", 400);
+    }
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    void trackOperation(service.browserReadiness(pathParam(req.params.id), instance, controller.signal), activeOperations)
+      .then(result => res.json(result), next);
+  });
+
   registerCredentialRoutes(app, service, activeOperations, exactRequestOrigin);
   registerAgentSettingsRoutes(app, service, activeOperations, exactRequestOrigin);
   // The update subtree reads every body (any content type) and records the
@@ -570,7 +588,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         .then((bootstrap) => res.status(200).json({
           ...bootstrap,
           console: consoleIdentity(),
-          browserExtension: { ids: extensionIds },
+          browserExtension: { ids: extensionIds, agentCheckVersion: 1 },
         }))
         .catch(next);
     } catch (error) {

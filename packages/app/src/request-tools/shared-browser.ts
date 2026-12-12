@@ -51,15 +51,18 @@ export function isSharedBrowserToolAllowed(tool: SharedBrowserToolName | "Bash" 
 }
 
 /**
- * Whether a turn gets the `Browser` tool at all. It runs agent-browser
- * processes, so it never grants more than the agent's own commands could:
- * `Bash` or `Exec` must be allowed too, and an allowlist must name `Browser`
- * (or allow everything). The server wildcard that already allowed
+ * An allowlist must name `Browser` (or allow everything).
+ * The server wildcard that already allowed
  * BrowserStatus and BrowserHandoff does not extend to it.
  */
-export function isBrowserToolOffered(policy: Policy): boolean {
+export function isBrowserPolicyAllowed(policy: Policy): boolean {
   return isSharedBrowserToolAllowed("Browser", policy)
-    && ["Browser", `mcp__${SHARED_BROWSER_MCP_SERVER_NAME}__Browser`, "*"].some((item) => policy.allowedTools?.includes(item))
+    && ["Browser", `mcp__${SHARED_BROWSER_MCP_SERVER_NAME}__Browser`, "*"].some((item) => policy.allowedTools?.includes(item));
+}
+
+/** The typed Browser runs processes; it also requires Bash or Exec. */
+export function isBrowserToolOffered(policy: Policy): boolean {
+  return isBrowserPolicyAllowed(policy)
     && (isSharedBrowserToolAllowed("Bash", policy) || isSharedBrowserToolAllowed("Exec", policy));
 }
 

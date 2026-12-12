@@ -402,7 +402,8 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
             <AgentLogoSettings key={agent.sourceId} agent={agent} />
           </>}
           {section === "console" && <div className="console-appearance appearance-pane"><ConsoleAppearanceFields draft={appearance} embedded /></div>}
-          {section === "chrome-extension" && <ChromeExtensionSection />}
+          {section === "chrome-extension" && <ChromeExtensionSection agent={agent}
+            live={store.hasServerSnapshot && store.connection === "live"} supported={store.bootstrap?.browserExtension?.agentCheckVersion === 1} />}
           {section === "updates" && <HostUpdatesScreen layout={layout} onClose={onClose} embedded />}
           {section === "console-about" && <><div className="settings-group"><BuildRow label="Console build" build={consoleBuild} /></div><button type="button" className="settings-button" onClick={() => navigate("updates")}>View updates</button></>}
           {section === "browser-data" && <BrowserDataSection />}

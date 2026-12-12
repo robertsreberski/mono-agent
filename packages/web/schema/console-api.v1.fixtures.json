@@ -2690,6 +2690,7 @@
           }
         },
         "browserExtension": {
+          "agentCheckVersion": 1,
           "ids": [
             "kehghgpcncogfhnhfjcflnclopebgfcj"
           ]
@@ -5226,6 +5227,71 @@
         "defaultConsoleUrl": "http://localhost:5050",
         "hostPlatform": "linux",
         "features": []
+      }
+    },
+    {
+      "name": "browser-agent",
+      "type": "ApiAgent",
+      "value": {
+        "agent": {
+          "sourceId": "agent-example",
+          "label": "Example agent",
+          "status": "online",
+          "supportsAttachments": false,
+          "runSettings": {
+            "config": {},
+            "override": null,
+            "effective": {
+              "modelSource": "config",
+              "effortSource": "config"
+            }
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "browserCheckInstance": "12345678-1234-1234-1234-123456789012"
+        }
+      }
+    },
+    {
+      "name": "browser-ready",
+      "type": "ApiBrowserReadiness",
+      "value": {
+        "version": 1,
+        "cli": {
+          "state": "compatible",
+          "version": "0.33.1"
+        },
+        "policy": {
+          "browser": true,
+          "commands": true,
+          "status": true,
+          "handoff": true
+        },
+        "sandbox": {
+          "state": "native",
+          "sharedLoopback": true,
+          "isolatedNetwork": true
+        }
+      }
+    },
+    {
+      "name": "browser-denied",
+      "type": "ApiBrowserReadiness",
+      "value": {
+        "version": 1,
+        "cli": {
+          "state": "not_checked"
+        },
+        "policy": {
+          "browser": true,
+          "commands": false,
+          "status": false,
+          "handoff": true
+        },
+        "sandbox": {
+          "state": "not_checked",
+          "sharedLoopback": true,
+          "isolatedNetwork": true
+        }
       }
     },
     {
