@@ -1364,6 +1364,15 @@ with `--version`, in the agent workspace with a private empty config, exact
 environment and the agent's sandbox. There is no unsafe host fallback. The
 five-second check admits one probe at a time; the slot stays occupied through
 cleanup. It does not install software, grant browser access or launch Chrome.
+`request-tools/browser-command.ts` selects the first service `PATH` entry for a
+bare name (any entry, including a dangling link) or exactly the configured
+path, and never tries another. Executable trust requires a single link, except
+npm's global native layout: `agent-browser/bin/agent-browser-<target>` with
+one proven second link at the nested
+`node_modules/@agent-browser/cli-<target>/bin/agent-browser` for this host.
+Both entries must be trusted, free of symlinks and the same inode. Exactly two
+links must exist. The pair is re-attested before every launch. Settings and
+other file trust still refuse hard links.
 See [private CLI setup](https://docs.mono-agent.dev/observability/chrome-extension/).
 
 In web chat choose **+ → Use Chrome**, then ask in ordinary language. The

@@ -53,6 +53,10 @@ const identity = (stat: Stats) => [stat.dev, stat.ino, stat.uid, stat.gid, stat.
 const directoryIdentity = (stat: Stats) => [stat.dev, stat.ino, stat.uid, stat.gid, stat.mode].join(":");
 const systemPath = (path: string) => /^(?:\/(?:usr\/)?s?bin|\/System)\//u.test(path);
 
+/** From a canonical executable path, the only additional hard link a known
+ * install layout accounts for, or undefined when that layout has none. */
+export type ExpectedSecondLink = (canonical: string) => string | undefined;
+
 export interface SettingsPathIdentity {
   readonly uid?: number | undefined;
   readonly gid?: number | undefined;
@@ -159,7 +163,24 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
     if (!missing && await canonicalize(path) !== current) return refuse();
     return { current, proof: JSON.stringify(proof), leaf: missing ? undefined : leaf, onlyRoot };
   }
-  async function attest(path: string, type: "file" | "directory" | "executable", wantBytes = false) {
+  // A caller's install layout may account for exactly one more directory
+  // entry of the selected executable. Prove that entry rather than trusting
+  // the layout: a distinct absolute path in a different directory, reached
+  // without any symlink through trusted components, naming the very same
+  // inode with the same metadata, and exactly two links in total.
+  async function secondLinkProof(canonical: string, leaf: Stats, expected: ExpectedSecondLink) {
+    const other = expected(canonical);
+    if (other === undefined || !isAbsolute(other) || resolve(other) !== other || other === canonical
+      || dirname(other) === dirname(canonical)) return refuse();
+    const walked = await walk(other, "attest", (_at, _version, target) => { if (target !== undefined) refuse(); });
+    const entry = walked.leaf;
+    if (walked.current !== other || entry === undefined || !entry.isFile() || entry.nlink !== 2
+      || identity(entry) !== identity(leaf)) return refuse();
+    const [mine, theirs] = await Promise.all([stat(dirname(canonical)), stat(dirname(other))]);
+    if (!mine.isDirectory() || !theirs.isDirectory() || directoryIdentity(mine) === directoryIdentity(theirs)) return refuse();
+    return walked.proof;
+  }
+  async function attestPath(path: string, type: "file" | "directory" | "executable", wantBytes: boolean, secondLink?: ExpectedSecondLink) {
     try {
       const first = await walk(path);
       const leaf = first.leaf!;
@@ -170,12 +191,16 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
       // System shims may have many links: only a root-owned regular file in a
       // root-owned, trusted system directory qualifies for that exception.
       const system = leaf.uid === 0 && systemPath(first.current) && (first.onlyRoot || (await walk(first.current)).onlyRoot);
-      if (!leaf.isFile() || (leaf.mode & 0o022) !== 0 || (leaf.nlink !== 1 && !system)
+      // Only an explicitly requested executable may have one accounted-for
+      // second link; generic file, folder and executable trust never does.
+      const paired = type === "executable" && secondLink !== undefined && leaf.nlink === 2 && !system;
+      if (!leaf.isFile() || (leaf.mode & 0o022) !== 0 || (leaf.nlink !== 1 && !system && !paired)
         || (type === "file" && leaf.uid !== uid && !system) || leaf.size > (type === "executable" ? MAX_EXECUTABLE : MAX_FILE)) return refuse();
       if (type === "executable") {
         if ((leaf.mode & 0o111) === 0 || (leaf.mode & 0o6000) !== 0) return refuse();
         await access(first.current, constants.X_OK);
       }
+      const pair = paired ? await secondLinkProof(first.current, leaf, secondLink!) : undefined;
       const file = await open(first.current, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         // The metadata injection seam is for directory ownership in fixtures;
@@ -194,11 +219,17 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
           if (wantBytes) chunks.push(Buffer.from(chunk));
         }
         const second = await walk(path);
-        if (identity(await file.stat()) !== identity(leaf) || second.current !== first.current || second.proof !== first.proof) return refuse();
-        return { evidence: `${first.proof}:${digest.digest("hex")}`, canonical: first.current, bytes: wantBytes ? Buffer.concat(chunks) : undefined };
+        if (identity(await file.stat()) !== identity(leaf) || second.current !== first.current || second.proof !== first.proof
+          || (pair !== undefined && await secondLinkProof(first.current, leaf, secondLink!) !== pair)) return refuse();
+        return { evidence: `${first.proof}${pair === undefined ? "" : `:${pair}`}:${digest.digest("hex")}`, canonical: first.current, bytes: wantBytes ? Buffer.concat(chunks) : undefined };
       } finally { await file.close(); }
     } catch { return refuse(); }
   }
+  const attest = (path: string, type: "file" | "directory" | "executable", wantBytes = false) => attestPath(path, type, wantBytes);
+  /** Executable trust that additionally accepts the one second hard link
+   * `secondLink` derives from the canonical path, and only after proving it.
+   * Not used for settings files, folders or generic executables. */
+  const attestLinkedExecutable = (path: string, secondLink: ExpectedSecondLink) => attestPath(path, "executable", false, secondLink);
 
   async function markdownFolder(path: string, explicit: boolean, maxMembers: number, options?: {
     readonly within?: string;
@@ -404,7 +435,7 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
       path: resolve(cwd, entry, raw), directory: resolve(cwd, entry), relativePath: !isAbsolute(entry),
     })));
   }
-  return { attest, markdownFolder, executable, candidates, isBareName };
+  return { attest, attestLinkedExecutable, markdownFolder, executable, candidates, isBareName };
 }
 
 

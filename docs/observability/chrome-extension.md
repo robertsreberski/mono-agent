@@ -99,6 +99,18 @@ elements do not require the CLI.
   version check accepts stable 0.x releases from 0.33.1; the setup below is
   pinned to 0.33.1. A version match alone does not test newer releases.
 
+The check and the browser tools use the first `agent-browser` on the agent
+service's `PATH` unless `tools.web.fetch.browserCommand` names another one.
+An absolute path selects only that file; a bare name selects only the first
+match for that name. A missing, unsafe or changed first match fails the check,
+even if another copy appears later on `PATH`. A global npm install on the
+service `PATH` (for example `npm install --global agent-browser`) works
+without configuration. Its native executable has exactly two hard links: the
+package's `bin/agent-browser-<platform>-<arch>` and the nested
+`@agent-browser/cli-<platform>` package's `bin/agent-browser`. Both must be
+in directories that only you or `root` can write, with no symbolic link to
+the second one. Any other hard link to the executable fails the check.
+
 For macOS or Linux (arm64 or x64), run this optional command in a POSIX shell
 as the agent account, from a trusted directory outside the workspace, with
 Node 24 or newer and npm. It uses a new private folder, skips package scripts
