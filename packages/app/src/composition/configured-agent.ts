@@ -1,7 +1,7 @@
 import { historyToolAvailabilityForRuntime } from "../request-tools/history-policy.js";
 import { assertCurrentHistorySoul } from "../context/history-soul.js";
 import { prepareContinuityUpkeep } from "@mono-agent/turn/host";
-import { assertSupportedSessionsRoot } from "../conversation-admin/sessions-root.js";
+import { assertConfiguredSessionsRootReady, prepareConfiguredSessionsRoot } from "./configured-sessions-root.js";
 import type { ConversationHistoryTurnInspection } from "@mono-agent/conversation";
 import { persistedWebDeliveryId, serializeNativeSwitchHarness } from "./configured-native-switch.js";
 import { implicitModelRuntimeOptions } from "./request-model-override.js";
@@ -115,7 +115,7 @@ async function createConfiguredConversationHarnessInternal(
   const config = options.config;
   assertNoRetiredMonoAgentConfig(config);
   await assertCurrentHistorySoul(config.context.soulPath);
-  await assertSupportedSessionsRoot(config.runtime.session.root);
+  await assertConfiguredSessionsRootReady(config);
   const switchConfig = config.runtime.session.modelSwitch;
   if (switchConfig?.enabled === true) {
     if (config.runtime.session.mode !== "continuous") throw new MonoAgentConfigError("invalid_json",
@@ -134,6 +134,9 @@ async function createConfiguredConversationHarnessInternal(
   let ownershipTransferred = false;
   try {
   assertAgentRootLeaseOutsideWorkspace(ownership, config.runtime.workspace);
+  // Under agent-root ownership, materialize an absent default store now rather
+  // than on the first durable turn.
+  await prepareConfiguredSessionsRoot(config);
   const loadedProcessJobsRegistry = internalHooks.processJobs?.registry
     ?? (internalHooks.bootstrapProcessJobs?.stateDir === undefined
       ? await loadProcessJobsRootRegistryProtection(ownership.agentRoot, config.runtime.workspace)

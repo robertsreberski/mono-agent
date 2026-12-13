@@ -157,7 +157,7 @@ const EXPECTED_CORE_FIELD_TYPES: Record<keyof typeof CORE_CONFIG_FIELD_IDS, Conf
   "providers.piNative.piMaxRetries": "integer",
   "providers.piNative.maxRetryDelayMs": "integer",
   "providers.piNative.requestRetryBudgetMs": "integer",
-  "runtime.session.root": "string",
+  "runtime.session.root": "string | false",
 };
 
 interface SchemaNode {
@@ -641,6 +641,16 @@ describe("config reference", () => {
     expect(schemaNode(schema, "memory", "recallTool", "enabled").default).toBe(true);
   });
 
+  it("documents the default durable sessions root and its false opt-out", () => {
+    const field = allConfigReferenceFields().find((entry) => entry.jsonPath === "runtime.session.root");
+    expect(field).toMatchObject({ type: "string | false", defaultLabel: ".mono-agent/sessions (continuous)" });
+    expect(field?.description).toMatch(/Set false to keep continuous sessions in memory only/u);
+    const node = schemaNode(buildMonoAgentConfigSchema() as SchemaNode, "runtime", "session", "root");
+    expect(node.type).toEqual(["string", "boolean"]);
+    expect(node.anyOf).toEqual([{ type: "string", minLength: 1, pattern: "\\S" }, { const: false }]);
+    expect(node.examples).toEqual(["./.mono-agent/sessions", false]);
+  });
+
   it("uses loader-valid examples for generated complex fields", () => {
     const cronJobs = allConfigReferenceFields().find((field) => field.jsonPath === "cron.jobs");
     expect(cronJobs?.example).toEqual([
@@ -751,6 +761,7 @@ function schemaNode(schema: SchemaNode, ...path: readonly string[]): SchemaNode 
 function jsonSchemaTypeFor(type: ConfigReferenceType): string | string[] {
   if (type === "string | object") return ["string", "object"];
   if (type === "string | string[]") return ["string", "array"];
+  if (type === "string | false") return ["string", "boolean"];
   return type === "string[]" ? "array" : type;
 }
 

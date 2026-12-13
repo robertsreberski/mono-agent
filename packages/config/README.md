@@ -407,6 +407,11 @@ while attempt counts and JSON validation remain config policy.
 
 `hasRetiredPiSessionsRoot` shares presence detection with administrative readers;
 callers retain their own container guards and error details.
+`resolveConfiguredSessionsRoot` is the single `runtime.session.root` rule used
+by config resolution and by `restart --clear-sessions`: explicit paths, `false`
+for memory-only, and the continuous-mode default `defaultSessionsRoot(cwd)`
+(`<cwd>/.mono-agent/sessions`), reported as `implicitRoot` so hosts can refuse
+to adopt unrecognized existing content there.
 
 Configuration follows one deterministic pipeline:
 
@@ -459,6 +464,7 @@ ArtifactRetentionConfig
 CORE_CONFIG_FIELD_IDS
 ConfigViewField
 ConfigViewSection
+ConfiguredSessionsRoot
 DEFAULT_REPLY_FILE_STORAGE_MAX_BYTES
 EFFORT_LEVELS
 EffortLevel
@@ -478,6 +484,7 @@ MonoAgentRuntimeFallbackJson
 RENAMED_TOOL_NAMES
 assertNoRetiredMonoAgentConfig
 buildMonoAgentConfigView
+defaultSessionsRoot
 findJsonSecretConfigWarnings
 findRemovedConfigWarnings
 hasRetiredPiSessionsRoot
@@ -489,6 +496,7 @@ redactMonoAgentConfig
 renamedToolMessage
 renamedToolName
 resolveConfiguredProviders
+resolveConfiguredSessionsRoot
 resolveJsonMonoAgentConfig
 subagentProviderRoutes
 writeMonoAgentConfigJson

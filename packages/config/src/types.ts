@@ -291,7 +291,18 @@ export interface MonoAgentConfig {
     readonly compaction?: RuntimeCompactionPolicy;
     readonly workspace: string;
     readonly session: {
+      /**
+       * Durable provider-session store. Config loading defaults continuous
+       * sessions to `<cwd>/.mono-agent/sessions`; `runtime.session.root: false`
+       * and per-message mode without a path leave it unset (memory-only).
+       */
       readonly root?: string;
+      /**
+       * Set by config loading when `root` is the continuous-mode default rather
+       * than an operator path. Hosts refuse to adopt or purge an existing
+       * default directory they do not recognize as a session store.
+       */
+      readonly implicitRoot?: true;
       readonly mode: SessionMode;
       readonly idleTimeoutMs: number;
       /** Daily/none session rollover; default "none". */

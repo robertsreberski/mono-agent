@@ -155,7 +155,8 @@ export interface MonoAgentConfigJson extends SettingsJson {
     };
     readonly workspace?: string;
     readonly session?: {
-      readonly root?: string;
+      /** Durable store path; `false` keeps continuous sessions in memory. Default `.mono-agent/sessions` (continuous). */
+      readonly root?: string | false;
       readonly mode?: string;
       readonly idleTimeoutMs?: number;
       readonly rollover?: string;

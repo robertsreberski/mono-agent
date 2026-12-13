@@ -34,7 +34,7 @@ import {
 
 import { modelReferenceEcho, modelReferenceReason } from "./model-reference.js";
 
-import { readOptionalPath } from "./paths.js";
+import { resolveConfiguredSessionsRoot } from "./session-root.js";
 
 const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 1_800_000;
 
@@ -264,7 +264,7 @@ export function readRuntimeCompactionConfig(
 
 export function readSessionConfig(value: unknown, cwd: string): MonoAgentConfig["runtime"]["session"] {
   const session = jsonRecord(value, "runtime.session") ?? {};
-  const root = readOptionalPath(jsonString(session.root, "runtime.session.root"), cwd);
+  const store = resolveConfiguredSessionsRoot(value, cwd);
   const mode = jsonChoice<SessionMode>(session.mode, "runtime.session.mode", [
     "continuous",
     "per-message",
@@ -318,7 +318,7 @@ export function readSessionConfig(value: unknown, cwd: string): MonoAgentConfig[
   return {
     mode,
     idleTimeoutMs,
-    ...(root === undefined ? {} : { root }),
+    ...(store === undefined ? {} : { root: store.root, ...(store.implicit ? { implicitRoot: true as const } : {}) }),
     ...(enabled === true ? { modelSwitch: { enabled } } : {}),
     ...(continuityEnabled === undefined && packEnabled === undefined && upkeep === undefined && ledgerEnabled === undefined ? {} : { continuity: { enabled: continuityEnabled ?? true, ...(packEnabled === undefined ? {} : { packEnabled }), ...(upkeep === undefined ? {} : { upkeep }), ...(ledgerEnabled === undefined ? {} : { ledgerEnabled }) } }),
     rollover,

@@ -156,7 +156,9 @@ describe("readiness probe", () => {
         expect(config.runtime.fallbacks).toBeUndefined();
         expect(config.memory).toBeUndefined();
         expect(config.runtime.session).toMatchObject({ mode: "continuous" });
+        // The disposable probe opts out of the continuous-mode default store.
         expect(config.runtime.session.root).toBeUndefined();
+        expect(config.runtime.session).not.toHaveProperty("implicitRoot");
         expect(options.sessionKeepAlive).toBe(false);
         return { text: "ready" };
       },

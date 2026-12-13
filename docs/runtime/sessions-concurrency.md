@@ -16,7 +16,7 @@ Mono-agent uses "session" for five related but different boundaries:
 | `runtime.session` config block | Agent config / env | Whether turns try to reuse a warm provider session and how long idle warmth lasts | Changing config, setting `mode: "per-message"`, or disabling resume support |
 | Provider session | Runtime backend / provider bridge | Warm runtime continuity: provider-side context, provider session id, busy state, and idle eviction | Idle eviction, stale/busy resume retry, provider session rotation, unsafe or unsettled cancelled/failed turns, harness disposal, or process restart when only in-memory |
 | Canonical logical-session history | Durable message-history files plus the separate `tool-history/tool-lifecycles.sqlite` sidecar | Cold context replay and retained, searchable managed-tool invocation/result evidence; settled failed/cancelled non-isolated turns have bounded message accounts, while tool records may still outlive isolated, never-started, or hard-crashed runs with no account | A conversation reset clears every message and tool-history bucket visible in that logical session; `mono-agent restart --clear-sessions` clears all persisted conversation state |
-| Durable session transcript | engine-turn JSONL store plus the canonical history record's random provider epoch and transcript revision | Crash-safe cross-restart and cross-process resume for engine-turn provider sessions | `mono-agent restart --clear-sessions`, deleting either store, a dirty fence or legacy/missing history record, host-only history append, failed provider sync, or leaving `runtime.session.root` unset |
+| Durable session transcript | engine-turn JSONL store plus the canonical history record's random provider epoch and transcript revision | Crash-safe cross-restart and cross-process resume for engine-turn provider sessions | `mono-agent restart --clear-sessions`, deleting either store, a dirty fence or legacy/missing history record, host-only history append, failed provider sync, or setting `runtime.session.root: false` or per-message mode without a path (continuous sessions use `.mono-agent/sessions` when it is omitted) |
 | Web console thread | `mono-agent web` / `@mono-agent/web` | Persistent source-bound browser conversation, its messages/attachments/live follow-ups, durable submission receipts, and at most one active turn; different threads can run concurrently | Archive only hides it; `mono-agent web reset --all --yes` removes the entire stopped console store. Browser disconnect does not end its active turn; service restart marks that turn interrupted, requeues only unmarked offers, renders dispatch-marked live input uncertain without retry, and retains submission receipts for read-only recovery |
 
 Boundary rules:
@@ -961,7 +961,7 @@ In `continuous` mode the runtime holds one warm provider session per conversatio
 ```
 
 
-Warm in-memory sessions are lost on restart. To resume across restarts, use the default durable history store together with `runtime.session.root` (see [engine-turn tuning](#pi-native-tuning) below). The history store, not a conversation-id hash, owns the resumable provider epoch.
+Warm in-memory sessions are lost on restart. JSON-configured continuous agents resume across restarts by default: the default durable history store pairs with the durable provider-session store under `runtime.session.root`, which defaults to `.mono-agent/sessions` (see [Durable sessions and restart](#durable-sessions-and-restart) below). The history store, not a conversation-id hash, owns the resumable provider epoch.
 
 `rolloverNotice` is adapter-local and default-off. It does not enable rollover by itself and does not add a new IPC channel or change provider resume behavior. When daily rollover is already enabled and a base conversation crosses into a new day bucket, the responder streams `New session bucket started: <bucket>.` before the model answer and includes the same prelude in the returned final text for final-only transports.
 
@@ -1119,7 +1119,7 @@ Size the value as a *per-channel* budget. If you need a hard app-wide ceiling, d
 | `providers.piNative.promptCacheDiagnostics` | boolean; default `false` | Metadata-only request fingerprints in run artifacts |
 | `providers.piNative.piMaxRetries` | `0`–`8`, default `2` | Provider SDK-policy retries before a response starts; a nonzero value also enables up to three re-sends of a request whose started response failed transiently (see [Fallback](/runtime/fallback/)) |
 | `providers.piNative.maxRetryDelayMs` | default `60000` | Ceiling for provider-requested Retry-After delays (ms); longer requested delays fail |
-| `runtime.session.root` | path; unset = in-memory | Durable JSONL session store enabling resume across restarts |
+| `runtime.session.root` | path or `false`; default `.mono-agent/sessions` in continuous mode, in-memory in per-message mode | Durable JSONL session store enabling resume across restarts; `false` keeps sessions in memory |
 
 ```json
 {
@@ -1139,7 +1139,68 @@ Size the value as a *per-channel* budget. If you need a hard app-wide ceiling, d
 
 ### Durable sessions and restart
 
-With the configured app's default history store, setting `runtime.session.root` persists sessions to JSONL and enables history-coordinated resume after restart. Before provider execution, the store publishes and fsyncs a separate owner-only dirty fence while holding cross-process logical/exact owner rows in the fixed 16-file claim registry. Physical shard collisions do not serialize unrelated provider turns or their cancellation publication; existing legacy per-conversation lock files are still honored in place. The fence does not replace, count as, or prune canonical history. A successful provider result is eligible for reuse only when it returns the exact epoch-derived id and the runtime affirmatively fsyncs both its JSONL file and parent directory. The history messages, clean provider epoch, and incremented transcript revision then publish in one atomic replacement before the fence is cleared.
+JSON-configured agents in continuous mode persist provider sessions by default.
+When `runtime.session.root` is omitted, including when the whole
+`runtime.session` block is absent, the store is `<agent directory>/.mono-agent/sessions`,
+independent of `runtime.workspace` and `artifacts.dir`. This enables
+cross-restart resume, manual compaction, and compact-first wake preparation
+without a config edit; nothing rewrites `mono-agent.config.json`.
+
+- **Opt out:** set `"runtime": { "session": { "root": false } }` to keep
+  continuous sessions in memory as before. Per-message mode stays in memory
+  unless an explicit path is set. Opting out does not delete an existing
+  store: files already written under `.mono-agent/sessions` stay on disk, and
+  `restart --clear-sessions` no longer removes them because the config no
+  longer names that store. Clear sessions before opting out if you want the
+  journals gone, or remove the directory yourself after stopping the agent.
+- **Explicit paths** keep their existing meaning in either mode. Blank strings,
+  `true`, numbers, and other non-path values are rejected instead of being
+  treated as omitted or coerced to a directory name.
+- **Upgrade from an omitted root:** existing conversations keep their canonical
+  history. The first turn after upgrading opens a new durable provider session
+  seeded from that history; no earlier provider transcript exists to resume.
+  From then on, restarts resume the stored session, and transcript files grow
+  under the agent directory until retention, rotation, or
+  `restart --clear-sessions` removes them.
+- **Safety:** the default is adopted or purged only when the directory is
+  absent, empty, an interrupted creation (an empty `locks/`), or exactly the
+  session-store layout: `locks/` with `catalog.sqlite` and per-journal
+  `.sqlite` locks, `journals/` with managed `.jsonl` journals and their
+  staging files, and an empty `aliases/`, all real directories and regular
+  files owned by the agent's user. Any other file or directory, at the top
+  level or inside those directories, makes the directory ineligible. This is
+  a layout check, not proof of authorship. `.mono-agent` and the store must
+  not be symbolic links, and the store must not overlap `artifacts.dir`,
+  derived history, ACP or subagent roots, nor contain the workspace, memory,
+  context, MCP, credential or trace paths, compared by both lexical and
+  resolved path. Startup and `doctor` apply this to the loaded config. Before
+  stopping the worker, `restart --clear-sessions` applies it to the config as
+  read then. The purge reapplies it to its own frozen config snapshot after
+  validation and immediately before the store is moved into quarantine. An
+  existing default store is purged only when that snapshot is a config the
+  runtime can load. With no store on disk, a loadable config is still checked
+  for overlaps, so a reset never clears history for a config whose next
+  startup would be refused. Otherwise every step refuses with `runtime.session.root`
+  guidance and deletes nothing. Startup creates an absent default store as an
+  empty owner-only directory instead of waiting for the first durable turn.
+  Name a directory explicitly to adopt existing or legacy session data, or set
+  `false`.
+- **Model switching** still requires an explicit `runtime.session.root` path;
+  the default store does not enable it.
+- **Rollback:** older binaries must not run against a populated store or the
+  upgraded canonical history. Before upgrading, stop every writer and back up,
+  as one consistent snapshot, the canonical history directory (`history/`
+  beside `artifacts.dir`, `.mono-agent/history` by default) and the sessions
+  store (`.mono-agent/sessions` by default, or the configured path). Rolling
+  back means stopping the agent and restoring that snapshot. `root: false` is
+  not a rollback: it stops using the store but leaves its journals and the
+  upgraded history in place.
+- **Charges:** durable sessions do not add model calls by themselves. Manual and
+  compact-first wake compaction, now available to these agents, each make a
+  billed summary request when they run (see
+  [context compaction](/runtime/tools-and-guards/#context-compaction-pi-bridge-driven-configurable)).
+
+With the configured app's default history store, a `runtime.session.root` (default or explicit) persists sessions to JSONL and enables history-coordinated resume after restart. Before provider execution, the store publishes and fsyncs a separate owner-only dirty fence while holding cross-process logical/exact owner rows in the fixed 16-file claim registry. Physical shard collisions do not serialize unrelated provider turns or their cancellation publication; existing legacy per-conversation lock files are still honored in place. The fence does not replace, count as, or prune canonical history. A successful provider result is eligible for reuse only when it returns the exact epoch-derived id and the runtime affirmatively fsyncs both its JSONL file and parent directory. The history messages, clean provider epoch, and incremented transcript revision then publish in one atomic replacement before the fence is cleared.
 
 Stop **every older writer** before running the upgraded version against a
 history directory. Concurrent pre-upgrade binaries, including claim-aware
@@ -1313,7 +1374,7 @@ Each clean record also carries the durable provider transcript revision. A proce
 
 On every cold durable session reopen, the harness loads canonical history and passes it as structured leading runtime messages, with the current user message last; it does not duplicate those turns inside the system prompt. Pi appends the leading messages only when the requested durable epoch has no JSONL and must be created on miss. When the JSONL exists, Pi resumes it and skips the supplied leading history, so a true resume also sees each prior turn exactly once. Confirmed warm turns send only the current user message. Stateless/non-resumable turns and the one explicit resume-retry continue to replay history through the ordinary prompt path.
 
-When `runtime.session.root` is unset, sessions are in-memory only. A programmatic custom `historyStore` also stays process-local unless it both implements `beginProviderSessionTurn` and advertises `providerSessionRetirement: "fail-closed"`; the harness withholds the durable path because fencing alone cannot reclaim cold JSONL after rotation or retention. Advertise that capability only when the store can durably fence before the provider, serialize the conversation across processes, expose a monotonic provider transcript revision, atomically publish the next revision or rotate the epoch with history commit, and prove exact-id provider transcript retirement before making an epoch unreachable.
+When `runtime.session.root` is `false`, or per-message mode has no path, sessions are in-memory only. Programmatic hosts that build `MonoAgentConfig` objects directly do not receive the JSON default: an unset `root` there remains in-memory. A programmatic custom `historyStore` also stays process-local unless it both implements `beginProviderSessionTurn` and advertises `providerSessionRetirement: "fail-closed"`; the harness withholds the durable path because fencing alone cannot reclaim cold JSONL after rotation or retention. Advertise that capability only when the store can durably fence before the provider, serialize the conversation across processes, expose a monotonic provider transcript revision, atomically publish the next revision or rotate the epoch with history commit, and prove exact-id provider transcript retirement before making an epoch unreachable.
 
 Canonical context import is a separate optional v1 contract; `append` or
 `deliverVerbatim` does not imply it. A store may advertise import only when a
@@ -1338,7 +1399,7 @@ Warm process-local handles carry the canonical history version and are retired
 before the next Send when a reset/import advanced it.
 
 :::caution
-`mono-agent restart --clear-sessions` purges `runtime.session.root`, canonical message-history files, the separate canonical tool-history sidecar, and ACP session authorizations, so the agent neither resumes a provider transcript nor replays or searches an earlier chat turn — a fresh start. Previously issued ACP session ids are revoked. Output reports message-history files/bytes separately from tool-history calls/records/bytes, v3 continuity records/pins/retained text bytes/generations, and ACP authorization counts. Durable memory under `memory.path`, recorded run artifacts, and process-job records/output remain untouched. Any nonterminal process job is interrupted by restart independently of the flag. A missing store is a no-op.
+`mono-agent restart --clear-sessions` purges `runtime.session.root` (including the continuous-mode default store, subject to the adoption checks above), canonical message-history files, the separate canonical tool-history sidecar, and ACP session authorizations, so the agent neither resumes a provider transcript nor replays or searches an earlier chat turn — a fresh start. Previously issued ACP session ids are revoked. Output reports message-history files/bytes separately from tool-history calls/records/bytes, v3 continuity records/pins/retained text bytes/generations, and ACP authorization counts. Durable memory under `memory.path`, recorded run artifacts, and process-job records/output remain untouched. Any nonterminal process job is interrupted by restart independently of the flag. A missing store is a no-op.
 :::
 
 For retry behavior across *different* models (provider failover, not transport retries), see [Fallback & failover](/runtime/fallback/). Transport retries here follow provider SDK policy before a response starts within a single model. A failed started stream is not automatically repeated by that layer; router fallback moves to the next model under its separate rules.

@@ -5,7 +5,7 @@ import { launchdWorkerInfo } from "../../service/launchd/launchd-worker.js";
 import { refuseManagedRuntimeLaunch } from "../../service/managed-runtime/runtime-launch-refusal.js";
 import { ensureStartable } from "../../service/start-preflight.js";
 import { type PreflightResult } from "../../service/start-preflight.js";
-import { resolveAppSessionsRoot } from "../../composition/app-config.js";
+import { assertClearSessionsPreflight } from "../../composition/configured-sessions-root.js";
 import { WorkerActivityTracker } from "../../durable-state/worker-activity.js";
 import { publishWorkerActivity } from "../../durable-state/activity-snapshot.js";
 import { readLaunchdMaintenanceActivityStatus } from "../../service/launchd/launchd-maintenance-activity.js";
@@ -1017,13 +1017,15 @@ export async function runLaunchdLogMaintenanceCommandWithLifecycleLease(
  * Stopping first guarantees no conversation state is being written during deletion.
  * Durable memory and run artifacts live elsewhere and remain untouched.
  */
-async function runForceRestart(
+/** @internal Exported for stop-free preflight tests. */
+export async function runForceRestart(
   target: InstanceTarget,
   deps: BackgroundDeps,
   environment: Record<string, string | undefined>,
 ): Promise<number> {
-  // Reject renamed raw config before stopping the current worker.
-  await resolveAppSessionsRoot({ env: environment, cwd: target.cwd, configPath: target.configPath });
+  // Reject renamed raw config, and an ineligible default sessions root,
+  // before stopping the current worker.
+  await assertClearSessionsPreflight({ env: environment, cwd: target.cwd, configPath: target.configPath });
   return await forceRestartBackground(target, deps, async () => {
     const result = await purgeConversationState({ env: environment, cwd: target.cwd, configPath: target.configPath });
     process.stdout.write(formatConversationStatePurgeResult(result));

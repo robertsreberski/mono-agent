@@ -115,7 +115,7 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
     },
     "workspace": ".",
     "session": {
-      "root": ".mono-agent/sessions", // durable JSONL sessions; unset = in-memory
+      "root": ".mono-agent/sessions", // durable JSONL sessions; default in continuous mode, false = in-memory
       "mode": "continuous",                // warm provider session per conversation; per-message starts cold
       "idleTimeoutMs": 1800000,             // warm-session eviction only; durable history is separate
       "rollover": "none",                  // none|daily; daily appends a date bucket to conversation ids (console threads excluded)

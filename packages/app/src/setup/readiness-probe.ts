@@ -596,9 +596,10 @@ async function runSingleReadinessProbe(options: ReadinessProbeOptions): Promise<
     const config = structuredClone(options.plan.configJson) as Record<string, unknown>;
     config.tools = { allowedTools: [], disallowedTools: [] };
     const runtime = config.runtime as Record<string, unknown>;
-    config.runtime = { ...runtime, workspace: ".mono-agent/workspace" };
+    // The probe is ephemeral: opt out of the continuous-mode default durable
+    // sessions root rather than relying on an omitted session block.
+    config.runtime = { ...runtime, workspace: ".mono-agent/workspace", session: { root: false } };
     delete (config.runtime as Record<string, unknown>).fallbacks;
-    delete (config.runtime as Record<string, unknown>).session;
     delete config.memory;
     delete config.artifacts;
     delete config.traceability;

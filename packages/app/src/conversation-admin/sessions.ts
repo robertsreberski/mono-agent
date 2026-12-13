@@ -1,4 +1,5 @@
 import { assertSupportedSessionsRoot } from "./sessions-root.js";
+import { defaultSessionsRootPurgeCheck } from "../composition/configured-sessions-root.js";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants, type BigIntStats, type Dirent } from "node:fs";
 import { lstat, mkdir, open, opendir, readdir, realpath, rename, rm, stat, unlink } from "node:fs/promises";
@@ -190,6 +191,19 @@ export async function purgeConversationState(
     });
     await assertProcessJobsConfigSnapshotUnchanged(snapshot);
     assertPurgeRootsDisjoint(plan);
+    // The continuous-mode default root grants no authority over content the
+    // framework did not create. Bind its startup-equivalent eligibility rule to
+    // this frozen snapshot and re-evaluate it at every validation boundary and
+    // immediately before the root is renamed into quarantine.
+    // An existing default root requires a config the runtime loads; an absent
+    // one is still checked for overlaps under a loadable config (plan
+    // attestation refuses a root that appears later).
+    const defaultRootCheck = plan.roots.sessionsImplicit === true && plan.sessions !== undefined
+      ? defaultSessionsRootPurgeCheck(snapshot.json, frozenInput.cwd, plan.sessions.target !== undefined) : undefined;
+    const assertDefaultRootEligible = async (): Promise<void> => {
+      if (defaultRootCheck !== undefined && plan.sessions !== undefined) await defaultRootCheck(plan.sessions.path);
+    };
+    await assertDefaultRootEligible();
     assertRegistryPathDisjoint(clearSessionsRegistryRoot(frozenInput.cwd), plan, processJobs.stateDir);
     await assertRegistryDisjoint(protection.registry, plan, processJobs.stateDir);
     const purgeEntries = conversationStatePurgePlanEntries(plan);
@@ -210,6 +224,7 @@ export async function purgeConversationState(
       assertProcessJobsConfigSnapshotUnchanged(snapshot),
       assertConversationStatePurgePlanUnchanged(plan),
     ]);
+    await assertDefaultRootEligible();
     const [sessions, history, acpSessions, subagents] = await Promise.all([
       inspectSessionsRoot(plan.sessions),
       inspectConversationHistoryRoot(plan.history),
@@ -220,6 +235,7 @@ export async function purgeConversationState(
       assertProcessJobsConfigSnapshotUnchanged(snapshot),
       assertConversationStatePurgePlanUnchanged(plan),
     ]);
+    await assertDefaultRootEligible();
     await securelyRemovePurgeRoots(
       purgeEntries.filter((root) => root.target !== undefined),
       protection.registry,
@@ -235,6 +251,9 @@ export async function purgeConversationState(
           assertConversationStatePurgePlanUnchanged(plan),
         ]);
       },
+      // Directory identity alone cannot see late contents: recheck eligibility
+      // after the manifest is published and immediately before each rename.
+      async (root) => { if (root.kind === "Sessions") await assertDefaultRootEligible(); },
     );
     return { sessions, history, acpSessions, subagents };
   });
@@ -433,16 +452,21 @@ async function securelyRemovePurgeRoots(
   registry: AttestedPrivateDirectory,
   options: PurgeConversationStateOptions,
   beforeFirstRename?: () => Promise<void>,
+  beforeEachRename?: (root: ResolvedConversationStatePurgeRoot) => Promise<void>,
 ): Promise<void> {
   if (roots.length === 0) return;
   await Promise.all(roots.map(assertConversationStatePurgeRootUnchanged));
   const quarantined: QuarantinedPurgeRoot[] = [];
   for (const [index, root] of roots.entries()) {
     await assertConversationStatePurgeRootUnchanged(root);
+    const beforeRename = async (): Promise<void> => {
+      if (index === 0) await beforeFirstRename?.();
+      await beforeEachRename?.(root);
+    };
     const value = await quarantinePurgeRoot(
       root,
       registry,
-      index === 0 ? beforeFirstRename : undefined,
+      beforeRename,
       options.hooks?.afterManifestPublished,
     );
     quarantined.push(value);
