@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Let `Agent` and `AgentManage` subagents see their real budget. The child's
+  turn envelope now shows, as of its start, the turn deadline and time left,
+  whether the turn timeout or the job's runtime set it, `maxTurns`, the
+  detached job deadline and the persistent instance turn. The max-turns
+  wrap-up shows its three turns on the original clock. Long Pi-native runs
+  also get a short as-of fact with a tool result at half, a quarter and a
+  tenth left, and before the last turn. Only the model sees it; recorded tool
+  output, events and session history are unchanged. Children of the default
+  library runner get one start snapshot. Limits and enforcement are unchanged.
+
 - Change computer use (`tools.computerUse`) to show the model two compact
   tools instead of every driver tool: `mcp__computer-use__describe` returns
   the input schemas of named driver tools and `mcp__computer-use__call` runs

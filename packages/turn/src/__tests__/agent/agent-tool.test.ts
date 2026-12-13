@@ -1934,3 +1934,84 @@ describe("Agent tool max-turns wrap-up", () => {
     expect(result.details.subagent.wrapUp).toMatchObject({ status: "ok" });
   });
 });
+
+describe("child turn budget for the model", () => {
+  const instances = (begin: (id: any) => Promise<any> = async (id) => ({ id, turns: 2, activeTurn: { token: "turn" }, sessionId: "session", sessionsRoot: "/tmp/sessions" })) => ({
+    create: async (spec: any) => ({ id: "inst-1", turns: 0, status: "idle", sessionId: "session", sessionsRoot: "/tmp/sessions", ...spec }),
+    reserve: async (id: any) => ({ id, turns: 2, activeTurn: { token: "turn" }, sessionId: "session", sessionsRoot: "/tmp/sessions" }),
+    begin, get: async (id: any) => ({ id, turns: 3, status: "idle" }), finish: async (id: any) => ({ id, turns: 3, status: "idle" }), releaseReservation: async () => {},
+  });
+  /** Run one detached child against a job deadline `jobMs` from start, returning its run request. */
+  async function detachedRequest(jobMs: number, timeoutMs: number, begin?: (id: any) => Promise<any>) {
+    const run = vi.fn(async (_request: any) => ({ text: "done", events: [] }));
+    const background = { startInternal: async (options: any) => {
+      await options.run(new AbortController().signal, () => {}, () => {}, { deadlineAt: 1_000_000 + jobMs });
+      return { jobId: "job", state: "succeeded", startedAt: new Date().toISOString() };
+    } };
+    const tool = createAgentTool(subagentOptions({ run, timeoutMs, instances: instances(begin), backgroundSubagentController: background }));
+    const pending = tool.execute("call", { persist: true, background: true, prompt: "work" });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pending;
+    return run.mock.calls[0]![0];
+  }
+
+  it("gives a foreground child its own timer deadline and phase", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(1_000_000);
+    try {
+      const run = vi.fn(async (_request: any) => ({ text: "done", events: [] }));
+      await createAgentTool(subagentOptions({ run, timeoutMs: 300_000 })).execute("call", { prompt: "work" });
+      const request = run.mock.calls[0]![0];
+      expect(request.deadlineAt).toBe(1_300_000);
+      expect(request.turnBudget).toEqual({ deadlineAt: 1_300_000, limitedBy: "turn_timeout", phase: "main" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("names the job as the limit when it clamps the child, keeping the command source on the job deadline", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(1_000_000);
+    try {
+      const request = await detachedRequest(60_000, 3_600_000);
+      expect(request).toMatchObject({ detached: true, deadlineAt: 1_060_000 });
+      // 10% of the remaining job is reserved for settlement.
+      expect(request.turnBudget).toEqual({ deadlineAt: 1_054_000, limitedBy: "job_runtime", jobDeadlineAt: 1_060_000,
+        instanceTurn: { number: 3 }, phase: "main" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("names the turn timeout when a profile is shorter than the job", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(1_000_000);
+    try {
+      const request = await detachedRequest(3_600_000, 30_000);
+      expect(request.turnBudget).toMatchObject({ deadlineAt: 1_030_000, limitedBy: "turn_timeout", jobDeadlineAt: 4_600_000 });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("measures the child deadline after slow admission", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(1_000_000);
+    try {
+      const request = await detachedRequest(60_000, 3_600_000, async (id) => {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        return { id, turns: 0, activeTurn: { token: "turn" }, sessionId: "session", sessionsRoot: "/tmp/sessions" };
+      });
+      // 58 s of job left after begin, less its 5.8 s settlement reserve.
+      expect(request.turnBudget).toMatchObject({ deadlineAt: 1_054_200, limitedBy: "job_runtime", jobDeadlineAt: 1_060_000, instanceTurn: { number: 1 } });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("keeps the original deadline for a three-turn wrap-up", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(1_000_000);
+    try {
+      const run = vi.fn(async (request: any) => {
+        if (request.turnBudget.phase === "wrap_up") return { text: "checkpoint", numTurns: 1, events: [] };
+        await new Promise((resolve) => setTimeout(resolve, 120_000));
+        return { text: null, error: "max turns reached", failureKind: "usage_limit", numTurns: 40,
+          diagnostics: { max_turns_hit: true, max_turns: 40, turn_count: 40 }, events: [] };
+      });
+      const pending = createAgentTool(subagentOptions({ run, timeoutMs: 300_000, maxTurns: 40 })).execute("call", { prompt: "work" });
+      await vi.advanceTimersByTimeAsync(120_000);
+      await pending;
+      const [main, wrap] = run.mock.calls.map(([request]) => request);
+      expect(main).toMatchObject({ maxTurns: 40, deadlineAt: 1_300_000, turnBudget: { deadlineAt: 1_300_000, phase: "main" } });
+      expect(wrap).toMatchObject({ maxTurns: 3, deadlineAt: 1_300_000, turnBudget: { deadlineAt: 1_300_000, limitedBy: "turn_timeout", phase: "wrap_up" } });
+    } finally { vi.useRealTimers(); }
+  });
+});

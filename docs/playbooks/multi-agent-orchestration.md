@@ -132,6 +132,12 @@ foreground or `background:true`, without ack. Unknown/lost or still-owned turns
 remain fenced. Child-owned background commands remain unsupported; interactive
 parent turns and NodeRepl keep their existing 120-second caps.
 
+Children see their own effective deadline, remaining time, turn allowance and
+command ceiling in their turn envelope. On long Pi-native runs, sparse as-of
+refreshes ride on tool results in the model's requests only. Ask them to pace the work and leave a
+checkpoint before the deadline. See
+[budget visibility](/runtime/tools-and-guards/).
+
 
 ## Tolerate provider outages in native children
 

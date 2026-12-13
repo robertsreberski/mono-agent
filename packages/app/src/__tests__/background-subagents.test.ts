@@ -3263,6 +3263,18 @@ it("propagates job deadlines for detached children and timer deadlines for foreg
   expect(run.mock.calls[3]![0]).not.toHaveProperty("detached");
   expect(run.mock.calls[3]![0].deadlineAt).toBeGreaterThanOrEqual(beforeAgent + 1_800_000);
   expect(run.mock.calls[3]![0].deadlineAt).toBeLessThanOrEqual(afterAgent + 1_800_000);
+  // The model-facing budget names the binding limit separately from the command
+  // source. Exact settlement arithmetic is covered on a fake clock in turn's
+  // agent-tool tests; real timers only bound the clamped child deadline.
+  for (const [index, job] of [firstJob, secondJob].entries()) {
+    const jobDeadlineAt = Date.parse(job.runtimeDeadlineAt!);
+    const budget = run.mock.calls[index]![0].turnBudget;
+    expect(budget).toMatchObject({ limitedBy: "job_runtime", jobDeadlineAt, instanceTurn: { number: index + 1 }, phase: "main" });
+    expect(budget.deadlineAt).toBeLessThan(jobDeadlineAt);
+    expect(budget.deadlineAt).toBeGreaterThan(jobDeadlineAt - 900_000);
+  }
+  expect(run.mock.calls[2]![0].turnBudget).toEqual({ deadlineAt: run.mock.calls[2]![0].deadlineAt, limitedBy: "turn_timeout", instanceTurn: { number: 3 }, phase: "main" });
+  expect(run.mock.calls[3]![0].turnBudget).toEqual({ deadlineAt: run.mock.calls[3]![0].deadlineAt, limitedBy: "turn_timeout", phase: "main" });
 });
 
 it.each([

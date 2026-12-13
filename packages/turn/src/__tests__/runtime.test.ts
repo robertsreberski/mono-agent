@@ -505,6 +505,30 @@ describe("createRuntime subagent seam", () => {
     expect(childOptions.liveInput).toBeUndefined();
   });
 
+  it("gives a default-runner child one factual start snapshot of its budget", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(Date.UTC(2030, 0, 1, 9, 0, 0));
+    try {
+      executeMock.mockResolvedValue({ text: "ok", events: [] });
+      const runtime = createRuntime();
+      await runtime.run("parent", { model, subagents });
+      const childRun = executeMock.mock.calls[0]![1].subagents.run;
+      executeMock.mockClear();
+      const turnBudget = { deadlineAt: Date.now() + 600_000, limitedBy: "turn_timeout", phase: "main" };
+      await childRun({ systemPrompt: "s", prompt: "Review the fictional draft", definition: { name: "researcher" }, model,
+        maxTurns: 3, depth: 1, turnBudget, abortSignal: new AbortController().signal, onEvent: () => {} });
+      const childOptions = executeMock.mock.calls[0]![1];
+      expect(childOptions.turnBudget).toEqual(turnBudget);
+      expect(childOptions.messages).toEqual([{ role: "user", content: "[Host budget as of 2030-01-01T09:00:00.000Z: 10m 0s of turn time left "
+        + "(deadline 2030-01-01T09:10:00.000Z, set by the turn timeout); at most 3 model responses; tools called in the last one run without "
+        + "their results returning.]\n\nReview the fictional draft" }]);
+      // An unrepresentable deadline adds only the valid turn fact, never a throw.
+      executeMock.mockClear();
+      await childRun({ systemPrompt: "s", prompt: "p", definition: { name: "researcher" }, model, maxTurns: 3, depth: 1,
+        turnBudget: { deadlineAt: 9e15, limitedBy: "turn_timeout" }, abortSignal: new AbortController().signal, onEvent: () => {} });
+      expect(executeMock.mock.calls[0]![1].messages[0].content).toMatch(/^\[Host budget as of [^\]]*: at most 3 model responses;[^\]]*\]\n\np$/u);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("gives a child its own WebSearch budget while inheriting web configuration", async () => {
     executeMock.mockResolvedValue({ text: "ok", events: [] });
     const runtime = createRuntime();

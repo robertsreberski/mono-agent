@@ -23,6 +23,7 @@ import { createHarnessAdapter } from "./driver-adapter.js";
 import { requestRetryPolicy } from "./request-retry.js";
 import { appendStructuredOutputInstruction } from "./structured-output.js";
 import { createStreamSubscriber } from "./events.js";
+import { acceptsBudgetNote, createBudgetNotes } from "../../runtime/turn-budget.js";
 
 /** Bound the observation, not the tool layer that executes the turn. */
 export const observedToolNames = (tools: readonly { readonly name: unknown }[]): string[] =>
@@ -397,6 +398,8 @@ export async function buildTurnHarness(runState: PiRunState, {
     promptCacheDiagnostics: options.promptCacheDiagnostics,
     cacheRetention: options.cacheRetention,
     onEvent: options.onEvent,
+    // Request-only budget notes (see activateTurnHarness); never journaled.
+    ...(options.turnBudget === undefined ? {} : { toolResultRequestNote: (entryId: string) => runState.toolResultNotes?.get(entryId) }),
   });
   // MCP `CallToolResult.isError` is a successful protocol response, so pi's
   // execute() promise resolves. The bridge records that bit in result details;
@@ -467,6 +470,21 @@ export function activateTurnHarness(runState: PiRunState, {
     // this boundary still forbids another attempt.
     harness.on("before_tool", () => { runState.dispatchProgress.toolAdmitted = true; });
     runState.dispatchProgress.armed = true;
+  }
+  // Delegated turns only: a sparse as-of budget fact for the first tool result
+  // placed after a new threshold. Seeded history was appended before this
+  // subscription, so only this run's results can be noted. The note is kept
+  // per journal entry and projected into every later request of this run,
+  // so earlier request bytes stay stable; canonical results never carry it.
+  const budgetNote = createBudgetNotes(options.turnBudget, { maxTurns: options.maxTurns, startedAt: Date.now() });
+  if (budgetNote) {
+    const notes = runState.toolResultNotes = new Map<string, string>();
+    harness.subscribe((event: { type?: string; entryId?: unknown; message?: { role?: string; toolName?: unknown; content?: unknown } }) => {
+      if (event.type !== "message_end" || event.message?.role !== "toolResult" || typeof event.entryId !== "string") return;
+      if (notes.has(event.entryId) || !acceptsBudgetNote(event.message.toolName, event.message.content)) return;
+      const note = budgetNote(Date.now(), runState.turnCount);
+      if (note !== null) notes.set(event.entryId, note);
+    });
   }
   harness.subscribe(createStreamSubscriber(runState, {
     onEvent,

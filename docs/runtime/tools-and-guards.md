@@ -139,7 +139,7 @@ Overlapping children share the workspace, so give parallel children disjoint fil
 ownership rather than allowing competing writes to the same paths. `maxPerTurn` (default 20) bounds the total per parent turn and is the real
 runaway guard, since a delegation loop can spend budget serially without ever
 hitting the concurrency cap. Each subagent gets `maxTurns` (default 100) and
-`timeoutMs` (default 5 minutes), and its timeout starts only once it actually
+`timeoutMs` (default four hours), and its timeout starts only once it actually
 begins, not while queued.
 
 All children get a foreground Bash/Exec `timeout_ms` ceiling bounded by
@@ -151,6 +151,26 @@ for short turns, at most 15 seconds). Tool descriptions and the child envelope
 show the effective ceiling; the child timer and parent abort can stop commands
 sooner, as can the detached job deadline. Interactive parent turns and NodeRepl
 keep their 120-second caps. Child-owned background commands remain unsupported.
+
+**Budget visibility.** Every child sees its effective budget in its turn
+envelope, measured when its run starts (after queueing and setup): `asOf`, the
+turn deadline and remaining milliseconds, and whether the configured turn
+timeout or the owning job's remaining runtime set it (`turnLimitedBy`). It also
+sees `maxTurns`, and for a detached child the job's hard deadline. A persistent
+child also sees its instance turn number against `subagents.instances.maxTurns`.
+The command ceiling stays in its own `command` field. The max-turns wrap-up
+shows `phase: "wrap_up"` with three turns and the time left on the original
+clock. On the Pi-native runtime, long runs also get sparse refreshes. A short,
+timestamped fact is attached to the first tool result placed after half, a
+quarter or a tenth of the run's clock or turns remain, or before the last turn.
+The fact exists only in the provider request. Recorded tool output, runtime
+events, the console, the session journal and the parent keep the tool's own
+result. Within the run, every later request repeats the same bytes. The note is
+dropped after compaction and is never carried into the child's next turn. Notes
+add no request or steering, and leave the cached system and tool prefix alone.
+They are informational; timers, job deadlines and `maxTurns` enforce the limits
+as before. Children started by the runtime's default runner (library use without
+an app host) get the same facts as one short snapshot ahead of their prompt.
 
 **Provider outages.** `subagents.providerRetryBudgetMs` (integer 0–180000 ms,
 default 120000) gives each child assistant request a shared pre-/post-generation

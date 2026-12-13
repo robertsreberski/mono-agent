@@ -137,6 +137,38 @@ describe("pi-native mid-run compaction (real harness)", () => {
     }
   }, 30_000);
 
+  it("keeps request-only budget notes out of the compaction summary", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-midrun-"));
+    writeFileSync(join(root, "notes.txt"), "notes\n");
+    try {
+      const setup = fauxSetup();
+      const summaryPrompts: Context[] = [];
+      const requests: Context[] = [];
+      setup.faux.setResponses([
+        fauxAssistantMessage([fauxText(BULK), fauxToolCall("Read", { file_path: "notes.txt" }, { id: "call-1" })]),
+        fauxAssistantMessage([fauxText(BULK), fauxToolCall("Read", { file_path: "notes.txt" }, { id: "call-2" })]),
+        (context) => { summaryPrompts.push(structuredClone(context)); return fauxAssistantMessage([fauxText("## Goal\nSummarized earlier rounds.")]); },
+        (context) => { requests.push(structuredClone(context)); return fauxAssistantMessage([fauxText("done")]); },
+      ]);
+      const result = await generateEngineTurnResponse("system", runOptions(setup, {
+        cwd: root, allowedTools: ["Read"], maxTurns: 3,
+        messages: [{ role: "user", content: "read the notes twice" }],
+        turnBudget: { deadlineAt: Date.now() + 3_600_000, limitedBy: "turn_timeout" },
+      }));
+      expect(result).toMatchObject({ error: null, text: "done" });
+      expect(summaryPrompts).toHaveLength(1);
+      expect(JSON.stringify(summaryPrompts)).not.toMatch(/Host budget note/u);
+      // The noted result now lives in the checkpoint's retained tail, which is
+      // not a current journal entry: the note is dropped, never copied forward.
+      expect(requests).toHaveLength(1);
+      expect(JSON.stringify(requests)).not.toMatch(/Host budget note/u);
+      expect(JSON.stringify(requests)).toContain("call-2");
+      expect(JSON.stringify(result.events)).not.toMatch(/Host budget note/u);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it("does not compact when the run stays below the trigger", async () => {
     const setup = fauxSetup();
     setup.faux.setResponses([

@@ -532,6 +532,14 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         if (signal?.aborted) { timedOut ||= detached && signal.reason?.name === "TimeoutError"; controller.abort(signal.reason); if (detached) requestDeadline(); }
         else signal?.addEventListener("abort", onParentAbort, { once: true });
         const childDeadlineAt = Date.now() + timeoutMs;
+        // What the child is told about its own clock. Command enforcement keeps
+        // reading `deadlineAt` (the job deadline when detached) unchanged.
+        const childBudget = {
+          deadlineAt: childDeadlineAt,
+          limitedBy: timeoutMs < configuredTimeoutMs ? "job_runtime" as const : "turn_timeout" as const,
+          ...(detached && execution && Number.isFinite(execution.deadlineAt) ? { jobDeadlineAt: execution.deadlineAt } : {}),
+          ...(instance && Number.isSafeInteger(instance.turns) ? { instanceTurn: { number: instance.turns + 1 } } : {}),
+        };
         const timer = setTimeout(() => {
           childTimeoutFired = !signal?.aborted;
           timedOut = true;
@@ -590,14 +598,16 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
          * its spend, tool calls and detached-job accounting behave exactly
          * like the main turn's.
          */
-        const invokeChildRun = (childPrompt: any, childMaxTurns: any, steerable = true) => subagents!.run!({
+        const invokeChildRun = (childPrompt: any, childMaxTurns: any, phase: "main" | "wrap_up" = "main") => subagents!.run!({
           ...(detached ? (execution ? { detached: true, deadlineAt: execution.deadlineAt } : {}) : { deadlineAt: childDeadlineAt }),
+          // The wrap-up reuses the original deadline: it never extends the clock.
+          turnBudget: { ...childBudget, phase },
           ...(instance?.activeTurn?.token ? { turnToken: instance.activeTurn.token } : {}),
           ...(execution?.managed ? { ownedForegroundProcesses: execution.managed.ownedForegroundProcesses,
             // Opaque host mailbox for parent steering; the host decides whether
             // this route can consume it at all. The wrap-up continuation is not
             // steerable, so it is never handed the mailbox at all.
-            ...(steerable && execution.managed.liveInput ? { liveInput: execution.managed.liveInput } : {}) } : {}),
+            ...(phase === "main" && execution.managed.liveInput ? { liveInput: execution.managed.liveInput } : {}) } : {}),
           ...(instance ? { instance: { id: instance.id, sessionId: instance.sessionId, sessionsRoot: instance.sessionsRoot } } : {}),
           systemPrompt: instance?.systemPrompt ?? profile.systemPrompt,
           prompt: childPrompt,
@@ -654,7 +664,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
               persistent: instance !== undefined,
             });
             collector.nextRun();
-            const wrapResult = await invokeChildRun(prompt, WRAP_UP_MAX_TURNS, false);
+            const wrapResult = await invokeChildRun(prompt, WRAP_UP_MAX_TURNS, "wrap_up");
             collector.endPhase(wrapResult);
             return attachWrapUpSignals(toWrapUpRecord(wrapResult, { turnsUsed, turnsAllowed: maxTurns }), first, wrapResult);
           } catch (error: any) {
