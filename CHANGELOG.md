@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix the max-turns wrap-up of `Agent` and `AgentManage` subagents asking
+  every child to commit and write a report. The single bounded continuation
+  now asks for a short checkpoint of what was done, verified and left, makes
+  no edits, commits, writes or messages by default, and takes only a handoff
+  step the original assignment explicitly required, within its constraints.
+
 - Fix mono-agent for Chrome restoring a viewport size the agent had already
   cleared with `Emulation.clearDeviceMetricsOverride` (or replaced or cleared
   with the deprecated `Page.*DeviceMetricsOverride` commands) when it

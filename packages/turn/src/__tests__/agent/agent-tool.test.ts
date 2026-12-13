@@ -1371,6 +1371,28 @@ describe("Agent tool max-turns wrap-up", () => {
     };
   }
 
+  /**
+   * The wrap-up is a task-neutral checkpoint: no development workflow, no
+   * default side effect, and tools or paths are never read as permission.
+   */
+  function expectCheckpointOnly(prompt: string) {
+    expect(prompt).toContain("MAX-TURNS CHECKPOINT");
+    expect(prompt).toContain("Make no changes by default");
+    expect(prompt).toContain("are not permission");
+    expect(prompt).toContain("explicitly requires a handoff step");
+    expect(prompt).toContain("within its original constraints");
+    expect(prompt).toContain("If you cannot see that an action is authorized, do not take it");
+    expect(prompt).toContain("what was and was not verified");
+    expect(prompt).toContain("do not claim the task is complete");
+    expect(prompt).not.toMatch(/git (status|diff)|Commit work|report file|Worktree:/iu);
+    // Outside the carried request, the only mention of committing is the
+    // default prohibition.
+    const request = /Request for the stopped turn:\n([\s\S]*?)\n\nMost recent tool calls/u.exec(prompt)?.[1] ?? "";
+    const commitLines = prompt.replace(request, "").split("\n").filter((line) => /commit/iu.test(line));
+    expect(commitLines).toHaveLength(1);
+    expect(commitLines[0]).toMatch(/^- Make no changes by default: no edits, commits/u);
+  }
+
   /** A run stub answering the main turn with `first` and the wrap-up with `second`. */
   function scripted(first: any, second: any) {
     const calls = [];
@@ -1388,7 +1410,7 @@ describe("Agent tool max-turns wrap-up", () => {
         request.onEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: false }] } });
         return maxTurnsResult();
       },
-      async () => ({ text: "wrap-up: committed abc123; report at RESULT.md; remaining: docs", numTurns: 2, events: [] }),
+      async () => ({ text: "checkpoint: read a.ts; nothing changed; remaining: summary", numTurns: 2, events: [] }),
     );
     const tool = createAgentTool(subagentOptions({ run }));
     const result = await tool.execute("c1", { prompt: "do the thing" });
@@ -1397,14 +1419,15 @@ describe("Agent tool max-turns wrap-up", () => {
     const wrapRequest = (run as any).mock.calls[1][0];
     expect(wrapRequest.maxTurns).toBe(3);
     expect(wrapRequest.prompt).toContain("do the thing");
-    expect(wrapRequest.prompt).toContain("Do not start or continue new work");
+    expect(wrapRequest.prompt).toContain("Do not start, continue or finish the task");
     expect(wrapRequest.prompt).toContain("fresh session");
     expect(wrapRequest.prompt).toContain("Read");
+    expectCheckpointOnly(wrapRequest.prompt);
     expect(wrapRequest).toMatchObject({ callId: "c1", callIndex: 1, depth: 1 });
     const text = result.content[0].text;
     expect(text).toContain("· failed ·");
     expect(text).toContain(`usage_limit: ${MAX_TURNS_ERROR}`);
-    expect(text).toContain("wrap-up: committed abc123");
+    expect(text).toContain("checkpoint: read a.ts; nothing changed");
     expect(text).toMatch(/wrap-up: max-turns budget exhausted \(100 of 100 turns\); wrap-up ok/u);
     expect(result.details.subagent.status).toBe("failed");
     expect(result.details.subagent.wrapUp).toMatchObject({
@@ -1828,7 +1851,7 @@ describe("Agent tool max-turns wrap-up", () => {
     expect(subagentUsageForRun(options, "detached-parent")).toEqual({ costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
   });
 
-  it("reuses the persistent instance for the wrap-up and names the report file", async () => {
+  it("reuses the persistent instance for the wrap-up without reading its report target as permission", async () => {
     const finished: any[] = [];
     const instances = {
       create: async (spec: any) => ({ id: "inst-1", turns: 0, status: "idle", sessionId: "sess-1", sessionsRoot: "/tmp/sess", ...spec }),
@@ -1840,7 +1863,7 @@ describe("Agent tool max-turns wrap-up", () => {
     };
     const run = scripted(
       async () => maxTurnsResult(),
-      async () => ({ text: "wrap-up: committed; report at RESULT.md", numTurns: 1, events: [] }),
+      async () => ({ text: "checkpoint: half migrated, unsaved; remaining: rest", numTurns: 1, events: [] }),
     );
     const tool = createAgentTool(subagentOptions({ run, instances }));
     const result = await tool.execute("c1", {
@@ -1852,13 +1875,62 @@ describe("Agent tool max-turns wrap-up", () => {
     expect(run).toHaveBeenCalledTimes(2);
     expect((run as any).mock.calls[0][0].instance).toMatchObject({ id: "inst-1", sessionId: "sess-1" });
     expect((run as any).mock.calls[1][0].instance).toMatchObject({ id: "inst-1", sessionId: "sess-1" });
-    expect((run as any).mock.calls[1][0].prompt).toContain("same persistent instance");
-    expect((run as any).mock.calls[1][0].prompt).toContain("RESULT.md");
+    const wrapPrompt = (run as any).mock.calls[1][0].prompt;
+    expect(wrapPrompt).toContain("same persistent instance");
+    expect(wrapPrompt).toContain("earlier turns, and the assignment and constraints they carry, still apply");
+    expect(wrapPrompt).not.toContain("fresh session");
+    // The observation-only verification target never becomes a write instruction.
+    expect(wrapPrompt).not.toContain("RESULT.md");
+    expectCheckpointOnly(wrapPrompt);
     // One instance turn spans both provider runs: the turn is finished once.
     expect(finished).toHaveLength(1);
     expect(finished[0].status).toBe("failed");
     expect(result.details.subagent.instance).toMatchObject({ id: "inst-1" });
     expect(result.details.subagent.wrapUp).toMatchObject({ status: "ok" });
-    expect(result.content[0].text).toContain("wrap-up: committed; report at RESULT.md");
+    expect(result.content[0].text).toContain("checkpoint: half migrated, unsaved");
+  });
+
+  it.each([
+    {
+      shape: "a write-capable child told not to commit",
+      tools: ["Read", "Edit", "Write", "Bash"],
+      prompt: "Draft the release notes in notes.md. Do not commit, push or open a PR.",
+    },
+    {
+      shape: "a read-only, non-coding child",
+      tools: undefined,
+      prompt: "Compare three reading lists and recommend one. Read only.",
+    },
+    {
+      shape: "a child whose assignment authorizes a handoff",
+      tools: ["Read", "Write"],
+      prompt: "Outline the essay. If you are stopped early, save your outline so far to outline.md.",
+    },
+  ])("gives $shape the same checkpoint, carrying its own constraints", async ({ tools, prompt }) => {
+    const run = scripted(
+      async (request: any) => {
+        request.onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/w/source.md" } }] } });
+        request.onEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: false }] } });
+        return maxTurnsResult();
+      },
+      async () => ({ text: "checkpoint: partial; unverified", numTurns: 1, events: [] }),
+    );
+    const tool = createAgentTool(subagentOptions({ run, inline: { allowedTools: ["Read", "Edit", "Write", "Bash", "Glob", "Grep", "WebFetch", "WebSearch"] } }), { cwd: "/w" });
+    const result = await tool.execute("c1", { prompt, ...(tools === undefined ? {} : { name: "careful-helper", systemPrompt: "You are a careful helper.", tools }) });
+
+    expect(run).toHaveBeenCalledTimes(2);
+    const first = (run as any).mock.calls[0][0];
+    const wrap = (run as any).mock.calls[1][0];
+    // Same route, same tools: the checkpoint neither widens nor narrows them.
+    expect(wrap.definition).toEqual(first.definition);
+    expect(wrap.maxTurns).toBe(3);
+    expect(wrap.liveInput).toBeUndefined();
+    if (tools !== undefined) expect(wrap.definition.allowedTools).toEqual(expect.arrayContaining(tools));
+    // The original request, with its own limits or handoff, rides along verbatim.
+    expect(wrap.prompt).toContain(`Request for the stopped turn:\n${prompt}\n`);
+    expect(wrap.prompt).toContain("Working directory: /w");
+    expect(wrap.prompt).toContain("fresh session");
+    expectCheckpointOnly(wrap.prompt);
+    expect(result.details.subagent.wrapUp).toMatchObject({ status: "ok" });
   });
 });

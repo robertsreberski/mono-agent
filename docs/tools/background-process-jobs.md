@@ -935,7 +935,7 @@ have steered did not survive either. A steer that arrives after the turn settles
 is refused, never silently queued for a later turn.
 
 Steering reaches the main run only. When a child exhausts `maxTurns`, the
-mailbox closes before the commit-and-report wrap-up continuation and is not
+mailbox closes before the checkpoint-only wrap-up continuation and is not
 handed to it at all, so a late steer reads `not_applied` (`inactive`) instead of
 being injected into that wrap-up.
 
