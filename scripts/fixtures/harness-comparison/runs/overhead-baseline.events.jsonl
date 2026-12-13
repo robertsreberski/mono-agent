@@ -1,0 +1,2 @@
+{"type":"prompt_cache_diagnostic","phase":"assistant","toolDefinitionCount":8}
+{"type":"tool_timing","tool_use_id":"call-19","name":"Read","is_error":false,"tool_lifecycle":{"state":"success"}}

@@ -1,0 +1,21 @@
+{
+  "runId": "fixture-recovery-candidate",
+  "status": "succeeded",
+  "durationMs": 26000,
+  "eventCount": 2,
+  "model": "fixture:model-a",
+  "effort": "medium",
+  "usage": {
+    "input_tokens": 1200,
+    "cache_read_tokens": 8000,
+    "cache_write_tokens": 900,
+    "output_tokens": 400,
+    "cost_usd": 0.05
+  },
+  "capabilitiesUsed": {
+    "subagent_invoked": false
+  },
+  "diagnostics": {
+    "context_tool_schema_tokens": 2400
+  }
+}

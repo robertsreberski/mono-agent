@@ -1,0 +1,6 @@
+{"type":"tool_timing","tool_use_id":"call-6","name":"Read","is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-7","name":"Read","is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-8","name":"Edit","is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-9","name":"Edit","is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-10","name":"Bash","is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-11","name":"Read","is_error":false,"tool_lifecycle":{"state":"success"}}

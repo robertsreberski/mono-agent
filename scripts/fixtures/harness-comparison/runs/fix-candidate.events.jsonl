@@ -1,0 +1,3 @@
+{"type":"tool_timing","tool_use_id":"call-12","name":"Agent","is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-13","name":"Agent","is_error":false,"code":"background_started","tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-14","name":"Read","is_error":false,"tool_lifecycle":{"state":"success"}}

@@ -47,6 +47,7 @@ Guided init searches every bundled model for the Pi catalog — Anthropic, GitHu
 - [Local providers](/runtime/local-providers/) — wire Ollama, LM Studio, or any OpenAI-compatible endpoint for `<provider>:<model>` references, plus engine-turn transport tuning and Pi credential resolution.
 - [Sessions & concurrency](/runtime/sessions-concurrency/) — continuous provider sessions with idle eviction (`runtime.session`) and per-channel admission/execution bounds (`concurrency.maxConcurrentRuns`, `concurrency.maxPendingRuns`).
 - [Conversation-continuity benchmark](/runtime/continuity-benchmark/) — fictional long conversations replayed through the production harness to measure what survives native resume, cold model-change rebuild and proactive compaction.
+- [Harness change comparison](/runtime/harness-comparison/) — an offline, paired recipe for comparing harness changes from existing run records, covering outcomes, delegation, recovery, duration, cost and tool overhead.
 - [Built-in tools & auto-guards](/runtime/tools-and-guards/) — the managed Read/Write/Edit/Glob/Grep/Exec/Bash/NodeRepl/WebFetch/WebSearch tools and the automatic guards (loss-aware process execution, tool-output truncation, web retry, cost tracking, context compaction).
 
 ## Local providers in one block

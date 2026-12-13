@@ -1,0 +1,82 @@
+{
+  "schema": "mono-agent.harness-comparison.v1",
+  "arms": {
+    "baseline": "discretionary-delegation",
+    "candidate": "prescribed-delegation"
+  },
+  "trials": [
+    {
+      "case": "lookup-answer",
+      "arm": "baseline",
+      "runs": [
+        "runs/lookup-baseline.summary.json"
+      ],
+      "verdict": "pass"
+    },
+    {
+      "case": "lookup-answer",
+      "arm": "candidate",
+      "runs": [
+        "runs/lookup-candidate.summary.json"
+      ],
+      "verdict": "pass"
+    },
+    {
+      "case": "multi-file-fix",
+      "arm": "baseline",
+      "runs": [
+        "runs/fix-baseline.summary.json"
+      ],
+      "verdict": "fail"
+    },
+    {
+      "case": "multi-file-fix",
+      "arm": "candidate",
+      "runs": [
+        "runs/fix-candidate.summary.json"
+      ],
+      "verdict": "pass"
+    },
+    {
+      "case": "tool-error-recovery",
+      "arm": "baseline",
+      "runs": [
+        "runs/recovery-baseline-1.summary.json",
+        "runs/recovery-baseline-2.summary.json"
+      ],
+      "verdict": "pass"
+    },
+    {
+      "case": "tool-error-recovery",
+      "arm": "candidate",
+      "runs": [
+        "runs/recovery-candidate.summary.json"
+      ],
+      "verdict": "fail"
+    },
+    {
+      "case": "tool-overhead",
+      "arm": "baseline",
+      "runs": [
+        "runs/overhead-baseline.summary.json"
+      ],
+      "verdict": "pass"
+    },
+    {
+      "case": "tool-overhead",
+      "arm": "candidate",
+      "runs": [
+        "runs/overhead-candidate.summary.json"
+      ],
+      "verdict": null
+    },
+    {
+      "case": "unpaired-case",
+      "arm": "candidate",
+      "runs": [
+        "runs/unpaired-candidate.summary.json"
+      ],
+      "verdict": "pass"
+    }
+  ]
+}

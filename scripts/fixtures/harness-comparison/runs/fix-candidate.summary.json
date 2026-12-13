@@ -1,0 +1,22 @@
+{
+  "runId": "fixture-fix-candidate",
+  "status": "succeeded",
+  "durationMs": 70000,
+  "eventCount": 3,
+  "model": "fixture:model-a",
+  "effort": "medium",
+  "usage": {
+    "input_tokens": 3000,
+    "cache_read_tokens": 12000,
+    "cache_write_tokens": 2000,
+    "output_tokens": 900,
+    "cost_usd": null,
+    "known_cost_usd": 0.12
+  },
+  "capabilitiesUsed": {
+    "subagent_invoked": true
+  },
+  "diagnostics": {
+    "context_tool_schema_tokens": 2600
+  }
+}

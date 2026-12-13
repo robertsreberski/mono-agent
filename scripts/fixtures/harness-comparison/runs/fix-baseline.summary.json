@@ -1,0 +1,21 @@
+{
+  "runId": "fixture-fix-baseline",
+  "status": "succeeded",
+  "durationMs": 90000,
+  "eventCount": 6,
+  "model": "fixture:model-a",
+  "effort": "medium",
+  "usage": {
+    "input_tokens": 5200,
+    "cache_read_tokens": 30000,
+    "cache_write_tokens": 4000,
+    "output_tokens": 2100,
+    "cost_usd": 0.21
+  },
+  "capabilitiesUsed": {
+    "subagent_invoked": false
+  },
+  "diagnostics": {
+    "context_tool_schema_tokens": 2400
+  }
+}

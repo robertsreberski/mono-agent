@@ -1,0 +1,22 @@
+{
+  "runId": "fixture-recovery-baseline-1",
+  "status": "failed",
+  "failureKind": "provider_unavailable",
+  "durationMs": 5000,
+  "eventCount": 0,
+  "model": "fixture:model-a",
+  "effort": "medium",
+  "usage": {
+    "input_tokens": 800,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 800,
+    "output_tokens": 50,
+    "cost_usd": 0.01
+  },
+  "capabilitiesUsed": {
+    "subagent_invoked": false
+  },
+  "diagnostics": {
+    "context_tool_schema_tokens": 2400
+  }
+}

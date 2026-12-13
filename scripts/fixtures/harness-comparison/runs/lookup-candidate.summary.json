@@ -1,0 +1,21 @@
+{
+  "runId": "fixture-lookup-candidate",
+  "status": "succeeded",
+  "durationMs": 41000,
+  "eventCount": 2,
+  "model": "fixture:model-a",
+  "effort": "medium",
+  "usage": {
+    "input_tokens": 2100,
+    "cache_read_tokens": 9000,
+    "cache_write_tokens": 1500,
+    "output_tokens": 700,
+    "cost_usd": 0.07
+  },
+  "capabilitiesUsed": {
+    "subagent_invoked": true
+  },
+  "diagnostics": {
+    "context_tool_schema_tokens": 2600
+  }
+}
