@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep the web Providers list within phone screens by showing usage
+  percentages with at most one decimal place.
+
 - Add `mono-agent-browser` to new agents as an on-demand skill, not a
   selected prompt or permission. For existing managed skills, review
   `mono-agent install-skill --project --check` before using `--update`.
