@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { commands, page } from "@vitest/browser/context";
+import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "./api";
 import { CapabilityBrowserPreview } from "./test/CapabilityBrowserPreview";
@@ -11,7 +11,7 @@ import { expandCapability } from "./test/capability-tree-queries";
 import "./styles.css";
 
 vi.mock("./console-store", async () => import("./test/capability-console-store"));
-declare module "@vitest/browser/context" { interface BrowserCommands { prepareCapabilityScreenshots(unscaled?: boolean): Promise<void>; tapSettingsInputBand(): Promise<void> } }
+declare module "@vitest/browser/context" { interface BrowserCommands { mockEvergreenPreview(): Promise<void>; prepareCapabilityScreenshots(unscaled?: boolean): Promise<void>; tapSettingsInputBand(): Promise<void> } }
 const baseline = { ...store };
 afterEach(async () => { Object.assign(store, baseline); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
 const shots = import.meta.env.VITE_AGENT_SETTINGS_SHOTS as string | undefined;
@@ -226,5 +226,81 @@ for (const width of [1440, 390]) it(`paints the sticky draft card above its fade
     for (const py of [top - 1.5, bottom + 2.5]) {
       expect(pixel(x, py)[0], `${theme} shadow at y=${py}`).toBeLessThan(panel[0]!);
     }
+  }
+});
+
+for (const width of [320, 440, 560, 901, 1440]) it(`aligns Settings fields with their page at ${width}px`, async () => {
+  await commands.prepareCapabilityScreenshots(true);
+  await commands.emulateColorScheme("dark");
+  await commands.emulateReducedMotion("reduce");
+  await page.viewport(width, 900);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  const coarse = matchMedia("(pointer: coarse)").matches;
+  const phone = width <= 560;
+  const identity = store.bootstrap.console;
+  Object.assign(store, { bootstrap: { ...store.bootstrap, console: { ...identity, appearance: { name: identity.displayName, theme: identity.theme } } } });
+  await commands.mockEvergreenPreview();
+  for (const leaf of ["console", "new-conversations", "browser-data", "agent"] as const) {
+    const view = render(<CapabilityBrowserPreview width={width} initialLeaf={leaf} />);
+    const content = view.container.querySelector<HTMLElement>(".settings-content")!;
+    const box = (selector: string) => content.querySelector(selector)!.getBoundingClientRect();
+    const summary = box(".settings-section-summary");
+    if (phone) {
+      expect(summary.left).toBe(17);
+      expect(summary.right).toBe(width - 17);
+    }
+    if (leaf === "console") {
+      await screen.getByAltText<HTMLImageElement>("Home-screen icon preview").decode();
+      const name = box("#console-name"), mark = box("#console-monogram"), preview = box(".appearance-preview img");
+      expect(name.left).toBe(summary.left);
+      expect(name.right).toBe(summary.right);
+      expect(name.width).toBeLessThanOrEqual(528);
+      expect(name.height).toBe(coarse ? 44 : 32);
+      const choices = [...content.querySelectorAll(".appearance-swatches label")];
+      const rects = choices.map(label => label.getBoundingClientRect());
+      expect(rects).toHaveLength(4);
+      expect(rects[0].left).toBe(name.left);
+      expect(rects[3].right).toBe(name.right);
+      expect(new Set(rects.map(rect => rect.top)).size).toBe(width === 1440 || width === 560 ? 1 : 2);
+      for (const label of choices) {
+        const rect = label.getBoundingClientRect();
+        expect(rect.height).toBe(name.height);
+        for (const y of [rect.top + 2, rect.bottom - 2]) {
+          expect(label.contains(document.elementFromPoint(rect.left + rect.width / 2, y))).toBe(true);
+        }
+        expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
+      }
+      if (width === 440) {
+        const gap = rects[2].top - rects[0].bottom;
+        expect(gap).toBeGreaterThanOrEqual(6);
+        expect(gap).toBeLessThanOrEqual(12);
+      }
+      expect(box(".appearance-themes legend").left).toBe(name.left);
+      expect(box('label[for="console-monogram"]').left).toBe(name.left);
+      expect(mark.left).toBe(name.left);
+      expect(preview.top).toBeCloseTo(mark.top, 0);
+      expect(preview.height).toBe(mark.height);
+      expect(box(".appearance-actions").top - box(".appearance-reinstall").bottom).toBeGreaterThanOrEqual(12);
+    } else if (leaf === "agent") {
+      const warning = await screen.findByText(/cannot restart from the console/);
+      const actions = box(".settings-row-actions");
+      const copy = warning.getBoundingClientRect();
+      expect(copy.right <= actions.left || copy.bottom <= actions.top).toBe(true);
+    } else {
+      const field = box(leaf === "new-conversations" ? ".model-selector__trigger" : ".browser-data-modes");
+      expect(field.left).toBe(summary.left);
+      if (phone) expect(field.right).toBe(summary.right);
+      if (width === 1440) expect(field.width).toBeLessThanOrEqual(360);
+    }
+    expect(content.scrollWidth).toBeLessThanOrEqual(content.clientWidth);
+    if (shots && coarse === phone) await page.screenshot({ path: `${shots}/${width}-${leaf}.png` });
+    if (leaf === "console" && !coarse && width === 1440) {
+      content.querySelector<HTMLInputElement>("#console-name")!.focus();
+      await userEvent.tab();
+      const checked = screen.getByRole("radio", { name: "Evergreen" });
+      expect(checked).toHaveFocus();
+      expect(getComputedStyle(checked.closest("label")!).outlineStyle).toBe("solid");
+    }
+    view.unmount();
   }
 });

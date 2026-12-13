@@ -123,14 +123,15 @@ export function ConsoleAppearanceFields({ draft, embedded = false }: { readonly 
                 </fieldset>
               </div>
               <div className={`${group} appearance-icon`}>
-                <div className="appearance-preview">
-                  <img src={`/console-icon-preview.png?${preview}`} alt="Home-screen icon preview" width="88" height="88" />
-                </div>
-                <label className="appearance-field" htmlFor="console-monogram">Icon monogram <span>(optional)</span>
-                  <input id="console-monogram" value={monogram} autoCapitalize="characters" autoComplete="off" spellCheck={false}
-                    onChange={(event) => update("monogram", event.target.value, normalizeMonogram)} maxLength={2} aria-describedby="console-monogram-help" aria-invalid={!validMonogram} />
+                <div className="appearance-field">
+                  <label htmlFor="console-monogram">Icon monogram <span>(optional)</span></label>
+                  <div className="appearance-preview">
+                    <input id="console-monogram" value={monogram} autoCapitalize="characters" autoComplete="off" spellCheck={false}
+                      onChange={(event) => update("monogram", event.target.value, normalizeMonogram)} maxLength={2} aria-describedby="console-monogram-help" aria-invalid={!validMonogram} />
+                    <img src={`/console-icon-preview.png?${preview}`} alt="Home-screen icon preview" width="44" height="44" />
+                  </div>
                   <span id="console-monogram-help">Use up to two letters A–Z or digits 0–9.</span>
-                </label>
+                </div>
                 <p className="appearance-reinstall">Remove and reinstall the app to refresh its home-screen icon.</p>
               </div>
             </fieldset>

@@ -72,6 +72,8 @@
 .settings-page {
   --gutter-left: 28px;
   --settings-field-width: 360px;
+  /* Span the app's phone range (through 560px, less both gutters). */
+  --settings-form-width: 528px;
   --settings-field-height: 32px;
   --settings-field-radius: 9px;
   --settings-field-type: 12px;
@@ -116,9 +118,15 @@
 .settings-page :is(.settings-fact-value, .settings-kv-value, .settings-agent-fact-row .settings-row-value, .model-selector__model-name, .context-display-plan-percent, .provider-usage-label > :last-child, .provider-device-code) {
   font-size: var(--settings-value-type); font-weight: var(--settings-value-weight); font-variant-numeric: tabular-nums;
 }
-.settings-page .settings-fact-value { min-width: 0; overflow-wrap: anywhere; }
+.settings-page :is(.settings-fact-value, .settings-kv-value) { min-width: 0; overflow-wrap: anywhere; }
 .settings-page .settings-kv-value.is-muted { font-weight: 500; }
-.settings-page .settings-kv-value code { overflow-wrap: anywhere; }
+/* A compact split can be as narrow as a phone, even at desktop breakpoints. */
+@container settings (max-width: 460px) {
+  .settings-page .settings-kv { grid-template-columns: minmax(0, 1fr) auto; }
+  .settings-page .settings-kv-label { grid-column: 1 / -1; }
+}
+.settings-restart-row { flex-wrap: wrap; }
+.settings-restart-row .settings-row-copy { flex-basis: 210px; overflow-wrap: anywhere; }
 .settings-page .settings-agent-fact-row code.settings-row-value { font-size: 11px; }
 .settings-page .settings-provider-name { font-size: var(--settings-item-title); font-weight: 650; }
 .settings-page .settings-fact-value { line-height: 1.35; }
@@ -133,7 +141,7 @@
 .settings-page .settings-notice { padding: 8px 10px; border-radius: 9px; }
 .settings-page .settings-provider { gap: 8px; padding: 10px 0; }
 .settings-page .settings-provider:first-child { padding-top: 0; }
-.settings-page .model-selector__trigger {
+.settings-page .settings-field .model-selector__trigger {
   width: min(100%, var(--settings-field-width)); height: var(--settings-field-height); padding: 0 8px 0 10px; border-radius: var(--settings-field-radius);
 }
 .settings-page :is(.appearance-field input, .credential-form input, .settings-provider-flow input) {
@@ -197,7 +205,11 @@
   .settings-leaf-group.thread-search-group { margin: 14px 0 2px; }
   .settings-nav-badge { font-size: 11px; }
   .settings-scope-note { font-size: 11px; }
-  .settings-page { --gutter-left: max(17px, env(safe-area-inset-left)); --gutter-right: max(17px, env(safe-area-inset-right)); }
+  .settings-page {
+    --gutter-left: max(17px, env(safe-area-inset-left));
+    --gutter-right: max(17px, env(safe-area-inset-right));
+    --settings-field-width: var(--settings-form-width);
+  }
   .settings-page .settings-header-actions { display: none; }
   .settings-page .settings-header:has(.settings-leaf-switch) { flex-wrap: wrap; row-gap: 6px; }
   .settings-leaf-switch { flex: 0 0 100%; margin-bottom: 4px; }
@@ -240,7 +252,8 @@
 }
 
 .settings-page .host-update-pane, .settings-page .appearance-pane { display: grid; gap: 16px; }
-.settings-page .appearance-pane { max-width: none; }
+/* Keep one measure for the summary, name and theme grid. */
+.settings-page .appearance-pane { --settings-field-width: var(--settings-form-width); max-width: var(--settings-field-width); container: appearance / inline-size; }
 h1.settings-directory-title { outline: 0; }
 .settings-page .settings-pane > .settings-button { align-self: flex-start; }
 .settings-page .settings-pane > .settings-button.is-ghost { margin-inline-start: calc(-1 * var(--settings-action-padding)); }
@@ -252,18 +265,24 @@ h1.settings-directory-title { outline: 0; }
 /* Appearance fields are laid out directly on the page. */
 .settings-page .appearance-fields { gap: 16px; }
 .settings-page .appearance-group { display: flex; flex-direction: column; gap: 16px; padding: 0; }
-.settings-page .appearance-group.appearance-icon { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; row-gap: 12px; }
+.settings-page .appearance-group.appearance-icon { gap: 8px; }
 .settings-page .appearance-icon input { max-width: 64px; }
 .settings-page .appearance-themes legend { margin-bottom: 8px; }
-.settings-page .appearance-field input { margin-block: 6px 5px; }
 .settings-page :is(.appearance-field span, .appearance-reinstall, .appearance-status) { color: var(--text-muted); font-size: 11px; font-weight: 400; letter-spacing: 0; line-height: 1.45; text-transform: none; }
-.settings-page .appearance-swatches { grid-template-columns: repeat(auto-fit, minmax(104px, 120px)); }
-.settings-page .appearance-swatches label { min-height: 28px; gap: 7px; padding: 0 10px 0 8px; color: var(--text-soft); border-radius: 8px; font-size: 10.5px; font-weight: 650; line-height: 1; }
+/* Keep four themes in balanced rows, including inside the compact split. */
+.settings-page .appearance-swatches { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@container appearance (min-width: 504px) {
+  .settings-page .appearance-swatches { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container appearance (max-width: 251px) {
+  .settings-page .appearance-swatches { grid-template-columns: minmax(0, 1fr); }
+}
+.settings-page .appearance-swatches label { min-height: var(--settings-field-height); gap: 7px; padding: 0 8px; color: var(--text-soft); border-radius: var(--settings-field-radius); font-size: 11px; font-weight: 650; line-height: 1.2; overflow-wrap: anywhere; }
 .settings-page .appearance-swatches label:has(:checked) { color: var(--text); background: var(--surface-subtle); }
 .settings-page .appearance-swatches label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .settings-page .appearance-swatch { width: 10px; height: 10px; border: 0; }
-.settings-page .appearance-preview img { width: 44px; height: 44px; }
-.settings-page .appearance-actions { justify-content: flex-start; flex-wrap: wrap; margin-top: 4px; }
+.settings-page .appearance-preview img { width: var(--settings-field-height); height: var(--settings-field-height); }
+.settings-page .appearance-actions { justify-content: flex-start; flex-wrap: wrap; }
 
 .settings-agent-switch-trigger:is(button) { cursor: pointer; }
 .settings-agent-switch-trigger:is(button):is(:hover, [aria-expanded="true"]) { background: var(--surface-hover); }
@@ -359,21 +378,24 @@ h1.settings-directory-title { outline: 0; }
     /* Match the Dashboard's bordered 26px chip: 24px padding box + 20px. */
     --settings-chip-hit-inset: -10px;
   }
-  .settings-page :is(.settings-button.is-compact, .usage-actions button[aria-pressed], .appearance-swatches label) {
+  .settings-page :is(.settings-button.is-compact, .usage-actions button[aria-pressed]) {
     position: relative; min-width: var(--settings-hit-height); min-height: var(--settings-chip-height); max-height: none; padding-inline: 9px; border-radius: 8px; font-size: 10px;
   }
-  .settings-page :is(.settings-button.is-compact, .usage-actions button[aria-pressed], .appearance-swatches label)::after {
+  .settings-page :is(.settings-button.is-compact, .usage-actions button[aria-pressed])::after {
     content: ""; position: absolute; inset: var(--settings-chip-hit-inset) 0;
   }
-  /* Add 2px between the bands so fractional positions cannot share a hit pixel. */
-  .settings-page .appearance-swatches { max-width: var(--settings-field-width); grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: calc(var(--settings-hit-height) - var(--settings-chip-height) + 2px); margin-block: 9px; }
-  .settings-page .appearance-themes legend { margin-bottom: 12px; }
+  .settings-page .appearance-swatches label { font-size: 12px; }
+  .settings-page .appearance-swatch { width: 12px; height: 12px; }
   .settings-page .settings-related-link, .settings-page .settings-group > button.settings-row { min-height: var(--settings-hit-height); }
   .settings-page :is(.capability-choice select, .usage-bucket-select select, .settings-provider-flow :is(textarea, select)) { font-size: var(--settings-field-type); }
   .settings-page .settings-provider-flow select { min-height: var(--settings-field-height); }
   .settings-page .browser-data-modes { width: min(100%, 300px); border-radius: 10px; }
   .settings-page .browser-data-modes .wake-segment { min-height: var(--settings-hit-height); border-radius: 9px; font-size: 12.5px; }
   .browser-cache-confirm .settings-button { min-height: 44px; }
+}
+
+@media (max-width: 900px) {
+  .settings-page .browser-data-modes { width: min(100%, var(--settings-field-width)); }
 }
 
 .settings-logo-row { align-items: flex-start; }
