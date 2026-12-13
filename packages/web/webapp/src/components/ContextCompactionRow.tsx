@@ -91,7 +91,7 @@ function RunningProgress({ fact, startedAt }: { readonly fact?: AgentCompactionP
       <span role={current ? "status" : undefined}>{stage}
         {attempt !== undefined && <> <span className="compaction-progress-attempt">(attempt {attempt})</span></>}
       </span>
-      {current && <span aria-hidden="true" className="compaction-progress-estimate" title="Estimated from the stage and available summary output measurements">≈{current.percent}%</span>}
+      {current && <span aria-hidden="true" className="compaction-progress-estimate" title="Estimated from the stage and available summary output measurements">{current.percent}%</span>}
     </span>
     <span className="compaction-progress-track" role="progressbar" aria-label="Context compaction progress"
       aria-valuenow={current?.percent} aria-valuetext={current ? `Estimated progress: ${current.percent}%` : undefined}>

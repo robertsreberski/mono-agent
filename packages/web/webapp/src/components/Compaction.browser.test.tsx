@@ -255,6 +255,7 @@ it.each(layouts)("advances only on measured output in %s at %ipx", async (scheme
     const bar = screen.getByRole("progressbar");
     const check = async (label: string, percent: number) => {
       expect(bar).toHaveAttribute("aria-valuenow", String(percent));
+      expect(screen.getByText(`${percent}%`)).toBeVisible();
       const row = bar.closest<HTMLElement>(".context-compaction-row")!;
       expect(row.scrollWidth).toBe(row.clientWidth);
       expect(row.getBoundingClientRect().right).toBeLessThanOrEqual(width);
@@ -285,7 +286,7 @@ it.each(layouts)("advances only on measured output in %s at %ipx", async (scheme
     await check("waiting", 44);
     rerender(<StagedConversation manual={manual} fact={{ ...later, sequence: 19,
       sample: { ...later.sample, at: Date.now(), characters: 17_000 } }} />);
-    expect(await screen.findByText("≈63%")).toBeVisible();
+    expect(await screen.findByText("63%")).toBeVisible();
     expect(screen.getByText("Still summarizing")).toBeVisible();
     clock.mockReturnValue(start + 300_000);
     fireEvent(document, new Event("visibilitychange"));
@@ -295,7 +296,7 @@ it.each(layouts)("advances only on measured output in %s at %ipx", async (scheme
     expect(screen.queryByText(/to target/u)).toBeNull();
     await check("overrun", 63);
     rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 20, stage: "validate", summaryIndex: 1 }} />);
-    expect(await screen.findByText("≈64%")).toBeVisible();
+    expect(await screen.findByText("64%")).toBeVisible();
     const retry = { ...fact, sample: undefined, attempt: 2, sequence: 21, summaryIndex: 2, stageStartedAt: Date.now() };
     rerender(<StagedConversation manual={manual} fact={retry} />);
     expect(await screen.findByText("(attempt 2)")).toBeVisible();
@@ -303,9 +304,9 @@ it.each(layouts)("advances only on measured output in %s at %ipx", async (scheme
     expect(screen.queryByText(/to target/u)).toBeNull();
     await check("retry", 66);
     rerender(<StagedConversation manual={manual} fact={{ ...retry, sequence: 22, sample: { ...later.sample, at: Date.now() } }} />);
-    expect(await screen.findByText("≈74%")).toBeVisible();
+    expect(await screen.findByText("74%")).toBeVisible();
     rerender(<StagedConversation manual={manual} fact={{ ...retry, part: "prefix", attempt: 1, sequence: 23, summaryIndex: 3 }} />);
-    expect(await screen.findByText("≈83%")).toBeVisible();
+    expect(await screen.findByText("83%")).toBeVisible();
     expect(screen.queryByText(/to target/u)).toBeNull();
     rerender(<StagedConversation manual={manual} succeeded />);
     expect(await screen.findByText("Context compacted")).toBeVisible();
@@ -336,7 +337,7 @@ it("expires short projections early and never activates future-dated samples on 
     expect(bar).toHaveAttribute("aria-valuenow", "49");
     const future = { ...fact, sequence: 11, sample: { ...fact.sample, at: start + 35_000, characters: 4400 } };
     rerender(<StagedConversation manual fact={future} />);
-    expect(await screen.findByText("≈52%")).toBeVisible();
+    expect(await screen.findByText("52%")).toBeVisible();
     expect(screen.queryByText(/to target/u)).toBeNull();
     advance(36);
     rerender(<StagedConversation manual fact={future} />);
@@ -352,11 +353,11 @@ it("reserves output headroom after validating reused history and expires replaye
   const start = Date.now() - 150_000;
   const { rerender } = render(<StagedConversation manual fact={{ operationId: fixtureOperation, sequence: 2,
     stage: "validate", stageStartedAt: start }} />);
-  expect(await screen.findByText("≈16%")).toBeVisible();
+  expect(await screen.findByText("16%")).toBeVisible();
   rerender(<StagedConversation manual fact={{ operationId: fixtureOperation, sequence: 9, stage: "summarize",
     stageStartedAt: start, summaryIndex: 1, part: "prefix", attempt: 1,
     sample: { at: start + 90_000, characters: 4000, targetCharacters: 8000, remainingSeconds: 100 } }} />);
-  expect(await screen.findByText("≈42%")).toBeVisible();
+  expect(await screen.findByText("42%")).toBeVisible();
   expect(screen.getByText("Waiting for update")).toBeVisible();
   expect(screen.queryByText(/to target/u)).toBeNull();
 });
@@ -416,7 +417,7 @@ it.each(layouts)("keeps both inline variants legible and within bounds in %s at 
     expect(getComputedStyle(active, "::after").content).toBe("none");
     const bar = within(active).getByRole("progressbar");
     expect(contrast(getComputedStyle(bar.firstElementChild!).backgroundColor, getComputedStyle(bar).backgroundColor)).toBeGreaterThanOrEqual(3);
-    assertContrast([within(active).getByText("Retrying this turn’s summary"), within(active).getByText("≈80%"), within(active).getByText(manual ? "Manual compaction" : "Automatic compaction")]);
+    assertContrast([within(active).getByText("Retrying this turn’s summary"), within(active).getByText("80%"), within(active).getByText(manual ? "Manual compaction" : "Automatic compaction")]);
     // Screenshot dark transcripts too; light 390/1440 cases are captured with the dialog test.
     if (progressShots && scheme === "dark") await page.screenshot({ path: `${progressShots}/compaction-${kind}-live-${shotDevice}-dark.png` });
     rerender(<StagedConversation key={kind} manual={manual} succeeded />);
@@ -542,7 +543,7 @@ describe("Stage and saved summary UX", () => {
     rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 2, stage: "prepare" }} />);
     expect(await screen.findByText("Retrying this turn’s summary")).toHaveTextContent("Retrying this turn’s summary (attempt 2)");
     expect(screen.getByText("(attempt 2)")).toBeVisible();
-    expect(screen.getByText("≈80%")).toBeVisible();
+    expect(screen.getByText("80%")).toBeVisible();
     const kind = manual ? "manual" : "automatic", device = touch ? "phone" : "desktop";
     if (progressShots) await page.screenshot({ path: `${progressShots}/compaction-${kind}-live-${device}.png` });
     rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 6, stage: "save" }} />);
