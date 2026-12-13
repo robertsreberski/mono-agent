@@ -1,12 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { BrowserTurnOperator, BrowserTurnScope } from "@mono-agent/channel-operator";
-import { confirmWebBrowserTurn } from "@mono-agent/web";
+import type { AgentEntryScope, BrowserTurnOperator, BrowserTurnScope } from "@mono-agent/channel-operator";
+import { confirmWebAgentEntry, confirmWebBrowserTurn } from "@mono-agent/web";
 
 // Separate from diagnostic availability. Only the exact final TUI responder
 // wired with the protected request extension may advertise this protocol.
 const operators = new WeakMap<object, BrowserTurnOperator>();
-export function bindBrowserIntent(responder: object, sourceId: string, computerUse?: { readonly configured: boolean }): void {
-  operators.set(responder, browserTurnOperator(sourceId, undefined, computerUse));
+export function bindBrowserIntent(responder: object, sourceId: string, computerUse?: { readonly configured: boolean },
+  onEntryUnavailable?: (reason: string) => void): void {
+  operators.set(responder, browserTurnOperator(sourceId, undefined, computerUse, onEntryUnavailable === undefined ? {} : { onUnavailable: onEntryUnavailable }));
 }
 export function browserIntentFor(responder: object, sourceId: string | undefined) {
   const operator = operators.get(responder);
@@ -32,10 +33,16 @@ export const bindingFailure = (scope?: Pick<BrowserTurnScope, "mode" | "computer
   : scope.mode === undefined ? "Use Computer could not be verified. Check the agent's desktop control setup, then send again."
     : "Browser and desktop access could not be verified. Check the connection and desktop control setup, then send again."), { code: "browser_binding_failed" });
 
-export function browserTurnOperator(sourceId: string, verify = confirmWebBrowserTurn, computerUse?: { readonly configured: boolean }): BrowserTurnOperator {
+export function browserTurnOperator(sourceId: string, verify = confirmWebBrowserTurn, computerUse?: { readonly configured: boolean },
+  agentEntry?: { readonly verify?: AgentEntryVerify; readonly onUnavailable?: (reason: string) => void }): BrowserTurnOperator {
   return {
     sourceId,
     ...(computerUse === undefined ? {} : { computerUse: { configured: computerUse.configured } }),
+    ...(agentEntry === undefined ? {} : {
+      agentEntry: { version: 1 as const },
+      arm: (scope, metadata, respond, onEntered) => armAgentEntry(sourceId, computerUse, agentEntry.verify ?? confirmWebAgentEntry,
+        scope, metadata, respond, onEntered, agentEntry.onUnavailable),
+    }),
     async run(scope, metadata, respond) {
       if (scope.sourceId !== sourceId || dispatches.has(metadata) || (scope.computer && computerUse?.configured !== true)) throw bindingFailure(scope);
       try { await verify(scope, "claim"); } catch { throw bindingFailure(scope); }
@@ -109,4 +116,149 @@ export function computerExposure(metadata: Record<string, unknown> | undefined):
   if (dispatch?.state === "bound" && dispatch.scope.computer === true) return "admitted";
   if (pending.getStore()?.web === true) return "withheld";
   return metadata?.source === "tui" || metadata?.source === "acp" ? "configured" : "withheld";
+}
+
+// ---------------------------------------------------------------------------
+// Agent-started access: what the agent may start itself on first use (only
+// the isolated browser, and the configured desktop driver), confirmed by the
+// owning console at every step. Bound to the exact request metadata object,
+// like a manual dispatch, but wrapped in no guard of its own: the manual
+// dispatch guard (or the web marker) stays the outer one.
+
+export type AgentEntryCapability = "browser" | "computer";
+type AgentEntryStep = { readonly phase: "claim" } | { readonly phase: "activate" | "bind" | "use" | "abandon"; readonly capability: AgentEntryCapability };
+export type AgentEntryVerify = (scope: AgentEntryScope, step: AgentEntryStep) => Promise<void>;
+
+interface EntryRecord {
+  readonly scope?: AgentEntryScope;
+  /** Capabilities this request may still start or use. */
+  readonly offered: ReadonlySet<AgentEntryCapability>;
+  /** Neutral capabilities that could not be offered, with the truthful reason. */
+  readonly unavailable: ReadonlyMap<AgentEntryCapability, string>;
+  readonly verify: AgentEntryVerify;
+  readonly onEntered: () => void;
+  state: "armed" | "taken" | "closed";
+}
+const entries = new WeakMap<object, EntryRecord>();
+
+async function armAgentEntry<T>(sourceId: string, computerUse: { readonly configured: boolean } | undefined, verify: AgentEntryVerify,
+  scope: AgentEntryScope, metadata: object, respond: () => Promise<T>, onEntered: () => void, onUnavailable?: (reason: string) => void): Promise<T> {
+  // A duplicate or foreign envelope is refused before inference.
+  if (scope.sourceId !== sourceId || entries.has(metadata)) throw bindingFailure();
+  const requested = new Set<AgentEntryCapability>([...(scope.browser === "isolated" ? ["browser" as const] : []), ...(scope.computer ? ["computer" as const] : [])]);
+  const unavailable = new Map<AgentEntryCapability, string>();
+  if (requested.has("computer") && computerUse?.configured !== true) unavailable.set("computer", "desktop_control_not_configured");
+  let claimed = false;
+  try {
+    await verify(scope, { phase: "claim" });
+    claimed = true;
+  } catch {
+    // A valid neutral request the console no longer confirms runs without it.
+    for (const capability of requested) if (!unavailable.has(capability)) unavailable.set(capability, "agent_entry_unavailable");
+    try { onUnavailable?.("agent_entry_unavailable"); } catch { /* diagnostics only */ }
+  }
+  const offered = new Set([...requested].filter(capability => claimed && !unavailable.has(capability)));
+  const record: EntryRecord = { ...(claimed ? { scope } : {}), offered, unavailable, verify, onEntered, state: "armed" };
+  entries.set(metadata, record);
+  try { return await respond(); }
+  finally {
+    record.state = "closed";
+    entries.delete(metadata);
+  }
+}
+
+/** Whether this exact request may still start desktop control itself. Never authority. */
+export function computerEntryArmed(metadata: Record<string, unknown> | undefined): boolean {
+  const record = metadata && entries.get(metadata);
+  return record !== undefined && record.state !== "closed" && (record.offered.has("computer") || record.unavailable.has("computer"));
+}
+
+/** One capability's local lifecycle: one activation, then a console gate before every action. */
+export interface AgentEntryHandle {
+  readonly scope: AgentEntryScope;
+  readonly offered: ReadonlySet<AgentEntryCapability>;
+  readonly unavailable: ReadonlyMap<AgentEntryCapability, string>;
+  /** First use: the console projects "starting". Later calls are gates. */
+  enter(capability: AgentEntryCapability, signal: AbortSignal): Promise<"entered" | "active">;
+  /** Prepared: the console projects "active" before the first action. */
+  bind(capability: AgentEntryCapability, signal: AbortSignal): Promise<void>;
+  /** Before every later action. */
+  gate(capability: AgentEntryCapability, signal: AbortSignal): Promise<void>;
+  /** Preparation failed; final for the capability. Never throws. */
+  abandon(capability: AgentEntryCapability): void;
+}
+
+export class AgentEntryEnded extends Error {
+  readonly code = "agent_entry_ended";
+  constructor(capability: AgentEntryCapability) {
+    super(capability === "computer"
+      ? "Desktop control is not available for the rest of this response (stopped, ended or not confirmed)."
+      : "The isolated browser is not available for the rest of this response (stopped, ended or not confirmed).");
+  }
+}
+
+/**
+ * Take this request's agent-started access, once. Unarmed, closed or
+ * mismatching requests get nothing; neutral access that could not be offered
+ * still returns a handle so the request can state why.
+ */
+export function takeAgentEntry(metadata: Record<string, unknown> | undefined, sourceId: string, conversationId: string): AgentEntryHandle | Pick<AgentEntryHandle, "unavailable"> | undefined {
+  const record = metadata && entries.get(metadata);
+  if (!record || record.state !== "armed") return;
+  record.state = "taken";
+  const web = metadata?.web as Record<string, unknown> | undefined;
+  const scope = record.scope;
+  if (scope === undefined) return { unavailable: record.unavailable };
+  if (sourceId !== scope.sourceId || metadata?.source !== "web" || metadata.cron !== undefined || metadata.webhook !== undefined
+    || web?.trigger !== undefined || web?.turnId !== scope.turnId || web.userMessageId !== scope.userMessageId
+    || typeof web.ownerText !== "string" || web.threadId !== scope.threadId
+    || conversationId.replace(/#\d{4}-\d{2}-\d{2}$/u, "") !== `web:${scope.threadId}`) return;
+  type Local = "idle" | "starting" | "active" | "ended";
+  const states = new Map<AgentEntryCapability, Local>([...record.offered].map(capability => [capability, "idle" as Local]));
+  const queues = new Map<AgentEntryCapability, Promise<unknown>>();
+  // One step at a time per capability, so concurrent calls never race a start.
+  const serial = <T>(capability: AgentEntryCapability, step: () => Promise<T>): Promise<T> => {
+    const next = (queues.get(capability) ?? Promise.resolve()).then(step, step);
+    queues.set(capability, next.catch(() => undefined));
+    return next;
+  };
+  const live = (capability: AgentEntryCapability, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (record.state === "closed" || !states.has(capability) || states.get(capability) === "ended") throw new AgentEntryEnded(capability);
+  };
+  const step = async (capability: AgentEntryCapability, phase: "activate" | "bind" | "use", signal: AbortSignal) => {
+    try { await record.verify(scope, { phase, capability }); } catch {
+      states.set(capability, "ended");
+      throw new AgentEntryEnded(capability);
+    }
+    signal.throwIfAborted();
+  };
+  return {
+    scope, offered: record.offered, unavailable: record.unavailable,
+    enter: (capability, signal) => serial(capability, async () => {
+      live(capability, signal);
+      if (states.get(capability) === "active") { await step(capability, "use", signal); return "active" as const; }
+      if (states.get(capability) !== "idle") throw new AgentEntryEnded(capability);
+      states.set(capability, "starting");
+      await step(capability, "activate", signal);
+      try { record.onEntered(); } catch { /* steering guard only */ }
+      return "entered" as const;
+    }),
+    bind: (capability, signal) => serial(capability, async () => {
+      live(capability, signal);
+      if (states.get(capability) !== "starting") throw new AgentEntryEnded(capability);
+      await step(capability, "bind", signal);
+      states.set(capability, "active");
+    }),
+    gate: (capability, signal) => serial(capability, async () => {
+      live(capability, signal);
+      if (states.get(capability) !== "active") throw new AgentEntryEnded(capability);
+      await step(capability, "use", signal);
+    }),
+    abandon: (capability) => {
+      if (!states.has(capability) || states.get(capability) === "ended") return;
+      states.set(capability, "ended");
+      void record.verify(scope, { phase: "abandon", capability }).catch(() => undefined);
+    },
+  };
 }

@@ -92,8 +92,31 @@ export function createSharedBrowserRuntimeExtension(options: {
    * for this request; the shared take/bind below admits it, never this hook.
    */
   readonly computer?: (input: ConversationHarnessRuntimeOptionsInput) => Promise<ConversationHarnessRuntimeOptionsExtension>;
+  /**
+   * Agent-started access for the capabilities this message left neutral
+   * (see `agent-entry.ts`). Prepared after the manual half; a refused manual
+   * half stops first, and both halves are always cleaned up together.
+   */
+  readonly agentEntry?: (input: ConversationHarnessRuntimeOptionsInput, overlay?: ConversationHarnessRuntimeOptionsExtension) => Promise<ConversationHarnessRuntimeOptionsExtension>;
 }): (input: ConversationHarnessRuntimeOptionsInput, overlay?: ConversationHarnessRuntimeOptionsExtension) => Promise<ConversationHarnessRuntimeOptionsExtension> {
   return async (input, overlay) => {
+    const manual = await bindManual(input, overlay);
+    if (options.agentEntry === undefined) return manual;
+    let entry: ConversationHarnessRuntimeOptionsExtension;
+    try { entry = await options.agentEntry(input, overlay); }
+    catch (error) { await manual.cleanup?.(); throw error; }
+    if (entry.runtimeOptions === undefined && entry.cleanup === undefined) return manual;
+    const record = (value: unknown) => (value ?? {}) as Record<string, unknown>;
+    const merged: Record<string, unknown> = { ...manual.runtimeOptions, ...entry.runtimeOptions,
+      mcpServers: { ...record(manual.runtimeOptions?.mcpServers), ...record(entry.runtimeOptions?.mcpServers) },
+      hostCapabilities: { ...record(manual.runtimeOptions?.hostCapabilities), ...record(entry.runtimeOptions?.hostCapabilities) } };
+    for (const key of ["mcpServers", "hostCapabilities"]) if (Object.keys(record(merged[key])).length === 0) delete merged[key];
+    return { runtimeOptions: merged, cleanup: async () => {
+      await Promise.allSettled([manual.cleanup?.(), entry.cleanup?.()]);
+    } };
+  };
+
+  async function bindManual(input: ConversationHarnessRuntimeOptionsInput, overlay: ConversationHarnessRuntimeOptionsExtension | undefined): Promise<ConversationHarnessRuntimeOptionsExtension> {
     const { request } = input;
     // One take and one bind per message, whatever it selected.
     const dispatch = takeBrowserDispatch(request.metadata, options.sourceId, request.conversationId);
@@ -133,7 +156,7 @@ export function createSharedBrowserRuntimeExtension(options: {
     }
     if (Object.keys(record(runtimeOptions.requiredMcpTools)).length === 0) delete runtimeOptions.requiredMcpTools;
     return { runtimeOptions, cleanup: async () => { await Promise.all(parts.map(async part => part.cleanup?.())); } };
-  };
+  }
 
   async function bindBrowser(input: ConversationHarnessRuntimeOptionsInput, overlay: ConversationHarnessRuntimeOptionsExtension | undefined,
     scope: BrowserTurnScope, mode: "shared" | "isolated"): Promise<ConversationHarnessRuntimeOptionsExtension> {

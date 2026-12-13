@@ -16,6 +16,7 @@ import { readJsonSection, readSettingsJson, type ProviderUsageOperator } from "@
 import { createSetAgentLogoRuntimeExtension, isSetAgentLogoToolAllowed } from "../request-tools/agent-logo.js";
 import { createConsoleProjectsRuntimeExtension } from "../request-tools/console-projects.js";
 import { createSharedBrowserRuntimeExtension } from "../request-tools/shared-browser.js";
+import { createAgentEntryRuntimeExtension } from "../request-tools/agent-entry.js";
 import { createComputerUseDispatchBinding, createComputerUseRuntimeExtension } from "../request-tools/computer-use.js";
 import { dirname, join, resolve } from "node:path";
 
@@ -335,6 +336,16 @@ export async function buildResponder(
     workspace: coreConfig.runtime.workspace,
     onUnavailable: (reason) => { controller.logger?.warn?.("Shared Chrome or Use Computer is unavailable for this web turn.", { reason }); },
     computer: createComputerUseDispatchBinding({ config: coreConfig, env: controller.env }),
+    // What the agent may start itself in a neutral owner message: the isolated
+    // browser and the configured desktop driver, each confirmed live.
+    agentEntry: createAgentEntryRuntimeExtension({
+      sourceId: observabilityContext.sourceId, config: coreConfig, ...(controller.env === undefined ? {} : { env: controller.env }), policy: coreConfig.tools,
+      ...(checkedPolicy === undefined ? {} : { sandboxPolicy: checkedPolicy }),
+      ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
+      browserCommand: coreConfig.tools.web?.fetch?.browserCommand ?? "agent-browser",
+      workspace: coreConfig.runtime.workspace,
+      onUnavailable: (reason) => { controller.logger?.warn?.("Agent-started browser is unavailable for this web turn.", { reason }); },
+    }),
   });
   // Only the web operator responder decides built-in desktop exposure per
   // request; every other channel keeps the configured static server.
@@ -488,7 +499,8 @@ export async function buildResponder(
   const finalResponder = controller.activityTracker === undefined ? observed : trackResponderActivity(observed, controller.activityTracker);
   if (channelId === "tui" && observabilityContext.sourceId) {
     if (sharedBrowserExtension && !boundary.blocked) {
-      bindBrowserIntent(finalResponder, observabilityContext.sourceId, { configured: coreConfig.tools.computerUse !== undefined });
+      bindBrowserIntent(finalResponder, observabilityContext.sourceId, { configured: coreConfig.tools.computerUse !== undefined },
+        (reason) => { controller.logger?.warn?.("Agent-started access was not confirmed; this web turn continues without it.", { reason }); });
     }
     bindBrowserReadiness(finalResponder, createBrowserReadiness({
       sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
