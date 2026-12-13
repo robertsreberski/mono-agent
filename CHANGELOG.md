@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fix mono-agent for Chrome restoring a viewport size the agent had already
+  cleared with `Emulation.clearDeviceMetricsOverride` (or replaced or cleared
+  with the deprecated `Page.*DeviceMetricsOverride` commands) when it
+  re-attaches to a tab after an idle detach or a console reconnect. Commands
+  arriving while a re-attached tab restores its settings now wait until that
+  finishes.
+
 - Add provider presets in web Settings for GitHub Copilot, OpenAI Codex,
   Claude, OpenCode Go, Ollama and LM Studio. Check local defaults on the
   agent’s host and review changes before saving, without changing routes.

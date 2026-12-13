@@ -230,9 +230,12 @@ relies on:
   `chrome.debugger`; the first command that needs the tab does, and the
   debugger detaches after 60 s without commands (D8). After any detach, the
   next command attaches again and first replays the agent's `*.enable`,
-  `Target.setAutoAttach` and emulation commands; the tab's child sessions are
-  reported detached (R2). `Target.getTargetInfo` on a tab session is answered
-  from `chrome.tabs` without attaching.
+  `Target.setAutoAttach` and emulation commands, except a viewport the agent
+  since cleared with `Emulation.clearDeviceMetricsOverride` or replaced or
+  cleared with a deprecated `Page.*DeviceMetricsOverride` command (never
+  replayed itself); commands that arrive meanwhile wait for the replay. The
+  tab's child sessions are reported detached (R2). `Target.getTargetInfo` on
+  a tab session is answered from `chrome.tabs` without attaching.
 - **Origins.** A tab the user drags in is `tabOrigin: "user"` and names no
   opener. A tab Chrome adds to the group within a second of the agent's page
   opening it is `"agent"` and names its opener.

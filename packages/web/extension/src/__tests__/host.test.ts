@@ -333,6 +333,164 @@ describe("CDP on tab sessions", () => {
     expect(fake.calls.map((call) => call.method)).toEqual(["Page.enable", "Target.setAutoAttach", "Runtime.evaluate"]);
   });
 
+  describe("viewport overrides across re-attachment", () => {
+    const SET = "Emulation.setDeviceMetricsOverride";
+    const CLEAR = "Emulation.clearDeviceMetricsOverride";
+    const phone = { width: 390, height: 844, deviceScaleFactor: 0, mobile: false };
+    const tablet = { width: 768, height: 1024, deviceScaleFactor: 0, mobile: false };
+
+    async function tabSession(): Promise<{ tabId: number; session: string }> {
+      await boot();
+      await openSession();
+      await cdp("Target.createTarget", { url: "http://localhost:5173/plans" });
+      const tabId = [...fake.tabs.keys()][0]!;
+      return { tabId, session: `tab-${String(tabId)}` };
+    }
+
+    /** The relay goes away (every debugger detaches) and comes back; the next command re-attaches. */
+    async function reconnect(): Promise<void> {
+      socket.serverClose(1006);
+      await settle();
+      await host.connection.ensure();
+      socket = FakeSocket.last;
+      socket.open();
+      socket.receive({ type: "welcome", protocol: 1, heartbeatMs: 20_000 });
+      await settle();
+      await openSession();
+      fake.calls.length = 0;
+    }
+
+    const replayed = (tabId: number, before: string) => {
+      const index = fake.calls.findIndex((call) => call.tabId === tabId && call.method === before);
+      expect(index, `${before} was sent to tab ${String(tabId)}`).toBeGreaterThanOrEqual(0);
+      return fake.calls.slice(0, index).filter((call) => call.tabId === tabId && call.sessionId === undefined);
+    };
+
+    it("does not replay a viewport the agent cleared before the relay reconnected", async () => {
+      const { tabId, session } = await tabSession();
+      await cdp("Page.enable", {}, session);
+      expect((await cdp(SET, phone, session))?.error).toBeUndefined();
+      expect((await cdp(CLEAR, {}, session))?.error).toBeUndefined();
+      await reconnect();
+      expect(fake.attached.has(tabId)).toBe(false);
+      await cdp("Page.getLayoutMetrics", {}, session);
+      expect(replayed(tabId, "Page.getLayoutMetrics").map((call) => call.method)).toEqual(["Page.enable"]);
+    });
+
+    it("still replays an uncleared viewport, and the latest one set after a clear", async () => {
+      const { tabId, session } = await tabSession();
+      await cdp(SET, phone, session);
+      await reconnect();
+      await cdp("Page.getLayoutMetrics", {}, session);
+      expect(replayed(tabId, "Page.getLayoutMetrics")).toEqual([{ tabId, method: SET, params: phone }]);
+
+      await cdp(CLEAR, {}, session);
+      await cdp(SET, tablet, session);
+      await reconnect();
+      await cdp("Page.getLayoutMetrics", {}, session);
+      expect(replayed(tabId, "Page.getLayoutMetrics")).toEqual([{ tabId, method: SET, params: tablet }]);
+    });
+
+    // Chromium still accepts the deprecated Page domain aliases, which act on the same override.
+    it.each([
+      ["Page.clearDeviceMetricsOverride", {}],
+      ["Page.setDeviceMetricsOverride", tablet],
+    ] as const)("forgets a viewport %s replaced, without replaying the alias itself", async (alias, params) => {
+      const { tabId, session } = await tabSession();
+      await cdp("Page.enable", {}, session);
+      await cdp(SET, phone, session);
+      expect((await cdp(alias, params, session))?.error).toBeUndefined();
+      await reconnect();
+      await cdp("Page.getLayoutMetrics", {}, session);
+      expect(replayed(tabId, "Page.getLayoutMetrics")).toEqual([{ tabId, method: "Page.enable", params: {} }]);
+    });
+
+    it.each([
+      ["Page.clearDeviceMetricsOverride", {}],
+      ["Page.setDeviceMetricsOverride", tablet],
+    ] as const)("keeps the viewport when %s fails or targets a child session", async (alias, params) => {
+      const { tabId, session } = await tabSession();
+      await cdp(SET, phone, session);
+      fake.events.debuggerEvent.emit({ tabId }, "Target.attachedToTarget", { sessionId: "child-4", targetInfo: { targetId: "frame-4", type: "iframe" } });
+      await settle();
+      expect((await cdp(alias, params, "child-4"))?.error).toBeUndefined();
+      fake.onCommand((call) => {
+        if (call.method === alias) throw new Error(JSON.stringify({ code: -32601, message: "Example unsupported" }));
+        return {};
+      });
+      expect((await cdp(alias, params, session))?.error).toEqual({ code: -32601, message: "Example unsupported" });
+      fake.onCommand(() => ({}));
+      await reconnect();
+      await cdp("Page.getLayoutMetrics", {}, session);
+      expect(replayed(tabId, "Page.getLayoutMetrics")).toEqual([{ tabId, method: SET, params: phone }]);
+    });
+
+    it("keeps the viewport when the clear fails, and ignores clears on child sessions", async () => {
+      const { tabId, session } = await tabSession();
+      await cdp("Page.enable", {}, session);
+      await cdp(SET, phone, session);
+      fake.events.debuggerEvent.emit({ tabId }, "Target.attachedToTarget", { sessionId: "child-3", targetInfo: { targetId: "frame-3", type: "iframe" } });
+      await settle();
+      expect((await cdp(CLEAR, {}, "child-3"))?.error).toBeUndefined();
+      fake.onCommand((call) => {
+        if (call.method === CLEAR) throw new Error(JSON.stringify({ code: -32000, message: "Example failure" }));
+        return {};
+      });
+      expect((await cdp(CLEAR, {}, session))?.error).toEqual({ code: -32000, message: "Example failure" });
+      fake.onCommand(() => ({}));
+      await reconnect();
+      await cdp("Page.getLayoutMetrics", {}, session);
+      expect(replayed(tabId, "Page.getLayoutMetrics")).toEqual([
+        { tabId, method: "Page.enable", params: {} },
+        { tabId, method: SET, params: phone },
+      ]);
+    });
+
+    it("forgets only the cleared tab's viewport", async () => {
+      const { tabId, session } = await tabSession();
+      await cdp("Target.createTarget", { url: "http://localhost:5173/settings" });
+      const otherId = [...fake.tabs.keys()].find((id) => id !== tabId)!;
+      const other = `tab-${String(otherId)}`;
+      await cdp(SET, phone, session);
+      await cdp(SET, tablet, other);
+      await cdp(CLEAR, {}, session);
+      await reconnect();
+      await cdp("Page.getLayoutMetrics", {}, session);
+      await cdp("Page.getLayoutMetrics", {}, other);
+      expect(fake.calls.filter((call) => call.tabId === tabId).map((call) => call.method)).toEqual(["Page.getLayoutMetrics"]);
+      expect(fake.calls.filter((call) => call.tabId === otherId)).toEqual([
+        { tabId: otherId, method: SET, params: tablet },
+        { tabId: otherId, method: "Page.getLayoutMetrics", params: {} },
+      ]);
+    });
+
+    it("sends a clear that arrives during re-attachment after the replay, not between it", async () => {
+      const { tabId, session } = await tabSession();
+      await cdp("Page.enable", {}, session);
+      await cdp(SET, phone, session);
+      await reconnect();
+      // Chrome answers in order, but the first replayed command is slow and a clear arrives meanwhile.
+      const pending = new Map<string, () => void>();
+      fake.onCommand((call) => call.method === "Page.enable" || call.method === CLEAR
+        ? new Promise((resolve) => { pending.set(call.method, () => resolve({})); })
+        : {});
+      socket.receive({ type: "cdp", session: THREAD, message: { id: 700, method: "Page.getLayoutMetrics", params: {}, sessionId: session } });
+      await settle();
+      socket.receive({ type: "cdp", session: THREAD, message: { id: 701, method: CLEAR, params: {}, sessionId: session } });
+      await settle();
+      pending.get("Page.enable")!();
+      await settle();
+      pending.get(CLEAR)?.();
+      await settle(10);
+      expect(fake.calls.filter((call) => call.tabId === tabId).map((call) => call.method)).toEqual(["Page.enable", SET, "Page.getLayoutMetrics", CLEAR]);
+      expect(socket.cdp().find((message) => message.id === 701)?.error).toBeUndefined();
+      fake.onCommand(() => ({}));
+      await reconnect();
+      await cdp("Page.getLayoutMetrics", {}, session);
+      expect(replayed(tabId, "Page.getLayoutMetrics").map((call) => call.method)).toEqual(["Page.enable"]);
+    });
+  });
+
   it("survives the user cancelling Chrome's debugging bar: child sessions end, the tab stays, the next command attaches again", async () => {
     await boot();
     await openSession();

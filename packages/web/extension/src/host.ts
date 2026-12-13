@@ -42,6 +42,17 @@ const STICKY_METHODS = new Set([
   "Inspector.enable", "Page.setLifecycleEventsEnabled", "Target.setAutoAttach", "Emulation.setDeviceMetricsOverride",
   "Emulation.setUserAgentOverride", "Network.setExtraHTTPHeaders", "Page.setBypassCSP",
 ]);
+/**
+ * Commands that undo or replace a sticky command: once Chrome accepts one,
+ * re-attaching must not restore what it undid. Chromium still accepts the
+ * deprecated `Page.*DeviceMetricsOverride` aliases for the same override; they
+ * only invalidate the remembered one and are never replayed themselves.
+ */
+const STICKY_RESETS: ReadonlyMap<string, string> = new Map([
+  ["Emulation.clearDeviceMetricsOverride", "Emulation.setDeviceMetricsOverride"],
+  ["Page.clearDeviceMetricsOverride", "Emulation.setDeviceMetricsOverride"],
+  ["Page.setDeviceMetricsOverride", "Emulation.setDeviceMetricsOverride"],
+]);
 /** A tab Chrome groups this soon after it opened, from an agent's tab, is that agent's popup. */
 const POPUP_GROUPING_MS = 1_000;
 const NON_DEBUGGABLE = /^(?:chrome|chrome-extension|chrome-untrusted|devtools|edge|view-source):/u;
@@ -484,6 +495,8 @@ export class ExtensionHost {
       const target: chrome.debugger.DebuggerSession = child === undefined ? { tabId: tab.tabId } : { tabId: tab.tabId, sessionId: child };
       const result = (await chrome.debugger.sendCommand(target, method, params)) as Record<string, unknown> | undefined;
       if (child === undefined && STICKY_METHODS.has(method)) tab.sticky.set(method, params);
+      const reset = child === undefined ? STICKY_RESETS.get(method) : undefined;
+      if (reset !== undefined) tab.sticky.delete(reset);
       return result ?? {};
     } finally {
       if (input) this.takeover.agentInputFinished(tab.tabId);
@@ -494,7 +507,9 @@ export class ExtensionHost {
   }
 
   private async ensureAttached(tab: TabRecord): Promise<void> {
-    if (tab.attached) return;
+    // While a re-attach is still replaying, later commands wait for it, so the
+    // agent's own commands (a viewport clear, say) are never sent between replayed ones.
+    if (tab.attached && tab.attaching === undefined) return;
     tab.attaching ??= (async () => {
       const current = await chrome.tabs.get(tab.tabId);
       if (NON_DEBUGGABLE.test(current.url ?? "")) throw cdpFailure(`Chrome does not allow debugging ${current.url ?? "this page"}.`);
