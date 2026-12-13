@@ -1,5 +1,5 @@
 import { useAssistantRuntime } from "@assistant-ui/react";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { agent, attachment, bootstrap, thread } from "../test/fixtures";
@@ -22,6 +22,8 @@ vi.mock("../api", async (importOriginal) => {
 });
 
 import { api, uploadContent } from "../api";
+import { NotesReceiver } from "../design-notes";
+import type { DeliveryResult } from "../../../src/browser-design-notes.js";
 import { Composer } from "./Composer";
 import { SidePanelBridge } from "./SidePanelBridge";
 import { WebRuntimeProvider } from "../runtime";
@@ -108,6 +110,119 @@ describe("Chrome side panel picks", () => {
 
   const app = () => <WebRuntimeProvider><RuntimeProbe /><SidePanelBridge /><Composer key={String(storeMock.current?.selectedAgentId)} /></WebRuntimeProvider>;
   const mount = () => render(app());
+
+  async function notesFixture() {
+    storeMock.current!.detail = { thread: open, messages: [] };
+    const view = mount();
+    const results: DeliveryResult[] = [];
+    const receiver = new NotesReceiver(result => results.push(result));
+    const target = { threadId: open.id, sourceId: alpha.sourceId };
+    receiver.select({ ...target, token: "one" });
+    const identity = { version: 1, type: "mono-agent/design-notes", peer: receiver.peer, contextToken: "one", target,
+      attempt: 1, batchId: "123456abcdef", expiresAt: Date.now() + 50_000 };
+    const image = await screenshotPng();
+    const notes = [{ number: 1, comment: "Review this", missing: false, redactions: 0, url: "https://example.test/",
+      element: { selector: "button", text: "Order", html: "", details: null, rect: { x: 1, y: 1, width: 5, height: 5 } }, image, omission: null }];
+    const send = (op: string, extra?: object) => receiver.receive({ ...identity, op, ...(op === "stage" ? { notes } : {}), ...extra });
+    const result = (outcome: string) => waitFor(() => expect(results.at(-1)?.outcome).toBe(outcome));
+    return { receiver, view, results, send, result, target };
+  }
+
+  it("publishes a staged pair only on commit; status on return never repeats it", async () => {
+    const { send, result, target, receiver } = await notesFixture();
+    const composer = runtime.thread.composer;
+    await composer.addAttachment(new File(["Manual"], "design-notes-123456abcdef.md", { type: "text/markdown" }));
+    composer.setText("Existing text");
+    composer.setQuote({ messageId: "example", text: "Existing quote" });
+    send("stage"); await result("staged");
+    expect(composer.getState().attachments).toHaveLength(1);
+    send("commit"); await result("attached");
+    expect(composer.getState().attachments.map(item => item.id)).toEqual(["upload-1", "upload-2", "upload-3"]);
+    expect(composer.getState().text).toBe("Existing text");
+    expect(composer.getState().quote?.text).toBe("Existing quote");
+    receiver.select(); receiver.select({ ...target, token: "two" });
+    send("status", { currentToken: "two" }); await result("attached");
+    await composer.getAttachmentByIndex(1).remove();
+    send("status", { currentToken: "two" }); await result("previous");
+    expect(api.createUpload).toHaveBeenCalledTimes(3);
+    expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
+  });
+
+  it("revokes an old staged commit across a route transition", async () => {
+    const { send, result, target, receiver } = await notesFixture();
+    send("stage"); await result("staged");
+    receiver.select(); receiver.select({ ...target, token: "two" });
+    send("commit"); send("commit", { contextToken: "two" });
+    send("status", { currentToken: "two" }); await result("cancelled");
+    expect(api.deleteUpload).toHaveBeenCalledTimes(2);
+    expect(chipNames()).toEqual([]);
+  });
+
+  it.each([1, 2])("locks keyboard, assistant send and runtime append at chip %i then rolls back only this batch", async nth => {
+    const { send, result } = await notesFixture();
+    const composer = runtime.thread.composer;
+    await composer.addAttachment(new File(["Manual"], "manual.md", { type: "text/markdown" }));
+    composer.setText("Existing text");
+    composer.setQuote({ messageId: "example", text: "Existing quote" });
+    send("stage"); await result("staged");
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    let calls = 0;
+    const real = composer.addAttachment.bind(composer);
+    const spy = vi.spyOn(composer, "addAttachment").mockImplementation(async file => {
+      await real(file);
+      if (++calls === nth) await wait;
+    });
+    try {
+      send("commit");
+      await waitFor(() => expect(calls).toBe(nth));
+      expect(composer.getState().canSend).toBe(false);
+      expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+      const input = screen.getByRole("combobox", { name: "Message" });
+      fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+      fireEvent.submit(input.closest("form")!);
+      await composer.send();
+      runtime.thread.append({ content: [{ type: "text", text: "Synthetic queue race" }], attachments: [
+        { id: "upload-2", name: "notes.md", type: "document", status: { type: "complete" }, content: [] },
+      ] });
+      expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
+      expect(composer.getState().attachments).toHaveLength(nth + 1);
+      vi.mocked(api.deleteUpload).mockImplementation(() => new Promise(() => {}));
+      send("cancel");
+      await result("unknown");
+      expect(api.deleteUpload).toHaveBeenCalledTimes(2);
+    } finally { release(); spy.mockRestore(); }
+    await result("cancelled");
+    expect(composer.getState().attachments.map(item => item.id)).toEqual(["upload-1"]);
+    expect(composer.getState().text).toBe("Existing text");
+    expect(composer.getState().quote?.text).toBe("Existing quote");
+    expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
+  });
+
+  it("blocks a late publication after revocation, with no second upload", async () => {
+    const { send, result, receiver } = await notesFixture();
+    const composer = runtime.thread.composer;
+    send("stage"); await result("staged");
+    const real = composer.addAttachment.bind(composer);
+    const spy = vi.spyOn(composer, "addAttachment").mockImplementationOnce(async file => {
+      receiver.select();
+      await real(file);
+    });
+    try { send("commit"); await result("cancelled"); } finally { spy.mockRestore(); }
+    expect(api.createUpload).toHaveBeenCalledTimes(2);
+    expect(chipNames()).toEqual([]);
+  });
+
+  it("rejects malformed, stale and duplicate envelopes and never reserves invalid pixels", async () => {
+    const { send, result, results } = await notesFixture();
+    send("stage", { peer: "other" }); send("stage", { contextToken: "stale" }); send("stage", { extra: true });
+    send("stage", { attempt: 0 }); send("stage", { version: 2 });
+    expect(results).toHaveLength(0);
+    send("stage", { notes: [] }); await result("invalid");
+    send("stage");
+    expect(results.map(r => r.outcome)).toEqual(["invalid", "invalid"]);
+    expect(api.createUpload).not.toHaveBeenCalled();
+  });
 
   function draft(id: string) {
     const selectedAgent = agent(id);

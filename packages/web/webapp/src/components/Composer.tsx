@@ -4,6 +4,7 @@ import {
   ComposerPrimitive,
   unstable_useComposerInput,
   useAuiState,
+  useAssistantRuntime,
 } from "@assistant-ui/react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { canUploadInConsole } from "../capabilities";
@@ -22,6 +23,8 @@ import {
   rankSkills,
 } from "../skill-discovery";
 import { AttachmentErrorListener, ComposerAttachments } from "./Attachments";
+import { bindNotesDraft } from "../design-notes";
+import { isSidePanelEmbed } from "../extension-bridge";
 import { ExtensionPickIntake } from "./ExtensionPickIntake";
 import {
   ComposerTriggerPopover,
@@ -178,6 +181,16 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
   }, []);
   const sendable = !review && canSend && !compacting && !voiceBusy && !unattachedRecording && !incompleteRecording && !(isRunning && hasRecordedDraft);
   const browser = useComposerBrowser(settled, sendable, openChromeSettings);
+  const notesComposer = useAssistantRuntime().thread.composer;
+  const adapter = recorded?.adapter;
+  const acceptNotes = isSidePanelEmbed() && canUpload && settled && !review && !compacting && !voiceBusy && !unattachedRecording
+    && !incompleteRecording && !browser.checking && !recorded?.busy && !recorded?.pending && !recorded?.notesBlocked
+    && !store.detailLoading && store.detail?.thread.id === selectedThreadId && store.detail?.thread.sourceId === selectedAgentId;
+  useLayoutEffect(() => {
+    if (!acceptNotes || !adapter || !selectedAgentId || !selectedThreadId) return;
+    return bindNotesDraft({ sourceId: selectedAgentId, threadId: selectedThreadId, adapter, composer: notesComposer,
+      focus: () => inputRef.current?.focus({ preventScroll: true }) });
+  }, [acceptNotes, adapter, selectedAgentId, selectedThreadId, store.selectionGeneration, notesComposer]);
   const restorationRef = useRef<{ readonly key: string | null; readonly text: string } | null>(null);
   useLayoutEffect(() => {
     if (!settled) return;
@@ -275,7 +288,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
   return (
     <ComposerPrimitive.Unstable_TriggerPopoverRoot>
       <ComposerPrimitive.Root className="composer-root" onSubmitCapture={(event) => {
-        if (!sendable) event.preventDefault();
+        if (!sendable || adapter?.publishing()) event.preventDefault();
         else browser.submit(event);
       }}>
         <ComposerTriggerPopover commands={commands} />

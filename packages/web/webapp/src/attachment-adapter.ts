@@ -12,6 +12,27 @@ import type { UploadLimits, WebAttachment } from "./types";
 
 type Wake = () => void;
 
+// A waiter may leave immediately; neither the preceding reservation nor a
+// non-cooperative transport is allowed to hold the cancelled draft alive.
+function interruptible<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return task;
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+    void task.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+    if (signal.aborted) stop();
+  });
+}
+
+export class NotesCapacityError extends Error {}
+export interface NotesBatch {
+  readonly entries: readonly { readonly file: File; readonly id: string }[];
+  verify(chips: readonly Attachment[]): void;
+  transfer(): void;
+  rollback(): void;
+}
+
+
 // A panel pick has its own progress and retry UI, and belongs to one composer
 // lifetime. File identity (never its name) distinguishes it from manual uploads.
 export class PickUploadError extends Error {}
@@ -224,6 +245,85 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     this.accept = [...limits.accept, ...extensions].join(",") || "*";
   }
 
+  // No active upload or File is public until all composer chips are retained.
+  // File identity is single-use, even if a late add follows cancellation.
+  private readonly noteFiles = new WeakSet<File>();
+  private readonly permits = new WeakMap<File, PendingAttachment>();
+  private readonly provisional = new Map<string, File>();
+  private readonly publicationListeners = new Set<Wake>();
+  private locked = false;
+  publishing = () => this.locked;
+  subscribePublication = (listener: Wake) => {
+    this.publicationListeners.add(listener);
+    return () => { this.publicationListeners.delete(listener); };
+  };
+  setPublishing(value: boolean): void {
+    this.locked = value;
+    for (const listener of this.publicationListeners) listener();
+  }
+  hasProvisional(items: readonly { id: string }[]): boolean {
+    return items.some(item => this.provisional.has(item.id));
+  }
+
+  async stageNotes(files: readonly File[], signal: AbortSignal, chips: () => readonly Attachment[]): Promise<NotesBatch> {
+    const generation = this.generation;
+    const entries: { file: File; id: string; upload: WebAttachment }[] = [];
+    let retired = false;
+    const verify = (current: readonly Attachment[]) => {
+      signal.throwIfAborted();
+      if (retired || generation !== this.generation || entries.some(({ id, file }) => this.provisional.get(id) !== file)) {
+        throw new Error("Draft changed");
+      }
+      const remaining = files.slice(entries.length);
+      const extra = current.filter(item => !this.activeSizes.has(item.id));
+      if (this.activeSizes.size + extra.length + remaining.length > this.limits.maxFilesPerTurn
+        || files.some(file => !this.limits.accept.includes(file.type) || file.size > this.limits.maxFileBytes)
+        || [...this.activeSizes.values(), ...extra.map(item => item.file?.size ?? 0), ...remaining.map(file => file.size)]
+          .reduce((a, b) => a + b, 0) > this.limits.maxTurnBytes) throw new NotesCapacityError();
+    };
+    const rollback = () => {
+      if (retired) return;
+      retired = true;
+      for (const { id, file } of entries) {
+        this.permits.delete(file);
+        if (this.provisional.get(id) !== file) continue;
+        this.provisional.delete(id);
+        this.activeSizes.delete(id);
+        if (this.uploads.delete(id)) void api.deleteUpload(id).catch(() => undefined);
+      }
+    };
+    try {
+      for (const file of files) {
+        verify(chips());
+        const reservation = await this.reserveUpload(file, generation, signal, () => verify(chips()));
+        const { id } = reservation;
+        this.provisional.set(id, file);
+        const entry = { file, id, upload: reservation };
+        entries.push(entry);
+        verify(chips());
+        const result = await interruptible(uploadContent(reservation, file, () => undefined, signal), signal);
+        verify(chips());
+        if (result.id !== id || result.uploaded !== true || result.status !== "staged" || result.name !== file.name
+          || result.contentType !== file.type || result.sizeBytes !== file.size) throw new Error("Upload mismatch");
+        entry.upload = result;
+        this.noteFiles.add(file);
+        this.permits.set(file, { id, file, type: attachmentType(file.type), name: file.name, contentType: file.type,
+          status: { type: "requires-action", reason: "composer-send" } });
+      }
+      const transfer = () => {
+        verify(chips());
+        if (entries.some(({ file }) => this.permits.has(file))) throw new Error("Files not published");
+        retired = true;
+        for (const { file, id, upload } of entries) {
+          this.provisional.delete(id);
+          this.files.set(id, file);
+          this.uploads.set(id, upload);
+        }
+      };
+      return { entries, verify, transfer, rollback };
+    } catch (error) { rollback(); throw error; }
+  }
+
   async *add({ file }: { file: File }): AsyncGenerator<PendingAttachment, void> {
     const recoveryId = this.recoveryFiles.get(file);
     if (recoveryId) {
@@ -243,6 +343,12 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
       }
     }
 
+    if (this.noteFiles.has(file)) {
+      const permit = this.permits.get(file);
+      this.permits.delete(file);
+      if (permit && this.locked && this.provisional.get(permit.id) === file) yield permit;
+      return;
+    }
     const generation = this.generation;
     const contentType = inferAttachmentContentType(file);
     const normalizedFile = file.type === contentType ? file : new File([file], file.name, {
@@ -361,13 +467,13 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
 
   parkCompleted(attachment: Attachment): CompleteAttachment[] {
     // A pick may already have retired its reservation during unmount.
-    if (!this.uploads.get(attachment.id)?.uploaded) return [];
+    if (this.provisional.has(attachment.id) || !this.uploads.get(attachment.id)?.uploaded) return [];
     return [this.completed(attachment)];
   }
 
   private completed(attachment: Attachment): CompleteAttachment {
     const upload = this.uploads.get(attachment.id);
-    if (!upload?.uploaded) throw new Error(`${attachment.name} has not finished uploading.`);
+    if (this.provisional.has(attachment.id) || !upload?.uploaded) throw new Error(`${attachment.name} has not finished uploading.`);
     const contentUrl =
       upload.contentUrl ?? `/api/v1/uploads/${encodeURIComponent(upload.id)}/content`;
     return {
@@ -394,6 +500,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     // A stale editable chip cannot revoke bytes owned by a frozen Send. Only
     // the pending message’s explicit Remove may release that recovery.
     if (this.sending.has(attachment.id) || this.recovering.has(attachment.id)) return;
+    const provisional = this.provisional.delete(attachment.id);
     this.removing.add(attachment.id);
     this.sending.delete(attachment.id);
     this.recovering.delete(attachment.id);
@@ -414,11 +521,12 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     const deletion = api.deleteUpload(attachment.id).catch(() => undefined);
     // Do not keep a retired pick visible in a reused draft until a network
     // round trip completes. Its local reservation is already gone.
-    if (!attachment.file || !pickUploads.has(attachment.file)) await deletion;
+    if (!provisional && (!attachment.file || !pickUploads.has(attachment.file))) await deletion;
     this.removing.delete(attachment.id);
   }
 
   beginSend(attachments: readonly { id: string }[]): readonly string[] {
+    if (this.hasProvisional(attachments)) throw new Error("Files not ready");
     const ids = attachments.map(({ id }) => {
       this.recovering.delete(id);
       this.sending.add(id);
@@ -440,7 +548,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
   }
 
   retainForRecovery(attachments: readonly { id: string }[]): void {
-    for (const { id } of attachments) this.recovering.add(id);
+    for (const { id } of attachments) if (!this.provisional.has(id)) this.recovering.add(id);
   }
 
   recoverSend(attachments: readonly { id: string }[]): void {
@@ -484,6 +592,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
 
   disposeUnsent({ includeRecovering = false }: { readonly includeRecovering?: boolean } = {}): void {
     this.generation += 1;
+    this.provisional.clear();
     const ids = [...this.uploads.keys()].filter(
       (id) => !this.sending.has(id) && (includeRecovering || !this.recovering.has(id)),
     );
@@ -508,14 +617,15 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     );
   }
 
-  private async reserveUpload(file: File, generation: number, signal?: AbortSignal): Promise<WebAttachment> {
+  private async reserveUpload(file: File, generation: number, signal?: AbortSignal, batchCheck?: () => void): Promise<WebAttachment> {
     const previous = this.reservationTail;
     let release!: () => void;
-    this.reservationTail = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    // Cancelling a waiter opens its gate, not the predecessor's.
+    this.reservationTail = previous.then(() => gate);
     try {
+      await interruptible(previous, signal);
+      batchCheck?.();
       if (generation !== this.generation || signal?.aborted) {
         throw new DOMException("The attachment context changed.", "AbortError");
       }
@@ -534,7 +644,16 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
           `Attachments exceed the ${formatBytes(this.limits.maxTurnBytes)} per-message limit.`,
         );
       }
-      const reservation = await api.createUpload(file);
+      const request = batchCheck ? api.createUpload(file, signal) : api.createUpload(file);
+      let reservation: WebAttachment;
+      try { reservation = await interruptible(request, batchCheck ? signal : undefined); }
+      catch (error) {
+        if (signal?.aborted) void request.then(late => {
+          if (late.id && !this.uploads.has(late.id) && !this.files.has(late.id)) return api.deleteUpload(late.id);
+        }).catch(() => undefined);
+        throw error;
+      }
+      if (batchCheck && (!reservation.id || this.uploads.has(reservation.id) || this.files.has(reservation.id))) throw new Error("Invalid reservation");
       if (generation !== this.generation || signal?.aborted) {
         void api.deleteUpload(reservation.id).catch(() => undefined);
         throw new DOMException("The attachment context changed.", "AbortError");

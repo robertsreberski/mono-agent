@@ -78,6 +78,79 @@ describe("WebUploadAttachmentAdapter", () => {
     expect(adapter.accept).toContain(".m4a");
   });
 
+  it("cancels a waiting batch immediately without bypassing a stalled predecessor", async () => {
+    const adapter = new WebUploadAttachmentAdapter(uploadLimits);
+    let release!: () => void;
+    vi.mocked(api.createUpload).mockImplementationOnce(file => new Promise(resolve => {
+      release = () => resolve(attachment("first", { name: file.name }));
+    }));
+    const first = adapter.add({ file: createFile("first.md") }).next();
+    const owner = new AbortController();
+    const waiting = adapter.stageNotes([createFile("notes.md", 4, "text/markdown")], owner.signal, () => []);
+    const next = adapter.add({ file: createFile("last.md") }).next();
+    owner.abort();
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+    expect(api.createUpload).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all([first, next]);
+    expect(api.createUpload).toHaveBeenCalledTimes(2);
+    adapter.disposeUnsent();
+  });
+
+  it("releases a stalled POST and cleans late reservations without waiting for DELETE", async () => {
+    const adapter = new WebUploadAttachmentAdapter({ ...uploadLimits, maxFilesPerTurn: 1 });
+    let release!: () => void;
+    vi.mocked(api.createUpload).mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(attachment("late"));
+    }));
+    vi.mocked(api.deleteUpload).mockImplementationOnce(() => new Promise(() => {}));
+    const owner = new AbortController();
+    const waiting = adapter.stageNotes([createFile("notes.md", 4, "text/markdown")], owner.signal, () => []);
+    await vi.waitFor(() => expect(api.createUpload).toHaveBeenCalledTimes(1));
+    owner.abort();
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+    await adapter.add({ file: createFile("manual.md") }).next();
+    release();
+    await vi.waitFor(() => expect(api.deleteUpload).toHaveBeenCalledWith("late"));
+    expect(uploadContent).toHaveBeenCalledTimes(1);
+    adapter.disposeUnsent();
+  });
+
+  it("keeps staged bytes private until transfer and never reuploads a retired file", async () => {
+    const adapter = new WebUploadAttachmentAdapter({ ...uploadLimits, maxFilesPerTurn: 1 });
+    const file = createFile("notes.md", 4, "text/markdown");
+    const batch = await adapter.stageNotes([file], new AbortController().signal, () => []);
+    adapter.setPublishing(true);
+    const item = (await adapter.add({ file }).next()).value as PendingAttachment;
+    expect(item.file).toBe(file);
+    expect(adapter.parkCompleted(item)).toEqual([]);
+    expect(() => adapter.beginSend([item])).toThrow();
+    expect(() => adapter.snapshotFiles([item])).toThrow();
+    await expect(adapter.send(item)).rejects.toThrow();
+    vi.mocked(api.deleteUpload).mockImplementationOnce(() => new Promise(() => {}));
+    await adapter.remove(item);
+    expect(() => batch.transfer()).toThrow();
+    batch.rollback(); adapter.setPublishing(false);
+    expect((await adapter.add({ file }).next()).done).toBe(true);
+    expect(api.createUpload).toHaveBeenCalledTimes(1);
+    await adapter.add({ file: createFile("manual.md") }).next();
+    adapter.disposeUnsent();
+  });
+
+  it("checks whole-batch bounds and refuses mismatched PUTs before any chip", async () => {
+    const adapter = new WebUploadAttachmentAdapter({ ...uploadLimits, maxTurnBytes: 6 });
+    const file = () => createFile("notes.md", 4, "text/markdown");
+    const stage = (...files: File[]) => adapter.stageNotes(files, new AbortController().signal, () => []);
+    await expect(stage(file(), file())).rejects.toThrow();
+    expect(api.createUpload).not.toHaveBeenCalled();
+    for (const change of [{ id: "unknown" }, { uploaded: false }, { sizeBytes: 3 }, { contentType: "text/plain" }]) {
+      vi.mocked(uploadContent).mockImplementationOnce(async upload => ({ ...upload, uploaded: true, ...change }));
+      await expect(stage(file())).rejects.toThrow("mismatch");
+    }
+    expect(api.deleteUpload).toHaveBeenCalledTimes(4);
+    expect(api.deleteUpload).not.toHaveBeenCalledWith("unknown");
+  });
+
   it("serializes concurrent reservations so eleven simultaneous files cannot exceed ten", async () => {
     const adapter = new WebUploadAttachmentAdapter(uploadLimits);
     const generators = Array.from({ length: 11 }, (_, index) =>

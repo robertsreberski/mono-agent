@@ -22,12 +22,44 @@ export interface BriefItem {
 
 /** Only stage carries bytes. The receiver reconstructs the brief, never
  * accepting a Markdown document, filename, or per-note destination. */
-export type DesignNotesMessage = {
-  readonly type: "mono-agent/design-notes"; readonly version: 1;
+export interface Attempt {
+  readonly version: 1;
   readonly peer: string; readonly contextToken: string;
   readonly target: { readonly sourceId: string; readonly threadId: string };
   readonly batchId: string; readonly attempt: number; readonly expiresAt: number;
-} & ({ readonly op: "stage"; readonly notes: readonly BriefItem[] } | { readonly op: "commit" | "cancel" | "status" });
+}
+export type DesignNotesMessage = Attempt & { readonly type: "mono-agent/design-notes" } & (
+  { readonly op: "stage"; readonly notes: readonly BriefItem[] } | { readonly op: "commit" | "cancel" }
+  | { readonly op: "status"; readonly currentToken: string });
+export const outcomes = ["working", "staged", "attached", "previous", "cancelled", "invalid", "capacity", "busy", "failed", "unknown"] as const;
+export type Outcome = typeof outcomes[number];
+export type DeliveryResult = Attempt & { readonly type: "mono-agent/design-notes-result"; readonly outcome: Outcome; readonly count: number };
+
+const identityKeys = ["type", "version", "peer", "contextToken", "target", "batchId", "attempt", "expiresAt"];
+const id = (v: unknown): v is string => typeof v === "string" && /^[a-zA-Z0-9._:-]{1,128}$/u.test(v);
+function envelope(value: unknown, fields: string[]): value is Attempt & Record<string, unknown> {
+  return exact(value, [...identityKeys, ...fields]) && value.version === 1 && id(value.peer) && id(value.contextToken)
+    && exact(value.target, ["sourceId", "threadId"]) && id(value.target.threadId) && text(value.target.sourceId, 256)
+    && !!value.target.sourceId.trim() && typeof value.batchId === "string" && /^[0-9a-f]{12}$/u.test(value.batchId)
+    && typeof value.attempt === "number" && Number.isSafeInteger(value.attempt) && value.attempt > 0
+    && typeof value.expiresAt === "number" && Number.isSafeInteger(value.expiresAt) && value.expiresAt > 0;
+}
+export function sameAttempt(a: Attempt, b: Attempt): boolean {
+  return a.peer === b.peer && a.contextToken === b.contextToken && a.attempt === b.attempt && a.batchId === b.batchId
+    && a.expiresAt === b.expiresAt && a.target.sourceId === b.target.sourceId && a.target.threadId === b.target.threadId;
+}
+/** Validate routing before inspecting any bytes. Stage still requires designBrief and decode. */
+export function notesEnvelope(value: unknown): value is DesignNotesMessage {
+  if (!value || typeof value !== "object" || !("op" in value)) return false;
+  const fields = value.op === "stage" ? ["op", "notes"] : value.op === "status" ? ["op", "currentToken"] : ["op"];
+  return envelope(value, fields) && value.type === "mono-agent/design-notes"
+    && (value.op === "stage" || value.op === "cancel" || value.op === "commit" || (value.op === "status" && id(value.currentToken)));
+}
+export function deliveryResult(value: unknown): value is DeliveryResult {
+  return envelope(value, ["outcome", "count"]) && value.type === "mono-agent/design-notes-result"
+    && outcomes.some(outcome => outcome === value.outcome) && typeof value.count === "number" && Number.isSafeInteger(value.count)
+    && (["attached", "previous", "staged"].includes(String(value.outcome)) ? value.count >= 1 && value.count <= NOTES_LIMITS.count + 1 : value.count === 0);
+}
 
 export interface DesignBrief {
   readonly batchId: string;
