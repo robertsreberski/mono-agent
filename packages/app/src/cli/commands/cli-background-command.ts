@@ -67,9 +67,9 @@ import {
   sameBackgroundSnapshot,
 } from "../../service/background/background-snapshot.js";
 import type { BackgroundSnapshot } from "../../service/background/background-snapshot.js";
-import { verifyManagedRuntimeLaunch } from "../../service/managed-runtime/background-runtime.js";
+import { managedRuntimeLaunchRefusalReason, verifyManagedRuntimeLaunch } from "../../service/managed-runtime/background-runtime.js";
 import { legacyLockHolderMessage, type LegacyLockHolder } from "../../durable-state/owner-private-lock.js";
-import type { ManagedRuntimeLaunchVerification } from "../../service/managed-runtime/types.js";
+import type { ManagedRuntimeLaunchRefusalReason, ManagedRuntimeLaunchVerification } from "../../service/managed-runtime/types.js";
 import { startManagedLaunchdLogMonitor } from "../../service/launchd/background-log-maintenance.js";
 import type {
   ManagedLaunchdLogMonitor,
@@ -181,6 +181,23 @@ export async function recordManagedSnapshotRefusal(
 const INPUT_VALIDATION_REFUSAL = "Startup config is invalid or unreadable. Run `mono-agent validate` from its folder; the old worker is still serving.";
 const LEGACY_TRIGGER_PROOF = "Startup proof does not cover Cron and Webhook folders. Run `mono-agent restart` from the agent folder first.";
 const CLOSURE_REFUSAL = "Config requires packages unavailable in the pinned runtime. Run `mono-agent restart` from a terminal; the old worker is still serving.";
+/** Shared terminal recovery; every pinned-runtime refusal must fit the restart capability's 256-byte reason bound. */
+const PINNED_RUNTIME_RECOVERY = "the old worker is still serving. Run `mono-agent restart` in the agent folder with the CLI that controls it "
+  + "(the managed clone's, if it runs this host); retrying here is refused the same way.";
+
+/**
+ * Fixed, path-free supervised-restart refusal for a pinned runtime that no
+ * longer verifies. The worker cannot rebind its own proof; the controlling
+ * CLI's restart reissues the worker and its recovery helper from a verified runtime.
+ */
+function pinnedRuntimeRestartRefusal(reason: ManagedRuntimeLaunchRefusalReason): string {
+  switch (reason) {
+    case "replaced": return `Pinned runtime was replaced after this agent started; ${PINNED_RUNTIME_RECOVERY}`;
+    case "missing": return `Pinned runtime is missing or unsafe; ${PINNED_RUNTIME_RECOVERY}`;
+    case "integrity": return `Pinned runtime failed integrity checks; ${PINNED_RUNTIME_RECOVERY}`;
+    case "unverified": return `Pinned runtime could not be verified; ${PINNED_RUNTIME_RECOVERY}`;
+  }
+}
 
 function preflightRestartReason(result: PreflightFailure): string {
   if (result.kind === "missing-config") return "Startup config is missing. The old worker is still serving.";
@@ -323,7 +340,7 @@ export async function prepareSupervisedRestartInputs(input: {
     }
     let verified: ManagedRuntimeLaunchVerification;
     try { verified = await verifyManagedRuntimeLaunch({ currentCliPath: definition.cliPath, launchProof: binding.launchProof }); }
-    catch { return await refuse("Pinned managed runtime verification failed. The old worker is still serving."); }
+    catch (error) { return await refuse(pinnedRuntimeRestartRefusal(managedRuntimeLaunchRefusalReason(error))); }
     if (verified.installRoot !== input.runtime.installRoot) return await refuse("Loaded runtime does not match this worker. The old worker is still serving.");
     try {
       await loadDurableBackgroundEnvironment({ cwd: input.cwd,

@@ -891,7 +891,11 @@ launchd inputs or invalid systemd startup inputs refuse **before** stopping the
 old agent; run `mono-agent validate` and then `mono-agent restart` from its
 folder to apply changes. If inputs race after launchd acceptance, `mono-agent
 status` retains a snapshot-refusal failure until approved startup or explicit
-stop.
+stop. When the agent's pinned runtime was replaced, is missing or fails its
+checks, Restart is refused before stopping anything and the old agent keeps
+serving; retrying from the console is refused the same way. Restart it from a
+terminal with the CLI that controls it, as described in
+[recovering services pinned to a replaced runtime](./cli-reference.md#recovering-services-pinned-to-a-replaced-runtime).
 A dropped reply, unknown acceptance, or no confirmed ready replacement within
 two minutes is **not confirmed**; observing a new process after a lost reply is
 not proof that this request caused it. The browser cannot infer success from

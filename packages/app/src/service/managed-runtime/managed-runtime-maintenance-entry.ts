@@ -7,6 +7,9 @@ import process from "node:process";
 import { accountHomeDirectory } from "../../host/account-home.js";
 import { MANAGED_LAUNCHD_MAINTENANCE_ENTRY_FILE } from "../launchd/launchd-maintenance-command.js";
 import { decodeManagedRuntimeLaunchProof } from "./managed-runtime-launch-proof.js";
+// Constants only (types.ts has type-only imports): nothing heavy loads before verification.
+import { AGENT_RUNTIME_NAMESPACE } from "./types.js";
+import type { ManagedRuntimeNamespace } from "./types.js";
 
 const MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 const MAX_MARKER_BYTES = 16 * 1024;
@@ -86,6 +89,11 @@ export interface ClosureEntrypointProof {
   readonly controllerCliPath?: string;
   /** Human label for refusal messages. */
   readonly label: string;
+  /**
+   * Fixed runtime namespaces the closure may live in (default: only
+   * `agent-app`, the namespace services and their helpers are pinned to).
+   */
+  readonly namespaces?: readonly ManagedRuntimeNamespace[];
 }
 
 /**
@@ -115,10 +123,14 @@ export async function readVerifiedClosureEntrypoint(
     throw new Error(`The ${proof.label} is outside its canonical managed runtime closure.`);
   }
 
-  const runtimeRoot = join(home, ".mono-agent", "runtimes", "agent-app");
+  const runtimesRoot = join(home, ".mono-agent", "runtimes");
+  const namespace = (proof.namespaces ?? [AGENT_RUNTIME_NAMESPACE])
+    .find((candidate) => installRoot.startsWith(`${join(runtimesRoot, candidate)}${sep}`));
+  const runtimeRoot = join(runtimesRoot, namespace ?? AGENT_RUNTIME_NAMESPACE);
   const installRelative = relative(runtimeRoot, installRoot);
   const segments = installRelative.split(sep);
-  if (installRelative.length === 0
+  if (namespace === undefined
+    || installRelative.length === 0
     || installRelative === ".."
     || installRelative.startsWith(`..${sep}`)
     || isAbsolute(installRelative)

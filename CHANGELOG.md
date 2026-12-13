@@ -15,6 +15,17 @@
   including against older agents that still advertise it. Real compaction
   failures, busy conversations and unknown outcomes are still reported.
 
+- Keep `mono-agent update` and the console's Apply and Move from
+  invalidating running agents, the console and their recovery helpers when
+  the updater prepares its runner: the runner now gets its own verified copy
+  under `~/.mono-agent/runtimes/update-runner/`. A move already recorded with
+  an earlier runner still resumes.
+- Explain why a console Restart is refused when the agent's pinned runtime
+  was replaced, is missing or fails its checks: the old worker keeps
+  serving, and the reason names the terminal `mono-agent restart` with the
+  controlling CLI instead of a generic verification failure. The CLI
+  reference documents recovering each affected agent and the console.
+
 - Fix mono-agent for Chrome restoring a viewport size the agent had already
   cleared with `Emulation.clearDeviceMetricsOverride` (or replaced or cleared
   with the deprecated `Page.*DeviceMetricsOverride` commands) when it

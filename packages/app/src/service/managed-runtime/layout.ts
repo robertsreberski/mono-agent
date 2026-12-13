@@ -4,7 +4,8 @@ import process from "node:process";
 
 import { MANAGED_LAUNCHD_MAINTENANCE_ENTRY_FILE } from "../launchd/launchd-maintenance-command.js";
 import { assertRegularFile, isErrno, lstat, ownedPrivately } from "./inspection-io.js";
-import type { RuntimeIdentity, RuntimeLayout } from "./types.js";
+import { AGENT_RUNTIME_NAMESPACE } from "./types.js";
+import type { ManagedRuntimeNamespace, RuntimeIdentity, RuntimeLayout } from "./types.js";
 
 export const PACKAGE_NAME = "@mono-agent/app";
 
@@ -31,13 +32,20 @@ export async function packageVersionAt(packageRoot: string): Promise<string> {
   return record.version;
 }
 
-export function runtimeLayout(home: string, identity: RuntimeIdentity, id: string, nowMs: number): RuntimeLayout {
+export function runtimeLayout(
+  home: string,
+  identity: RuntimeIdentity,
+  id: string,
+  nowMs: number,
+  namespace: ManagedRuntimeNamespace = AGENT_RUNTIME_NAMESPACE,
+): RuntimeLayout {
   const versionAbiDir = runtimeVersionAbiDir(
     home,
     identity.packageVersion,
     identity.nodeAbi,
     identity.platform,
     identity.arch,
+    namespace,
   );
   const closureId = `${identity.cliSha256}-${identity.sourceClosureSha256}`;
   const installRoot = join(versionAbiDir, closureId);
@@ -72,9 +80,10 @@ export function runtimeVersionAbiDir(
   nodeAbi: string,
   platform: NodeJS.Platform,
   arch: string,
+  namespace: ManagedRuntimeNamespace = AGENT_RUNTIME_NAMESPACE,
 ): string {
   const platformAbi = `${safeSegment(platform)}-${safeSegment(arch)}-abi-${safeSegment(nodeAbi)}`;
-  return join(home, ".mono-agent", "runtimes", "agent-app", packageVersion, platformAbi);
+  return join(home, ".mono-agent", "runtimes", namespace, packageVersion, platformAbi);
 }
 
 export function runtimeLayoutForRoot(layout: RuntimeLayout, root: string): RuntimeLayout {

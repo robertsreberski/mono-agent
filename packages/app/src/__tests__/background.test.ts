@@ -7,6 +7,7 @@ import { withLegacyWebWorker } from "./fixtures/launchd-worker-print.js";
 import { errorLine } from "../cli/ui.js";
 import { maintainLaunchdLogsWithLifecycleLockOperation } from "../service/launchd/background-log-maintenance.js";
 import { ensureManagedBackgroundRuntime, defaultManagedBackgroundRuntimeDeps, verifyManagedRuntimeLaunch } from "../service/managed-runtime/background-runtime.js";
+import { verifyManagedRuntimeMaintenanceEntrypoint } from "../service/managed-runtime/managed-runtime-maintenance-entry.js";
 import { runWebCommand } from "../cli/commands/web-command.js";
 import { allowUnattendedMaintenanceStop, MAINTENANCE_MAX_DEFERRAL_MS, type LaunchdMaintenanceActivityStatus } from "../service/launchd/launchd-maintenance-activity.js";
 import type { WorkerActivityProbe } from "../durable-state/activity-snapshot.js";
@@ -862,6 +863,63 @@ describe("startBackground", () => {
     expect(events).toContain("barrier-released:writes=2:bootstraps=0");
     expect(harness.written[0]?.data).toContain("--expected-managed-runtime-launch");
     expect(harness.written[0]?.data).toContain("deferred-runtime-launch-proof");
+  });
+
+  it("recovers a worker pinned to a runtime replaced at the same path by reissuing both definitions from the verified runtime", async () => {
+    const homeDir = await realpath(await mkdtemp(join(tmpdir(), "mono-agent-stale-pin-")));
+    try {
+      const packageSource = join(homeDir, "source");
+      const currentCliPath = join(packageSource, "dist", "cli.js");
+      await mkdir(join(packageSource, "dist"), { recursive: true, mode: 0o700 });
+      await writeFile(currentCliPath, "console.log('fictional runtime');\n");
+      await writeFile(join(packageSource, "dist", "launchd-maintenance-entry.js"), "export const fixture = true;\n");
+      await writeFile(join(packageSource, "package.json"), JSON.stringify({ name: "@mono-agent/app", version: "9.8.7" }));
+      let now = Date.now();
+      const runtimeDeps = { ...defaultManagedBackgroundRuntimeDeps(), now: () => now, sleep: async (ms: number) => { now += ms; } };
+      const ensure = async (input: Parameters<BackgroundDeps["ensureManagedRuntime"]>[0]) =>
+        await ensureManagedBackgroundRuntime({ ...input, currentCliPath, packageSource, homeDir, nodePath: process.execPath }, runtimeDeps);
+      const verifyLaunch = async (cliPath: string, launchProof: string) =>
+        await verifyManagedRuntimeLaunch({ currentCliPath: cliPath, launchProof, homeDir, now: () => now, sleep: async (ms) => { now += ms; } });
+      const target = makeTarget();
+      const pinned = await ensure({ currentCliPath, nodePath: process.execPath });
+      // Another preparation repaired the shared closure in place after a metadata-only change.
+      const dist = dirname(pinned.cliPath);
+      const mode = Number((await lstat(dist)).mode & 0o7777);
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 5));
+      await chmod(dist, mode);
+      const replacement = await ensure({ currentCliPath, nodePath: process.execPath });
+      expect(replacement.verificationMode).toBe("repaired");
+      expect(replacement.installRoot).toBe(pinned.installRoot);
+      await expect(verifyLaunch(pinned.cliPath, pinned.launchProof)).rejects.toMatchObject({ reason: "replaced" });
+
+      // The old worker (and its helper) still run with the stale pin until a trusted terminal restart.
+      const { runner, calls } = makeRunner({ loaded: true, initialPid: 1111, bootstrapPid: 4321, maintenanceLoaded: true, maintenancePid: 2222,
+        mainPrintOutput: managedLaunchctlPrint(target, { cliPath: pinned.cliPath, launchProof: pinned.launchProof, pid: 1111 }) });
+      const oldSource = makeSource(target, { pid: 1111, startedAt: new Date(CLOCK_START - 1).toISOString() });
+      const newSource = makeSource(target, { pid: 4321, startedAt: new Date(CLOCK_START + 1).toISOString() });
+      const harness = makeHarness({ runner, ensureManagedRuntime: ensure,
+        verifyManagedRuntimeLaunch: async (input) => await verifyLaunch(input.currentCliPath, input.launchProof),
+        list: listReturning(() => calls.some((call) => call[0] === "bootstrap" && call[2] === target.paths.plistPath) ? [newSource] : [oldSource]),
+      });
+      expect(await restartBackground(target, harness.deps, POLL), harness.err.join("")).toBe(0);
+
+      const main = harness.written.find((write) => write.path === target.paths.plistPath)!;
+      const helper = harness.written.find((write) => write.path.includes("com.mono-agent-maintenance."))!;
+      const mainArgs = readLaunchdPlistArguments(main.data)!;
+      const helperArgs = [...helper.data.matchAll(/<string>([^<]*)<\/string>/gu)].map((match) => match[1]!);
+      const proofAfter = (args: readonly string[]) => args[args.indexOf("--expected-managed-runtime-launch") + 1]!;
+      // Both definitions carry the verified replacement's proof, never the stale pin.
+      expect(proofAfter(mainArgs)).toBe(replacement.launchProof);
+      expect(proofAfter(helperArgs)).toBe(replacement.launchProof);
+      expect(`${main.data}${helper.data}`).not.toContain(pinned.launchProof);
+      await expect(verifyLaunch(mainArgs.find((arg) => arg.endsWith("/dist/cli.js"))!, proofAfter(mainArgs)))
+        .resolves.toMatchObject({ installRoot: replacement.installRoot });
+      await expect(verifyManagedRuntimeMaintenanceEntrypoint({
+        currentEntrypointPath: helperArgs.find((arg) => arg.endsWith("/dist/launchd-maintenance-entry.js"))!, launchProof: proofAfter(helperArgs), homeDir,
+      })).resolves.toBeUndefined();
+      expect(calls.filter((call) => call[0] === "bootstrap").map((call) => call[2])).toEqual(expect.arrayContaining([target.paths.plistPath]));
+      expect(calls.filter((call) => call[0] === "bootstrap").some((call) => call[2]?.includes("com.mono-agent-maintenance."))).toBe(true);
+    } finally { await rm(homeDir, { recursive: true, force: true }); }
   });
 
   it("binds config-selected plugin packages into the managed runtime request", async () => {

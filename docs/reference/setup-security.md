@@ -65,6 +65,8 @@ Guided macOS setup materializes the exact already-resolved CLI dependency closur
 
 A complete source digest plus a relative path/type/mode/content-hash manifest is bound to the runtime marker and rechecked before reuse. Dependency or selected-plugin drift therefore prevents a stale managed closure from being treated as current.
 
+The one-shot updater runner uses the same layout, locks and verification in a separate owner-private namespace, `~/.mono-agent/runtimes/update-runner/`. Agents, the console and recovery helpers launch only from `agent-app`; a closure in `update-runner` is never accepted as their runtime, and only the runner entry is accepted from it.
+
 Each copied package has a relative self-link in its `node_modules` unless an
 explicit same-name dependency occupies that slot. This preserves bare-name
 imports from unnamed nested package scopes. Integrity manifests record these

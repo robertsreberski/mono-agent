@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import process from "node:process";
 
 import type {
   WebHostUpdateApplyDecision, WebHostUpdateApplyRequest, WebHostUpdateOperation, WebHostUpdateProgress, WebHostUpdateSegment,
@@ -286,13 +285,8 @@ async function moveFromConsole(
 }
 
 async function materializeMove(env: HostUpdateEnvironment, plan: HandoffPlan) {
-  const [{ materializeRunnerLaunch }, { ensureManagedBackgroundRuntime }] = await Promise.all([
-    import("./apply-runner-launch.js"), import("../managed-runtime/background-runtime.js"),
-  ]);
-  return await materializeRunnerLaunch({
-    homeDir: env.homeDir,
-    ensureRuntime: async () => await ensureManagedBackgroundRuntime({ currentCliPath: plan.npm.cliPath, nodePath: process.execPath, homeDir: env.homeDir }),
-  });
+  const { materializeRunnerLaunch } = await import("./apply-runner-launch.js");
+  return await materializeRunnerLaunch({ currentCliPath: plan.npm.cliPath, homeDir: env.homeDir });
 }
 
 async function admitMove(
@@ -320,15 +314,8 @@ async function reconcile(env: HostUpdateEnvironment) {
 }
 
 async function materialize(env: HostUpdateEnvironment, plan: ApplyPlan) {
-  const [{ materializeRunnerLaunch }, { ensureManagedBackgroundRuntime }] = await Promise.all([
-    import("./apply-runner-launch.js"), import("../managed-runtime/background-runtime.js"),
-  ]);
-  return await materializeRunnerLaunch({
-    homeDir: env.homeDir,
-    ensureRuntime: async () => await ensureManagedBackgroundRuntime({
-      currentCliPath: plan.controllerCli, nodePath: process.execPath, homeDir: env.homeDir,
-    }),
-  });
+  const { materializeRunnerLaunch } = await import("./apply-runner-launch.js");
+  return await materializeRunnerLaunch({ currentCliPath: plan.controllerCli, homeDir: env.homeDir });
 }
 
 async function admit(env: HostUpdateEnvironment, plan: ApplyPlan, launch: Awaited<ReturnType<typeof materialize>>) {

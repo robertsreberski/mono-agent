@@ -91,7 +91,7 @@ import {
   materializeExactExecutionClosure,
   packageNameSegments,
 } from "./source-closure.js";
-import { MANAGED_RUNTIME_MARKER_PACKAGE } from "./types.js";
+import { AGENT_RUNTIME_NAMESPACE, MANAGED_RUNTIME_MARKER_PACKAGE, UPDATE_RUNNER_RUNTIME_NAMESPACE } from "./types.js";
 import type {
   ManagedBackgroundRuntime,
   ManagedBackgroundRuntimeAttestation,
@@ -102,7 +102,9 @@ import type {
   ManagedRuntimeAdditionalPackage,
   ManagedRuntimeInstallInput,
   ManagedRuntimeLaunchVerification,
+  ManagedRuntimeLaunchRefusalReason,
   ManagedRuntimeLaunchVerificationInput,
+  ManagedRuntimeNamespace,
   ManagedRuntimeProvenanceVerificationDeps,
   ManagedRuntimeProvenanceVerificationInput,
   ManagedRuntimeSourceIdentity,
@@ -110,6 +112,7 @@ import type {
   ManagedRuntimeVerificationMode,
   RuntimeIdentity,
   RuntimeLayout,
+  RuntimeMarker,
   RuntimeMarkerV4,
   SourceCaptureCache,
 } from "./types.js";
@@ -141,8 +144,30 @@ export async function ensureManagedBackgroundRuntime(
   input: ManagedBackgroundRuntimeInput,
   deps: ManagedBackgroundRuntimeDeps = defaultManagedBackgroundRuntimeDeps(),
 ): Promise<ManagedBackgroundRuntime> {
+  return await ensureRuntimeInNamespace(input, deps, AGENT_RUNTIME_NAMESPACE);
+}
+
+/**
+ * Materialize (or reuse, or repair) the updater runner's closure in its own
+ * fixed `runtimes/update-runner` namespace, with the same layout, locks and
+ * fast/full verification as agent runtimes. A runner repair therefore never
+ * quarantines or replaces an `agent-app` root that a running agent, the
+ * console or a recovery helper is pinned to. Never launch a service from it.
+ */
+export async function ensureUpdateRunnerRuntime(
+  input: Omit<ManagedBackgroundRuntimeInput, "additionalPackages">,
+  deps: ManagedBackgroundRuntimeDeps = defaultManagedBackgroundRuntimeDeps(),
+): Promise<ManagedBackgroundRuntime> {
+  return await ensureRuntimeInNamespace(input, deps, UPDATE_RUNNER_RUNTIME_NAMESPACE);
+}
+
+async function ensureRuntimeInNamespace(
+  input: ManagedBackgroundRuntimeInput,
+  deps: ManagedBackgroundRuntimeDeps,
+  namespace: ManagedRuntimeNamespace,
+): Promise<ManagedBackgroundRuntime> {
   return await runtimePreparationProgress.run(preparationProgress(input, deps), async () => {
-    const result = await ensureManagedBackgroundRuntimeInternal(input, deps);
+    const result = await ensureManagedBackgroundRuntimeInternal(input, deps, namespace);
     reportRuntimePhase("ready");
     return result;
   });
@@ -151,6 +176,7 @@ export async function ensureManagedBackgroundRuntime(
 async function ensureManagedBackgroundRuntimeInternal(
   input: ManagedBackgroundRuntimeInput,
   deps: ManagedBackgroundRuntimeDeps,
+  namespace: ManagedRuntimeNamespace,
 ): Promise<ManagedBackgroundRuntime> {
   reportRuntimePhase("reuse");
   const currentCliPath = resolve(input.currentCliPath);
@@ -173,7 +199,7 @@ async function ensureManagedBackgroundRuntimeInternal(
   const platform = input.platform ?? process.platform;
   const arch = input.arch ?? process.arch;
   const home = resolve(input.homeDir ?? accountHomeDirectory());
-  const versionAbiDir = runtimeVersionAbiDir(home, packageVersion, nodeAbi, platform, arch);
+  const versionAbiDir = runtimeVersionAbiDir(home, packageVersion, nodeAbi, platform, arch, namespace);
   await ensurePrivateRuntimeAncestors(home, versionAbiDir);
 
   const fastRuntime = await findFastReusableRuntime({
@@ -186,6 +212,7 @@ async function ensureManagedBackgroundRuntimeInternal(
     arch,
     packageSource,
     additionalPackages,
+    namespace,
   });
   if (fastRuntime !== undefined) {
     await waitForManagedRuntimeLaunchBoundary(fastRuntime.layout, fastRuntime.identity, deps);
@@ -206,7 +233,7 @@ async function ensureManagedBackgroundRuntimeInternal(
     arch,
   };
   const id = safeSegment(deps.randomId());
-  const layout = runtimeLayout(home, identity, id, deps.now());
+  const layout = runtimeLayout(home, identity, id, deps.now(), namespace);
   const runtimeWasPresent = await pathExists(layout.installRoot);
   const acquired = await acquireRuntimeLock(
     layout,
@@ -385,74 +412,137 @@ export async function inspectManagedRuntimeSourceIdentity(
 }
 
 /**
+ * A pinned launch proof that no longer verifies, with a typed, path-free
+ * reason. The message is fixed text; it never carries paths or proof bytes.
+ */
+export class ManagedRuntimeLaunchError extends Error {
+  readonly reason: ManagedRuntimeLaunchRefusalReason;
+
+  constructor(reason: ManagedRuntimeLaunchRefusalReason, message: string) {
+    super(message);
+    this.name = "ManagedRuntimeLaunchError";
+    this.reason = reason;
+  }
+}
+
+/** The typed reason of a launch verification failure; anything else is the fixed `unverified` fallback. */
+export function managedRuntimeLaunchRefusalReason(error: unknown): ManagedRuntimeLaunchRefusalReason {
+  return error instanceof ManagedRuntimeLaunchError ? error.reason : "unverified";
+}
+
+/**
  * Validate the opaque proof carried by a managed LaunchAgent against the exact
  * CLI that is about to start. This is intentionally lighter than controller
  * attestation: it rechecks the private layout, marker, CLI, and stored closure
  * manifest fingerprints without traversing the entire installed dependency
- * tree on every KeepAlive restart.
+ * tree on every KeepAlive restart. Every failure is a
+ * {@link ManagedRuntimeLaunchError}; a proof whose canonical root now holds a
+ * different intact finalized runtime is classified `replaced`, never accepted.
  */
 export async function verifyManagedRuntimeLaunch(
   input: ManagedRuntimeLaunchVerificationInput,
 ): Promise<ManagedRuntimeLaunchVerification> {
-  const proof = decodeManagedRuntimeLaunchProof(input.launchProof);
+  try {
+    return await verifyManagedRuntimeLaunchUnclassified(input);
+  } catch (error) {
+    if (error instanceof ManagedRuntimeLaunchError) throw error;
+    throw new ManagedRuntimeLaunchError("unverified", "The managed runtime launch proof could not be verified.");
+  }
+}
+
+async function verifyManagedRuntimeLaunchUnclassified(
+  input: ManagedRuntimeLaunchVerificationInput,
+): Promise<ManagedRuntimeLaunchVerification> {
+  const refuse = (reason: ManagedRuntimeLaunchRefusalReason, message: string): never => {
+    throw new ManagedRuntimeLaunchError(reason, message);
+  };
+  let proof: ReturnType<typeof decodeManagedRuntimeLaunchProof>;
+  try {
+    proof = decodeManagedRuntimeLaunchProof(input.launchProof);
+  } catch {
+    return refuse("integrity", "The managed runtime launch proof is malformed.");
+  }
   const currentCliPath = resolve(input.currentCliPath);
   const packageRoot = packageRootForCli(currentCliPath);
   const installRoot = dirname(dirname(dirname(packageRoot)));
   const home = resolve(input.homeDir ?? accountHomeDirectory());
-  const initialInstallRoot = await lstat(installRoot, { bigint: true });
+  let initialInstallRoot: BigIntStats | undefined;
+  try {
+    initialInstallRoot = await lstat(installRoot, { bigint: true });
+  } catch (error) {
+    if (!isErrno(error, "ENOENT") && !isErrno(error, "ENOTDIR")) throw error;
+  }
+  if (initialInstallRoot === undefined) return refuse("missing", "The managed runtime closure root is missing.");
   if (!privateRuntimeDirectory(initialInstallRoot)) {
-    throw new Error("The managed runtime closure root is not a real owner-private directory.");
+    return refuse("missing", "The managed runtime closure root is not a real owner-private directory.");
   }
   const markerPath = join(installRoot, ".mono-agent-runtime.json");
   const initialBytes = await readPrivateRuntimeMarkerBytes(markerPath);
-  if (initialBytes === undefined) throw new Error("The managed runtime marker is unavailable or unsafe.");
-  const markerValue = parseJson(initialBytes, "managed runtime marker");
+  if (initialBytes === undefined) return refuse("missing", "The managed runtime marker is unavailable or unsafe.");
+  let markerValue: unknown;
+  try {
+    markerValue = parseJson(initialBytes, "managed runtime marker");
+  } catch {
+    return refuse("integrity", "The managed runtime marker is not valid JSON.");
+  }
   const identity = runtimeIdentityFromMarkerJson(markerValue);
-  if (identity === undefined) throw new Error("The managed runtime marker has an invalid identity.");
+  if (identity === undefined) return refuse("integrity", "The managed runtime marker has an invalid identity.");
   const marker = runtimeMarkerFromJson(markerValue, identity);
-  if (marker === undefined) throw new Error("The managed runtime marker is provisional or malformed.");
+  if (marker === undefined) return refuse("integrity", "The managed runtime marker is provisional or malformed.");
 
-  const layout = runtimeLayout(home, identity, "launch", 0);
+  // Only the agent namespace is launchable; an updater-runner closure never is.
+  const layout = runtimeLayout(home, identity, "launch", 0, AGENT_RUNTIME_NAMESPACE);
   if (layout.installRoot !== installRoot || layout.cliPath !== currentCliPath) {
-    throw new Error("The managed worker CLI is outside its canonical runtime closure.");
+    return refuse("integrity", "The managed worker CLI is outside its canonical runtime closure.");
   }
   if (!(await verifyPrivateRuntimeAncestors(home, layout.versionAbiDir))) {
-    throw new Error("The managed runtime has an unsafe private ancestry.");
+    return refuse("missing", "The managed runtime has an unsafe private ancestry.");
   }
   if (sha256(initialBytes) !== proof.markerSha256 || marker.installedAt !== proof.installedAt) {
-    throw new Error("The managed runtime marker does not match its LaunchAgent proof.");
+    // Same canonical path, different finalized marker: distinguish a complete
+    // replacement (e.g. a same-path repair) from tampering. The replacement is
+    // only classified, never trusted or launched under this proof.
+    if (sha256(initialBytes) !== proof.markerSha256 && marker.installedAt !== proof.installedAt
+      && await intactFinalizedReplacement(layout, identity, marker)) {
+      return refuse("replaced", "The managed runtime at the pinned location was replaced after its LaunchAgent proof was issued.");
+    }
+    return refuse("integrity", "The managed runtime marker does not match its LaunchAgent proof.");
   }
   if (!(await verifyInstalledPackage(layout, identity))) {
-    throw new Error("The managed runtime CLI or package identity failed verification.");
+    return refuse("integrity", "The managed runtime CLI or package identity failed verification.");
   }
   if (!(await verifyManagedRuntimeCliFingerprint(layout, identity.cliSha256))) {
-    throw new Error("The managed runtime CLI fingerprint is unstable.");
+    return refuse("integrity", "The managed runtime CLI fingerprint is unstable.");
   }
   if (!(await verifyManagedRuntimeMaintenanceEntryFingerprint(layout, proof.maintenanceEntrySha256))) {
-    throw new Error("The managed runtime maintenance entry fingerprint is invalid.");
+    return refuse("integrity", "The managed runtime maintenance entry fingerprint is invalid.");
   }
   if (!(await verifyClosureManifestFingerprint(layout, marker.closureManifestSha256))) {
-    throw new Error("The managed runtime closure manifest fingerprint is invalid.");
+    return refuse("integrity", "The managed runtime closure manifest fingerprint is invalid.");
   }
 
-  await waitForLaunchBoundary(marker.installedAt, input.now ?? Date.now, input.sleep ?? sleep);
+  try {
+    await waitForLaunchBoundary(marker.installedAt, input.now ?? Date.now, input.sleep ?? sleep);
+  } catch {
+    return refuse("integrity", "The managed runtime launch boundary is implausibly far in the future.");
+  }
 
   const finalBytes = await readPrivateRuntimeMarkerBytes(markerPath);
   if (finalBytes === undefined || sha256(finalBytes) !== proof.markerSha256 || !finalBytes.equals(initialBytes)) {
-    throw new Error("The managed runtime marker changed during launch verification.");
+    return refuse("integrity", "The managed runtime marker changed during launch verification.");
   }
   if (!(await verifyManagedRuntimeCliFingerprint(layout, identity.cliSha256))) {
-    throw new Error("The managed runtime CLI changed during launch verification.");
+    return refuse("integrity", "The managed runtime CLI changed during launch verification.");
   }
   if (!(await verifyManagedRuntimeMaintenanceEntryFingerprint(layout, proof.maintenanceEntrySha256))) {
-    throw new Error("The managed runtime maintenance entry changed during launch verification.");
+    return refuse("integrity", "The managed runtime maintenance entry changed during launch verification.");
   }
   if (!(await verifyClosureManifestFingerprint(layout, marker.closureManifestSha256))) {
-    throw new Error("The managed runtime closure manifest changed during launch verification.");
+    return refuse("integrity", "The managed runtime closure manifest changed during launch verification.");
   }
   const finalInstallRoot = await lstat(installRoot, { bigint: true });
   if (!privateRuntimeDirectory(finalInstallRoot) || !sameSourceStats(initialInstallRoot, finalInstallRoot)) {
-    throw new Error("The managed runtime closure root changed during launch verification.");
+    return refuse("integrity", "The managed runtime closure root changed during launch verification.");
   }
   const closureId = `${identity.cliSha256}-${identity.sourceClosureSha256}`;
   return {
@@ -465,6 +555,22 @@ export async function verifyManagedRuntimeLaunch(
       + `${PACKAGE_NAME} ${identity.packageVersion}; ${identity.platform}-${identity.arch}; `
       + `Node ABI ${identity.nodeAbi}; installed ${marker.installedAt}).`,
   };
+}
+
+/** Classification only: the canonical root holds a complete finalized runtime under its own marker. */
+async function intactFinalizedReplacement(
+  layout: RuntimeLayout,
+  identity: RuntimeIdentity,
+  marker: RuntimeMarker,
+): Promise<boolean> {
+  try {
+    return marker.installedAt !== PROVISIONAL_RUNTIME_INSTALLED_AT
+      && await verifyInstalledPackage(layout, identity)
+      && await verifyManagedRuntimeCliFingerprint(layout, identity.cliSha256)
+      && await verifyClosureManifestFingerprint(layout, marker.closureManifestSha256);
+  } catch {
+    return false;
+  }
 }
 
 /**
