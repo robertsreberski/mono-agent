@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createJsonlRunRecorder } from "@mono-agent/observability";
 import { KNOWN_ARTIFACT_FAILURE_KINDS } from "../../packages/observability/src/summary-schema.js";
 import { recordedCost } from "../../packages/observability/src/recorded-cost.js";
@@ -14,7 +15,9 @@ const example = resolve("scripts/fixtures/harness-comparison/manifest.json");
 const temporary = [];
 afterEach(async () => { await Promise.all(temporary.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
 // The directory name itself is private-looking: paths must never reach a report or error.
-async function temp() { const dir = await mkdtemp(resolve(".harness-compare-test-PRIVATE-PATH-")); temporary.push(dir); return dir; }
+// Scratch lives under the OS temp parent: an untracked directory in the checkout
+// would make concurrent clean-source checks observe a dirty tree.
+async function temp() { const dir = await mkdtemp(join(tmpdir(), ".harness-compare-test-PRIVATE-PATH-")); temporary.push(dir); return dir; }
 
 const summary = (id, overrides = {}) => ({
   runId: `run-${id}`, conversationId: `chat-${id}`, status: "succeeded", startedAt: "2030-01-01T09:00:00.000Z",
@@ -310,5 +313,17 @@ describe("contract parity", () => {
     const source = await readFile(resolve("packages/turn/src/contracts/events.ts"), "utf8");
     const union = source.match(/RuntimeToolLifecycleTerminalState = ([^;]+);/u)[1];
     expect([...TOOL_STATES]).toEqual([...union.matchAll(/"([a-z_]+)"/gu)].map((match) => match[1]));
+  });
+});
+
+describe("scratch isolation", () => {
+  it("creates scratch under the temp parent, not the working directory", async () => {
+    const parent = await mkdtemp(join(tmpdir(), "harness-compare-parent-"));
+    vi.stubEnv("TMPDIR", parent); vi.stubEnv("TMP", parent); vi.stubEnv("TEMP", parent);
+    try {
+      const dir = await temp();
+      expect(dirname(dir)).toBe(parent);
+      expect(basename(dir)).toMatch(/^\.harness-compare-test-PRIVATE-PATH-/u);
+    } finally { vi.unstubAllEnvs(); await rm(parent, { recursive: true, force: true }); }
   });
 });
