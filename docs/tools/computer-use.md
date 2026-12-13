@@ -153,6 +153,36 @@ fails to start or list its tools, neither name is offered. Subagent profiles
 that select `computer-use` see the same two tools. Without `tools.computerUse`,
 an ordinary MCP server you name `computer-use` is declared like any other server.
 
+## Choose desktop control for a web message
+
+In the web console, desktop tools are offered per message. Choose
+**+ → Use Computer** in the composer, then send. The selection applies to new
+messages in that chat in this window until you remove **Use Computer ×** or
+reload, and works alone or with **Use Chrome**. There's nothing to configure
+beyond `tools.computerUse`; the driver and its OS permissions are still
+required, and selecting the option grants, installs or checks nothing.
+
+- A web message sent with it selected gets `mcp__computer-use__describe` and
+  `mcp__computer-use__call`. The agent confirms that exact message with the
+  console before the turn starts. If the driver is missing, or doesn't start
+  or offer any tools, the turn fails with a visible error before the model
+  runs; it never continues without desktop control or switches to Chrome.
+- Other web turns, including messages from consoles or clients that can't
+  select it, wake-ups, scheduled or background work, start no driver. The
+  model only sees a short note that desktop control wasn't selected for that
+  message.
+- A foreground subagent of a selected message gets `computer-use` only if its
+  profile names it. Detached subagents and children of unselected turns don't.
+- Terminal and peer operator clients, other channels, and custom MCP servers
+  keep their configured behavior.
+
+A queued follow-up keeps its own choice. It isn't steered into a running turn,
+and if the agent changes or restarts before it's sent, it fails visibly
+instead of being replayed. This controls which tools a turn is given. It is
+not OS or shell enforcement: commands allowed by the agent's tool policy and
+other MCP servers are unaffected, and the driver keeps the permissions it
+already has.
+
 ## Restricting cua-driver
 
 V1 uses the upstream **standard invocation** and does not configure or verify

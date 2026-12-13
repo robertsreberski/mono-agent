@@ -174,6 +174,16 @@ not advertise the capability.
   All live-input offers to the conversation are refused during the dispatch,
   including untargeted and process-job offers. Queue separate turns instead.
   Ordinary `/v1/turns` remains independent; never send positive intent there.
+- Use Computer rides the same route. An agent that accepts it also advertises
+  `capabilities.computerUse: { version: 1, configured }` (loopback only;
+  `configured` reflects `tools.computerUse`, not readiness). A Chrome-only
+  dispatch stays version 1 unchanged. Use Computer, alone or with one mode,
+  sends `browserIntent: { version: 2, sourceId, instance, computer: true,
+  dispatchId }` plus `mode` when a browser was also selected, and
+  `metadata.web.computerUse: { schema: 1 }` (`sharedBrowser` only with a mode).
+  The ordinary route rejects `computerUse` hints. Ordinary web-client turns are
+  marked at ingress through the operator's optional `runWeb` so later metadata
+  loss cannot make them look like a non-web client.
 - `POST {basePath}/v1/restart` accepts exactly `{}` without an operator key. The CLI host
   rechecks supervisor ownership, this PID, loaded worker identity and on-failure
   relaunch policy; unverifiable workers refuse with `409` and a short reason.

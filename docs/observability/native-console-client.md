@@ -170,6 +170,14 @@ Some tool payloads are truncated in normal reads: use the tool-call route or
 Submission IDs support reconciliation after uncertain delivery: read the
 submission receipt rather than blindly sending the same user input again.
 
+Agent desktop tools (`tools.computerUse`) reach a web turn only when that
+message selected **Use Computer** in a browser composer submission. Turns
+started through `/turns` or `/submissions` never receive them, and both routes
+reject a `computerUse` field with 400 rather than ignoring it. An agent's
+optional `computerUse: { configured }` reports only whether the live agent
+accepts the selection and has `tools.computerUse` configured, not driver
+installation, OS permission or readiness; treat it as absent on older servers.
+
 ## One SSE stream
 
 Open one long-lived `GET /api/v1/events` stream per active client. Optional

@@ -155,6 +155,11 @@ from the side panel, then ask, for example, “Check the total on the order
 page I shared.” Follow up normally. Opening the panel, picking an element,
 adding design notes, sharing a tab or mentioning Chrome in a message doesn't start browser work.
 
+**+ → Use Computer** is a separate choice for the agent's desktop tools. It
+doesn't share Chrome or change this selection, and you can select both; if
+either can't be confirmed, the message isn't run with the other alone. See
+[Computer use](/tools/computer-use/#choose-desktop-control-for-a-web-message).
+
 **+ → Browser options** shows the connection and this chat's tab counts. Choose
 **Use isolated browser** instead for a fresh browser on the agent’s computer
 without your Chrome logins. This requires local browser setup. The extension must

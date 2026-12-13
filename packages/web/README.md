@@ -1473,7 +1473,13 @@ plus mandatory `browserMode: "off" | "shared" | "isolated"`, an exact Origin
 and, for a new positive submission, `X-Mono-Browser-Instance` matching the
 selected agent. Old routes are off only. Never retry a positive send through
 an old route. Off keeps its previous submission hash; changing mode conflicts
-with an existing UUID. Resolve receipt uncertainty through the existing
+with an existing UUID. An optional `computerUse: true` selects Use Computer
+for that message, alone or with a browser mode; it is accepted only when the
+selected agent projects `computerUse: { configured: true }`, is part of the
+submission hash, and is rejected on every other route. A queued Use Computer
+message keeps a durable record of the choice, never a grant: only the
+in-memory dispatch fence can send it, so a restart or agent change fails it
+visibly. Resolve receipt uncertainty through the existing
 `GET /api/v1/threads/:id/submissions/:submissionId` before sending again.
 
 The tab retains only the thread and submission IDs for ordinary recovery,
