@@ -95,37 +95,48 @@ function contentPick(tabId: number, windowId: number, element: Record<string, un
 
 beforeEach(() => { nextId = 1; });
 /**
- * Close every panel the test opened while its fake Chrome is still installed,
- * then let already-started work finish: a panel's coalesced target refresh
- * (50 ms) must not outlive the test that scheduled it.
+ * Close every panel the test opened while its fake Chrome is still installed.
+ * Chrome disconnecting a panel's port is what cancels its coalesced target
+ * refresh (50 ms), so nothing the test scheduled reads Chrome after teardown;
+ * "fixture lifecycle" checks that without waiting for the timer.
  */
-async function closePanels(): Promise<void> {
+function closePanels(): void {
   for (const port of fake?.panels ?? []) if (!port.disconnected) port.disconnect();
-  await settle(40);
 }
 afterEach(async () => {
   host?.connection.stop();
-  await closePanels();
+  closePanels();
+  await settle(10);
   vi.unstubAllGlobals();
   vi.resetModules();
 });
 
 describe("fixture lifecycle", () => {
-  it("leaves no target refresh reading Chrome after teardown removes it", async () => {
+  it("cancels a panel's pending target refresh the moment teardown disconnects it, without waiting for it", async () => {
     await boot();
     const panel = await panelFor(1);
-    const tabId = await openTab(`${SITE}/lifecycle`);
-    const refreshes = panel.messages("worker.target").length;
-    // A tab event schedules the open panel's refresh 50 ms out; teardown starts before it runs.
-    fake.events.tabsUpdated.emit(tabId, { status: "complete" }, { ...fake.tabs.get(tabId)! });
-    host.connection.stop();
-    await closePanels();
-    expect(panel.disconnected).toBe(true);
-    // Chrome is gone now, as after vi.unstubAllGlobals(). A refresh still pending
-    // would read it and reject unhandled, failing this run.
-    vi.stubGlobal("chrome", undefined);
-    await settle(40);
-    expect(panel.messages("worker.target").length).toBe(refreshes);
+    vi.useFakeTimers();
+    try {
+      const { id: tabId } = await fake.chrome.tabs.create({ url: `${SITE}/lifecycle`, windowId: 1, active: false });
+      fake.activate(tabId);
+      host.connection.stop();
+      // Quiet first: the refresh these caused runs now, with Chrome installed.
+      await vi.runAllTimersAsync();
+      expect(vi.getTimerCount()).toBe(0);
+      const refreshes = panel.messages("worker.target").length;
+      // A tab event schedules the open panel's refresh 50 ms out; it is the only timer now.
+      fake.events.tabsUpdated.emit(tabId, { status: "complete" }, { ...fake.tabs.get(tabId)! });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(vi.getTimerCount()).toBe(1);
+      // Teardown's own step: Chrome disconnecting the port cancels it at once.
+      closePanels();
+      expect(panel.disconnected).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.runAllTimers();
+      expect(panel.messages("worker.target").length).toBe(refreshes);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
