@@ -436,8 +436,8 @@ export function managedRuntimeLaunchRefusalReason(error: unknown): ManagedRuntim
  * attestation: it rechecks the private layout, marker, CLI, and stored closure
  * manifest fingerprints without traversing the entire installed dependency
  * tree on every KeepAlive restart. Every failure is a
- * {@link ManagedRuntimeLaunchError}; a proof whose canonical root now holds a
- * different intact finalized runtime is classified `replaced`, never accepted.
+ * {@link ManagedRuntimeLaunchError}; a proof whose marker no longer matches
+ * an otherwise consistent root is classified `mismatch`, never accepted.
  */
 export async function verifyManagedRuntimeLaunch(
   input: ManagedRuntimeLaunchVerificationInput,
@@ -499,12 +499,13 @@ async function verifyManagedRuntimeLaunchUnclassified(
     return refuse("missing", "The managed runtime has an unsafe private ancestry.");
   }
   if (sha256(initialBytes) !== proof.markerSha256 || marker.installedAt !== proof.installedAt) {
-    // Same canonical path, different finalized marker: distinguish a complete
-    // replacement (e.g. a same-path repair) from tampering. The replacement is
-    // only classified, never trusted or launched under this proof.
+    // A different finalized marker with a different install time at the pinned
+    // path (as a same-path repair leaves) is reported as a pin mismatch only
+    // when the files the pin can still check are consistent; anything else is
+    // an integrity refusal. A diagnosis, never a reason to accept or rebind.
     if (sha256(initialBytes) !== proof.markerSha256 && marker.installedAt !== proof.installedAt
-      && await intactFinalizedReplacement(layout, identity, marker)) {
-      return refuse("replaced", "The managed runtime at the pinned location was replaced after its LaunchAgent proof was issued.");
+      && await pinMismatchOnly(layout, identity, marker, proof.maintenanceEntrySha256)) {
+      return refuse("mismatch", "The managed runtime no longer matches its LaunchAgent proof; it may have been replaced.");
     }
     return refuse("integrity", "The managed runtime marker does not match its LaunchAgent proof.");
   }
@@ -557,14 +558,21 @@ async function verifyManagedRuntimeLaunchUnclassified(
   };
 }
 
-/** Classification only: the canonical root holds a complete finalized runtime under its own marker. */
-async function intactFinalizedReplacement(
+/**
+ * Classification only, after the marker digest already failed: the pinned
+ * helper entry still has the pinned digest, and the package, CLI and manifest
+ * agree with the marker now at the path. It proves nothing about how the
+ * marker changed.
+ */
+async function pinMismatchOnly(
   layout: RuntimeLayout,
   identity: RuntimeIdentity,
   marker: RuntimeMarker,
+  pinnedMaintenanceEntrySha256: string,
 ): Promise<boolean> {
   try {
     return marker.installedAt !== PROVISIONAL_RUNTIME_INSTALLED_AT
+      && await verifyManagedRuntimeMaintenanceEntryFingerprint(layout, pinnedMaintenanceEntrySha256)
       && await verifyInstalledPackage(layout, identity)
       && await verifyManagedRuntimeCliFingerprint(layout, identity.cliSha256)
       && await verifyClosureManifestFingerprint(layout, marker.closureManifestSha256);

@@ -890,7 +890,7 @@ describe("startBackground", () => {
       const replacement = await ensure({ currentCliPath, nodePath: process.execPath });
       expect(replacement.verificationMode).toBe("repaired");
       expect(replacement.installRoot).toBe(pinned.installRoot);
-      await expect(verifyLaunch(pinned.cliPath, pinned.launchProof)).rejects.toMatchObject({ reason: "replaced" });
+      await expect(verifyLaunch(pinned.cliPath, pinned.launchProof)).rejects.toMatchObject({ reason: "mismatch" });
 
       // The old worker (and its helper) still run with the stale pin until a trusted terminal restart.
       const { runner, calls } = makeRunner({ loaded: true, initialPid: 1111, bootstrapPid: 4321, maintenanceLoaded: true, maintenancePid: 2222,

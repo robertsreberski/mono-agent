@@ -28,7 +28,7 @@ import { inspectManagedSettingsTarget } from "../service/launchd/managed-setting
 import { withManagedSettingsLifecycle } from "../service/launchd/managed-settings-lifecycle.js";
 import { managedSettingsOperationWriter } from "../service/launchd/managed-settings-operation.js";
 
-const state = vi.hoisted(() => ({ home: "", root: "", packages: "none", runtimeRefusal: undefined as undefined | "replaced" | "missing" | "integrity" | "raw" }));
+const state = vi.hoisted(() => ({ home: "", root: "", packages: "none", runtimeRefusal: undefined as undefined | "mismatch" | "missing" | "integrity" | "raw" }));
 vi.mock("../host/account-home.js", () => ({ accountHomeDirectory: () => state.home }));
 vi.mock("../service/managed-runtime/background-runtime.js", async (original) => {
   const actual = await original<typeof import("../service/managed-runtime/background-runtime.js")>();
@@ -214,10 +214,10 @@ it.each(["missing", "outside"])("refuses %s config-selected package in the fixed
 });
 
 it.each([
-  ["replaced", /Pinned runtime was replaced after this agent started/u],
-  ["missing", /Pinned runtime is missing or unsafe/u],
-  ["integrity", /Pinned runtime failed integrity checks/u],
-  ["raw", /Pinned runtime could not be verified/u],
+  ["mismatch", /^The pinned runtime no longer matches this agent\. It may have been replaced\. /u],
+  ["missing", /^The pinned runtime is missing or unsafe\. /u],
+  ["integrity", /^The pinned runtime failed integrity checks\. /u],
+  ["raw", /^The pinned runtime could not be verified\. /u],
 ] as const)("refuses a %s pinned runtime with bounded terminal recovery and no approval or stop", async (refusal, cause) => {
   const result = await preparedRequest(async () => { state.runtimeRefusal = refusal; await writeFile(configPath, `${config()}\n`); });
   expect(result.status).toBe(409); expect(result.exitCode).toBe(0); expect(result.stop).not.toHaveBeenCalled();
@@ -225,10 +225,8 @@ it.each([
   // Reaches the console intact: within the restart capability's 256-byte reason bound.
   expect(message).toMatch(cause);
   expect(Buffer.byteLength(message, "utf8")).toBeLessThanOrEqual(256);
-  expect(message).toContain("the old worker is still serving");
-  expect(message).toContain("Run `mono-agent restart` in the agent folder with the CLI that controls it");
-  expect(message).toContain("managed clone");
-  expect(message).toContain("retrying here is refused the same way");
+  expect(message).toContain("The old worker is still serving. In the agent folder, run `mono-agent restart` with the controlling CLI "
+    + "(managed clone if applicable). Retrying here won't repair it.");
   expect(message).not.toContain(dir);
   expect(message).not.toContain("fixture");
   expect(encodeBackgroundSnapshot(result.snapshot)).toBe(result.original);

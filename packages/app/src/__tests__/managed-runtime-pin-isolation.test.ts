@@ -14,7 +14,13 @@ import {
   verifyManagedRuntimeLaunch,
 } from "../service/managed-runtime/background-runtime.js";
 import { verifyManagedRuntimeMaintenanceEntrypoint } from "../service/managed-runtime/managed-runtime-maintenance-entry.js";
-import { encodeRunnerLaunchProof, materializeRunnerLaunch, verifyRunnerLaunch } from "../service/update/apply-runner-launch.js";
+import {
+  encodeRunnerLaunchProof,
+  materializeRunnerLaunch,
+  UPDATE_RUNNER_INCOMPATIBLE_DETAIL,
+  UpdateRunnerIncompatibleError,
+  verifyRunnerLaunch,
+} from "../service/update/apply-runner-launch.js";
 import { UPDATE_APPLY_RUNNER_ENTRY_FILE } from "../service/update/apply-runner-entry-file.js";
 
 const roots: string[] = [];
@@ -23,14 +29,18 @@ afterEach(async () => { await Promise.all(roots.splice(0).map((path) => rm(path,
 const sha256 = (bytes: Buffer | string): string => createHash("sha256").update(bytes).digest("hex");
 
 /** A fictional published app: CLI, recovery-helper entry and updater-runner entry. */
-async function fixturePackage(): Promise<{ readonly root: string; readonly cliPath: string }> {
+const RUNNER_DECLARATION = "// mono-agent-update-runner-capabilities: isolated-runtime-1\n";
+
+async function fixturePackage(options: { readonly olderRunner?: boolean } = {}): Promise<{ readonly root: string; readonly cliPath: string }> {
   const root = await realpath(await mkdtemp(join(tmpdir(), "mono-agent-pin-source-")));
   roots.push(root);
   const cliPath = join(root, "dist", "cli.js");
   await mkdir(dirname(cliPath), { recursive: true });
   await writeFile(cliPath, "#!/usr/bin/env node\nconsole.log('fixture cli');\n");
   await writeFile(join(root, "dist", "launchd-maintenance-entry.js"), "#!/usr/bin/env node\nexport const helper = true;\n");
-  await writeFile(join(root, "dist", UPDATE_APPLY_RUNNER_ENTRY_FILE), "#!/usr/bin/env node\nexport const runner = true;\n");
+  // An older build's runner entry has no declaration: its own verifier only knows the agent namespace.
+  await writeFile(join(root, "dist", UPDATE_APPLY_RUNNER_ENTRY_FILE),
+    `#!/usr/bin/env node\n${options.olderRunner === true ? "" : RUNNER_DECLARATION}export const runner = true;\n`);
   await writeFile(join(root, "package.json"), `${JSON.stringify({ name: "@mono-agent/app", version: "4.5.6", type: "module" })}\n`);
   return { root, cliPath };
 }
@@ -167,8 +177,19 @@ describe("updater runner preparation in its own runtime namespace", () => {
       .rejects.toThrow(/malformed|invalid schema|not valid JSON/u);
   });
 
+  it("refuses to prepare a runner whose entry predates the isolated runtime, before any admission", async () => {
+    const source = await fixturePackage({ olderRunner: true });
+    const homeDir = await homeFixture();
+    const error = await materializeRunnerLaunch({ currentCliPath: source.cliPath, homeDir }).then(() => undefined, (caught: unknown) => caught);
+    expect(error).toBeInstanceOf(UpdateRunnerIncompatibleError);
+    expect((error as Error).message).toBe(UPDATE_RUNNER_INCOMPATIBLE_DETAIL);
+    expect((error as Error).message).not.toContain(homeDir);
+    // No fallback: nothing was prepared in the agent namespace.
+    await expect(lstat(join(homeDir, ".mono-agent", "runtimes", "agent-app"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("keeps accepting a genuine legacy runner recorded in the agent namespace only for an existing launch or resume", async () => {
-    const source = await fixturePackage();
+    const source = await fixturePackage({ olderRunner: true });
     const homeDir = await homeFixture();
     // What an earlier build recorded: the runner entry of an agent-namespace closure.
     const legacy = await ensureAgentRuntime({ currentCliPath: source.cliPath, homeDir });
@@ -196,7 +217,7 @@ describe("updater runner preparation in its own runtime namespace", () => {
 });
 
 describe("a pin whose runtime was already replaced at the same path", () => {
-  it("is refused as replaced, distinct from tampering and a missing root, without leaking paths", async () => {
+  it("is refused as a pin mismatch, distinct from tampering and a missing root, without leaking paths", async () => {
     const source = await fixturePackage();
     const homeDir = await homeFixture();
     const first = await ensureAgentRuntime({ currentCliPath: source.cliPath, homeDir });
@@ -207,7 +228,7 @@ describe("a pin whose runtime was already replaced at the same path", () => {
     expect(replaced.launchProof).not.toBe(first.launchProof);
 
     // The stale pin is classified, never accepted; its helper cannot verify itself either.
-    await expectLaunchRefusal(verifyManagedRuntimeLaunch({ currentCliPath: first.cliPath, launchProof: first.launchProof, homeDir }), "replaced", homeDir);
+    await expectLaunchRefusal(verifyManagedRuntimeLaunch({ currentCliPath: first.cliPath, launchProof: first.launchProof, homeDir }), "mismatch", homeDir);
     await expect(verifyManagedRuntimeMaintenanceEntrypoint({
       currentEntrypointPath: helperEntry(first.cliPath), launchProof: first.launchProof, homeDir,
     })).rejects.toThrow(/does not match its managed runtime launch proof/u);
@@ -224,6 +245,22 @@ describe("a pin whose runtime was already replaced at the same path", () => {
     await expectLaunchRefusal(verifyManagedRuntimeLaunch({ currentCliPath: replaced.cliPath, launchProof: replaced.launchProof, homeDir }), "integrity", homeDir);
     await expectLaunchRefusal(verifyManagedRuntimeLaunch({ currentCliPath: first.cliPath, launchProof: first.launchProof, homeDir }), "integrity", homeDir);
     await writeFile(replaced.cliPath, cliBytes);
+    await expectLaunchRefusal(verifyManagedRuntimeLaunch({ currentCliPath: first.cliPath, launchProof: first.launchProof, homeDir }), "mismatch", homeDir);
+    // A changed marker together with a changed pinned helper entry is integrity, not a mismatch.
+    const helperBytes = await readFile(helperEntry(replaced.cliPath));
+    await writeFile(helperEntry(replaced.cliPath), "export const helper = 'tampered';\n");
+    await expectLaunchRefusal(verifyManagedRuntimeLaunch({ currentCliPath: first.cliPath, launchProof: first.launchProof, homeDir }), "integrity", homeDir);
+    await writeFile(helperEntry(replaced.cliPath), helperBytes);
+    // Rewriting only the install time is also just a mismatch: the wording never claims a replacement happened.
+    const markerPath = join(replaced.installRoot, ".mono-agent-runtime.json");
+    const markerBytes = await readFile(markerPath);
+    const marker = JSON.parse(markerBytes.toString("utf8")) as Record<string, unknown>;
+    await writeFile(markerPath, `${JSON.stringify({ ...marker, installedAt: "2001-02-03T04:05:06.000Z" }, undefined, 2)}\n`, { mode: 0o600 });
+    const rewritten = await verifyManagedRuntimeLaunch({ currentCliPath: replaced.cliPath, launchProof: replaced.launchProof, homeDir })
+      .then(() => undefined, (caught: unknown) => caught as ManagedRuntimeLaunchError);
+    expect(rewritten?.reason).toBe("mismatch");
+    expect(rewritten?.message).toMatch(/may have been replaced/u);
+    await writeFile(markerPath, markerBytes, { mode: 0o600 });
     // A malformed proof is an integrity refusal; a removed root is missing.
     await expectLaunchRefusal(verifyManagedRuntimeLaunch({ currentCliPath: first.cliPath, launchProof: "%%%", homeDir }), "integrity", homeDir);
     await rm(replaced.installRoot, { recursive: true, force: true });

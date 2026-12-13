@@ -28,6 +28,27 @@ interface RunnerLaunchProof {
 }
 
 const SHA256 = /^[0-9a-f]{64}$/u;
+/** Declared by a runner entry whose own verifier accepts the isolated `update-runner` namespace. */
+const ISOLATED_RUNTIME_CAPABILITY = "isolated-runtime-1";
+
+/** Fixed, path-free refusal before admission when the install's runner predates its isolated runtime. */
+export const UPDATE_RUNNER_INCOMPATIBLE_DETAIL = "This install's updater does not support an isolated runtime. The update did not start. "
+  + "Update it from a terminal on the host with the install's own CLI.";
+
+export class UpdateRunnerIncompatibleError extends Error {
+  constructor() {
+    super(UPDATE_RUNNER_INCOMPATIBLE_DETAIL);
+    this.name = "UpdateRunnerIncompatibleError";
+  }
+}
+
+/** Capabilities declared in authenticated runner entry bytes (none for an older entry). */
+function runnerCapabilities(entry: Buffer): readonly string[] {
+  const declarations = [...entry.toString("utf8").matchAll(/^\/\/ mono-agent-update-runner-capabilities: (.*)$/gmu)];
+  const list = declarations[0]?.[1];
+  if (declarations.length !== 1 || list === undefined || !/^[a-z0-9]+(?:-[a-z0-9]+)+(?: [a-z0-9]+(?:-[a-z0-9]+)+)*$/u.test(list)) return [];
+  return list.split(" ");
+}
 
 export function encodeRunnerLaunchProof(proof: RunnerLaunchProof): string {
   return Buffer.from(JSON.stringify(proof), "utf8").toString("base64url");
@@ -88,6 +109,9 @@ function assertManifestListsRunner(manifest: Buffer, runnerSha256: string): void
  * `update-runner` namespace; a runner an earlier build recorded inside
  * `agent-app` (a move's resume relaunches its first attempt's runner) is still
  * accepted under exactly the same proof rules unless `isolatedOnly` is set.
+ * `isolatedOnly` (a new runner, before admission) also requires the
+ * authenticated entry bytes to declare that the runner itself can verify in
+ * `update-runner`; an older entry would refuse its own launch after admission.
  */
 export async function verifyRunnerLaunch(input: {
   readonly currentEntrypointPath: string;
@@ -110,6 +134,9 @@ export async function verifyRunnerLaunch(input: {
       : [UPDATE_RUNNER_RUNTIME_NAMESPACE, AGENT_RUNTIME_NAMESPACE],
   });
   assertManifestListsRunner(verified.manifest, proof.runnerEntrySha256);
+  if (input.isolatedOnly === true && !runnerCapabilities(verified.entry).includes(ISOLATED_RUNTIME_CAPABILITY)) {
+    throw new UpdateRunnerIncompatibleError();
+  }
 }
 
 /**

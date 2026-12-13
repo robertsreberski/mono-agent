@@ -30,6 +30,13 @@ describe("updater runner launch: nothing unauthenticated loads before closure ve
     }
   });
 
+  it("keeps the isolated-runtime declaration in the built runner entry", () => {
+    const entry = readFileSync(new URL(`../../dist/${UPDATE_APPLY_RUNNER_ENTRY_FILE}`, import.meta.url), "utf8");
+    const declarations = [...entry.matchAll(/^\/\/ mono-agent-update-runner-capabilities: (.*)$/gmu)];
+    expect(declarations).toHaveLength(1);
+    expect(declarations[0]?.[1]?.split(" ")).toContain("isolated-runtime-1");
+  });
+
   it("hashes the runner entry with a bounded, no-follow read", async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "mono-agent-runner-entry-")));
     const entry = join(root, "entry.js");

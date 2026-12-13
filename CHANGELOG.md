@@ -17,11 +17,12 @@
 
 - Keep `mono-agent update` and the console's Apply and Move from
   invalidating running agents, the console and their recovery helpers when
-  the updater prepares its runner: the runner now gets its own verified copy
+  the updater prepares its runner: new runners get their own verified copy
   under `~/.mono-agent/runtimes/update-runner/`. A move already recorded with
-  an earlier runner still resumes.
+  an earlier runner still resumes with it, and an install whose build
+  predates this is refused before anything starts.
 - Explain why a console Restart is refused when the agent's pinned runtime
-  was replaced, is missing or fails its checks: the old worker keeps
+  no longer matches it, is missing or fails its checks: the old worker keeps
   serving, and the reason names the terminal `mono-agent restart` with the
   controlling CLI instead of a generic verification failure. The CLI
   reference documents recovering each affected agent and the console.

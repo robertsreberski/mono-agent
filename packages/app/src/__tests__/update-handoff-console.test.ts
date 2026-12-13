@@ -10,6 +10,7 @@ import { renderUpdateReport } from "../cli/commands/update-command.js";
 import { APPLY_JOURNAL_SCHEMA, applyPaths, withApplyPhase, writeApplyJournal } from "../service/update/apply-journal.js";
 import type { ApplyJournal } from "../service/update/apply-journal.js";
 import { UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
+import { UPDATE_RUNNER_INCOMPATIBLE_DETAIL, UpdateRunnerIncompatibleError } from "../service/update/apply-runner-launch.js";
 import { applyFromConsole, readConsoleApplyOperation } from "../service/update/console-apply.js";
 import { PUBLIC_BLOCKERS } from "../service/update/readiness-messages.js";
 import { HANDOFF_PLAN_SCHEMA, handoffRevision } from "../service/update/handoff-plan.js";
@@ -107,6 +108,15 @@ describe("console — the first move of an npm host to the managed clone", () =>
     expect(seams.preflightMove).toHaveBeenCalledWith(expect.objectContaining({ selection: { agents: "all", console: true } }));
     expect(seams.materializeMove).toHaveBeenCalledWith(env, plan);
     expect(seams.admitMove).toHaveBeenCalledWith(env, { plan, kind: "new" }, expect.anything(), undefined);
+  });
+
+  it("refuses a first move before admission when the npm install's runner predates its isolated runtime", async () => {
+    const { env, seams } = await npmHost();
+    seams.materializeMove.mockRejectedValueOnce(new UpdateRunnerIncompatibleError());
+    expect(await applyFromConsole(async () => env, firstMove, seams))
+      .toEqual({ result: "refused", code: "update_preflight_refused", message: UPDATE_RUNNER_INCOMPATIBLE_DETAIL });
+    expect(seams.admitMove).not.toHaveBeenCalled();
+    expect(existsSync(applyPaths(updatePaths(env.homeDir)).journalPath)).toBe(false);
   });
 
   it("refuses a confirmed move whose location became occupied with the blocker's fixed text, not a generic message", async () => {

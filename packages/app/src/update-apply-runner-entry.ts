@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// mono-agent-update-runner-capabilities: isolated-runtime-1
+// This declaration must stay in the emitted entrypoint: admission reads it from
+// the exact bytes the runner launch proof authenticates. `isolated-runtime-1`:
+// this runner verifies itself inside `runtimes/update-runner`.
 
 // Reserved one-shot updater runner. launchd starts it from a private plist
 // (see service/update/apply-updater.ts); no user-facing command routes here

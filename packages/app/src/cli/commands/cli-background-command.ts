@@ -182,20 +182,20 @@ const INPUT_VALIDATION_REFUSAL = "Startup config is invalid or unreadable. Run `
 const LEGACY_TRIGGER_PROOF = "Startup proof does not cover Cron and Webhook folders. Run `mono-agent restart` from the agent folder first.";
 const CLOSURE_REFUSAL = "Config requires packages unavailable in the pinned runtime. Run `mono-agent restart` from a terminal; the old worker is still serving.";
 /** Shared terminal recovery; every pinned-runtime refusal must fit the restart capability's 256-byte reason bound. */
-const PINNED_RUNTIME_RECOVERY = "the old worker is still serving. Run `mono-agent restart` in the agent folder with the CLI that controls it "
-  + "(the managed clone's, if it runs this host); retrying here is refused the same way.";
+const PINNED_RUNTIME_RECOVERY = "The old worker is still serving. In the agent folder, run `mono-agent restart` with the controlling CLI "
+  + "(managed clone if applicable). Retrying here won't repair it.";
 
 /**
  * Fixed, path-free supervised-restart refusal for a pinned runtime that no
- * longer verifies. The worker cannot rebind its own proof; the controlling
- * CLI's restart reissues the worker and its recovery helper from a verified runtime.
+ * longer verifies. The worker cannot rebind its own proof; a successful
+ * restart by the controlling CLI reissues the worker and its recovery helper.
  */
 function pinnedRuntimeRestartRefusal(reason: ManagedRuntimeLaunchRefusalReason): string {
   switch (reason) {
-    case "replaced": return `Pinned runtime was replaced after this agent started; ${PINNED_RUNTIME_RECOVERY}`;
-    case "missing": return `Pinned runtime is missing or unsafe; ${PINNED_RUNTIME_RECOVERY}`;
-    case "integrity": return `Pinned runtime failed integrity checks; ${PINNED_RUNTIME_RECOVERY}`;
-    case "unverified": return `Pinned runtime could not be verified; ${PINNED_RUNTIME_RECOVERY}`;
+    case "mismatch": return `The pinned runtime no longer matches this agent. It may have been replaced. ${PINNED_RUNTIME_RECOVERY}`;
+    case "missing": return `The pinned runtime is missing or unsafe. ${PINNED_RUNTIME_RECOVERY}`;
+    case "integrity": return `The pinned runtime failed integrity checks. ${PINNED_RUNTIME_RECOVERY}`;
+    case "unverified": return `The pinned runtime could not be verified. ${PINNED_RUNTIME_RECOVERY}`;
   }
 }
 

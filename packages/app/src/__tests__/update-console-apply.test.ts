@@ -14,6 +14,7 @@ import { runApplyPreflight } from "../service/update/apply-preflight.js";
 import type { ApplyPreflightInput, ApplyPreflightResult } from "../service/update/apply-preflight.js";
 import { reconcileEndedUpdater, UPDATER_LAUNCHD_LABEL } from "../service/update/apply-updater.js";
 import { BUILD_LOCK_FILENAME } from "../service/update/build-lock.js";
+import { UPDATE_RUNNER_INCOMPATIBLE_DETAIL, UpdateRunnerIncompatibleError } from "../service/update/apply-runner-launch.js";
 import { changeUpdatePolicy, readHostUpdateStatus, runHostUpdateCheck } from "../service/update/host-update.js";
 import { serviceId } from "../service/update/inventory.js";
 import { readUpdatePolicy, updatePaths, UpdateLockBusyError } from "../service/update/policy.js";
@@ -307,6 +308,15 @@ describe("console update admission", () => {
     });
     expect(outcome).toMatchObject({ result: "accepted", diagnostic: failure });
     expect(f.admit).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses before admission when the install's runner predates its isolated runtime", async () => {
+    const f = await fixture();
+    f.materialize.mockRejectedValueOnce(new UpdateRunnerIncompatibleError());
+    expect(await applyFromConsole(f.reverify, input, f))
+      .toEqual({ result: "refused", code: "update_preflight_refused", message: UPDATE_RUNNER_INCOMPATIBLE_DETAIL });
+    expect(f.admit).not.toHaveBeenCalled();
+    expect(await readApplyJournal(f.paths)).toMatchObject({ kind: "absent" });
   });
 
   it("refuses a policy lock conflict or changed policy without claiming the target changed", async () => {

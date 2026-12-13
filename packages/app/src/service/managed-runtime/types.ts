@@ -17,13 +17,15 @@ export type ManagedRuntimeNamespace = typeof AGENT_RUNTIME_NAMESPACE | typeof UP
 
 /**
  * Why a pinned launch proof no longer verifies. Path-free and bounded:
- * - `replaced`: the canonical root now holds a different, intact, finalized
- *   runtime (for example after a same-path repair) than the one the proof names;
+ * - `mismatch`: the marker at the pinned path differs from the pinned one (with
+ *   another install time) while the pinned helper digest and the current
+ *   package, CLI and manifest are consistent (it may have been replaced, e.g.
+ *   by a same-path repair);
  * - `missing`: the pinned root or marker is absent or not owner-private;
  * - `integrity`: the pinned closure's bytes, layout or proof do not verify;
  * - `unverified`: verification could not complete (fixed fallback).
  */
-export type ManagedRuntimeLaunchRefusalReason = "replaced" | "missing" | "integrity" | "unverified";
+export type ManagedRuntimeLaunchRefusalReason = "mismatch" | "missing" | "integrity" | "unverified";
 
 export type ManagedRuntimeVerificationMode = "fast-reuse" | "full-reuse" | "installed" | "repaired";
 
