@@ -1239,6 +1239,12 @@ describe("browser choice at Send", () => {
     policy: { browser: true, commands: true, status: true, handoff: true },
     sandbox: { state: "off", sharedLoopback: true, isolatedNetwork: true } } as const;
   const tools = () => screen.getByRole("button", { name: "Add files and tools" });
+  // Base UI opens the menu on the animation frame after mousedown, so a click
+  // can return before the menu exists. Wait for the trigger's real open state.
+  const openTools = async () => {
+    await userEvent.click(tools());
+    await expect.element(page.getByRole("button", { name: "Add files and tools", exact: true })).toHaveAttribute("aria-expanded", "true");
+  };
   const chrome = () => screen.getByRole("menuitemcheckbox", { name: "Use Chrome" });
   const active = "Use Browser — turn off Chrome for new messages";
   const connected = { connected: true, extension: { protocol: 1, version: "1", connectedAt: "2030-01-02T00:00:00Z" }, groups: [], handoffs: [] };
@@ -1349,7 +1355,7 @@ describe("browser choice at Send", () => {
   it("does not cancel a shared Send when + opens or a tab count changes during preflight", async () => {
     const { input, finish, signal } = await startSlowCheck();
     const reads = vi.mocked(api.browserStatus).mock.calls.length;
-    await userEvent.click(tools());
+    await openTools();
     expect(chrome()).toHaveAttribute("aria-checked", "true");
     expect(api.browserStatus).toHaveBeenCalledTimes(reads);
     push({ ...connected, groups: [{ threadId: created.id, tabCount: 1 }] });
@@ -1370,7 +1376,7 @@ describe("browser choice at Send", () => {
     expect(signal.aborted).toBe(true);
     await finish();
     expect(screen.getByText(interruptMessage)).toBeVisible();
-    await userEvent.click(tools());
+    await openTools();
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
     expect(screen.getByText(interruptMessage)).toBeVisible();
@@ -1422,7 +1428,7 @@ describe("browser choice at Send", () => {
     vi.mocked(api.browserStatus).mockResolvedValue(disconnected);
     act(() => FixtureEventSource.current.onopen?.());
     await screen.findByText("Chrome disconnected");
-    await userEvent.click(tools());
+    await openTools();
     expect(chrome()).toHaveAttribute("aria-checked", "true");
     await userEvent.click(chrome());
     expect(store.browserChoice.mode).toBe("off");
@@ -1453,7 +1459,7 @@ describe("browser choice at Send", () => {
     await act(async () => runtime.thread.composer.addAttachment(new File(["Total"], "order.txt", { type: "text/plain" })));
     await screen.findByText("order.txt");
     check("Use Browser");
-    await userEvent.click(tools());
+    await openTools();
     await userEvent.click(screen.getByRole("menuitem", { name: "Browser options" }));
     const isolated = screen.getByRole("menuitemcheckbox", { name: "Use isolated browser" });
     expect(isolated).toHaveAccessibleDescription(/fresh browser on the agent’s computer, without your Chrome logins/);
@@ -1505,7 +1511,7 @@ describe("browser choice at Send", () => {
     answer(report);
     await screen.findByText(/draft changed/u);
     expect(api.submit).not.toHaveBeenCalled();
-    await userEvent.click(tools());
+    await openTools();
     await userEvent.click(screen.getByRole("menuitem", { name: "Browser options" }));
     await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "Use isolated browser" }));
     await send();

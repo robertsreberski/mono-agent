@@ -195,12 +195,20 @@ const dashboard = async (mobile: boolean): Promise<HTMLElement> => {
   return screen.findByRole("navigation", { name: "Dashboard" });
 };
 
-/** Push the conversation by tapping its row, the way a phone gets there. */
+/**
+ * Push the conversation by tapping its row, the way a phone gets there.
+ *
+ * Done means the screen has finished sliding in. Until its slide starts it
+ * holds still off the right edge, which Playwright accepts as stable; in the
+ * scaled test iframe it skips the frame hit check, so that click lands beside
+ * the frame and is still reported as done.
+ */
 const enterConversation = async (title: string, mobile: boolean) => {
   if (!mobile || conversationShowing()) return;
   const surface = await dashboard(mobile);
   await userEvent.click(await within(surface).findByRole("button", { name: `Open ${title}` }));
   await waitFor(() => expect(chatRegion()).not.toHaveAttribute("inert"));
+  await waitFor(() => expect(getComputedStyle(chatRegion()).transform).toBe("none"));
 };
 
 /**
