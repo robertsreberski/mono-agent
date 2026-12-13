@@ -1046,6 +1046,21 @@ describe("ConsoleStoreProvider integration", () => {
     expect(store.current.captureAttachmentSubmission({ sourceId: "alpha", threadId: selected.id, submissionId: crypto.randomUUID(), settings: {} }).snapshot()).not.toHaveProperty("computerUse");
   });
 
+  it("names both selections when a combined browser and Use Computer send can no longer apply", async () => {
+    const selected = thread("computer-combined", "alpha");
+    const instance = crypto.randomUUID();
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([agent("alpha", { browserIntentInstance: instance, computerUse: { configured: false } })], [selected], selected.id),
+      browserExtension: { ids: [], composerSubmissionVersion: 1 } });
+    vi.mocked(api.thread).mockResolvedValue(detail(selected));
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.selectedThreadId).toBe(selected.id));
+    await expect(store.current.sendSubmission({ text: "Compare the page with my notes" }, undefined, undefined, undefined, undefined,
+      { mode: "shared", computer: true, instance })).rejects.toThrow("Browser or Use Computer access changed");
+    await expect(store.current.sendSubmission({ text: "Check my notes" }, undefined, undefined, undefined, undefined,
+      { mode: "off", computer: true, instance })).rejects.toThrow("Use Computer is no longer available");
+    expect(api.submit).not.toHaveBeenCalled();
+  });
+
   it("shows pending creation before an implicit guarded submission", async () => {
     localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
     const created = thread("implicit-guarded", "alpha");

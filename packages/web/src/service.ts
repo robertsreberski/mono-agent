@@ -3083,11 +3083,13 @@ export class WebService {
     }
     let fence: BrowserFence | undefined;
     if (mode !== "off" || computer) {
-      if (requestedThread !== threadId || !instance) throw computer && mode === "off" ? computerUnavailable() : browserUnavailable();
+      // Combined selections name both: which half changed is not known here.
+      const unavailable = () => !computer ? browserUnavailable() : mode === "off" ? computerUnavailable() : dispatchUnavailable({ mode, computer });
+      if (requestedThread !== threadId || !instance) throw unavailable();
       const chrome = this.browserRelay?.connectionGeneration;
       fence = { threadId, sourceId: thread.sourceId, ...(mode === "off" ? {} : { mode }), ...(computer ? { computer } : {}),
         instance, generation: connection.generation, ...(mode === "shared" && chrome !== undefined ? { chrome } : {}) };
-      if (!this.currentBrowserFence(fence)) throw computer && mode === "off" ? computerUnavailable() : browserUnavailable();
+      if (!this.currentBrowserFence(fence)) throw unavailable();
     }
     let started: BeginStoredTurnResult | undefined;
     let reserved: ReturnType<WebStore["reserveLiveInput"]> | undefined;
@@ -3901,7 +3903,7 @@ export class WebService {
         // fence can still dispatch it. A lost or stale fence refuses visibly.
         if (started.browserMode !== fence?.mode || (started.computerUse === true) !== (fence?.computer === true)
           || (fence && (fence.threadId !== threadId || !this.currentBrowserFence(fence)))) {
-          this.failTurnBeforeDispatch(threadId, started.turnId, undefined, started.computerUse === true);
+          this.failTurnBeforeDispatch(threadId, started.turnId, undefined, started.computerUse === true, started.browserMode !== undefined);
           continue;
         }
         // Resolved anew: the queued text was stored unprefixed, and the
@@ -3943,9 +3945,12 @@ export class WebService {
    * launch failure takes: no operator call, no active turn, a visible failed
    * turn naming the bound that stopped it.
    */
-  private failTurnBeforeDispatch(threadId: string, turnId: string, composedLength?: number, computer = false): void {
+  private failTurnBeforeDispatch(threadId: string, turnId: string, composedLength?: number, computer = false, browser = false): void {
     const detail = this.store.failTurn(turnId, composedLength === undefined ? computer ? {
-      message: "The agent or its desktop control changed while this message was queued. Check Use Computer and send again.",
+      // Chosen together, either half may be the one that changed: name both.
+      message: browser
+        ? "The browser connection, the agent or its desktop control changed while this message was queued. Check the connection and Use Computer, then send again."
+        : "The agent or its desktop control changed while this message was queued. Check Use Computer and send again.",
       code: "computer_use_changed",
     } : {
       message: "The browser connection changed while this message was queued. Check the connection and send again.",

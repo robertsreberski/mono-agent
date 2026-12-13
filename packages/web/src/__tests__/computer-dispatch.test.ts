@@ -248,6 +248,47 @@ describe("Use Computer dispatch state", () => {
     expect(turns).toHaveLength(1);
   });
 
+  it("names both selections when a combined Chrome + Computer message is refused at send or fails while queued", async () => {
+    const root = await temporaryRoot();
+    roots.push(root);
+    const turns: Record<string, unknown>[] = [];
+    let advertised: { configured: boolean } | undefined = { configured: true };
+    const service = await WebService.create({ stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
+      discoverImpl: async () => [fakeDiscoveredAgent()],
+      fetchImpl: operatorFetch({ browserInstance, computerUse: () => advertised, onTurn: body => turns.push(body),
+        turns: () => new ReadableStream<Uint8Array>({ start(controller) { held.push(controller); } }) }) });
+    services.push(service);
+    const relay = new BrowserRelay({ assertTurn() {}, assertShare() {}, group: () => ({ title: "Example" }), onStatus() {} });
+    // Each extension connection is a new Chrome generation.
+    const attach = () => { relay.attachExtension({ send() {}, close() {} }, "0.0.0-test"); };
+    try {
+      attach();
+      service.setBrowserRelay(relay);
+      const thread = service.createThread("agent-one");
+      await vi.waitFor(async () => expect((await service.bootstrap()).agents[0]?.computerUse).toEqual({ configured: true }));
+      const combined = () => computer({ browserMode: "shared" }) as never;
+      // At send: the desktop half changed, but the refusal must not blame only the browser.
+      advertised = undefined;
+      await service.refreshAgents();
+      expect(() => service.submit(thread.id, combined(), browserInstance)).toThrow(expect.objectContaining({
+        code: "browser_binding_failed", message: expect.stringContaining("Browser and desktop access") }));
+      advertised = { configured: true };
+      await service.refreshAgents();
+      // Queued: the Chrome generation changed, and the failure must not blame only the desktop.
+      service.submit(thread.id, { browserMode: "off", text: "Plain start", submissionId: crypto.randomUUID() } as never, browserInstance);
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      const queued = combined();
+      const receipt = service.submit(thread.id, queued, browserInstance);
+      expect(receipt).toMatchObject({ outcome: "live-input" });
+      attach();
+      finish(0);
+      await vi.waitFor(() => expect(JSON.stringify(service.thread(thread.id))).toContain("computer_use_changed"));
+      expect(JSON.stringify(service.thread(thread.id))).toContain("The browser connection, the agent or its desktop control changed");
+      expect(service.submit(thread.id, queued, browserInstance)).toMatchObject({ submissionId: receipt.submissionId, outcome: receipt.outcome });
+      expect(turns).toHaveLength(1);
+    } finally { relay.stop(); }
+  });
+
   it("fails a durable queued Computer message once after a console restart; the stored choice never grants it", async () => {
     const root = await temporaryRoot();
     roots.push(root);

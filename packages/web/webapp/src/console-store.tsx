@@ -7444,7 +7444,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
             if (!browser.instance || agent?.status !== "online" || agent.browserIntentInstance !== browser.instance
               || (browser.computer && agent.computerUse?.configured !== true)) {
               throw new ApiError(browser.mode === "off" ? "Use Computer is no longer available. Check the agent and try again."
-                : "Browser access changed. Check the agent and try again.", 409, "browser_binding_failed");
+                : browser.computer ? "Browser or Use Computer access changed. Check the agent and try again."
+                  : "Browser access changed. Check the agent and try again.", 409, "browser_binding_failed");
             }
           }
           onDispatch?.();
