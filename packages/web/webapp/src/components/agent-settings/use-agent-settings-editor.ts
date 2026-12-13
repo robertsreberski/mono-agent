@@ -32,7 +32,7 @@ const settingsGroups = (agent: Pick<AgentSummary, "agentSettingsV2Groups" | "age
   agent?.agentSettingsV2Groups === undefined ? undefined : [...agent.agentSettingsV2Groups, ...(agent.agentSettingsV2Cron ? ["cron" as const] : []),
     ...(agent.agentSettingsV2WebhookEndpoints ? ["webhook-endpoints" as const] : [])];
 type GroupFailure = "unavailable" | "too-large" | "changed";
-type Snapshot = Base & { readonly source: string; readonly groupFailures: Partial<Record<SettingsV2Group, GroupFailure>> };
+type Snapshot = Base & { readonly verifiedId?: string; readonly source: string; readonly groupFailures: Partial<Record<SettingsV2Group, GroupFailure>> };
 
 export const value = (raw: DraftValue | undefined): string | number | boolean | EditorRows | undefined => raw?.state === "value" ? raw.value : undefined;
 export const rows = (state: DraftValue | undefined): EditorRows => { const raw = value(state); return Array.isArray(raw) ? raw : []; };
@@ -92,15 +92,20 @@ function withDraft(drafts: ReadonlyMap<string, Draft>, source: string, next: Dra
 }
 
 /** One workspace draft per source; uncertainty is separately retained by source, not a replay queue. */
-export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, active: boolean, source = agent?.sourceId) {
+export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, active: boolean, source = agent?.sourceId,
+  apply?: { readonly waiting: boolean; readonly verifiedId: string | undefined }) {
+  // The writer and the retained status share one read fence. Discovery may
+  // still report the old process online, or never change generation at all.
+  const paused = apply?.waiting === true;
+  const verifiedId = apply?.verifiedId;
   const generation = agent?.generation;
   const advertised = settingsGroups(agent);
   const groupKey = groupSet(advertised === undefined || !agent?.agentSettingsV2Cron && !agent?.agentSettingsV2WebhookEndpoints ? advertised
     : [...advertised, "trigger-folders"]);
   const hasBasic = agent?.agentSettingsVersion === 1;
   const canSubmit = agent?.status === "online" && (agent.agentSettingsVersion === 1 || groupKey.length > 0);
-  const owner = useRef({ source, generation, canSubmit, active, groupKey, hasBasic });
-  owner.current = { source, generation, canSubmit, active, groupKey, hasBasic };
+  const owner = useRef({ source, generation, canSubmit, active, groupKey, hasBasic, paused, verifiedId });
+  owner.current = { source, generation, canSubmit, active, groupKey, hasBasic, paused, verifiedId };
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(() => new Map());
   const [uncertain, setUncertain] = useState<ReadonlyMap<string, Flight>>(() => new Map());
@@ -121,7 +126,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   const draft = visibleDraft ?? flight?.draft;
   const discardableCount = visibleDraft === undefined || flight !== undefined ? 0 : countDraft(visibleDraft);
   const reloadLossRisk = drafts.size > 0 || uncertain.size > 0 || savingSource !== undefined;
-  const view = snapshot?.source === source ? snapshot : undefined;
+  const view = snapshot?.source === source && !paused && snapshot?.verifiedId === verifiedId ? snapshot : undefined;
   const current = view?.generation === generation ? view : undefined;
   const changes = draft?.values ?? {};
   const expanded = draft?.expanded ?? {};
@@ -132,10 +137,12 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   const latest = useRef({ flight }); latest.current = { flight };
   const sameOwner = (id: string, gen: string | undefined) => owner.current.canSubmit && owner.current.source === id && owner.current.generation === gen && owner.current.groupKey === groupKey && owner.current.hasBasic === hasBasic;
   const load = useCallback(async (explicit = false, signal?: AbortSignal) => {
-    if (source === undefined || !canSubmit) return;
+    const canRead = () => source !== undefined && owner.current.active && !owner.current.paused
+      && owner.current.verifiedId === verifiedId && sameOwner(source, generation);
+    if (source === undefined || !canSubmit || !canRead()) return;
     const sequence = ++readCall.current;
     const sampledFlight = latest.current.flight;
-    const isLatest = () => sequence === readCall.current && !signal?.aborted && owner.current.active && sameOwner(source, generation);
+    const isLatest = () => sequence === readCall.current && !signal?.aborted && canRead();
     setPending(source);
     setError(false);
     try {
@@ -163,7 +170,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       const next = basic ?? (anchor && { version: 1 as const, revision: anchor.revision, process: anchor.process, fields: [], undo: "invalid" as const,
         catalog: "current" as const, eligibleProviders: agent?.providers?.filter(({ configured }) => configured).map(({ id }) => id) ?? [] });
       if (!next) { setError(true); return; }
-      setSnapshot({ source, generation, snapshot: next, groups: expandedGroups, groupFailures });
+      setSnapshot({ source, generation, verifiedId, snapshot: next, groups: expandedGroups, groupFailures });
       if (explicit && sampledFlight !== undefined && latest.current.flight === sampledFlight) {
         const matched = !sampledFlight.expanded && sampledFlight.intent === "edit" && reviewedChangesMatch(next, sampledFlight.changes);
         setUncertain((current) => {
@@ -179,20 +186,29 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       setReview((prior) => prior?.mode === "review" && prior.result.revision !== next.revision ? { mode: "stale", intent: prior.result.intent, reconciliation: prior.reconciliation } : prior);
     } catch { if (isLatest()) setError(true); }
     finally { if (isLatest()) setPending(undefined); }
-  }, [source, generation, canSubmit, groupKey, hasBasic, agent?.providers]);
+  }, [source, generation, canSubmit, groupKey, hasBasic, agent?.providers, verifiedId]);
 
   useEffect(() => {
     ++call.current;
-    ++readCall.current;
-    setPending(undefined);
     setReview((prior) => prior?.mode === "saving" ? prior : undefined);
     setIssues([]);
     setExpandedIssues([]);
+  }, [active, canSubmit, generation, source, load]);
+  useEffect(() => {
+    ++readCall.current;
+    setPending(undefined);
+    if (paused) {
+      ++call.current;
+      setReview(prior => prior?.mode === "saving" ? prior : undefined);
+      setSnapshot(undefined);
+      setError(false);
+      return;
+    }
     if (!active || !canSubmit) return;
     const controller = new AbortController();
     void load(false, controller.signal);
     return () => { ++readCall.current; controller.abort(); };
-  }, [active, canSubmit, generation, source, load]);
+  }, [active, canSubmit, generation, source, load, paused]);
   useEffect(() => {
     if (review?.mode !== "review" || review.result.kind !== "ready") return;
     const result = review.result;
@@ -330,17 +346,20 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     try {
       const confirm = { version: extended?.version ?? result.version, process: result.process, receipt: result.receipt, confirmed: true } as const;
       if (compound !== undefined && result.intent !== "edit") { settleUnknown(); return; }
+      const operation = compound === undefined ? undefined : await compound({ ...confirm, revision: result.revision, expiresAt: result.expiresAt });
+      if (operation?.save.kind === "not_done") { clearSaving(); return; }
       const receipt = compound === undefined ? confirm.version === 2 ? await api.saveAgentSettingsV2(source, { ...confirm, version: 2 }) : await api.saveAgentSettings(source, { ...confirm, version: 1 })
-        : (await compound({ ...confirm, revision: result.revision, expiresAt: result.expiresAt }))?.save.kind === "committed" ? { kind: "saved" as const } : undefined;
+        : operation?.save.kind === "committed" ? { kind: "saved" as const } : undefined;
       if (receipt?.kind !== (result.intent === "undo" ? "undone" : "saved") || (compound === undefined && !sameOwner(source, generation))) { settleUnknown(); return; }
       setDrafts((prior) => prior.get(source) === draft ? withDraft(prior, source, undefined) : prior);
       setReview(undefined);
       setIssues([]);
-    setExpandedIssues([]);
-      if (compound === undefined) setCompletion({ source, generation, kind: receipt.kind, fields: result.changes.map(({ field }) => field) });
-      else setCompletion(prior => prior?.source === source ? undefined : prior);
-      setSettled((previous) => previous + 1);
-      if (compound === undefined || sameOwner(source, generation)) await load();
+      setExpandedIssues([]);
+      if (compound === undefined) {
+        setCompletion({ source, generation, kind: receipt.kind, fields: result.changes.map(({ field }) => field) });
+        setSettled((previous) => previous + 1);
+        await load();
+      } else setCompletion(prior => prior?.source === source ? undefined : prior);
     } catch (error) {
       const mode = error instanceof ApiError ? { agent_settings_conflict: "stale", agent_settings_expired: "expired", agent_settings_automations_changed: "automations", agent_settings_blocked: "refused", agent_settings_unsupported: "refused", agent_settings_invalid: "refused" }[error.code ?? ""] as Notice | undefined : undefined;
       // Automations' state changed, not the file: refresh the projection in place, keeping the edits.
@@ -365,7 +384,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, groups,
     groupFailures: current?.groupFailures ?? {}, expandedUnavailable, undo: current?.groups?.[0]?.undo ?? current?.snapshot.undo, expanded, expandedIssues, changeExpanded, changes, count, discardableCount, reloadLossRisk, drift, issues, review: ownReview,
     saving: savingSource === source && savingSource !== undefined, flight, complete, settled, error, loading: pending === source && pending !== undefined,
-    canSubmit, reconcilePossible, change, discard, closeReview, refresh, acceptReconciliation, reviewChanges, save,
+    canSubmit: canSubmit && !paused, reconcilePossible, change, discard, closeReview, refresh, acceptReconciliation, reviewChanges, save,
     dismiss: () => setCompletion((prior) => prior === undefined ? undefined : { ...prior, dismissed: true }) };
 }
 export type AgentSettingsEditor = ReturnType<typeof useAgentSettingsEditor>;

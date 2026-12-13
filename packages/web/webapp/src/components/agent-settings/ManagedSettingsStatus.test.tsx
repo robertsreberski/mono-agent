@@ -60,3 +60,36 @@ it("explains the token setup hold in a legacy Review without a v2 restart hint",
   expect(eligibilityCopy("credential_setup_unfinished", "Atlas")).toMatch(/token setup is unfinished/u);
   expect(eligibilityCopy("credential_setup_unfinished", "Atlas")).not.toBe(eligibilityCopy("busy", "Atlas"));
 });
+
+it("offers one manual restore only after a recheck proves the worker down, and waits for its own verification", async () => {
+  const read = vi.spyOn(api, "managedSettingsStatus").mockResolvedValue({ ...base, reconnect: "not_confirmed", recovery: { status: "unavailable", reason: "down_unverified" } });
+  const preview = vi.spyOn(api, "previewRestoreSettings").mockResolvedValue({ status: "ready", receipt: "fixture", expiresAt: new Date(Date.now() + 60_000).toISOString(), savedAt: new Date().toISOString() });
+  const operation = { ...base, recovery: { status: "unavailable", reason: "already_used" }, restore: {
+    id: "restore", kind: "restored", start: "accepted", reconnect: "waiting", waitingUntil: new Date(Date.now() + 60_000).toISOString(),
+  } } as const;
+  const restore = vi.spyOn(api, "restoreAndRestartSettings").mockImplementation(async () => {
+    read.mockResolvedValue(operation);
+    return { operation, result: { status: "available" } };
+  });
+  function Harness() {
+    const owner = useManagedSettingsOwner("fixture");
+    return <><button onClick={() => void owner.refresh()}>Poll status</button><ManagedSettingsStatusGroup owner={owner} label="Atlas" compact /></>;
+  }
+  render(<Harness />);
+  const check = await screen.findByRole("button", { name: "Check again" });
+  expect(screen.queryByRole("button", { name: /Undo|Check recovery/ })).toBeNull();
+  read.mockResolvedValue(base);
+  fireEvent.click(check);
+  fireEvent.click(await screen.findByRole("button", { name: "Undo & restart…" }));
+  const confirm = await screen.findByRole("button", { name: "Undo & restart" });
+  expect(preview).toHaveBeenCalledOnce();
+  expect(restore).not.toHaveBeenCalled();
+  fireEvent.click(confirm);
+  const steps = await screen.findByRole("list", { name: "Settings progress" });
+  expect(steps).toHaveTextContent(/Restore.*Start accepted.*Reconnect/);
+  expect(screen.queryByText(/Running the (saved|restored) settings/)).toBeNull();
+  read.mockResolvedValue({ ...operation, restore: { ...operation.restore, reconnect: "verified" } });
+  fireEvent.click(screen.getByRole("button", { name: "Poll status" }));
+  expect(await screen.findByRole("heading", { name: "Running the restored settings" })).toBeVisible();
+  expect(restore).toHaveBeenCalledOnce();
+});

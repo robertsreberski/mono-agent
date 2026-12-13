@@ -39,20 +39,32 @@ export function movedFrom(before: readonly AgentSettingsRoute[], after: readonly
 }
 function FallbackDiff({ change, catalog }: { readonly change: AgentSettingsChange; readonly catalog: SettingsCatalog }) {
   const before = rows(change.before), after = rows(change.after);
-  return <ol className="cap-review-routes">
-    {change.after.state === "unset" && <li><span>Default · No fallbacks</span> <span className="settings-chip">Reset</span></li>}
-    {after.map((row, i) => {
-      const previous = before.findIndex((entry) => row.handle !== undefined && entry.handle === row.handle);
-      const old = before[previous];
-      const moved = movedFrom(before, after, i);
-      return <li key={row.handle ?? `${row.model}-${i}`}>
-        <span>{i + 1}. </span>{old !== undefined && !sameAuthored({ state: "value", value: [old] }, { state: "value", value: [row] }) && <span className="cap-before"><RouteDetails route={old} catalog={catalog} /> → </span>}
-        <strong><RouteDetails route={row} catalog={catalog} /></strong>
-        {previous < 0 ? <span className="settings-chip">Added</span> : moved !== undefined && <span className="settings-chip">Moved from {moved}</span>}
-      </li>;
-    })}
-    {before.filter((row) => !after.some(({ handle }) => handle !== undefined && handle === row.handle)).map((row, i) => <li key={row.handle ?? `${row.model}-${i}`}><s><RouteDetails route={row} catalog={catalog} /></s> <span className="settings-chip is-warning">Removed</span></li>)}
-  </ol>;
+  const removed = before.filter((row) => !after.some(({ handle }) => handle !== undefined && handle === row.handle));
+  return <>
+    {after.length === 0 && <div className="cap-diff-line"><span>{change.after.state === "unset" ? "Default · No fallbacks" : "No fallbacks"}</span>
+      {change.after.state === "unset" && <span className="settings-chip">Reset</span>}</div>}
+    {after.length > 0 && <ol className="cap-review-routes" aria-label="New fallback order">
+      {after.map((row, i) => {
+        const old = before.find((entry) => row.handle !== undefined && entry.handle === row.handle);
+        const moved = movedFrom(before, after, i);
+        const changed = old && !sameAuthored({ state: "value", value: [old] }, { state: "value", value: [row] });
+        return <li key={row.handle ?? `${row.model}-${i}`}>
+          <div className="cap-diff-line"><b>Fallback {i + 1}</b>
+            {!old ? <span className="settings-chip">Added</span> : moved !== undefined && <span className="settings-chip">Moved from {moved}</span>}
+            {changed && <span className="settings-chip">Changed</span>}
+          </div>
+          <strong><RouteDetails route={row} catalog={catalog} /></strong>
+          {changed && <div className="cap-before">Was: <RouteDetails route={old} catalog={catalog} /></div>}
+        </li>;
+      })}
+    </ol>}
+    {removed.length > 0 && <ul className="cap-review-routes" aria-label="Removed fallbacks">
+      {removed.map((row, i) => <li key={row.handle ?? i}>
+        <div className="cap-diff-line"><b>Was fallback {before.indexOf(row) + 1}</b><span className="settings-chip is-warning">Removed</span></div>
+        <div className="cap-before"><RouteDetails route={row} catalog={catalog} /></div>
+      </li>)}
+    </ul>}
+  </>;
 }
 export function labelReviewWarning(row: number | undefined, text: string): string {
   return row === undefined ? text : `Fallback ${row + 1}: ${text}`;
@@ -166,11 +178,6 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
                   : expandedIssueContent(issue)}</li>)}</ul></div>}
           {result?.kind === "ready" && <p className="sr-only" role="status">Review ready{result.warnings.length ? `, ${result.warnings.length} warnings` : ""}. {undo ? "" : canRestart ? "Save only or Save and restart." : "Save only. Applies on next start."}</p>}
           {result?.kind === "ready" && extended && <>
-            <SettingsEffects label={label} catalog={catalog} effects={extended.effects} changes={extended.changes} undo={undo} basic={{ model: result.warnings.map((warning) => {
-              const change = result.changes.find(({ field }) => field === warning.field);
-              return change === undefined ? null : labelReviewWarning(warning.row, warningText(warning, change, catalog));
-            }).filter(Boolean) }} />
-            {extended.sandbox && extended.changes.some((change) => change.field.startsWith("sandbox.")) && <SandboxSummary label={label} value={extended.sandbox} preview />}
             {Object.entries(expandedTitles).map(([capability, title]) => {
               const scoped = extended.changes.filter(({ field }) => SETTINGS_V2_FIELDS[field][1] === capability);
               const channel = capability === "telegram" || capability === "slack" ? capability : undefined;
@@ -216,11 +223,30 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
                 </div>
               </div>)}</section>;
             })}
-            <p className="sheet-footnote">Saving writes these changes to {label}'s config file and keeps every other setting. Formatting may change, and required ignore entries may be added. Stored keys and sign-ins are not part of Save or Undo. Plugin settings are checked only when {label} next starts. {label} keeps running its current settings until it restarts. Undo restores the file exactly as it was before this save, until the next console save. {extended?.changes.some(({ field }) => field.startsWith("webhook.") || field.startsWith("openaiApi.") || field.startsWith("cron.")) ? "Nothing is sent, opened or run to check these settings: no test message, no listener, no job." : extended?.changes.some(({ field }) => field.startsWith("telegram.") || field.startsWith("slack.")) && "Nothing is sent, opened or run to check channel settings."}</p>
           </>)}
+          {result?.kind === "ready" && extended && <>
+            {extended.sandbox && extended.changes.some((change) => change.field.startsWith("sandbox.")) && <SandboxSummary label={label} value={extended.sandbox} preview />}
+            <SettingsEffects label={label} catalog={catalog} effects={extended.effects} changes={extended.changes} undo={undo} basic={{ model: result.warnings.map((warning) => {
+              const change = result.changes.find(({ field }) => field === warning.field);
+              return change === undefined ? null : labelReviewWarning(warning.row, warningText(warning, change, catalog));
+            }).filter(Boolean) }} />
+          </>}
+          {result?.kind === "ready" && !undo && !reconcileSetup && <>
+            {extended?.changes.some(({ field }) => field.startsWith("webhook.") || field.startsWith("openaiApi.") || field.startsWith("cron."))
+              ? <p className="sheet-footnote">Nothing is sent, opened or run to check these settings: no test message, no listener, no job.</p>
+              : extended?.changes.some(({ field }) => field.startsWith("telegram.") || field.startsWith("slack.")) && <p className="sheet-footnote">Nothing is sent, opened or run to check channel settings.</p>}
+            <details className="cap-save-details">
+              <summary>Config file, checks and Undo</summary>
+              <p>Save keeps other settings. Formatting may change and required ignore entries may be added. Plugin settings are checked only when {label} next starts.</p>
+              <p>Undo restores the file exactly as it was before this save, until the next console save. Neither action changes stored keys or sign-ins.</p>
+              {canRestart && <p>If restart fails, you can review Undo &amp; restart when the console verifies the agent is down and recovery is available.</p>}
+            </details>
+          </>}
         </div>
         {receipt !== undefined && compound !== undefined && <p id="cap-restart-cost" className={`cap-restart-cost${canRestart ? " is-warning" : ""}`}>
-          {canRestart ? <><strong>Save &amp; restart interrupts work in progress.</strong> {runningCount === undefined ? "Running conversations" : `About ${runningCount} running ${runningCount === 1 ? "conversation" : "conversations"}`}, and any jobs and monitors, will stop. Save only applies on next start. If {label} does not come back after Save &amp; restart, nothing is undone automatically; the console offers Undo &amp; restart.</>
+          {canRestart ? <><strong>Restart stops running conversations, jobs and monitors.</strong>{" "}
+            {runningCount === undefined ? "The conversation count is unknown." : runningCount === 0 ? "No running conversations reported." : `${runningCount} running ${runningCount === 1 ? "conversation" : "conversations"} reported.`}
+            {" "}No automatic Undo.<span><strong>Save only</strong> applies on next start, without interrupting work.</span></>
             : <><strong>Applies on next start.</strong> {extended?.restartUnavailable === "credential-setup-unfinished" ? extended.restartChannel ? `Restart isn’t offered while ${expandedTitles[extended.restartChannel]} ${isSettingsV2Listener(extended.restartChannel) ? "bearer" : "token"} setup is unfinished.` : "Restart isn’t offered while token setup is unfinished. Check Capabilities or use the owner terminal." : extended?.restartUnavailable !== undefined ? `${extended.restartUnavailable === "mcp-binding-changed" ? "The MCP file" : extended.restartUnavailable === "prompt-binding-changed" ? "A prompt file" : "The browser executable"} binding changed. Use Save only; the console cannot verify a combined restart and recovery for this change.` : decision?.available === false ? eligibilityCopy(decision.reason, label) : "Checking restart availability…"}</>}
         </p>}
         <footer className={`cap-review-actions${canRestart ? " has-restart" : ""}`}><button className={`settings-button${result?.kind === "blocked" || result?.kind === "no-op" ? " is-primary" : ""}`} type="button" disabled={saving} onClick={back}>{undo ? "Back" : "Back to edits"}</button>
@@ -228,7 +254,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
             : review.mode === "expired" || review.mode === "refused" || review.mode === "automations" ? <button className="settings-button is-primary" type="button" onClick={() => void editor.reviewChanges(reconciliation ?? (undo ? "undo" : "edit"))}>Review again</button>
             : result?.kind === "no-op" ? <button className="settings-button" type="button" onClick={editor.discard}>Discard edits</button>
             : <><button className={`settings-button${canRestart ? "" : " is-primary"}`} type="button" disabled={saving || result?.kind !== "ready" || !editor.canSubmit}
-                onClick={() => { setSelected("save"); void editor.save(); }}>{saving && selected === "save" ? "Saving…" : undo ? "Confirm Undo" : reconcileSetup ? confirmsStored ? "Confirm tokens" : clearsHoldOnly ? "Clear hold" : "Confirm setup" : "Save only"}</button>
+                aria-describedby={receipt && compound ? "cap-restart-cost" : undefined} onClick={() => { setSelected("save"); void editor.save(); }}>{saving && selected === "save" ? "Saving…" : undo ? "Confirm Undo" : reconcileSetup ? confirmsStored ? "Confirm tokens" : clearsHoldOnly ? "Clear hold" : "Confirm setup" : "Save only"}</button>
               {canRestart && <button className="settings-button is-primary cap-save-restart" type="button" aria-describedby="cap-restart-cost"
                 disabled={saving || review.mode !== "review" || result?.kind !== "ready" || !editor.canSubmit} onClick={() => { setSelected("restart"); void editor.save(compound); }}>
                 {saving && selected === "restart" ? "Saving…" : "Save & restart"}</button>}</>}

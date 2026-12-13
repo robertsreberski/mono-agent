@@ -96,7 +96,7 @@ function RelatedSettingsLink({ sourceId, leaf, children, onNavigate }: {
 
 export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNotice,
   onNavigate = ignoreNavigation, onBack = onClose, directLeaf = false, sourceId, onOpenConversation = ignoreNavigation,
-  onOpenProject = ignoreNavigation, onOpenAutomations, capabilityAnchor, onSelectAgent, settingsEditor }: {
+  onOpenProject = ignoreNavigation, onOpenAutomations, capabilityAnchor, onSelectAgent, settingsEditor, managedSettings }: {
   readonly section: SettingsLeaf | null;
   readonly intent?: number;
   readonly layout: "split" | "stacked";
@@ -112,13 +112,15 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   readonly onOpenAutomations?: () => void;
   readonly capabilityAnchor?: CapabilityAnchor;
   readonly settingsEditor?: AgentSettingsEditor;
+  readonly managedSettings?: ReturnType<typeof useManagedSettingsOwner>;
 }) {
   const store = useConsoleStore();
   const target = sourceId ?? store.selectedAgent?.sourceId;
-  const compound = useManagedSettingsOwner(target);
+  const localManaged = useManagedSettingsOwner(managedSettings ? undefined : target);
+  const compound = managedSettings ?? localManaged;
   const agent = target === undefined ? null : store.selectedAgent?.sourceId === target
     ? store.selectedAgent : store.agents?.find(item => item.sourceId === target) ?? null;
-  const localEditor = useAgentSettingsEditor(agent, section === "capabilities" && settingsEditor === undefined, target);
+  const localEditor = useAgentSettingsEditor(agent, section === "capabilities" && settingsEditor === undefined, target, compound);
   const editor = settingsEditor ?? localEditor;
   // Refresh after a confirmed file-only write. The latest status endpoint
   // suppresses verified history for a superseded config; the operation remains
@@ -129,8 +131,9 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   const settingsCatalog = useSettingsCatalog(agent, editor, section === "capabilities" && editor.snapshot !== undefined);
   const candidates = store.agents ?? [];
   const selectableAgents = agent && !candidates.some(item => item.sourceId === agent.sourceId) ? [agent, ...candidates] : candidates;
-  const lastResolvedSource = useRef<string | null>(null);
-  useEffect(() => { if (agent) lastResolvedSource.current = agent.sourceId; }, [agent?.sourceId]);
+  const lastResolved = useRef<Pick<AgentSummary, "sourceId" | "label"> | null>(null);
+  useEffect(() => { if (agent) lastResolved.current = { sourceId: agent.sourceId, label: agent.label }; }, [agent?.sourceId, agent?.label]);
+  const applyLabel = agent?.label ?? (lastResolved.current?.sourceId === target ? lastResolved.current?.label : undefined) ?? target ?? "The agent";
   const appearance = useConsoleAppearanceDraft();
   const capabilitySession = useCapabilitySession();
   const [providerOwner, setProviderOwner] = useState<{ key: string; state: ProviderState } | null>(null);
@@ -200,8 +203,12 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   const providerBadge = providerSettingsBadge(agent, provider?.statusRead === "ready" ? provider.status : null);
   const updatesBadge = updateSettingsBadge(useHostUpdate());
   const settingsReconnect = compound.currentReconnect;
-  const compoundNotice = compound.waiting || (compound.status !== undefined && settingsReconnect !== "verified");
-  const settingsBadge: SettingsBadge | undefined = compound.waiting ? { text: "Restarting", tone: "accent" }
+  const applyPage = section === "capabilities" || section === "agent";
+  const superseded = fileOnlyWrite && settingsReconnect === "verified";
+  const reconciling = section === "capabilities" && editor.flight && (compound.status?.save.kind === "unknown" || settingsReconnect === "verified");
+  const showApply = compound.waiting || (compound.status !== undefined && !superseded && !reconciling);
+  const compoundNotice = showApply && settingsReconnect !== "verified";
+  const settingsBadge: SettingsBadge | undefined = compound.waiting ? { text: "Applying", tone: "accent" }
     : compound.status !== undefined && settingsReconnect !== "verified" ? settingsWarning("Needs attention") : undefined;
   const badges: Partial<Record<SettingsLeaf, SettingsBadge | undefined>> = {
     providers: providerBadge,
@@ -211,7 +218,8 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
     ...(agent && hasSettingsDraft(draft, agent.runSettings.override) ? { "new-conversations": settingsWarning("Unsaved") } : {}),
     // An unconfirmed write outranks the draft it carries; the operator's own
     // unsaved edits come next; a reported problem outranks a completed save or Undo.
-    ...(editor.issues.length ? { capabilities: settingsWarning(`${editor.issues.length} to fix`) }
+    ...(compound.waiting ? { capabilities: settingsBadge }
+      : editor.issues.length ? { capabilities: settingsWarning(`${editor.issues.length} to fix`) }
       : editor.flight ? { capabilities: settingsWarning("Needs attention") }
       : editor.count ? { capabilities: settingsWarning("Unsaved") }
       : agent && capabilityNeedsAttention(agent, capabilitySession) ? { capabilities: settingsWarning("Needs attention") }
@@ -299,7 +307,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   </li>)}</ul>;
   const handoff = sourceId ?? consoleHandoffTarget(window.location.href);
   const noAgent = handoff ? `Waiting for ${handoff} to be discovered. No other agent has been selected.` : "No agent is connected. Agent settings appear here as soon as one is discovered.";
-  const unavailable = target !== undefined && (lastResolvedSource.current === target || consoleHandoffTarget(window.location.href) !== target)
+  const unavailable = target !== undefined && (lastResolved.current?.sourceId === target || consoleHandoffTarget(window.location.href) !== target)
     ? `The requested agent ${target} is unavailable.` : noAgent;
   const renderScope = (scope: Scope) => {
     const isAgent = scope === "Agent";
@@ -309,14 +317,14 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
         <button type="button" className="dashboard-section-toggle settings-scope-toggle" aria-expanded={expanded[scope]} aria-controls={`${id}-${scopeKeys[scope]}`}
           aria-describedby={badge ? `${id}-badge-${scopeKeys[scope]}` : undefined} onClick={() => setExpanded(current => ({ ...current, [scope]: !current[scope] }))}>
           <span className="dashboard-section-chevron" aria-hidden="true"><Icon name="chevron" size={12} /></span>{scope}
-          {(!isAgent || !agent || !expanded[scope]) && <span className={`settings-scope-note${isAgent && agent ? " is-name" : ""}`}>{isAgent ? agent?.label ?? (target === undefined ? "No agent connected" : "Unavailable") : nonAgentNotes[scope]}</span>}
+          {(!isAgent || !agent || !expanded[scope]) && <span className={`settings-scope-note${isAgent && agent ? " is-name" : ""}`}>{isAgent ? agent?.label ?? (compound.waiting ? applyLabel : target === undefined ? "No agent connected" : "Unavailable") : nonAgentNotes[scope]}</span>}
         </button>
         {badge && <span id={`${id}-badge-${scopeKeys[scope]}`}><NavBadge badge={badge} /></span>}
       </div>
       <div className="settings-scope-body" id={`${id}-${scopeKeys[scope]}`} hidden={!expanded[scope]}>
         {isAgent ? <>
           {(agent || selectableAgents.length > 0) && <div className="settings-agent-switch">
-            <SettingsAgentPicker agent={agent} sourceId={target} agents={selectableAgents} onSelect={onSelectAgent} />
+            <SettingsAgentPicker agent={agent} sourceId={target} agents={selectableAgents} onSelect={onSelectAgent} isApplyingSource={compound.isApplying} />
             {agent && <AgentPinRow key={agent.sourceId} agent={agent} onError={message => {
               setAnnouncement(message);
               onNotice(message);
@@ -360,11 +368,11 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           <span className="eyebrow" title={registered?.scope === "Agent" && !hasLeafPicker ? agent?.label : undefined}>{registered?.scope === "Agent" ? `Agent${!hasLeafPicker && agent ? ` · ${agent.label}` : ""}` : registered?.scope ?? "Settings"}</span>
           <h1 ref={headerTitle} id={`${id}-title`} tabIndex={-1} className="settings-agent-name">{registered?.title ?? "Overview"}</h1>
         </div>
-        {registered?.scope === "Agent" && !hasLeafPicker && agent && <Status agent={agent} dot />}
+        {registered?.scope === "Agent" && !hasLeafPicker && agent && !compound.waiting && <Status agent={agent} dot />}
         {registered?.scope === "This browser" && <span className="chat-status settings-scope-flag">Not synced</span>}
         {hasLeafPicker &&
           <div className="settings-agent-switch settings-leaf-switch">
-            <SettingsAgentPicker agent={agent} sourceId={target} agents={selectableAgents} onSelect={onSelectAgent} />
+            <SettingsAgentPicker agent={agent} sourceId={target} agents={selectableAgents} onSelect={onSelectAgent} isApplyingSource={compound.isApplying} />
           </div>}
         {!mobile && <span className="settings-header-actions"><button type="button" className="icon-button" aria-label="Close settings" onClick={onClose}><Icon name="close" size={16} /></button></span>}
       </header>
@@ -374,14 +382,14 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {registered?.summary && <p className="settings-section-summary">{registered.summary}</p>}
           {agent && section === "providers" && <RelatedSettingsLink sourceId={agent.sourceId} leaf="usage" onNavigate={navigate}>View usage history</RelatedSettingsLink>}
           {agent && section === "usage" && <RelatedSettingsLink sourceId={agent.sourceId} leaf="providers" onNavigate={navigate}>Manage provider access</RelatedSettingsLink>}
-          {registered?.scope === "Agent" && !agent && compound.status === undefined && <p className="settings-notice">{unavailable}</p>}
-          {(section === "capabilities" || section === "agent") && compound.status !== undefined && !(fileOnlyWrite && settingsReconnect === "verified") &&
-            <ManagedSettingsStatusGroup key={`managed-settings:${target}`} owner={compound} label={agent?.label ?? "The agent"} compact={section === "capabilities"} offline={agent?.status !== "online"} />}
-          {registered?.scope === "Agent" && agent?.status === "offline" && !compound.waiting && (!(section === "capabilities" || section === "agent") || !compoundNotice) && <div className="settings-notice">{agent.label} is offline. Changes that need the agent are paused. Using the agent config still works.</div>}
+          {registered?.scope === "Agent" && !agent && !compound.waiting && compound.status === undefined && <p className="settings-notice">{unavailable}</p>}
+          {applyPage && showApply &&
+            <ManagedSettingsStatusGroup key={`managed-settings:${target}`} owner={compound} label={applyLabel} compact={section === "capabilities"} offline={agent?.status !== "online"} />}
+          {registered?.scope === "Agent" && agent?.status === "offline" && !compound.waiting && (!applyPage || !compoundNotice) && <div className="settings-notice">{agent.label} is offline. Changes that need the agent are paused. Using the agent config still works.</div>}
           {section === null && <div className="settings-group">
             {scopes.map(scope => <button key={scope} type="button" className="settings-row" disabled={scope === "Agent" && !agent}
               onClick={() => navigate(firstLeaf[scope])}>
-              <span className="settings-row-copy"><span className="settings-row-title">{scope}</span><span className="settings-row-note">{scope === "Agent" ? agent?.label ?? (target === undefined ? "No agent connected" : "Unavailable") : nonAgentNotes[scope]}</span></span>
+              <span className="settings-row-copy"><span className="settings-row-title">{scope}</span><span className="settings-row-note">{scope === "Agent" ? agent?.label ?? (compound.waiting ? applyLabel : target === undefined ? "No agent connected" : "Unavailable") : nonAgentNotes[scope]}</span></span>
               <Icon name="chevron" size={14} />
             </button>)}
           </div>}
@@ -391,8 +399,8 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {section === "providers" && agent && <section className="settings-page-section">
             {provider ? <ProvidersSection agent={agent} controller={provider} compact={mobile || narrowPane} /> : <p className="settings-row-note">Loading provider status…</p>}
           </section>}
-          {section === "agent" && agent && (restart ? <AgentSection agent={agent} restart={restart} runningCount={agent.status === "offline" ? undefined : runningCountFor(agent, store.activeThreads)} /> : <p className="settings-row-note">Checking restart status…</p>)}
-          {agent && <CapabilitiesSection key={agent.sourceId} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart} anchor={capabilityAnchor} editor={editor} catalog={settingsCatalog} compound={compound.save} compoundWaiting={compoundNotice} runningCount={runningCountFor(agent, store.activeThreads)} restartLink={() => navigate("agent")}
+          {section === "agent" && agent && !compound.waiting && (restart ? <AgentSection agent={agent} restart={restart} runningCount={agent.status === "offline" ? undefined : runningCountFor(agent, store.activeThreads)} /> : <p className="settings-row-note">Checking restart status…</p>)}
+          {agent && <CapabilitiesSection key={JSON.stringify([agent.sourceId, compound.verifiedId])} applying={compound.waiting} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart} anchor={capabilityAnchor} editor={editor} catalog={settingsCatalog} compound={compound.save} managedNotice={compoundNotice} runningCount={runningCountFor(agent, store.activeThreads)} restartLink={() => navigate("agent")}
             link={(leaf, label) => leaf === "automations" ? (onOpenAutomations && agent.sourceId === store.selectedAgent?.sourceId && agent.cron?.read === true
               ? <button className="settings-button" type="button" onClick={onOpenAutomations}>Open Automations</button>
               : <span className="settings-row-note">Open them from this agent’s dashboard.</span>)
