@@ -97,6 +97,8 @@ interface SubagentRunRequest {
   readonly detached?: true;
   readonly turnToken?: string;
   readonly deadlineAt?: number;
+  /** The child's own limits for the model; `deadlineAt` stays the command-ceiling source. */
+  readonly turnBudget?: NonNullable<RuntimeRunOptions["turnBudget"]>;
   readonly instance?: { readonly id: string; readonly sessionId: string; readonly sessionsRoot: string };
   readonly model?: RuntimeModelReference;
   readonly effort?: string;
@@ -266,6 +268,12 @@ export function buildSubagentsOptions(
       ...(commandTimeoutMs === undefined ? {} : { toolLimits: { bashTimeoutMs: commandTimeoutMs } }),
       ...(askParentController === undefined ? {} : { askParentController }),
     };
+    // Informational only: the instance cap is app config the tool cannot see.
+    const budgetOptions = request.turnBudget === undefined ? {} : { turnBudget: {
+      ...request.turnBudget,
+      ...(request.turnBudget.instanceTurn === undefined ? {} : {
+        instanceTurn: { ...request.turnBudget.instanceTurn, max: subagents.instances?.maxTurns ?? 60 } }),
+    } };
     const recovery = request.instance && request.turnToken && runtime.recoverSession
       ? { runId: request.turnToken, revision: 0 } : undefined;
     // Mirrors the harness's main-conversation gate: an unsupported route must
@@ -298,8 +306,9 @@ export function buildSubagentsOptions(
       ...configProviderOptions(config, { subagent: true }),
       model: childModel,
       ...(config.runtime.context1MModels === undefined ? {} : { context1MModels: config.runtime.context1MModels }),
-      messages: [{ role: "user", content: composeHostTurnEnvelope(formatHostCapabilities(childCapabilityOptions), request.prompt) }],
+      messages: [{ role: "user", content: composeHostTurnEnvelope(formatHostCapabilities({ ...childCapabilityOptions, ...budgetOptions, maxTurns: request.maxTurns }), request.prompt) }],
       maxTurns: request.maxTurns,
+      ...budgetOptions,
       ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
       // Monotonic: the child is confined by the same policy as the parent turn.
       // This runs outside the harness, which is where the policy is normally

@@ -384,10 +384,28 @@ export function createRunDriver(store: any, options: any): {
       if (!ended && reason !== "manual") publish({ type: "compaction_end", reason, status: "declined", cancelled: true });
     }
   }
+  /**
+   * Request-only host notes on this journal's tool results, keyed by entry id.
+   * Copies carry the note; the journal, events and source messages never do.
+   * Inherited, compacted-away and retained-tail copies have no current entry
+   * id, so they are never noted.
+   */
+  function withRequestNotes(messages: any[] | undefined, entries: any[]): any {
+    const noteFor = options.toolResultRequestNote as ((entryId: string) => string | undefined) | undefined;
+    if (!noteFor || !messages) return messages ?? [];
+    const ids = new Map<unknown, string>();
+    for (const entry of entries) if (entry?.type === "message" && entry.message?.role === "toolResult") ids.set(entry.message, entry.id);
+    return messages.map((message: any) => {
+      const id = message?.role === "toolResult" && Array.isArray(message.content) ? ids.get(message) : undefined;
+      const note = id === undefined ? undefined : noteFor(id);
+      return typeof note === "string" && note ? { ...message, content: [...message.content, { type: "text", text: note }] } : message;
+    });
+  }
   async function requestContext(): Promise<{ messages: Message[]; tools: any; }> {
     if (options.assertSessionCurrent) await options.assertSessionCurrent();
     await resolveRetained();
-    const messages = project(await store.getEntries(), { repairs: await store.getRepairEntries() }).messages;
+    const projectedEntries = await store.getEntries();
+    const messages = withRequestNotes(project(projectedEntries, { repairs: await store.getRepairEntries() }).messages, projectedEntries);
     // The host supplies the current prompt/loadout on every reopen. Rebuild that
     // leading declaration after compaction too, without duplicating old prompts.
     const declarations = tools.map(toToolDeclaration);
@@ -439,7 +457,7 @@ export function createRunDriver(store: any, options: any): {
           prepareRequest: async () => {
             if (!dispatchBudget && compactionArmed && settings.enabled) {
               const entries = await store.getEntries();
-              const messages = project(entries).messages;
+              const messages = withRequestNotes(project(entries).messages, entries);
               if (shouldCompact(estimateProjectedContextTokens(messages, entries).tokens, options.model.contextWindow, settings)) await performCompaction("threshold");
             }
             return { context: await requestContext() };

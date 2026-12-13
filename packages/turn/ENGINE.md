@@ -284,6 +284,13 @@ projection/new epoch at switch time or refuse/reseed; this is a known limit for
 configured switching, not permission to clip a cached handoff. Raw
 current-journal evidence inspection is unchanged.
 
+The optional run-driver `toolResultRequestNote(entryId)` returns request-only
+text for one of the current journal's tool-result entries. The driver appends it
+to a copy of that result in each request projection, so dispatch-budget checks
+and threshold estimates include it. Source messages, journal records, events and
+compaction input never carry it. Inherited, retained-tail and other non-entry
+copies are never noted.
+
 The optional run-driver `handoffDispatchBudget` rechecks normalized instructions,
 resolved tool declarations, required history and current input before every
 dispatch, pins the output reserve and charges late provider-payload growth. It

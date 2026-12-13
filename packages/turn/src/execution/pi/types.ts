@@ -70,6 +70,8 @@ export type PiRunState = Omit<NativeSessionState, "session" | "recoveryInputIds"
   toolStartTimes: Map<string, number>;
   toolApprovals: Map<string, any>;
   turnCount: number;
+  /** Delegated-turn budget notes by tool-result entry id, for this run only. */
+  toolResultNotes?: Map<string, string>;
   toolResultsSeen: number;
   lastToolName: string | null;
   maxTurnsHit: boolean;
@@ -115,6 +117,8 @@ export type PiHarnessOptions = {
   promptCacheDiagnostics?: boolean | undefined;
   cacheRetention?: RuntimeRunOptions["cacheRetention"];
   onEvent?: PiEventSink | undefined;
+  /** Request-only note for one of this journal's tool-result entries; never persisted. */
+  toolResultRequestNote?: (entryId: string) => string | undefined;
 };
 export type PiToolParams = { options: PiOptions; capabilities: PiCapabilities; toolLimits: PiToolLimits;
   approvalManager: ReturnType<typeof createApprovalManager> | null; runtime: PiRuntime;

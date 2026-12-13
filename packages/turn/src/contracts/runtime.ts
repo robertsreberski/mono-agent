@@ -18,6 +18,23 @@ export type RuntimeEvent = import("./events.js").RuntimeEvent;
 
 export type RuntimeToolLifecycleSink = import("./events.js").RuntimeToolLifecycleSink;
 
+/**
+ * Model-facing description of a delegated turn's effective limits. Purely
+ * informational: the host's own timers, job deadline and `maxTurns` enforce
+ * them; this only lets the child see the clock it is already held to.
+ */
+export type RuntimeTurnBudget = {
+  /** Epoch ms at which the host's turn timer stops this run. */
+  deadlineAt: number;
+  /** Which limit set `deadlineAt`: the configured turn timeout, or the owning job's remaining runtime. */
+  limitedBy: "turn_timeout" | "job_runtime";
+  /** Hard deadline of the owning background job, for detached turns only. */
+  jobDeadlineAt?: number;
+  /** Persistent instance lifetime: this turn's ordinal and, when the host knows it, the cap. */
+  instanceTurn?: { number: number; max?: number };
+  /** `wrap_up` for the single checkpoint continuation after max-turns exhaustion. */
+  phase?: "main" | "wrap_up";
+};
 
 export type RuntimeRunOptions = {
   /** Request-local provider outage recovery window (0–180000 ms); default 0. */
@@ -162,6 +179,11 @@ export type RuntimeRunOptions = {
   allowedTools?: ReadonlyArray<string>;
   disallowedTools?: ReadonlyArray<string>;
   maxTurns?: number;
+  /**
+   * Delegated-turn limits shown to the model (Pi-native adds sparse refresh
+   * notes to tool results). Never enforcement; omit for ordinary turns.
+   */
+  turnBudget?: RuntimeTurnBudget;
   /**
    * Internal provider-check output cap; ordinary callers must omit it.
    */
@@ -367,7 +389,10 @@ export type RuntimeSubagentRunRequest = {
   [x: string]: any;
 } & {
   detached?: true;
+  /** Command-ceiling source: the job deadline when detached, the child timer otherwise. */
   deadlineAt?: number;
+  /** The child's own effective limits for the model; `deadlineAt` above stays the command source. */
+  turnBudget?: RuntimeTurnBudget;
   instance?: {
     id: string;
     sessionId: string;

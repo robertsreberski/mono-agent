@@ -44,6 +44,7 @@ import { recoverDurableNativeSession, reconcileNativeSessionTurn, retireDurableN
 import { salvageDurableNativeSession } from "../engine/session-salvage.js";
 import { instrumentLiveInputAppliedEvents } from "./live-input-events.js";
 import { createToolLifecycleEventGate } from "./tool-lifecycle.js";
+import { formatBudgetSnapshot } from "./turn-budget.js";
 import { snapshotNativeDispatchOptions } from "../execution/pi/prepared-dispatch.js";
 import { createWebSearchRunState } from "../tools/web/web-search-state.js";
 
@@ -136,6 +137,11 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
 
   let self: any;
 
+  /** The child's prompt behind one concise as-of budget snapshot, when it has a budget. */
+  const withBudgetSnapshot = (request: any): string => {
+    const snapshot = formatBudgetSnapshot(request.turnBudget, { maxTurns: request.maxTurns, now: Date.now() });
+    return snapshot === undefined ? request.prompt : `${snapshot}\n\n${request.prompt}`;
+  };
   /**
    * Kernel fallback for `subagents.run`, so the `Agent` built-in works from a
    * bare `createRuntime` with no host wiring. Hosts replace it to route child
@@ -174,8 +180,11 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
     // on this path too; dropping it would silently run the child at the
     // parent's level while reporting the profile's.
     effort: request.definition?.effort ?? request.effort,
-    messages: [{ role: "user", content: request.prompt }],
+    messages: [{ role: "user", content: withBudgetSnapshot(request) }],
     maxTurns: request.maxTurns,
+    // Informational limits only: the snapshot above plus sparse request-only
+    // refresh notes. A host-supplied run renders its own envelope instead.
+    ...(request.turnBudget === undefined ? {} : { turnBudget: request.turnBudget }),
     allowedTools: request.definition?.allowedTools,
     disallowedTools: request.definition?.disallowedTools,
     mcpServers: request.definition?.mcpServers ?? {},

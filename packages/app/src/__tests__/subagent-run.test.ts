@@ -394,6 +394,22 @@ describe("built-in computer-use across parent and child runs", () => {
     }
   });
 
+  it("keeps the built-in marker and the child's turn budget together", async () => {
+    const config = monoConfig({ enabled: true, definitions: [{ ...RESEARCHER, mcpServers: ["computer-use"] }] }, builtin);
+    const { runtime, subagents } = await buildSubagents(config);
+    const deadlineAt = Date.now() + 600_000;
+    await (subagents!.run as (request: unknown) => Promise<unknown>)({ ...request(), deadlineAt,
+      turnBudget: { deadlineAt, limitedBy: "turn_timeout", phase: "main" },
+      definition: (subagents!.definitions as Array<Record<string, unknown>>)[0]! });
+    const options = runtime.run.mock.calls[0]![1] as Record<string, any>;
+    expect(options.mcpServers).toEqual(server);
+    expect(options.toolExposure).toMatchObject({ builtinComputerUse: true, persistentSubagents: false });
+    expect(options.turnBudget).toEqual({ deadlineAt, limitedBy: "turn_timeout", phase: "main" });
+    const envelope = options.messages[0].content as string;
+    expect(envelope).toContain(`"turnDeadline":"${new Date(deadlineAt).toISOString()}"`);
+    expect(envelope).toContain('"maxTurns":3');
+  });
+
   it("leaves a custom same-named server ordinary when the built-in is not configured", async () => {
     const root = await mkdtemp(resolve(tmpdir(), "custom-computer-use-"));
     try {
