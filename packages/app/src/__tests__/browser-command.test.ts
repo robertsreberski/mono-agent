@@ -2,7 +2,8 @@ import { chmod, link, mkdir, readFile, rename, rm, symlink, unlink, writeFile } 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { npmNativeBrowserSecondLink, resolveBrowserCommand } from "../request-tools/browser-command.js";
+import { resolveBrowserCommand } from "../request-tools/browser-command.js";
+import { npmBrowserSecondLink } from "../setup/browser-executable-layout.js";
 import { BrowserCliSession } from "../request-tools/browser-cli.js";
 import { createBrowserReadiness } from "../request-tools/browser-readiness.js";
 import { settingsPathTrust } from "../setup/settings-path-trust.js";
@@ -38,7 +39,7 @@ describe("npm native layout mapping", () => {
     ["linux", "x64", "agent-browser-linux-x64", "cli-linux-x64-gnu"],
     ["linux", "arm64", "agent-browser-linux-musl-arm64", "cli-linux-arm64-musl"],
   ])("accounts for the nested %s %s platform package only", (platform, arch, binary, pkg) => {
-    expect(npmNativeBrowserSecondLink(`${prefix}/bin/${binary}`, platform, arch))
+    expect(npmBrowserSecondLink(`${prefix}/bin/${binary}`, platform, arch))
       .toBe(`${prefix}/node_modules/@agent-browser/${pkg}/bin/agent-browser`);
   });
   it.each([
@@ -51,7 +52,7 @@ describe("npm native layout mapping", () => {
     ["/opt/example/agent-browser/bin/agent-browser-darwin-arm64", "darwin", "arm64"],
     [`${prefix}/bin/agent-browser`, "darwin", "arm64"],
   ])("expects no second link for %s on %s %s", (canonical, platform, arch) => {
-    expect(npmNativeBrowserSecondLink(canonical, platform, arch)).toBeUndefined();
+    expect(npmBrowserSecondLink(canonical, platform, arch)).toBeUndefined();
   });
 });
 
@@ -76,8 +77,10 @@ describe.skipIf(nativeBrowserTarget() === undefined)("global npm agent-browser o
     const trust = settingsPathTrust();
     await expect(trust.attest(layout.native, "executable")).rejects.toThrow();
     await expect(trust.attest(layout.platformCopy, "file")).rejects.toThrow();
-    await expect(trust.executable("agent-browser", root, layout.bin)).rejects.toThrow();
-    await expect(trust.attestLinkedExecutable(layout.platformCopy, (path) => npmNativeBrowserSecondLink(path))).rejects.toThrow();
+    await expect(trust.candidates([{ path: layout.entry, directory: layout.bin }])).rejects.toThrow();
+    await expect(trust.firstPresentLinkedExecutable("agent-browser", layout.bin, () => undefined)).rejects.toThrow();
+    expect(await trust.firstPresentLinkedExecutable("agent-browser", layout.bin, (path) => npmBrowserSecondLink(path))).toContain(layout.native);
+    await expect(trust.attestLinkedExecutable(layout.platformCopy, (path) => npmBrowserSecondLink(path))).rejects.toThrow();
     // Proof needs the caller's exact expected entry, not any second link.
     await expect(trust.attestLinkedExecutable(layout.native, () => join(root, "elsewhere"))).rejects.toThrow();
     expect((await check({ PATH: fallback }, layout.platformCopy)).cli.state).toBe("failed");

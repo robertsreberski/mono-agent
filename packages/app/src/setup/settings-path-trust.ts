@@ -427,15 +427,37 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
     return refuse();
   }
   const isBareName = (raw: string) => /^[a-zA-Z0-9_][a-zA-Z0-9._+-]{0,127}$/u.test(raw);
-  async function executable(raw: string, cwd: string, path: string | undefined) {
-    if (isAbsolute(raw)) return (await attest(resolve(raw), "executable")).evidence;
-    if (!isBareName(raw)) return refuse();
-    if (!path || path.split(delimiter).some((entry) => !entry)) return refuse();
-    return candidates(path.split(delimiter).map((entry) => ({
-      path: resolve(cwd, entry, raw), directory: resolve(cwd, entry), relativePath: !isAbsolute(entry),
-    })));
+  /**
+   * One command field whose runtime selects the first PATH entry present for
+   * the name. Mirror that: an absent name continues, but any present entry,
+   * even a dangling link, non-executable file or unsafe executable, is the
+   * selection and must pass `attestLinkedExecutable`. Every searched directory
+   * keeps the ordinary path-search proof and is rechecked after selection.
+   */
+  async function firstPresentLinkedExecutable(raw: string, path: string | undefined, secondLink: ExpectedSecondLink) {
+    if (isAbsolute(raw)) return (await attestLinkedExecutable(resolve(raw), secondLink)).evidence;
+    if (!isBareName(raw) || !path || path.split(delimiter).some((entry) => !entry || !isAbsolute(entry))) return refuse();
+    const searched: { candidate: Candidate; proof: string }[] = [];
+    try {
+      for (const entry of path.split(delimiter)) {
+        if (searched.length >= 128) return refuse();
+        const candidate = { path: resolve(entry, raw), directory: resolve(entry) };
+        searched.push({ candidate, proof: (await sample(candidate)).proof });
+        const present = await stat(candidate.path).then(() => true, (error: unknown) => {
+          if (isMissing(error)) return false;
+          throw error;
+        });
+        if (!present) continue;
+        const found = await attestLinkedExecutable(candidate.path, secondLink);
+        for (const { candidate: earlier, proof } of searched) {
+          if ((await sample(earlier)).proof !== proof) return refuse();
+        }
+        return JSON.stringify([searched.map(({ proof }) => proof), found.evidence]);
+      }
+    } catch { return refuse(); }
+    return refuse();
   }
-  return { attest, attestLinkedExecutable, markdownFolder, executable, candidates, isBareName };
+  return { attest, attestLinkedExecutable, firstPresentLinkedExecutable, markdownFolder, candidates, isBareName };
 }
 
 

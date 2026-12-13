@@ -38,8 +38,13 @@ again at publication. The Console never runs a selected program in Review.
   or restore recomputes that evidence before replacing the config. With no override, the
   desktop driver keeps the ordinary runtime lookup order, including its local
   installation fallbacks. For browser rendering, Review checks the executable
-  when it is changed or newly activated, and never starts the browser. Windows
-  cannot attest browser command edits in the Console.
+  when it is changed or newly activated, and never starts the browser. As the
+  browser tools do, a bare browser command selects the first `PATH` entry
+  present for that name; a dangling, non-executable or unsafe entry is refused
+  instead of a later one. This one field also accepts the npm global install
+  layout described in [Chrome extension](../observability/chrome-extension.md#check-the-selected-agent),
+  whose package executable has one proven second hard link. Windows cannot
+  attest browser command edits in the Console.
 - Sandbox **Never write** accepts absolute or workspace-relative patterns,
   including paths that do not exist yet. Review removes trailing slashes and
   flags invalid patterns at the field. Adding an entry to the defaults keeps

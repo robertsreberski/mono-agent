@@ -15,6 +15,7 @@ import { ADAPTER_SEND_TOOL_NAMES, APP_TOOL_NAMES, BUILTIN_TOOL_NAMES, CHILD_ONLY
 import { projectSettingsMcpInventory, type SettingsMcpIdentity } from "../tools/settings-mcp-inventory.js";
 import { withConfigCandidate } from "./config-candidate-validation.js";
 import { lookup, record } from "./agent-settings-registry.js";
+import { npmBrowserSecondLink } from "./browser-executable-layout.js";
 import { settingsPathTrust, UnsafeSettingsPath, type SettingsPathIdentity } from "./settings-path-trust.js";
 
 import { retainedProviderMetadata } from "./settings-provider-rows.js";
@@ -149,7 +150,10 @@ export async function attestChangedSettingsPaths(before: MonoAgentConfig, after:
   const authoredCommand = lookup(next, "tools.web.fetch.browserCommand");
   if (browserBindingChanged || (authoredCommand !== undefined && authoredCommand !== lookup(old, "tools.web.fetch.browserCommand"))) {
     if (input.account?.platform === "win32" || (!input.account?.platform && process.platform === "win32") || nextFetch === undefined) throw new UnsafeSettingsPath();
-    evidence.push(await trust.executable(typeof authoredCommand === "string" ? authoredCommand : nextFetch.browserCommand, after.runtime.workspace, input.env.PATH));
+    // Validate exactly what browser resolution will select: the first present
+    // PATH entry, with only the proven npm twin as an extra link. Never run it.
+    evidence.push(await trust.firstPresentLinkedExecutable(typeof authoredCommand === "string" ? authoredCommand : nextFetch.browserCommand,
+      input.env.PATH, (canonical) => npmBrowserSecondLink(canonical)));
   }
   for (const id of SETTINGS_V2_FIELD_IDS) {
     // Deny entries are absolute or workspace-relative patterns (including
