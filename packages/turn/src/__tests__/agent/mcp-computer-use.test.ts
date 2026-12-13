@@ -621,11 +621,23 @@ describe("lazily started built-in computer-use", () => {
     expect(closeSpy).toHaveBeenCalled();
   });
 
+  it("lists tools for an empty selection as well as an omitted one", async () => {
+    listings(FIXTURE_TOOLS);
+    const { tools, clients } = await lazyInit(createLazyMcpBinding(hooks()));
+    try {
+      const describe = byName(tools, describeTool);
+      expect(await describe.execute("empty", { tools: [] })).toEqual(await describe.execute("omitted", {}));
+    } finally { await closePiMcpClients(clients); }
+  });
+
   it("rejects malformed input before asking the host", async () => {
     const host = hooks();
     const { tools } = await lazyInit(createLazyMcpBinding(host));
     await expect(byName(tools, callToolName).execute("bad", { tool: "click" })).rejects.toThrow(/arguments to be an object/u);
     await expect(byName(tools, callToolName).execute("bad", { tool: 3, arguments: {} })).rejects.toThrow(/Unknown or unavailable/u);
+    for (const invalid of [null, { tools: null }, { tools: "click" }]) {
+      await expect(byName(tools, describeTool).execute("bad", invalid)).rejects.toThrow(/at most 8/u);
+    }
     await expect(byName(tools, describeTool).execute("bad", { tools: FIXTURE_TOOLS.map((tool) => tool.name) })).rejects.toThrow(/at most 8/u);
     const aborted = new AbortController();
     aborted.abort();

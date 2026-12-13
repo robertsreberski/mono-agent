@@ -211,12 +211,13 @@ export function createLazyProgressiveMcpTools(
       additionalProperties: false,
     },
     async execute(_toolCallId: string, params: unknown, signal?: AbortSignal) {
-      const requested = isPlainObject(params) ? params.tools : undefined;
-      if (!isPlainObject(params) || (requested !== undefined && (!Array.isArray(requested) || requested.length > PROGRESSIVE_DESCRIBE_MAX_TOOLS))) {
+      const raw = isPlainObject(params) ? params.tools : null;
+      const requested = raw === undefined ? [] : raw;
+      if (!Array.isArray(requested) || requested.length > PROGRESSIVE_DESCRIBE_MAX_TOOLS) {
         throw new Error(`${names.describe} accepts at most ${PROGRESSIVE_DESCRIBE_MAX_TOOLS} tool names.`);
       }
       const opened = await ready(signal);
-      if (requested === undefined || requested.length === 0) {
+      if (requested.length === 0) {
         const listed = [...opened.byName.keys()].filter((name) => opened.isAllowed(name));
         return {
           content: [{ type: "text", text: `${serverName} tools:\n${listed.map((name) => `- ${name}: ${summary(opened.byName.get(name)!.description)}`).join("\n")}` }],
