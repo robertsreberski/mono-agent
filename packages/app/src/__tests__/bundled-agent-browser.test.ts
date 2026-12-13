@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BUNDLED_AGENT_BROWSER_PINS, BUNDLED_AGENT_BROWSER_VERSION, bundledAgentBrowserPin, bundledAgentBrowserUnchanged,
-  defaultBundledAgentBrowserAppRoot, libcFromReport, locateBundledAgentBrowser,
+  defaultBundledAgentBrowserAppRoot, libcFromElf, locateBundledAgentBrowser,
   type BundledAgentBrowser, type BundledAgentBrowserOptions, type BundledAgentBrowserPin,
 } from "../request-tools/bundled-agent-browser.js";
 import { settingsPathTrust } from "../setup/settings-path-trust.js";
@@ -40,6 +40,35 @@ const valid = (result: BundledAgentBrowser) => {
   return result;
 };
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+
+/** A minimal synthetic ELF64 image: header, program headers and an optional interpreter path. */
+function elf(options: { readonly interp: string | null; readonly interpreters?: number; readonly elfClass?: number; readonly byteOrder?: number;
+  readonly magic?: number; readonly entrySize?: number; readonly programHeaders?: number; readonly terminated?: boolean }): Buffer {
+  const entrySize = options.entrySize ?? 56;
+  const interpreters = options.interp === null ? 0 : options.interpreters ?? 1;
+  const count = options.programHeaders ?? Math.max(2, interpreters + 1);
+  const path = options.interp === null ? Buffer.alloc(0) : Buffer.from(`${options.interp}${options.terminated === false ? "" : "\0"}`, "latin1");
+  const pathOffset = 64 + count * 56;
+  const bytes = Buffer.alloc(pathOffset + path.length);
+  bytes.writeUInt32BE(options.magic ?? 0x7f454c46, 0);
+  bytes[4] = options.elfClass ?? 2;
+  bytes[5] = options.byteOrder ?? 1;
+  bytes[6] = 1;
+  bytes.writeBigUInt64LE(64n, 32);
+  bytes.writeUInt16LE(entrySize, 54);
+  bytes.writeUInt16LE(count, 56);
+  for (let index = 0; index < Math.min(count, 64); index++) {
+    const at = 64 + index * 56;
+    const interp = index >= 1 && index <= interpreters;
+    bytes.writeUInt32LE(interp ? 3 : 1, at);
+    if (interp) {
+      bytes.writeBigUInt64LE(BigInt(pathOffset), at + 8);
+      bytes.writeBigUInt64LE(BigInt(path.length), at + 32);
+    }
+  }
+  path.copy(bytes, pathOffset);
+  return bytes;
+}
 
 async function writeApp(dir: string, declared: string | null = BUNDLED_AGENT_BROWSER_VERSION, extra: Record<string, unknown> = {}) {
   await mkdir(dir, { recursive: true, mode: 0o755 });
@@ -78,15 +107,18 @@ async function installerSibling() {
   return { wrapper, app, cli, bin: await writeCli(cli) };
 }
 /** A local npm project or npx cache with the app as a transitive dependency, recorded by npm's hidden lockfile. */
-async function hoistedSibling(recordedVersion = BUNDLED_AGENT_BROWSER_VERSION) {
+async function hoistedSibling(edit: (packages: Record<string, unknown>) => void = () => undefined, projectDependencies: Record<string, string> = { "create-mono-agent": APP_VERSION }) {
   const project = join(root, "project");
   await mkdir(join(project, "node_modules"), { recursive: true, mode: 0o755 });
-  await writeFile(join(project, "package.json"), json({ name: "example-project", private: true, dependencies: { "create-mono-agent": APP_VERSION } }), { mode: 0o644 });
-  await writeFile(join(project, "node_modules", ".package-lock.json"), json({ name: "example-project", lockfileVersion: 3, requires: true, packages: {
-    [`node_modules/${NAME}`]: { version: recordedVersion, cpu: ["arm64"], os: ["darwin"], optional: true },
+  await writeFile(join(project, "package.json"), json({ name: "example-project", private: true, dependencies: projectDependencies }), { mode: 0o644 });
+  const packages: Record<string, unknown> = {
+    "": { name: "example-project", dependencies: projectDependencies },
+    [`node_modules/${NAME}`]: { version: BUNDLED_AGENT_BROWSER_VERSION, cpu: ["arm64"], os: ["darwin"], optional: true },
     "node_modules/@mono-agent/app": { version: APP_VERSION, optionalDependencies: { [NAME]: BUNDLED_AGENT_BROWSER_VERSION } },
     "node_modules/create-mono-agent": { version: APP_VERSION, dependencies: { "@mono-agent/app": APP_VERSION } },
-  } }), { mode: 0o644 });
+  };
+  edit(packages);
+  await writeFile(join(project, "node_modules", ".package-lock.json"), json({ name: "example-project", lockfileVersion: 3, requires: true, packages }), { mode: 0o644 });
   const app = await writeApp(join(project, "node_modules", "@mono-agent", "app"));
   const cli = join(project, "node_modules", "@agent-browser", "cli-darwin-arm64");
   return { project, app, cli, bin: await writeCli(cli) };
@@ -163,11 +195,32 @@ describe("pins and host gates", () => {
     expect(bundledAgentBrowserPin({ platform: "linux", arch: "x64", libc: glibc }, [{ ...BUNDLED_AGENT_BROWSER_PINS[2]!, libc: undefined } as unknown as BundledAgentBrowserPin])).toBeUndefined();
   });
 
-  it("reads glibc only from a reported glibc runtime", () => {
-    expect(libcFromReport({ header: { glibcVersionRuntime: "2.39" } })).toBe("glibc");
-    for (const report of [{ header: { glibcVersionRuntime: "" } }, { header: {} }, { header: null }, {}, null, "glibc"]) {
-      expect(libcFromReport(report)).toBe("other");
+  it("reads glibc only from the executable's own glibc program interpreter, within bounds", () => {
+    const from = (bytes: Buffer) => libcFromElf((offset, length) => bytes.subarray(offset, offset + length));
+    for (const interp of ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1", "/nix/store/example-glibc-2.39/lib/ld-linux-x86-64.so.2"]) {
+      expect(from(elf({ interp }))).toBe("glibc");
     }
+    for (const interp of ["/lib/ld-musl-x86_64.so.1", "/lib/ld-musl-aarch64.so.1", "/lib/ld-linux.so.2", "/lib64/ld-linux-x86-64.so.2.extra", "ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2\0/x"]) {
+      expect(from(elf({ interp }))).toBe("other");
+    }
+    const glibc = "/lib64/ld-linux-x86-64.so.2";
+    for (const bytes of [
+      elf({ interp: null }), // static: no interpreter
+      elf({ interp: glibc, interpreters: 2 }),
+      elf({ interp: glibc, elfClass: 1 }),
+      elf({ interp: glibc, byteOrder: 2 }),
+      elf({ interp: glibc, magic: 0x7f454c47 }),
+      elf({ interp: glibc, entrySize: 32 }),
+      elf({ interp: glibc, programHeaders: 65 }),
+      elf({ interp: glibc, terminated: false }),
+      elf({ interp: `/${"x".repeat(300)}/ld-linux-x86-64.so.2` }),
+      elf({ interp: glibc }).subarray(0, 100), // truncated program headers
+      elf({ interp: glibc }).subarray(0, 40), // truncated header
+      Buffer.alloc(0),
+    ]) {
+      expect(from(bytes)).toBe("other");
+    }
+    expect(libcFromElf(() => { throw new Error("unreadable"); })).toBe("other");
   });
 
   it("reports an unsupported host before reading anything", async () => {
@@ -269,7 +322,7 @@ describe("absent, unsupported and invalid stay distinct", () => {
     await writeCli(join(root, "npm-global", "lib", "node_modules", "@agent-browser", "cli-darwin-arm64"));
     expect(await locate(app)).toEqual({ kind: "unsupported", reason: "layout" });
     // A project that neither declares the app nor records it in npm's lockfile.
-    const hoisted = await hoistedSibling("0.44.0");
+    const hoisted = await hoistedSibling((packages) => { packages[`node_modules/${NAME}`] = { version: "0.44.0", optional: true }; });
     expect(await locate(hoisted.app)).toEqual({ kind: "unsupported", reason: "layout" });
     await unlink(join(hoisted.project, "node_modules", ".package-lock.json"));
     expect(await locate(hoisted.app)).toEqual({ kind: "unsupported", reason: "layout" });
@@ -303,6 +356,115 @@ describe("absent, unsupported and invalid stay distinct", () => {
     const controller = new AbortController();
     controller.abort(new Error("cancelled"));
     await expect(locate(app, { signal: controller.signal })).rejects.toThrow("cancelled");
+  });
+});
+
+describe("placement path components", () => {
+  it("refuses a blocked own placement instead of using the copy beside the app", async () => {
+    const blockers: readonly [string, (path: string) => Promise<void>][] = [
+      ["a file as node_modules", async (path) => { await writeFile(path, "not a directory\n", { mode: 0o644 }); }],
+      ["a dangling link as node_modules", async (path) => { await symlink(join(root, "missing-modules"), path); }],
+      ["a link to a directory as node_modules", async (path) => {
+        const real = join(root, "linked-modules");
+        await writeCli(join(real, "@agent-browser", "cli-darwin-arm64"));
+        await symlink(real, path);
+      }],
+    ];
+    for (const [name, block] of blockers) {
+      const { app } = await installerSibling();
+      await block(join(app, "node_modules"));
+      expect([name, await locate(app)]).toEqual([name, { kind: "invalid", reason: "entry" }]);
+      await rm(join(root, "cli"), { recursive: true, force: true });
+      await rm(join(root, "linked-modules"), { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a blocked scope directory in either placement", async () => {
+    const { app } = await installerSibling();
+    const ownScope = join(app, "node_modules", "@agent-browser");
+    await mkdir(join(app, "node_modules"), { mode: 0o755 });
+    await writeFile(ownScope, "not a directory\n", { mode: 0o644 });
+    expect(await locate(app)).toEqual({ kind: "invalid", reason: "entry" });
+    await unlink(ownScope);
+    await symlink(join(root, "missing-scope"), ownScope);
+    expect(await locate(app)).toEqual({ kind: "invalid", reason: "entry" });
+    await unlink(ownScope);
+    // An empty own node_modules is absence there; the copy beside is still found.
+    expect(valid(await locate(app))).toMatchObject({ layout: "npm" });
+    const besideScope = join(dirname(dirname(app)), "@agent-browser");
+    const moved = join(root, "moved-scope");
+    await rename(besideScope, moved);
+    await symlink(moved, besideScope);
+    expect(await locate(app)).toEqual({ kind: "invalid", reason: "entry" });
+    await unlink(besideScope);
+    await writeFile(besideScope, "not a directory\n", { mode: 0o644 });
+    expect(await locate(app)).toEqual({ kind: "invalid", reason: "entry" });
+  });
+
+  it("still accepts the package's own terminal link into the managed store or a pnpm slot", async () => {
+    expect(valid(await locate((await managed()).app)).layout).toBe("managed");
+    expect(valid(await locate((await pnpmWorkspace()).app)).layout).toBe("pnpm");
+  });
+});
+
+describe("npm hidden lockfile resolution", () => {
+  const missing = { kind: "unsupported", reason: "layout" };
+  it.each([
+    ["records a copy inside the app (missing now)", (packages: Record<string, unknown>) => {
+      packages[`node_modules/@mono-agent/app/node_modules/${NAME}`] = { version: BUNDLED_AGENT_BROWSER_VERSION, optional: true };
+    }],
+    ["records a copy in the app's scope", (packages: Record<string, unknown>) => {
+      packages[`node_modules/@mono-agent/node_modules/${NAME}`] = { version: BUNDLED_AGENT_BROWSER_VERSION, optional: true };
+    }],
+    ["records the copy as a direct, non-optional package", (packages: Record<string, unknown>) => {
+      packages[`node_modules/${NAME}`] = { version: BUNDLED_AGENT_BROWSER_VERSION };
+    }],
+    ["lists the copy as a root dependency", (packages: Record<string, unknown>) => {
+      packages[""] = { name: "example-project", optionalDependencies: { [NAME]: BUNDLED_AGENT_BROWSER_VERSION } };
+    }],
+    ["records the copy as a link", (packages: Record<string, unknown>) => {
+      packages[`node_modules/${NAME}`] = { version: BUNDLED_AGENT_BROWSER_VERSION, optional: true, link: true, resolved: "../vendor" };
+    }],
+    ["records the app as a link", (packages: Record<string, unknown>) => {
+      packages["node_modules/@mono-agent/app"] = { link: true, resolved: "../app", version: APP_VERSION, optionalDependencies: { [NAME]: BUNDLED_AGENT_BROWSER_VERSION } };
+    }],
+    ["records another app version", (packages: Record<string, unknown>) => {
+      packages["node_modules/@mono-agent/app"] = { version: "0.0.1", optionalDependencies: { [NAME]: BUNDLED_AGENT_BROWSER_VERSION } };
+    }],
+    ["records no app dependency on the copy", (packages: Record<string, unknown>) => {
+      packages["node_modules/@mono-agent/app"] = { version: APP_VERSION };
+    }],
+    ["records no app at all", (packages: Record<string, unknown>) => { delete packages["node_modules/@mono-agent/app"]; }],
+  ])("refuses a lockfile that %s", async (_name, edit) => {
+    const { app } = await hoistedSibling(edit);
+    expect(await locate(app)).toEqual(missing);
+  });
+
+  it("lets a present lockfile decide even when the project declares the app", async () => {
+    const declared = { "@mono-agent/app": APP_VERSION };
+    const contradicted = await hoistedSibling((packages) => {
+      packages[`node_modules/@mono-agent/app/node_modules/${NAME}`] = { version: BUNDLED_AGENT_BROWSER_VERSION, optional: true };
+    }, declared);
+    expect(await locate(contradicted.app)).toEqual(missing);
+    await writeFile(join(contradicted.project, "node_modules", ".package-lock.json"), "{ not json");
+    expect(await locate(contradicted.app)).toEqual(missing);
+    // Without any lockfile, the owner's declaration is the evidence.
+    await unlink(join(contradicted.project, "node_modules", ".package-lock.json"));
+    expect(valid(await locate(contradicted.app))).toMatchObject({ layout: "npm" });
+  });
+
+  it("does not adopt a separately installed global sibling of a globally installed app", async () => {
+    // npm global root: independent top-level packages; the app's own copy was nested and is gone.
+    const modules = join(root, "npm-global", "lib", "node_modules");
+    const app = await writeApp(join(modules, "@mono-agent", "app"));
+    await writeCli(join(modules, "@agent-browser", "cli-darwin-arm64"));
+    expect(await locate(app)).toEqual(missing);
+    await writeFile(join(modules, ".package-lock.json"), json({ lockfileVersion: 3, packages: {
+      "node_modules/@mono-agent/app": { version: APP_VERSION, optionalDependencies: { [NAME]: BUNDLED_AGENT_BROWSER_VERSION } },
+      [`node_modules/@mono-agent/app/node_modules/${NAME}`]: { version: BUNDLED_AGENT_BROWSER_VERSION, optional: true },
+      [`node_modules/${NAME}`]: { version: BUNDLED_AGENT_BROWSER_VERSION },
+    } }), { mode: 0o644 });
+    expect(await locate(app)).toEqual(missing);
   });
 });
 

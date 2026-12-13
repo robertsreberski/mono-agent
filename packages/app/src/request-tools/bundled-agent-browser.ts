@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, type BigIntStats } from "node:fs";
+import { closeSync, constants, openSync, readSync, type BigIntStats } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,20 +8,22 @@ import { settingsPathTrust, type PinnedExecutable, type SettingsPathIdentity } f
 
 /**
  * The agent-browser CLI copy that Mono Agent's own package installs, located
- * and attested without running it. Dormant: nothing selects or launches it yet.
+ * and attested without running it.
  *
  * Only the executing `@mono-agent/app` package is consulted, and only when its
  * manifest declares the exact pinned optional dependency for this host. Then
  * exactly two placements are considered, in Node's resolution order: the app's
  * own `node_modules`, and the `node_modules` directory that directly contains
- * the app. No other ancestor, `NODE_PATH`, home or global folder, working
- * directory or `PATH` is ever read. Each accepted layout must also prove its
- * installation boundary:
+ * the app. Their path components are real directories; a missing one is
+ * absence, anything else in the way is a refusal. No other ancestor,
+ * `NODE_PATH`, home or global folder, working directory or `PATH` is ever
+ * read. Each accepted layout must also prove its installation boundary:
  *
  * - npm, nested: a real package directory inside the app.
- * - npm, beside the app: a real package directory whose `node_modules` belongs
- *   to a package or project declaring `@mono-agent/app`, or whose npm hidden
- *   lockfile records both packages at these versions.
+ * - npm, beside the app: a real package directory. When that `node_modules`
+ *   has npm's hidden lockfile, it alone decides and must resolve the app's
+ *   optional dependency to exactly this copy. Otherwise the package or
+ *   project owning that `node_modules` must declare `@mono-agent/app`.
  * - managed runtime: the app's relative link into its own `.mono-agent-store`,
  *   recorded by the runtime's private `package-lock.json`.
  * - pnpm: a link to the exact `.pnpm` slot of the pinned version, either from a
@@ -72,27 +74,63 @@ export interface BundledAgentBrowserHost {
   readonly libc?: () => HostLibc;
 }
 
-/** glibc only when the process report names a glibc runtime, as npm's own libc check does. */
-export function libcFromReport(report: unknown): HostLibc {
-  const header = isRecord(report) && isRecord(report.header) ? report.header : undefined;
-  return typeof header?.glibcVersionRuntime === "string" && header.glibcVersionRuntime !== "" ? "glibc" : "other";
+/** Reads `length` bytes at `offset` (fewer at end of file). */
+export type ElfReader = (offset: number, length: number) => Buffer;
+
+const ELF_HEADER_BYTES = 64;
+const ELF64_PHENTSIZE = 56;
+const MAX_ELF_PROGRAM_HEADERS = 64;
+const MAX_ELF_TABLE_OFFSET = 1024 * 1024;
+const MAX_ELF_INTERP_BYTES = 256;
+const PT_INTERP = 3;
+const GLIBC_LOADER = /^ld-linux-(?:x86-64|aarch64)\.so\.[0-9]+$/u;
+
+/**
+ * glibc only when this little-endian 64-bit ELF executable names exactly one
+ * glibc program interpreter (`ld-linux-x86-64.so.*` or `ld-linux-aarch64.so.*`).
+ * A musl, static, malformed or unreadable executable is "other". Reads at most
+ * the header, 64 program headers and a 256-byte interpreter path.
+ */
+export function libcFromElf(read: ElfReader): HostLibc {
+  try {
+    const header = read(0, ELF_HEADER_BYTES);
+    if (header.length < ELF_HEADER_BYTES || header.readUInt32BE(0) !== 0x7f454c46 || header[4] !== 2 || header[5] !== 1) return "other";
+    const tableOffset = header.readBigUInt64LE(32);
+    const entrySize = header.readUInt16LE(54);
+    const entries = header.readUInt16LE(56);
+    if (entrySize !== ELF64_PHENTSIZE || entries === 0 || entries > MAX_ELF_PROGRAM_HEADERS || tableOffset > BigInt(MAX_ELF_TABLE_OFFSET)) return "other";
+    const table = read(Number(tableOffset), entries * entrySize);
+    if (table.length !== entries * entrySize) return "other";
+    const interpreters = Array.from({ length: entries }, (_, index) => table.subarray(index * entrySize, (index + 1) * entrySize))
+      .filter((entry) => entry.readUInt32LE(0) === PT_INTERP);
+    if (interpreters.length !== 1) return "other";
+    const [interpreter] = interpreters as [Buffer];
+    const offset = interpreter.readBigUInt64LE(8);
+    const size = interpreter.readBigUInt64LE(32);
+    if (size < 2n || size > BigInt(MAX_ELF_INTERP_BYTES) || offset > BigInt(MAX_ELF_TABLE_OFFSET)) return "other";
+    const path = read(Number(offset), Number(size));
+    if (path.length !== Number(size) || path.at(-1) !== 0 || path.subarray(0, -1).includes(0)) return "other";
+    const text = path.subarray(0, -1).toString("latin1");
+    return text.startsWith("/") && GLIBC_LOADER.test(basename(text)) ? "glibc" : "other";
+  } catch { return "other"; }
 }
 
 let runningLibc: HostLibc | undefined;
+/** The running Node's own program interpreter: no process report and no global setting is touched. */
 function runningLinuxLibc(): HostLibc {
   if (runningLibc !== undefined) return runningLibc;
-  const reporter = process.report as (NodeJS.ProcessReport & { excludeNetwork?: boolean }) | undefined;
-  if (reporter === undefined) return runningLibc = "other";
-  const previous = reporter.excludeNetwork;
+  let fd: number | undefined;
   try {
-    // A full report can resolve socket addresses; skip network details for
-    // this one synchronous read and restore the setting immediately.
-    if (typeof previous === "boolean") reporter.excludeNetwork = true;
-    runningLibc = libcFromReport(reporter.getReport());
+    fd = openSync(process.execPath, constants.O_RDONLY);
+    const descriptor = fd;
+    runningLibc = libcFromElf((offset, length) => {
+      const bytes = Buffer.alloc(length);
+      return bytes.subarray(0, readSync(descriptor, bytes, 0, length, offset));
+    });
   } catch {
     runningLibc = "other";
   } finally {
-    if (typeof previous === "boolean") reporter.excludeNetwork = previous;
+    if (fd !== undefined) closeSync(fd);
   }
   return runningLibc;
 }
@@ -157,10 +195,8 @@ class Refused extends Error {
 /** A file that exists but is not a safe, bounded, single-link regular file. */
 class UnsafeFile extends Error {}
 const refuse = (reason: BundledAgentBrowserRefusal): never => { throw new Refused(reason); };
-const isMissing = (error: unknown) => {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return code === "ENOENT" || code === "ENOTDIR";
-};
+/** Only a missing name is absence; ENOTDIR or EACCES means something else is in the way. */
+const isMissing = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 const inTree = (path: string, root: string) => path === root || path.startsWith(`${root}${sep}`);
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const version = (stat: BigIntStats) => [stat.dev, stat.ino, stat.uid, stat.gid, stat.mode, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
@@ -222,12 +258,27 @@ async function readOptionalEvidence(trust: Trust, uid: number | undefined, direc
   }
 }
 
-async function present(path: string): Promise<boolean> {
-  try { await lstat(path); return true; } catch (error) {
-    // A blocked lookup is never absence.
-    if (isMissing(error)) return false;
-    return refuse("entry");
+/**
+ * Whether the placement `<base>/<segments...>` has an entry, walking one
+ * component at a time from a directory known to exist. A missing component is
+ * absence. A present intermediate component must be a real directory: a file,
+ * any link (even a dangling one) or an unreadable entry blocks the lookup and
+ * is never absence. The final component may be anything; it is attested next,
+ * so the package's own link (managed store, pnpm slot) is allowed there.
+ */
+async function placementPresent(base: string, segments: readonly string[]): Promise<boolean> {
+  let path = base;
+  for (const [index, segment] of segments.entries()) {
+    path = join(path, segment);
+    let entry;
+    try { entry = await lstat(path); } catch (error) {
+      if (isMissing(error)) return false;
+      return refuse("entry");
+    }
+    if (index === segments.length - 1) return true;
+    if (!entry.isDirectory()) return refuse("entry");
   }
+  return refuse("entry");
 }
 
 /** `<store>` when `canonical` is `<project>/node_modules/.pnpm/<exact slot>/node_modules/<package>`. */
@@ -236,6 +287,30 @@ function pnpmStoreOf(canonical: string, pin: BundledAgentBrowserPin): string | u
   if (!canonical.endsWith(`${sep}${tail}`)) return undefined;
   const store = canonical.slice(0, -(tail.length + 1));
   return basename(store) === ".pnpm" && basename(dirname(store)) === "node_modules" ? store : undefined;
+}
+
+const DEPENDENCY_SECTIONS = ["dependencies", "optionalDependencies", "devDependencies", "peerDependencies"] as const;
+
+/**
+ * npm's hidden lockfile (keys relative to the directory owning this
+ * `node_modules`) resolves the app's optional dependency to the copy beside it:
+ * the app is installed here at its version (not a link) and declares the exact
+ * pin; no record places another copy where Node would find it first (inside
+ * the app or its scope); the copy beside it is the pinned version, not a link,
+ * and present only through optional edges; and the root itself does not
+ * depend on it (a separately installed sibling is not the app's).
+ */
+function npmLockResolvesBeside(lock: Record<string, unknown> | undefined, pin: BundledAgentBrowserPin, appVersion: string): boolean {
+  const packages = field(lock, "packages");
+  if (!isRecord(packages) || typeof field(lock, "lockfileVersion") !== "number") return false;
+  const app = field(packages, `node_modules/${PACKAGE_NAME}`);
+  const copy = field(packages, `node_modules/${pin.packageName}`);
+  const shadows = [`node_modules/${PACKAGE_NAME}/node_modules/${pin.packageName}`, `node_modules/${dirname(PACKAGE_NAME)}/node_modules/${pin.packageName}`];
+  return isRecord(app) && field(app, "link") !== true && field(app, "version") === appVersion
+    && field(field(app, "optionalDependencies"), pin.packageName) === pin.version
+    && shadows.every((key) => !Object.hasOwn(packages, key))
+    && isRecord(copy) && field(copy, "link") !== true && field(copy, "version") === pin.version && field(copy, "optional") === true
+    && DEPENDENCY_SECTIONS.every((section) => field(field(packages[""], section), pin.packageName) === undefined);
 }
 
 /** pnpm names a package's own slot `<name>@<version>`, plus a peer suffix when it has peers. */
@@ -271,13 +346,15 @@ export async function locateBundledAgentBrowser(options: BundledAgentBrowserOpti
 
     // Exactly two placements, in Node's order: inside the app, then beside it.
     step();
-    const nested = join(app.canonical, "node_modules", ...segments);
+    const nestedSegments = ["node_modules", ...segments];
+    const nested = join(app.canonical, ...nestedSegments);
     const parentModules = dirname(dirname(app.canonical));
     const beside = basename(app.canonical) === "app" && basename(dirname(app.canonical)) === "@mono-agent"
       && basename(parentModules) === "node_modules" ? join(parentModules, ...segments) : undefined;
+    const nestedPresent = () => placementPresent(app.canonical, nestedSegments);
     let entry: string;
-    if (await present(nested)) entry = nested;
-    else if (beside !== undefined && await present(beside)) entry = beside;
+    if (await nestedPresent()) entry = nested;
+    else if (beside !== undefined && await placementPresent(parentModules, segments)) entry = beside;
     else return { kind: "absent" };
 
     // Prove the installation boundary before attesting anything inside it.
@@ -287,18 +364,18 @@ export async function locateBundledAgentBrowser(options: BundledAgentBrowserOpti
       && isAppSlot(basename(appSlot), appVersion);
     let boundary: string | undefined;
     if (entry === beside && !pnpmApp) {
-      const owner = await readOptionalEvidence(trust, uid, dirname(parentModules), "package.json", MAX_MANIFEST_BYTES);
-      const ownerPackage = owner === undefined ? undefined : json(owner.bytes);
-      const declaresApp = ["dependencies", "optionalDependencies"].some((section) =>
-        typeof field(field(ownerPackage, section), PACKAGE_NAME) === "string");
-      if (owner !== undefined && declaresApp) boundary = owner.evidence;
-      else {
-        const hidden = await readOptionalEvidence(trust, uid, parentModules, NPM_HIDDEN_LOCKFILE, MAX_LOCKFILE_BYTES);
-        const packages = hidden === undefined ? undefined : field(json(hidden.bytes), "packages");
-        const recordedApp = field(packages, `node_modules/${PACKAGE_NAME}`);
-        if (hidden !== undefined && field(recordedApp, "version") === appVersion
-          && field(field(recordedApp, "optionalDependencies"), pin.packageName) === pin.version
-          && field(field(packages, `node_modules/${pin.packageName}`), "version") === pin.version) boundary = hidden.evidence;
+      // npm's hidden lockfile, when present, alone decides: it must resolve
+      // the app's dependency to exactly this copy, reached only through the
+      // app's optional edge. Without one, the directory's owner must declare
+      // the app (the installer's global create-mono-agent writes no lockfile).
+      const hidden = await readOptionalEvidence(trust, uid, parentModules, NPM_HIDDEN_LOCKFILE, MAX_LOCKFILE_BYTES);
+      if (hidden !== undefined) {
+        if (npmLockResolvesBeside(json(hidden.bytes), pin, appVersion)) boundary = hidden.evidence;
+      } else {
+        const owner = await readOptionalEvidence(trust, uid, dirname(parentModules), "package.json", MAX_MANIFEST_BYTES);
+        const ownerPackage = owner === undefined ? undefined : json(owner.bytes);
+        if (owner !== undefined && DEPENDENCY_SECTIONS.slice(0, 2).some((section) =>
+          typeof field(field(ownerPackage, section), PACKAGE_NAME) === "string")) boundary = owner.evidence;
       }
       // Not provably this app's copy: report it, never use it.
       if (boundary === undefined) return { kind: "unsupported", reason: "layout" };
@@ -358,7 +435,7 @@ export async function locateBundledAgentBrowser(options: BundledAgentBrowserOpti
     // The same selection must still hold after reading: nothing appeared
     // earlier and no link or directory in the chain moved.
     const [appAgain, packageAgain, nestedAgain] = await Promise.all([
-      trust.attest(appPath, "directory"), trust.attest(entry, "directory"), entry === nested ? true : present(nested),
+      trust.attest(appPath, "directory"), trust.attest(entry, "directory"), entry === nested ? true : nestedPresent(),
     ]).catch(() => refuse("changed"));
     if (appAgain.evidence !== app.evidence || packageAgain.evidence !== packageDir.evidence || packageAgain.canonical !== canonical
       || (entry !== nested && nestedAgain)) return refuse("changed");
