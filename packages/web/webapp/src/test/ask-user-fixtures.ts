@@ -114,3 +114,22 @@ export const galleryPlanAsk: AskSnapshot = {
   answers: [{ questionId: "upload", selectedOptionIds: ["wait"] }],
   activeQuestionIndex: 1,
 };
+
+/** A fictional custom reply that answers the upload question in place of its options. */
+export const galleryCustomReply = "Retry at 06:30 instead, but skip the caption checks if nothing changed overnight.";
+
+/** The three decisions from the first question on, so a custom reply can be written before any option. */
+export const galleryPlanFreshAsk: AskSnapshot = {
+  ...galleryPlanAsk,
+  interactionId: "fictional-gallery-plan-fresh",
+  message: galleryExportMessage,
+  answers: [],
+  activeQuestionIndex: 0,
+};
+
+/** The first question was already answered with a custom reply instead of an option. */
+export const galleryPlanPriorCustomAsk: AskSnapshot = {
+  ...galleryPlanAsk,
+  interactionId: "fictional-gallery-plan-custom",
+  answers: [{ questionId: "upload", selectedOptionIds: [], customReply: galleryCustomReply }],
+};

@@ -1,8 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { waitFor } from "@testing-library/dom";
+import { userEvent } from "storybook/test";
 import { AskUserCard } from "../../components/AskUserCard";
 import {
-  cacheAskLongMessage, cacheAskMessage, galleryExportAsk, galleryExportMessage, galleryPlanAsk, multiCacheAsk, singleCacheAsk,
+  cacheAskLongMessage, cacheAskMessage, galleryCustomReply, galleryExportAsk, galleryExportMessage, galleryPlanAsk, galleryPlanFreshAsk,
+  galleryPlanPriorCustomAsk, multiCacheAsk, singleCacheAsk,
 } from "../../test/ask-user-fixtures";
 import type { AskSnapshot } from "../../types";
 
@@ -27,13 +29,27 @@ const pending = (snapshot: AskSnapshot): Story["args"] => ({
 });
 
 /** Choose an option through the real input, as a person would. */
-const choose = (label: string): Story["play"] => async ({ canvasElement }) => {
+const choose = (label: string): NonNullable<Story["play"]> => async ({ canvasElement }) => {
   await waitFor(() => {
     const option = [...canvasElement.querySelectorAll<HTMLLabelElement>(".ask-user-option")]
       .find((candidate) => candidate.textContent?.includes(label));
     if (!option) throw new Error(`Option not mounted: ${label}`);
     option.querySelector("input")!.click();
   });
+};
+
+/** Type into a question's custom reply, then leave the field so the resting state shows. */
+const reply = (questionIndex: number, text: string): NonNullable<Story["play"]> => async ({ canvasElement }) => {
+  const field = await waitFor(() => {
+    const textarea = canvasElement.querySelectorAll<HTMLTextAreaElement>(".ask-user-question textarea")[questionIndex];
+    if (!textarea || textarea.disabled) throw new Error(`Custom reply not ready: ${String(questionIndex)}`);
+    return textarea;
+  });
+  await userEvent.type(field, text);
+  field.blur();
+};
+const steps = (...plays: NonNullable<Story["play"]>[]): Story["play"] => async (context) => {
+  for (const play of plays) await play(context);
 };
 
 export const PendingSingle: Story = { args: pending(singleCacheAsk) };
@@ -43,6 +59,18 @@ export const LongMarkdownContext: Story = { args: pending({ ...singleCacheAsk, m
 export const LongContextPending: Story = { args: pending(galleryExportAsk) };
 export const LongContextSelected: Story = { args: pending(galleryExportAsk), play: choose("Use an override code") };
 export const MultiQuestionInProgress: Story = { args: pending(galleryPlanAsk), play: choose("Welsh") };
+/** A custom reply replaces the chosen option in single-select and carries the selected outline itself. */
+export const PendingCustomReply: Story = {
+  args: pending(galleryPlanFreshAsk),
+  play: steps(choose("Wait for the window"), reply(0, galleryCustomReply)),
+};
+/** In multi-select a custom reply is sent with the chosen options, so both stay highlighted. */
+export const MultiSelectWithCustomReply: Story = {
+  args: pending(multiCacheAsk),
+  play: steps(choose("Preview first"), choose("Compare map renders"), reply(1, "Also spot-check the river loop on a phone.")),
+};
+/** An earlier question answered with a custom reply keeps the answer outline, undimmed. */
+export const AnsweredCustomReply: Story = { args: pending(galleryPlanPriorCustomAsk) };
 export const Submitting: Story = { args: {
   message: galleryExportMessage,
   state: { status: "pending", snapshot: galleryExportAsk, submitting: true, error: undefined, onSubmit: () => undefined },

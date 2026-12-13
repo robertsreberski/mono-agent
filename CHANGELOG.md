@@ -6,6 +6,11 @@
   restart or Undo & restart in one progress panel, with automatic refresh
   after verification instead of offline and recovery prompts during restart.
 
+- Outline a filled custom reply in web question cards like a chosen option,
+  with a small check, so it is clear which answer will be sent. Earlier
+  questions answered with a custom reply keep the outline and are no longer
+  dimmed.
+
 - Keep the web Providers list within phone screens by showing usage
   percentages with at most one decimal place.
 
