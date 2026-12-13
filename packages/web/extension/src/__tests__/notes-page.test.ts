@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { designBrief } from "../../../src/browser-design-notes.js";
+import { reviewNotes } from "../notes-images.js";
+import type { PickDetails } from "../../../src/browser-pick.js";
 import { PageNotes } from "../notes-page.js";
-import { cropRefusal } from "../pick-dom.js";
-import { NOTES_LIMITS, NOTES_PORT } from "../shared.js";
+import { cropRefusal, sourceHint } from "../pick-dom.js";
+import { NOTES_LIMITS, NOTES_PORT, type PanelPick } from "../shared.js";
 import { FakePort } from "./chrome-fake.js";
 
 let channel: FakePort;
@@ -72,6 +75,24 @@ describe("isolated marks", () => {
     expect(shadow.querySelector(".note-pin")).toBeNull();
     expect(notes.armed).toBe(false);
     expect(await notes.command({ ...base, op: "resume", numbers: [4] })).toBeUndefined();
+  });
+
+  it.each(["../shared/Button.tsx", "src\\..\\shared/Button.tsx", "src/../Button.tsx", "C:Button.tsx"])("drops unsupported optional inspector hint %s without losing the review", async path => {
+    button.setAttribute("data-inspector-relative-path", path);
+    button.setAttribute("data-inspector-line", "7");
+    const source = sourceHint(button);
+    expect(source?.file).toBe(path);
+    await arm(); notes.mark(button);
+    const { selector, text, html, rect, details } = channel.received[0]!.element as PanelPick["element"] & { details: PickDetails };
+    expect(details.source).toBeNull();
+    expect(html).not.toContain(path);
+    const brief = await reviewNotes([{ number: 1, missing: false, strokes: [], comment: "Reposition the button", image: null,
+      evidence: { id: "capture", target: { consoleGeneration: 1, sourceId: "demo", threadId: "one", title: null }, sharedHere: false,
+        redactions: 0, page: { url: "https://example.test/", title: "", documentId: "doc" }, screenshotError: "Not requested",
+        element: { selector, text, html, rect, details } } }], new AbortController().signal);
+    expect(brief.markdown).toContain("Reposition the button");
+    const item = brief.notes[0]!;
+    expect(designBrief(brief.batchId, [{ ...item, element: { ...item.element, details: { ...details, source } } }])).toBeUndefined();
   });
 
   it("positions each new pin before the first frame, even when tracking other pins", async () => {

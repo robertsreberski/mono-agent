@@ -43,6 +43,12 @@ function exact(value: unknown, keys: string[]): value is Record<string, unknown>
 function text(value: unknown, limit: number): value is string {
   return typeof value === "string" && value.length <= limit && !value.includes("\0");
 }
+/** Hints are optional, not URLs or arbitrary paths. Reject ambiguous
+ * segments rather than trying to resolve them on another machine. */
+export function safeNoteSource(file: string): boolean {
+  return !/[:%?#~\u0000-\u001f\u007f]/u.test(file) && file.split(/[\\/]/u).every(part =>
+    !!part && part.trim() === part && part !== "." && part !== "..");
+}
 function parseItem(raw: unknown): BriefItem | undefined {
   if (!exact(raw, ["number", "comment", "missing", "url", "redactions", "element", "image", "omission"])) return;
   const { number, comment, missing, url, redactions, element, image, omission } = raw;
@@ -60,7 +66,7 @@ function parseItem(raw: unknown): BriefItem | undefined {
   if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number"
     || ![x, y, width, height].every(Number.isFinite) || width < 0 || height < 0) return;
   const details = element.details === null ? null : parsePickDetails(element.details);
-  if (details === undefined || (details?.source && /^(?:[\\/]|[a-z]:|\.\.[\\/])/iu.test(details.source.file))) return;
+  if (details === undefined || (details?.source && !safeNoteSource(details.source.file))) return;
   if (image === null) {
     if (!text(omission, 300) || !omission.trim()) return;
   } else if (!(image instanceof Blob) || image.type !== "image/png" || image.size < 33 || image.size > NOTES_LIMITS.screenshot || omission !== null) return;

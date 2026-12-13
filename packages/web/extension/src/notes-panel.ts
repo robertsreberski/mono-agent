@@ -94,12 +94,13 @@ export class NotesPanel {
   private entry(): void {
     const entry = this.view.entry;
     entry.hidden = !this.scope && !this.session;
-    entry.removeAttribute("aria-label");
+    entry.setAttribute("aria-live", "polite");
     const s = this.session;
     const count = s?.tray?.retained().length;
     const showCount = this.collapsed && s && count && sameOperation(s.scope, this.scope);
-    entry.textContent = showCount ? `Design notes (${count})` : "Design notes";
-    entry.title = showCount && s.tray && s.tray.expiresAt - Date.now() <= 60_000 ? "Notes expire in less than a minute" : "";
+    const warning = showCount && s.tray && s.tray.expiresAt - Date.now() <= 60_000;
+    const label = warning ? "Notes expire in <1 min" : showCount ? `Design notes (${count})` : "Design notes";
+    if (entry.textContent !== label) entry.textContent = label;
   }
 
   private live(): Session | undefined {
@@ -272,7 +273,6 @@ export class NotesPanel {
         s.tray = new NotesTray(result.session, result.expiresAt, () => this.end(expired), () => {
           this.view.tick();
           this.entry();
-          if (this.collapsed) this.view.entry.setAttribute("aria-label", "Design notes · expire in less than a minute");
         });
         s.clock = setInterval(() => this.view.tick(), 15_000);
       } else s.tray.resume(result);

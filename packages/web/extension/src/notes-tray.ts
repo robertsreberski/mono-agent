@@ -34,7 +34,10 @@ export class NotesTray {
 
   constructor(readonly session: string, readonly expiresAt: number, private readonly onExpire: () => void, warn?: () => void) {
     const delay = Math.min(NOTES_LIMITS.lifetime, expiresAt - Date.now());
-    this.warning = setTimeout(() => { if (this.active()) warn?.(); }, delay - 60_000);
+    this.warning = setTimeout(() => {
+      if (Date.now() >= this.expiresAt) this.expire();
+      else if (this.phase !== "closed") warn?.();
+    }, delay - 60_000);
     this.timer = setTimeout(() => this.expire(), delay);
   }
 

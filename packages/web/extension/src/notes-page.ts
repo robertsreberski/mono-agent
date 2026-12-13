@@ -1,3 +1,4 @@
+import { safeNoteSource } from "../../src/browser-design-notes.js";
 import { cropRect, inNotesEditor, pickMetadata, screenshotRefusal } from "./pick-dom.js";
 import { NOTES_LIMITS, NOTES_PORT, type NotesCommand, type PageNoteEvent, type PickRect } from "./shared.js";
 
@@ -222,10 +223,11 @@ export class PageNotes {
       // A refused field, selection or embedded document must not become an
       // alternate source of its private contents through HTML or labels.
       const refusal = this.checkCrop(mark);
-      const metadata = refusal ? { selector: "[redacted]", html: "", text: "", redactions: 1 } : pickMetadata(target, window);
+      const metadata = refusal ? { selector: "[redacted]", html: "", text: "", redactions: 1 } : pickMetadata(target, window, true);
       // A page title or the id/classes of a nearby sibling outside the crop
       // can reflect an editor value. Neither belongs to the marked element.
-      const details = metadata.details && { ...metadata.details, siblings: { before: [], after: [] } };
+      const source = metadata.details?.source;
+      const details = metadata.details && { ...metadata.details, source: source && safeNoteSource(source.file) ? source : null, siblings: { before: [], after: [] } };
       this.post({ op: "mark", action: arm.action, page: { url: location.href, title: "" }, element: {
         ...metadata, ...(details ? { details } : {}), rect, crop: cropRect(rect), devicePixelRatio, viewport: { width: innerWidth, height: innerHeight }, screenshotRefusal: refusal,
       } });

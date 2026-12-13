@@ -35,12 +35,12 @@ const inPrivateContent = (element: Element): boolean => element.ownerDocument.de
   || element.closest(PRIVATE_CONTENT) !== null || (element as HTMLElement).isContentEditable === true;
 
 /** Never serialize an editable subtree or its page-declared metadata. */
-export function pickMetadata(target: Element, view: Window) {
+export function pickMetadata(target: Element, view: Window, notes = false) {
   if (inPrivateContent(target) || target.querySelector("[contenteditable]") || isSensitiveField(target)) {
     return { selector: REDACTED, html: REDACTED, text: "", redactions: 1 };
   }
   const selector = redactText(uniqueSelector(target));
-  const excerpt = redactedExcerpt(target);
+  const excerpt = redactedExcerpt(target, notes);
   const text = visibleTextRedacted(target);
   let details: PickDetails | undefined;
   try { details = pickDetails(target, view); } catch { details = undefined; }
@@ -187,7 +187,7 @@ function redactCssUrls(value: string): { text: string; redacted: number } {
  * handlers dropped, field values and credentials redacted and long attribute
  * values shortened, cut to {@link PICK_HTML_MAX} characters.
  */
-export function redactedExcerpt(element: Element): { readonly html: string; readonly redacted: number } {
+export function redactedExcerpt(element: Element, notes = false): { readonly html: string; readonly redacted: number } {
   if (inPrivateContent(element)) return { html: REDACTED, redacted: 1 };
   const clone = element.cloneNode(true) as Element;
   let redacted = 0;
@@ -212,6 +212,12 @@ export function redactedExcerpt(element: Element): { readonly html: string; read
       redacted += 1;
     }
     for (const attribute of [...node.attributes]) {
+      // Notes carry only the validated source projection, never the
+      // underlying path (which may be absolute) in the HTML excerpt.
+      if (notes && /^(?:data-inspector-relative-path|data-insp-path)$/iu.test(attribute.name)) {
+        node.removeAttribute(attribute.name);
+        continue;
+      }
       const result = redactAttribute(node, attribute.name, attribute.value);
       redacted += result.redacted;
       if (result.value === undefined) node.removeAttribute(attribute.name);

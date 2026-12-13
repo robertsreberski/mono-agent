@@ -186,6 +186,23 @@ describe("panel notes controller", () => {
     expect(sent.at(-1)).toMatchObject({ grant: "new" });
   });
 
+  it("warns while collapsed only in the owning scope", () => {
+    start();
+    control.receive(marked(arm(), 1));
+    entry.click(); paused();
+    expect(entry.textContent).toBe("Design notes (1)");
+    vi.advanceTimersByTime(NOTES_LIMITS.lifetime - 60_000);
+    expect(entry.textContent).toContain("expire");
+    expect(entry.getAttribute("aria-live")).toBe("polite");
+    control.update({ ...context, threadId: "other" }, target);
+    expect(entry.textContent).toBe("Design notes");
+    expect(entry.title).toBe("");
+    control.update(context, target);
+    expect(entry.textContent).toContain("expire");
+    vi.advanceTimersByTime(60_000);
+    expect(entry.textContent).toBe("Design notes");
+  });
+
   it("collapsing an outstanding start pauses its eventual grant and requires explicit Resume", () => {
     entry.click();
     const requestId = last("start");
