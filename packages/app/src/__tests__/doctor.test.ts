@@ -3568,7 +3568,7 @@ describe("validateMonoAgentFolder — bujo memory checks", () => {
 
     const core = sectionById(report, "core");
     expect(core.status).toBe("error");
-    expect(core.details.join("\n")).toContain(`Default sessions root ${root} already contains files`);
+    expect(core.details.join("\n")).toContain(`Default sessions root ${root} already contains notes.txt`);
     expect(await readdir(root)).toEqual(["notes.txt"]);
   });
 

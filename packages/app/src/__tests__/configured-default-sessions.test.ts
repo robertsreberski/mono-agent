@@ -125,6 +125,37 @@ describe("default durable sessions for JSON-configured continuous agents", () =>
     }
   });
 
+  it("creates an absent default store owner-only at startup and accepts a real populated store", async () => {
+    const root = join(dir, ".mono-agent", "sessions");
+    const config = await loadFrom();
+    const calls: Call[] = [];
+    const harness = await createConfiguredConversationHarness({ config, cwd: dir, runtime: scriptedRuntime(calls) });
+    await harness.dispose?.();
+    expect((await lstat(root)).mode & 0o777).toBe(0o700);
+    expect(await readdir(root)).toEqual([]);
+    const { JsonlSessionRepo } = await import("@mono-agent/turn/engine");
+    const repo = new JsonlSessionRepo({ sessionsRoot: root });
+    const session = await repo.create({ id: "fictional-populated" });
+    await session.appendMessage({ role: "user", content: "Fictional request.", timestamp: 1 });
+    await session.sync(); await session.close(); await repo.close();
+    expect(await turn(config, calls, "Fictional message.")).toBe("function");
+  });
+
+  it.each(["notes.txt", "journals/notes.txt"])("refuses a session-store-shaped default root that also holds %s", async (entry) => {
+    const root = join(dir, ".mono-agent", "sessions");
+    const { JsonlSessionRepo } = await import("@mono-agent/turn/engine");
+    const repo = new JsonlSessionRepo({ sessionsRoot: root });
+    const session = await repo.create({ id: "fictional-populated" });
+    await session.appendMessage({ role: "user", content: "Fictional request.", timestamp: 1 });
+    await session.sync(); await session.close(); await repo.close();
+    await writeFile(join(root, entry), "Fictional operator notes.");
+    const config = await loadFrom();
+    await expect(createConfiguredConversationHarness({ config, cwd: dir, runtime: scriptedRuntime([]) })).rejects.toMatchObject({
+      details: { reason: "default_root_unsafe" },
+    });
+    expect(await readFile(join(root, entry), "utf8")).toBe("Fictional operator notes.");
+  });
+
   it("refuses to start on an unrecognized default directory and leaves it untouched", async () => {
     const root = join(dir, ".mono-agent", "sessions");
     await mkdir(root, { recursive: true });

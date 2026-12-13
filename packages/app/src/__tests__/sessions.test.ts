@@ -38,7 +38,8 @@ import {
   processJobsRootRegistryPaths,
   registerProcessJobsRoot,
 } from "../process-jobs/process-jobs-root-registry.js";
-import { formatConversationStatePurgeResult } from "../cli/commands/cli-background-command.js";
+import { formatConversationStatePurgeResult, runForceRestart } from "../cli/commands/cli-background-command.js";
+import { assertClearSessionsPreflight } from "../composition/configured-sessions-root.js";
 import {
   assertClearSessionsRecoveryResolved,
   clearSessionsRegistryRoot,
@@ -69,6 +70,21 @@ async function writeConfig(json: unknown): Promise<string> {
   const configPath = join(dir, "mono-agent.config.json");
   await writeFile(configPath, JSON.stringify(json));
   return configPath;
+}
+
+// A config the runtime can load; the default store is purged only under one.
+function agentConfig(extra: { readonly runtime?: Record<string, unknown> } & Record<string, unknown> = {}): Record<string, unknown> {
+  return { ...extra, runtime: { model: "anthropic:claude-sonnet-4-6", ...extra.runtime }, context: { identityPath: "./IDENTITY.md" } };
+}
+
+async function createDefaultStore(): Promise<string> {
+  const { JsonlSessionRepo } = await import("@mono-agent/turn/engine");
+  const root = join(dir, ".mono-agent", "sessions");
+  const repo = new JsonlSessionRepo({ sessionsRoot: root });
+  const session = await repo.create({ id: "fictional-default-store" });
+  await session.appendMessage({ role: "user", content: "Fictional request.", timestamp: 1 });
+  await session.sync(); await session.close(); await repo.close();
+  return root;
 }
 
 function inputFor(configPath: string, env: Record<string, string | undefined> = {}) {
@@ -170,46 +186,129 @@ describe("purgeConversationState session accounting", () => {
   });
 
   it("is a no-op for the default root before the first startup and creates nothing there", async () => {
-    const configPath = await writeConfig({ runtime: { model: "x:y" } });
-    const result = (await purgeConversationState(inputFor(configPath))).sessions;
-    expect(result).toEqual({ root: join(dir, ".mono-agent", "sessions"), removed: false, files: 0 });
-    await expect(lstat(join(dir, ".mono-agent", "sessions"))).rejects.toMatchObject({ code: "ENOENT" });
+    // Even a config the runtime cannot load needs no authority over an absent root.
+    for (const json of [{}, { runtime: { model: "x:y" } }, agentConfig()]) {
+      const configPath = await writeConfig(json);
+      const result = (await purgeConversationState(inputFor(configPath))).sessions;
+      expect(result).toEqual({ root: join(dir, ".mono-agent", "sessions"), removed: false, files: 0 });
+      await expect(lstat(join(dir, ".mono-agent", "sessions"))).rejects.toMatchObject({ code: "ENOENT" });
+    }
   });
 
-  it("purges a default root that holds a real session store", async () => {
-    const { JsonlSessionRepo } = await import("@mono-agent/turn/engine");
-    const configPath = await writeConfig({ runtime: { model: "x:y" } });
-    const root = join(dir, ".mono-agent", "sessions");
-    const repo = new JsonlSessionRepo({ sessionsRoot: root });
-    const session = await repo.create({ id: "fictional-default-store" });
-    await session.appendMessage({ role: "user", content: "Fictional request.", timestamp: 1 });
-    await session.sync(); await session.close(); await repo.close();
+  it("purges a default root that holds a real session store, including staged journals", async () => {
+    const configPath = await writeConfig(agentConfig());
+    const root = await createDefaultStore();
+    await writeFile(join(root, "journals", `${"a".repeat(64)}.jsonl.importing`), "Fictional staging.", { mode: 0o600 });
+    await expect(assertClearSessionsPreflight(inputFor(configPath))).resolves.toBeUndefined();
     const result = (await purgeConversationState(inputFor(configPath))).sessions;
     expect(result).toMatchObject({ root, removed: true, files: 1 });
     await expect(stat(root)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it.each(["unrelated files", "symlinked root", "artifacts overlap"])("refuses to purge a default root with %s and deletes nothing", async (kind) => {
-    const configPath = await writeConfig({ runtime: { model: "x:y" },
-      ...(kind === "artifacts overlap" ? { artifacts: { dir: "./.mono-agent" } } : {}) });
+  const refusals = [
+    { kind: "unrelated files", message: /already contains keep\.jsonl/u },
+    { kind: "catalogue beside unrelated files", message: /already contains keep\.jsonl/u },
+    { kind: "unrelated file in a store directory", message: /already contains journals\/keep\.jsonl/u },
+    { kind: "symlinked root", message: /real directory/u },
+    { kind: "artifacts overlap", message: /Default sessions root .* overlaps artifacts\.dir/u },
+    { kind: "workspace inside the store", message: /Default sessions root .* overlaps runtime\.workspace/u },
+    { kind: "memory inside the store", message: /Default sessions root .* overlaps memory\.path/u },
+    { kind: "workspace aliased into the store", message: /Default sessions root .* overlaps runtime\.workspace/u },
+    { kind: "config the runtime cannot load", message: /context\.identityPath is required/u },
+  ] as const;
+  it.each(refusals)("refuses to purge a default root with $kind before and after the stop, deleting nothing", async ({ kind, message }) => {
     const root = join(dir, ".mono-agent", "sessions");
     const elsewhere = join(dir, "elsewhere");
     await mkdir(elsewhere, { recursive: true });
     await writeFile(join(elsewhere, "keep.jsonl"), "fictional evidence");
     await mkdir(join(dir, ".mono-agent"), { recursive: true });
     if (kind === "symlinked root") await symlink(elsewhere, root);
-    else {
-      await mkdir(root, { recursive: true });
+    else if (kind === "unrelated files") {
+      await mkdir(root);
       await writeFile(join(root, "keep.jsonl"), "fictional evidence");
+    } else {
+      await createDefaultStore();
+      const keep = kind === "unrelated file in a store directory" ? join(root, "journals", "keep.jsonl")
+        : kind === "catalogue beside unrelated files" ? join(root, "keep.jsonl")
+          : join(root, "work", "keep.jsonl");
+      await mkdir(join(keep, ".."), { recursive: true });
+      await writeFile(keep, "fictional evidence");
     }
+    if (kind === "workspace aliased into the store") await symlink(join(root, "work"), join(dir, "work-link"));
+    const extra = kind === "artifacts overlap" ? { artifacts: { dir: "./.mono-agent" } }
+      : kind === "workspace inside the store" ? { runtime: { workspace: "./.mono-agent/sessions/work" } }
+        : kind === "workspace aliased into the store" ? { runtime: { workspace: "./work-link" } }
+          : kind === "memory inside the store" ? { memory: { mode: "lite", path: "./.mono-agent/sessions/work" } } : {};
+    const configPath = await writeConfig(kind === "config the runtime cannot load" ? { runtime: { model: "x:y" } } : agentConfig(extra));
     const history = join(dir, ".mono-agent", "history", "fixture.history.json");
     await mkdir(join(history, ".."), { recursive: true });
     await writeFile(history, "fictional history");
-    await expect(purgeConversationState(inputFor(configPath))).rejects.toThrow(
-      kind === "symlinked root" ? /real directory/u : kind === "artifacts overlap" ? /Default sessions root .* overlaps artifacts\.dir/u
-        : /Default sessions root .* not a Mono Agent session store/u);
-    expect(await readFile(join(kind === "symlinked root" ? elsewhere : root, "keep.jsonl"), "utf8")).toBe("fictional evidence");
+    // Pre-stop check from the CLI, then the purge's own frozen-snapshot check.
+    await expect(assertClearSessionsPreflight(inputFor(configPath))).rejects.toThrow(message);
+    const afterValidation = vi.fn();
+    await expect(purgeConversationState(inputFor(configPath), { hooks: { afterValidation } })).rejects.toThrow(message);
+    expect(afterValidation).not.toHaveBeenCalled();
+    const kept = kind === "symlinked root" ? join(elsewhere, "keep.jsonl")
+      : kind === "unrelated files" || kind === "catalogue beside unrelated files" ? join(root, "keep.jsonl")
+        : kind === "unrelated file in a store directory" ? join(root, "journals", "keep.jsonl") : join(root, "work", "keep.jsonl");
+    expect(await readFile(kept, "utf8")).toBe("fictional evidence");
     expect(await readFile(history, "utf8")).toBe("fictional history");
+    await expect(readdir(clearSessionsRegistryRoot(dir))).resolves.toEqual([]);
+  });
+
+  it("refuses an absent default root whose loadable config overlaps it, before the stop and the purge", async () => {
+    // Startup would refuse this config, so the reset must not clear history first.
+    const configPath = await writeConfig(agentConfig({ runtime: { workspace: "./.mono-agent/sessions/work" } }));
+    const history = join(dir, ".mono-agent", "history", "fixture.history.json");
+    await mkdir(join(history, ".."), { recursive: true });
+    await writeFile(history, "fictional history");
+    await expect(assertClearSessionsPreflight(inputFor(configPath))).rejects.toThrow(/overlaps runtime\.workspace/u);
+    await expect(purgeConversationState(inputFor(configPath))).rejects.toThrow(/overlaps runtime\.workspace/u);
+    expect(await readFile(history, "utf8")).toBe("fictional history");
+    await expect(lstat(join(dir, ".mono-agent", "sessions"))).rejects.toMatchObject({ code: "ENOENT" });
+    // A partial config with no store on disk keeps the existing reset contract.
+    await writeConfig({ runtime: { workspace: "./.mono-agent/sessions/work" } });
+    await expect(assertClearSessionsPreflight(inputFor(configPath))).resolves.toBeUndefined();
+    await purgeConversationState(inputFor(configPath));
+    await expect(readFile(history, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each(["afterValidation", "afterManifestPublished"] as const)(
+    "rechecks default-root contents at %s and deletes nothing when a foreign file appears", async (hook) => {
+      const configPath = await writeConfig(agentConfig());
+      const root = join(dir, ".mono-agent", "sessions");
+      await mkdir(root, { recursive: true });
+      const history = join(dir, ".mono-agent", "history", "fixture.history.json");
+      await mkdir(join(history, ".."), { recursive: true });
+      await writeFile(history, "fictional history");
+      const late = join(root, "late-notes.txt");
+      // Same directory inode: only a content recheck can see the late file.
+      await expect(purgeConversationState(inputFor(configPath), { hooks: { [hook]: async () => {
+        await writeFile(late, "fictional late notes");
+      } } })).rejects.toThrow(/already contains late-notes\.txt/u);
+      expect(await readFile(late, "utf8")).toBe("fictional late notes");
+      expect(await readFile(history, "utf8")).toBe("fictional history");
+      // A manifest published before the refusal reconciles without touching the root.
+      await expect(purgeConversationState(inputFor(configPath))).rejects.toThrow(/already contains late-notes\.txt/u);
+      expect(await readFile(late, "utf8")).toBe("fictional late notes");
+      await expect(readdir(clearSessionsRegistryRoot(dir))).resolves.toEqual([]);
+      await expect(assertClearSessionsRecoveryResolved(dir)).resolves.toBeUndefined();
+    });
+
+  it.each([true, false])("runs the restart --clear-sessions preflight before touching the service (store present=%s)", async (present) => {
+    const configPath = await writeConfig(agentConfig({ runtime: { workspace: "./.mono-agent/sessions/work" } }));
+    if (present) await createDefaultStore();
+    const touched: PropertyKey[] = [];
+    const deps = new Proxy({}, { get: (_target, key) => { touched.push(key); throw new Error("fictional service touched"); } });
+    const target = { cwd: dir, configPath } as Parameters<typeof runForceRestart>[0];
+    await expect(runForceRestart(target, deps as Parameters<typeof runForceRestart>[1], {})).rejects.toMatchObject({
+      details: { reason: "default_root_unsafe" },
+    });
+    expect(touched).toEqual([]);
+    // An eligible store passes the preflight and only then reaches the service layer.
+    await writeConfig(agentConfig());
+    await expect(runForceRestart(target, deps as Parameters<typeof runForceRestart>[1], {})).rejects.toThrow();
+    expect(touched.length).toBeGreaterThan(0);
   });
 
   it("removes the sessions store and counts the nested jsonl files", async () => {

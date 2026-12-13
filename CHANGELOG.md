@@ -22,10 +22,12 @@
   per-message mode, explicit paths, model switching (still an explicit-path
   opt-in) and programmatic configs are unchanged. Blank and non-path values
   are now rejected. Startup, `doctor` and `restart --clear-sessions` refuse
-  an existing default directory that is not a session store, is a symbolic
-  link or overlaps other agent state, and leave it untouched. Back up the
-  agent's history and sessions together before upgrading; rollback restores
-  that backup. Compaction runs still make their billed summary request.
+  an existing default directory that holds anything besides session-store
+  files, is a symbolic link or overlaps other agent state, and leave it
+  untouched. Back up the agent's history and sessions together, with the agent
+  stopped, before upgrading; rollback restores that backup. Setting `false`
+  later leaves existing session files in place. Compaction runs still make
+  their billed summary request.
 
 - Change computer use (`tools.computerUse`) to show the model two compact
   tools instead of every driver tool: `mcp__computer-use__describe` returns

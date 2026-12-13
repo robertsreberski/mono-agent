@@ -75,9 +75,40 @@ describe("default sessions root adoption preflight", () => {
     await expect(assertDefaultSessionsRootAdoptable(root)).resolves.toBeUndefined();
     await writeFile(join(root, "locks", "catalog.sqlite"), "");
     await mkdir(join(root, "journals"));
-    await writeFile(join(root, "journals", "fictional.jsonl"), "{}\n");
+    for (const suffix of ["", ".creating", ".importing", ".upgrading"]) {
+      await writeFile(join(root, "journals", `${"b".repeat(64)}.jsonl${suffix}`), "{}\n");
+    }
+    await writeFile(join(root, "locks", `${"b".repeat(64)}.sqlite`), "");
+    await mkdir(join(root, "aliases"));
     await expect(assertDefaultSessionsRootAdoptable(root)).resolves.toBeUndefined();
     expect((await lstat(root)).mode & 0o777).toBe(0o755);
+  });
+
+  it.each([
+    ["catalogue beside an unrelated file", "notes.txt"],
+    ["unrelated file in journals", "journals/notes.jsonl"],
+    ["unrelated directory in locks", "locks/archive"],
+    ["alias projection", "aliases/fictional.json"],
+    ["journals without a catalogue", "journals"],
+  ])("refuses a store-shaped root with %s", async (_label, entry) => {
+    const { root } = await agentDir();
+    await mkdir(join(root, "locks"), { recursive: true });
+    if (entry !== "journals") await writeFile(join(root, "locks", "catalog.sqlite"), "");
+    await mkdir(join(root, "journals")); await mkdir(join(root, "aliases"));
+    await writeFile(join(root, "journals", `${"c".repeat(64)}.jsonl`), "{}\n");
+    if (entry === "locks/archive") await mkdir(join(root, entry));
+    else if (entry !== "journals") await writeFile(join(root, entry), "fictional evidence");
+    await expect(assertDefaultSessionsRootAdoptable(root)).rejects.toMatchObject({
+      code: "invalid_json", details: { reason: "default_root_unsafe" },
+      message: expect.stringContaining(entry === "journals" ? "has no locks/catalog.sqlite" : entry),
+    });
+    if (entry !== "journals" && entry !== "locks/archive") expect(await readFile(join(root, entry), "utf8")).toBe("fictional evidence");
+  });
+
+  it("keeps the pre-release refusal for a default root", async () => {
+    const { root } = await agentDir();
+    await mkdir(join(root, "mono-v2"), { recursive: true });
+    await expect(assertDefaultSessionsRootAdoptable(root)).rejects.toThrow("written by a pre-release build");
   });
 
   it.each(["unrelated file", "unrelated directory", "symlinked catalogue", "symlinked root", "symlinked parent", "file root"])(
@@ -110,13 +141,18 @@ describe("default sessions root adoption preflight", () => {
       { label: "runtime.workspace", path: agent, mayContainRoot: true },
       { label: "artifacts.dir", path: join(agent, ".mono-agent", "artifacts") },
     ])).resolves.toBeUndefined();
+    await mkdir(join(agent, "outside")); await mkdir(join(agent, ".mono-agent"));
+    await symlink(join(agent, ".mono-agent"), join(agent, "outside", "alias"));
     for (const neighbor of [
       { label: "artifacts.dir", path: join(agent, ".mono-agent") },
       { label: "memory.path", path: join(root, "memory") },
       { label: "runtime.workspace", path: join(root, "work"), mayContainRoot: true },
+      // A configured path reaching the store through a symlinked ancestor.
+      { label: "runtime.workspace", path: join(agent, "outside", "alias", "sessions", "work"), mayContainRoot: true },
     ]) {
       await expect(assertDefaultSessionsRootAdoptable(root, [neighbor]), neighbor.label).rejects.toThrow(`overlaps ${neighbor.label}`);
     }
-    expect(await readdir(agent)).toEqual([]);
+    expect((await readdir(agent)).sort()).toEqual([".mono-agent", "outside"]);
+    expect(await readdir(join(agent, ".mono-agent"))).toEqual([]);
   });
 });

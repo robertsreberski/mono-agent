@@ -1148,7 +1148,11 @@ without a config edit; nothing rewrites `mono-agent.config.json`.
 
 - **Opt out:** set `"runtime": { "session": { "root": false } }` to keep
   continuous sessions in memory as before. Per-message mode stays in memory
-  unless an explicit path is set.
+  unless an explicit path is set. Opting out does not delete an existing
+  store: files already written under `.mono-agent/sessions` stay on disk, and
+  `restart --clear-sessions` no longer removes them because the config no
+  longer names that store. Clear sessions before opting out if you want the
+  journals gone, or remove the directory yourself after stopping the agent.
 - **Explicit paths** keep their existing meaning in either mode. Blank strings,
   `true`, numbers, and other non-path values are rejected instead of being
   treated as omitted or coerced to a directory name.
@@ -1158,21 +1162,39 @@ without a config edit; nothing rewrites `mono-agent.config.json`.
   From then on, restarts resume the stored session, and transcript files grow
   under the agent directory until retention, rotation, or
   `restart --clear-sessions` removes them.
-- **Safety:** the default is adopted only when the directory is absent, empty,
-  or already a session store (it has `locks/catalog.sqlite`), when it and
-  `.mono-agent` are real directories (not symbolic links) owned by the agent's
-  user, and when it does not overlap `artifacts.dir`, derived history, ACP or
-  subagent roots, or sit around the workspace or memory root. Otherwise
-  startup, `doctor`, and `restart --clear-sessions` refuse with
-  `runtime.session.root` guidance and leave the directory untouched. Name the
-  directory explicitly to adopt existing session data, or set `false`.
+- **Safety:** the default is adopted or purged only when the directory is
+  absent, empty, an interrupted creation (an empty `locks/`), or exactly the
+  session-store layout: `locks/` with `catalog.sqlite` and per-journal
+  `.sqlite` locks, `journals/` with managed `.jsonl` journals and their
+  staging files, and an empty `aliases/`, all real directories and regular
+  files owned by the agent's user. Any other file or directory, at the top
+  level or inside those directories, makes the directory ineligible. This is
+  a layout check, not proof of authorship. `.mono-agent` and the store must
+  not be symbolic links, and the store must not overlap `artifacts.dir`,
+  derived history, ACP or subagent roots, nor contain the workspace, memory,
+  context, MCP, credential or trace paths, compared by both lexical and
+  resolved path. Startup and `doctor` apply this to the loaded config. Before
+  stopping the worker, `restart --clear-sessions` applies it to the config as
+  read then. The purge reapplies it to its own frozen config snapshot after
+  validation and immediately before the store is moved into quarantine. An
+  existing default store is purged only when that snapshot is a config the
+  runtime can load. With no store on disk, a loadable config is still checked
+  for overlaps, so a reset never clears history for a config whose next
+  startup would be refused. Otherwise every step refuses with `runtime.session.root`
+  guidance and deletes nothing. Startup creates an absent default store as an
+  empty owner-only directory instead of waiting for the first durable turn.
+  Name a directory explicitly to adopt existing or legacy session data, or set
+  `false`.
 - **Model switching** still requires an explicit `runtime.session.root` path;
   the default store does not enable it.
 - **Rollback:** older binaries must not run against a populated store or the
-  upgraded canonical history. Stop the agent and back up the agent's
-  `.mono-agent` history and sessions directories together before upgrading;
-  rolling back means restoring that backup, or setting `false` and clearing
-  sessions on the new version first.
+  upgraded canonical history. Before upgrading, stop every writer and back up,
+  as one consistent snapshot, the canonical history directory (`history/`
+  beside `artifacts.dir`, `.mono-agent/history` by default) and the sessions
+  store (`.mono-agent/sessions` by default, or the configured path). Rolling
+  back means stopping the agent and restoring that snapshot. `root: false` is
+  not a rollback: it stops using the store but leaves its journals and the
+  upgraded history in place.
 - **Charges:** durable sessions do not add model calls by themselves. Manual and
   compact-first wake compaction, now available to these agents, each make a
   billed summary request when they run (see
