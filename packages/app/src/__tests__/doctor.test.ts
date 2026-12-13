@@ -3558,6 +3558,20 @@ describe("validateMonoAgentFolder — bujo memory checks", () => {
     expect(memory.details.join("\n")).toMatch(detail);
   });
 
+  it("reports an unrecognized default sessions root as a core error without touching it", async () => {
+    const configPath = await writeMinimalConfig();
+    const root = join(dir, ".mono-agent", "sessions");
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, "notes.txt"), "fictional operator notes");
+
+    const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath });
+
+    const core = sectionById(report, "core");
+    expect(core.status).toBe("error");
+    expect(core.details.join("\n")).toContain(`Default sessions root ${root} already contains files`);
+    expect(await readdir(root)).toEqual(["notes.txt"]);
+  });
+
   it("passes lite mode without any Ollama probe (lite needs no embeddings)", async () => {
     // fetch is NOT stubbed — if the probe were attempted it would throw
     const configPath = await writeMinimalConfig({

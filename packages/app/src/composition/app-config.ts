@@ -10,8 +10,9 @@ import {
   loadMonoAgentConfig,
   MonoAgentConfigError,
   readMonoAgentConfigJson,
+  resolveConfiguredSessionsRoot,
 } from "@mono-agent/config";
-import type { MonoAgentConfig } from "@mono-agent/config";
+import type { ConfiguredSessionsRoot, MonoAgentConfig } from "@mono-agent/config";
 
 import { accountHomeDirectory } from "../host/account-home.js";
 import { assertKnownAppConfigKeys } from "../config-reference/config-reference.js";
@@ -115,22 +116,37 @@ function retiredPaths(error: MonoAgentConfigError): readonly unknown[] {
 }
 
 /**
- * Resolve the durable session store the runtime resumes from, the same way the
- * runtime does: from `runtime.session.root` in the config file. Returns undefined when
- * neither is set — that means sessions are kept in-memory only, so there is nothing
- * on disk to purge. Tolerates an unreadable config like the resolvers above.
+ * Resolve the durable session store the runtime resumes from, with the same
+ * shared rule the runtime uses for `runtime.session.root`: explicit paths,
+ * `false`, and the continuous-mode default `<cwd>/.mono-agent/sessions`.
+ * Returns undefined when sessions are in-memory only, so there is nothing on
+ * disk to purge. An unreadable config grants no deletion authority and also
+ * returns undefined; a readable config with an invalid session block throws.
  */
 export async function resolveAppSessionsRoot(input: MonoAgentAppConfigInput): Promise<string | undefined> {
+  return (await resolveAppSessionsRootSetting(input))?.root;
+}
+
+/** {@link resolveAppSessionsRoot} plus whether the path is the implicit default. */
+export async function resolveAppSessionsRootSetting(input: MonoAgentAppConfigInput): Promise<ConfiguredSessionsRoot | undefined> {
   const source = await readMonoAgentConfigJson(input.configPath).catch((error: unknown) => {
     // Other unreadable configs are tolerated, but a renamed sessions root must stop a
     // purge before it runs rather than resolve to "no sessions".
     if (error instanceof MonoAgentConfigError && retiredPaths(error).includes(OLD_SESSIONS_ROOT_PATH)) throw error;
     return undefined;
   });
-  assertNoOldSessionsRoot(source?.json);
-  const json = source?.json;
-  const configDir = typeof json?.runtime?.session?.root === "string" ? json.runtime.session.root.trim() : "";
-  return configDir.length > 0 ? resolve(input.cwd, configDir) : undefined;
+  if (source === undefined) return undefined;
+  return configuredSessionsRootFromJson(source.json, input.cwd);
+}
+
+/** Raw-JSON form of the runtime sessions-root rule for administrative readers. */
+export function configuredSessionsRootFromJson(json: unknown, cwd: string): ConfiguredSessionsRoot | undefined {
+  assertNoOldSessionsRoot(json);
+  const runtime = (json as { runtime?: unknown } | undefined)?.runtime;
+  if (runtime !== undefined && (typeof runtime !== "object" || runtime === null || Array.isArray(runtime))) {
+    throw new MonoAgentConfigError("invalid_json", "runtime must be an object.", { path: "runtime" });
+  }
+  return resolveConfiguredSessionsRoot((runtime as { session?: unknown } | undefined)?.session, cwd);
 }
 
 export async function resolveAppTraceRegistryDir(input: MonoAgentAppConfigInput): Promise<string> {

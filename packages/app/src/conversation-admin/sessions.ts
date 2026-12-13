@@ -1,4 +1,4 @@
-import { assertSupportedSessionsRoot } from "./sessions-root.js";
+import { assertDefaultSessionsRootAdoptable, assertSupportedSessionsRoot } from "./sessions-root.js";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants, type BigIntStats, type Dirent } from "node:fs";
 import { lstat, mkdir, open, opendir, readdir, realpath, rename, rm, stat, unlink } from "node:fs/promises";
@@ -190,6 +190,11 @@ export async function purgeConversationState(
     });
     await assertProcessJobsConfigSnapshotUnchanged(snapshot);
     assertPurgeRootsDisjoint(plan);
+    // The continuous-mode default root grants no authority over content the
+    // framework did not create; refuse before any rename or removal.
+    if (plan.roots.sessionsImplicit === true && plan.sessions !== undefined) {
+      await assertDefaultSessionsRootAdoptable(plan.sessions.path, [{ label: "artifacts.dir", path: plan.roots.artifacts }]);
+    }
     assertRegistryPathDisjoint(clearSessionsRegistryRoot(frozenInput.cwd), plan, processJobs.stateDir);
     await assertRegistryDisjoint(protection.registry, plan, processJobs.stateDir);
     const purgeEntries = conversationStatePurgePlanEntries(plan);

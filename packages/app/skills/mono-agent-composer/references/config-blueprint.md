@@ -57,7 +57,7 @@ effort. `runtime.fallbackModels` and `MONO_AGENT_FALLBACK_MODELS` were retired i
     },
     "workspace": ".",
     "session": {
-      "root": ".mono-agent/sessions", // durable JSONL sessions; unset = in-memory
+      "root": ".mono-agent/sessions", // durable JSONL sessions; default in continuous mode, false = in-memory
       "mode": "continuous", // or "per-message"
       "idleTimeoutMs": 1800000,
       "continuity": { "enabled": true, "packEnabled": true } // default on; packEnabled:false keeps capture/retrieval without cold packs; enabled:false opts out. Back up before the in-place v3 upgrade; older binaries refuse it

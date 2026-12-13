@@ -45,9 +45,10 @@ const valid: Record<string, unknown> = {
     runtime: { ...base.runtime, fallbacks: [{ model: "zebra:fictional", attempts: 2 }] } },
 };
 
-// Pin the earlier view before the outage-budget row and the 95% requested
-// compaction trigger. The 400k ceiling, field/section order, and
-// absent-versus-present properties remain part of the frozen fingerprints.
+// Pin the earlier view before the outage-budget row, the 95% requested
+// compaction trigger and the continuous-mode default sessions root. The 400k
+// ceiling, field/section order, and absent-versus-present properties remain
+// part of the frozen fingerprints.
 const legacyViews: Record<string, string> = {
   defaults: "3a5e97571eb3265d4b5745ecaacfa110fedf2639bef9c9fb6bdad783b3caf4cb",
   domains: "adcbaf209255f79b6582d0cf286350f0185f16ae2ff142cd95853c41322ecbd0",
@@ -78,12 +79,19 @@ const invalid: Record<string, { json: unknown; cwd?: string }> = {
 
 describe("resolver extraction preservation", () => {
   for (const [name, json] of Object.entries(valid)) {
-    it(`preserves the legacy view except for the outage-budget row and new compaction trigger default: ${name}`, () => {
+    it(`preserves the legacy view except for the outage-budget row and new compaction trigger and sessions-root defaults: ${name}`, () => {
       const config = resolveJsonMonoAgentConfig({ cwd: "/fictional/repo", json: json as MonoAgentConfigJson });
       const view = buildMonoAgentConfigView({ redacted: redactMonoAgentConfig(config), json: json as MonoAgentConfigJson });
       const budgetId = "providers.piNative.requestRetryBudgetMs";
       const triggerId = "runtime.compaction.triggerRatio";
+      const rootId = "runtime.session.root";
       const fields = view.flatMap((section) => section.fields);
+      const defaultRoot = (json as { runtime?: { session?: { root?: unknown } } }).runtime?.session?.root === undefined;
+      if (defaultRoot) {
+        expect(fields.filter((field) => field.id === rootId)).toStrictEqual([
+          { id: rootId, label: "Sessions root", value: "/fictional/repo/.mono-agent/sessions", source: "default" },
+        ]);
+      }
       expect(fields.filter((field) => field.id === budgetId)).toEqual([
         { id: budgetId, label: "Pi request outage budget (ms)", value: "120000", source: "default" },
       ]);
@@ -92,7 +100,8 @@ describe("resolver extraction preservation", () => {
       ]);
       const legacyView = view.map((section) => ({ ...section, fields: section.fields
         .filter((field) => field.id !== budgetId)
-        .map((field) => field.id === triggerId ? { ...field, value: "0.9" } : field) }));
+        .map((field) => field.id === triggerId ? { ...field, value: "0.9" }
+          : defaultRoot && field.id === rootId ? { ...field, value: "in-memory" } : field) }));
       expect(fingerprint(legacyView)).toBe(legacyViews[name]);
     });
     it(`preserves complete shapes and ordered views: ${name}`, () => {

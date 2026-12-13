@@ -1,4 +1,6 @@
 export { readSandboxConfig } from "./parse/sandbox.js";
+export { defaultSessionsRoot, resolveConfiguredSessionsRoot } from "./parse/session-root.js";
+export type { ConfiguredSessionsRoot } from "./parse/session-root.js";
 export { resolveJsonMonoAgentConfig } from "./config.js";
 
 export type { ArtifactRetentionConfig, EffortLevel, MemoryMode, MonoAgentConfig } from "./types.js";

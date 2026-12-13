@@ -1227,7 +1227,7 @@ mono-agent restart
 mono-agent restart --clear-sessions   # macOS: clear provider, message/tool, and ACP continuity
 ```
 
-`runtime.session.root` is set in config, e.g. `.mono-agent/sessions`; leaving it unset keeps sessions in memory.
+`runtime.session.root` defaults to `.mono-agent/sessions` for continuous sessions; set it to another path, or to `false` to keep sessions in memory. The default store is purged only when it is a recognizable session store; an unrelated existing directory there stops the reset before the worker is stopped, and nothing is deleted.
 
 :::caution
 `--clear-sessions` permanently deletes saved provider transcripts, canonical message and tool history, and ACP session authorizations for this instance. The agent's durable long-term memory, recorded run artifacts, and process-job records/output are preserved, but the current-chat context and retained `History` evidence cannot be recovered after the reset, and previously issued ACP session ids are revoked.

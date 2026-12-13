@@ -12,6 +12,21 @@
   output, events and session history are unchanged. Children of the default
   library runner get one start snapshot. Limits and enforcement are unchanged.
 
+- Persist continuous provider sessions by default for JSON-configured agents.
+  When `runtime.session.root` is omitted, sessions are stored under
+  `.mono-agent/sessions` in the agent directory, so conversations resume
+  after restarts and manual and compact-first wake compaction become
+  available without a config edit. Existing conversations keep their history;
+  the first turn after upgrading starts a durable session seeded from it.
+  Set `runtime.session.root` to `false` to keep sessions in memory;
+  per-message mode, explicit paths, model switching (still an explicit-path
+  opt-in) and programmatic configs are unchanged. Blank and non-path values
+  are now rejected. Startup, `doctor` and `restart --clear-sessions` refuse
+  an existing default directory that is not a session store, is a symbolic
+  link or overlaps other agent state, and leave it untouched. Back up the
+  agent's history and sessions together before upgrading; rollback restores
+  that backup. Compaction runs still make their billed summary request.
+
 - Change computer use (`tools.computerUse`) to show the model two compact
   tools instead of every driver tool: `mcp__computer-use__describe` returns
   the input schemas of named driver tools and `mcp__computer-use__call` runs

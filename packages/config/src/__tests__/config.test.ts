@@ -1585,8 +1585,64 @@ describe("resolveJsonMonoAgentConfig", () => {
   it("defaults the runtime session to continuous with a 30-minute idle timeout", () => {
     const config = resolveJsonMonoAgentConfig({ cwd: "/repo", json: baseJson });
 
-    expect(config.runtime.session).toEqual({ mode: "continuous", idleTimeoutMs: 1_800_000, rollover: "none" });
+    expect(config.runtime.session).toEqual({
+      mode: "continuous", idleTimeoutMs: 1_800_000, rollover: "none",
+      root: "/repo/.mono-agent/sessions", implicitRoot: true,
+    });
     expect(config.sandbox).toBeUndefined();
+  });
+
+  it("resolves the durable sessions root from explicit paths, false, mode and the continuous default", () => {
+    const session = (value: Record<string, unknown> | undefined) => resolveJsonMonoAgentConfig({
+      cwd: "/repo",
+      json: { ...baseJson, runtime: { ...baseJson.runtime, ...(value === undefined ? {} : { session: value }) } } as never,
+    }).runtime.session;
+    // Omitted session block and omitted root both use the agent-cwd default,
+    // independent of workspace and artifacts.
+    expect(session(undefined)).toMatchObject({ root: "/repo/.mono-agent/sessions", implicitRoot: true });
+    expect(resolveJsonMonoAgentConfig({
+      cwd: "/repo",
+      json: { ...baseJson, runtime: { ...baseJson.runtime, workspace: "./work" }, artifacts: { dir: "./out/artifacts" } } as never,
+    }).runtime.session).toMatchObject({ root: "/repo/.mono-agent/sessions", implicitRoot: true });
+    expect(session({ mode: "continuous" })).toMatchObject({ root: "/repo/.mono-agent/sessions", implicitRoot: true });
+    // Explicit paths keep their existing meaning, including in per-message mode.
+    const explicit = session({ root: " ./state/sessions " });
+    expect(explicit.root).toBe("/repo/state/sessions");
+    expect(explicit).not.toHaveProperty("implicitRoot");
+    expect(session({ root: ".mono-agent/sessions" })).not.toHaveProperty("implicitRoot");
+    expect(session({ mode: "per-message", root: "./state" })).toMatchObject({ mode: "per-message", root: "/repo/state" });
+    // Per-message mode never gains an implicit store; false opts continuous out.
+    expect(session({ mode: "per-message" })).not.toHaveProperty("root");
+    expect(session({ root: false })).toEqual({ mode: "continuous", idleTimeoutMs: 1_800_000, rollover: "none" });
+    expect(session({ mode: "per-message", root: false })).not.toHaveProperty("root");
+  });
+
+  it("rejects blank and non-path sessions roots instead of coercing them", () => {
+    for (const root of ["", "   ", true, 0, 7, null, {}, []]) {
+      let error: unknown;
+      try {
+        resolveJsonMonoAgentConfig({
+          cwd: "/repo",
+          json: { ...baseJson, runtime: { ...baseJson.runtime, session: { root } } } as never,
+        });
+      } catch (caught) { error = caught; }
+      expect(error, JSON.stringify(root)).toBeInstanceOf(MonoAgentConfigError);
+      expect(error).toMatchObject({ code: "invalid_json", details: { path: "runtime.session.root" } });
+      expect((error as Error).message).toMatch(typeof root === "string" ? /false to keep sessions in memory/u : /path string or false/u);
+    }
+  });
+
+  it("keeps model switching an explicit-root opt-in", () => {
+    const load = (session: Record<string, unknown>) => resolveJsonMonoAgentConfig({
+      cwd: "/repo",
+      json: { ...baseJson, runtime: { ...baseJson.runtime, session } } as never,
+    });
+    for (const session of [{ modelSwitch: { enabled: true } }, { root: false, modelSwitch: { enabled: true } }]) {
+      expect(() => load(session)).toThrow("Model switching requires runtime.session.root.");
+    }
+    expect(load({ root: "./state", modelSwitch: { enabled: true } }).runtime.session).toMatchObject({
+      root: "/repo/state", modelSwitch: { enabled: true },
+    });
   });
 
   it("loads sandbox policy from JSON when configured", () => {

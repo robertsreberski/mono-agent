@@ -1,6 +1,6 @@
 import { credentialStartupRefusal, hasCredentialFence } from "../setup/channel-credential-fence.js";
 import { observabilitySection } from "./observability.js";
-import { assertSupportedSessionsRoot } from "../conversation-admin/sessions-root.js";
+import { assertConfiguredSessionsRootReady } from "../composition/configured-sessions-root.js";
 import { computerUseSection } from "../host/computer-use.js";
 import { join } from "node:path";
 import {
@@ -53,7 +53,7 @@ export async function validateMonoAgentFolder(
   try {
     // Validation returns structured diagnostics; do not emit loader prose.
     coreConfig = await loadAppCoreConfig(options, { warnOnDeprecatedConfig: false, warnOnDuplicateConfig: false });
-    await assertSupportedSessionsRoot(coreConfig.runtime.session.root);
+    await assertConfiguredSessionsRootReady(coreConfig);
     sections.push({ id: "core", label: "Core config", status: "ok", details: [`Loaded ${options.configPath}.`] });
   } catch (error) {
     if (!isAppCoreConfigError(error)) {

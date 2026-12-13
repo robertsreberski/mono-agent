@@ -311,7 +311,9 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
     ...(localProviders.length === 0 ? {} : { local: localProviders }),
     ...(piNative === undefined ? {} : { piNative }),
   };
-  if (session.modelSwitch?.enabled && !session.root) throw new MonoAgentConfigError(
+  // Model switching stays an explicit opt-in tied to an operator-chosen root;
+  // the continuous-mode default store does not satisfy it.
+  if (session.modelSwitch?.enabled && (!session.root || session.implicitRoot === true)) throw new MonoAgentConfigError(
     "invalid_json", "Model switching requires runtime.session.root.", { path: "runtime.session.root" });
   const configuredProviders = resolveConfiguredProviders({ providers });
   const context1MModels = collectContext1MDeclarations(input.json ?? {}, configuredProviders);

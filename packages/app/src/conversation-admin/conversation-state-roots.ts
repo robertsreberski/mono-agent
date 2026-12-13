@@ -5,13 +5,21 @@ import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 
 import type { MonoAgentAppConfigInput } from "../composition/app-config.js";
-import { resolveAppArtifactDir, resolveAppSessionsRoot } from "../composition/app-config.js";
+import { configuredSessionsRootFromJson, resolveAppArtifactDir, resolveAppSessionsRootSetting } from "../composition/app-config.js";
+import type { ConfiguredSessionsRoot } from "@mono-agent/config";
 import { acpSessionAuthorizationsRoot } from "../acp/acp-session-store.js";
 import { agentArtifactDerivedRoots } from "../artifacts/agent-artifact-paths.js";
 
 /** Every filesystem root removed by `restart --clear-sessions`. */
 export interface ConversationStatePurgeRoots {
   readonly sessions?: string;
+  /**
+   * True when `sessions` is the continuous-mode default rather than a configured
+   * path; the purge then requires recognizable session-store content.
+   */
+  readonly sessionsImplicit?: true;
+  /** Configured artifact directory; never purged, but must not overlap an implicit sessions root. */
+  readonly artifacts: string;
   readonly history: string;
   readonly acpSessions: string;
   readonly subagents?: string;
@@ -78,7 +86,7 @@ export async function resolveConversationStatePurgeRoots(
 ): Promise<ConversationStatePurgeRoots> {
   const [sessions, artifactDir] = snapshot === undefined
     ? await Promise.all([
-      resolveAppSessionsRoot(input),
+      resolveAppSessionsRootSetting(input),
       resolveAppArtifactDir(input),
     ])
     : resolveSnapshotRoots(input, snapshot.json);
@@ -90,7 +98,8 @@ export async function resolveConversationStatePurgeRoots(
   const instanceRoot = optionalPath(instances?.root, "subagents.instances.root");
   return {
     subagents: instanceRoot === undefined ? resolve(artifactDir, "..", "subagents") : resolve(input.cwd, instanceRoot),
-    ...(sessions === undefined ? {} : { sessions }),
+    ...(sessions === undefined ? {} : { sessions: sessions.root, ...(sessions.implicit ? { sessionsImplicit: true as const } : {}) }),
+    artifacts: resolve(artifactDir),
     history: agentArtifactDerivedRoots(artifactDir).history,
     acpSessions: acpSessionAuthorizationsRoot(artifactDir),
   };
@@ -315,19 +324,18 @@ function sameOptionalParent(
 function resolveSnapshotRoots(
   input: MonoAgentAppConfigInput,
   json: Readonly<Record<string, unknown>>,
-): readonly [string | undefined, string] {
+): readonly [ConfiguredSessionsRoot | undefined, string] {
   // Snapshot roots bind the destructive preflight to the same JSON-only inputs
   // as the live resolvers: stale MONO_AGENT_PI_SESSIONS_ROOT and
   // MONO_AGENT_ARTIFACT_DIR values in the environment are silently ignored so
-  // `restart --clear-sessions` purges exactly what the runtime uses.
+  // `restart --clear-sessions` purges exactly what the runtime uses. The
+  // sessions root uses the runtime's own shared rule, including its default.
   assertNoOldSessionsRoot(json);
-  const runtime = optionalObject(json.runtime, "runtime");
-  const session = optionalObject(runtime?.session, "runtime.session");
+  optionalObject(json.runtime, "runtime");
   const artifacts = optionalObject(json.artifacts, "artifacts");
-  const configuredSessions = optionalPath(session?.root, "runtime.session.root");
   const configuredArtifacts = optionalPath(artifacts?.dir, "artifacts.dir");
   return [
-    configuredSessions === undefined ? undefined : resolve(input.cwd, configuredSessions),
+    configuredSessionsRootFromJson(json, input.cwd),
     resolve(input.cwd, configuredArtifacts ?? ".mono-agent/artifacts"),
   ];
 }

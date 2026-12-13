@@ -30,7 +30,8 @@ vi.mock("@mono-agent/conversation/process-incarnation", async (importOriginal) =
   isProcessIncarnationLive: () => true,
 }));
 
-import { loadAppCoreConfig, resolveAppSessionsRoot } from "../composition/app-config.js";
+import { loadAppCoreConfig, resolveAppSessionsRoot, resolveAppSessionsRootSetting } from "../composition/app-config.js";
+import { resolveConversationStatePurgeRoots } from "../conversation-admin/conversation-state-roots.js";
 import { acquireAgentRootOwnership, agentRootLeasePath } from "../durable-state/agent-root-coordinator.js";
 import {
   loadProcessJobsRootRegistryProtection,
@@ -75,9 +76,43 @@ function inputFor(configPath: string, env: Record<string, string | undefined> = 
 }
 
 describe("resolveAppSessionsRoot", () => {
-  it("returns undefined when no sessions root is configured (in-memory)", async () => {
+  it("defaults continuous sessions to the agent-local store, like the runtime", async () => {
     const configPath = await writeConfig({ runtime: { model: "x:y" } });
-    expect(await resolveAppSessionsRoot(inputFor(configPath))).toBeUndefined();
+    expect(await resolveAppSessionsRoot(inputFor(configPath))).toBe(join(dir, ".mono-agent", "sessions"));
+    expect(await resolveAppSessionsRootSetting(inputFor(configPath))).toEqual({ root: join(dir, ".mono-agent", "sessions"), implicit: true });
+  });
+
+  it("returns undefined for memory-only sessions (false or per-message without a path)", async () => {
+    for (const session of [{ root: false }, { mode: "per-message" }, { mode: "per-message", root: false }]) {
+      const configPath = await writeConfig({ runtime: { model: "x:y", session } });
+      expect(await resolveAppSessionsRoot(inputFor(configPath)), JSON.stringify(session)).toBeUndefined();
+    }
+  });
+
+  it("rejects blank or non-path roots instead of granting deletion authority", async () => {
+    for (const root of ["", " ", true, 3, {}]) {
+      const configPath = await writeConfig({ runtime: { model: "x:y", session: { root } } });
+      await expect(resolveAppSessionsRoot(inputFor(configPath)), JSON.stringify(root)).rejects.toMatchObject({
+        code: "invalid_json", details: { path: "runtime.session.root" },
+      });
+    }
+  });
+
+  it("agrees with the loaded runtime config and the purge snapshot for every root form", async () => {
+    await writeFile(join(dir, "IDENTITY.md"), "# Fictional\n");
+    const cases = [undefined, { root: false }, { mode: "per-message" }, { root: "./state/sessions" }, { mode: "per-message", root: "./state/sessions" }];
+    for (const session of cases) {
+      const configPath = await writeConfig({ runtime: { model: "anthropic:claude-sonnet-4-6", ...(session === undefined ? {} : { session }) },
+        context: { identityPath: "./IDENTITY.md" } });
+      const loaded = (await loadAppCoreConfig({ cwd: dir, configPath, env: {} })).runtime.session;
+      // A stale environment override never changes the JSON-only rule.
+      const raw = await resolveConversationStatePurgeRoots(inputFor(configPath, { MONO_AGENT_PI_SESSIONS_ROOT: "./from-env" }));
+      const snapshot = await resolveConversationStatePurgeRoots(inputFor(configPath), { json: JSON.parse(await readFile(configPath, "utf8")) as Record<string, unknown> });
+      for (const roots of [raw, snapshot]) {
+        expect(roots.sessions, JSON.stringify(session)).toBe(loaded.root);
+        expect(roots.sessionsImplicit === true, JSON.stringify(session)).toBe(loaded.implicitRoot === true);
+      }
+    }
   });
 
   it("resolves runtime.session.root relative to cwd", async () => {
@@ -123,11 +158,58 @@ describe("resolveAppSessionsRoot", () => {
 });
 
 describe("purgeConversationState session accounting", () => {
-  it("is a no-op when sessions are in-memory (no root configured)", async () => {
+  it("is a no-op when sessions are in-memory (root opted out)", async () => {
+    const configPath = await writeConfig({ runtime: { model: "x:y", session: { root: false } } });
+    // An opted-out agent never claims the default location, even when it exists.
+    const unrelated = join(dir, ".mono-agent", "sessions", "notes.txt");
+    await mkdir(join(unrelated, ".."), { recursive: true });
+    await writeFile(unrelated, "fictional operator notes");
+    const result = (await purgeConversationState(inputFor(configPath))).sessions;
+    expect(result).toEqual({ removed: false, files: 0 });
+    expect(await readFile(unrelated, "utf8")).toBe("fictional operator notes");
+  });
+
+  it("is a no-op for the default root before the first startup and creates nothing there", async () => {
     const configPath = await writeConfig({ runtime: { model: "x:y" } });
     const result = (await purgeConversationState(inputFor(configPath))).sessions;
-    expect(result.removed).toBe(false);
-    expect(result.files).toBe(0);
+    expect(result).toEqual({ root: join(dir, ".mono-agent", "sessions"), removed: false, files: 0 });
+    await expect(lstat(join(dir, ".mono-agent", "sessions"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("purges a default root that holds a real session store", async () => {
+    const { JsonlSessionRepo } = await import("@mono-agent/turn/engine");
+    const configPath = await writeConfig({ runtime: { model: "x:y" } });
+    const root = join(dir, ".mono-agent", "sessions");
+    const repo = new JsonlSessionRepo({ sessionsRoot: root });
+    const session = await repo.create({ id: "fictional-default-store" });
+    await session.appendMessage({ role: "user", content: "Fictional request.", timestamp: 1 });
+    await session.sync(); await session.close(); await repo.close();
+    const result = (await purgeConversationState(inputFor(configPath))).sessions;
+    expect(result).toMatchObject({ root, removed: true, files: 1 });
+    await expect(stat(root)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each(["unrelated files", "symlinked root", "artifacts overlap"])("refuses to purge a default root with %s and deletes nothing", async (kind) => {
+    const configPath = await writeConfig({ runtime: { model: "x:y" },
+      ...(kind === "artifacts overlap" ? { artifacts: { dir: "./.mono-agent" } } : {}) });
+    const root = join(dir, ".mono-agent", "sessions");
+    const elsewhere = join(dir, "elsewhere");
+    await mkdir(elsewhere, { recursive: true });
+    await writeFile(join(elsewhere, "keep.jsonl"), "fictional evidence");
+    await mkdir(join(dir, ".mono-agent"), { recursive: true });
+    if (kind === "symlinked root") await symlink(elsewhere, root);
+    else {
+      await mkdir(root, { recursive: true });
+      await writeFile(join(root, "keep.jsonl"), "fictional evidence");
+    }
+    const history = join(dir, ".mono-agent", "history", "fixture.history.json");
+    await mkdir(join(history, ".."), { recursive: true });
+    await writeFile(history, "fictional history");
+    await expect(purgeConversationState(inputFor(configPath))).rejects.toThrow(
+      kind === "symlinked root" ? /real directory/u : kind === "artifacts overlap" ? /Default sessions root .* overlaps artifacts\.dir/u
+        : /Default sessions root .* not a Mono Agent session store/u);
+    expect(await readFile(join(kind === "symlinked root" ? elsewhere : root, "keep.jsonl"), "utf8")).toBe("fictional evidence");
+    expect(await readFile(history, "utf8")).toBe("fictional history");
   });
 
   it("removes the sessions store and counts the nested jsonl files", async () => {

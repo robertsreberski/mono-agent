@@ -5,7 +5,8 @@ import { launchdWorkerInfo } from "../../service/launchd/launchd-worker.js";
 import { refuseManagedRuntimeLaunch } from "../../service/managed-runtime/runtime-launch-refusal.js";
 import { ensureStartable } from "../../service/start-preflight.js";
 import { type PreflightResult } from "../../service/start-preflight.js";
-import { resolveAppSessionsRoot } from "../../composition/app-config.js";
+import { resolveAppArtifactDir, resolveAppSessionsRootSetting } from "../../composition/app-config.js";
+import { assertDefaultSessionsRootAdoptable } from "../../conversation-admin/sessions-root.js";
 import { WorkerActivityTracker } from "../../durable-state/worker-activity.js";
 import { publishWorkerActivity } from "../../durable-state/activity-snapshot.js";
 import { readLaunchdMaintenanceActivityStatus } from "../../service/launchd/launchd-maintenance-activity.js";
@@ -1022,8 +1023,13 @@ async function runForceRestart(
   deps: BackgroundDeps,
   environment: Record<string, string | undefined>,
 ): Promise<number> {
-  // Reject renamed raw config before stopping the current worker.
-  await resolveAppSessionsRoot({ env: environment, cwd: target.cwd, configPath: target.configPath });
+  // Reject renamed raw config, and an unrecognized default sessions root,
+  // before stopping the current worker.
+  const configInput = { env: environment, cwd: target.cwd, configPath: target.configPath };
+  const sessions = await resolveAppSessionsRootSetting(configInput);
+  if (sessions?.implicit === true) {
+    await assertDefaultSessionsRootAdoptable(sessions.root, [{ label: "artifacts.dir", path: await resolveAppArtifactDir(configInput) }]);
+  }
   return await forceRestartBackground(target, deps, async () => {
     const result = await purgeConversationState({ env: environment, cwd: target.cwd, configPath: target.configPath });
     process.stdout.write(formatConversationStatePurgeResult(result));
