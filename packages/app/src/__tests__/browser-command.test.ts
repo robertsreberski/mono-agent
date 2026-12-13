@@ -56,6 +56,47 @@ describe("npm native layout mapping", () => {
   });
 });
 
+describe("Settings and runtime agree on browser command spelling", () => {
+  const firstPresent = (raw: string, path: string | undefined) =>
+    settingsPathTrust().firstPresentLinkedExecutable(raw, path, (canonical) => npmBrowserSecondLink(canonical));
+  const resolves = async (command: string, PATH: string) =>
+    (await resolveBrowserCommand({ command, workspace: root, hostEnv: { PATH } }, signal).then((cli) => cli?.command, () => "refused"));
+
+  it("refuses parent segments that a symlinked parent would resolve elsewhere", async () => {
+    // `alias/..` names `sub` to the OS but normalizes to `root`.
+    await mkdir(join(root, "sub", "child"), { recursive: true, mode: 0o755 });
+    await symlink(join(root, "sub", "child"), join(root, "alias"));
+    await writeFile(join(root, "agent-browser"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const aliased = `${root}/alias/..`;
+    for (const [raw, PATH] of [[`${aliased}/agent-browser`, fallback], ["agent-browser", aliased],
+      ["agent-browser", `${root}/fallback/../fallback`]] as const) {
+      await expect(firstPresent(raw, PATH)).rejects.toThrow();
+      expect(await resolves(raw, PATH)).toBe("refused");
+    }
+    // Settings keeps vetting the whole PATH up front; runtime stops at the
+    // first present entry and would refuse the parent segment if it got there.
+    await expect(firstPresent("agent-browser", `${fallback}:${aliased}`)).rejects.toThrow();
+    expect(await resolves("agent-browser", `${fallback}:${aliased}`)).toBe(join(fallback, "agent-browser"));
+    expect(await resolves("agent-browser", `${join(root, "empty")}:${aliased}`)).toBe("refused");
+    // The same commands without parent segments remain valid in both.
+    expect(await firstPresent(join(root, "agent-browser"), aliased)).toContain(join(root, "agent-browser"));
+    expect(await resolves(join(root, "agent-browser"), aliased)).toBe(join(root, "agent-browser"));
+    expect(await firstPresent("agent-browser", root)).toContain(join(root, "agent-browser"));
+  });
+
+  it("caps the service PATH at 128 entries even when the first one matches", async () => {
+    const PATH = (count: number) => Array.from({ length: count }, () => fallback).join(":");
+    expect(await firstPresent("agent-browser", PATH(128))).toContain(join(fallback, "agent-browser"));
+    expect(await resolves("agent-browser", PATH(128))).toBe(join(fallback, "agent-browser"));
+    await expect(firstPresent("agent-browser", PATH(129))).rejects.toThrow();
+    expect(await resolves("agent-browser", PATH(129))).toBe("refused");
+    // An absolute command does not consult PATH at all.
+    expect(await firstPresent(join(fallback, "agent-browser"), PATH(129))).toContain(join(fallback, "agent-browser"));
+    expect(await resolves(join(fallback, "agent-browser"), PATH(129))).toBe(join(fallback, "agent-browser"));
+    expect(existsSync(marker)).toBe(false);
+  });
+});
+
 describe.skipIf(nativeBrowserTarget() === undefined)("global npm agent-browser on the service PATH", () => {
   let layout: NpmBrowserLayout;
   beforeEach(async () => { layout = await npmBrowserLayout(root); });

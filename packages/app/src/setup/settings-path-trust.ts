@@ -435,12 +435,16 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
    * keeps the ordinary path-search proof and is rechecked after selection.
    */
   async function firstPresentLinkedExecutable(raw: string, path: string | undefined, secondLink: ExpectedSecondLink) {
-    if (isAbsolute(raw)) return (await attestLinkedExecutable(resolve(raw), secondLink)).evidence;
-    if (!isBareName(raw) || !path || path.split(delimiter).some((entry) => !entry || !isAbsolute(entry))) return refuse();
+    // Refuse what runtime selection refuses, before any normalization: a
+    // literal `..` can name a different directory than its lexical
+    // resolution once a symlinked parent is involved.
+    const parent = (spelling: string) => spelling.split("/").includes("..");
+    if (isAbsolute(raw)) return parent(raw) ? refuse() : (await attestLinkedExecutable(resolve(raw), secondLink)).evidence;
+    const entries = path?.split(delimiter) ?? [];
+    if (!isBareName(raw) || !path || entries.length > 128 || entries.some((entry) => !entry || !isAbsolute(entry) || parent(entry))) return refuse();
     const searched: { candidate: Candidate; proof: string }[] = [];
     try {
-      for (const entry of path.split(delimiter)) {
-        if (searched.length >= 128) return refuse();
+      for (const entry of entries) {
         const candidate = { path: resolve(entry, raw), directory: resolve(entry) };
         searched.push({ candidate, proof: (await sample(candidate)).proof });
         const present = await stat(candidate.path).then(() => true, (error: unknown) => {

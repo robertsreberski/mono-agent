@@ -777,6 +777,26 @@ it("selects the browser command's first present PATH entry, never a later execut
   expect(await f.edit([render])).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
 });
 
+it("refuses browser command parent segments and a service PATH over 128 entries, as runtime selection does", async () => {
+  const root = trustedTestScratch("settings-browser-spelling-"); roots.push(root);
+  const bin = join(root, "bin");
+  await mkdir(join(root, "sub", "child"), { recursive: true, mode: 0o755 });
+  await symlink(join(root, "sub", "child"), join(root, "alias"));
+  await mkdir(bin, { mode: 0o755 });
+  await writeFile(join(root, "agent-browser"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await writeFile(join(bin, "agent-browser"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const render = { kind: "set", field: "tools.web.fetch.render", value: "auto" } as const;
+  const blocked = { kind: "blocked", issues: [{ code: "unsafe-path" }] };
+  const review = async (PATH: string, edits: readonly SettingsV2Edit[]) =>
+    (await fixture({ tools: { web: { fetch: { provider: "local" } } } }, { live: { PATH } })).edit(edits);
+  const pin = (value: string) => ({ kind: "set", field: "tools.web.fetch.browserCommand", value }) as const;
+  expect(await review(bin, [render, pin(`${root}/alias/../agent-browser`)])).toMatchObject(blocked);
+  expect(await review(`${root}/alias/..`, [render])).toMatchObject(blocked);
+  expect(await review(Array(129).fill(bin).join(delimiter), [render])).toMatchObject(blocked);
+  expect(await review(Array(128).fill(bin).join(delimiter), [render])).toMatchObject({ kind: "ready" });
+  expect(await review(Array(129).fill(bin).join(delimiter), [render, pin(join(root, "agent-browser"))])).toMatchObject({ kind: "ready" });
+});
+
 it("reports Win32 browser limitations without hiding or refusing unrelated web edits", async () => {
   const f = await fixture({}, { policy: { account: { platform: "win32" } } });
   const web = parseSettingsV2Snapshot(await f.service.v2.read("web"));
