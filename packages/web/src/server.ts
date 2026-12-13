@@ -55,6 +55,7 @@ import {
   type StartWebLiveInputInput,
   type StartWebTurnInput,
   type StartWebSubmissionInput,
+  type WebAgentEntryRequest,
   type WebEvent,
   type WebConsoleAppearance,
   type WebConsoleIdentity,
@@ -594,7 +595,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         .then((bootstrap) => res.status(200).json({
           ...bootstrap,
           console: consoleIdentity(),
-          browserExtension: { ids: extensionIds, agentCheckVersion: 1, composerSubmissionVersion: 1 },
+          browserExtension: { ids: extensionIds, agentCheckVersion: 1, composerSubmissionVersion: 1, agentEntryVersion: 1 },
         }))
         .catch(next);
     } catch (error) {
@@ -1592,14 +1593,15 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     try {
       if (!req.headers.origin) throw new WebConsoleError("origin_required", "An exact console Origin is required.", 403);
       exactRequestOrigin(req);
-      const { browserMode, computerUse, ...body } = requireRecord(req.body);
+      const { browserMode, computerUse, agentEntry, ...body } = requireRecord(req.body);
       if (req.originalUrl.includes("?") || (browserMode !== "off" && browserMode !== "shared" && browserMode !== "isolated")
         || (computerUse !== undefined && computerUse !== true)
         || Object.keys(body).some(key => !["submissionId", "text", "quote", "attachmentIds", "model", "effort", "context1M", "inheritRunSettings"].includes(key))) {
         throw invalidBody("A composer submission requires one explicit browser mode and at most computerUse: true.");
       }
-      const receipt = service.submit(pathParam(req.params.id), { ...parseSubmission(body), browserMode, ...(computerUse ? { computerUse } : {}) },
-        req.header("X-Mono-Browser-Instance"));
+      const entry = agentEntry === undefined ? undefined : parseAgentEntryRequest(agentEntry);
+      const receipt = service.submit(pathParam(req.params.id), { ...parseSubmission(body), browserMode, ...(computerUse ? { computerUse } : {}),
+        ...(entry === undefined ? {} : { agentEntry: entry }) }, req.header("X-Mono-Browser-Instance"));
       res.status(receipt.outcome === "rejected" ? 409 : 202).json(receipt);
     } catch (error) { next(error); }
   });
@@ -1654,6 +1656,21 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     void trackOperation(service.cancelTurn(threadId, origin), activeOperations)
       .then((thread) => res.status(202).json({ cancelled: true, thread }))
       .catch(next);
+  });
+
+  // The user's Stop for something the agent started in this exact turn.
+  app.post("/api/v1/threads/:id/agent-access/stop", (req, res, next) => {
+    try {
+      if (!req.headers.origin) throw new WebConsoleError("origin_required", "An exact console Origin is required.", 403);
+      exactRequestOrigin(req);
+      const body = requireRecord(req.body);
+      if (req.originalUrl.includes("?") || Object.keys(body).sort().join(",") !== "capability,turnId"
+        || typeof body.turnId !== "string" || body.turnId.length === 0 || body.turnId.length > 256
+        || (body.capability !== "browser" && body.capability !== "computer")) {
+        throw invalidBody("Stop requires turnId and capability (browser or computer).");
+      }
+      res.status(200).json(service.stopAgentAccess(pathParam(req.params.id), body.turnId, body.capability));
+    } catch (error) { next(error); }
   });
 
   app.get("/api/v1/threads/:id/ask", (req, res, next) => {
@@ -2437,8 +2454,20 @@ function parsePatchThread(value: unknown): PatchWebThreadInput {
   };
 }
 
+/** Exact: at least one capability, each `auto` or `off`. */
+function parseAgentEntryRequest(value: unknown): WebAgentEntryRequest {
+  const body = requireRecord(value);
+  const keys = Object.keys(body);
+  if (keys.length === 0 || keys.some(key => key !== "browser" && key !== "computer")
+    || keys.some(key => body[key] !== "auto" && body[key] !== "off")) {
+    throw invalidBody("agentEntry names browser and/or computer, each auto or off.");
+  }
+  return { ...(body.browser === undefined ? {} : { browser: body.browser as "auto" | "off" }),
+    ...(body.computer === undefined ? {} : { computer: body.computer as "auto" | "off" }) };
+}
+
 function rejectBrowserFields(body: Record<string, unknown>): void {
-  if (["browser", "browserMode", "browserIntent", "sharedBrowser", "dispatchId", "computerUse"].some(key => Object.hasOwn(body, key))) {
+  if (["browser", "browserMode", "browserIntent", "sharedBrowser", "dispatchId", "computerUse", "agentEntry"].some(key => Object.hasOwn(body, key))) {
     throw invalidBody("Browser mode and Use Computer require a composer submission.");
   }
 }

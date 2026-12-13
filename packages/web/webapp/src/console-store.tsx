@@ -1,5 +1,6 @@
 import { useSubmissionReview } from "./submission-review";
-import { browserMode, useBrowserChoice, type BrowserSend, type BrowserMode } from "./browser-choice";
+import { agentEntrySend, browserMode, useBrowserChoice, type BrowserSend, type BrowserMode } from "./browser-choice";
+import { agentAccessFor, noteAgentAccess } from "./agent-access";
 import { useComputerChoice } from "./computer-choice";
 import type { PatchWebConsoleAppearance } from "../../src/contracts.js";
 import { consoleHandoffTarget } from "./settings-navigation";
@@ -90,6 +91,7 @@ import { createUnreadMarker, unreadCountsBySource } from "./unread";
 import { API_VERSION, DEFAULT_UPLOAD_LIMITS } from "./types";
 import type {
   ActiveThreads,
+  AgentAccess,
   AgentSummary,
   Bootstrap,
   CatalogModel,
@@ -380,6 +382,12 @@ interface ConsoleStoreValue {
   readonly submissionReview: ReturnType<typeof useSubmissionReview>;
   readonly browserChoice: ReturnType<typeof useBrowserChoice>;
   readonly computerChoice: ReturnType<typeof useComputerChoice>;
+  /** Whether the console and the selected live agent support agent-started access. */
+  readonly agentEntrySupported: boolean;
+  /** What the agent itself started in this thread's running turn (newest known projection). */
+  readonly agentAccess: (thread: ThreadSummary | null | undefined) => AgentAccess | undefined;
+  /** Stop one capability the agent started in the selected thread's running turn. Resolves whether it stopped. */
+  readonly stopAgentAccess: (threadId: string, turnId: string, capability: "browser" | "computer") => Promise<boolean>;
   readonly captureAttachmentSubmission: (restored?: AttachmentSubmissionSnapshot) => AttachmentSubmissionSession;
   readonly sendSubmission: (
     input: StartTurnInput,
@@ -4184,6 +4192,10 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     }
   }, [flushDeltaPublishes, noteTranscriptWrite, publishDetail, repairMessage]);
 
+  // The newest agent-access projection per thread and turn is kept in
+  // `agent-access.ts` for every reader; a newer one re-renders them. Only an
+  // admitted snapshot is noted, so a removed conversation never comes back.
+  const [agentAccessTick, setAgentAccessTick] = useState(0);
   const applyThreadUpdate = useCallback((incoming: ThreadSummary, issuedAt: number, live = false) => {
     // A response can outlive the conversation it describes: the migration's
     // read, an optimistic rollback, any write already in flight when the
@@ -4194,6 +4206,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     // A LOCAL decision -- an optimistic edit, a rollback, the repair a refused
     // delete owes -- is being made now and quotes the current epoch.
     if (!admitThread(removedThreadsRef.current, incoming, issuedAt)) return;
+    if (noteAgentAccess(incoming)) setAgentAccessTick(value => value + 1);
     const nextThread = live ? compactionOrderRef.current.accept(incoming) : compactionOrderRef.current.overlay(incoming);
     const held = threadCacheRef.current.get(nextThread.id);
     const membershipChanged = held !== undefined && nextThread.revision >= held.thread.revision
@@ -5398,10 +5411,26 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     const browser = browserOnlyBirth(sourceId), computer = computerBirth(sourceId);
     return (created: ThreadSummary) => { browser(created); computer(created); };
   }, [browserOnlyBirth, computerBirth]);
-  /** Exactly what the next Send selects: the browser mode and Use Computer. */
-  const composerSend = useMemo<BrowserSend>(() => computerChoice.on
-    ? { ...browserChoice.send, computer: true, instance: selectedAgent?.browserIntentInstance }
-    : browserChoice.send, [browserChoice.send, computerChoice.on, selectedAgent?.browserIntentInstance]);
+  /** Whether the console and this live agent support agent-started access. */
+  const agentEntrySupported = bootstrap?.browserExtension?.agentEntryVersion === 1 && selectedAgent?.agentEntry?.version === 1
+    && typeof selectedAgent.browserIntentInstance === "string" && selectedAgent.status === "online";
+  /**
+   * Exactly what the next Send selects: the browser mode and Use Computer, and
+   * for each capability left unselected whether the agent may start it itself
+   * (`auto`, the neutral default) or the user turned it off (`off`).
+   */
+  const composerSend = useMemo<BrowserSend>(() => {
+    const base: BrowserSend = computerChoice.on
+      ? { ...browserChoice.send, computer: true, instance: selectedAgent?.browserIntentInstance }
+      : browserChoice.send;
+    if (!agentEntrySupported) return base;
+    const entry = agentEntrySend(
+      browserChoice.mode === "off" && !browserChoice.pendingPanel ? (browserChoice.neutral ? "auto" : "off") : undefined,
+      !computerChoice.on && selectedAgent?.computerUse?.configured === true ? (computerChoice.state === "off" ? "off" : "auto") : undefined,
+    );
+    return entry === undefined ? base : { ...base, instance: selectedAgent?.browserIntentInstance, agentEntry: entry };
+  }, [agentEntrySupported, browserChoice.mode, browserChoice.neutral, browserChoice.pendingPanel, browserChoice.send, computerChoice.on,
+    computerChoice.state, selectedAgent?.browserIntentInstance, selectedAgent?.computerUse?.configured]);
   const browserTargets = useRef(agents);
   browserTargets.current = agents;
   const selectedCronOverview = cronOverviewSourceId === selectedAgentId
@@ -7412,9 +7441,18 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       const threadId = thread.id;
       onThreadResolved?.(threadId);
       const positive = browser.mode !== "off" || browser.computer === true;
+      // Neutral access is never a reason to refuse a send: a changed agent drops it.
+      if (browser.agentEntry) {
+        const agent = browserTargets.current.find(item => item.sourceId === thread.sourceId);
+        if (!browser.instance || agent?.status !== "online" || agent.browserIntentInstance !== browser.instance || agent.agentEntry?.version !== 1) {
+          const { agentEntry: _dropped, ...rest } = browser;
+          browser = positive ? rest : { mode: rest.mode };
+        }
+      }
       const payload = JSON.stringify({
         ...(browser.mode === "off" ? {} : { browserMode: browser.mode }),
         ...(browser.computer ? { computerUse: true } : {}),
+        ...(browser.agentEntry ? { agentEntry: browser.agentEntry } : {}),
         text: input.text ?? null,
         quote: input.quote ?? null,
         attachmentIds: input.attachmentIds ?? [],
@@ -7450,7 +7488,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
           }
           onDispatch?.();
           dispatched = true;
-          receipt = !positive ? await api.submit(threadId, submissionId, input)
+          receipt = !positive && !browser.agentEntry ? await api.submit(threadId, submissionId, input)
             : await api.submit(threadId, submissionId, input, browser);
         } catch (error) {
           if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !(error.status === 409 && (!error.code || error.code === "active_attachments_unsupported"))) {
@@ -7495,9 +7533,12 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     if (!sourceId) throw new Error("Select an agent before sending.");
     const mode = restored ? browserMode(restored.browserMode) : browserChoice.mode;
     const computer = restored ? restored.computerUse === true : computerChoice.on;
+    // Recorded sends never carry agent-started access: their recovery after a
+    // reload must keep the same submission identity, and a replay grants nothing.
+    const { agentEntry: _neutral, ...withoutEntry } = composerSend;
     const browser: BrowserSend = restored
       ? { mode, ...(computer ? { computer: true as const } : {}), instance: browserTargets.current.find(agent => agent.sourceId === sourceId)?.browserIntentInstance }
-      : composerSend;
+      : withoutEntry.mode === "off" && !withoutEntry.computer ? { mode: "off" } : withoutEntry;
     const generation = operatorSelectionRef.current;
     const visibilityGeneration = voiceVisibilityRef.current.generation;
     if (restored && !restored.threadId && selectedAgentRef.current !== sourceId) throw new Error("Select the recording’s agent before retrying.");
@@ -7548,6 +7589,21 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     };
   }, [browserChoice, computerChoice.on, composerSend, context1M, createThread, effectiveEffort, effectiveModel, requireResolvedSelection, selectedThread, sendSubmission]);
 
+  const agentAccess = useCallback((thread: ThreadSummary | null | undefined) => {
+    void agentAccessTick; // A new projection re-renders readers.
+    return agentAccessFor(thread);
+  }, [agentAccessTick]);
+  const stopAgentAccess = useCallback(async (threadId: string, turnId: string, capability: "browser" | "computer") => {
+    // Only the server's answer changes what is shown; a failed request claims
+    // nothing. The answer is admitted under the epoch the request went out
+    // in, so a conversation removed meanwhile is never brought back, and its
+    // projection only counts for its own turn (newest revision wins).
+    const issuedAt = removedThreadsRef.current.epoch();
+    const result = await api.stopAgentAccess(threadId, turnId, capability);
+    if (result.thread.id === threadId) applyThreadUpdate(result.thread, issuedAt, true);
+    return result.stopped;
+  }, [applyThreadUpdate]);
+
   const saveConsoleAppearance = useCallback(async (input: PatchWebConsoleAppearance) => {
     const identity = await boundedRequest((signal) => api.saveConsoleAppearance(input, signal), THREAD_READ_TIMEOUT_MS);
     setBootstrap((current) => current === null ? current : { ...current, console: identity });
@@ -7563,6 +7619,9 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       selectionGeneration: operatorSelectionGeneration,
       browserChoice,
       computerChoice,
+      agentEntrySupported,
+      agentAccess,
+      stopAgentAccess,
       submissionReview,
       captureAttachmentSubmission,
       agents,
@@ -7757,6 +7816,9 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       operatorSelectionGeneration,
       browserChoice,
       computerChoice,
+      agentEntrySupported,
+      agentAccess,
+      stopAgentAccess,
       submissionReview,
       captureAttachmentSubmission,
       conversationVisible,

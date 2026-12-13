@@ -177,6 +177,11 @@ reject a `computerUse` field with 400 rather than ignoring it. An agent's
 optional `computerUse: { configured }` reports only whether the live agent
 accepts the selection and has `tools.computerUse` configured, not driver
 installation, OS permission or readiness; treat it as absent on older servers.
+The same routes reject `agentEntry`; only browser composer submissions can let
+the agent start the isolated browser or desktop control itself. Threads may
+carry an additive, live-only `agentAccess: { turnId, revision, browser?,
+computer? }` projection of what the agent started in the running turn; ignore
+it or show it read-only, and prefer the higher `revision` for the same turn.
 
 ## One SSE stream
 

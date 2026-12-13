@@ -1,4 +1,5 @@
 import { BrowserDispatch, browserRevoked, browserUnavailable, computerUnavailable, dispatchUnavailable, type BrowserFence } from "./browser-admission.js";
+import { AgentEntry, agentEntryRefused, type AgentEntryCapability, type AgentEntryFence } from "./agent-entry.js";
 import type { BrowserRelay, BrowserTurnScope } from "./browser-relay/relay.js";
 import type { WebCompactionPreview } from "./contracts.js";
 import { SETTINGS_V2_FIELDS, type SettingsV2Group, type SettingsV2PreviewInput } from "@mono-agent/channel-operator/client";
@@ -472,6 +473,8 @@ export interface CreateWebServiceOptions extends WebStatePathOptions, DiscoverOp
 
 interface ActiveTurn {
   readonly browser?: BrowserDispatch;
+  /** Agent-started access the console may confirm for this turn. */
+  readonly entry?: AgentEntry;
   readonly turnId: string;
   readonly controller: AbortController;
   readonly client: OperatorClient;
@@ -957,7 +960,8 @@ export class WebService {
         && connection.pid !== undefined && agent.generation === connection.processGeneration
         && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
         ? { browserIntentInstance: connection.info.browserIntent.instance,
-          ...(connection.info.computerUse === undefined ? {} : { computerUse: { configured: connection.info.computerUse.configured } }) } : {}),
+          ...(connection.info.computerUse === undefined ? {} : { computerUse: { configured: connection.info.computerUse.configured } }),
+          ...(connection.info.agentEntry?.version === 1 ? { agentEntry: { version: 1 as const } } : {}) } : {}),
       ...(agent.status === "online" && connection?.info.browserReadiness?.sourceId === agent.sourceId
         && connection.pid !== undefined && agent.generation === connection.processGeneration
         && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
@@ -995,6 +999,7 @@ export class WebService {
       projected.browserCheckInstance ?? "",
       projected.browserIntentInstance ?? "",
       JSON.stringify(projected.computerUse ?? null),
+      JSON.stringify(projected.agentEntry ?? null),
       projected.supportsCapabilitySetup === true ? "capabilitySetup" : "",
       projected.supportsCredentialSetup === true ? "credentialSetup" : "",
       projected.supportsCapabilityActions === true ? "capabilityActions" : "",
@@ -1045,6 +1050,10 @@ export class WebService {
   // User message ids survive queue promotion. Loss of this map is a visible
   // failure for positive rows, never permission to replay on a fresh endpoint.
   private readonly queuedBrowsers = new Map<string, BrowserFence>();
+  // Neutral eligibility of queued owner messages, in this process only. A
+  // lost or stale one runs the message unarmed; it is never persisted.
+  private readonly queuedEntries = new Map<string, AgentEntryFence>();
+  private agentAccessRevision = 0;
   private readonly agentLogoTurns = new Set<string>();
 
   assertConsoleToolTurn(scope: ConsoleToolScope): void {
@@ -1084,14 +1093,70 @@ export class WebService {
         : relay.extensionSeen));
   }
 
+  /** The same live agent, process, instance and ordinary conversation; no Chrome terms. */
+  private currentEntryFence(fence: AgentEntryFence): boolean {
+    const { sourceId, threadId, generation, instance } = fence;
+    const connection = this.connections.get(sourceId);
+    const agent = this.store.getAgent(sourceId);
+    const thread = this.store.getThread(threadId);
+    return !this.stopped && thread?.id === threadId && thread.sourceId === sourceId
+      && thread.canSend && thread.archivedAt === null && !thread.trigger && agent?.status === "online"
+      && connection?.generation === generation && connection.processGeneration === agent.generation
+      && connection.pid !== undefined && connection.pid === connection.info.pid && connection.startedAt === connection.info.startedAt
+      && connection.info.browserIntent?.sourceId === sourceId && connection.info.browserIntent.instance === instance
+      && connection.info.agentEntry?.version === 1 && !this.store.activeRestartOperation(sourceId);
+  }
+
+  /** Whether this capability may start or continue now. The isolated browser has the manual isolated prerequisite. */
+  private entryCapabilityLive(fence: AgentEntryFence, capability: AgentEntryCapability): boolean {
+    if (!this.currentEntryFence(fence)) return false;
+    return capability === "computer"
+      ? fence.computer === true && this.connections.get(fence.sourceId)?.info.computerUse?.configured === true
+      : fence.browser === true && this.browserRelay?.extensionSeen === true;
+  }
+
   /** A change invalidates pending acceptance too, even if an endpoint later returns. */
   revalidateBrowserTurns(): void {
     for (const [messageId, fence] of this.queuedBrowsers) {
       if (!this.currentBrowserFence(fence)) this.queuedBrowsers.delete(messageId);
     }
-    for (const { browser } of this.activeTurns.values()) {
-      if (browser && !this.currentBrowserFence(browser.fence)) browser.invalidate();
+    for (const [messageId, fence] of this.queuedEntries) {
+      if (!this.currentEntryFence(fence)) this.queuedEntries.delete(messageId);
     }
+    for (const { browser, entry } of this.activeTurns.values()) {
+      if (browser && !this.currentBrowserFence(browser.fence)) browser.invalidate();
+      // Loss ends agent-started access for the turn; the turn itself continues.
+      if (entry && !entry.closed && !this.currentEntryFence(entry.fence)) entry.invalidate();
+    }
+  }
+
+  /** Ingress only. The entry checks the exact scope, step and capability. */
+  agentEntryRequest(body: Record<string, unknown>): Record<string, unknown> {
+    const { sourceId, threadId, turnId } = body;
+    if (typeof sourceId !== "string" || typeof threadId !== "string" || typeof turnId !== "string") throw agentEntryRefused();
+    const active = this.activeTurns.get(threadId);
+    const entry = active?.entry;
+    if (!entry || entry.closed || active.turnId !== turnId || active.controller.signal.aborted || entry.fence.sourceId !== sourceId
+      || !this.currentEntryFence(entry.fence) || !this.store.isOwnerConsoleTurn(threadId, turnId, entry.userMessageId)) throw agentEntryRefused();
+    this.assertConsoleToolTurn({ sourceId, threadId, turnId });
+    return entry.confirm(body, capability => this.entryCapabilityLive(entry.fence, capability));
+  }
+
+  /**
+   * The user's Stop for one capability the agent started in this exact turn.
+   * Later actions are refused; an action already running is not interrupted.
+   */
+  stopAgentAccess(threadId: string, turnId: string, capability: AgentEntryCapability): { readonly stopped: boolean; readonly thread: WebThread } {
+    const thread = this.store.getThread(threadId);
+    if (thread === undefined) throw new WebConsoleError("thread_not_found", "Conversation not found.", 404);
+    const active = this.activeTurns.get(thread.id);
+    const stopped = active?.turnId === turnId && active.entry !== undefined && active.entry.stop(capability);
+    const current = this.store.getThread(thread.id) ?? thread;
+    return { stopped, thread: this.projectThread(current) };
+  }
+
+  private emitAgentAccess(threadId: string): void {
+    if (!this.stopped) this.emitStoredThread(threadId, ["thread.changed", "threads.changed"]);
   }
 
   /** Ingress only. Dispatch.check verifies the exact one-shot scope and step. */
@@ -3045,6 +3110,10 @@ export class WebService {
     const mode = "browserMode" in input ? input.browserMode : "off";
     if (mode !== "off" && mode !== "shared" && mode !== "isolated") throw new WebConsoleError("invalid_browser_mode", "Unknown browser mode.", 400);
     const computer = "computerUse" in input && input.computerUse === true;
+    const requestedEntry = "agentEntry" in input ? input.agentEntry : undefined;
+    if (requestedEntry !== undefined && ((requestedEntry.browser !== undefined && mode !== "off") || (requestedEntry.computer !== undefined && computer))) {
+      throw new WebConsoleError("invalid_body", "A capability is either selected or left to the agent, not both.", 400);
+    }
     const requestedThread = threadId;
     if (this.stopped) throw new WebConsoleError("web_service_stopping", "The web service is stopping.", 409);
     const thread = this.store.getThread(threadId);
@@ -3060,6 +3129,11 @@ export class WebService {
       text,
       ...(mode === "off" ? {} : { browserMode: mode }),
       ...(computer ? { computerUse: true } : {}),
+      // Canonical bits; absent keeps older submission hashes unchanged.
+      ...(requestedEntry === undefined ? {} : { agentEntry: {
+        ...(requestedEntry.browser === undefined ? {} : { browser: requestedEntry.browser }),
+        ...(requestedEntry.computer === undefined ? {} : { computer: requestedEntry.computer }),
+      } }),
       quote: input.quote ?? null,
       attachmentIds,
       model: input.model ?? null,
@@ -3091,6 +3165,15 @@ export class WebService {
         instance, generation: connection.generation, ...(mode === "shared" && chrome !== undefined ? { chrome } : {}) };
       if (!this.currentBrowserFence(fence)) throw unavailable();
     }
+    // Neutral choices the agent may act on itself. Ineligible means unarmed,
+    // never a refused send.
+    let entryFence: AgentEntryFence | undefined;
+    if (requestedEntry !== undefined && requestedThread === threadId && instance) {
+      const candidate: AgentEntryFence = { threadId, sourceId: thread.sourceId, instance, generation: connection.generation,
+        ...(requestedEntry.browser === "auto" && this.browserRelay?.extensionSeen === true ? { browser: true as const } : {}),
+        ...(requestedEntry.computer === "auto" && connection.info.computerUse?.configured === true ? { computer: true as const } : {}) };
+      if ((candidate.browser || candidate.computer) && this.currentEntryFence(candidate)) entryFence = candidate;
+    }
     let started: BeginStoredTurnResult | undefined;
     let reserved: ReturnType<WebStore["reserveLiveInput"]> | undefined;
     const activeTurnId = this.store.activeTurn(threadId)?.id;
@@ -3106,7 +3189,7 @@ export class WebService {
         }
         if (activeTurnId !== undefined) {
           reserved = this.store.reserveLiveInput(threadId, text, input.quote, quotedText, fence?.mode, fence?.computer);
-          if (fence || activeTarget?.browser || !connection.info.supportsLiveInputTargeting || !ownsActiveTarget) {
+          if (fence || activeTarget?.browser || activeTarget?.entry?.started || !connection.info.supportsLiveInputTargeting || !ownsActiveTarget) {
             const reason = connection.info.supportsLiveInputTargeting
               ? "closed_before_dispatch"
               : "unsupported_targeting";
@@ -3152,14 +3235,23 @@ export class WebService {
       },
     });
 
+    // An explicit Off sent meanwhile refuses what the running turn has not started.
+    if (claimed.created && requestedEntry !== undefined && activeTarget?.entry) {
+      if (requestedEntry.browser === "off") activeTarget.entry.deny("browser");
+      if (requestedEntry.computer === "off") activeTarget.entry.deny("computer");
+    }
     if (claimed.created && started !== undefined) {
-      this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, quotedText, undefined, false, undefined, fence).completion);
+      this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, quotedText, undefined, false, undefined, fence, entryFence).completion);
       this.emit("message.changed", threadId, { messageId: started.userMessageId, updatedAt: started.thread.updatedAt });
       this.emit("turn.changed", threadId, { turn: started.thread.runState });
       this.emitThread("threads.changed", { thread: started.thread });
       this.refreshMemberProject(started.thread);
     } else if (claimed.created && reserved !== undefined) {
       if (fence) this.queuedBrowsers.set(reserved.message.id, fence);
+      // Its own neutral eligibility, kept in memory until the message is
+      // steered (then dropped), promoted to its own turn, cancelled or stale.
+      // A steer that races an activation and queues keeps it; nothing is upgraded.
+      if (entryFence) this.queuedEntries.set(reserved.message.id, entryFence);
       this.emit("message.changed", threadId, { messageId: reserved.message.id, updatedAt: reserved.message.updatedAt });
       this.emitThread("threads.changed", { thread: reserved.thread });
       if (claimed.submission.reason !== undefined || activeTarget === undefined) {
@@ -3207,7 +3299,7 @@ export class WebService {
     this.emit("message.changed", threadId, { messageId: reserved.message.id, updatedAt: reserved.message.updatedAt });
     this.emitThread("threads.changed", { thread: reserved.thread });
 
-    if (!reserved.offered || active === undefined || active.browser || connection === undefined || !connection.info.supportsLiveInput) {
+    if (!reserved.offered || active === undefined || active.browser || active.entry?.started || connection === undefined || !connection.info.supportsLiveInput) {
       const queued = reserved.offered ? this.store.queueLiveInput(reserved.input.id) ?? reserved.message : reserved.message;
       this.emit("message.changed", threadId, { messageId: queued.id, updatedAt: queued.updatedAt });
       void this.drainQueuedLiveInputs(threadId);
@@ -3252,6 +3344,7 @@ export class WebService {
     this.consoleToolTurns.delete(stored.id);
     this.agentLogoTurns.delete(stored.id);
     active?.browser?.close();
+    active?.entry?.close();
     this.store.recordCancelOrigin(stored.id, origin);
     this.retireTurnAsk(threadId, stored.id, true);
     const reason = createChannelUserCancelReason("Web");
@@ -3260,6 +3353,7 @@ export class WebService {
     const cancelledInputs = this.store.cancelLiveInputs(threadId);
     for (const message of cancelledInputs) {
       this.queuedBrowsers.delete(message.id);
+      this.queuedEntries.delete(message.id);
       this.emit("message.changed", threadId, { messageId: message.id, updatedAt: message.updatedAt });
     }
     for (const [, input] of liveInputs) {
@@ -3455,6 +3549,7 @@ export class WebService {
     hostWakeAttempt?: string,
     onRefusedBeforeDispatch?: () => void,
     browser?: BrowserDispatch,
+    entry?: AgentEntry,
   ): Promise<void> {
     const coalescer = new StreamFrameCoalescer(
       async (frames) => {
@@ -3522,6 +3617,12 @@ export class WebService {
         }
       }
       if (browser) this.browserDispatch({ sourceId: started.thread.sourceId, threadId: started.thread.id, turnId: started.turnId });
+      // Eligibility can lapse while attachments load: the turn then runs unarmed.
+      const armed = entry !== undefined && !entry.closed && hostWakeDeliveryKey === undefined && !scheduledWake
+        && ownerText !== undefined && "userMessageId" in started && started.thread.trigger === undefined
+        && this.activeTurns.get(started.thread.id)?.entry === entry && this.clientConnectionGeneration.get(client) === entry.fence.generation
+        && this.currentEntryFence(entry.fence);
+      if (entry && !armed) entry.close();
       const interruptionContext = this.store.markTurnDispatchStarted(started.turnId, this.clientProcessGeneration.get(client),
         !scheduledWake && hostWakeDeliveryKey === undefined && "userMessageId" in started);
       if (interruptionContext) operatorText += `\n\n${interruptionContext}`;
@@ -3529,6 +3630,7 @@ export class WebService {
       try {
         const operation = client.turn({
         ...(browser ? { browserIntent: browser.send() } : {}),
+        ...(armed ? { agentEntry: entry.send() } : {}),
         conversationId: started.conversationId,
         text: operatorText,
         attachments,
@@ -3549,6 +3651,8 @@ export class WebService {
             // A hint, never authorization. The private owner checks the dispatch separately.
             ...(browser?.fence.mode ? { sharedBrowser: { schema: 2, mode: browser.fence.mode } } : {}),
             ...(browser?.fence.computer ? { computerUse: { schema: 1 } } : {}),
+            // A hint, never authorization. Matches the envelope's bits exactly.
+            ...(armed ? { agentEntry: entry.hint() } : {}),
             ...(!scheduledWake && hostWakeDeliveryKey === undefined && this.store.canApplyAgentTitle(started.thread.id)
               ? { conversationTitle: { schema: 1, writable: true } }
               : {}),
@@ -3648,6 +3752,7 @@ export class WebService {
       this.consoleToolTurns.delete(started.turnId);
       this.agentLogoTurns.delete(started.turnId);
       browser?.close();
+      entry?.close();
       // The terminal summary above already removes the projection (by run id
       // and status). Drop the timer and any in-flight discovery here as well.
       this.retireTurnAsk(started.thread.id, started.turnId, false);
@@ -3693,6 +3798,7 @@ export class WebService {
     scheduledWake = false,
     hostWakeAttempt?: string,
     fence?: BrowserFence,
+    entryFence?: AgentEntryFence,
   ): { readonly completion: Promise<void>; readonly admitted: Promise<boolean>; readonly refusedBeforeDispatch: () => boolean } {
     const rawOwnerText = operatorText;
     operatorText = withProjectContext(operatorText, this.projectContextForThread(started.thread.id), this.store.conversationMarkersForTurn(started.turnId));
@@ -3701,6 +3807,9 @@ export class WebService {
     const controller = new AbortController();
     const browser = fence ? new BrowserDispatch(fence, started.turnId,
       "userMessageId" in started ? started.userMessageId : "", controller, this.browserRelay) : undefined;
+    const entry = entryFence && entryFence.threadId === threadId && "userMessageId" in started && hostWakeDeliveryKey === undefined && !scheduledWake
+      ? new AgentEntry(entryFence, started.turnId, started.userMessageId, () => { this.emitAgentAccess(threadId); }, () => ++this.agentAccessRevision)
+      : undefined;
     let resolveAdmitted!: (admitted: boolean) => void;
     const admitted = new Promise<boolean>((resolve) => { resolveAdmitted = resolve; });
     let refusedBeforeDispatch = false;
@@ -3716,6 +3825,7 @@ export class WebService {
       hostWakeAttempt,
       () => { refusedBeforeDispatch = true; },
       browser,
+      entry,
     ).finally(() => {
       // Inert once admission already resolved; the turn settled without the
       // operator ever returning a stream when it did not.
@@ -3748,6 +3858,7 @@ export class WebService {
     });
     this.activeTurns.set(threadId, {
       ...(browser ? { browser } : {}),
+      ...(entry ? { entry } : {}),
       turnId: started.turnId,
       controller,
       client,
@@ -3785,7 +3896,8 @@ export class WebService {
   private async dispatchTargetedSubmission(submission: StoredWebSubmission, active: ActiveTurn): Promise<void> {
     if (submission.inputId === undefined || submission.messageId === undefined || submission.turnId === undefined) return;
     await active.admitted;
-    if (active.browser || this.activeTurns.get(submission.threadId) !== active
+    // Started access closes steering for the rest of the turn, also when it started meanwhile.
+    if (active.browser || active.entry?.started || this.activeTurns.get(submission.threadId) !== active
       || this.store.activeTurn(submission.threadId)?.id !== submission.turnId) {
       const queued = this.store.queueLiveInput(submission.inputId, "closed_before_dispatch");
       if (queued !== undefined) {
@@ -3840,6 +3952,7 @@ export class WebService {
   ): Promise<void> {
     let queued = false;
     let changedMessage: ReturnType<WebStore["markLiveInputApplied"]>;
+    const messageId = this.store.storedLiveInput(id)?.messageId;
     try {
       // The stored text stays unprefixed; the prefix is resolved anew here, at
       // dispatch, so a context edited while the input waited still applies.
@@ -3879,6 +3992,8 @@ export class WebService {
       });
     }
     if (changedMessage !== undefined) this.emitStoredThread(threadId, ["threads.changed"]);
+    // Steered, discarded or uncertain: never its own turn, so no eligibility kept.
+    if (!queued && messageId !== undefined) this.queuedEntries.delete(messageId);
     if (queued && !this.stopped) await this.drainQueuedLiveInputs(threadId);
   }
 
@@ -3899,6 +4014,10 @@ export class WebService {
         if (started === undefined) return;
         const fence = this.queuedBrowsers.get(started.userMessageId);
         this.queuedBrowsers.delete(started.userMessageId);
+        const queuedEntry = this.queuedEntries.get(started.userMessageId);
+        this.queuedEntries.delete(started.userMessageId);
+        // Neutral only: a stale eligibility runs the message without it.
+        const entryFence = queuedEntry && queuedEntry.threadId === threadId && this.currentEntryFence(queuedEntry) ? queuedEntry : undefined;
         // The durable column records what was chosen; only this process's
         // fence can still dispatch it. A lost or stale fence refuses visibly.
         if (started.browserMode !== fence?.mode || (started.computerUse === true) !== (fence?.computer === true)
@@ -3916,7 +4035,7 @@ export class WebService {
           this.failTurnBeforeDispatch(threadId, started.turnId, operatorText.length);
           continue;
         }
-        this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, started.text, undefined, false, undefined, fence).completion);
+        this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, started.text, undefined, false, undefined, fence, entryFence).completion);
         // BOTH rows. `promoteNextQueuedLiveInput` rewrites the queued operator
         // message (its live-input status becomes "applied") as well as opening
         // the assistant row, and a console that heard only about the second was
@@ -5182,11 +5301,15 @@ export class WebService {
     const needsInput = thread.runState.status === "running" && waiting !== undefined
       && thread.runState.id === waiting.turnId
       && (waiting.expiresAt === null || waiting.expiresAt > this.currentDate().getTime());
-    if (compaction === undefined && !needsInput) return thread;
+    const active = this.activeTurns.get(thread.id);
+    const access = thread.runState.status === "running" && active?.entry !== undefined && active.turnId === thread.runState.id
+      ? active.entry.projection() : undefined;
+    if (compaction === undefined && !needsInput && access === undefined) return thread;
     return {
       ...thread,
       ...(compaction === undefined ? {} : { compaction: { status: "running", trigger: "manual", ...compaction } }),
       ...(needsInput ? { awaitingInput: true } : {}),
+      ...(access === undefined ? {} : { agentAccess: access }),
     };
   }
 

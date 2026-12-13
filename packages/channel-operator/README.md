@@ -184,6 +184,17 @@ not advertise the capability.
   The ordinary route rejects `computerUse` hints. Ordinary web-client turns are
   marked at ingress through the operator's optional `runWeb` so later metadata
   loss cannot make them look like a non-web client.
+- Agent-started access rides the same route. An operator that implements
+  `arm` advertises `capabilities.agentEntry: { version: 1 }` (loopback only).
+  The body then carries `agentEntry: { version: 1, sourceId, instance,
+  entryId, browser?: "isolated", computer?: true }` (a distinct one-use 32-byte
+  ID, outside metadata) and the exact hint `metadata.web.agentEntry: { schema:
+  1, browser?, computer? }`, alone or next to a `browserIntent` for the other
+  capability. A malformed, overlapping or mismatched half refuses the whole
+  request before dispatch; a valid manual half is never dropped. `arm` wraps
+  no guard of its own (the manual guard or `runWeb` marker stays outer).
+  Steering stays open until the app reports that access started, then queues
+  until the request settles. Exported type: `AgentEntryScope`.
 - `POST {basePath}/v1/restart` accepts exactly `{}` without an operator key. The CLI host
   rechecks supervisor ownership, this PID, loaded worker identity and on-failure
   relaunch policy; unverifiable workers refuse with `409` and a short reason.
@@ -492,6 +503,7 @@ AGENT_SETTINGS_MAX_FALLBACKS
 AGENT_SETTINGS_REQUEST_BYTES
 AGENT_SETTINGS_RESPONSE_BYTES
 AGENT_SETTINGS_SAVE_AND_RESTART_CLAIM
+AgentEntryScope
 AgentSettingsAvailability
 AgentSettingsChange
 AgentSettingsEdit
@@ -739,6 +751,7 @@ AGENT_SETTINGS_MAX_FALLBACKS
 AGENT_SETTINGS_REQUEST_BYTES
 AGENT_SETTINGS_RESPONSE_BYTES
 AGENT_SETTINGS_SAVE_AND_RESTART_CLAIM
+AgentEntryScope
 AgentSettingsAvailability
 AgentSettingsChange
 AgentSettingsEdit

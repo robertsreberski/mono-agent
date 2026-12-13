@@ -38,6 +38,34 @@ describe("published console API v1", () => {
     expect(validate("ApiStartSubmission", off)).toBe(true);
   });
 
+  it("keeps agent-started access additive, composer-only and exact", () => {
+    const entry = byName("composer-agent-entry").value;
+    const { agentEntry: _entry, ...old } = entry;
+    expect(validate("ApiComposerSubmission", old)).toBe(true);
+    expect(validate("ApiComposerSubmission", { ...entry, agentEntry: { browser: "yes" } })).toBe(false);
+    expect(validate("ApiComposerSubmission", { ...entry, agentEntry: { browser: "shared" } })).toBe(false);
+    expect(validate("ApiComposerSubmission", { ...entry, agentEntry: { computer: "auto", grant: true } })).toBe(false);
+    expect(validate("ApiComposerSubmission", { ...entry, agentEntry: true })).toBe(false);
+    expect(validate("ApiStartSubmission", entry)).toBe(false);
+    expect(validate("ApiLiveInput", { text: "Steer.", agentEntry: { computer: "auto" } })).toBe(false);
+    const stop = byName("agent-access-stop").value;
+    expect(validate("ApiAgentAccessStop", { ...stop, capability: "chrome" })).toBe(false);
+    expect(validate("ApiAgentAccessStop", { turnId: stop.turnId })).toBe(false);
+    expect(validate("ApiAgentAccessStop", { ...stop, all: true })).toBe(false);
+    const { thread } = byName("agent-access-thread").value;
+    expect(validate("ApiThread", { thread: { ...thread, agentAccess: { ...thread.agentAccess, revision: "7" } } })).toBe(false);
+    expect(validate("ApiThread", { thread: { ...thread, agentAccess: { ...thread.agentAccess, computer: { state: "active", origin: "user" } } } })).toBe(false);
+    expect(validate("ApiThread", { thread: { ...thread, agentAccess: { ...thread.agentAccess, browser: { state: "stopped", origin: "agent" } } } })).toBe(false);
+    const { agentAccess: _access, ...plain } = thread;
+    expect(validate("ApiThread", { thread: plain })).toBe(true);
+    const { agent } = byName("agent-entry-agent").value;
+    expect(validate("ApiAgent", { agent: { ...agent, agentEntry: { version: 2 } } })).toBe(false);
+    const { agentEntry: _agentEntry, ...older } = agent;
+    expect(validate("ApiAgent", { agent: older })).toBe(true);
+    const stopRoute = manifest.routes.find((route) => route.path === "/api/v1/threads/:id/agent-access/stop");
+    expect(stopRoute).toMatchObject({ method: "POST", originPolicy: "exact", requiresOriginHeader: true, successStatus: [200] });
+  });
+
   it("covers every message role, rendered part kind and SSE event name", () => {
     const messages = byName("message-page").value.messages;
     expect(new Set(messages.map((message) => message.role))).toEqual(new Set(["user", "assistant", "system"]));

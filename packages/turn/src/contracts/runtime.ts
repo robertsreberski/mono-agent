@@ -58,6 +58,13 @@ export type RuntimeRunOptions = {
     builtinComputerUse?: boolean;
   };
   /**
+   * Host-only binding (from `createLazyMcpBinding`) that lets the built-in
+   * computer-use server start on first use, after the host authorizes it.
+   * Honoured only with `toolExposure.builtinComputerUse` and no eager
+   * `computer-use` server; any other value is ignored and never connects.
+   */
+  lazyBuiltinComputerUse?: unknown;
+  /**
    * Current non-authorizing host facts.
    */
   hostCapabilities?: Record<string, {

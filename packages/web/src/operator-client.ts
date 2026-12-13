@@ -1,4 +1,5 @@
 import type { BrowserIntent } from "./browser-admission.js";
+import type { AgentEntryIntent } from "./agent-entry.js";
 import { parseBrowserReadiness } from "@mono-agent/channel-operator/client";
 import { randomUUID } from "node:crypto";
 import { parseSettingsV2Groups, parseSettingsV2Preview, parseSettingsV2RestartResult, parseSettingsV2Saved, parseSettingsV2Snapshot,
@@ -187,6 +188,8 @@ export interface OperatorInfo {
   readonly browserIntent?: { readonly instance: string; readonly sourceId: string };
   /** The agent accepts v2 (Use Computer) dispatches; `configured` reports tools.computerUse only, never readiness. */
   readonly computerUse?: { readonly configured: boolean };
+  /** The agent accepts agent-started access (isolated browser, desktop) on positive web dispatches. */
+  readonly agentEntry?: { readonly version: 1 };
   readonly browserReadiness?: { readonly instance: string; readonly sourceId: string };
   readonly supportsCapabilitySetup?: true;
   readonly supportsCapabilityActions?: true;
@@ -256,6 +259,8 @@ export interface OperatorLiveInputInput {
 
 export interface OperatorTurnInput {
   readonly browserIntent?: BrowserIntent;
+  /** Agent-started access; travels on the same positive path, outside metadata. */
+  readonly agentEntry?: AgentEntryIntent;
   readonly conversationId: string;
   readonly text: string;
   readonly attachments: readonly AgentAttachment[];
@@ -353,6 +358,7 @@ export class OperatorClient {
     const browser = record(capabilities?.browserReadiness);
     const intent = record(capabilities?.browserIntent);
     const computer = record(capabilities?.computerUse);
+    const entry = record(capabilities?.agentEntry);
     return {
       schema: body.schema,
       ...(build === undefined ? {} : { build }),
@@ -395,7 +401,8 @@ export class OperatorClient {
         && typeof intent.sourceId === "string" && intent.sourceId.length > 0 && intent.sourceId.length <= 512
         ? { browserIntent: { instance: intent.instance, sourceId: intent.sourceId },
           ...(computer?.version === 1 && Object.keys(computer).length === 2 && typeof computer.configured === "boolean"
-            ? { computerUse: { configured: computer.configured } } : {}) } : {}),
+            ? { computerUse: { configured: computer.configured } } : {}),
+          ...(entry?.version === 1 && Object.keys(entry).length === 1 ? { agentEntry: { version: 1 as const } } : {}) } : {}),
       ...(browser?.version === 1 && typeof browser.instance === "string"
         && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(browser.instance)
         && typeof browser.sourceId === "string" && browser.sourceId.length > 0 && browser.sourceId.length <= 512
@@ -722,11 +729,14 @@ export class OperatorClient {
 
   async turn(input: OperatorTurnInput): Promise<OperatorTurnResult> {
     const intent = input.browserIntent;
+    const entry = input.agentEntry;
+    if (intent && entry && intent.instance !== entry.instance) throw new WebConsoleError("browser_binding_failed", "Browser dispatch does not match.", 409);
+    const instance = intent?.instance ?? entry?.instance;
     const response = await this.request(
-      `${this.baseUrl}/v1/${intent ? "browser/turns" : "turns"}`,
+      `${this.baseUrl}/v1/${instance ? "browser/turns" : "turns"}`,
       {
         method: "POST",
-        headers: { ...this.headers(true), ...(intent ? { "X-Mono-Browser-Instance": intent.instance } : {}) },
+        headers: { ...this.headers(true), ...(instance ? { "X-Mono-Browser-Instance": instance } : {}) },
         signal: input.signal,
         body: JSON.stringify({
           conversationId: input.conversationId,
@@ -734,6 +744,7 @@ export class OperatorClient {
           client: input.client ?? "web",
           metadata: input.metadata,
           ...(intent ? { browserIntent: intent } : {}),
+          ...(entry ? { agentEntry: entry } : {}),
           ...(input.processJobWakeAttempt === undefined ? {} : { processJobWakeAttempt: input.processJobWakeAttempt }),
           ...(input.processJobWakeDeliveryKey === undefined
             ? {}

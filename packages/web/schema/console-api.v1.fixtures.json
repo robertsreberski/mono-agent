@@ -2790,6 +2790,89 @@
       }
     },
     {
+      "name": "bootstrap-agent-entry",
+      "type": "ApiBootstrap",
+      "value": {
+        "version": 1,
+        "console": {
+          "hostName": "console.example.ts.net",
+          "displayName": "Example console",
+          "theme": "evergreen"
+        },
+        "browserExtension": {
+          "agentCheckVersion": 1,
+          "composerSubmissionVersion": 1,
+          "agentEntryVersion": 1,
+          "ids": [
+            "kehghgpcncogfhnhfjcflnclopebgfcj"
+          ]
+        },
+        "push": {
+          "applicationServerKey": "fictional-public-key",
+          "keyFingerprint": "example",
+          "serviceWorkerVersion": 2
+        },
+        "agents": [
+          {
+            "sourceId": "agent-example",
+            "label": "Example agent",
+            "status": "online",
+            "supportsAttachments": false,
+            "runSettings": {
+              "config": {},
+              "override": null,
+              "effective": {
+                "modelSource": "config",
+                "effortSource": "config"
+              }
+            },
+            "updatedAt": "2030-01-02T12:00:00.000Z",
+            "browserIntentInstance": "12345678-1234-1234-1234-123456789012",
+            "computerUse": {
+              "configured": false
+            },
+            "agentEntry": {
+              "version": 1
+            }
+          }
+        ],
+        "threads": [
+          {
+            "id": "thread-example",
+            "sourceId": "agent-example",
+            "title": "Morgan's sample project",
+            "archivedAt": null,
+            "projectId": null,
+            "tagIds": [],
+            "createdAt": "2030-01-02T12:00:00.000Z",
+            "updatedAt": "2030-01-02T12:00:00.000Z",
+            "revision": 1,
+            "messageCount": 3,
+            "runState": {
+              "status": "idle"
+            },
+            "canSend": true,
+            "canUpload": true,
+            "runModel": null,
+            "runEffort": null
+          }
+        ],
+        "threadsSourceId": "agent-example",
+        "threadsNextCursor": null,
+        "tags": [],
+        "projects": [],
+        "projectsSourceId": "agent-example",
+        "limits": {
+          "maxFileBytes": 20971520,
+          "maxFilesPerTurn": 10,
+          "maxTurnBytes": 67108864,
+          "accept": [
+            "text/plain"
+          ]
+        }
+      }
+    },
+    {
       "name": "host-update-confirm-stable",
       "type": "ApiHostUpdateApplyRequest",
       "value": {
@@ -4453,6 +4536,231 @@
         "browserMode": "shared",
         "computerUse": true
       }
+    },
+    {
+      "name": "composer-agent-entry",
+      "type": "ApiComposerSubmission",
+      "value": {
+        "submissionId": "11111111-1111-4111-8111-111111111115",
+        "text": "Show an example.",
+        "browserMode": "off",
+        "agentEntry": {
+          "browser": "auto",
+          "computer": "auto"
+        }
+      }
+    },
+    {
+      "name": "composer-agent-entry-off",
+      "type": "ApiComposerSubmission",
+      "value": {
+        "submissionId": "11111111-1111-4111-8111-111111111116",
+        "text": "Show an example.",
+        "browserMode": "off",
+        "agentEntry": {
+          "browser": "off",
+          "computer": "auto"
+        }
+      }
+    },
+    {
+      "name": "composer-computer-agent-browser",
+      "type": "ApiComposerSubmission",
+      "value": {
+        "submissionId": "11111111-1111-4111-8111-111111111117",
+        "text": "Show an example.",
+        "browserMode": "off",
+        "computerUse": true,
+        "agentEntry": {
+          "browser": "auto"
+        }
+      }
+    },
+    {
+      "name": "composer-shared-agent-computer",
+      "type": "ApiComposerSubmission",
+      "value": {
+        "submissionId": "11111111-1111-4111-8111-111111111118",
+        "text": "Show an example.",
+        "browserMode": "shared",
+        "agentEntry": {
+          "computer": "off"
+        }
+      }
+    },
+    {
+      "name": "agent-entry-agent",
+      "type": "ApiAgent",
+      "value": {
+        "agent": {
+          "sourceId": "agent-example",
+          "label": "Example agent",
+          "status": "online",
+          "supportsAttachments": false,
+          "runSettings": {
+            "config": {},
+            "override": null,
+            "effective": {
+              "modelSource": "config",
+              "effortSource": "config"
+            }
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "browserIntentInstance": "12345678-1234-1234-1234-123456789012",
+          "computerUse": {
+            "configured": true
+          },
+          "agentEntry": {
+            "version": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "agent-access-thread",
+      "type": "ApiThread",
+      "value": {
+        "thread": {
+          "id": "thread-example",
+          "sourceId": "agent-example",
+          "title": "Morgan's sample project",
+          "archivedAt": null,
+          "projectId": null,
+          "tagIds": [],
+          "createdAt": "2030-01-02T12:00:00.000Z",
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "revision": 1,
+          "messageCount": 3,
+          "runState": {
+            "status": "running"
+          },
+          "canSend": false,
+          "canUpload": true,
+          "runModel": null,
+          "runEffort": null,
+          "agentAccess": {
+            "turnId": "turn-example",
+            "revision": 7,
+            "browser": {
+              "state": "starting",
+              "origin": "agent"
+            },
+            "computer": {
+              "state": "active",
+              "origin": "agent"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "agent-access-stop",
+      "type": "ApiAgentAccessStop",
+      "value": {
+        "turnId": "turn-example",
+        "capability": "computer"
+      }
+    },
+    {
+      "name": "agent-access-stopped",
+      "type": "ApiAgentAccessStopped",
+      "value": {
+        "stopped": true,
+        "thread": {
+          "id": "thread-example",
+          "sourceId": "agent-example",
+          "title": "Morgan's sample project",
+          "archivedAt": null,
+          "projectId": null,
+          "tagIds": [],
+          "createdAt": "2030-01-02T12:00:00.000Z",
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "revision": 1,
+          "messageCount": 3,
+          "runState": {
+            "status": "running"
+          },
+          "canSend": false,
+          "canUpload": true,
+          "runModel": null,
+          "runEffort": null,
+          "agentAccess": {
+            "turnId": "turn-example",
+            "revision": 8,
+            "browser": {
+              "state": "starting",
+              "origin": "agent"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "agent-access-not-stopped",
+      "type": "ApiAgentAccessStopped",
+      "value": {
+        "stopped": false,
+        "thread": {
+          "id": "thread-example",
+          "sourceId": "agent-example",
+          "title": "Morgan's sample project",
+          "archivedAt": null,
+          "projectId": null,
+          "tagIds": [],
+          "createdAt": "2030-01-02T12:00:00.000Z",
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "revision": 1,
+          "messageCount": 3,
+          "runState": {
+            "status": "idle"
+          },
+          "canSend": true,
+          "canUpload": true,
+          "runModel": null,
+          "runEffort": null
+        }
+      }
+    },
+    {
+      "name": "event-thread-agent-access",
+      "type": "ApiEvent",
+      "value": {
+        "id": "event-agent-access",
+        "version": 1,
+        "type": "thread.changed",
+        "at": "2030-01-02T12:00:00.000Z",
+        "threadId": "thread-example",
+        "payload": {
+          "thread": {
+            "id": "thread-example",
+            "sourceId": "agent-example",
+            "title": "Morgan's sample project",
+            "archivedAt": null,
+            "projectId": null,
+            "tagIds": [],
+            "createdAt": "2030-01-02T12:00:00.000Z",
+            "updatedAt": "2030-01-02T12:00:00.000Z",
+            "revision": 1,
+            "messageCount": 3,
+            "runState": {
+              "status": "running"
+            },
+            "canSend": false,
+            "canUpload": true,
+            "runModel": null,
+            "runEffort": null,
+            "agentAccess": {
+              "turnId": "turn-example",
+              "revision": 9,
+              "computer": {
+                "state": "active",
+                "origin": "agent"
+              }
+            }
+          }
+        }
+      },
+      "frame": "id: event-agent-access\nevent: thread.changed\ndata: {\"id\":\"event-agent-access\",\"version\":1,\"type\":\"thread.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"threadId\":\"thread-example\",\"payload\":{\"thread\":{\"id\":\"thread-example\",\"sourceId\":\"agent-example\",\"title\":\"Morgan's sample project\",\"archivedAt\":null,\"projectId\":null,\"tagIds\":[],\"createdAt\":\"2030-01-02T12:00:00.000Z\",\"updatedAt\":\"2030-01-02T12:00:00.000Z\",\"revision\":1,\"messageCount\":3,\"runState\":{\"status\":\"running\"},\"canSend\":false,\"canUpload\":true,\"runModel\":null,\"runEffort\":null,\"agentAccess\":{\"turnId\":\"turn-example\",\"revision\":9,\"computer\":{\"state\":\"active\",\"origin\":\"agent\"}}}}}\n\n"
     },
     {
       "name": "submission-request",

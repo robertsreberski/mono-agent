@@ -1317,6 +1317,18 @@
       "originPolicy": "host"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/threads/:id/agent-access/stop",
+      "requestType": "ApiAgentAccessStop",
+      "responseType": "ApiAgentAccessStopped",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact",
+      "requiresOriginHeader": true
+    },
+    {
       "method": "GET",
       "path": "/api/v1/threads/:id/ask",
       "requestType": "NoBody",

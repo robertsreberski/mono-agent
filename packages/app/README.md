@@ -1743,11 +1743,22 @@ MCP/subagent routing; a declared-name collision is a config error. Its driver
 tools reach the model as `mcp__computer-use__describe` and
 `mcp__computer-use__call`. Permission
 modes remain operator-owned and external MCP tools bypass built-in allow/deny
-policy. In the web console the operator responder offers them per message:
-only a message sent with **+ → Use Computer** (confirmed through the one-shot
-web dispatch) gets the server, with a run-level requirement that it starts;
-other web turns never start it, while terminal and peer operator clients and
-other channels keep the configured server. See
+policy (only a static deny of `*`, `mcp__computer-use__*` or either name keeps
+the pair from being offered). In the web console the operator responder offers
+them per message. A message sent with **+ → Use Computer** (confirmed through
+the one-shot web dispatch) gets the server from the start, with a run-level
+requirement that it starts. A neutral message from an updated console instead
+lets the agent start it itself: the same pair is declared through an inert
+host binding (`createLazyMcpBinding` from `@mono-agent/turn/host`), and the
+driver starts only on the first call, after the console confirms and shows
+it; every call, the first included, is re-confirmed, and the binding opens at
+most once per request (a retry attempt or the driver exiting ends access
+instead of starting a second driver). The same holds for an isolated
+`Browser` tool (never shared Chrome, no Chrome grant or Bash CDP environment;
+a failed page action is an ordinary tool error, while a refused or lost
+console check ends access). Other web turns (older clients, voice
+recordings, wakes and their children) get neither, while terminal and peer
+operator clients and other channels keep the configured server. See
 [Computer use](../../docs/tools/computer-use.md) for installation,
 OS grants, privacy, and safe unattended-operation limits.
 

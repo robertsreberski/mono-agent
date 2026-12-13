@@ -226,6 +226,8 @@ export interface WebAgentSummary {
    * or readiness. Absent on older agents, which never receive the selection.
    */
   readonly computerUse?: { readonly configured: boolean };
+  /** Present when this live agent accepts agent-started access. Not a grant. */
+  readonly agentEntry?: { readonly version: 1 };
   readonly supportsCapabilityActions?: true;
   readonly agentSettingsVersion?: 1;
   readonly agentSettingsV2Groups?: readonly import("@mono-agent/channel-operator/client").SettingsV2Group[];
@@ -456,6 +458,8 @@ export interface WebThread {
   readonly compaction?: { readonly status: "running"; readonly trigger: "manual"; readonly startedAt: string; readonly progress?: import("@mono-agent/contracts").AgentCompactionProgress };
   /** A verified pending AskUser for the running turn. Live projection only; not stored. */
   readonly awaitingInput?: true;
+  /** What the agent itself started in the running turn. Live projection only; not stored. */
+  readonly agentAccess?: WebAgentAccess;
   readonly wakeSchedule?: Pick<WebWakeSchedule, "state" | "revision" | "nextFireAt"> & { readonly kind: WebWakeScheduleDefinition["kind"]; readonly compactFirst?: boolean };
   readonly id: string;
   readonly sourceId: string;
@@ -1228,6 +1232,8 @@ export interface WebBootstrapScope {
 export interface WebBrowserExtensionBootstrap {
   readonly agentCheckVersion?: 1;
   readonly composerSubmissionVersion?: 1;
+  /** The console accepts `agentEntry` on composer submissions and projects `agentAccess`. */
+  readonly agentEntryVersion?: 1;
   /** Extension ids (`chrome-extension://<id>`), the pinned production id first. */
   readonly ids: readonly string[];
 }
@@ -1677,6 +1683,44 @@ export interface StartWebComposerSubmissionInput extends StartWebSubmissionInput
   readonly browserMode: "off" | "shared" | "isolated";
   /** Use Computer for this exact message. Omitted means not selected. */
   readonly computerUse?: true;
+  /**
+   * Whether the agent may start a capability itself for this message, per
+   * capability not selected manually: `auto` (the user made no choice) or
+   * `off` (the user turned it off). Sent only when the console advertises
+   * `browserExtension.agentEntryVersion` and the agent `agentEntry`. Never a
+   * grant: the console decides, and the agent's use is confirmed live.
+   */
+  readonly agentEntry?: WebAgentEntryRequest;
+}
+
+/** The requested agent-started capabilities of one composer submission. */
+export interface WebAgentEntryRequest {
+  /** The isolated browser only; never the user's Chrome. */
+  readonly browser?: "auto" | "off";
+  /** The agent's configured desktop control. */
+  readonly computer?: "auto" | "off";
+}
+
+/** One capability the agent started for the running response. */
+export interface WebAgentAccessSlot {
+  readonly state: "starting" | "active";
+  /** Always `agent`: started by the agent, not selected by the user. */
+  readonly origin: "agent";
+}
+
+/**
+ * Live, unstored projection of what the agent itself started in the running
+ * turn. Appears with the first start; a capability is listed only while it is
+ * starting or active and disappears when it is stopped, fails or ends. Absent
+ * once the turn ends. Observation only, never a grant.
+ */
+export interface WebAgentAccess {
+  readonly turnId: string;
+  /** Increases with every change in this console process; a lower one is stale. */
+  readonly revision: number;
+  /** The isolated browser, never the user's Chrome. */
+  readonly browser?: WebAgentAccessSlot;
+  readonly computer?: WebAgentAccessSlot;
 }
 
 export interface WebSubmissionReceipt {

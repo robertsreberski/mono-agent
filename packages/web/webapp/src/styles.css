@@ -3100,6 +3100,14 @@ html[data-embed="sidepanel"] .header-notifications { display: none; }
 .attachment-menu .menu-check { display: inline-flex; margin-left: auto; color: var(--accent); }
 .attachment-menu [aria-expanded=true] > svg { transform: rotate(180deg); }
 .browser-choice-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.agent-access-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 6px; font-size: 12px; }
+.agent-access { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 4px 0 10px; border-radius: 20px; color: var(--text); background: var(--accent-soft); max-width: 100%; }
+.agent-access [role=status] { overflow-wrap: anywhere; }
+.agent-access.is-starting [role=status] { color: var(--text-soft); }
+.agent-access-stop { min-height: 26px; padding: 0 10px; border-radius: 14px; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--surface); cursor: pointer; }
+.agent-access-stop:disabled { opacity: .6; cursor: default; }
+.agent-access-error { color: var(--danger); }
+.agent-entry-summary { margin-left: auto; font-size: 12px; color: var(--text-soft); }
 /* Browser and Use Computer chips share one wrapping row. */
 .composer-choice-rows { display: flex; flex-wrap: wrap; column-gap: 8px; min-width: 0; }
 .browser-choice-row [role=status] { font-size: 12px; color: var(--text-soft); overflow-wrap: anywhere; }

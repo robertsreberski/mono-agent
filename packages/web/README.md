@@ -1517,6 +1517,54 @@ browser request, the follow-up queues as a separate turn, not steering. See
 [queue recovery](#queued-browser-intent-schema-48). Ordinary chat needs no
 browser support. Upgrade both ends for positive sends.
 
+#### Agent-started access
+
+In an ordinary owner message where the user left a capability unselected, the
+agent may start it itself: the **isolated browser only** (never the user's
+Chrome, a tab group, a Chrome grant or a shell CDP environment) and, when
+`tools.computerUse` is configured, desktop control. Bootstrap advertises
+`browserExtension.agentEntryVersion: 1` and the live agent `agentEntry:
+{ version: 1 }`. Only then does a composer submission carry
+`agentEntry: { browser?: "auto" | "off", computer?: "auto" | "off" }` with
+`X-Mono-Browser-Instance`: `auto` is the neutral default, `off` an explicit
+Off. A capability is either selected or left to the agent, never both (400),
+and `/turns`, `/submissions` and live input reject the field. When present,
+its canonical bits join the submission hash; absent keeps older hashes.
+Ineligible requests (older agent, unconfigured desktop, a console that has
+not seen the extension for the isolated browser, a stale instance) run the
+message unarmed instead of refusing it. Recorded (voice) sends, steering,
+wakes, cron, webhooks and continuations never carry it.
+
+The console sends the eligible bits to the operator with a fresh one-use
+`entryId`, outside metadata (`metadata.web.agentEntry` is only a hint).
+At turn admission the agent's host asks the owner ingress
+(`POST /internal/v2/browser/entry`) to `claim` once. No browser or desktop
+process starts until the agent first uses the capability. The remaining
+steps are `activate` (the console projects **starting**), `bind` after
+preparation (projects **active**) and `use` before every action, the first
+included. A refused, stopped, lost or timed-out (15 s to start) capability is
+final for the turn, and the host reports `abandon` (best effort) when its
+own step failed or what it started is gone; nothing reconnects, starts a
+second driver or replays an action. Once something started, steering stays
+closed for the rest of the turn (also after Stop, matching the agent), and an
+explicit Off sent meanwhile refuses a capability that has not started. Each
+neutral message keeps its own eligibility in memory only: a steer that races
+an activation and queues keeps it, a delivered steer drops it, nothing is
+upgraded, and after an agent or console change it runs unarmed.
+
+`WebThread.agentAccess: { turnId, revision, browser?, computer? }` is a live,
+unstored projection (`state: "starting" | "active"`, `origin: "agent"`); a
+lower `revision` for the same turn is stale. `POST
+/api/v1/threads/:id/agent-access/stop` with an exact Origin and `{ turnId,
+capability }` stops one capability for the rest of that turn and returns
+`{ stopped, thread }` (`stopped: false` when nothing of that turn was starting
+or active); it is in the published console API contract. The next action is
+refused; an action already running finishes. The composer's Stop still
+cancels the whole response. Clients keep the newest projection seen per
+thread and turn, so a stale read, a late Stop answer or a reconnect cannot
+bring access back. This governs the agent's tools only: the desktop driver
+keeps its own OS permissions, and it is not an OS sandbox.
+
 A bound shared turn gets separate commands and typed tool capabilities on the
 loopback ingress. The agent's CDP client connects to
 `ws://127.0.0.1:<ingress port>/internal/v1/browser/<capability>/cdp`. Setting
@@ -2274,6 +2322,7 @@ WebWakeSchedule
 WebWakeScheduleDefinition
 beginWebExternalTurn
 compactWebState
+confirmWebAgentEntry
 confirmWebBrowserTurn
 createWebAgentLogoClient
 createWebConsoleToolClient

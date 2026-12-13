@@ -7,3 +7,6 @@ export { discoverLocalProviders } from "./providers/provider-discovery.js";
 export { completeContinuityUpkeep, prepareContinuityUpkeep } from "../execution/pi/continuity-upkeep.js";
 export type { ContinuityUpkeepBinding } from "../contracts/continuity-upkeep.js";
 export type { ContinuityUpkeepResult, ContinuityUpkeepReceipt } from "../execution/pi/continuity-upkeep.js";
+
+export { createLazyMcpBinding } from "../tools/mcp/lazy-binding.js";
+export type { LazyMcpActivation, LazyMcpBinding } from "../tools/mcp/lazy-binding.js";

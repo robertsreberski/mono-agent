@@ -1,6 +1,7 @@
 import { KeepReviewDraft } from "../browser-choice";
 import { useComposerBrowser } from "./ComposerBrowser";
 import { useComposerComputer } from "./ComposerComputer";
+import { AgentAccessRow, useAgentEntryMenu } from "./AgentAccess";
 import {
   ComposerPrimitive,
   unstable_useComposerInput,
@@ -184,6 +185,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
   const sendable = !review && canSend && !compacting && !voiceBusy && !unattachedRecording && !incompleteRecording && !(isRunning && hasRecordedDraft);
   const browser = useComposerBrowser(settled, sendable, openChromeSettings);
   const computer = useComposerComputer(settled, browser.trigger);
+  const agentEntryMenu = useAgentEntryMenu(settled);
   const aui = useAui();
   const notesComposer = useAssistantRuntime().thread.composer;
   const adapter = recorded?.adapter;
@@ -326,6 +328,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
         >
           <AttachmentErrorListener />
           <ExtensionPickIntake canUpload={canUpload && !voiceBusy} composerKey={pickComposerKey} runtimeThreadId={runtimeThreadId} inputRef={inputRef} />
+          <AgentAccessRow />
           {(browser.indicator || computer.indicator) && <div className="composer-choice-rows">{browser.indicator}{computer.indicator}</div>}
           <ComposerAttachments><RecordingCapture /></ComposerAttachments>
           <RecordingDraft />
@@ -372,9 +375,10 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
           {computer.feedback}
           <div className="composer-toolbar">
             <div className="composer-tools">
-              {(canUpload || browser.menu || computer.menuItem) && <AttachmentMenu onOpenChange={browser.onOpenChange} trigger={browser.trigger} canUpload={canUpload && !voiceBusy}>
+              {(canUpload || browser.menu || computer.menuItem || agentEntryMenu) && <AttachmentMenu onOpenChange={browser.onOpenChange} trigger={browser.trigger} canUpload={canUpload && !voiceBusy}>
                 {browser.menu}
                 {computer.menuItem}
+                {agentEntryMenu}
               </AttachmentMenu>}
               {!voiceBusy && <SkillBrowser
                 agentLabel={selectedAgent?.label}

@@ -276,6 +276,8 @@ export type RuntimeRunOptions = Readonly<Pick<RuntimeContracts.RuntimeRunOptions
   readonly toolExposure?: { readonly persistentSubagents?: boolean; readonly askParent?: boolean; readonly builtinComputerUse?: boolean };
   /** Delegated-turn limits shown to the model; informational, never enforcement. */
   readonly turnBudget?: Readonly<RuntimeContracts.RuntimeTurnBudget>;
+  /** Host-only lazy built-in computer-use binding; see `createLazyMcpBinding`. */
+  readonly lazyBuiltinComputerUse?: import("../tools/mcp/lazy-binding.js").LazyMcpBinding;
   /** Current host facts only; tools must independently enforce admission. */
   readonly hostCapabilities?: Readonly<Record<string, { readonly available: boolean; readonly reason?: string; readonly limits?: Readonly<Record<string, number | null>> }>>;
 

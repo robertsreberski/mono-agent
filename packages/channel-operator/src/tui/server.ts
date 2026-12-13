@@ -1,4 +1,4 @@
-import { browserTurnScope, type BrowserTurnOperator } from "../browser-intent.js";
+import { agentEntryScope, browserTurnScope, type BrowserTurnOperator } from "../browser-intent.js";
 import { parseBrowserReadiness, type BrowserReadinessOperator } from "../browser-readiness.js";
 import { COMPACTION_PREVIEW_CHALLENGE_HEADER, COMPACTION_PREVIEW_RECEIPT_HEADER, compactionPreviewReceipt } from "../compaction-preview-credential.js";
 import { registerAgentSettingsRoutes } from "./agent-settings-routes.js";
@@ -576,6 +576,9 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
             }),
             ...(!browserOnLoopback || stopping || !options.browserIntent?.computerUse ? {} : {
               computerUse: { version: 1, configured: options.browserIntent.computerUse.configured === true },
+            }),
+            ...(!browserOnLoopback || stopping || options.browserIntent?.agentEntry?.version !== 1 || !options.browserIntent.arm ? {} : {
+              agentEntry: { version: 1 },
             }),
             ...(!browserOnLoopback || stopping || !options.browserReadiness ? {} : {
               browserReadiness: { version: 1, instance: browserInstance, sourceId: options.browserReadiness.sourceId },
@@ -1736,14 +1739,20 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
 
   async function handleTurn(req: Request, res: Response, positive: boolean): Promise<void> {
     const operator = options.browserIntent;
-    const scope = positive && operator && browserOnLoopback && !stopping
+    const live = positive && operator && browserOnLoopback && !stopping;
+    // Each half present must parse exactly; a malformed half refuses the whole
+    // envelope before inference, so a manual selection is never silently lost.
+    const scope = live && isRecord(req.body) && req.body.browserIntent !== undefined
       ? browserTurnScope(req.body, operator.sourceId, browserInstance, operator.computerUse !== undefined) : undefined;
-    if (positive && !scope) throw new TuiAdapterError("invalid_request", "Browser dispatch unavailable.");
+    const entry = live && operator.agentEntry?.version === 1 && operator.arm && isRecord(req.body) && req.body.agentEntry !== undefined
+      ? agentEntryScope(req.body, operator.sourceId, browserInstance) : undefined;
+    if (positive && ((!scope && !entry) || (isRecord(req.body) && ((req.body.browserIntent !== undefined && !scope)
+      || (req.body.agentEntry !== undefined && !entry))))) throw new TuiAdapterError("invalid_request", "Browser dispatch unavailable.");
     const body = normalizeTurnBody(req.body, options.requestToolEnvironment);
     const requestId = randomUUID();
     const web = isRecord(body.metadata.web) ? body.metadata.web : undefined;
-    if ((!positive && (req.body.browserIntent !== undefined || req.body.browserMode !== undefined || req.headers["x-mono-browser-instance"] !== undefined
-        || (isRecord(web?.sharedBrowser) && web.sharedBrowser.schema === 2) || (web !== undefined && Object.hasOwn(web, "computerUse"))))
+    if ((!positive && (req.body.browserIntent !== undefined || req.body.agentEntry !== undefined || req.body.browserMode !== undefined || req.headers["x-mono-browser-instance"] !== undefined
+        || (isRecord(web?.sharedBrowser) && web.sharedBrowser.schema === 2) || (web !== undefined && (Object.hasOwn(web, "computerUse") || Object.hasOwn(web, "agentEntry")))))
       || (positive && browserActive(body.conversationId))) {
       throw new TuiAdapterError("invalid_request", "Browser dispatch unavailable.");
     }
@@ -1816,15 +1825,25 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
 
     const stream = new NdjsonMessageStream(res, (error) => controller.abort(error));
     if (scope) browserTurns.add(body.conversationId);
+    // Agent-started access blocks steering only once it actually started.
+    let entered = false;
+    const onEntered = () => {
+      if (entered || controller.signal.aborted) return;
+      entered = true;
+      browserTurns.add(body.conversationId);
+    };
     try {
       const respond = () => {
-        if (scope) controller.signal.throwIfAborted();
+        if (scope || entry) controller.signal.throwIfAborted();
         return options.responder.respond(request, stream);
       };
+      // The arm adds no guard of its own: the manual dispatch's guard (or the
+      // web marker) stays the outer one, never shadowed.
+      const armed = entry ? () => operator!.arm!(entry, metadata, respond, onEntered) : respond;
       // A web-client turn is marked at ingress, so a wrapper that rebuilds its
       // metadata cannot make it look like a non-web operator turn.
-      const response: AgentResponse = scope ? await operator!.run(scope, metadata, respond)
-        : body.client === "web" && operator?.runWeb ? await operator.runWeb(metadata, respond) : await respond();
+      const response: AgentResponse = scope ? await operator!.run(scope, metadata, armed)
+        : body.client === "web" && operator?.runWeb ? await operator.runWeb(metadata, armed) : await armed();
       await stream.writeFrame({
         kind: "finish",
         ...(response.text === undefined ? {} : { finalText: response.text }),
@@ -1841,7 +1860,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
         cancelled,
       }).catch(() => undefined);
     } finally {
-      if (scope) browserTurns.delete(body.conversationId);
+      if (scope || entered) browserTurns.delete(body.conversationId);
       if (target !== undefined) {
         settleTarget(target, undefined);
         if (targetKey !== undefined && liveInputTargets.get(targetKey) === target) liveInputTargets.delete(targetKey);

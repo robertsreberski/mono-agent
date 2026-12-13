@@ -253,6 +253,16 @@ export async function startWebNotificationIngress(
     res.status(403).json({ error: { code: "browser_turn_refused", message: "Browser dispatch unavailable." } });
   };
   app.post("/internal/v2/browser/admission", ownerOnly, browserBody, browserRequest("admission"), browserError);
+  // Agent-started access (isolated browser, desktop): owner-authenticated
+  // steps against the live turn. Issues no grant, endpoint or tab.
+  app.post("/internal/v2/browser/entry", ownerOnly, browserBody, (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    const body = asRecord(req.body);
+    if (!body || req.originalUrl !== "/internal/v2/browser/entry") {
+      res.status(400).json({ error: { code: "invalid_browser_request", message: "Invalid browser request." } }); return;
+    }
+    res.json(service.agentEntryRequest(body));
+  }, browserError);
   app.post("/internal/v2/browser/turns", ownerOnly, browserBody, browserRequest("turns"), browserError);
   app.post("/internal/v1/browser/revoke", (req, res) => {
     if (!localOnly(req, res)) return;

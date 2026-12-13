@@ -8,9 +8,9 @@ import type { ThreadSummary } from "./types";
  * - `off`: the user turned it off here. Nothing may turn it back on for them.
  * - `on`: pinned by the user for new messages until removed or reload.
  *
- * Only `on` adds the selection to a Send. Keeping `default` distinct from an
- * explicit `off` leaves room for owner-verified on-demand entry later without
- * ever overriding the user's own choice. Not a credential or durable setting.
+ * Only `on` adds the selection to a Send. `default` lets the agent start
+ * desktop control itself when it needs it (sent as `agentEntry.computer:
+ * "auto"`); an explicit `off` never does. Not a credential or durable setting.
  */
 export type ComputerChoiceState = "default" | "off" | "on";
 
@@ -29,6 +29,11 @@ export function useComputerChoice(source: string | null, thread: string | null, 
     choices.current.set(id, { state: on ? "on" : "off" });
     refresh(value => value + 1);
   }, [id]);
+  /** Back to the neutral default, where the agent may start desktop control itself. */
+  const reset = useCallback(() => {
+    choices.current.delete(id);
+    refresh(value => value + 1);
+  }, [id]);
   const forget = useCallback((item: ThreadSummary) => { choices.current.delete(key(item.sourceId, item.id)); }, []);
   /** A new chat keeps the choice its draft had once the conversation exists. */
   const birth = useCallback((sourceId: string) => {
@@ -42,5 +47,5 @@ export function useComputerChoice(source: string | null, thread: string | null, 
       refresh(value => value + 1);
     };
   }, []);
-  return useMemo(() => ({ state, on: state === "on", choose, forget, birth }), [birth, choose, forget, state]);
+  return useMemo(() => ({ state, on: state === "on", choose, reset, forget, birth }), [birth, choose, forget, reset, state]);
 }

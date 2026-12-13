@@ -17,6 +17,19 @@ export interface BrowserSend {
   readonly mode: BrowserMode;
   readonly computer?: true;
   readonly instance?: string;
+  /**
+   * What the agent may start itself, per capability not selected here: `auto`
+   * when the user made no choice, `off` after an explicit Off. Canonical key
+   * order (browser, computer). Never a grant: the console and agent decide.
+   */
+  readonly agentEntry?: AgentEntrySend;
+}
+export interface AgentEntrySend { readonly browser?: "auto" | "off"; readonly computer?: "auto" | "off" }
+
+/** Canonical (browser before computer), or undefined when empty. */
+export function agentEntrySend(browser: "auto" | "off" | undefined, computer: "auto" | "off" | undefined): AgentEntrySend | undefined {
+  return browser === undefined && computer === undefined ? undefined
+    : { ...(browser === undefined ? {} : { browser }), ...(computer === undefined ? {} : { computer }) };
 }
 export function browserMode(value: unknown): BrowserMode {
   if (value === undefined) return "off"; // Older recorded drafts.
@@ -66,6 +79,11 @@ export function useBrowserChoice(bootstrap: Bootstrap | null, source: string | n
     choices.current.set(id, { mode: next, explicit: true });
     refresh(value => value + 1);
   }, [id]);
+  /** Back to the neutral default, where the agent may start the isolated browser itself. */
+  const allowAgent = useCallback(() => {
+    choices.current.set(id, { mode: "off" });
+    refresh(value => value + 1);
+  }, [id]);
   const forget = useCallback((item: ThreadSummary) => { choices.current.delete(key(item.sourceId, item.id)); }, []);
   const birth = useCallback((sourceId: string) => {
     const draft = key(sourceId, null);
@@ -81,6 +99,8 @@ export function useBrowserChoice(bootstrap: Bootstrap | null, source: string | n
   const explicit = choice?.explicit === true && !(choice.panelDefault && !panel);
   return useMemo(() => {
     const send: BrowserSend = mode === "off" ? { mode } : { mode, instance };
-    return { mode, explicit, panel, pendingPanel, settlePanel, choose, forget, birth, send };
-  }, [birth, choose, explicit, forget, instance, mode, panel, pendingPanel, settlePanel]);
+    // Neutral: no browser selected and no explicit Off from the user.
+    const neutral = mode === "off" && !explicit && !pendingPanel;
+    return { mode, explicit, neutral, panel, pendingPanel, settlePanel, choose, allowAgent, forget, birth, send };
+  }, [allowAgent, birth, choose, explicit, forget, instance, mode, panel, pendingPanel, settlePanel]);
 }

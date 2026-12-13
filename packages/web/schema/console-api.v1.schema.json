@@ -4767,6 +4767,44 @@
       ],
       "additionalProperties": false
     },
+    "ApiAgentAccessStop": {
+      "type": "object",
+      "properties": {
+        "turnId": {
+          "type": "string"
+        },
+        "capability": {
+          "type": "string",
+          "enum": [
+            "browser",
+            "computer"
+          ]
+        }
+      },
+      "required": [
+        "turnId",
+        "capability"
+      ],
+      "additionalProperties": false,
+      "description": "Stop one agent-started capability for the rest of the exact running turn."
+    },
+    "ApiAgentAccessStopped": {
+      "type": "object",
+      "properties": {
+        "stopped": {
+          "type": "boolean"
+        },
+        "thread": {
+          "$ref": "#/definitions/WebThread"
+        }
+      },
+      "required": [
+        "stopped",
+        "thread"
+      ],
+      "additionalProperties": false,
+      "description": "`stopped: false` means nothing of that turn was starting or active; the thread is current."
+    },
     "ApiAgentSettings": {
       "$ref": "#/definitions/AgentSettingsSnapshot"
     },
@@ -4827,7 +4865,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7863-7895-src_api-contract.ts-7837-7896-src_api-contract.ts-7822-7896-src_api-contract.ts-7820-7898-src_api-contract.ts-7788-7899-src_api-contract.ts-495-11698-src_api-contract.ts-0-11699%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7863-7895-src_api-contract.ts-7837-7896-src_api-contract.ts-7822-7896-src_api-contract.ts-7820-7898-src_api-contract.ts-7788-7899-src_api-contract.ts-495-12081-src_api-contract.ts-0-12082%3E"
         }
       },
       "required": [
@@ -5029,7 +5067,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6141-6171-src_api-contract.ts-6116-6172-src_api-contract.ts-6084-6173-src_api-contract.ts-495-11698-src_api-contract.ts-0-11699%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6141-6171-src_api-contract.ts-6116-6172-src_api-contract.ts-6084-6173-src_api-contract.ts-495-12081-src_api-contract.ts-0-12082%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -5053,7 +5091,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6045-6082-src_api-contract.ts-6020-6083-src_api-contract.ts-5991-6084-src_api-contract.ts-495-11698-src_api-contract.ts-0-11699%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6045-6082-src_api-contract.ts-6020-6083-src_api-contract.ts-5991-6084-src_api-contract.ts-495-12081-src_api-contract.ts-0-12082%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5376,7 +5414,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8055-8084-src_api-contract.ts-8029-8085-src_api-contract.ts-8014-8085-src_api-contract.ts-8012-8087-src_api-contract.ts-7984-8088-src_api-contract.ts-495-11698-src_api-contract.ts-0-11699%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8055-8084-src_api-contract.ts-8029-8085-src_api-contract.ts-8014-8085-src_api-contract.ts-8012-8087-src_api-contract.ts-7984-8088-src_api-contract.ts-495-12081-src_api-contract.ts-0-12082%3E"
         }
       },
       "required": [
@@ -5942,7 +5980,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7351-7395-src_api-contract.ts-7325-7396-src_api-contract.ts-7310-7396-src_api-contract.ts-7308-7398-src_api-contract.ts-7284-7399-src_api-contract.ts-495-11698-src_api-contract.ts-0-11699%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7351-7395-src_api-contract.ts-7325-7396-src_api-contract.ts-7310-7396-src_api-contract.ts-7308-7398-src_api-contract.ts-7284-7399-src_api-contract.ts-495-12081-src_api-contract.ts-0-12082%3E"
         }
       },
       "required": [
@@ -7330,7 +7368,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7351-7395-src_api-contract.ts-7325-7396-src_api-contract.ts-7310-7396-src_api-contract.ts-7308-7398-src_api-contract.ts-7284-7399-src_api-contract.ts-495-11698-src_api-contract.ts-0-11699>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7351-7395-src_api-contract.ts-7325-7396-src_api-contract.ts-7310-7396-src_api-contract.ts-7308-7398-src_api-contract.ts-7284-7399-src_api-contract.ts-495-12081-src_api-contract.ts-0-12082>": {
       "anyOf": [
         {
           "type": "object",
@@ -7485,7 +7523,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7863-7895-src_api-contract.ts-7837-7896-src_api-contract.ts-7822-7896-src_api-contract.ts-7820-7898-src_api-contract.ts-7788-7899-src_api-contract.ts-495-11698-src_api-contract.ts-0-11699>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7863-7895-src_api-contract.ts-7837-7896-src_api-contract.ts-7822-7896-src_api-contract.ts-7820-7898-src_api-contract.ts-7788-7899-src_api-contract.ts-495-12081-src_api-contract.ts-0-12082>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7533,7 +7571,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8055-8084-src_api-contract.ts-8029-8085-src_api-contract.ts-8014-8085-src_api-contract.ts-8012-8087-src_api-contract.ts-7984-8088-src_api-contract.ts-495-11698-src_api-contract.ts-0-11699>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8055-8084-src_api-contract.ts-8029-8085-src_api-contract.ts-8014-8085-src_api-contract.ts-8012-8087-src_api-contract.ts-7984-8088-src_api-contract.ts-495-12081-src_api-contract.ts-0-12082>": {
       "type": "object",
       "properties": {
         "type": {
@@ -12279,6 +12317,10 @@
           "type": "boolean",
           "const": true,
           "description": "Use Computer for this exact message. Omitted means not selected."
+        },
+        "agentEntry": {
+          "$ref": "#/definitions/WebAgentEntryRequest",
+          "description": "Whether the agent may start a capability itself for this message, per capability not selected manually: `auto` (the user made no choice) or `off` (the user turned it off). Sent only when the console advertises `browserExtension.agentEntryVersion` and the agent `agentEntry`. Never a grant: the console decides, and the agent's use is confirmed live."
         }
       },
       "required": [
@@ -12404,6 +12446,77 @@
       ],
       "additionalProperties": false,
       "description": "Every conversation in the fleet with work in flight -- bounded, and counted before it is bounded.\n\nThe one listing on this API that is NOT scoped to an agent or to an archive bucket, because \"what is running right now\" is not a question about either. Membership is one row per conversation whose foreground turn is running OR that has a retained process job queued, starting or running, joined to the agents discovery currently reports. A conversation retained for a source id discovery no longer reports is excluded: the console has nowhere to draw it.\n\n`threads` is capped, so it can only ever be part of the answer;  {@link  WebActiveThreads.total }  and  {@link  WebActiveThreads.runningCounts }  are computed over the whole qualifying set and are what a client counts from. A cap the counts also obeyed would silently report a busy fleet as a quiet one.\n\nFixed scope and a fixed cap: no filters, no cursor. A projection with a cursor invites a console to walk it on every event, which is the cost this whole listing exists to avoid."
+    },
+    "WebAgentAccess": {
+      "type": "object",
+      "properties": {
+        "turnId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "number",
+          "description": "Increases with every change in this console process; a lower one is stale."
+        },
+        "browser": {
+          "$ref": "#/definitions/WebAgentAccessSlot",
+          "description": "The isolated browser, never the user's Chrome."
+        },
+        "computer": {
+          "$ref": "#/definitions/WebAgentAccessSlot"
+        }
+      },
+      "required": [
+        "turnId",
+        "revision"
+      ],
+      "additionalProperties": false,
+      "description": "Live, unstored projection of what the agent itself started in the running turn. Appears with the first start; a capability is listed only while it is starting or active and disappears when it is stopped, fails or ends. Absent once the turn ends. Observation only, never a grant."
+    },
+    "WebAgentAccessSlot": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "starting",
+            "active"
+          ]
+        },
+        "origin": {
+          "type": "string",
+          "const": "agent",
+          "description": "Always `agent`: started by the agent, not selected by the user."
+        }
+      },
+      "required": [
+        "state",
+        "origin"
+      ],
+      "additionalProperties": false,
+      "description": "One capability the agent started for the running response."
+    },
+    "WebAgentEntryRequest": {
+      "type": "object",
+      "properties": {
+        "browser": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "off"
+          ],
+          "description": "The isolated browser only; never the user's Chrome."
+        },
+        "computer": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "off"
+          ],
+          "description": "The agent's configured desktop control."
+        }
+      },
+      "additionalProperties": false,
+      "description": "The requested agent-started capabilities of one composer submission."
     },
     "WebAgentProvider": {
       "type": "object",
@@ -12660,6 +12773,20 @@
           ],
           "additionalProperties": false,
           "description": "Present when this live agent accepts Use Computer selections. `configured` reflects `tools.computerUse` only: not driver installation, OS permission or readiness. Absent on older agents, which never receive the selection."
+        },
+        "agentEntry": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "number",
+              "const": 1
+            }
+          },
+          "required": [
+            "version"
+          ],
+          "additionalProperties": false,
+          "description": "Present when this live agent accepts agent-started access. Not a grant."
         },
         "supportsCapabilityActions": {
           "type": "boolean",
@@ -12987,6 +13114,11 @@
         "composerSubmissionVersion": {
           "type": "number",
           "const": 1
+        },
+        "agentEntryVersion": {
+          "type": "number",
+          "const": 1,
+          "description": "The console accepts `agentEntry` on composer submissions and projects `agentAccess`."
         },
         "ids": {
           "type": "array",
@@ -13985,7 +14117,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6045-6082-src_api-contract.ts-6020-6083-src_api-contract.ts-5991-6084-src_api-contract.ts-495-11698-src_api-contract.ts-0-11699>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6045-6082-src_api-contract.ts-6020-6083-src_api-contract.ts-5991-6084-src_api-contract.ts-495-12081-src_api-contract.ts-0-12082>": {
       "anyOf": [
         {
           "type": "object",
@@ -14036,7 +14168,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6141-6171-src_api-contract.ts-6116-6172-src_api-contract.ts-6084-6173-src_api-contract.ts-495-11698-src_api-contract.ts-0-11699>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6141-6171-src_api-contract.ts-6116-6172-src_api-contract.ts-6084-6173-src_api-contract.ts-495-12081-src_api-contract.ts-0-12082>": {
       "anyOf": [
         {
           "type": "object",
@@ -17787,6 +17919,10 @@
           "type": "boolean",
           "const": true,
           "description": "A verified pending AskUser for the running turn. Live projection only; not stored."
+        },
+        "agentAccess": {
+          "$ref": "#/definitions/WebAgentAccess",
+          "description": "What the agent itself started in the running turn. Live projection only; not stored."
         },
         "wakeSchedule": {
           "type": "object",
