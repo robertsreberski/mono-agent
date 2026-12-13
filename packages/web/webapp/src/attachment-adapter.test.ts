@@ -137,6 +137,20 @@ describe("WebUploadAttachmentAdapter", () => {
     adapter.disposeUnsent();
   });
 
+  it("budgets voice against manual and failed chips, not revocable notes, and blocks it during publication", async () => {
+    const adapter = new WebUploadAttachmentAdapter({ ...uploadLimits, maxTurnBytes: 16, maxFilesPerTurn: 3 });
+    await adapter.add({ file: createFile("manual.md", 6) }).next();
+    const failed = { id: "failed", file: createFile("failed.md", 2) };
+    const batch = await adapter.stageNotes([createFile("notes.md", 4, "text/markdown")], new AbortController().signal, () => []);
+    expect(adapter.recordingBudget()).toBe(10);
+    expect(adapter.recordingBudget([failed])).toBe(8);
+    adapter.setPublishing(true);
+    expect(adapter.recordingBudget()).toBe(0);
+    batch.rollback(); adapter.setPublishing(false);
+    expect(adapter.recordingBudget([failed])).toBe(8);
+    adapter.disposeUnsent();
+  });
+
   it("checks whole-batch bounds and refuses mismatched PUTs before any chip", async () => {
     const adapter = new WebUploadAttachmentAdapter({ ...uploadLimits, maxTurnBytes: 6 });
     const file = () => createFile("notes.md", 4, "text/markdown");

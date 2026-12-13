@@ -99,6 +99,8 @@ export function VoiceComposerScope({ children, unavailableReason }: { readonly c
   const blocked = (finished ? "Retry or remove the finished recording first." : undefined) ?? unavailableReason ?? voiceUnavailableReason() ?? (!recorded?.adapter.recordingBudget(attachments) ? "Remove an attachment to make room for a recording." : undefined);
   const start = () => {
     if (blocked || phase !== "idle" || !recorded || recorded.adapter.publishing()) return;
+    const budget = recorded.adapter.recordingBudget(runtime.thread.composer.getState().attachments);
+    if (!budget) return;
     recorded.adapter.interruptNotes();
     cleanup();
     const token = epoch.current;
@@ -134,7 +136,7 @@ export function VoiceComposerScope({ children, unavailableReason }: { readonly c
           }
         })();
       },
-    }, recorded.adapter.recordingBudget(attachments));
+    }, budget);
     capture.current = recorder;
     void recorder.start();
   };

@@ -145,11 +145,15 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
     return attachments.some((item) => item.status.type === "incomplete" && item.file !== undefined && this.recorded.has(item.file));
   }
   recordingBudget(attachments: readonly { id: string; file?: File }[] = []): number {
+    // Record interrupts private staging. Its abort can take a microtask to
+    // release a pending PUT, but those reservations cannot enter the draft.
+    if (this.publishing()) return 0;
+    const retained = [...this.activeSizes].filter(([id]) => !this.provisional.has(id));
     // Failed chips still own browser bytes, even after their staged reservation
     // is released. Include them so repeated failed recordings remain bounded.
     const extra = attachments.filter(({ id }) => !this.activeSizes.has(id) && !this.sending.has(id) && !this.recovering.has(id));
-    if (this.activeSizes.size + extra.length >= this.limits.maxFilesPerTurn) return 0;
-    const used = [...this.activeSizes.values()].reduce((sum, size) => sum + size, 0)
+    if (retained.length + extra.length >= this.limits.maxFilesPerTurn) return 0;
+    const used = retained.reduce((sum, [, size]) => sum + size, 0)
       + extra.reduce((sum, item) => sum + (item.file?.size ?? 0), 0);
     return Math.max(0, Math.min(VOICE_MAX_BYTES, this.limits.maxFileBytes, this.limits.maxTurnBytes - used));
   }
@@ -314,7 +318,6 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
         verify(chips());
         const reservation = await this.reserveUpload(file, generation, signal, () => verify(chips()));
         const { id } = reservation;
-        this.provisional.set(id, file);
         const entry = { file, id, upload: reservation };
         entries.push(entry);
         verify(chips());
@@ -678,6 +681,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
       }
       this.uploads.set(reservation.id, reservation);
       this.activeSizes.set(reservation.id, file.size);
+      if (batchCheck) this.provisional.set(reservation.id, file);
       return reservation;
     } finally {
       release();

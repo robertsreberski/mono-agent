@@ -8,7 +8,7 @@ import "../styles.css";
 
 const EXTENSION_ID = "kehghgpcncogfhnhfjcflnclopebgfcj";
 const EXTENSION_ORIGIN = `chrome-extension://${EXTENSION_ID}`;
-const limits: UploadLimits = { maxFileBytes: 1024 * 1024, maxFilesPerTurn: 10, maxTurnBytes: 4 * 1024 * 1024, accept: ["image/png", "text/markdown"] };
+const limits: UploadLimits = { maxFileBytes: 1024 * 1024, maxFilesPerTurn: 10, maxTurnBytes: 4 * 1024 * 1024, accept: ["image/png", "text/markdown", "audio/webm"] };
 
 const storeMock = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 
@@ -36,6 +36,7 @@ import { NotesReceiver } from "../design-notes";
 import type { DeliveryResult } from "../../../src/browser-design-notes.js";
 import { VoiceComposerScope } from "./VoiceComposer";
 import { VoiceRecorder } from "../voice-recorder";
+import { FixtureMediaRecorder, installVoiceFixture } from "../test/voice-fixtures";
 import { Composer } from "./Composer";
 import { SidePanelBridge } from "./SidePanelBridge";
 import { WebRuntimeProvider } from "../runtime";
@@ -343,6 +344,41 @@ describe("Chrome side panel picks", () => {
       send("stage", { attempt: 2 }); await result("busy");
       expect(chipNames()).toEqual([]);
     } finally { start.mockRestore(); }
+  });
+
+  it("can record into the remaining manual budget during the final notes PUT", async () => {
+    const fixture = installVoiceFixture();
+    let release!: () => void;
+    const stalled = new Promise<void>(resolve => { release = resolve; });
+    try {
+      storeMock.current!.conversationVisible = true;
+      const { send, result } = await notesFixture(true);
+      const composer = runtime.thread.composer;
+      const manual = new Uint8Array(500_000);
+      for (let i = 0; i < 8; i++) {
+        await composer.addAttachment(new File([manual], `manual-${i}.md`, { type: "text/markdown" }));
+      }
+      const ids = composer.getState().attachments.map(chip => chip.id);
+      expect(ids).toHaveLength(8);
+      vi.mocked(uploadContent).mockImplementation(async upload => {
+        if (upload.id === "upload-10") await stalled;
+        return { ...upload, uploaded: true };
+      });
+      send("stage");
+      await waitFor(() => expect(uploadContent).toHaveBeenCalledTimes(10));
+      // All ten reservations are held, but only eight belong to the draft.
+      FixtureMediaRecorder.audioBytes = new Uint8Array(limits.maxTurnBytes - manual.length * 8);
+      fireEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
+      fireEvent.click(await screen.findByText("Record audio"));
+      await result("cancelled");
+      fireEvent.click(await screen.findByRole("button", { name: "Stop recording" }));
+      await waitFor(() => expect(composer.getState().attachments.at(-1)?.name).toBe("recording.webm"));
+      release();
+      send("commit"); await result("cancelled");
+      expect(composer.getState().attachments.map(chip => chip.id)).toEqual([...ids, "upload-11"]);
+      expect(api.deleteUpload).toHaveBeenCalledTimes(2);
+      expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
+    } finally { release(); fixture.restore(); }
   });
 
   it("preserves text and cancels staging before an asynchronous browser preflight", async () => {
