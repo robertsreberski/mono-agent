@@ -13,6 +13,9 @@ describe("persisted compaction marker divider", () => {
     expect(screen.getByRole("note", { name: "Context compaction skipped · Model changed. · automatic" })).toBeVisible();
     rerender(<CompactionMarkerRow marker={{ ...marker, status: "skipped", trigger: "automatic", reason: "summary_budget_exceeded" }} />);
     expect(screen.getByRole("note", { name: "Context compaction skipped · Summary exceeded its context budget. · automatic" })).toBeVisible();
+    // Compact-first wake-ups on agents without manual compaction record a skip.
+    rerender(<CompactionMarkerRow marker={{ ...marker, status: "skipped", reason: "unsupported" }} />);
+    expect(screen.getByRole("note", { name: "Context compaction skipped · Manual compaction is unavailable for this agent. · manual" })).toBeVisible();
     rerender(<CompactionMarkerRow marker={{ ...marker, status: "failed", trigger: "automatic", reason: "output_truncated" }} />);
     expect(screen.getByRole("note", { name: "Context compaction failed · Summary was cut off before completion. · automatic" })).toBeVisible();
     rerender(<CompactionMarkerRow marker={{ ...marker, status: "failed" }} />);

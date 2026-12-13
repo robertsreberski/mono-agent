@@ -8,6 +8,13 @@
   no edits, commits, writes or messages by default, and takes only a handoff
   step the original assignment explicitly required, within its constraints.
 
+- Fix scheduled compact-first wake-ups reporting "Context compaction failed"
+  on agents without durable sessions (`runtime.session.root` unset). Such
+  agents no longer offer manual compaction in the web console, and their
+  wake-ups record "Context compaction skipped" before running as usual,
+  including against older agents that still advertise it. Real compaction
+  failures, busy conversations and unknown outcomes are still reported.
+
 - Fix mono-agent for Chrome restoring a viewport size the agent had already
   cleared with `Emulation.clearDeviceMetricsOverride` (or replaced or cleared
   with the deprecated `Page.*DeviceMetricsOverride` commands) when it

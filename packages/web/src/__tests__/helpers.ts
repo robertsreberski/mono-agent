@@ -100,7 +100,9 @@ export function operatorFetch(options: {
   readonly supportsHistoryAppend?: boolean;
   readonly supportsContextImport?: boolean;
   readonly supportsManualCompaction?: boolean;
-  readonly onCompact?: (conversationId: string, body: Record<string, unknown>) => Record<string, unknown> | Promise<Record<string, unknown>>;
+  /** A Response is returned verbatim (for example an operator error envelope). */
+  readonly onCompact?: (conversationId: string, body: Record<string, unknown>) =>
+    Record<string, unknown> | Response | Promise<Record<string, unknown> | Response>;
   readonly supportsAskUser?: boolean;
   readonly supportsAskById?: boolean;
   readonly supportsLiveInput?: boolean;
@@ -300,7 +302,9 @@ export function operatorFetch(options: {
     if (url.includes("/v1/conversations/") && url.endsWith("/compact")) {
       const id = decodeURIComponent(url.slice(url.lastIndexOf("/v1/conversations/") + "/v1/conversations/".length, -"/compact".length));
       const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-      return Response.json(await options.onCompact?.(id, body) ?? { status: "succeeded", trigger: "manual", operationId: "manual-1", tokensBefore: 1000, tokensAfter: 200 });
+      const result = await options.onCompact?.(id, body);
+      return result instanceof Response ? result
+        : Response.json(result ?? { status: "succeeded", trigger: "manual", operationId: "manual-1", tokensBefore: 1000, tokensAfter: 200 });
     }
     if (url.includes("/v1/conversations/") && url.endsWith("/context-imports")) {
       const encodedConversationId = url.slice(

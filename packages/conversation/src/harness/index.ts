@@ -102,7 +102,7 @@ export { requestOverridesModel, runSourceFromRequest };
 const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 10_000;
 /**
  * Non-empty placeholder required by the runtime adapter for promptless manual
- * compaction. It is never persisted nor sent to a model (see compactConversation).
+ * compaction. It is never persisted nor sent to a model (see performManualCompaction).
  */
 const MANUAL_COMPACTION_SYSTEM_PROMPT = "Manual context compaction; no reply is generated.";
 // Warn before failing the waiter closed; the publication itself keeps ownership.
@@ -230,7 +230,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
    * failures/cancellation resolve a typed outcome after ownership cleanup;
    * resolution does not imply provider dispatch or successful compaction.
    */
-  async compactConversation(
+  async performManualCompaction(
     conversationId: string,
     compactionOptions?: AgentManualCompactionOptions,
     signal?: AbortSignal,
@@ -242,9 +242,9 @@ export class ConversationHarnessImpl implements ConversationHarness {
     }
     const historyStore = this.options.historyStore;
     const beginProviderSessionTurn = historyStore?.beginProviderSessionTurn?.bind(historyStore);
-    if (!this.sessionsEnabled() || this.options.sessionsRoot === undefined
-      || historyStore?.providerSessionRetirement !== "fail-closed"
-      || beginProviderSessionTurn === undefined) {
+    // Kept even though the factory only advertises eligible hosts: a direct
+    // caller must still be refused before any lease or provider work.
+    if (!this.hasDurableManualCompactionPrerequisites() || historyStore === undefined || beginProviderSessionTurn === undefined) {
       throw new ConversationHarnessError("compaction_unsupported", "Manual compaction needs a durable session.");
     }
     // Resolve the conversation's model exactly as a turn carrying the same
@@ -2389,6 +2389,17 @@ export class ConversationHarnessImpl implements ConversationHarness {
     return this.options.session?.isolateProactive === true && isCronRequest(request);
   }
 
+  /**
+   * Static host prerequisites for manual compaction. Per-model checks (model
+   * override support, runtime sync/refresh) stay at invocation time.
+   */
+  hasDurableManualCompactionPrerequisites(): boolean {
+    const historyStore = this.options.historyStore;
+    return this.sessionsEnabled() && this.options.sessionsRoot !== undefined
+      && historyStore?.providerSessionRetirement === "fail-closed"
+      && typeof historyStore.beginProviderSessionTurn === "function";
+  }
+
   private sessionsEnabled(): boolean {
     if (this.sessionStore === undefined) {
       return false;
@@ -2469,6 +2480,18 @@ async function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 /** @param internalOptions @internal Unstable APP composition seam; no public config opt-in. */
 export function createConversationHarness(options: ConversationHarnessOptions, internalOptions: ConversationHarnessInternalOptions = {}): ConversationHarness {
   const harness = new ConversationHarnessImpl(options, internalOptions);
+  // Optional capabilities are advertised by presence, so attach them only when
+  // the host can actually perform them (operators and consoles key off this).
+  if (harness.hasDurableManualCompactionPrerequisites()) {
+    Object.assign(harness, {
+      compactConversation: async (
+        conversationId: string,
+        compactionOptions?: AgentManualCompactionOptions,
+        signal?: AbortSignal,
+        onProgress?: (progress: AgentCompactionProgress) => void,
+      ): Promise<AgentManualCompactionResult> => await harness.performManualCompaction(conversationId, compactionOptions, signal, onProgress),
+    });
+  }
   if (eligibleContextImport(options) === undefined) return harness;
   return Object.assign(harness, {
     importContext: async (

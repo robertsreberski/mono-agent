@@ -155,3 +155,56 @@ it("advertises and executes manual compaction from a configured harness through 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it("does not advertise manual compaction for a configured agent without a durable session root", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "configured-volatile-compaction-"));
+  const identityPath = join(dir, "IDENTITY.md");
+  await writeFile(identityPath, "You are a test agent.");
+  const config: MonoAgentConfig = {
+    runtime: { model: { provider: "faux", model: "test", reference: "faux:test" }, workspace: dir,
+      session: { mode: "continuous", idleTimeoutMs: 60_000 } },
+    providers: { piNative: {} },
+    context: { identityPath, selectedSkills: [] },
+    tools: { allowedTools: [], disallowedTools: [] },
+    artifacts: { dir: join(dir, "artifacts"), retention: { maxAgeDays: 365, maxCount: 100, dryRun: false },
+      memoryRetention: { maxAgeDays: 7, maxCount: 100, dryRun: false } },
+    traceability: { registryDir: join(dir, "sources") },
+  };
+  const calls: RuntimeRunOptions[] = [];
+  const runtime = {
+    async run(_prompt: string, options: RuntimeRunOptions): Promise<RuntimeResult> {
+      calls.push(options);
+      return { text: "test answer", providerSessionId: options.sessionId as string };
+    },
+    async syncSession() { return true; },
+    async refreshSession() {},
+    async invalidateSession() { return true; },
+    async disposeSession() { return true; },
+  };
+  let harness: Awaited<ReturnType<typeof createConfiguredConversationHarness>> | undefined;
+  let operator: Awaited<ReturnType<typeof startTuiAdapter>> | undefined;
+  try {
+    harness = await createConfiguredConversationHarness({ config, cwd: dir, runtime });
+    expect(harness.compactConversation).toBeUndefined();
+    const postedReplyHistory = createSlackPostedReplyHistory({ maxMessages: 64 });
+    const responder = bindProcessJobWakeContextToResponder(postedReplyHistory.wrapResponder(
+      createConversationResponder({ harness }),
+    ));
+    expect(responder.compactConversation).toBeUndefined();
+    operator = await startTuiAdapter({ host: "127.0.0.1", port: 0, responder });
+    const info = await (await fetch(operator.infoUrl)).json() as { capabilities: { manualCompaction?: unknown } };
+    expect(info.capabilities.manualCompaction).toBeUndefined();
+    await responder.respond({ conversationId: "web:thread", text: "First turn", abortSignal: new AbortController().signal },
+      { append: async () => {} });
+    const refused = await fetch(`${operator.baseUrl}/v1/conversations/${encodeURIComponent("web:thread")}/compact`,
+      { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    expect(refused.status).toBe(501);
+    expect(await refused.json()).toMatchObject({ error: { code: "compaction_unsupported" } });
+    // Ordinary turns are unaffected; nothing ever requested a compaction run.
+    expect(calls.map((call) => (call as RuntimeRunOptions & { manualCompaction?: boolean }).manualCompaction)).toEqual([undefined]);
+  } finally {
+    await operator?.stop();
+    await harness?.dispose?.();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
