@@ -1,4 +1,4 @@
-import type { BrowserTurnScope } from "@mono-agent/channel-operator/client";
+import type { AgentEntryScope, BrowserTurnScope } from "@mono-agent/channel-operator/client";
 import { AGENT_LOGO_FORMATS, agentLogoUrl } from "./agent-logo.js";
 import { type ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
 import { constants as fsConstants } from "node:fs";
@@ -325,6 +325,26 @@ export async function confirmWebBrowserTurn(scope: BrowserTurnScope, phase: "cla
   if (reply.version !== scope.version || reply.status !== "confirmed" || reply.mode !== scope.mode || reply.phase !== phase
     || reply.computer !== scope.computer || reply.dispatchId !== scope.dispatchId || Object.keys(reply).length !== keys) {
     throw new WebConsoleError("browser_turn_refused", "Browser admission was not confirmed.", 409);
+  }
+}
+
+/**
+ * One step of agent-started access, owner-authenticated against the owning
+ * console. `claim` once per request; then per capability `activate` (the
+ * console projects "starting"), `bind` (projects "active"), `use` before every
+ * later action, or `abandon`. Only an exact confirmation passes; anything else
+ * refuses. Old consoles refuse the route. No endpoint, grant or tab is issued.
+ */
+export async function confirmWebAgentEntry(scope: AgentEntryScope,
+  step: { readonly phase: "claim" } | { readonly phase: "activate" | "bind" | "use" | "abandon"; readonly capability: "browser" | "computer" },
+  options: DeliverWebNotificationOptions = {}): Promise<void> {
+  const reply = await ownerPost("/internal/v2/browser/entry", { ...scope, ...step }, options);
+  const expected: Record<string, unknown> = { version: 1, status: "confirmed", phase: step.phase, entryId: scope.entryId,
+    ...(step.phase === "claim"
+      ? { ...(scope.browser ? { browser: scope.browser } : {}), ...(scope.computer ? { computer: scope.computer } : {}) }
+      : { capability: step.capability }) };
+  if (Object.keys(reply).length !== Object.keys(expected).length || Object.entries(expected).some(([key, value]) => reply[key] !== value)) {
+    throw new WebConsoleError("browser_turn_refused", "Agent-started access was not confirmed.", 409);
   }
 }
 
