@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { setImmediate } from 'node:timers';
 import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -28,7 +29,13 @@ const reprompt = (f, turn = 0) => {
   f.records.splice(index, f.records.length - index, start, message, end, ...suffix);
   f.records.forEach((r, i) => { r.seq = i + 1; r.parentId = i ? f.records[i - 1].id : null; }); rewrite(f);
 };
-afterEach(() => { for (const f of fixtures.splice(0)) f.cleanup(); });
+// Synchronous SQLite and filesystem cases never let the worker event loop run on their
+// own, so under load Vitest's 60 s worker RPC replies went unread. Yield one real
+// macrotask after every case, after cleanup and even when cleanup throws.
+afterEach(async () => {
+  try { for (const f of fixtures.splice(0)) f.cleanup(); }
+  finally { await new Promise(resolve => setImmediate(resolve)); }
+});
 it('measures idle gaps after the last tool-loop request, including failed assistant dispatches', () => {
   const warm = fixture({ longLoop: true, runs: 2 });
   expect(analyze(warm.options).routes[0].counts.cold).toBe(0);
@@ -305,4 +312,11 @@ it('uses turn-scoped call identity for valid operation-less lifecycle and result
   const report = analyze(f.options); expect(report.skippedJournals).toEqual({});
   expect(report.routes[0].modeled.savedTokens).toBe(baseline); expect(baseline).toBeGreaterThan(20000);
   expect(report.routes[0].retention.matchedShare).toBe(1);
+});
+
+it('lets the worker event loop run after each synchronous case', ({ onTestFinished }) => {
+  let ran = false;
+  setImmediate(() => { ran = true; });
+  // onTestFinished runs after afterEach, so this only passes if afterEach yielded a macrotask.
+  onTestFinished(() => { expect(ran).toBe(true); });
 });

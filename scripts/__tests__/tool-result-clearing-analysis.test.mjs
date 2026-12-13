@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
+import { setImmediate } from 'node:timers';
 import { existsSync, readFileSync, writeFileSync, readdirSync, lstatSync, renameSync, mkdirSync, symlinkSync, linkSync } from 'node:fs';
 import { join, resolve, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -11,7 +12,13 @@ import { assertContentFree } from './tool-result-clearing-privacy.mjs';
 const fixtures = [];
 const analyze = (...args) => { const report = rawAnalyze(...args); assertContentFree(report, fixtures); return report; };
 const fixture = options => { const f = makeFixture(options); fixtures.push(f); return f; };
-afterEach(() => { for (const f of fixtures.splice(0)) f.cleanup(); });
+// Synchronous SQLite, filesystem and spawnSync cases never let the worker event loop run on
+// their own, so under load Vitest's 60 s worker RPC replies went unread. Yield one real
+// macrotask after every case, after cleanup and even when cleanup throws.
+afterEach(async () => {
+  try { for (const f of fixtures.splice(0)) f.cleanup(); }
+  finally { await new Promise(resolve => setImmediate(resolve)); }
+});
 const snapshot = root => readdirSync(root).sort().map(n => {
   const p = join(root, n), s = lstatSync(p);
   return [n, s.ino, s.size, s.mtimeMs, hash(readFileSync(p))];
@@ -287,4 +294,11 @@ it('digest-checks complete retained tool text containing NUL without modifying i
   expect(report.exclusions.integrity ?? 0).toBe(0);
   expect(report.routes[0].modeled.savedTokens).toBeGreaterThan(0);
   expect(snapshot(f.root)).toEqual(before);
+});
+
+it('lets the worker event loop run after each synchronous case', ({ onTestFinished }) => {
+  let ran = false;
+  setImmediate(() => { ran = true; });
+  // onTestFinished runs after afterEach, so this only passes if afterEach yielded a macrotask.
+  onTestFinished(() => { expect(ran).toBe(true); });
 });
