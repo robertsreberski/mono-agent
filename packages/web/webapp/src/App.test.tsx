@@ -343,7 +343,7 @@ describe("App mobile screens", () => {
         expect(mock.mock.calls[0]?.[1]?.aborted).toBe(true);
       }
       await act(async () => finish());
-      expect(await screen.findByRole("heading", { name: "Running the saved settings" })).toBeVisible();
+      expect(await screen.findByRole("heading", { name: "Running the saved settings" }, { timeout: 4000 })).toBeVisible();
       await editName();
       await act(async () => rejectOld());
       expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Grove Research");

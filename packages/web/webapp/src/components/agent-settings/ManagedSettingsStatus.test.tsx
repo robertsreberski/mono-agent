@@ -4,7 +4,7 @@ import type { ManagedSettingsStatus } from "../../../../src/managed-settings.js"
 import { api } from "../../api";
 import { eligibilityCopy, ManagedSettingsStatusGroup, useManagedSettingsOwner } from "./ManagedSettingsStatus";
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 const base: ManagedSettingsStatus = { id: "earlier", save: { kind: "committed", savedAt: new Date().toISOString(), changeCount: 1 },
   restart: "accepted", recovery: { status: "available" }, reconnect: "not_running" };
 
@@ -92,4 +92,61 @@ it("offers one manual restore only after a recheck proves the worker down, and w
   fireEvent.click(screen.getByRole("button", { name: "Poll status" }));
   expect(await screen.findByRole("heading", { name: "Running the restored settings" })).toBeVisible();
   expect(restore).toHaveBeenCalledOnce();
+});
+
+it("advances the read fence on late verification and direct success, never on loss of history", async () => {
+  const unconfirmed = { ...base, reconnect: "not_confirmed", recovery: { status: "unavailable", reason: "down_unverified" } } as const;
+  const confirmed = { ...base, reconnect: "verified", recovery: { status: "unavailable", reason: "already_used" } } as const;
+  const read = vi.spyOn(api, "managedSettingsStatus").mockResolvedValueOnce(unconfirmed).mockResolvedValueOnce(confirmed).mockResolvedValue(null);
+  const write = vi.spyOn(api, "saveAndRestartSettings").mockResolvedValue({ ...confirmed, id: "direct" });
+  const { result } = renderHook(() => useManagedSettingsOwner("fixture"));
+  await waitFor(() => expect(result.current.currentReconnect).toBe("not_confirmed"));
+  expect(result.current.verifiedId).toBeUndefined();
+  await act(async () => result.current.refresh());
+  expect(result.current.verifiedId).toBe(confirmed.id);
+  await act(async () => result.current.refresh());
+  expect(result.current.status).toBeUndefined();
+  expect(result.current.verifiedId).toBe(confirmed.id);
+  await act(async () => {
+    await result.current.save({ version: 1, revision: "fixture", receipt: "review", expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      process: { pid: 42, startedAt: new Date().toISOString() }, confirmed: true });
+  });
+  expect(result.current.verifiedId).toBe("direct");
+  expect(write).toHaveBeenCalledOnce();
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it.each(["deadline", "close", "unmount"])("keeps one non-overlapping restore poll across source switches and cancels at %s", async stop => {
+  vi.useFakeTimers();
+  const restoring = { ...base, restore: { id: "undo", kind: "restored", start: "accepted", reconnect: "waiting", waitingUntil: new Date(Date.now() + 5_000).toISOString() } } as const;
+  let finish!: () => void;
+  const late = new Promise<ManagedSettingsStatus>(resolve => { finish = () => resolve({ ...restoring, restore: { ...restoring.restore, reconnect: "verified" } }); });
+  const read = vi.spyOn(api, "managedSettingsStatus").mockResolvedValueOnce(restoring).mockImplementation(async key => key === "atlas" ? late : null);
+  const initialProps: { source?: string } = { source: "atlas" };
+  const { result, rerender, unmount } = renderHook(({ source }) => useManagedSettingsOwner(source), { initialProps });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  rerender({ source: "grove" });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+  const signal = read.mock.calls[2]?.[1];
+  expect(signal?.aborted).toBe(false);
+  rerender({ source: "atlas" });
+  rerender({ source: "grove" });
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+  expect(read.mock.calls.map(([key]) => key)).toEqual(["atlas", "grove", "atlas", "grove"]);
+  expect(signal?.aborted).toBe(false);
+  expect(result.current.isApplying("atlas")).toBe(true);
+  if (stop === "close") rerender({});
+  if (stop === "unmount") unmount();
+  if (stop !== "deadline") expect(signal?.aborted).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(signal?.aborted).toBe(true);
+  await act(async () => finish());
+  expect(read).toHaveBeenCalledTimes(4);
+  if (stop === "deadline") {
+    expect(result.current.isApplying("atlas")).toBe(false);
+    expect(result.current.status).toBeUndefined();
+    read.mockResolvedValue(restoring);
+    await act(async () => rerender({ source: "atlas" }));
+    expect(result.current.currentReconnect).toBe("not_confirmed");
+  }
 });

@@ -31,74 +31,123 @@ const startText = { not_requested: "Not requested", refused: "Refused", unknown:
 const reconnectText = { waiting: "Waiting", verified: "Running the saved settings", not_confirmed: "Not confirmed", not_running: "Not running" } as const;
 const time = (date: string) => new Date(date).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
+interface RetainedApply {
+  readonly status: ManagedSettingsStatus | null;
+  // Read fence for a verification we witnessed, not a key for the history banner.
+  readonly verifiedId: string | undefined;
+}
+
+const latestStep = (status: ManagedSettingsStatus | null | undefined) => status?.restore ?? status;
+function waitingUntil(status: ManagedSettingsStatus | null | undefined) {
+  const step = latestStep(status);
+  return step?.reconnect === "waiting" && step.waitingUntil ? Date.parse(step.waitingUntil) : -Infinity;
+}
+
 /** One retained status owner for both Settings leaves, including a source missing from discovery. */
 export function useManagedSettingsOwner(source: string | undefined) {
-  const [values, setValues] = useState<ReadonlyMap<string, ManagedSettingsStatus>>(new Map());
+  const [values, setValues] = useState<ReadonlyMap<string, RetainedApply>>(new Map());
   const [submission, setSubmission] = useState<{ source: string; kind: "save" | "restore" }>();
   const inFlight = useRef(false);
   const requestOrder = useRef(new Map<string, number>());
-  const retained = source === undefined ? undefined : values.get(source);
+  const entry = source === undefined ? undefined : values.get(source);
+  const retained = entry?.status ?? undefined;
   const [, nextDeadlineTick] = useState(0);
   const now = Date.now();
-  const expire = (state: ManagedSettingsStatus["reconnect"], until: string | undefined) => state === "waiting"
-    && !(until !== undefined && now <= Date.parse(until)) ? "not_confirmed" : state;
-  const reconnect = expire(retained?.reconnect, retained?.waitingUntil);
-  const restoreReconnect = expire(retained?.restore?.reconnect, retained?.restore?.waitingUntil);
-  const status = retained === undefined ? undefined : {
-    ...retained, ...(reconnect === undefined ? {} : { reconnect }),
-    ...(retained.restore === undefined ? {} : { restore: { ...retained.restore, ...(restoreReconnect === undefined ? {} : { reconnect: restoreReconnect }) } }),
-  };
-  const currentReconnect = status?.restore === undefined ? status?.reconnect : status.restore.reconnect;
-  const deadline = retained?.restore === undefined ? retained?.waitingUntil : retained.restore.waitingUntil;
-  const waitingDeadline = currentReconnect === "waiting" && deadline !== undefined ? Date.parse(deadline) : Infinity;
-  useEffect(() => {
-    if (!Number.isFinite(waitingDeadline)) return;
-    const timer = window.setTimeout(() => nextDeadlineTick((last) => last + 1), Math.max(1, waitingDeadline - Date.now() + 1));
-    return () => window.clearTimeout(timer);
-  }, [waitingDeadline]);
+  const expired = latestStep(retained)?.reconnect === "waiting" && !(waitingUntil(retained) >= now);
+  const status: ManagedSettingsStatus | undefined = !retained || !expired ? retained
+    : retained.restore ? { ...retained, restore: { ...retained.restore, reconnect: "not_confirmed" } }
+    : { ...retained, reconnect: "not_confirmed" };
+  const currentReconnect = latestStep(status)?.reconnect;
   const nextRequest = useCallback((key: string) => {
     const next = (requestOrder.current.get(key) ?? 0) + 1;
     requestOrder.current.set(key, next);
     return next;
   }, []);
-  const remember = useCallback((key: string, next: ManagedSettingsStatus | null) => {
+  const remember = useCallback((key: string, next: ManagedSettingsStatus | null, submitted = false) => {
     setValues((prior) => {
-      if (next === null) {
-        if (!prior.has(key)) return prior;
-        const map = new Map(prior); map.delete(key); return map;
-      }
-      return JSON.stringify(prior.get(key)) === JSON.stringify(next) ? prior : new Map(prior).set(key, next);
+      const previous = prior.get(key);
+      const step = latestStep(next);
+      const before = latestStep(previous?.status);
+      // Initial verified history can arrive after editing or Review starts.
+      // Only a direct write result or a transition for a tracked operation
+      // invalidates live reads. Removing history after Save only does neither.
+      const tracked = previous?.status?.id === next?.id && (before?.id !== step?.id || before?.reconnect !== "verified");
+      const verified = step?.reconnect === "verified" && (submitted || tracked);
+      const verifiedId = verified ? step.id : previous?.verifiedId;
+      if (previous?.verifiedId === verifiedId && JSON.stringify(previous?.status ?? null) === JSON.stringify(next)) return prior;
+      return new Map(prior).set(key, { status: next, verifiedId });
     });
   }, []);
+  const readStatus = useCallback(async (key: string, signal?: AbortSignal) => {
+    const request = nextRequest(key);
+    try {
+      const next = await api.managedSettingsStatus(key, signal);
+      if (!signal?.aborted && request === requestOrder.current.get(key)) remember(key, next);
+    } catch { /* Retain the last evidence; never dispatch to refresh it. */ }
+  }, [nextRequest, remember]);
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    if (source !== undefined) {
-      const request = nextRequest(source);
-      try {
-        const next = await api.managedSettingsStatus(source, signal);
-        if (!signal?.aborted && request === requestOrder.current.get(source)) remember(source, next);
-      } catch { /* Retain the last evidence; never dispatch to refresh it. */ }
-    }
-  }, [source, nextRequest, remember]);
+    if (source !== undefined) await readStatus(source, signal);
+  }, [source, readStatus]);
   const pending = submission?.source === source ? submission?.kind : undefined;
   const waiting = pending !== undefined || currentReconnect === "waiting";
-  const isApplying = (key: string) => {
-    const operation = values.get(key);
-    const latest = operation?.restore ?? operation;
-    return submission?.source === key || expire(latest?.reconnect, latest?.waitingUntil) === "waiting";
-  };
-  const verifiedId = currentReconnect === "verified" ? status?.restore?.id ?? status?.id : undefined;
+  const isApplying = (key: string) => submission?.source === key || waitingUntil(values.get(key)?.status) >= now;
+
+  // A waiting source keeps one bounded status-only poll across picker changes.
+  // Settling another source must not cancel or restart an in-flight check.
+  const open = source !== undefined;
+  const polls = useRef(new Map<string, { until: number; stop: () => void }>());
   useEffect(() => {
+    const active = polls.current;
+    for (const [key, poll] of active) {
+      if (!open || poll.until !== waitingUntil(values.get(key)?.status)) poll.stop();
+    }
+    if (!open) return;
+    for (const [key, value] of values) {
+      const until = waitingUntil(value.status);
+      if (!(until >= now) || active.has(key)) continue;
+      const controller = new AbortController();
+      let reading = false;
+      const timer = window.setInterval(async () => {
+        if (reading || Date.now() > until) return;
+        reading = true;
+        await readStatus(key, controller.signal);
+        reading = false;
+      }, 1500);
+      const deadline = window.setTimeout(() => {
+        stop();
+        nextDeadlineTick(last => last + 1);
+      }, Math.max(1, until - Date.now() + 1));
+      function stop() {
+        controller.abort();
+        window.clearInterval(timer);
+        window.clearTimeout(deadline);
+        active.delete(key);
+      }
+      active.set(key, { until, stop });
+    }
+  }, [open, values, readStatus]);
+  useEffect(() => () => { for (const poll of polls.current.values()) poll.stop(); }, []);
+  useEffect(() => {
+    if (source === undefined || polls.current.has(source)) return;
     const abort = new AbortController();
     void refresh(abort.signal);
-    const timer = waiting ? window.setInterval(() => { void refresh(abort.signal); }, 1500) : undefined;
-    return () => { abort.abort(); if (timer !== undefined) window.clearInterval(timer); };
-  }, [refresh, waiting]);
+    return () => abort.abort();
+  }, [source, refresh]);
+  const finish = useCallback((key: string, operation: ManagedSettingsStatus | null) => {
+    inFlight.current = false;
+    setSubmission(undefined);
+    if (operation === null) void readStatus(key);
+    else { nextRequest(key); remember(key, operation, true); }
+  }, [nextRequest, readStatus, remember]);
   const save = useCallback(async (input: SettingsSaveRequest | SettingsV2SaveRequest) => {
     if (source === undefined || inFlight.current) return null;
     inFlight.current = true; setSubmission({ source, kind: "save" });
-    try { const next = await api.saveAndRestartSettings(source, input); if (next !== null) { nextRequest(source); remember(source, next); } return next; }
-    finally { inFlight.current = false; setSubmission(undefined); void refresh(); }
-  }, [source, nextRequest, remember, refresh]);
+    let operation: ManagedSettingsStatus | null = null;
+    try {
+      operation = await api.saveAndRestartSettings(source, input);
+      return operation;
+    } finally { finish(source, operation); }
+  }, [source, finish]);
   const preview = useCallback(async (id: string, version: 1 | 2 = 1) => {
     if (source === undefined) return { status: "unavailable", reason: "controller_unavailable" } as const;
     return version === 2 ? await api.previewRestoreSettingsV2(source, id) : await api.previewRestoreSettings(source, id);
@@ -106,10 +155,14 @@ export function useManagedSettingsOwner(source: string | undefined) {
   const restore = useCallback(async (id: string, receipt: string, version: 1 | 2 = 1) => {
     if (source === undefined || inFlight.current) return { status: "unavailable", reason: "busy" } as const;
     inFlight.current = true; setSubmission({ source, kind: "restore" });
-    try { const next = version === 2 ? await api.restoreAndRestartSettings(source, id, receipt, 2) : await api.restoreAndRestartSettings(source, id, receipt); if (next.operation !== null) { nextRequest(source); remember(source, next.operation); } return next.result; }
-    finally { inFlight.current = false; setSubmission(undefined); void refresh(); }
-  }, [source, nextRequest, remember, refresh]);
-  return { status, currentReconnect, waiting, pending, verifiedId, isApplying, save, refresh, preview, restore };
+    let operation: ManagedSettingsStatus | null = null;
+    try {
+      const next = version === 2 ? await api.restoreAndRestartSettings(source, id, receipt, 2) : await api.restoreAndRestartSettings(source, id, receipt);
+      operation = next.operation;
+      return next.result;
+    } finally { finish(source, operation); }
+  }, [source, finish]);
+  return { status, currentReconnect, waiting, pending, verifiedId: entry?.verifiedId, isApplying, save, refresh, preview, restore };
 }
 
 /** The three stages are evidence, not time estimates. In particular a lost
