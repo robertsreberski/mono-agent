@@ -2,7 +2,8 @@ import { collectRun } from "../measure-prompt-cache.mjs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { setImmediate } from "node:timers";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 
 const root = resolve(import.meta.dirname, "../..");
 const script = join(root, "scripts", "measure-prompt-cache.mjs");
@@ -10,6 +11,9 @@ const benchmarkRoot = join(root, ".mono-agent", "cache-benchmark");
 mkdirSync(benchmarkRoot, { recursive: true });
 const outputs = mkdtempSync(join(benchmarkRoot, "test-output-"));
 afterAll(() => rmSync(outputs, { recursive: true, force: true }));
+// These synchronous, mostly spawnSync, cases never let the worker event loop run on their own,
+// so under load Vitest's 60 s worker RPC replies went unread. Yield one real macrotask.
+afterEach(() => new Promise((resolve) => setImmediate(resolve)));
 
 const stateDirs = () => readdirSync(benchmarkRoot).filter((name) => name.startsWith("state-")).sort();
 
@@ -128,4 +132,11 @@ it("counts reconstructed boundaries, separates retained resumes and preserves un
   expect(run.retainedResumeEvents).toMatchObject([{ reason: "cancelled_turn_resume" }]);
   expect(run.handoffEvents).toMatchObject([{ context: "handoff" }]);
   expect(run.unclassifiedBoundaryEvents).toMatchObject([{ reason: "legacy" }]);
+});
+
+it("lets the worker event loop run after each synchronous case", ({ onTestFinished }) => {
+  let ran = false;
+  setImmediate(() => { ran = true; });
+  // onTestFinished runs after afterEach, so this only passes if afterEach yielded a macrotask.
+  onTestFinished(() => { expect(ran).toBe(true); });
 });
