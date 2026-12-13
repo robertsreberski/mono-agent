@@ -1,34 +1,21 @@
 {
   "runId": "fixture-unpaired-candidate",
-  "conversationId": "fixture:unpaired-candidate",
   "status": "succeeded",
-  "startedAt": "2030-01-01T09:10:00.000Z",
-  "endedAt": "2030-01-01T09:10:12.000Z",
   "durationMs": 12000,
+  "eventCount": 1,
+  "model": "fixture:model-a",
+  "effort": "medium",
   "usage": {
     "input_tokens": 1200,
     "cache_read_tokens": 8000,
     "cache_write_tokens": 900,
-    "cache_creation_tokens": 900,
     "output_tokens": 400,
     "cost_usd": 0.02
   },
-  "model": "fixture:model-a",
-  "effort": "medium",
-  "userInput": "Fictional fixture request.",
   "capabilitiesUsed": {
-    "prompt_cache_active": true,
-    "thinking_enabled": true,
-    "structured_output_enforced": false,
-    "subagent_invoked": false,
-    "mcp_servers_used": [],
-    "native_subagents_used": [],
-    "tool_compaction_applied": false,
-    "context_compaction_applied": false
+    "subagent_invoked": false
   },
   "diagnostics": {
     "context_tool_schema_tokens": 2400
-  },
-  "eventCount": 1,
-  "artifactPaths": []
+  }
 }

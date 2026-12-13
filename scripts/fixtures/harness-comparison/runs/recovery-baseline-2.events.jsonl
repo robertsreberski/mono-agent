@@ -1,2 +1,2 @@
-{"type":"tool_timing","tool_use_id":"call-58fjds","name":"Bash","execution_ms":1200,"is_error":true,"tool_lifecycle":{"state":"exit_nonzero"}}
-{"type":"tool_timing","tool_use_id":"call-flzf1x","name":"Bash","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-15","name":"Bash","is_error":false,"exit_code":1,"tool_lifecycle":{"state":"exit_nonzero"}}
+{"type":"tool_timing","tool_use_id":"call-16","name":"Bash","is_error":false,"tool_lifecycle":{"state":"success"}}

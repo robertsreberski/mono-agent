@@ -43,15 +43,15 @@ describe("synthetic example", () => {
     expect(report.summary.quality).toEqual({ improved: 1, regressed: 1, both_pass: 1, both_fail: 0, unknown: 1 });
     expect(report.summary.regressedCases).toEqual(["tool-error-recovery#1"]);
     expect(report.summary.baseline).toMatchObject({ runtimeSucceeded: 4, blockers: { provider_unavailable: 1 }, recovery: { recovered: 1, none_needed: 3 } });
-    expect(report.summary.candidate.delegation).toMatchObject({ observed: 2, notObserved: 2, unknown: 0, calls: 3, detached: 1 });
+    expect(report.summary.baseline.tools).toEqual({ calls: 12, errors: 1 }); // exit_nonzero with is_error:false
+    expect(report.summary.candidate.delegation).toMatchObject({ observed: 2, notObserved: 2, unknown: 0, launches: 3, detached: 1, failedAttempts: 0 });
     expect(report.summary.costUsd).toEqual({ pairs: 3, baseline: 0.14, candidate: 0.17, delta: 0.03 });
-    expect(report.summary.candidate.cost).toEqual({ priced: 3, unknown: 1, missing: 0 });
-    expect(report.pairs.find((pair) => pair.case === "multi-file-fix").candidate.cost).toEqual({ state: "unknown", usd: null, knownFloorUsd: 0.12 });
-    expect(report.summary.candidate.toolDefinitionCount).toEqual({ median: 14, coverage: 1 });
-    expect(report.caveats.join("\n")).toMatch(/detached delegation.*excluded/u);
+    expect(report.summary.candidate.cost).toEqual({ priced: 3, unknown: 1, missing: 0, parentOnly: 1, unverifiedScope: 0 });
+    expect(report.pairs.find((pair) => pair.case === "multi-file-fix").candidate.cost).toEqual({ state: "unknown", usd: null, knownFloorUsd: 0.12, scope: "parent_only" });
+    expect(report.summary.candidate.toolDefinitionsMaxPerRequest).toEqual({ medianOfTrials: 14, coverage: 1 });
     const text = execFileSync(process.execPath, [script, "--manifest", example], { encoding: "utf8" });
     expect(text).toContain("regressions: tool-error-recovery#1");
-    expect(text).toContain("unknown(>=0.1200)");
+    expect(text).toContain("unknown(>=0.12) parent-only");
     expect(text).toContain("not billed");
     expect(JSON.parse(execFileSync(process.execPath, [script, "--manifest", example, "--json"], { encoding: "utf8" })).summary.quality.regressed).toBe(1);
   });
@@ -132,9 +132,9 @@ describe("cost and usage evidence", () => {
     ]);
     const report = await compareHarnessTrials({ manifest });
     expect(report.summary.costUsd).toEqual({ pairs: 1, baseline: 0.1, candidate: 0.3, delta: 0.2 });
-    expect(report.summary.candidate.cost).toEqual({ priced: 1, unknown: 1, missing: 1 });
+    expect(report.summary.candidate.cost).toEqual({ priced: 1, unknown: 1, missing: 1, parentOnly: 0, unverifiedScope: 0 });
     const byCase = Object.fromEntries(report.pairs.map((pair) => [pair.case, pair]));
-    expect(byCase.unknown.candidate.cost).toEqual({ state: "unknown", usd: null, knownFloorUsd: 1.25 });
+    expect(byCase.unknown.candidate.cost).toEqual({ state: "unknown", usd: null, knownFloorUsd: 1.25, scope: "complete" });
     expect(byCase.missing.candidate.cost).toMatchObject({ state: "missing", usd: null });
     expect(byCase.missing.candidate.tokens.input).toBeNull();
     expect(report.summary.billableTokens.input).toEqual({ pairs: 1, baseline: 10, candidate: 20, delta: 10 });
@@ -154,9 +154,9 @@ describe("cost and usage evidence", () => {
     const report = await compareHarnessTrials({ manifest });
     expect(report.pairs[0].candidate).toMatchObject({
       runtime: "succeeded", tokens: { input: 400, cacheRead: 1000, cacheWrite: 60, output: 40 }, cost: { state: "priced", usd: 0.09 },
-      delegation: { observed: true, calls: 1, detached: 0 }, tools: { calls: 2, errors: 1 }, toolSchemaTokensEstimate: 3100, recovery: "recovered",
+      eventsComplete: true, delegation: { observed: true, launches: 1, detached: 0 }, tools: { calls: 2, errors: 1 }, toolSchemaTokensMaxPerRequest: 3100, recovery: "recovered",
     });
-    expect(report.pairs[0].routeMatched).toBe(false); // effort recorded on one arm only
+    expect(report.pairs[0].routeMatched).toBeNull(); // the recorded run has no effort: unknown, not a mismatch
     expect(JSON.stringify(report)).not.toContain("PRIVATE");
   });
 });
@@ -183,10 +183,11 @@ describe("pairing and data quality", () => {
       "bad-events#1": [], "bad-shape#1": ["malformed_summary"], "dup-id#1": ["duplicate_run"], "dup-run#1": ["duplicate_run"],
       "dup-trial#1": ["duplicate_trial"], "ok#1": [], "ok#2": ["unpaired"], "only-baseline#1": ["unpaired"], "running#1": ["incomplete_run"],
     });
-    expect(report.coverage).toMatchObject({ completePairs: 2, warnings: { malformed_events: 1 } });
+    expect(report.coverage).toMatchObject({ completePairs: 2, warnings: { malformed_events: 1, missing_events: 1 } });
     const badEvents = report.pairs.find((pair) => pair.case === "bad-events");
-    expect(badEvents.baseline).toMatchObject({ eventsAvailable: false, delegation: { observed: null, calls: null }, tools: { calls: null, errors: null }, recovery: "unknown" });
-    expect(badEvents.candidate.eventsAvailable).toBe(false);
+    expect(badEvents.baseline).toMatchObject({ eventsComplete: false, delegation: { observed: null, launches: 0 }, recovery: "unknown", cost: { scope: "unverified" } });
+    expect(badEvents.candidate.eventsComplete).toBe(false);
+    expect(report.summary.costUsd.pairs).toBe(1); // only ok#1 has complete cost scope on both arms
     expect(report.summary.durationMs).toEqual({ pairs: 2, baseline: 20000, candidate: 20000, delta: 0 });
     expect(report.caveats.join("\n")).toContain("Only 2 complete pair(s)");
   });
@@ -225,6 +226,81 @@ describe("pairing and data quality", () => {
       await expect(compareHarnessTrials({ manifest: join(dir, "m.json") })).rejects.toThrow(message);
     }
     await expect(compareHarnessTrials({})).rejects.toThrow("nothing is scanned");
+  });
+});
+
+describe("incomplete evidence", () => {
+  it("reports pair-less totals as unknown, keeps measured zero and does not round prices first", async () => {
+    const dir = await temp();
+    const unpriced = { usage: { cost_usd: null }, eventCount: 1 };
+    const manifest = await writeManifest(dir, [
+      trial("unpriced", "baseline", [await writeRun(dir, "u-b", unpriced)]), trial("unpriced", "candidate", [await writeRun(dir, "u-c", unpriced)]),
+    ]);
+    const report = await compareHarnessTrials({ manifest });
+    expect(report.summary.costUsd).toEqual({ pairs: 0, baseline: null, candidate: null, delta: null });
+    expect(report.summary.billableTokens.input).toEqual({ pairs: 0, baseline: null, candidate: null, delta: null });
+    expect(formatComparison(report)).toContain("Cost USD (priced, complete scope): unknown (no pair known on both arms)");
+    const zero = await writeManifest(dir, [
+      trial("tiny", "baseline", [await writeRun(dir, "t1", { usage: { cost_usd: 0.0000004 } }), await writeRun(dir, "t2", { usage: { cost_usd: 0.0000004 } })]),
+      trial("tiny", "candidate", [await writeRun(dir, "z", { usage: { cost_usd: 0, input_tokens: 0 } })]),
+    ]);
+    const measured = await compareHarnessTrials({ manifest: zero });
+    expect(measured.summary.costUsd).toEqual({ pairs: 1, baseline: 0.0000008, candidate: 0, delta: -0.0000008 });
+    expect(measured.pairs[0].candidate.tokens.input).toBe(0);
+  });
+
+  it("counts failed terminal states once, even when is_error is false", async () => {
+    const dir = await temp();
+    const events = [timing("Exec", "success", { tool_lifecycle: { state: "exit_nonzero" }, exit_code: 1 }), timing("Read", "error"), timing("Read")];
+    const manifest = await writeManifest(dir, [
+      trial("exit", "baseline", [await writeRun(dir, "b", {}, events)]), trial("exit", "candidate", [await writeRun(dir, "c")]),
+    ]);
+    const { baseline } = (await compareHarnessTrials({ manifest })).pairs[0];
+    expect(baseline.tools).toEqual({ calls: 3, errors: 2, states: { exit_nonzero: 1, error: 1, success: 1 } });
+    expect(baseline.recovery).toBe("recovered");
+  });
+
+  it("withholds negative claims when the companion is short, empty or malformed", async () => {
+    const dir = await temp();
+    const manifest = await writeManifest(dir, [
+      trial("empty", "baseline", [await writeRun(dir, "e", { eventCount: 1 }, [])]),
+      trial("empty", "candidate", [await writeRun(dir, "s", { eventCount: 2 }, [timing("Read")])]),
+      trial("shape", "baseline", [await writeRun(dir, "a", {}, ["[1]"])]),
+      trial("shape", "candidate", [await writeRun(dir, "n", {}, [{ type: "tool_timing", is_error: false }, timing("Agent")])]),
+    ]);
+    const report = await compareHarnessTrials({ manifest });
+    expect(report.coverage.warnings).toEqual({ event_count_mismatch: 2, malformed_events: 2 });
+    const [empty, shape] = report.pairs;
+    for (const side of [empty.baseline, empty.candidate, shape.baseline]) {
+      expect(side).toMatchObject({ eventsComplete: false, delegation: { observed: null }, recovery: "unknown", cost: { scope: "unverified" } });
+    }
+    expect(shape.candidate.delegation).toMatchObject({ observed: true, launches: 1 }); // positive evidence survives
+    expect(report.summary.costUsd.pairs).toBe(0);
+    expect(formatComparison(report)).toContain("launches >=1");
+  });
+
+  it("keeps detached AgentManage receipts as positive evidence and refused calls as attempts", async () => {
+    const dir = await temp();
+    const manifest = await writeManifest(dir, [
+      trial("detached", "baseline", [await writeRun(dir, "r", {}, [timing("Agent", "error"), timing("AgentManage")])]),
+      trial("detached", "candidate", [await writeRun(dir, "no-events", {}, null),
+        await writeRun(dir, "manage", {}, [timing("AgentManage", "success", { code: "background_started" })])]),
+    ]);
+    const { baseline, candidate } = (await compareHarnessTrials({ manifest })).pairs[0];
+    expect(baseline.delegation).toEqual({ observed: false, launches: 0, detached: 0, failedAttempts: 1 });
+    expect(candidate).toMatchObject({ eventsComplete: false, delegation: { observed: true, launches: 1, detached: 1 }, cost: { scope: "parent_only" } });
+  });
+
+  it("treats a missing model or effort as an unknown route", async () => {
+    const dir = await temp();
+    const manifest = await writeManifest(dir, [
+      trial("same", "baseline", [await writeRun(dir, "s-b")]), trial("same", "candidate", [await writeRun(dir, "s-c")]),
+      trial("other", "baseline", [await writeRun(dir, "o-b")]), trial("other", "candidate", [await writeRun(dir, "o-c", { effort: "high" })]),
+      trial("no-effort", "baseline", [await writeRun(dir, "n-b", { effort: undefined })]), trial("no-effort", "candidate", [await writeRun(dir, "n-c", { effort: undefined })]),
+    ]);
+    const report = await compareHarnessTrials({ manifest });
+    expect(Object.fromEntries(report.pairs.map((pair) => [pair.case, pair.routeMatched]))).toEqual({ same: true, other: false, "no-effort": null });
+    expect(report.summary).toMatchObject({ routeMismatchPairs: 1, routeUnknownPairs: 1 });
   });
 });
 

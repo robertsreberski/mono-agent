@@ -40,7 +40,8 @@ const median = (values) => {
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 };
-const round = (value, digits = 6) => value === null ? null : Number(value.toFixed(digits));
+// Strip binary floating-point noise from final sums only; sub-cent prices keep 12 significant digits.
+const clean = (value) => value === null ? null : Number(value.toPrecision(12));
 
 /**
  * Same precedence as recordedCost() in packages/observability/src/recorded-cost.ts
@@ -95,37 +96,56 @@ export function parseManifest(raw) {
   return { arms, trials };
 }
 
+const DELEGATION_TOOLS = ["Agent", "AgentManage"];
+
+// Event metrics are counts of positive evidence. They are exact only when the
+// companion is complete; otherwise they remain lower bounds and no negative
+// claim ("no delegation", "no tool errors") is made from them.
 function projectEvents(events) {
   const tools = { calls: 0, errors: 0, states: {} };
-  const delegation = { calls: 0, detached: 0 };
+  const delegation = { launches: 0, detached: 0, failedAttempts: 0 };
   let toolDefinitionCount = null;
+  let malformed = false;
   for (const event of events) {
-    if (!isRecord(event)) continue;
+    if (!isRecord(event)) { malformed = true; continue; }
     if (event.type === "tool_timing") {
-      tools.calls += 1;
-      if (event.is_error === true) tools.errors += 1;
+      if (typeof event.name !== "string" || typeof event.is_error !== "boolean") { malformed = true; continue; }
       const state = isRecord(event.tool_lifecycle) ? event.tool_lifecycle.state : undefined;
-      bump(tools.states, TOOL_STATES.includes(state) ? state : "unknown");
-      if (event.name === "Agent") delegation.calls += 1;
+      const known = TOOL_STATES.includes(state);
+      // A failed terminal state (e.g. exit_nonzero) can carry is_error:false; count each call once.
+      const failed = event.is_error || (known && state !== "success");
+      tools.calls += 1;
+      if (failed) tools.errors += 1;
+      bump(tools.states, known ? state : "unknown");
+      if (!DELEGATION_TOOLS.includes(event.name)) continue;
+      // A refused or failed delegation call is an attempt, not a proven launch.
+      if (failed) { delegation.failedAttempts += 1; continue; }
+      const detached = event.code === "background_started";
+      // Agent starts a child; AgentManage only continues one unless it receipts a detached start.
+      if (event.name === "Agent" || detached) delegation.launches += 1;
       // A detached child owns independent accounting; its spend is never folded into this run.
-      if ((event.name === "Agent" || event.name === "AgentManage") && event.code === "background_started") delegation.detached += 1;
+      if (detached) delegation.detached += 1;
     } else if (event.type === "prompt_cache_diagnostic" && (event.phase === undefined || event.phase === "assistant")) {
       const definitions = count(event.toolDefinitionCount);
       if (definitions !== null) toolDefinitionCount = Math.max(toolDefinitionCount ?? 0, definitions);
     }
   }
-  return { tools, delegation, toolDefinitionCount };
+  return { tools, delegation, toolDefinitionCount, malformed };
 }
 
-async function readEvents(path) {
+async function readEvents(path, recordedCount) {
   let text;
-  try { text = await readFile(path, "utf8"); } catch { return { state: "missing" }; }
+  try { text = await readFile(path, "utf8"); } catch { return { state: "missing_events" }; }
   const events = [];
+  let unparsable = false;
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
-    try { events.push(JSON.parse(line)); } catch { return { state: "malformed" }; }
+    try { events.push(JSON.parse(line)); } catch { unparsable = true; }
   }
-  return { state: "available", ...projectEvents(events) };
+  const { malformed, ...projection } = projectEvents(events);
+  const state = unparsable || malformed ? "malformed_events"
+    : recordedCount !== null && recordedCount !== events.length ? "event_count_mismatch" : "complete";
+  return { state, ...projection };
 }
 
 function blockerFor(summary) {
@@ -147,7 +167,7 @@ async function readRun(path) {
   const usage = isRecord(summary.usage) ? summary.usage : {};
   const capabilities = isRecord(summary.capabilitiesUsed) ? summary.capabilitiesUsed : {};
   const diagnostics = isRecord(summary.diagnostics) ? summary.diagnostics : {};
-  const nonEmpty = (value) => typeof value === "string" && value.length > 0 ? value : null;
+  const nonEmpty = (value) => typeof value === "string" && value.length > 0;
   return {
     runId: summary.runId,
     status: summary.status,
@@ -162,34 +182,35 @@ async function readRun(path) {
     failoverAttempts: Array.isArray(summary.failoverHistory) ? summary.failoverHistory.length : 0,
     subagentInvoked: typeof capabilities.subagent_invoked === "boolean" ? capabilities.subagent_invoked : null,
     toolSchemaTokensEstimate: count(diagnostics.context_tool_schema_tokens),
-    // Compared for equality only; never emitted.
-    route: nonEmpty(summary.model) === null ? null : `${summary.model}\u0000${nonEmpty(summary.effort) ?? ""}`,
-    events: await readEvents(path.replace(/\.summary\.json$/u, ".events.jsonl")),
+    // Compared for equality only; never emitted. Missing model or effort is unknown.
+    route: nonEmpty(summary.model) && nonEmpty(summary.effort) ? `${summary.model}\u0000${summary.effort}` : null,
+    events: await readEvents(path.replace(/\.summary\.json$/u, ".events.jsonl"), count(summary.eventCount)),
   };
 }
 
 function aggregateTrial(trial, runs) {
   const final = runs.at(-1);
-  const eventsKnown = runs.every((run) => run.events.state === "available");
-  const fromEvents = (pick) => eventsKnown ? runs.reduce((sum, run) => sum + pick(run.events), 0) : null;
+  const eventsComplete = runs.every((run) => run.events.state === "complete");
+  const evidence = (pick) => runs.reduce((sum, run) => sum + (run.events.state === "missing_events" ? 0 : pick(run.events)), 0);
   const blockers = {};
   for (const run of runs) if (run.blocker) bump(blockers, run.blocker);
   const toolStates = {};
-  if (eventsKnown) for (const run of runs) for (const [state, n] of Object.entries(run.events.tools.states)) bump(toolStates, state, n);
-  const delegationCalls = fromEvents((events) => events.delegation.calls);
-  const detachedDelegations = fromEvents((events) => events.delegation.detached);
-  const delegationObserved = delegationCalls > 0 || runs.some((run) => run.subagentInvoked === true || (run.events.state === "available" && run.events.delegation.calls > 0))
-    ? true : delegationCalls === 0 ? false : null;
-  const toolErrors = fromEvents((events) => events.tools.errors);
+  for (const run of runs) for (const [state, n] of Object.entries(run.events.tools?.states ?? {})) bump(toolStates, state, n);
+  const launches = evidence((events) => events.delegation.launches);
+  const detached = evidence((events) => events.delegation.detached);
+  const toolErrors = evidence((events) => events.tools.errors);
+  const delegationObserved = launches > 0 || runs.some((run) => run.subagentInvoked === true) ? true : eventsComplete ? false : null;
   const earlierFailures = runs.slice(0, -1).filter((run) => run.status !== "succeeded").length;
   const failoverAttempts = runs.reduce((sum, run) => sum + run.failoverAttempts, 0);
-  const adversity = earlierFailures > 0 || failoverAttempts > 0 || toolErrors > 0 ? true : toolErrors === 0 ? false : null;
+  const adversity = earlierFailures > 0 || failoverAttempts > 0 || toolErrors > 0 ? true : eventsComplete ? false : null;
   const recovery = final.status !== "succeeded" ? "not_recovered" : adversity === true ? "recovered" : adversity === false ? "none_needed" : "unknown";
-  const priced = runs.every((run) => run.cost.total !== undefined && run.cost.total !== null);
+  const priced = runs.every((run) => typeof run.cost.total === "number");
   const explicitUnknown = runs.some((run) => run.cost.total === null);
   const knownFloor = runs.reduce((sum, run) => sum + (run.cost.total ?? run.cost.known ?? 0), 0);
+  // Parent receipts include foreground children only; detached spend is never attributed here.
+  const scope = detached > 0 ? "parent_only" : eventsComplete ? "complete" : "unverified";
   const estimates = runs.map((run) => run.toolSchemaTokensEstimate).filter((value) => value !== null);
-  const definitions = eventsKnown ? runs.map((run) => run.events.toolDefinitionCount).filter((value) => value !== null) : [];
+  const definitions = runs.map((run) => run.events.toolDefinitionCount ?? null).filter((value) => value !== null);
   const routes = runs.map((run) => run.route);
   return {
     verdict: trial.verdict,
@@ -199,17 +220,19 @@ function aggregateTrial(trial, runs) {
     blockers,
     recovery,
     failoverAttempts,
-    delegation: { observed: delegationObserved, calls: delegationCalls, detached: detachedDelegations },
-    tools: { calls: fromEvents((events) => events.tools.calls), errors: toolErrors, states: eventsKnown ? toolStates : null },
-    eventsAvailable: eventsKnown,
+    // When eventsComplete is false, event counts are lower bounds from the readable events.
+    eventsComplete,
+    delegation: { observed: delegationObserved, launches, detached, failedAttempts: evidence((events) => events.delegation.failedAttempts) },
+    tools: { calls: evidence((events) => events.tools.calls), errors: toolErrors, states: toolStates },
     durationMs: runs.reduce((sum, run) => sum + run.durationMs, 0),
     tokens: Object.fromEntries(TOKEN_FIELDS.map((field) => [field, sumOrNull(runs.map((run) => run.tokens[field]))])),
     cost: priced
-      ? { state: "priced", usd: round(runs.reduce((sum, run) => sum + run.cost.total, 0)) }
-      : { state: explicitUnknown ? "unknown" : "missing", usd: null, knownFloorUsd: round(knownFloor) },
+      ? { state: "priced", usd: runs.reduce((sum, run) => sum + run.cost.total, 0), scope }
+      : { state: explicitUnknown ? "unknown" : "missing", usd: null, knownFloorUsd: knownFloor, scope },
     upkeepRuns: runs.filter((run) => run.upkeep).length,
-    toolSchemaTokensEstimate: estimates.length ? Math.max(...estimates) : null,
-    toolDefinitionCount: definitions.length ? Math.max(...definitions) : null,
+    // Largest per-request estimate across the trial's runs (one request's overhead, not a run total).
+    toolSchemaTokensMaxPerRequest: estimates.length ? Math.max(...estimates) : null,
+    toolDefinitionsMaxPerRequest: definitions.length ? Math.max(...definitions) : null,
     _route: routes.includes(null) ? null : [...new Set(routes)].sort().join("\u0001"),
   };
 }
@@ -230,38 +253,36 @@ function armSummary(rows) {
     else if (row.delegation.observed === false) delegation.notObserved += 1;
     else delegation.unknown += 1;
   }
-  const withEvents = rows.filter((row) => row.eventsAvailable);
-  const estimates = rows.map((row) => row.toolSchemaTokensEstimate).filter((value) => value !== null);
-  const definitions = rows.map((row) => row.toolDefinitionCount).filter((value) => value !== null);
+  const total = (pick) => rows.reduce((sum, row) => sum + pick(row), 0);
+  const estimates = rows.map((row) => row.toolSchemaTokensMaxPerRequest).filter((value) => value !== null);
+  const definitions = rows.map((row) => row.toolDefinitionsMaxPerRequest).filter((value) => value !== null);
   const durations = rows.map((row) => row.durationMs);
+  const costs = (key, value) => rows.filter((row) => row.cost[key] === value).length;
   return {
     trials: rows.length,
     verdictPass: verdicts.filter((value) => value === "pass").length,
     verdictKnown: verdicts.length,
     runtimeSucceeded: rows.filter((row) => row.runtime === "succeeded").length,
     blockers, recovery,
-    delegation: { ...delegation,
-      calls: withEvents.reduce((sum, row) => sum + row.delegation.calls, 0),
-      detached: withEvents.reduce((sum, row) => sum + row.delegation.detached, 0),
-      eventCoverage: withEvents.length },
-    tools: { calls: withEvents.reduce((sum, row) => sum + row.tools.calls, 0), errors: withEvents.reduce((sum, row) => sum + row.tools.errors, 0), eventCoverage: withEvents.length },
-    durationMs: { total: durations.reduce((sum, value) => sum + value, 0), median: median(durations) },
-    cost: {
-      priced: rows.filter((row) => row.cost.state === "priced").length,
-      unknown: rows.filter((row) => row.cost.state === "unknown").length,
-      missing: rows.filter((row) => row.cost.state === "missing").length,
-    },
-    upkeepRuns: rows.reduce((sum, row) => sum + row.upkeepRuns, 0),
-    toolSchemaTokensEstimate: { median: median(estimates), coverage: estimates.length },
-    toolDefinitionCount: { median: median(definitions), coverage: definitions.length },
+    // Event counts are exact only for the eventsComplete trials; the rest contribute lower bounds.
+    eventsComplete: rows.filter((row) => row.eventsComplete).length,
+    delegation: { ...delegation, launches: total((row) => row.delegation.launches), detached: total((row) => row.delegation.detached), failedAttempts: total((row) => row.delegation.failedAttempts) },
+    tools: { calls: total((row) => row.tools.calls), errors: total((row) => row.tools.errors) },
+    durationMs: { total: total((row) => row.durationMs), median: median(durations) },
+    cost: { priced: costs("state", "priced"), unknown: costs("state", "unknown"), missing: costs("state", "missing"), parentOnly: costs("scope", "parent_only"), unverifiedScope: costs("scope", "unverified") },
+    upkeepRuns: total((row) => row.upkeepRuns),
+    toolSchemaTokensMaxPerRequest: { medianOfTrials: median(estimates), coverage: estimates.length },
+    toolDefinitionsMaxPerRequest: { medianOfTrials: median(definitions), coverage: definitions.length },
   };
 }
 
+// Totals only over pairs where both arms know the value; with no such pair every total is unknown, not 0.
 function matchedTotals(pairs, pick) {
   const matched = pairs.filter((pair) => pick(pair.baseline) !== null && pick(pair.candidate) !== null);
+  if (!matched.length) return { pairs: 0, baseline: null, candidate: null, delta: null };
   const baseline = matched.reduce((sum, pair) => sum + pick(pair.baseline), 0);
   const candidate = matched.reduce((sum, pair) => sum + pick(pair.candidate), 0);
-  return { pairs: matched.length, baseline: round(baseline), candidate: round(candidate), delta: matched.length ? round(candidate - baseline) : null };
+  return { pairs: matched.length, baseline: clean(baseline), candidate: clean(candidate), delta: clean(candidate - baseline) };
 }
 
 export async function compareHarnessTrials({ manifest: manifestPath } = {}) {
@@ -274,6 +295,7 @@ export async function compareHarnessTrials({ manifest: manifestPath } = {}) {
   const base = dirname(resolve(manifestPath));
 
   const trialProblems = new Map(trials.map((trial) => [trial.index, new Set()]));
+  const trialWarnings = new Map(trials.map((trial) => [trial.index, []]));
   const loaded = new Map();
   const pathOwners = new Map();
   const runOwners = new Map();
@@ -286,7 +308,7 @@ export async function compareHarnessTrials({ manifest: manifestPath } = {}) {
       if (run.runId) runOwners.set(run.runId, [...(runOwners.get(run.runId) ?? []), trial.index]);
       if (run.problem) trialProblems.get(trial.index).add(run.problem);
       else {
-        if (run.events.state === "malformed") trialProblems.get(trial.index).add("malformed_events");
+        if (run.events.state !== "complete") trialWarnings.get(trial.index).push(run.events.state);
         runs.push(run);
       }
     }
@@ -312,8 +334,9 @@ export async function compareHarnessTrials({ manifest: manifestPath } = {}) {
     for (const arm of ARMS) {
       if (entry[arm].length === 0) reasons.add("unpaired");
       if (entry[arm].length > 1) reasons.add("duplicate_trial");
-      for (const trial of entry[arm]) for (const problem of trialProblems.get(trial.index)) {
-        if (problem === "malformed_events") bump(warnings, problem); else reasons.add(problem);
+      for (const trial of entry[arm]) {
+        for (const problem of trialProblems.get(trial.index)) reasons.add(problem);
+        for (const warning of trialWarnings.get(trial.index)) bump(warnings, warning);
       }
     }
     const comparable = reasons.size === 0;
@@ -330,12 +353,13 @@ export async function compareHarnessTrials({ manifest: manifestPath } = {}) {
       ...sides,
     });
   }
-  for (const pair of pairs) for (const arm of ARMS) if (pair[arm]) delete pair[arm]._route;
 
   const complete = pairs.filter((pair) => pair.comparable);
   const quality = { improved: 0, regressed: 0, both_pass: 0, both_fail: 0, unknown: 0 };
   for (const pair of complete) quality[pair.quality] += 1;
   const tokensOf = (field) => (side) => side.tokens[field];
+  // Cost deltas need a price on both arms and no unattributed (detached or unverifiable) spend.
+  const comparableCost = (side) => side.cost.state === "priced" && side.cost.scope === "complete" ? side.cost.usd : null;
   const summary = {
     baseline: armSummary(complete.map((pair) => pair.baseline)),
     candidate: armSummary(complete.map((pair) => pair.candidate)),
@@ -343,19 +367,23 @@ export async function compareHarnessTrials({ manifest: manifestPath } = {}) {
     regressedCases: complete.filter((pair) => pair.quality === "regressed").map((pair) => `${pair.case}#${pair.repeat}`),
     routeMismatchPairs: complete.filter((pair) => pair.routeMatched === false).length,
     routeUnknownPairs: complete.filter((pair) => pair.routeMatched === null).length,
-    costUsd: matchedTotals(complete, (side) => side.cost.usd),
+    costUsd: matchedTotals(complete, comparableCost),
     billableTokens: Object.fromEntries(TOKEN_FIELDS.map((field) => [field, matchedTotals(complete, tokensOf(field))])),
     durationMs: matchedTotals(complete, (side) => side.durationMs),
   };
+  for (const pair of complete) for (const arm of ARMS) {
+    delete pair[arm]._route;
+    pair[arm].cost = { ...pair[arm].cost, ...(pair[arm].cost.usd === null ? { knownFloorUsd: clean(pair[arm].cost.knownFloorUsd) } : { usd: clean(pair[arm].cost.usd) }) };
+  }
   const caveats = [
     "Observational comparison of recorded runs; differences are not proof that the harness change caused them.",
     "Verdicts come from the manifest's independent acceptance checks; runtime status is reported separately and is not quality.",
-    "Costs and billable tokens are summed only over pairs known on both arms; unknown or missing cost is never treated as $0.",
-    "Run totals already include synchronous (foreground) child spend; list only top-level runs so nothing is counted twice.",
-    "Tool-schema tokens are the runtime's per-request size estimate, not billed tokens.",
+    "Cost and token deltas use only pairs known on both arms; unknown or missing cost is never treated as $0, and a pair-less total is unknown.",
+    "Cost is the parent runs' receipts, which include foreground children. Pairs with detached launches (parent-only) or incomplete events (unverified) are left out of the cost delta.",
+    "Duration is parent run time; idle gaps and detached work are excluded.",
+    "Tool-schema tokens are the runtime's per-request size estimate (largest request per trial), not billed tokens.",
   ];
-  const detached = summary.baseline.delegation.detached + summary.candidate.delegation.detached;
-  if (detached > 0) caveats.push(`${detached} detached delegation(s) observed: their spend and duration are excluded, with no attribution.`);
+  if (Object.keys(warnings).length) caveats.push("Some event companions were missing, malformed or did not match the recorded event count; their counts are lower bounds and no negative delegation, tool-error or cost-scope claim is made.");
   const upkeep = summary.baseline.upkeepRuns + summary.candidate.upkeepRuns;
   if (upkeep > 0) caveats.push(`${upkeep} run(s) carried upkeep receipts; upkeep spend is excluded from inference cost.`);
   if (summary.routeMismatchPairs > 0) caveats.push(`${summary.routeMismatchPairs} pair(s) ran on different model/effort routes; treat those deltas as confounded.`);
@@ -372,15 +400,20 @@ export async function compareHarnessTrials({ manifest: manifestPath } = {}) {
 
 export function formatComparison(report) {
   const v = (value) => value === null || value === undefined ? "?" : String(value);
-  const usd = (value) => value === null || value === undefined ? "?" : value.toFixed(4);
+  const usd = (value) => value === null || value === undefined ? "?" : String(value);
   const seconds = (ms) => ms === null || ms === undefined ? "?" : (ms / 1000).toFixed(1);
   const hist = (record) => Object.keys(record).length ? Object.entries(record).sort(([a], [b]) => a < b ? -1 : 1).map(([key, n]) => `${key}=${n}`).join(" ") : "none";
   const signed = (value, format) => value === null ? "?" : `${value >= 0 ? "+" : ""}${format(value)}`;
   const { arms, coverage, summary: s } = report;
   const b = s.baseline; const c = s.candidate;
+  // ">=" marks a lower bound: some trials lacked a complete event companion.
+  const atLeast = (arm, value) => `${arm.eventsComplete < arm.trials ? ">=" : ""}${value}`;
+  const matched = (totals, format, unit = "") => totals.pairs === 0
+    ? "unknown (no pair known on both arms)"
+    : `baseline ${format(totals.baseline)}${unit}, candidate ${format(totals.candidate)}${unit}, delta ${signed(totals.delta, format)}${unit} over ${totals.pairs} pair(s)`;
   const lines = [
     `Harness comparison (offline, observational): baseline=${arms.baseline} vs candidate=${arms.candidate}`,
-    `Pairs: ${coverage.completePairs} complete of ${coverage.keys} case/repeat keys (${coverage.trials} trials); excluded: ${hist(coverage.exclusions)}; warnings: ${hist(coverage.warnings)}`,
+    `Pairs: ${coverage.completePairs} complete of ${coverage.keys} case/repeat keys (${coverage.trials} trials); excluded: ${hist(coverage.exclusions)}; event warnings (runs): ${hist(coverage.warnings)}`,
     "",
     "Known outcomes (independent verdicts):",
     `  pass: baseline ${b.verdictPass}/${b.verdictKnown} known, candidate ${c.verdictPass}/${c.verdictKnown} known; ${hist(s.quality)}`,
@@ -389,25 +422,30 @@ export function formatComparison(report) {
     `  succeeded: baseline ${b.runtimeSucceeded}/${b.trials}, candidate ${c.runtimeSucceeded}/${c.trials}`,
     `  blockers by run: baseline ${hist(b.blockers)}; candidate ${hist(c.blockers)}`,
     `  recovery: baseline ${hist(b.recovery)}; candidate ${hist(c.recovery)}`,
-    "Delegation observed (trials yes/no/unknown; Agent calls; detached):",
-    `  baseline ${b.delegation.observed}/${b.delegation.notObserved}/${b.delegation.unknown}; calls ${b.delegation.calls}; detached ${b.delegation.detached} (event coverage ${b.delegation.eventCoverage}/${b.trials})`,
-    `  candidate ${c.delegation.observed}/${c.delegation.notObserved}/${c.delegation.unknown}; calls ${c.delegation.calls}; detached ${c.delegation.detached} (event coverage ${c.delegation.eventCoverage}/${c.trials})`,
-    `Tool calls (errors): baseline ${b.tools.calls} (${b.tools.errors}), candidate ${c.tools.calls} (${c.tools.errors}); event coverage ${b.tools.eventCoverage}/${b.trials} and ${c.tools.eventCoverage}/${c.trials}`,
-    `Duration s (sum of run durations over ${s.durationMs.pairs} pairs): baseline ${seconds(s.durationMs.baseline)}, candidate ${seconds(s.durationMs.candidate)}, delta ${signed(s.durationMs.delta, seconds)}; median per trial ${seconds(b.durationMs.median)} vs ${seconds(c.durationMs.median)}`,
-    `Cost USD over ${s.costUsd.pairs} pairs priced on both arms: baseline ${usd(s.costUsd.baseline)}, candidate ${usd(s.costUsd.candidate)}, delta ${signed(s.costUsd.delta, usd)}`,
-    `  unpriced trials: baseline unknown=${b.cost.unknown} missing=${b.cost.missing}; candidate unknown=${c.cost.unknown} missing=${c.cost.missing}`,
-    `Billable tokens (pairs known on both arms) input/cacheRead/cacheWrite/output: baseline ${TOKEN_FIELDS.map((f) => v(s.billableTokens[f].baseline)).join("/")}, candidate ${TOKEN_FIELDS.map((f) => v(s.billableTokens[f].candidate)).join("/")} (pairs ${TOKEN_FIELDS.map((f) => s.billableTokens[f].pairs).join("/")})`,
-    `Estimated tool-schema tokens per request (not billed): median baseline ${v(b.toolSchemaTokensEstimate.median)} (${b.toolSchemaTokensEstimate.coverage}/${b.trials}), candidate ${v(c.toolSchemaTokensEstimate.median)} (${c.toolSchemaTokensEstimate.coverage}/${c.trials}); tool definitions median ${v(b.toolDefinitionCount.median)} (${b.toolDefinitionCount.coverage}/${b.trials}) vs ${v(c.toolDefinitionCount.median)} (${c.toolDefinitionCount.coverage}/${c.trials})`,
-    `Route (model/effort) mismatched pairs: ${s.routeMismatchPairs}; unknown: ${s.routeUnknownPairs}`,
+    `Event evidence complete: baseline ${b.eventsComplete}/${b.trials}, candidate ${c.eventsComplete}/${c.trials}`,
+    "Delegation observed (trials yes/no/unknown):",
+    ...[["baseline", b], ["candidate", c]].map(([name, arm]) => `  ${name} ${arm.delegation.observed}/${arm.delegation.notObserved}/${arm.delegation.unknown}; launches ${atLeast(arm, arm.delegation.launches)}; detached ${atLeast(arm, arm.delegation.detached)}; failed attempts ${atLeast(arm, arm.delegation.failedAttempts)}`),
+    `Tool calls (failed): baseline ${atLeast(b, b.tools.calls)} (${atLeast(b, b.tools.errors)}), candidate ${atLeast(c, c.tools.calls)} (${atLeast(c, c.tools.errors)})`,
+    `Parent run duration: ${matched(s.durationMs, seconds, "s")}; median per trial ${seconds(b.durationMs.median)}s vs ${seconds(c.durationMs.median)}s`,
+    `Cost USD (priced, complete scope): ${matched(s.costUsd, usd)}`,
+    `  not comparable: baseline unknown=${b.cost.unknown} missing=${b.cost.missing} parent-only=${b.cost.parentOnly} unverified=${b.cost.unverifiedScope}; candidate unknown=${c.cost.unknown} missing=${c.cost.missing} parent-only=${c.cost.parentOnly} unverified=${c.cost.unverifiedScope}`,
+    ...TOKEN_FIELDS.map((field) => `Billable ${field} tokens: ${matched(s.billableTokens[field], v)}`),
+    `Estimated tool-schema tokens, largest request per trial (not billed): median baseline ${v(b.toolSchemaTokensMaxPerRequest.medianOfTrials)} (${b.toolSchemaTokensMaxPerRequest.coverage}/${b.trials}), candidate ${v(c.toolSchemaTokensMaxPerRequest.medianOfTrials)} (${c.toolSchemaTokensMaxPerRequest.coverage}/${c.trials})`,
+    `Tool definitions, largest request per trial: median baseline ${v(b.toolDefinitionsMaxPerRequest.medianOfTrials)} (${b.toolDefinitionsMaxPerRequest.coverage}/${b.trials}), candidate ${v(c.toolDefinitionsMaxPerRequest.medianOfTrials)} (${c.toolDefinitionsMaxPerRequest.coverage}/${c.trials})`,
+    `Route (model/effort): mismatched pairs ${s.routeMismatchPairs}; unknown ${s.routeUnknownPairs}`,
     "",
-    "case#repeat | verdict b->c | runtime b->c | delegation calls b->c | tool errors b->c | duration s b->c | cost USD b->c",
+    "case#repeat | verdict b->c | runtime b->c | launches b->c | failed tools b->c | duration s b->c | cost USD b->c",
   ];
-  const cost = (side) => side.cost.state === "priced" ? usd(side.cost.usd) : `${side.cost.state}(>=${usd(side.cost.knownFloorUsd)})`;
+  const lower = (side, value) => `${side.eventsComplete ? "" : ">="}${value}`;
+  const cost = (side) => {
+    const amount = side.cost.state === "priced" ? usd(side.cost.usd) : `${side.cost.state}(>=${usd(side.cost.knownFloorUsd)})`;
+    return side.cost.scope === "complete" ? amount : `${amount} ${side.cost.scope.replace("_", "-")}`;
+  };
   for (const pair of report.pairs) {
     const id = `${pair.case}#${pair.repeat}`;
     if (!pair.comparable) { lines.push(`${id} | excluded: ${pair.exclusionReasons.join(", ")}`); continue; }
     const { baseline: pb, candidate: pc } = pair;
-    lines.push(`${id} | ${v(pb.verdict)}->${v(pc.verdict)} (${pair.quality}) | ${pb.runtime}->${pc.runtime} | ${v(pb.delegation.calls)}->${v(pc.delegation.calls)} | ${v(pb.tools.errors)}->${v(pc.tools.errors)} | ${seconds(pb.durationMs)}->${seconds(pc.durationMs)} | ${cost(pb)}->${cost(pc)}`);
+    lines.push(`${id} | ${v(pb.verdict)}->${v(pc.verdict)} (${pair.quality}) | ${pb.runtime}->${pc.runtime} | ${lower(pb, pb.delegation.launches)}->${lower(pc, pc.delegation.launches)} | ${lower(pb, pb.tools.errors)}->${lower(pc, pc.tools.errors)} | ${seconds(pb.durationMs)}->${seconds(pc.durationMs)} | ${cost(pb)}->${cost(pc)}`);
   }
   lines.push("", ...report.caveats.map((caveat) => `Note: ${caveat}`));
   return lines.join("\n");

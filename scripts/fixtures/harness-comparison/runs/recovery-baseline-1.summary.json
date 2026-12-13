@@ -1,36 +1,22 @@
 {
   "runId": "fixture-recovery-baseline-1",
-  "conversationId": "fixture:recovery-baseline-1",
   "status": "failed",
   "failureKind": "provider_unavailable",
-  "error": "Fictional upstream failure text that the report never prints.",
-  "startedAt": "2030-01-01T09:05:00.000Z",
-  "endedAt": "2030-01-01T09:05:05.000Z",
   "durationMs": 5000,
+  "eventCount": 0,
+  "model": "fixture:model-a",
+  "effort": "medium",
   "usage": {
     "input_tokens": 800,
     "cache_read_tokens": 0,
     "cache_write_tokens": 800,
-    "cache_creation_tokens": 800,
     "output_tokens": 50,
     "cost_usd": 0.01
   },
-  "model": "fixture:model-a",
-  "effort": "medium",
-  "userInput": "Fictional fixture request.",
   "capabilitiesUsed": {
-    "prompt_cache_active": true,
-    "thinking_enabled": true,
-    "structured_output_enforced": false,
-    "subagent_invoked": false,
-    "mcp_servers_used": [],
-    "native_subagents_used": [],
-    "tool_compaction_applied": false,
-    "context_compaction_applied": false
+    "subagent_invoked": false
   },
   "diagnostics": {
     "context_tool_schema_tokens": 2400
-  },
-  "eventCount": 0,
-  "artifactPaths": []
+  }
 }

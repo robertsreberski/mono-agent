@@ -8,7 +8,6 @@
     {
       "case": "lookup-answer",
       "arm": "baseline",
-      "repeat": 1,
       "runs": [
         "runs/lookup-baseline.summary.json"
       ],
@@ -17,7 +16,6 @@
     {
       "case": "lookup-answer",
       "arm": "candidate",
-      "repeat": 1,
       "runs": [
         "runs/lookup-candidate.summary.json"
       ],
@@ -26,7 +24,6 @@
     {
       "case": "multi-file-fix",
       "arm": "baseline",
-      "repeat": 1,
       "runs": [
         "runs/fix-baseline.summary.json"
       ],
@@ -35,7 +32,6 @@
     {
       "case": "multi-file-fix",
       "arm": "candidate",
-      "repeat": 1,
       "runs": [
         "runs/fix-candidate.summary.json"
       ],
@@ -44,7 +40,6 @@
     {
       "case": "tool-error-recovery",
       "arm": "baseline",
-      "repeat": 1,
       "runs": [
         "runs/recovery-baseline-1.summary.json",
         "runs/recovery-baseline-2.summary.json"
@@ -54,7 +49,6 @@
     {
       "case": "tool-error-recovery",
       "arm": "candidate",
-      "repeat": 1,
       "runs": [
         "runs/recovery-candidate.summary.json"
       ],
@@ -63,7 +57,6 @@
     {
       "case": "tool-overhead",
       "arm": "baseline",
-      "repeat": 1,
       "runs": [
         "runs/overhead-baseline.summary.json"
       ],
@@ -72,7 +65,6 @@
     {
       "case": "tool-overhead",
       "arm": "candidate",
-      "repeat": 1,
       "runs": [
         "runs/overhead-candidate.summary.json"
       ],
@@ -81,7 +73,6 @@
     {
       "case": "unpaired-case",
       "arm": "candidate",
-      "repeat": 1,
       "runs": [
         "runs/unpaired-candidate.summary.json"
       ],

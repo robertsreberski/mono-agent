@@ -1,34 +1,21 @@
 {
   "runId": "fixture-overhead-candidate",
-  "conversationId": "fixture:overhead-candidate",
   "status": "succeeded",
-  "startedAt": "2030-01-01T09:09:00.000Z",
-  "endedAt": "2030-01-01T09:09:16.000Z",
   "durationMs": 16000,
+  "eventCount": 2,
+  "model": "fixture:model-a",
+  "effort": "medium",
   "usage": {
     "input_tokens": 4000,
     "cache_read_tokens": 8000,
     "cache_write_tokens": 3200,
-    "cache_creation_tokens": 3200,
     "output_tokens": 400,
     "cost_usd": 0.05
   },
-  "model": "fixture:model-a",
-  "effort": "medium",
-  "userInput": "Fictional fixture request.",
   "capabilitiesUsed": {
-    "prompt_cache_active": true,
-    "thinking_enabled": true,
-    "structured_output_enforced": false,
-    "subagent_invoked": false,
-    "mcp_servers_used": [],
-    "native_subagents_used": [],
-    "tool_compaction_applied": false,
-    "context_compaction_applied": false
+    "subagent_invoked": false
   },
   "diagnostics": {
     "context_tool_schema_tokens": 5200
-  },
-  "eventCount": 2,
-  "artifactPaths": []
+  }
 }

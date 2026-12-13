@@ -1,34 +1,21 @@
 {
   "runId": "fixture-lookup-baseline",
-  "conversationId": "fixture:lookup-baseline",
   "status": "succeeded",
-  "startedAt": "2030-01-01T09:01:00.000Z",
-  "endedAt": "2030-01-01T09:01:20.000Z",
   "durationMs": 20000,
+  "eventCount": 3,
+  "model": "fixture:model-a",
+  "effort": "medium",
   "usage": {
     "input_tokens": 1200,
     "cache_read_tokens": 8000,
     "cache_write_tokens": 900,
-    "cache_creation_tokens": 900,
     "output_tokens": 400,
     "cost_usd": 0.04
   },
-  "model": "fixture:model-a",
-  "effort": "medium",
-  "userInput": "Fictional fixture request.",
   "capabilitiesUsed": {
-    "prompt_cache_active": true,
-    "thinking_enabled": true,
-    "structured_output_enforced": false,
-    "subagent_invoked": false,
-    "mcp_servers_used": [],
-    "native_subagents_used": [],
-    "tool_compaction_applied": false,
-    "context_compaction_applied": false
+    "subagent_invoked": false
   },
   "diagnostics": {
     "context_tool_schema_tokens": 2400
-  },
-  "eventCount": 3,
-  "artifactPaths": []
+  }
 }
