@@ -9,7 +9,7 @@ import { createServer as createNetServer } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
-import type { BrowserContext, FrameLocator, Page, Worker } from "playwright";
+import type { BrowserContext, FrameLocator, Page, Route, Worker } from "playwright";
 import type { BrowserCommand } from "vitest/node";
 import { withPendingPanelStatus } from "./extension-embed-browser-command";
 import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "../../src/browser-extension.js";
@@ -327,6 +327,51 @@ async function checkPanelSend(panel: Page, name: string) {
     }, 3000);
   } catch (error) {
     throw new Error(`${String(error)}; last layout: ${JSON.stringify(last ?? null)}`, { cause: error });
+  }
+}
+
+/** A synthetic disconnected relay for exactly `run`, in one console document.
+ * Every status read in the interval (any consumer, retries, aborted reads)
+ * gets the disconnected body, and genuine `browser.changed` pushes are held
+ * back, so nothing can replace the state under inspection. Afterwards the
+ * route is removed and held pushes are delivered in order, also on failure. */
+async function withDisconnectedStatus<T>(page: Page, view: Page | FrameLocator, run: (reads: () => number) => Promise<T>): Promise<T> {
+  let reads = 0;
+  const disconnected = async (route: Route) => {
+    reads += 1;
+    // An aborted read has nothing left to answer; the handler still settles.
+    await route.fulfill({ json: { connected: false, extension: null, groups: [], handoffs: [] } }).catch(() => undefined);
+  };
+  // The console store relays each SSE `browser.changed` with
+  // `window.dispatchEvent` (shared-chrome.ts BROWSER_CHANGED_EVENT). Hold those
+  // at the dispatch itself: a window listener cannot run before listeners
+  // that consumers registered earlier.
+  const release = await view.locator("body").evaluateHandle(() => {
+    const type = "mono-agent:browser-changed";
+    const held: unknown[] = [];
+    const native = window.dispatchEvent;
+    window.dispatchEvent = (event: any) => {
+      if (event.type !== type) return native.call(window, event);
+      held.push(event);
+      return true;
+    };
+    return () => {
+      delete window.dispatchEvent;
+      for (const event of held.splice(0)) window.dispatchEvent(event);
+    };
+  });
+  let settled = false;
+  try {
+    await page.route("**/api/v1/browser/status", disconnected);
+    const result = await run(() => reads);
+    settled = true;
+    return result;
+  } finally {
+    await page.unroute("**/api/v1/browser/status", disconnected);
+    // Keep the original failure if the document itself is already gone.
+    const delivered = release.evaluate((deliver: () => void) => deliver());
+    await (settled ? delivered : delivered.catch(() => undefined));
+    await release.dispose().catch(() => undefined);
   }
 }
 
@@ -878,25 +923,25 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await remove.waitFor({ state: "hidden" });
     const width = (await input.boundingBox())!.width;
     await composerShot(page, `${name}-idle`);
-    // Drop just the next menu status read, not the real relay used below.
-    await page.route("**/api/v1/browser/status", route => route.fulfill({ json: {
-      connected: false, extension: null, groups: [], handoffs: [],
-    } }), { times: 1 });
-    await tools.click();
-    await view.getByText("Chrome disconnected", { exact: true }).waitFor();
-    assert.equal(await toggle.getAttribute("aria-disabled"), "true");
-    assert.equal(await toggle.getAttribute("aria-checked"), "false");
-    await composerShot(page, `${name}-unavailable`);
-    await view.getByRole("menuitem", { name: "Browser options" }).click();
-    const settings = view.getByRole("menuitem", { name: "Chrome settings" });
-    await until("the expanded menu to fit above the toolbar", async () => {
-      const item = await settings.boundingBox();
-      const trigger = await tools.boundingBox();
-      return !!item && !!trigger && item.y + item.height <= trigger.y;
+    // This menu session sees a disconnected relay; the reopen below uses the real one.
+    await withDisconnectedStatus(page, view, async (reads) => {
+      await tools.click();
+      await view.getByText("Chrome disconnected", { exact: true }).waitFor();
+      assert.ok(reads() >= 1, "the menu read status in the disconnected interval");
+      assert.equal(await toggle.getAttribute("aria-disabled"), "true");
+      assert.equal(await toggle.getAttribute("aria-checked"), "false");
+      await composerShot(page, `${name}-unavailable`);
+      await view.getByRole("menuitem", { name: "Browser options" }).click();
+      const settings = view.getByRole("menuitem", { name: "Chrome settings" });
+      await until("the expanded menu to fit above the toolbar", async () => {
+        const item = await settings.boundingBox();
+        const trigger = await tools.boundingBox();
+        return !!item && !!trigger && item.y + item.height <= trigger.y;
+      });
+      await composerShot(page, `${name}-expanded`);
+      await page.keyboard.press("Escape");
+      await toggle.waitFor({ state: "hidden" });
     });
-    await composerShot(page, `${name}-expanded`);
-    await page.keyboard.press("Escape");
-    await toggle.waitFor({ state: "hidden" });
     await tools.click();
     await toggle.click();
     await remove.waitFor();
