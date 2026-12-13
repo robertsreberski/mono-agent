@@ -381,6 +381,19 @@ describe("Chrome side panel picks", () => {
     } finally { release(); fixture.restore(); }
   });
 
+  it("offers an explicit panel opt-out while waiting for the console connection", async () => {
+    const choose = vi.fn();
+    storeMock.current!.browserChoice = { mode: "off", pendingPanel: true, choose };
+    storeMock.current!.connection = "reconnecting";
+    storeMock.current!.detail = { thread: open, messages: [] };
+    mount();
+    expect(await screen.findByText("Waiting for the console to check Chrome…")).toBeVisible();
+    expect(api.browserStatus).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Continue without Chrome" }));
+    expect(choose).toHaveBeenCalledWith("off");
+    expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
+  });
+
   it("preserves text and cancels staging before an asynchronous browser preflight", async () => {
     storeMock.current!.browserChoice = { mode: "shared", choose: vi.fn() };
     storeMock.current!.selectedAgent = { ...alpha, browserIntentInstance: "instance", browserCheckInstance: "instance" };

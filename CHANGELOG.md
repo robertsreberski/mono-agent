@@ -8,7 +8,8 @@
 - Keep **Use Chrome** disabled in the web composer until Chrome is connected
   and the agent supports it. Show why it’s unavailable and put the selected
   browser above attachments. If Chrome disconnects, reconnect or remove the
-  selection before sending.
+  selection before sending. Let the side panel skip its initial Chrome check
+  by opting out, and flag unsent drafts if browser access changes mid-check.
 
 - Add provider presets in web Settings for GitHub Copilot, OpenAI Codex,
   Claude, OpenCode Go, Ollama and LM Studio. Check local defaults on the

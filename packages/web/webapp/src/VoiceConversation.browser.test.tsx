@@ -1335,6 +1335,68 @@ describe("browser choice at Send", () => {
     expect(chrome()).toHaveAttribute("aria-disabled", "true");
     expect(api.browserReadiness).not.toHaveBeenCalled();
   });
+  const replacement = { ...connected, extension: { ...connected.extension, connectedAt: "2030-01-02T00:01:00Z" } };
+  const interruptMessage = /Not sent\. Browser access changed\. Review your draft and send again\./;
+  const startSlowCheck = async () => {
+    const input = await setup(created);
+    let answer!: (result: typeof report) => void;
+    vi.mocked(api.browserReadiness).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    await userEvent.fill(input, "Check the order");
+    await send();
+    await waitFor(() => expect(api.browserReadiness).toHaveBeenCalledTimes(1));
+    return { input, finish: () => act(async () => answer(report)), signal: vi.mocked(api.browserReadiness).mock.calls[0]![2] };
+  };
+  it("does not cancel a shared Send when + opens or a tab count changes during preflight", async () => {
+    const { input, finish, signal } = await startSlowCheck();
+    const reads = vi.mocked(api.browserStatus).mock.calls.length;
+    await userEvent.click(tools());
+    expect(chrome()).toHaveAttribute("aria-checked", "true");
+    expect(api.browserStatus).toHaveBeenCalledTimes(reads);
+    push({ ...connected, groups: [{ threadId: created.id, tabCount: 1 }] });
+    await userEvent.keyboard("{Escape}");
+    expect(signal.aborted).toBe(false);
+    act(() => input.closest("form")!.requestSubmit());
+    await finish();
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]?.slice(2)).toMatchObject([{ text: "Check the order" }, { mode: "shared", instance }]);
+    expect(api.browserReadiness).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(interruptMessage)).toBeNull();
+  });
+  it("keeps an interrupted Send visible through a replacement and menu refresh until explicit resubmission", async () => {
+    await page.viewport(390, 844);
+    const { input, finish, signal } = await startSlowCheck();
+    vi.mocked(api.browserStatus).mockResolvedValue(replacement);
+    push(replacement);
+    expect(signal.aborted).toBe(true);
+    await finish();
+    expect(screen.getByText(interruptMessage)).toBeVisible();
+    await userEvent.click(tools());
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
+    expect(screen.getByText(interruptMessage)).toBeVisible();
+    expect(input).toHaveValue("Check the order");
+    expect(api.submit).not.toHaveBeenCalled();
+    await shot("chrome-interrupted-send-390");
+    await send();
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(api.browserReadiness).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "shared", instance });
+    expect(screen.queryByText(interruptMessage)).toBeNull();
+  });
+  it("stops a replacement first seen on Send and never carries the warning to a different chat", async () => {
+    const input = await setup(created);
+    vi.mocked(api.browserStatus).mockResolvedValue(replacement);
+    await userEvent.fill(input, "Keep this draft");
+    await send();
+    await screen.findByText(interruptMessage);
+    expect(input).toHaveValue("Keep this draft");
+    expect(api.browserReadiness).not.toHaveBeenCalled();
+    expect(api.submit).not.toHaveBeenCalled();
+    act(() => store.selectThread(other.id));
+    await waitFor(() => expect(store.detail?.thread.id).toBe(other.id));
+    expect(screen.queryByText(interruptMessage)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Continue without Chrome" })).toBeNull();
+  });
   it("retains intent and draft on lost Chrome or console, blocks send, and allows explicit removal", async () => {
     const input = await setup(created);
     await userEvent.fill(input, "Check the order");
@@ -1352,6 +1414,7 @@ describe("browser choice at Send", () => {
     expect(api.submit).not.toHaveBeenCalled();
     expect(input).toHaveValue("Check the order");
     push(connected);
+    expect(screen.getByText(interruptMessage)).toBeVisible();
     expect(submit).toBeEnabled();
     act(() => FixtureEventSource.current.onerror?.());
     await screen.findByText("Console disconnected");
@@ -1363,6 +1426,7 @@ describe("browser choice at Send", () => {
     expect(chrome()).toHaveAttribute("aria-checked", "true");
     await userEvent.click(chrome());
     expect(store.browserChoice.mode).toBe("off");
+    expect(screen.queryByText(interruptMessage)).toBeNull();
     expect(input).toHaveValue("Check the order");
     expect(submit).toBeEnabled();
     expect(api.submit).not.toHaveBeenCalled();
@@ -1546,6 +1610,7 @@ describe("browser choice at Send", () => {
     await userEvent.click(screen.getByRole("button", { name: active }));
     expect(vi.mocked(api.browserReadiness).mock.calls[0]![2].aborted).toBe(true);
     await act(async () => answer(report));
+    expect(screen.queryByText(interruptMessage)).toBeNull();
     expect(input).toHaveValue("Keep this draft");
     expect(api.submit).not.toHaveBeenCalled();
   });

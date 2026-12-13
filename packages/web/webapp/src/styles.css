@@ -3101,6 +3101,8 @@ html[data-embed="sidepanel"] .header-notifications { display: none; }
 .composer-browser button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .composer-browser button:hover { background: var(--surface-hover); }
 .composer-browser [role=alert] { color: var(--danger); }
+.browser-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; }
+.browser-pending button { min-height: 36px; padding-inline: 8px; background: var(--accent-soft); }
 .attachment-menu .browser-action { color: var(--text); font-weight: 600; }
 .attachment-menu .browser-action[aria-disabled=true] { cursor: not-allowed; }
 .attachment-menu .browser-reason { margin: -5px 10px 6px 35px; color: var(--text-soft); font-size: 12px; }

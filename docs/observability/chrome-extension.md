@@ -139,10 +139,13 @@ In the web console, choose **+** (Add files and tools) → **Use Chrome**.
 The option explains why it's disabled if Chrome isn't connected or the
 agent doesn't support it. Open **Browser options → Chrome settings** to
 check your setup. The extension's side panel starts with Chrome selected only
-when the connection and agent support are confirmed.
+when the connection and agent support are confirmed. If that first check is
+slow, **Continue without Chrome** turns it off for this chat. This doesn't
+send your message. Press **Send** when you're ready.
 
 If Chrome disconnects, your selection stays in place. Reconnect or click
-**Chrome ×** above the attachments to send without browser tools.
+**Chrome ×** above the attachments to send without browser tools. If browser
+access changes during the send check, review the unsent draft and send again.
 The choice stays with this chat in this window, including follow-ups, until
 you change it or reload. Each Send uses the choice you see. Changing it
 doesn't stop a message already sent or queued.

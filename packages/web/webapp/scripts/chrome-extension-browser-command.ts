@@ -1125,10 +1125,33 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     panel.setDefaultTimeout(15_000);
     await panel.goto(`chrome-extension://${ID}/sidepanel.html`);
     const frame = panel.frameLocator("#console");
-    await frame.getByRole("button", { name: "Open New conversation" }).click();
-    await frame.getByRole("combobox", { name: "Message" }).waitFor();
+    // Hold the first status until the verified panel's pending UI is visible.
+    let release!: () => void;
+    const slowStatus = new Promise<void>(resolve => { release = resolve; });
+    await panel.route("**/api/v1/browser/status", async route => {
+      await slowStatus;
+      // Opt-out or a superseding status can already have aborted this read.
+      if (!route.request().failure()) await route.continue();
+    });
+    const firstInput = frame.getByRole("combobox", { name: "Message" });
     const useChrome = frame.getByRole("button", { name: "Turn off Chrome for new messages", exact: true });
+    try {
+      await frame.getByRole("button", { name: "Open New conversation" }).click();
+      await frame.getByText("Checking Chrome before you send…").waitFor();
+      await firstInput.fill("Review the order");
+      assert.equal(await frame.getByRole("button", { name: "Send message" }).isDisabled(), true);
+      assert.equal(await useChrome.count(), 0);
+      await panel.setViewportSize({ width: 320, height: 720 });
+      await frame.getByRole("button", { name: "Continue without Chrome" }).waitFor();
+      await composerShot(panel, "panel-320-pending");
+      await panel.setViewportSize({ width: 400, height: 800 });
+    } finally {
+      release();
+      await panel.unrouteAll({ behavior: "wait" });
+    }
     await useChrome.waitFor();
+    assert.equal(await firstInput.inputValue(), "Review the order");
+    await firstInput.fill("");
     await useChrome.click();
     await useChrome.waitFor({ state: "hidden" });
     await composerShot(panel, "panel-off-400");

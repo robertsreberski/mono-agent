@@ -198,8 +198,29 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     const frame = panel.frameLocator("#console");
     const consoleFrame = await (await panel.locator("#console").elementHandle())?.contentFrame();
     if (!consoleFrame) throw new Error("The side panel has no console frame");
-    await frame.getByRole("button", { name: "Open New conversation" }).click();
-    await frame.getByRole("combobox", { name: "Message" }).waitFor();
+    const send = frame.getByRole("button", { name: "Send message" });
+    let release!: () => void;
+    const slowStatus = new Promise<void>(resolve => { release = resolve; });
+    await panel.route("**/api/v1/browser/status", async route => {
+      await slowStatus;
+      // Opt-out or a superseding status can already have aborted this read.
+      if (!route.request().failure()) await route.continue();
+    });
+    try {
+      await frame.getByRole("button", { name: "Open New conversation" }).click();
+      const input = frame.getByRole("combobox", { name: "Message" });
+      await input.fill("Review this page");
+      await frame.getByText("Checking Chrome before you send…").waitFor();
+      assert.equal(await send.isDisabled(), true);
+      await input.press("Control+Enter");
+      await frame.getByRole("button", { name: "Continue without Chrome" }).click();
+      assert.equal(await send.isEnabled(), true);
+      assert.equal(await input.inputValue(), "Review this page");
+      assert.equal(turns.length, 0);
+    } finally {
+      release();
+      await panel.unrouteAll({ behavior: "wait" });
+    }
     // A function predicate, not a string: extension pages forbid eval.
     await panel.waitForFunction(() => (globalThis as unknown as { __fromConsole: { type: string; threadId?: unknown }[] }).__fromConsole
       .some((message) => message.type === "mono-agent/context" && typeof message.threadId === "string"));
@@ -227,7 +248,6 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     // A verified panel alone isn't enough: this extension has no relay and
     // this older operator has no browser support. The pick stays an ordinary draft.
     const toggle = frame.getByRole("button", { name: "Turn off Chrome for new messages", exact: true });
-    const send = frame.getByRole("button", { name: "Send message" });
     await frame.getByRole("button", { name: "Add files and tools" }).click();
     await frame.getByText("Chrome disconnected").waitFor();
     const choice = frame.getByRole("menuitemcheckbox", { name: "Use Chrome" });

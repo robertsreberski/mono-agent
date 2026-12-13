@@ -8,6 +8,7 @@ import { useSharedChromeStatus } from "../shared-chrome";
 import { Icon } from "./Icon";
 
 type ChromeStatus = ReturnType<typeof useSharedChromeStatus>["status"];
+const interrupted = "Not sent. Browser access changed. Review your draft and send again.";
 
 function connectionProblem(status: ChromeStatus, failed: boolean) {
   if (!status) return failed ? "Chrome status unavailable" : "Checking Chrome…";
@@ -33,7 +34,8 @@ function agentProblem(store: ReturnType<typeof useConsoleStore>) {
 /** A successful check is only an optimization. Admission always rechecks the
  * actual agent, execution boundary and Chrome generation for this message. */
 export async function checkBrowserSend(store: ReturnType<typeof useConsoleStore>, mode: BrowserMode,
-  signal: AbortSignal, previous?: { key: string; until: number }) {
+  signal: AbortSignal, previous?: { key: string; until: number },
+  verifyConnection?: (status: NonNullable<ChromeStatus>) => void) {
   const agent = store.selectedAgent;
   if (store.bootstrap?.browserExtension?.composerSubmissionVersion !== 1) throw new Error("Update the console and reload before sending.");
   if (!agent?.browserIntentInstance || agent.status !== "online" || store.connection !== "live") {
@@ -44,6 +46,8 @@ export async function checkBrowserSend(store: ReturnType<typeof useConsoleStore>
   if (mode === "shared") {
     const status = await api.browserStatus(signal);
     if (!status?.extension || connectionProblem(status, false)) throw new Error("Connect Chrome, or turn off Use Chrome to send without it.");
+    signal.throwIfAborted();
+    verifyConnection?.(status);
     chrome = status.extension.connectedAt;
   }
   signal.throwIfAborted();
@@ -89,9 +93,11 @@ export function useComposerBrowser(settled: boolean, sendable: boolean, openSett
   const [menuOpen, setMenuOpen] = useState(false);
   const pendingPanel = visible && choice.pendingPanel;
   const watching = visible && store.connection === "live" && (menuOpen || pendingPanel || mode === "shared");
-  const { status, failed, current, retry } = useSharedChromeStatus(watching);
+  const { status, failed, current, retry, apply } = useSharedChromeStatus(watching);
   const onOpenChange = (open: boolean) => {
-    if (open && watching) retry();
+    // A verified panel or an active Send already owns a fresh status read.
+    // Starting another one would invalidate that check just by opening +.
+    if (open && watching && !pendingPanel && !active.current) retry();
     setMenuOpen(open);
   };
   const agentReason = visible ? agentProblem(store) : undefined;
@@ -106,11 +112,26 @@ export function useComposerBrowser(settled: boolean, sendable: boolean, openSett
     setChecking(false);
     setProblem(undefined);
     return () => { active.current?.abort(); active.current = null; cache.current = undefined; };
-  }, [visible, mode, loss, connection, store.selectedAgentId, store.selectedThreadId, store.selectionGeneration, store.connection,
+  }, [mode, store.selectedAgentId, store.selectedThreadId, store.selectionGeneration]);
+  // Invalidate a preflight, not its explanation. A reconnect (or the next
+  // status read) must not clear the warning before another explicit Send.
+  useLayoutEffect(() => {
+    cache.current = undefined;
+    if (!active.current) return;
+    active.current.abort();
+    active.current = null;
+    setChecking(false);
+    setProblem(interrupted);
+  }, [visible, loss, connection, store.connection,
     store.selectedAgent?.browserCheckInstance, store.selectedAgent?.browserIntentInstance, store.conversationVisible,
     store.bootstrap?.browserExtension?.composerSubmissionVersion, store.bootstrap?.browserExtension?.agentCheckVersion]);
   const submit = (event: FormEvent<HTMLFormElement>) => {
-    if (active.current || !settled || blocked || (mode === "shared" && current() !== status)) { event.preventDefault(); return; }
+    if (active.current || !settled || blocked) { event.preventDefault(); return; }
+    if (mode === "shared" && current() !== status) {
+      event.preventDefault();
+      setProblem(interrupted);
+      return;
+    }
     if (mode === "off") {
       if (capture && !capture(store, runtime.getState())) event.preventDefault();
       return;
@@ -123,10 +144,16 @@ export function useComposerBrowser(settled: boolean, sendable: boolean, openSett
     setChecking(true);
     setProblem(undefined);
     const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(10_000)]);
-    void checkBrowserSend(store, mode, signal, cache.current).then(result => {
+    void checkBrowserSend(store, mode, signal, cache.current, next => {
+      // The Send read can see a replacement before the stream does. Do not
+      // accept a different Chrome or overwrite a still newer push.
+      if (next.extension?.connectedAt === connection) return;
+      if (current() === status) apply(next);
+      throw new Error(interrupted);
+    }).then(result => {
       signal.throwIfAborted();
       if (mode === "shared" && (connectionProblem(current(), false) || current()?.extension?.connectedAt !== connection)) {
-        throw new Error("Chrome connection changed. Review the draft and send again.");
+        throw new Error(interrupted);
       }
       cache.current = result;
       const after = runtime.getState();
@@ -155,16 +182,20 @@ export function useComposerBrowser(settled: boolean, sendable: boolean, openSett
   const menu = visible && <BrowserMenu mode={mode} choose={choose} status={status} reason={reason}
     agentReason={agentReason} threadId={store.selectedThreadId} openSettings={openSettings} />;
   const label = mode === "shared" ? "Chrome" : "Isolated";
+  const turnOff = () => {
+    choose("off");
+    trigger.current?.focus({ preventScroll: true });
+  };
   const indicator = visible && mode !== "off" && <div className="browser-choice-row">
     <button type="button" className="browser-indicator"
       aria-label={`Turn off ${mode === "shared" ? "Chrome" : "isolated browser"} for new messages`}
-      title="Turn off for new messages" onClick={() => {
-        choose("off");
-        trigger.current?.focus({ preventScroll: true });
-      }}>{label}<Icon name="close" size={13} /></button>
+      title="Turn off for new messages" onClick={turnOff}>{label}<Icon name="close" size={13} /></button>
     {loss && <span role="status">{loss}</span>}
   </div>;
-  const feedback = visible && (checking || problem) && <div className="composer-browser">
+  const feedback = pendingPanel ? <div className="composer-browser browser-pending">
+    <span role="status">{store.connection === "live" ? "Checking Chrome before you send…" : "Waiting for the console to check Chrome…"}</span>
+    <button type="button" onClick={turnOff}>Continue without Chrome</button>
+  </div> : visible && (checking || problem) && <div className="composer-browser">
     {checking && <span role="status">Checking browser tools…</span>}
     {problem && <div role="alert">{problem} {openSettings && <button type="button" onClick={openSettings}>Chrome settings</button>}</div>}
   </div>;
