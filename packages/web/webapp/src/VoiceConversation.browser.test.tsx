@@ -1240,7 +1240,7 @@ describe("browser choice at Send", () => {
     sandbox: { state: "off", sharedLoopback: true, isolatedNetwork: true } } as const;
   const tools = () => screen.getByRole("button", { name: "Add files and tools" });
   const chrome = () => screen.getByRole("menuitemcheckbox", { name: "Use Chrome" });
-  const active = "Turn off Chrome for new messages";
+  const active = "Use Browser — turn off Chrome for new messages";
   const connected = { connected: true, extension: { protocol: 1, version: "1", connectedAt: "2030-01-02T00:00:00Z" }, groups: [], handoffs: [] };
   const disconnected = { ...connected, connected: false, extension: null };
   const push = (detail: unknown) => act(() => { window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail })); });
@@ -1442,16 +1442,17 @@ describe("browser choice at Send", () => {
     const check = (label: string) => {
       const chip = document.querySelector(".browser-indicator")!;
       expect(chip.textContent).toBe(label);
+      expect(chip).toHaveAttribute("title", "Turn off for new messages");
       expect(chip.closest(".composer-input-row, .composer-attachments")).toBeNull();
       expect(input.getBoundingClientRect().width).toBe(width);
       const file = document.querySelector(".composer-attachments .attachment-chip");
       expect(chip.getBoundingClientRect().bottom).toBeLessThanOrEqual((file ?? input).getBoundingClientRect().top);
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
     };
-    check("Use chrome");
+    check("Use Browser");
     await act(async () => runtime.thread.composer.addAttachment(new File(["Total"], "order.txt", { type: "text/plain" })));
     await screen.findByText("order.txt");
-    check("Use chrome");
+    check("Use Browser");
     await userEvent.click(tools());
     await userEvent.click(screen.getByRole("menuitem", { name: "Browser options" }));
     const isolated = screen.getByRole("menuitemcheckbox", { name: "Use isolated browser" });
@@ -1542,7 +1543,7 @@ describe("browser choice at Send", () => {
     await setup(created);
     await record();
     expectNoRecordingRecovery();
-    expect(screen.getByRole("button", { name: active }).textContent).toBe("Use chrome");
+    expect(screen.getByRole("button", { name: active }).textContent).toBe("Use Browser");
     await shot("chrome-recording-320");
     if (shots) {
       await page.viewport(390, 844);

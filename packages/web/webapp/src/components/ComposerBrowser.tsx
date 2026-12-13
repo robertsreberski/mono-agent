@@ -181,14 +181,14 @@ export function useComposerBrowser(settled: boolean, sendable: boolean, openSett
   };
   const menu = visible && <BrowserMenu mode={mode} choose={choose} status={status} reason={reason}
     agentReason={agentReason} threadId={store.selectedThreadId} openSettings={openSettings} />;
-  const label = mode === "shared" ? "Use chrome" : "Isolated";
+  const label = mode === "shared" ? "Use Browser" : "Isolated";
   const turnOff = () => {
     choose("off");
     trigger.current?.focus({ preventScroll: true });
   };
   const indicator = visible && mode !== "off" && <div className="browser-choice-row">
     <button type="button" className="browser-indicator"
-      aria-label={`Turn off ${mode === "shared" ? "Chrome" : "isolated browser"} for new messages`}
+      aria-label={mode === "shared" ? `${label} — turn off Chrome for new messages` : "Turn off isolated browser for new messages"}
       title="Turn off for new messages" onClick={turnOff}>{label}<Icon name="close" size={13} /></button>
     {loss && <span role="status">{loss}</span>}
   </div>;

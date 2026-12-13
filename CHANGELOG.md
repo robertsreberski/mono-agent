@@ -2,16 +2,6 @@
 
 ## Unreleased
 
-- Show recording recovery actions only when you can use them. If a saved
-  voice message uses a different browser choice, explain that beside Retry.
-
-- Keep **Use Chrome** disabled in the web composer until Chrome is connected
-  and the agent supports it. Show why it’s unavailable and put **Use chrome ×**
-  above attachments when selected. If Chrome disconnects, reconnect or remove the
-  selection before sending. Let the side panel skip its initial Chrome check
-  by opting out, and flag unsent drafts if browser access changes mid-check.
-  Keep Send visible when the Chrome side panel gets shorter.
-
 - Add provider presets in web Settings for GitHub Copilot, OpenAI Codex,
   Claude, OpenCode Go, Ollama and LM Studio. Check local defaults on the
   agent’s host and review changes before saving, without changing routes.
@@ -35,6 +25,16 @@
 - Fix uneven field widths in web Settings on wider phones. Give theme
   choices full-height touch targets, line up the icon preview with its
   monogram, and keep restart actions clear of status text on narrow screens.
+
+- Show recording recovery actions only when you can use them. If a saved
+  voice message uses a different browser choice, explain that beside Retry.
+
+- Keep **Use Chrome** disabled in the web composer until Chrome is connected
+  and the agent supports it. Show why it’s unavailable and put **Use Browser ×**
+  above attachments when selected. If Chrome disconnects, reconnect or remove the
+  selection before sending. Let the side panel skip its initial Chrome check
+  by opting out, and flag unsent drafts if browser access changes mid-check.
+  Keep Send visible when the Chrome side panel gets shorter.
 
 - Add **Design notes** to the Chrome side panel. Mark up to eight elements,
   comment and draw on optional screenshots, then review and add one numbered

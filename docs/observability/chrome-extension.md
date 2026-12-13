@@ -144,7 +144,7 @@ slow, **Continue without Chrome** turns it off for this chat. This doesn't
 send your message. Press **Send** when you're ready.
 
 If Chrome disconnects, your selection stays in place. Reconnect or click
-**Use chrome ×** above the attachments to send without browser tools. If browser
+**Use Browser ×** above the attachments to send without browser tools. If browser
 access changes during the send check, review the unsent draft and send again.
 The choice stays with this chat in this window, including follow-ups, until
 you change it or reload. Each Send uses the choice you see. Changing it

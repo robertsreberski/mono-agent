@@ -864,7 +864,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
   // Exercise the same composer in the built web console and extension frame.
   const inspectComposer = async (page: Page, view: Page | FrameLocator, name: string) => {
     const input = view.getByRole("combobox", { name: "Message" });
-    const remove = view.getByRole("button", { name: "Turn off Chrome for new messages" });
+    const remove = view.getByRole("button", { name: "Use Browser — turn off Chrome for new messages" });
     const tools = view.getByRole("button", { name: "Add files and tools" });
     const toggle = view.getByRole("menuitemcheckbox", { name: "Use Chrome", exact: true });
     await remove.click();
@@ -903,7 +903,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const chip = (await remove.boundingBox())!;
     assert.ok(chip.y + chip.height <= (await file.boundingBox())!.y);
     assert.equal((await input.boundingBox())!.width, width);
-    assert.equal(await remove.innerText(), "Use chrome");
+    assert.equal(await remove.innerText(), "Use Browser");
     await composerShot(page, `${name}-active-file`);
     if (name === "panel-320") {
       await page.setViewportSize({ width: 320, height: 540 });
@@ -1159,7 +1159,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     panel.setDefaultTimeout(15_000);
     const frame = panel.frameLocator("#console");
     const firstInput = frame.getByRole("combobox", { name: "Message" });
-    const useChrome = frame.getByRole("button", { name: "Turn off Chrome for new messages", exact: true });
+    const useChrome = frame.getByRole("button", { name: "Use Browser — turn off Chrome for new messages", exact: true });
     await withPendingPanelStatus(panel, base, `chrome-extension://${ID}/sidepanel.html`, async () => {
       await firstInput.fill("Review the order");
       assert.equal(await frame.getByRole("button", { name: "Send message" }).isDisabled(), true);
@@ -1332,7 +1332,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await consoleTab.getByRole("button", { name: "Open Fix the example checkout layout" }).first().click();
     const webTools = consoleTab.getByRole("button", { name: "Add files and tools" });
     const webChoice = consoleTab.getByRole("menuitemcheckbox", { name: "Use Chrome", exact: true });
-    const webOff = consoleTab.getByRole("button", { name: "Turn off Chrome for new messages" });
+    const webOff = consoleTab.getByRole("button", { name: "Use Browser — turn off Chrome for new messages" });
     await webTools.waitFor();
     assert.equal(await webOff.count(), 0);
     assert.equal(await consoleTab.locator(".shared-chrome-chip").count(), 0);

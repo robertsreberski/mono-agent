@@ -292,7 +292,7 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     })()`)) === true;
     // A verified panel alone isn't enough: this extension has no relay and
     // this older operator has no browser support. The pick stays an ordinary draft.
-    const toggle = frame.getByRole("button", { name: "Turn off Chrome for new messages", exact: true });
+    const toggle = frame.getByRole("button", { name: "Use Browser — turn off Chrome for new messages", exact: true });
     await frame.getByRole("button", { name: "Add files and tools" }).click();
     await frame.getByText("Chrome disconnected").waitFor();
     const choice = frame.getByRole("menuitemcheckbox", { name: "Use Chrome" });
