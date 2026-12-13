@@ -10,6 +10,7 @@
   above attachments when selected. If Chrome disconnects, reconnect or remove the
   selection before sending. Let the side panel skip its initial Chrome check
   by opting out, and flag unsent drafts if browser access changes mid-check.
+  Keep Send visible when the Chrome side panel gets shorter.
 
 - Add provider presets in web Settings for GitHub Copilot, OpenAI Codex,
   Claude, OpenCode Go, Ollama and LM Studio. Check local defaults on the

@@ -303,10 +303,17 @@ async function checkPanelSend(panel: Page, name: string) {
       if (!visible) return false;
       const layout = await send.evaluate((node: any, bounds) => {
         const rect = node.getBoundingClientRect();
+        const shell = document.querySelector(".app-shell").getBoundingClientRect();
+        const scroll = [document.documentElement.scrollWidth, document.documentElement.scrollHeight];
+        const chatTop = node.closest(".thread-viewport").getBoundingClientRect().top;
+        const chip = document.querySelector(".browser-indicator").getBoundingClientRect();
+        const files = document.querySelector(".composer-attachments").getBoundingClientRect();
         const fits = Math.abs(bounds.width - window.innerWidth) < 1 && Math.abs(bounds.height - window.innerHeight) < 1
+          && shell.top === 0 && shell.bottom === window.innerHeight && scroll[0] <= window.innerWidth && scroll[1] <= window.innerHeight
+          && chip.top >= chatTop && chip.bottom <= files.top && chip.left >= 0 && chip.right <= window.innerWidth
           && rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight;
-        return { fits, bounds, viewport: [window.innerWidth, window.innerHeight], send: rect.toJSON(),
-          chipHeight: document.querySelector(".browser-indicator")?.getBoundingClientRect().height ?? 0 };
+        return { fits, bounds, viewport: [window.innerWidth, window.innerHeight], shell: shell.toJSON(), scroll, send: rect.toJSON(),
+          chatTop, chip: chip.toJSON(), files: files.toJSON() };
       }, visible, { timeout: 3000 });
       last = layout;
       return layout.fits;
@@ -903,6 +910,8 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       await checkPanelSend(page, "short-dark-320-active-file");
       await composerShot(page, "panel-320-short-active-file");
       await page.setViewportSize({ width: 320, height: 720 });
+      await checkPanelSend(page, "restored-dark-320-active-file");
+      await composerShot(page, "panel-320-restored-active-file");
     }
     await file.getByRole("button", { name: "Remove file" }).click();
     await file.waitFor({ state: "hidden" });
