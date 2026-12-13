@@ -1,0 +1,2 @@
+{"type":"tool_timing","tool_use_id":"call-n9zqwl","name":"Bash","execution_ms":1200,"is_error":true,"tool_lifecycle":{"state":"timeout"}}
+{"type":"tool_timing","tool_use_id":"call-nab82j","name":"Read","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}

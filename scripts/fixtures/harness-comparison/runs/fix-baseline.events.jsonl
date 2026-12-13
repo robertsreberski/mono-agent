@@ -1,0 +1,6 @@
+{"type":"tool_timing","tool_use_id":"call-c6ys52","name":"Read","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-l2qzuq","name":"Read","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-a49dcp","name":"Edit","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-xq7man","name":"Edit","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-qroyvj","name":"Bash","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-3c4w26","name":"Read","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}

@@ -1,0 +1,34 @@
+{
+  "runId": "fixture-lookup-candidate",
+  "conversationId": "fixture:lookup-candidate",
+  "status": "succeeded",
+  "startedAt": "2030-01-01T09:02:00.000Z",
+  "endedAt": "2030-01-01T09:02:41.000Z",
+  "durationMs": 41000,
+  "usage": {
+    "input_tokens": 2100,
+    "cache_read_tokens": 9000,
+    "cache_write_tokens": 1500,
+    "cache_creation_tokens": 1500,
+    "output_tokens": 700,
+    "cost_usd": 0.07
+  },
+  "model": "fixture:model-a",
+  "effort": "medium",
+  "userInput": "Fictional fixture request.",
+  "capabilitiesUsed": {
+    "prompt_cache_active": true,
+    "thinking_enabled": true,
+    "structured_output_enforced": false,
+    "subagent_invoked": true,
+    "mcp_servers_used": [],
+    "native_subagents_used": [],
+    "tool_compaction_applied": false,
+    "context_compaction_applied": false
+  },
+  "diagnostics": {
+    "context_tool_schema_tokens": 2600
+  },
+  "eventCount": 2,
+  "artifactPaths": []
+}

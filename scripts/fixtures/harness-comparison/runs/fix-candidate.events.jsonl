@@ -1,0 +1,3 @@
+{"type":"tool_timing","tool_use_id":"call-srw1o3","name":"Agent","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-8pznqx","name":"Agent","execution_ms":1200,"is_error":false,"code":"background_started","tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-nlwcl5","name":"Read","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}

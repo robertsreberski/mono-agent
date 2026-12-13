@@ -1,0 +1,2 @@
+{"type":"tool_timing","tool_use_id":"call-7nsrrv","name":"Agent","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}
+{"type":"tool_timing","tool_use_id":"call-31yxxh","name":"Read","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}

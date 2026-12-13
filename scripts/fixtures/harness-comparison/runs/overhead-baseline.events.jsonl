@@ -1,0 +1,2 @@
+{"type":"prompt_cache_diagnostic","phase":"assistant","requestOrdinal":1,"supported":true,"toolDefinitionCount":8}
+{"type":"tool_timing","tool_use_id":"call-v77qt4","name":"Read","execution_ms":1200,"is_error":false,"tool_lifecycle":{"state":"success"}}

@@ -1,0 +1,34 @@
+{
+  "runId": "fixture-recovery-candidate",
+  "conversationId": "fixture:recovery-candidate",
+  "status": "succeeded",
+  "startedAt": "2030-01-01T09:07:00.000Z",
+  "endedAt": "2030-01-01T09:07:26.000Z",
+  "durationMs": 26000,
+  "usage": {
+    "input_tokens": 1200,
+    "cache_read_tokens": 8000,
+    "cache_write_tokens": 900,
+    "cache_creation_tokens": 900,
+    "output_tokens": 400,
+    "cost_usd": 0.05
+  },
+  "model": "fixture:model-a",
+  "effort": "medium",
+  "userInput": "Fictional fixture request.",
+  "capabilitiesUsed": {
+    "prompt_cache_active": true,
+    "thinking_enabled": true,
+    "structured_output_enforced": false,
+    "subagent_invoked": false,
+    "mcp_servers_used": [],
+    "native_subagents_used": [],
+    "tool_compaction_applied": false,
+    "context_compaction_applied": false
+  },
+  "diagnostics": {
+    "context_tool_schema_tokens": 2400
+  },
+  "eventCount": 2,
+  "artifactPaths": []
+}
