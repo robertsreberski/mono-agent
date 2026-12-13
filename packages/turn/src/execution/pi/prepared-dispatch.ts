@@ -16,7 +16,7 @@ export function prepareNativeDispatchBinding(input: any = {}): any {
 
 const bindingKeys = new Set(["sessionId", "providerSessionId", "providerAttributionSessionId", "sessionKeepAlive",
   "sessionIdleTimeoutMs", "sessionTurn", "sessionRecovery", "nativeSessionAuthority", "nativeSessionProjection", "retainedSummaryAccess"]);
-const dataKeys = ["model", "messages", "outputSchema", "mcpServers", "skills", "allowedTools", "disallowedTools",
+const dataKeys = ["model", "messages", "outputSchema", "mcpServers", "requiredMcpTools", "skills", "allowedTools", "disallowedTools",
   "toolLimits", "compaction", "sandboxPolicy", "toolEnvironment", "hostCapabilities", "toolExposure", "piResolvedModel",
   "context1MModels", "customProvider", "additionalReadRoots", "additionalWriteRoots", "toolRiskTiers", "approvalAlwaysAllowTools", "processJobsAvailability", "turnBudget",
   "webSearchConfig", "webFetchConfig", "subagents", "prompts", ...bindingKeys];

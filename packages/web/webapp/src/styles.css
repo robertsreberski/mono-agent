@@ -1394,7 +1394,7 @@ html[data-embed="sidepanel"] .app-shell { height: 100%; }
    cannot fit the full dock, scroll files in one row below the browser chip. */
 html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
 @container panel-thread (max-height: 272px) {
-  .browser-choice-row + .composer-attachments:not(:has(.voice-note, .capture-pill)) { max-height: 34px; }
+  .composer-choice-rows + .composer-attachments:not(:has(.voice-note, .capture-pill)) { max-height: 34px; }
 }
 .attachment-chip { position: relative; min-width: 0; max-width: 250px; height: 34px; display: flex; align-items: center; gap: 7px; padding: 0 8px; overflow: hidden; color: var(--text-soft); background: var(--surface-raised); border: 1px solid var(--line); border-radius: 9px; font-size: 11px; }
 .attachment-chip.is-error { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
@@ -3107,6 +3107,8 @@ html[data-embed="sidepanel"] .header-notifications { display: none; }
 .attachment-menu .menu-check { display: inline-flex; margin-left: auto; color: var(--accent); }
 .attachment-menu [aria-expanded=true] > svg { transform: rotate(180deg); }
 .browser-choice-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+/* Browser and Use Computer chips share one wrapping row. */
+.composer-choice-rows { display: flex; flex-wrap: wrap; column-gap: 8px; min-width: 0; }
 .browser-choice-row [role=status] { font-size: 12px; color: var(--text-soft); overflow-wrap: anywhere; }
 .browser-indicator { display: inline-flex; align-items: center; flex: none; gap: 4px; padding: 0 8px; min-height: 30px; border-radius: 20px; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); cursor: pointer; }
 .browser-indicator:hover, .browser-indicator:focus-visible { outline: 1px solid currentColor; }

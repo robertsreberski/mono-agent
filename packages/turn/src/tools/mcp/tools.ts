@@ -33,7 +33,7 @@ function withTimeout(promise: any, timeoutMs: any, signal: any, label: any, regi
   return Promise.race([promise, timer]).finally(() => clearTimeout(timeout));
 }
 
-export function initPiMcpTools(mcpConfig: any, reservedNames?: Set<any>, { allowedTools, disallowedTools, limits, mcpCallNoTotalTimeoutTools, cwd, persistArtifact, qaOutputDir, onTruncate, toolPayloadMaxBytes, sandboxPolicy, sandboxEngine, onToolProgress, ctx, mcpApps, onRichOutput, runId, builtinComputerUse, }?: { allowedTools?: readonly string[]; disallowedTools?: readonly string[]; limits?: any; mcpCallNoTotalTimeoutTools?: readonly string[]; builtinComputerUse?: boolean; cwd?: any; persistArtifact?: any; qaOutputDir?: any; onTruncate?: any; toolPayloadMaxBytes?: number; sandboxPolicy?: any; sandboxEngine?: any; onToolProgress?: any; ctx?: any; mcpApps?: any; onRichOutput?: () => void; runId?: string; }): Promise<{ clients: { name: any; client: import("@modelcontextprotocol/sdk/client").Client<{ method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }>; transport: import("@modelcontextprotocol/sdk/client/streamableHttp").StreamableHTTPClientTransport | import("@modelcontextprotocol/sdk/client/sse").SSEClientTransport | import("@modelcontextprotocol/sdk/client/stdio").StdioClientTransport; connectionId: `${string}-${string}-${string}-${string}-${string}`; retainedByMcpApps: boolean; privateCapabilityUrl: boolean; closed: boolean; inFlight: Set<any>; }[]; tools: any[]; warnings: { server: string; message: any; code?: string; type: string; warning_kind: string; }[]; }>;
+export function initPiMcpTools(mcpConfig: any, reservedNames?: Set<any>, { allowedTools, disallowedTools, limits, mcpCallNoTotalTimeoutTools, cwd, persistArtifact, qaOutputDir, onTruncate, toolPayloadMaxBytes, sandboxPolicy, sandboxEngine, onToolProgress, ctx, mcpApps, onRichOutput, runId, builtinComputerUse, }?: { allowedTools?: readonly string[]; disallowedTools?: readonly string[]; limits?: any; mcpCallNoTotalTimeoutTools?: readonly string[]; builtinComputerUse?: boolean; cwd?: any; persistArtifact?: any; qaOutputDir?: any; onTruncate?: any; toolPayloadMaxBytes?: number; sandboxPolicy?: any; sandboxEngine?: any; onToolProgress?: any; ctx?: any; mcpApps?: any; onRichOutput?: () => void; runId?: string; }): Promise<{ clients: { name: any; client: import("@modelcontextprotocol/sdk/client").Client<{ method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }>; transport: import("@modelcontextprotocol/sdk/client/streamableHttp").StreamableHTTPClientTransport | import("@modelcontextprotocol/sdk/client/sse").SSEClientTransport | import("@modelcontextprotocol/sdk/client/stdio").StdioClientTransport; connectionId: `${string}-${string}-${string}-${string}-${string}`; retainedByMcpApps: boolean; privateCapabilityUrl: boolean; closed: boolean; inFlight: Set<any>; }[]; tools: any[]; warnings: { server: string; message: any; code?: string; type: string; warning_kind: string; }[]; offeredTools: Map<string, Set<string>>; }>;
 export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = new Set(), {
   allowedTools,
   disallowedTools = [],
@@ -77,6 +77,13 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
     mcpApps,
   })));
   const warnings = [];
+  // Source tools each server actually offered to the model this run.
+  const offeredTools = new Map<string, Set<string>>();
+  const offer = (server: string, names: readonly string[]) => {
+    const offered = offeredTools.get(server) ?? new Set<string>();
+    for (const name of names) offered.add(name);
+    offeredTools.set(server, offered);
+  };
   const seen = new Set(reservedNames);
   if (progressivePair !== undefined) {
     seen.add(progressivePair.describe);
@@ -294,11 +301,14 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
           }
         },
       };
-      if (progressiveEntries === undefined) tools.push(tool);
-      else progressiveEntries.push({ sourceName: sourceTool.name, tool });
+      if (progressiveEntries === undefined) {
+        tools.push(tool);
+        offer(serverName, [sourceTool.name]);
+      } else progressiveEntries.push({ sourceName: sourceTool.name, tool });
     }
     if (progressiveEntries !== undefined && progressiveEntries.length > 0) {
       tools.push(...createProgressiveMcpTools(serverName, progressiveEntries, isAllowed));
+      offer(serverName, progressiveEntries.map(entry => entry.sourceName));
     }
   }
   return {
@@ -309,6 +319,7 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
       onTruncate,
     }),
     warnings,
+    offeredTools,
   };
 }
 

@@ -81,4 +81,67 @@ describe("positive browser operator dispatch", () => {
       expect(offerLiveInput).toHaveBeenCalledOnce();
     } finally { release(); await adapter.stop(); }
   });
+
+  it("accepts v2 Use Computer dispatches only from agents that advertise them, keeps v1 Chrome-only unchanged, and refuses hints on the plain path", async () => {
+    const respond = vi.fn(async () => ({ text: "example" }));
+    const scopes: unknown[] = [];
+    const run: BrowserTurnOperator["run"] = async (scope, _metadata, next) => { scopes.push(scope); return next(); };
+    const plain = await startTuiAdapter({ port: 0, responder: { respond }, browserIntent: { sourceId, run } });
+    try {
+      const info = await (await fetch(plain.infoUrl)).json() as { capabilities: { browserIntent: { instance: string } } };
+      expect(info.capabilities).not.toHaveProperty("computerUse");
+      const { instance } = info.capabilities.browserIntent;
+      const computerWeb = { ...web, sharedBrowser: undefined, computerUse: { schema: 1 } };
+      const v2 = { version: 2, sourceId, instance, computer: true, dispatchId: "C".repeat(43) };
+      // An older agent (no v2 support) refuses a Use Computer dispatch.
+      expect((await post(`${plain.baseUrl}/v1/browser/turns`, { ...turn, metadata: { web: computerWeb }, browserIntent: v2 }, { "X-Mono-Browser-Instance": instance })).status).toBe(400);
+    } finally { await plain.stop(); }
+
+    const webRuns: object[] = [];
+    const operator: BrowserTurnOperator = { sourceId, computerUse: { configured: true }, run,
+      runWeb: async (metadata, next) => { webRuns.push(metadata); return next(); } };
+    const adapter = await startTuiAdapter({ port: 0, responder: { respond }, browserIntent: operator });
+    try {
+      const info = await (await fetch(adapter.infoUrl)).json() as { capabilities: { browserIntent: { instance: string }; computerUse: unknown } };
+      expect(info.capabilities.computerUse).toEqual({ version: 1, configured: true });
+      const { instance } = info.capabilities.browserIntent;
+      const headers = { "X-Mono-Browser-Instance": instance };
+      const url = `${adapter.baseUrl}/v1/browser/turns`;
+      const { sharedBrowser: _browser, ...plainWeb } = web;
+      const computerOnly = { ...turn, metadata: { web: { ...plainWeb, computerUse: { schema: 1 } } },
+        browserIntent: { version: 2, sourceId, instance, computer: true, dispatchId: "C".repeat(43) } };
+      const combined = { ...turn, metadata: { web: { ...web, computerUse: { schema: 1 } } },
+        browserIntent: { version: 2, sourceId, instance, mode: "shared", computer: true, dispatchId: "B".repeat(43) } };
+      for (const patch of [
+        { browserIntent: { ...computerOnly.browserIntent, computer: false } },
+        { browserIntent: { ...computerOnly.browserIntent, version: 1 } },
+        { browserIntent: { ...computerOnly.browserIntent, mode: "off" } },
+        { browserIntent: { ...computerOnly.browserIntent, extra: true } },
+        { metadata: { web: plainWeb } },
+        { metadata: { web: { ...plainWeb, computerUse: { schema: 1, granted: true } } } },
+        { metadata: { web: { ...plainWeb, computerUse: { schema: 1 }, sharedBrowser: { schema: 2, mode: "shared" } } } },
+      ]) expect((await post(url, { ...computerOnly, ...patch }, headers)).status).toBe(400);
+      // A v1 Chrome-only dispatch may not carry the Use Computer hint.
+      expect((await post(url, { ...turn, metadata: { web: { ...web, computerUse: { schema: 1 } } }, browserIntent: intent(instance) }, headers)).status).toBe(400);
+      // The ordinary route refuses every positive hint, including Use Computer.
+      expect((await post(adapter.turnsUrl, { ...turn, metadata: { web: { ...plainWeb, computerUse: { schema: 1 } } } })).status).toBe(400);
+      expect(respond).not.toHaveBeenCalled();
+      expect(await (await post(url, computerOnly, headers)).text()).toContain('"kind":"finish"');
+      expect(await (await post(url, combined, headers)).text()).toContain('"kind":"finish"');
+      expect(await (await post(url, { ...turn, browserIntent: intent(instance) }, headers)).text()).toContain('"kind":"finish"');
+      expect(scopes).toEqual([
+        expect.objectContaining({ version: 2, computer: true, threadId: web.threadId, userMessageId: web.userMessageId }),
+        expect.objectContaining({ version: 2, computer: true, mode: "shared" }),
+        expect.objectContaining({ version: 1, mode: "shared" }),
+      ]);
+      expect(scopes[0]).not.toHaveProperty("mode");
+      expect(scopes[2]).not.toHaveProperty("computer");
+      // Ordinary web-client turns are marked at ingress; tui clients are not.
+      expect(webRuns).toHaveLength(0);
+      expect(await (await post(adapter.turnsUrl, { ...turn, metadata: { web: plainWeb } })).text()).toContain('"kind":"finish"');
+      expect(await (await post(adapter.turnsUrl, { client: "tui", conversationId: "tui:one", text: "Hello" })).text()).toContain('"kind":"finish"');
+      expect(webRuns).toHaveLength(1);
+      expect(webRuns[0]).toMatchObject({ source: "web" });
+    } finally { await adapter.stop(); }
+  });
 });

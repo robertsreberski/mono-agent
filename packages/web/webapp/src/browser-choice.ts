@@ -12,8 +12,10 @@ export const KeepReviewDraft = createContext<((attachments: readonly import("@as
 export const BrowserSendContext = createContext<((store: Store, draft: Draft) => boolean) | null>(null);
 
 export type BrowserMode = "off" | "shared" | "isolated";
+/** What one Send carries. `computer` is the Use Computer selection (see computer-choice.ts). */
 export interface BrowserSend {
   readonly mode: BrowserMode;
+  readonly computer?: true;
   readonly instance?: string;
 }
 export function browserMode(value: unknown): BrowserMode {
@@ -33,7 +35,9 @@ const key = (source: string, thread: string | null) => JSON.stringify([source, t
 /** Window-local preferences, never credentials. Identity of a draft entry is its edit revision. */
 export function useBrowserChoice(bootstrap: Bootstrap | null, source: string | null, thread: string | null,
   threads: readonly ThreadSummary[], selected: AgentSummary | null, live = true) {
-  const choices = useRef(new Map<string, { mode: BrowserMode; panelDefault?: boolean }>());
+  // `explicit` separates a user's own choice (including an explicit Off) from
+  // the neutral default, so later agent-initiated entry can never override it.
+  const choices = useRef(new Map<string, { mode: BrowserMode; panelDefault?: boolean; explicit?: true }>());
   const [, refresh] = useState(0);
   const id = key(source ?? "", thread);
   const panel = verifiedPanel(bootstrap?.browserExtension?.ids);
@@ -59,7 +63,7 @@ export function useBrowserChoice(bootstrap: Bootstrap | null, source: string | n
     for (const item of threads) if (item.archivedAt) choices.current.delete(key(item.sourceId, item.id));
   }, [bootstrap, id, live, panel, source, threads]);
   const choose = useCallback((next: BrowserMode) => {
-    choices.current.set(id, { mode: next });
+    choices.current.set(id, { mode: next, explicit: true });
     refresh(value => value + 1);
   }, [id]);
   const forget = useCallback((item: ThreadSummary) => { choices.current.delete(key(item.sourceId, item.id)); }, []);
@@ -74,8 +78,9 @@ export function useBrowserChoice(bootstrap: Bootstrap | null, source: string | n
     };
   }, []);
   const instance = selected?.browserIntentInstance;
+  const explicit = choice?.explicit === true && !(choice.panelDefault && !panel);
   return useMemo(() => {
     const send: BrowserSend = mode === "off" ? { mode } : { mode, instance };
-    return { mode, panel, pendingPanel, settlePanel, choose, forget, birth, send };
-  }, [birth, choose, forget, instance, mode, panel, pendingPanel, settlePanel]);
+    return { mode, explicit, panel, pendingPanel, settlePanel, choose, forget, birth, send };
+  }, [birth, choose, explicit, forget, instance, mode, panel, pendingPanel, settlePanel]);
 }

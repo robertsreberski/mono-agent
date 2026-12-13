@@ -78,6 +78,18 @@ const describeTool = `mcp__${SERVER}__describe`;
 const callToolName = `mcp__${SERVER}__call`;
 
 describe("built-in computer-use disclosure", () => {
+  it("reports the source tools each server actually offered, so a host can require them before inference", async () => {
+    listings(FIXTURE_TOOLS, []);
+    const { offeredTools, clients } = await initPiMcpTools({ [SERVER]: http, zeta: http }, new Set(), { ctx, builtinComputerUse: true });
+    expect([...offeredTools.keys()]).toEqual([SERVER]);
+    expect([...offeredTools.get(SERVER)!]).toEqual(FIXTURE_TOOLS.map((tool) => tool.name));
+    await closePiMcpClients(clients);
+    listings([]);
+    const empty = await initPiMcpTools({ [SERVER]: http }, new Set(), { ctx, builtinComputerUse: true });
+    expect(empty.offeredTools.size).toBe(0);
+    await closePiMcpClients(empty.clients);
+  });
+
   it("keeps a same-named server ordinary MCP unless the host marks it as the built-in", async () => {
     listings(FIXTURE_TOOLS, FIXTURE_TOOLS);
     const eager = await init(false);
@@ -471,6 +483,38 @@ describe("built-in computer-use through a Pi turn", () => {
       expect((await lease.run()).text).toBe("Done.");
       expect(callTool.mock.calls.map(([params]: any[]) => params.name)).toEqual(["click"]);
     } finally { await lease.close(); }
+  });
+
+  it("stops before inference when a required server or one of its required tools is not offered, even if another required server is", async () => {
+    // Like a message that selected both a browser and the desktop: each must really be offered.
+    const browserServer = "fictional-browser";
+    const browserTools = [{ name: "Browser", inputSchema: { type: "object" } }, { name: "BrowserStatus", inputSchema: { type: "object" } }];
+    const required = { [SERVER]: [], [browserServer]: ["Browser"] };
+    // App-owned like the request-scoped browser server, so the effective tool policy applies at listing.
+    const servers = { [SERVER]: http, [browserServer]: { ...http, appOwnedTools: { version: 1, aliases: {} } } };
+    const attempt = async (extra: Record<string, unknown>) => {
+      let inferred = false;
+      const outcome = await generateEngineTurnResponse("system", { ...runOptions({ builtinComputerUse: true }, [() => { inferred = true; return fauxAssistantMessage([fauxText("Done.")]); }], servers),
+        requiredMcpTools: required, ...extra } as never).then((result) => ({ result }), (error: unknown) => ({ error }));
+      return { outcome, inferred };
+    };
+    // Late failure: only a helper tool is offered, not the selected Browser.
+    listings(FIXTURE_TOOLS, browserTools);
+    const filtered = await attempt({ allowedTools: ["*"], disallowedTools: [`mcp__${browserServer}__Browser`] });
+    expect(filtered.inferred).toBe(false);
+    expect(JSON.stringify(filtered.outcome)).toContain(`Required MCP server unavailable: ${browserServer}`);
+    // Late failure: the browser endpoint does not list at all.
+    listings(FIXTURE_TOOLS).mockRejectedValueOnce(new Error("fictional listing failure"));
+    const unlisted = await attempt({ allowedTools: ["*"] });
+    expect(unlisted.inferred).toBe(false);
+    expect(JSON.stringify(unlisted.outcome)).toContain(`Required MCP server unavailable: ${browserServer}`);
+    expect(closeSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    // Both offered: the turn runs.
+    listings(FIXTURE_TOOLS, browserTools);
+    const both = await attempt({ allowedTools: ["*"] });
+    expect(both.inferred).toBe(true);
+    expect((both.outcome as { result?: { text?: string } }).result?.text).toBe("Done.");
+    expect(callTool).not.toHaveBeenCalled();
   });
 
   it("refuses native preparation when computer-use fails to list and closes every client", async () => {

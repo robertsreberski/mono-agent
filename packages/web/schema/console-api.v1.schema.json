@@ -12274,6 +12274,11 @@
             "shared",
             "isolated"
           ]
+        },
+        "computerUse": {
+          "type": "boolean",
+          "const": true,
+          "description": "Use Computer for this exact message. Omitted means not selected."
         }
       },
       "required": [
@@ -12642,6 +12647,19 @@
         "browserIntentInstance": {
           "type": "string",
           "description": "Public operator freshness fence, never a dispatch credential."
+        },
+        "computerUse": {
+          "type": "object",
+          "properties": {
+            "configured": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "configured"
+          ],
+          "additionalProperties": false,
+          "description": "Present when this live agent accepts Use Computer selections. `configured` reflects `tools.computerUse` only: not driver installation, OS permission or readiness. Absent on older agents, which never receive the selection."
         },
         "supportsCapabilityActions": {
           "type": "boolean",

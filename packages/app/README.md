@@ -1730,7 +1730,12 @@ MCP/subagent routing; a declared-name collision is a config error. Its driver
 tools reach the model as `mcp__computer-use__describe` and
 `mcp__computer-use__call`. Permission
 modes remain operator-owned and external MCP tools bypass built-in allow/deny
-policy. See [Computer use](../../docs/tools/computer-use.md) for installation,
+policy. In the web console the operator responder offers them per message:
+only a message sent with **+ → Use Computer** (confirmed through the one-shot
+web dispatch) gets the server, with a run-level requirement that it starts;
+other web turns never start it, while terminal and peer operator clients and
+other channels keep the configured server. See
+[Computer use](../../docs/tools/computer-use.md) for installation,
 OS grants, privacy, and safe unattended-operation limits.
 
 The public `createConfiguredAgentRuntime` now exposes the backend's optional

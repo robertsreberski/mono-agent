@@ -29,6 +29,26 @@
   later leaves existing session files in place. Compaction runs still make
   their billed summary request.
 
+- Add **+ → Use Computer** to the web console composer. Like Use Chrome, it
+  applies to new messages in the current chat in this window, shows a
+  removable chip, and works alone or together with a browser choice. Only a
+  message sent with it selected gives the agent its configured
+  `tools.computerUse` desktop tools; the agent confirms that exact message with
+  the console before the turn starts, and a driver that is missing or does not
+  start stops the turn with a visible error instead of running without it.
+  With a browser choice too, the turn also stops if the Browser tool is not
+  offered.
+  Setup, the driver and its OS permissions are unchanged and still required;
+  selecting the option itself makes no request and starts nothing. This is
+  tool exposure, not OS or shell enforcement.
+
+- Change web console turns to no longer receive the `tools.computerUse`
+  desktop tools unless the message selected Use Computer. This includes
+  messages from older consoles and native clients that cannot select it, and
+  unattended web wake-ups and their children; detached subagents never inherit
+  it. Terminal and peer operator clients, other channels, and custom MCP
+  servers keep their configured behavior.
+
 - Change computer use (`tools.computerUse`) to show the model two compact
   tools instead of every driver tool: `mcp__computer-use__describe` returns
   the input schemas of named driver tools and `mcp__computer-use__call` runs

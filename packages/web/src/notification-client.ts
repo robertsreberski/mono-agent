@@ -321,8 +321,9 @@ export async function createWebAgentLogoClient(
  * No tab or CDP capability, including for isolated mode. Old owners refuse. */
 export async function confirmWebBrowserTurn(scope: BrowserTurnScope, phase: "claim" | "bind", options: DeliverWebNotificationOptions = {}): Promise<void> {
   const reply = await ownerPost("/internal/v2/browser/admission", { ...scope, phase }, options);
-  if (reply.version !== 1 || reply.status !== "confirmed" || reply.mode !== scope.mode || reply.phase !== phase
-    || reply.dispatchId !== scope.dispatchId || Object.keys(reply).length !== 5) {
+  const keys = 4 + (scope.mode === undefined ? 0 : 1) + (scope.computer ? 1 : 0);
+  if (reply.version !== scope.version || reply.status !== "confirmed" || reply.mode !== scope.mode || reply.phase !== phase
+    || reply.computer !== scope.computer || reply.dispatchId !== scope.dispatchId || Object.keys(reply).length !== keys) {
     throw new WebConsoleError("browser_turn_refused", "Browser admission was not confirmed.", 409);
   }
 }

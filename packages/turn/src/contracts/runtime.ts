@@ -237,6 +237,12 @@ export type RuntimeRunOptions = {
    */
   mcpCallNoTotalTimeoutTools?: readonly string[];
   /**
+   * Host-owned: MCP servers in `mcpServers` that must start and offer the
+   * listed source tools (an empty list: at least one tool). If any does not,
+   * the run fails before inference.
+   */
+  requiredMcpTools?: Readonly<Record<string, readonly string[]>>;
+  /**
    * Typed per-run compaction policy.
    */
   compaction?: RuntimeCompactionPolicy;

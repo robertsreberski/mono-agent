@@ -664,13 +664,19 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
         try {
           if (retry) {
             const mode = browserMode(state.attempt.owner.snapshot().browserMode);
-            if (mode !== "off") {
+            const computer = state.attempt.owner.snapshot().computerUse === true;
+            if (mode !== "off" || computer) {
               const current = storeRef.current;
-              if (current.browserChoice?.mode !== mode || current.selectedAgentId !== state.agentId || current.selectedThreadId !== state.attempt.threadId) {
-                throw new Error("Select this recording’s browser mode to retry, or remove it.");
+              if (current.browserChoice?.mode !== mode || current.computerChoice?.on !== computer
+                || current.selectedAgentId !== state.agentId || current.selectedThreadId !== state.attempt.threadId) {
+                throw new Error(!computer ? "Select this recording’s browser mode to retry, or remove it."
+                  : mode === "off" ? "Select Use Computer to retry this recording, or remove it."
+                    : "Select this recording’s browser and computer choices to retry, or remove it.");
               }
-              await checkBrowserSend(current, mode, AbortSignal.timeout(10_000));
-              if (storeRef.current.browserChoice !== current.browserChoice || storeRef.current.selectionGeneration !== current.selectionGeneration) {
+              if (computer && current.selectedAgent?.computerUse?.configured !== true) throw new Error("Use Computer isn’t available for this agent now.");
+              if (mode !== "off") await checkBrowserSend(current, mode, AbortSignal.timeout(10_000));
+              if (storeRef.current.browserChoice !== current.browserChoice || storeRef.current.computerChoice !== current.computerChoice
+                || storeRef.current.selectionGeneration !== current.selectionGeneration) {
                 throw new Error("Browser choice changed. Check this conversation before retrying.");
               }
               state.attempt.rebind(current.captureAttachmentSubmission(state.attempt.snapshot().owner));
@@ -833,6 +839,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
       if (store.submissionReview?.current || store.selectionLoading || store.selectionError !== null || sender.selectionGeneration !== store.selectionGeneration
         || sender.selectedAgentId !== store.selectedAgentId || sender.selectedThreadId !== store.selectedThreadId
         || (!admitted && store.browserChoice && store.browserChoice.mode !== "off")
+        || (!admitted && store.computerChoice?.on)
         || (admitted && (admitted.text !== text || admitted.quote?.messageId !== quote?.messageId || admitted.quote?.text !== quote?.text
           || admitted.ids.length !== attachments.length || admitted.ids.some((id, index) => id !== attachments[index]?.id)))) {
         queueRecovery(text, attachments, quote, submissionContext);
@@ -1172,6 +1179,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
                   pending: Boolean(recordedState), text: recordedState?.attempt.text,
                   files: recordedState ? attachmentAdapter.snapshotFiles(recordedState.attempt.attachments) : [],
                   recordingsLoaded: recordedLoaded, browserMode: recordedState?.attempt.owner.snapshot().browserMode,
+                  ...(recordedState?.attempt.owner.snapshot().computerUse ? { computerUse: true as const } : {}),
                   retry: () => { if (recordedState) void runRecorded(recordedState, true); },
                   remove: () => { if (recordedState) void removeRecorded(recordedState); } }}>
                   <CompactionMotionScope threadId={store.selectedThreadId} live={store.connection === "live"}>

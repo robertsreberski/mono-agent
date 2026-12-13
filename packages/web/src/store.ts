@@ -454,6 +454,7 @@ interface TurnRow {
 
 interface LiveInputRow {
   browser_mode: "shared" | "isolated" | null;
+  computer_use: 1 | null;
   id: string;
   thread_id: string;
   message_id: string;
@@ -5707,6 +5708,7 @@ export class WebStore {
     quote?: WebQuote,
     operatorText = text,
     browserMode?: "shared" | "isolated",
+    computerUse?: true,
   ): ReserveStoredLiveInputResult {
     threadId = this.resolveThreadId(threadId);
     const thread = this.requireThread(threadId);
@@ -5770,8 +5772,8 @@ export class WebStore {
       `).run(messageId, threadId, active?.id ?? null, serializeParts(parts), now, now);
       this.database.prepare(`
         INSERT INTO live_inputs (
-          id, thread_id, message_id, active_turn_id, text, model, effort, context_1m, status, created_at, updated_at, browser_mode
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, thread_id, message_id, active_turn_id, text, model, effort, context_1m, status, created_at, updated_at, browser_mode, computer_use
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id,
         threadId,
@@ -5785,6 +5787,7 @@ export class WebStore {
         now,
         now,
         browserMode ?? null,
+        computerUse ? 1 : null,
       );
       const title = deriveAutomaticTitle(text, []);
       this.database.prepare(`
@@ -5845,7 +5848,7 @@ export class WebStore {
     return this.transaction(() => {
       const result = this.database.prepare(`
         UPDATE live_inputs SET dispatch_started_at = ?, updated_at = ?
-        WHERE id = ? AND status = 'offered' AND active_turn_id = ? AND dispatch_started_at IS NULL AND browser_mode IS NULL
+        WHERE id = ? AND status = 'offered' AND active_turn_id = ? AND dispatch_started_at IS NULL AND browser_mode IS NULL AND computer_use IS NULL
       `).run(now, now, id, activeTurnId);
       return result.changes === 1;
     });
@@ -5942,7 +5945,7 @@ export class WebStore {
     `).all() as unknown as Array<{ thread_id: string }>).map((row) => row.thread_id);
   }
 
-  promoteNextQueuedLiveInput(threadId: string): (BeginStoredTurnResult & { readonly browserMode?: "shared" | "isolated" }) | undefined {
+  promoteNextQueuedLiveInput(threadId: string): (BeginStoredTurnResult & { readonly browserMode?: "shared" | "isolated"; readonly computerUse?: true }) | undefined {
     threadId = this.resolveThreadId(threadId);
     const active = this.database.prepare(
       "SELECT id FROM turns WHERE thread_id = ? AND status = 'running'",
@@ -5995,6 +5998,7 @@ export class WebStore {
       text: row.text,
       userMessageId: row.message_id,
       ...(row.browser_mode === null ? {} : { browserMode: row.browser_mode }),
+      ...(row.computer_use === 1 ? { computerUse: true as const } : {}),
       assistantMessageId,
       attachments: [],
       thread: this.requireThread(threadId),

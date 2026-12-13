@@ -93,6 +93,8 @@ export function fakeProcessJob(options: {
 
 export function operatorFetch(options: {
   readonly browserInstance?: string;
+  /** Advertise v2 Use Computer dispatch support (with `browserInstance`). */
+  readonly computerUse?: { readonly configured: boolean } | (() => { readonly configured: boolean } | undefined);
   /** A promise defers the RESPONSE itself, which is what admission timing turns on. */
   readonly turns?: (body: Record<string, unknown>) =>
     string | ReadableStream<Uint8Array> | Promise<string | ReadableStream<Uint8Array>>;
@@ -170,6 +172,10 @@ export function operatorFetch(options: {
         ...(options.skills === undefined ? {} : { skills: options.skills }),
         capabilities: {
           ...(options.browserInstance ? { browserIntent: { version: 1, instance: options.browserInstance, sourceId: "agent-one" } } : {}),
+          ...((() => {
+            const computer = typeof options.computerUse === "function" ? options.computerUse() : options.computerUse;
+            return options.browserInstance && computer ? { computerUse: { version: 1, configured: computer.configured } } : {};
+          })()),
           attachments: options.supportsAttachments ?? true,
           ...(options.supportsHistoryAppend === true ? { historyAppend: true } : {}),
           ...(options.supportsContextImport === true

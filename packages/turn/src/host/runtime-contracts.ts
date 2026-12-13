@@ -267,7 +267,7 @@ export interface RuntimeSessionTurnDetachedAttempt {
   readonly result: RuntimeResult;
 }
 /** Common request facts, narrowed by the host's authority and required inputs. */
-export type RuntimeRunOptions = Readonly<Pick<RuntimeContracts.RuntimeRunOptions, "onCompactionPreparing" | "onCompactionRecorded" | "sessionRecovery" | "sessionTurn" | "providerAttributionSessionId" | "processJobs" | "ownedForegroundProcesses" | "promptCacheDiagnostics" | "cacheRetention" | "toolLifecycleSink" | "effort" | "cwd" | "maxTurns" | "allowedTools" | "disallowedTools" | "mcpCallNoTotalTimeoutTools" | "liveInput" | "piToolExecutionMode">> & {
+export type RuntimeRunOptions = Readonly<Pick<RuntimeContracts.RuntimeRunOptions, "onCompactionPreparing" | "onCompactionRecorded" | "sessionRecovery" | "sessionTurn" | "providerAttributionSessionId" | "processJobs" | "ownedForegroundProcesses" | "promptCacheDiagnostics" | "cacheRetention" | "toolLifecycleSink" | "effort" | "cwd" | "maxTurns" | "allowedTools" | "disallowedTools" | "mcpCallNoTotalTimeoutTools" | "requiredMcpTools" | "liveInput" | "piToolExecutionMode">> & {
   readonly model: RuntimeModelReference;
   readonly toolLimits?: RuntimeToolLimits;
   readonly compaction?: RuntimeCompactionPolicy;

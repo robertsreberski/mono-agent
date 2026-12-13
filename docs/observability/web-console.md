@@ -1897,6 +1897,17 @@ and the agent supports it. If Chrome disconnects, reconnect or remove
 isolated browser without your logins. There is no automatic fallback. Skills stay in **Browse skills**. Reading
 `mono-agent-browser` does not enable access.
 
+Choose **+ → Use Computer** to give one message, and the follow-ups you send
+while it stays selected, the agent's configured desktop tools
+(`tools.computerUse`). It's independent of Use Chrome: either, both or neither
+can be selected, and a message never falls back from one to the other. The
+choice applies to this chat in this window until you remove **Use Computer ×**
+or reload. It appears only for agents that support it, and explains when the
+console or agent is offline or desktop control isn't set up. Selecting it makes
+no request and starts nothing. Messages sent without it, wake-ups and
+background work don't get the desktop tools. See
+[Computer use](/tools/computer-use/#choose-desktop-control-for-a-web-message).
+
 If a send is unconfirmed, check its receipt before sending another draft.
 **Close if unsent** prevents a delayed message from starting if it hasn't
 already arrived. It won't cancel accepted work or send the current draft.
