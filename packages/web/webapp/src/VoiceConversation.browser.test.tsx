@@ -1286,7 +1286,7 @@ describe("browser choice at Send", () => {
     await waitFor(() => expect(chrome()).toHaveFocus());
     await userEvent.keyboard("{Enter}");
     const remove = await screen.findByRole("button", { name: active });
-    await userEvent.click(trigger);
+    await openTools();
     expect(chrome()).toHaveAttribute("aria-checked", "true");
     await userEvent.keyboard("{Escape}");
     await userEvent.click(remove);
