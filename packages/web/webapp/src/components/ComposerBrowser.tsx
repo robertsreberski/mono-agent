@@ -181,7 +181,7 @@ export function useComposerBrowser(settled: boolean, sendable: boolean, openSett
   };
   const menu = visible && <BrowserMenu mode={mode} choose={choose} status={status} reason={reason}
     agentReason={agentReason} threadId={store.selectedThreadId} openSettings={openSettings} />;
-  const label = mode === "shared" ? "Chrome" : "Isolated";
+  const label = mode === "shared" ? "Use chrome" : "Isolated";
   const turnOff = () => {
     choose("off");
     trigger.current?.focus({ preventScroll: true });

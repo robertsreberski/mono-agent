@@ -896,7 +896,14 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const chip = (await remove.boundingBox())!;
     assert.ok(chip.y + chip.height <= (await file.boundingBox())!.y);
     assert.equal((await input.boundingBox())!.width, width);
+    assert.equal(await remove.innerText(), "Use chrome");
     await composerShot(page, `${name}-active-file`);
+    if (name === "panel-320") {
+      await page.setViewportSize({ width: 320, height: 540 });
+      await checkPanelSend(page, "short-dark-320-active-file");
+      await composerShot(page, "panel-320-short-active-file");
+      await page.setViewportSize({ width: 320, height: 720 });
+    }
     await file.getByRole("button", { name: "Remove file" }).click();
     await file.waitFor({ state: "hidden" });
   };

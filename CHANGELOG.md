@@ -6,8 +6,8 @@
   voice message uses a different browser choice, explain that beside Retry.
 
 - Keep **Use Chrome** disabled in the web composer until Chrome is connected
-  and the agent supports it. Show why it’s unavailable and put the selected
-  browser above attachments. If Chrome disconnects, reconnect or remove the
+  and the agent supports it. Show why it’s unavailable and put **Use chrome ×**
+  above attachments when selected. If Chrome disconnects, reconnect or remove the
   selection before sending. Let the side panel skip its initial Chrome check
   by opting out, and flag unsent drafts if browser access changes mid-check.
 

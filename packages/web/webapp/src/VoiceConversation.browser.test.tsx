@@ -1439,24 +1439,25 @@ describe("browser choice at Send", () => {
     const width = input.getBoundingClientRect().width;
     expect(document.querySelector(".browser-choice-row")).toBeNull();
     await enable();
-    const check = () => {
+    const check = (label: string) => {
       const chip = document.querySelector(".browser-indicator")!;
+      expect(chip.textContent).toBe(label);
       expect(chip.closest(".composer-input-row, .composer-attachments")).toBeNull();
       expect(input.getBoundingClientRect().width).toBe(width);
       const file = document.querySelector(".composer-attachments .attachment-chip");
       expect(chip.getBoundingClientRect().bottom).toBeLessThanOrEqual((file ?? input).getBoundingClientRect().top);
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
     };
-    check();
+    check("Use chrome");
     await act(async () => runtime.thread.composer.addAttachment(new File(["Total"], "order.txt", { type: "text/plain" })));
     await screen.findByText("order.txt");
-    check();
+    check("Use chrome");
     await userEvent.click(tools());
     await userEvent.click(screen.getByRole("menuitem", { name: "Browser options" }));
     const isolated = screen.getByRole("menuitemcheckbox", { name: "Use isolated browser" });
     expect(isolated).toHaveAccessibleDescription(/fresh browser on the agent’s computer, without your Chrome logins/);
     await userEvent.click(isolated);
-    check();
+    check("Isolated");
     await userEvent.click(screen.getByRole("button", { name: "Turn off isolated browser for new messages" }));
     expect(document.querySelector(".browser-choice-row")).toBeNull();
     expect(screen.getByText("order.txt")).toBeVisible();
@@ -1541,7 +1542,15 @@ describe("browser choice at Send", () => {
     await setup(created);
     await record();
     expectNoRecordingRecovery();
+    expect(screen.getByRole("button", { name: active }).textContent).toBe("Use chrome");
     await shot("chrome-recording-320");
+    if (shots) {
+      await page.viewport(390, 844);
+      await shot("chrome-recording-390");
+      await page.viewport(1280, 900);
+      await shot("chrome-recording-1280");
+      await page.viewport(320, 740);
+    }
     await stop();
     expectNoRecordingRecovery();
     let transcribe!: () => void;

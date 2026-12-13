@@ -1499,7 +1499,7 @@ recorded drafts retain their own mode for explicit retries. A positive Send
 checks the selected agent's prerequisites (locally) and, for shared mode,
 Chrome's connection. A failed check keeps the draft. The control doesn't
 share the current tab. Choose isolated mode separately in **+ → Browser options**.
-Remove **Chrome ×** or **Isolated ×** above the attachments to turn it off for
+Remove **Use chrome ×** or **Isolated ×** above the attachments to turn it off for
 future messages. Losing the connection leaves Chrome selected and blocks Send
 until you reconnect, switch browsers or turn it off.
 
