@@ -11,7 +11,7 @@ import { hasWebToolPayloadRefShape, previewWebToolPayloadPart } from "../lib/con
 const cleanup = [];
 afterEach(() => { for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-/** A real schema-48 console state, copied to a standalone rollback-journal snapshot. All content is fictional. */
+/** A real schema-49 console state, copied to a standalone rollback-journal snapshot. All content is fictional. */
 async function payloadSnapshot(version) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "continuity-v47-"))); chmodSync(dir, 0o700); cleanup.push(dir);
   const { WebStore } = await import("../../packages/web/dist/store.js");
@@ -34,6 +34,7 @@ async function payloadSnapshot(version) {
   upgraded.backfillToolPayloads();
   upgraded.close();
   const snapshot = join(dir, "web.sqlite"), state = new DatabaseSync(join(stateDir, "state.sqlite"));
+  if (version <= 48) state.exec("ALTER TABLE live_inputs DROP COLUMN computer_use; PRAGMA user_version = 48");
   if (version === 47) state.exec("ALTER TABLE live_inputs DROP COLUMN browser_mode; PRAGMA user_version = 47");
   state.prepare("VACUUM INTO ?").run(snapshot); state.close();
   const copy = new DatabaseSync(snapshot); copy.exec("PRAGMA journal_mode = DELETE"); copy.close();
@@ -43,7 +44,7 @@ async function payloadSnapshot(version) {
   return { dir, snapshot, messageId: turn.assistantMessageId, conversationId, big, lookalike };
 }
 
-it.each([47, 48])("admits a schema-%i snapshot and reads only its genuine stored references as previews", async version => {
+it.each([47, 48, 49])("admits a schema-%i snapshot and reads only its genuine stored references as previews", async version => {
   const f = await payloadSnapshot(version);
   const db = openSnapshot(f.snapshot, "web");
   try {
@@ -93,7 +94,7 @@ it.each([
   ["malformed", "short", "WEB_TOOL_PAYLOAD_KEY_MISSING"],
   ["replaced", Buffer.alloc(32, 3).toString("base64url"), "WEB_TOOL_PAYLOAD_KEY_MISMATCH"],
 ])("refuses a snapshot whose reference key is %s, in both readers", async (_label, value, code) => {
-  const f = await payloadSnapshot(48);
+  const f = await payloadSnapshot(49);
   withKey(f.snapshot, value);
   const db = openSnapshot(f.snapshot, "web");
   try {
