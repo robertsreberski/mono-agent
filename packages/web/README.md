@@ -1423,8 +1423,10 @@ messages to those origins only.
   with `mono-agent/design-notes-result`. `cancel` can lose to a completed
   transfer. `status` carries a current token for read-only reconciliation of
   the original attempt, not permission to commit or upload again. One active
-  attempt per peer, at most 60 seconds; 64 terminal receipts in memory. An
-  unknown result requires checking the message, not automatic retry.
+  attempt per peer, at most 60 seconds; 64 terminal receipts in memory. If
+  staging isn't acknowledged within 10 seconds, the panel cancels the attempt
+  and requires a fresh review and Add. Once commit is authorized, an unknown
+  result requires checking the message, never automatic retry.
 - The panel keeps notes in memory for ten minutes. Up to eight marks, 1,000
   UTF-16 units per comment, 64 strokes of 512 points per crop, 4 megapixels
   and 8 MiB per PNG, 16 MiB per set of originals or flattened PNGs, 512 KiB

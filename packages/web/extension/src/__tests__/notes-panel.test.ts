@@ -123,11 +123,66 @@ describe("panel notes controller", () => {
     control.update({ ...context, notes: { peer: "console", token: "fresh" } }, target);
     resume();
     expect(deliveries.at(-1)).toMatchObject({ op: "status", currentToken: "fresh", contextToken: "one", batchId: staged.batchId });
+    control.result(receipt("unknown"));
+    expect(field()).toBeNull();
+    expect(button("Review")).toBeUndefined();
+    button("Check status").click();
     control.result(receipt("staged", 1));
-    expect(deliveries.map(item => item.op)).toEqual(["stage", "commit", "status", "cancel", "status", "cancel"]);
+    expect(deliveries.map(item => item.op)).toEqual(["stage", "commit", "status", "cancel", "status", "status"]);
     control.result(receipt("previous", 1));
     expect(region.hidden).toBe(true);
     last("close");
+  });
+
+  it("recovers an unseen precommit stage on same-peer return without replay or claiming cleanup", async () => {
+    await review(); button("Add to message").click(); validate();
+    const stale = receipt("staged", 1);
+    control.update(null, target); paused();
+    control.update({ ...context, notes: { peer: "console", token: "fresh" } }, target);
+    resume();
+    expect(deliveries.map(item => item.op)).toEqual(["stage", "cancel", "status"]);
+    expect(deliveries.at(-1)).toMatchObject({ currentToken: "fresh", contextToken: "one" });
+    control.result(receipt("unknown"));
+    expect(field().value).toBe("Review only");
+    expect(region.textContent).toContain("Uploads may remain");
+    expect(button("Try again")).toBeUndefined();
+    control.result(stale);
+    button("Review").click(); validate(); await vi.advanceTimersByTimeAsync(0); validate();
+    expect(deliveries).toHaveLength(3);
+    button("Add to message").click(); validate();
+    expect(deliveries.at(-1)).toMatchObject({ op: "stage", contextToken: "fresh", attempt: stale.attempt + 1,
+      notes: [{ comment: "Review only" }] });
+    expect(deliveries.at(-1)?.batchId).not.toBe(stale.batchId);
+    const before = sent.length;
+    control.result(stale);
+    control.result({ ...stale, outcome: "attached" });
+    expect(sent).toHaveLength(before);
+    expect(deliveries).toHaveLength(4);
+  });
+
+  it.each([false, true])("cancels a missing stage ACK instead of committing on late stage (timer throttled: %s)", async throttled => {
+    await review(); button("Add to message").click(); validate();
+    const stale = receipt("staged", 1);
+    const before = sent.length;
+    if (throttled) vi.setSystemTime(Date.now() + 10_001);
+    else vi.advanceTimersByTime(10_001);
+    control.result(stale);
+    control.result(receipt("unknown"));
+    expect(field().value).toBe("Review only");
+    expect(button("Check status")).toBeUndefined();
+    expect(deliveries.map(item => item.op)).toEqual(["stage", "cancel"]);
+    expect(sent).toHaveLength(before);
+  });
+
+  it("retires an unconfirmed cancel while validating without honoring the late validation", async () => {
+    await review(); button("Add to message").click(); validate();
+    control.result(receipt("staged", 1));
+    const id = last("validate");
+    button("Cancel").click();
+    vi.advanceTimersByTime(10_001);
+    control.receive({ ...base, requestId: id, state: "validated" });
+    expect(field().value).toBe("Review only");
+    expect(deliveries.map(item => item.op)).toEqual(["stage", "cancel"]);
   });
 
   it("retries an unchanged brief only after rollback, never commits after cancellation", async () => {

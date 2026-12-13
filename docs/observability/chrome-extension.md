@@ -322,9 +322,12 @@ or chats to pause. Return to the original page and chat and choose **Resume**.
 Reloading or navigating the page, replacing the panel or losing the connection
 to the extension worker clears the tray. The panel doesn't save notes to disk.
 
-If adding fails, free space or reconnect and choose **Try again**. If the
-result isn't confirmed, choose **Check status** and inspect the message rather
-than adding another copy. **Cancel** can't undo files already added. An upload
+If adding fails, free space or reconnect and choose **Try again**. If an
+upload times out before the panel asks the console to attach the files, your
+notes return to the editor. Choose **Review** and **Add to message** again.
+If the result isn't confirmed, choose **Check status** and inspect the message
+rather than adding another copy. Checking never adds or uploads files.
+**Cancel** can't undo files already added. An upload
 may remain on the console even if adding fails or is cancelled. Unsent staged
 files become eligible for cleanup after 24 hours; this isn't immediate erasure.
 

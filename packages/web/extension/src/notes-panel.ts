@@ -25,6 +25,7 @@ function sameOperation(a: Scope, b: Scope | undefined): b is Scope {
   return sameTarget(a, b) && a.activation === b.activation && a.context.notes.token === b.context.notes.token;
 }
 
+const ackWait = 10_000;
 type Pending = { op: PanelNotesRequest["op"]; id: string; timer: ReturnType<typeof setTimeout> };
 interface Session {
   scope: Scope;
@@ -36,7 +37,7 @@ interface Session {
   armId?: string;
   reviewing?: boolean;
   brief?: DesignBrief;
-  delivery?: { authorized?: boolean; identity: Attempt; count: number; phase: "checking" | "staging" | "validating" | "committing" | "revoked"; timer?: ReturnType<typeof setTimeout> };
+  delivery?: { authorized?: boolean; stageDeadline?: number; identity: Attempt; count: number; phase: "checking" | "staging" | "validating" | "committing" | "revoked"; timer?: ReturnType<typeof setTimeout> };
   clock?: ReturnType<typeof setInterval>;
 }
 const ended = "Notes cleared. The page or panel changed.";
@@ -144,7 +145,7 @@ export class NotesPanel {
     if (s) {
       if (s.delivery) {
         this.revoke(s);
-        if (reason) reason += " Check the message: files may already have been added.";
+        if (reason && s.delivery.authorized) reason += " Check the message: files may already have been added.";
       }
       this.settled(s);
       clearInterval(s.clock);
@@ -301,7 +302,15 @@ export class NotesPanel {
     this.awaitResult(s, "Cancelling…");
   }
   private uncertain(s: Session): void {
-    if (this.live() !== s) return;
+    if (this.live() !== s || !s.delivery) return;
+    // Only the panel can authorize publication. Without a commit, retire
+    // this identity and every late reply, not the user's draft. A private
+    // upload may still exist even if no receipt reached us.
+    if (!s.delivery.authorized) {
+      if (s.delivery.phase !== "revoked") this.revoke(s);
+      delete s.delivery;
+      return this.edit("review", "Not added to the message. Uploads may remain until cleanup. Review again to add.");
+    }
     this.view.uncertain(() => this.status(s), () => this.stopDelivery(s));
   }
   private status(s: Session): void {
@@ -313,7 +322,7 @@ export class NotesPanel {
     const d = s.delivery!;
     clearTimeout(d.timer);
     this.view.waiting(title, d.phase === "revoked" ? undefined : () => this.stopDelivery(s));
-    d.timer = setTimeout(() => { if (s.delivery === d) this.uncertain(s); }, 10_000);
+    d.timer = setTimeout(() => { if (s.delivery === d) this.uncertain(s); }, ackWait);
   }
   private authorized(s: Session): void {
     const d = s.delivery!;
@@ -321,6 +330,7 @@ export class NotesPanel {
     const base = { ...d.identity, type: "mono-agent/design-notes" } as const;
     if (d.phase === "checking") {
       d.phase = "staging";
+      d.stageDeadline = Date.now() + ackWait;
       this.awaitResult(s, "Uploading files…");
       this.send?.({ ...base, op: "stage", notes: s.brief.notes });
     } else if (d.phase === "validating") {
@@ -337,10 +347,11 @@ export class NotesPanel {
     if (value.outcome === "working" || (!d.authorized && (value.outcome === "attached" || value.outcome === "previous"))) return;
     if (value.outcome === "staged") {
       if (d.phase === "staging") {
+        if (!d.stageDeadline || Date.now() >= d.stageDeadline) return this.uncertain(s);
         clearTimeout(d.timer);
         d.phase = "validating";
         this.validate();
-      } else if (d.phase === "revoked") this.stopDelivery(s);
+      }
       return;
     }
     clearTimeout(d.timer);
