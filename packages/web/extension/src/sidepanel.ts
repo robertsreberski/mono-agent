@@ -366,7 +366,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     const shareable = typeof data.shareable === "boolean" ? data.shareable : null;
     const token = idOrNull(data.contextToken);
     setContext({ consoleOrigin: consoleOrigin(), consoleGeneration: generation, sourceId, threadId, title, shareable,
-      ...(notesPeer && token && data.chatVisible === true ? { notes: { peer: notesPeer, token } } : {}) });
+      ...(notesPeer && token && data.chatVisible === true ? { notes: { peer: notesPeer, token, canUpload: data.notesUpload === true } } : {}) });
     if (row.result !== null) clearResult();
     flushQueue();
     return;

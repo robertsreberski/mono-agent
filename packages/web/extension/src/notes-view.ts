@@ -271,7 +271,7 @@ export class NotesView {
     this.begin("Review notes", edit);
     const back = this.button("Back to edit", edit);
     let remaining = brief.files.length - 1;
-    const add = this.button(error ? "Try again" : "Add to message", () => {
+    const add = this.button(error && addFiles ? "Try again" : "Add to message", () => {
       if (!add.disabled && remaining === 0) addFiles?.();
     }, "notes-primary");
     add.disabled = !addFiles || remaining > 0;

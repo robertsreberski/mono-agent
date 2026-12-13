@@ -22,7 +22,8 @@ function sameTarget(a: Scope, b: Scope | undefined): b is Scope {
     && a.context.notes.peer === b.context.notes.peer && a.context.sourceId === b.context.sourceId && a.context.threadId === b.context.threadId;
 }
 function sameOperation(a: Scope, b: Scope | undefined): b is Scope {
-  return sameTarget(a, b) && a.activation === b.activation && a.context.notes.token === b.context.notes.token;
+  return sameTarget(a, b) && a.activation === b.activation && a.context.notes.token === b.context.notes.token
+    && a.context.notes.canUpload === b.context.notes.canUpload;
 }
 
 const ackWait = 10_000;
@@ -75,7 +76,7 @@ export class NotesPanel {
       this.collapsed = false;
       this.entry();
       if (this.session) this.restore();
-      else if (this.scope) this.start(this.scope);
+      else if (this.scope?.context.notes.canUpload) this.start(this.scope);
     });
     entry.hidden = true;
   }
@@ -106,7 +107,7 @@ export class NotesPanel {
 
   private entry(): void {
     const entry = this.view.entry;
-    entry.hidden = !this.scope && !this.session;
+    entry.hidden = !this.scope?.context.notes.canUpload && !this.session;
     entry.setAttribute("aria-live", "polite");
     const s = this.session;
     const count = s?.tray?.retained().length;
@@ -273,7 +274,12 @@ export class NotesPanel {
 
   private showReview(s: Session, error = ""): void {
     const brief = s.brief!;
-    this.view.review(brief, this.destination(s), new URL(s.scope.context.consoleOrigin).host, this.send && (() => {
+    const host = new URL(s.scope.context.consoleOrigin).host;
+    if (!s.scope.context.notes.canUpload) {
+      return this.view.review(brief, this.destination(s), host, undefined,
+        "Attachments are unavailable in this chat. Add will be available if upload access returns.");
+    }
+    this.view.review(brief, this.destination(s), host, this.send && (() => {
       if (this.live() !== s || !s.tray || s.pending || s.delivery || s.brief !== brief) return;
       const { sourceId, threadId, notes } = s.scope.context;
       const identity: Attempt = { version: 1, peer: notes.peer, contextToken: notes.token, target: { sourceId, threadId },

@@ -177,7 +177,7 @@ export interface PanelContext {
   /** The console says the conversation may share tabs (ordinary, unarchived); null from an older console. */
   readonly shareable: boolean | null;
   /** Present only for an open chat in a notes-capable console. */
-  readonly notes?: { readonly peer: string; readonly token: string };
+  readonly notes?: { readonly peer: string; readonly token: string; readonly canUpload?: boolean };
 }
 
 /** Where a pick must land: frozen when the click arrives, before any capture. */

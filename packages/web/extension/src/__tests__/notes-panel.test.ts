@@ -6,7 +6,7 @@ import { NotesPanel } from "../notes-panel.js";
 import { NOTES_LIMITS, type NotesResult, type PanelContext, type PanelNotesRequest, type PanelTarget } from "../shared.js";
 
 const context: PanelContext = { consoleOrigin: "https://console.example.test", consoleGeneration: 1, sourceId: "example", threadId: "layout",
-  notes: { peer: "console", token: "one" }, title: "Sample page", shareable: true };
+  notes: { peer: "console", token: "one", canUpload: true }, title: "Sample page", shareable: true };
 const target: PanelTarget = { windowId: 1, relay: { connected: false, share: false }, tab: { tabId: 1, epoch: 0, activation: 3,
   title: "Shop", host: "example.test", group: { kind: "none" }, restricted: null } };
 const base = { type: "worker.notes", session: "session" } as const;
@@ -120,7 +120,7 @@ describe("panel notes controller", () => {
     expect(deliveries.at(-1)?.op).toBe("status");
     control.update(null, target); paused();
     control.result(receipt("attached", 1));
-    control.update({ ...context, notes: { peer: "console", token: "fresh" } }, target);
+    control.update({ ...context, notes: { peer: "console", token: "fresh", canUpload: false } }, target);
     resume();
     expect(deliveries.at(-1)).toMatchObject({ op: "status", currentToken: "fresh", contextToken: "one", batchId: staged.batchId });
     control.result(receipt("unknown"));
@@ -132,13 +132,14 @@ describe("panel notes controller", () => {
     control.result(receipt("previous", 1));
     expect(region.hidden).toBe(true);
     last("close");
+    expect(entry.hidden).toBe(true);
   });
 
   it("recovers an unseen precommit stage on same-peer return without replay or claiming cleanup", async () => {
     await review(); button("Add to message").click(); validate();
     const stale = receipt("staged", 1);
     control.update(null, target); paused();
-    control.update({ ...context, notes: { peer: "console", token: "fresh" } }, target);
+    control.update({ ...context, notes: { peer: "console", token: "fresh", canUpload: true } }, target);
     resume();
     expect(deliveries.map(item => item.op)).toEqual(["stage", "cancel", "status"]);
     expect(deliveries.at(-1)).toMatchObject({ currentToken: "fresh", contextToken: "one" });
@@ -201,6 +202,22 @@ describe("panel notes controller", () => {
     control.result(receipt("cancelled"));
     button("Back to edit").click();
     expect(field().value).toBe("Review only");
+  });
+
+  it("keeps earlier notes editable when uploads are disabled but cannot start or add", async () => {
+    await review();
+    control.update({ ...context, notes: { peer: "console", token: "changed", canUpload: false } }, target);
+    paused(); resume();
+    expect(field().value).toBe("Review only");
+    button("Review").click(); validate(); await vi.advanceTimersByTimeAsync(0); validate();
+    expect(region.textContent).toContain("Attachments are unavailable");
+    expect(button("Add to message").disabled).toBe(true);
+    expect(deliveries).toEqual([]);
+    button("Back to edit").click(); button("Discard all").click(); button("Discard").click();
+    expect(entry.hidden).toBe(true);
+    const before = sent.length;
+    entry.click();
+    expect(sent.length).toBe(before);
   });
 
   it("needs a visible chat and compatible target; opening alone never arms or shares", () => {
@@ -311,7 +328,7 @@ describe("panel notes controller", () => {
     control.receive(marked(id, 2));
     paused();
     expect(button("Resume").disabled).toBe(true);
-    control.update({ ...context, notes: { peer: "console", token: "new-selection" } }, target);
+    control.update({ ...context, notes: { peer: "console", token: "new-selection", canUpload: true } }, target);
     expect(field()).toBeNull();
     resume();
     expect(sent.at(-1)).toMatchObject({ retained: [1], grant: "grant", context: { notes: { token: "new-selection" } } });

@@ -299,6 +299,37 @@ describe("Chrome side panel picks", () => {
     expect(api.createUpload).not.toHaveBeenCalled();
   });
 
+  it("separates upload support from sharing, transient availability and read-only receipts", async () => {
+    const { identity, notes, view } = await notesFixture();
+    const last = (name: string) => parentPost.mock.calls.map(([message]) => message as Record<string, unknown>)
+      .filter(message => message.type === `mono-agent/${name}`).at(-1);
+    const peer = last("ready")!.peer;
+    const update = async (change: object, allowed: boolean) => {
+      Object.assign(storeMock.current!, change);
+      view.rerender(app());
+      await waitFor(() => expect(last("context")).toMatchObject({ shareable: true, chatVisible: true, notesUpload: allowed }));
+      return last("context")!.contextToken;
+    };
+    deliver({ type: "mono-agent/design-notes-context", version: 1, challenge: "fresh", peer });
+    const unsupported = await update({ selectedAgent: { ...alpha, supportsAttachments: false } }, false);
+    await update({ selectedAgent: alpha, selectedThread: { ...open, canUpload: false } }, false);
+    // Temporary disconnect is not a permanent lack of attachment support.
+    const contextToken = await update({ selectedThread: open, connection: "offline" }, true);
+    await update({ connection: "live" }, true);
+    expect(contextToken).not.toEqual(unsupported);
+    const attempt = { ...identity, peer, contextToken };
+    deliver({ ...attempt, op: "stage", notes });
+    await waitFor(() => expect(last("design-notes-result")?.outcome).toBe("staged"));
+    deliver({ ...attempt, op: "commit" });
+    await waitFor(() => expect(last("design-notes-result")?.outcome).toBe("attached"));
+    const currentToken = await update({ selectedThread: { ...open, canUpload: false } }, false);
+    expect(contextToken).not.toEqual(currentToken);
+    deliver({ ...attempt, op: "status", currentToken });
+    await waitFor(() => expect(last("design-notes-result")?.outcome).toBe("previous"));
+    expect(api.createUpload).toHaveBeenCalledTimes(2);
+    expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
+  });
+
   it("revokes the batch when a voice permission request starts, without accessing a microphone", async () => {
     storeMock.current!.conversationVisible = true;
     const { send, result } = await notesFixture(true);

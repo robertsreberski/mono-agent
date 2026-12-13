@@ -62,8 +62,12 @@ export function SidePanelBridge({ chatVisible = false }: { chatVisible?: boolean
   const thread = store.selectedThread;
   const shareable = thread !== null && thread !== undefined && thread.id === threadId && thread.trigger === undefined && thread.archivedAt === null;
   const eligible = chatVisible && shareable && thread.sourceId === sourceId && !store.selectionLoading && !store.selectionError;
+  // Capability controls starting and adding notes, not the current chat's
+  // right to reconcile an earlier receipt. Live readiness is checked at Add.
+  const notesUpload = eligible && store.selectedAgent?.sourceId === sourceId
+    && store.selectedAgent.supportsAttachments === true && thread.canUpload !== false;
   const token = useMemo(() => receiver && challenge ? crypto.randomUUID() : undefined,
-    [receiver, challenge, threadId, sourceId, eligible, store.selectionGeneration, store.selectedAgent?.generation]);
+    [receiver, challenge, threadId, sourceId, eligible, notesUpload, store.selectionGeneration, store.selectedAgent?.generation]);
   useLayoutEffect(() => {
     if (!receiver || !eligible || !sourceId || !threadId || !token) return;
     receiver.select({ sourceId, threadId, token });
@@ -73,7 +77,7 @@ export function SidePanelBridge({ chatVisible = false }: { chatVisible?: boolean
     if (!active) return;
     // Legacy panels never challenge. Keep their unextended context intact.
     postToExtension(window.parent, origins, { type: CONTEXT_MESSAGE_TYPE, threadId, sourceId, title, shareable,
-      ...(receiver && challenge && token ? { peer: receiver.peer, challenge, contextToken: token, chatVisible: eligible } : {}) });
-  }, [active, receiver, origins, threadId, sourceId, title, shareable, challenge, token, eligible]);
+      ...(receiver && challenge && token ? { peer: receiver.peer, challenge, contextToken: token, chatVisible: eligible, notesUpload } : {}) });
+  }, [active, receiver, origins, threadId, sourceId, title, shareable, challenge, token, eligible, notesUpload]);
   return null;
 }

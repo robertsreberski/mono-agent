@@ -172,8 +172,8 @@ describe("notes peer negotiation", () => {
     receive("ready", { features: ["design-notes-v1"], peer: "console" });
     expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "mono-agent/design-notes-context", peer: "console" }), new URL(DEFAULT_CONSOLE_URL).origin);
     const challenge = postMessage.mock.calls[0]![0].challenge;
-    const data = { ...route, challenge };
-    for (const change of [{ peer: "other" }, { challenge: "stale" }, { chatVisible: false }, { threadId: null }, { contextToken: "" }]) {
+    const data = { ...route, challenge, notesUpload: true };
+    for (const change of [{ peer: "other" }, { challenge: "stale" }, { chatVisible: false }, { notesUpload: false }, { notesUpload: undefined }, { threadId: null }, { contextToken: "" }]) {
       receive("context", { ...data, ...change });
       expect(entry.hidden).toBe(true);
     }

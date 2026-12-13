@@ -1410,7 +1410,9 @@ messages to those origins only.
 
 - **Design notes** is separate from quick picks. A compatible panel challenges
   the ready peer with `mono-agent/design-notes-context`. The context echoes
-  the peer and challenge and adds `chatVisible` and a rotating `contextToken`.
+  the peer and challenge and adds `chatVisible`, `notesUpload` and a rotating
+  `contextToken`. Starting or adding notes requires attachment support. Losing
+  that support does not prevent checking an earlier receipt.
   Both sides require the same visible ordinary chat, source and selection. No
   unbound drafts, queue or fallback to multiple picks. Older peers keep the
   existing pick protocol.

@@ -295,9 +295,10 @@ console reloaded) and **Couldn't add the pick** offer **Add again**.
 ## Design notes
 
 To report several changes on one page, open an existing, unarchived chat
-and select **Design notes** beside **Pick element**. Use an ordinary web page
-that isn't pinned or grouped with another conversation. If the control is
-missing, update the extension and console, then reload the page and panel.
+that supports attachments. Select **Design notes** beside **Pick element**.
+Use an ordinary web page that isn't pinned or grouped with another conversation.
+If the control is still missing, update the extension and console, then reload
+the page and panel.
 
 1. Choose **Mark element**, then click an element or focus it and press Enter.
    Esc cancels the mark. Each mark gets a number. Add a comment and repeat.
