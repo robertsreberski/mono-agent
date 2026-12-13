@@ -201,6 +201,7 @@ export async function buildTurnTools(runState: PiRunState, {
         onTruncate,
         limits: toolLimits,
         mcpCallNoTotalTimeoutTools: options.mcpCallNoTotalTimeoutTools,
+        builtinComputerUse: options.toolExposure?.builtinComputerUse === true,
         toolPayloadMaxBytes: toolLimits.toolPayloadMaxBytes,
         sandboxPolicy: options.sandboxPolicy,
         sandboxEngine,

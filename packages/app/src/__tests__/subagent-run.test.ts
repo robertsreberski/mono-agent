@@ -364,6 +364,58 @@ describe("configured subagents", () => {
   });
 });
 
+describe("built-in computer-use across parent and child runs", () => {
+  // An absolute executable that exists, so the reserved server is injected;
+  // no runtime here starts it.
+  const builtin: MonoAgentConfig["tools"] = { allowedTools: ["Read", "Agent"], disallowedTools: [],
+    computerUse: { backend: "cua-driver", command: process.execPath } };
+  const server = { "computer-use": { command: process.execPath, args: ["mcp"] } };
+  const request = () => ({ systemPrompt: "You research.", prompt: "find X", maxTurns: 3, depth: 1, abortSignal: new AbortController().signal, onEvent: () => {} });
+
+  async function runBoth(tools: MonoAgentConfig["tools"]) {
+    const config = monoConfig({ enabled: true, definitions: [{ ...RESEARCHER, mcpServers: ["computer-use"] }] }, tools);
+    const { runtime, subagents } = await buildSubagents(config);
+    const parent = harnessMock.mock.calls[0]![0] as { runtimeOptions: Record<string, any>; toolPolicy: { mcpServers?: unknown } };
+    const run = subagents!.run as (request: unknown) => Promise<unknown>;
+    await run({ ...request(), definition: (subagents!.definitions as Array<Record<string, unknown>>)[0]! });
+    await run({ ...request(), definition: { name: "researcher", allowedTools: ["Read"], mcpServerNames: ["computer-use"] },
+      instance: { id: "instance-1", sessionId: "sub-example", sessionsRoot: "/sessions" } });
+    expect(runtime.run).toHaveBeenCalledTimes(2);
+    return { parent, children: (runtime.run.mock.calls as unknown as Array<[string, Record<string, any>]>).map(([, options]) => options) };
+  }
+
+  it("marks the built-in on the parent, an ephemeral child and a persistent child", async () => {
+    const { parent, children } = await runBoth(builtin);
+    expect(parent.toolPolicy.mcpServers).toEqual(server);
+    expect(parent.runtimeOptions.toolExposure).toEqual({ persistentSubagents: false, builtinComputerUse: true });
+    for (const options of children) {
+      expect(options.mcpServers).toEqual(server);
+      expect(options.toolExposure.builtinComputerUse).toBe(true);
+    }
+  });
+
+  it("leaves a custom same-named server ordinary when the built-in is not configured", async () => {
+    const root = await mkdtemp(resolve(tmpdir(), "custom-computer-use-"));
+    try {
+      const mcpConfigPath = resolve(root, "mcp.json");
+      await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: { "computer-use": { command: "fictional-custom" } } }));
+      const { parent, children } = await runBoth({ allowedTools: ["Read", "Agent"], disallowedTools: [], mcpConfigPath });
+      expect(parent.runtimeOptions.toolExposure).toEqual({ persistentSubagents: false });
+      for (const options of children) {
+        expect(options.mcpServers).toEqual({ "computer-use": { command: "fictional-custom" } });
+        expect(options.toolExposure).not.toHaveProperty("builtinComputerUse");
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("adds no server for a child that does not select computer-use", async () => {
+    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true, definitions: [RESEARCHER] }, builtin));
+    const run = subagents!.run as (request: unknown) => Promise<unknown>;
+    await run({ ...request(), definition: (subagents!.definitions as unknown[])[0] });
+    expect(runtime.run.mock.calls[0]![1].mcpServers).toEqual({});
+  });
+});
+
 describe("subagent confinement and context inheritance", () => {
   const SKILLS = [
     { name: "ops-context", description: "Read Example Corp work context." },

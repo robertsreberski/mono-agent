@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Change computer use (`tools.computerUse`) to show the model two compact
+  tools instead of every driver tool: `mcp__computer-use__describe` returns
+  the input schemas of named driver tools and `mcp__computer-use__call` runs
+  one after checking its arguments against that schema. Existing
+  configurations switch automatically with no config change; instructions
+  that named driver tools directly should call them through
+  `mcp__computer-use__call`. Driver permissions, timeouts, images and error
+  results are unchanged, and subagents that select `computer-use` see the same
+  two tools.
+
 - Fix the max-turns wrap-up of `Agent` and `AgentManage` subagents asking
   every child to commit and write a report. The single bounded continuation
   now asks for a short checkpoint of what was done, verified and left, makes

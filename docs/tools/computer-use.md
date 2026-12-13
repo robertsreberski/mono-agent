@@ -114,6 +114,45 @@ that reads the original file directly will not see `computer-use`. Native subpro
 from reaching its daemon or desktop; it does not restrict a separately running
 desktop daemon. Do not treat the process sandbox as an application/UI allowlist.
 
+### Tools the model sees
+
+The driver's tools are not declared to the model one by one. With
+`tools.computerUse` configured, the model sees two tools; there is nothing
+else to configure:
+
+- `mcp__computer-use__describe` lists every available driver tool with a short
+  summary and returns the full input schemas of up to eight named tools. It
+  answers from the listing the run already holds and does not call the driver.
+- `mcp__computer-use__call` takes a listed tool name and an `arguments` object,
+  for example `{ "tool": "<driver tool>", "arguments": { ... } }`. Unknown or
+  unavailable names are refused. Before anything is sent, the arguments are
+  checked against that tool's own input schema with the same validation and
+  coercion as any declared tool: for example, a numeric string can be accepted
+  for a number field, and an extra field is refused only when the driver's
+  schema forbids it. A call that fails these checks returns an error result
+  and the driver is not called.
+
+Earlier releases declared every driver tool under its own name (for example a
+raw driver tool name, or `mcp__computer-use__<tool>` when that name was taken).
+Existing configurations switch automatically. Instructions, skills or prompts
+that name a driver tool directly should use `mcp__computer-use__call` with that
+tool name instead. The declarations stay the same for the whole run, which keeps
+the request prefix small; the trade-off is an extra model step to read a schema
+the first time a tool is used, and those schemas enter the conversation as tool
+results. This is local to mono-agent and does not rely on provider-side deferred
+tool loading.
+
+The permission boundary is unchanged. The same driver tools, daemon permission
+mode, OS grants, timeouts, cancellation, progress, screenshots, output limits
+and error results apply, and tool-result details still name the original
+driver tool. As before, `tools.allowedTools` and `tools.disallowedTools` do not
+restrict these external tools. The two names only exist for the configured
+integration: they are reserved for it, so a tool with the same name on another
+MCP server is renamed `mcp__<server>__<name>`, and if the driver is missing or
+fails to start or list its tools, neither name is offered. Subagent profiles
+that select `computer-use` see the same two tools. Without `tools.computerUse`,
+an ordinary MCP server you name `computer-use` is declared like any other server.
+
 ## Restricting cua-driver
 
 V1 uses the upstream **standard invocation** and does not configure or verify

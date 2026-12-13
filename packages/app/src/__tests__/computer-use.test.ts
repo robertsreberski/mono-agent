@@ -1,6 +1,8 @@
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { isAbsolute, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import { createToolPolicy } from "@mono-agent/conversation";
@@ -8,7 +10,8 @@ import { parseMcpServers } from "@mono-agent/turn/host/config";
 import { loadedSettingsMcpInventory } from "../tools/settings-mcp-inventory.js";
 import { createConfiguredConversationHarness } from "../composition/configured-agent.js";
 import { validateMonoAgentFolder } from "../doctor/doctor.js";
-import { cuaDriverCandidates, computerUseSection, configuredToolPolicyInput, resolveCuaDriverCommand } from "../host/computer-use.js";
+import { COMPUTER_USE_SERVER_NAME, cuaDriverCandidates, computerUseSection, computerUseToolExposure, configuredToolPolicyInput, resolveCuaDriverCommand } from "../host/computer-use.js";
+import { configRuntimeFlags } from "../composition/configured-runtime-options.js";
 
 let dir: string;
 let command: string;
@@ -39,6 +42,31 @@ describe("computer-use MCP integration", () => {
     expect(warn).not.toHaveBeenCalled();
     expect(parseMcpServers(policy.mcpServers)).toEqual([{ name: "computer-use", transport: "stdio", command, args: ["mcp"] }]);
     expect(policy.mcpServers?.["computer-use"]).toEqual({ command, args: ["mcp"] });
+  });
+  it("uses the same reserved server name as the turn's built-in disclosure", async () => {
+    const toolsEntry = pathToFileURL(createRequire(import.meta.url).resolve("@mono-agent/turn/tools"));
+    const progressive = await import(new URL("./mcp/progressive.js", toolsEntry).href) as { COMPUTER_USE_MCP_SERVER_NAME: string };
+    expect(progressive.COMPUTER_USE_MCP_SERVER_NAME).toBe(COMPUTER_USE_SERVER_NAME);
+  });
+  it("marks only the configured built-in integration, without granting a server", async () => {
+    expect(computerUseToolExposure(config)).toEqual({ builtinComputerUse: true });
+    expect(configRuntimeFlags(config).toolExposure).toEqual({ builtinComputerUse: true });
+    expect(configRuntimeFlags(config, "memory")).not.toHaveProperty("toolExposure");
+    // The signal lives beside, not inside, the server spec: policy
+    // normalization clones the map and the injected entry is unchanged.
+    expect(createToolPolicy(configuredToolPolicyInput(config)).mcpServers).toEqual({ "computer-use": { command, args: ["mcp"] } });
+    // An unavailable driver keeps the signal (its names stay reserved) but adds no server.
+    const unavailable = configWithTools({ ...config.tools, computerUse: { backend: "cua-driver", command: join(dir, "missing") } });
+    expect(computerUseToolExposure(unavailable)).toEqual({ builtinComputerUse: true });
+    expect(configuredToolPolicyInput(unavailable).mcpServers).toBeUndefined();
+    // Without tools.computerUse a custom same-named server is ordinary MCP.
+    const mcpConfigPath = join(dir, "mcp.json");
+    await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: { "computer-use": { command: "fictional-custom" } } }));
+    const { computerUse: _computerUse, ...disabledTools } = config.tools;
+    const custom = configWithTools({ ...disabledTools, mcpConfigPath });
+    expect(computerUseToolExposure(custom)).toBeUndefined();
+    expect(configRuntimeFlags(custom)).not.toHaveProperty("toolExposure");
+    expect(configuredToolPolicyInput(custom).mcpServers).toEqual({ "computer-use": { command: "fictional-custom" } });
   });
   it.skipIf(process.platform === "win32")("uses the agent environment and keeps the ordinary Darwin fallback order", async () => {
     const local = join(dir, ".local", "bin", "cua-driver");
