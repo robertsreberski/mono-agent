@@ -339,8 +339,12 @@ async function withDisconnectedStatus<T>(page: Page, view: Page | FrameLocator, 
   let reads = 0;
   const disconnected = async (route: Route) => {
     reads += 1;
-    // An aborted read has nothing left to answer; the handler still settles.
-    await route.fulfill({ json: { connected: false, extension: null, groups: [], handoffs: [] } }).catch(() => undefined);
+    try {
+      await route.fulfill({ json: { connected: false, extension: null, groups: [], handoffs: [] } });
+    } catch (error) {
+      // Only a cancelled Chromium read has nothing left to answer.
+      if (route.request().failure()?.errorText !== "net::ERR_ABORTED") throw error;
+    }
   };
   // The console store relays each SSE `browser.changed` with
   // `window.dispatchEvent` (shared-chrome.ts BROWSER_CHANGED_EVENT). Hold those
