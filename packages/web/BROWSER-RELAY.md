@@ -39,7 +39,7 @@ Extension to relay:
 
 | Frame | Meaning |
 | --- | --- |
-| `{ type: "hello", protocol: 1, extension: { version, platform?, features? } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. `platform` is `chrome.runtime.getPlatformInfo().os` when it is `mac`, `win`, `linux` or `cros` (the console shows "Chrome on Mac"); `features` lists optional abilities (`focus`, `probe`, `share`). Unknown platforms and features are ignored. A hello refused for its protocol is remembered for the status (`refused`) until a compatible extension connects. |
+| `{ type: "hello", protocol: 1, extension: { version, platform?, features?, build? } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. `platform` is `chrome.runtime.getPlatformInfo().os` when it is `mac`, `win`, `linux` or `cros` (the console shows "Chrome on Mac"); `features` lists optional abilities (`focus`, `probe`, `share`). `build` is the fingerprint compiled into the running worker (64 lowercase hex, see below); it describes the running code, unlike `version`, which Chrome reads from the folder's manifest, and it is metadata, never a grant. Unknown platforms and features, and a malformed `build`, are ignored. A hello refused for its protocol is remembered for the status (`refused`) until a compatible extension connects. |
 | `{ type: "ping" }` | Keep-alive; answered with `pong`. |
 | `{ type: "session.opened", session }` | Answer to `session.open`: the session accepts CDP. |
 | `{ type: "session.error", session, error: { message } }` | The session cannot be hosted. Waiting agent commands fail with the message. |
@@ -316,6 +316,17 @@ relies on:
 The console serves the build at `GET /api/v1/browser/extension-package`
 (description) and `GET /api/v1/browser/extension-package/download` (zip).
 
+**Build fingerprint.** Each build folder carries `build.json`
+(`{ schema: 1, algorithm, build, stamps }`) and its fingerprint is compiled
+into the worker. The fingerprint is SHA-256 over every file (name, length and
+SHA-256 of its bytes, sorted by name) with the fingerprint replaced by a fixed
+placeholder at exactly the sites `stamps` declares; any other byte change,
+site or leftover placeholder fails verification. Same-version builds with
+different scripts or assets get different fingerprints. The console reports a
+build it verified itself (`build` in the description, `null` otherwise) and
+the one a worker announced (`extension.build` in the status); neither
+authorizes anything.
+
 ## The owner's console view of one group
 
 Three routes on the public console port, each a POST with the exact Origin
@@ -354,7 +365,7 @@ existing, unarchived, ordinary web conversation (404 otherwise). Answers carry
 ```json
 {
   "connected": true,
-  "extension": { "version": "0.1.0", "protocol": 1, "connectedAt": "2030-01-02T12:00:00.000Z", "platform": "mac", "features": ["focus", "probe"] },
+  "extension": { "version": "0.1.0", "protocol": 1, "connectedAt": "2030-01-02T12:00:00.000Z", "platform": "mac", "features": ["focus", "probe"], "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
   "groups": [{ "threadId": "thread-example", "tabCount": 2, "sharedTabCount": 1, "agentConnected": true, "driver": "agent" }],
   "handoffs": [{ "handoffId": "handoff-example", "threadId": "thread-example", "reason": "Sign in to the example site, then press Done.", "expiresAt": "2030-01-02T12:10:00.000Z" }]
 }

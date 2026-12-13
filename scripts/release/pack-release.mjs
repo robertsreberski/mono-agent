@@ -116,7 +116,7 @@ export function assertPackResult(pkg, packed, packDestination, options = {}) {
   }
   const requiredFiles = ["package.json", "README.md"];
   if (pkg.name === "@mono-agent/web") {
-    requiredFiles.push("webapp/dist/index.html", "extension/dist/manifest.json");
+    requiredFiles.push("webapp/dist/index.html", "extension/dist/manifest.json", "extension/dist/build.json");
   }
   const missing = requiredFiles.filter((file) => !files.has(file));
   if (missing.length > 0) {

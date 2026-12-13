@@ -9,6 +9,17 @@ import { BROWSER_EXTENSION_DEFAULT_CONSOLE_URL, type BrowserGroupColor } from ".
 /** The optional abilities this build announces in `hello`; the console compares a connected copy against them. */
 export { BROWSER_EXTENSION_FEATURES } from "../../src/browser-relay/protocol.js";
 
+declare global {
+  /** Replaced at build time by the placeholder that `extension/build.mjs` stamps with the build fingerprint. */
+  var __MONO_AGENT_EXTENSION_BUILD__: string | undefined;
+}
+/**
+ * This build's fingerprint (64 hex), compiled into the worker so it describes
+ * the code actually running, whatever the folder holds now. `unbuilt` under
+ * unit tests and never reported. Metadata only: it authorizes nothing.
+ */
+export const EXTENSION_BUILD: string = globalThis.__MONO_AGENT_EXTENSION_BUILD__ ?? "unbuilt";
+
 export const RELAY_PROTOCOL = 1;
 export const EXTENSION_SOCKET_PATH = "/api/v1/browser/extension";
 export const DEFAULT_CONSOLE_URL = BROWSER_EXTENSION_DEFAULT_CONSOLE_URL;

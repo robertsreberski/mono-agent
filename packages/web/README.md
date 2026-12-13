@@ -1612,15 +1612,19 @@ The extension is a sub-app of this package: `extension/` holds its TypeScript
 sources, static pages and `build.mjs`. `pnpm run build` writes the unpacked
 build to `extension/dist` after compiling the package, using the manifest key
 from `dist/browser-extension.js`; the build fails if that key does not yield
-the pinned id. The build is deterministic and ships in the npm package.
+the pinned id. The build is deterministic and ships in the npm package. It
+stamps its fingerprint into the worker and `build.json`
+(`src/browser-extension-build.ts`) and fails unless every stamp site matches.
 
 The console offers it for installing (decision D1, unpacked):
 
 - `GET /api/v1/browser/extension-package` returns
-  `{ id, available, version, directory, permissions, hostPermissions, local, consoleUrl, defaultConsoleUrl, hostPlatform, features }`:
+  `{ id, available, version, directory, permissions, hostPermissions, local, consoleUrl, defaultConsoleUrl, hostPlatform, features, build }`:
   the pinned id, whether this console has a valid build, its manifest version
   and permissions, the optional abilities the build announces (`features`; a
   connected copy without one is an older build even at the same version), the
+  build's verified fingerprint (`build`, `null` when it does not verify; see
+  [BROWSER-RELAY.md](./BROWSER-RELAY.md)), the
   loopback address Chrome on the console's computer reaches it at
   (`http://localhost:<port>`, `null` when the console listens only on another
   interface), and, only for a viewer on this computer (a loopback peer naming
@@ -2028,6 +2032,7 @@ id discovery no longer reports, are left alone.
 | [`notification-client.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/notification-client.ts) and [`notification-ingress.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/notification-ingress.ts) | Bounded, authenticated cron/webhook delivery and source/thread-bound process-job cards. |
 | [`browser-extension.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension.ts) and [`webapp/src/extension-bridge.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/webapp/src/extension-bridge.ts) | Pinned "mono-agent for Chrome" id and the extension origins allowed to frame the console; the embedded console's validated `postMessage` contract and pick-to-attachment conversion. |
 | [`browser-extension-package.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension-package.ts) | The built extension the console offers: id check, description and a deterministic zip of `extension/dist`. |
+| [`browser-extension-build.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension-build.ts) | The extension build fingerprint: canonical file set, placeholder stamping at declared sites, and verification. |
 | [`extension/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/extension) | "mono-agent for Chrome": service worker (`host.ts`, `connection.ts`, `takeover.ts`, `listeners.ts`), content script overlay and pick (`content.ts`, `pick-dom.ts`), side panel and options pages, and the deterministic `build.mjs`. |
 | [`browser-relay/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/src/browser-relay) | Shared Chrome relay: the versioned extension protocol (`protocol.ts`), one `Target.*`-adapting session per conversation with the take-over pause and shared-tab rule (`conversation-session.ts`), turn-bound capabilities and status (`relay.ts`), and the admission-checked WebSocket upgrades (`upgrade.ts`). |
 | [`webapp/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/webapp) | Isolated assistant-ui PWA, including the loaded conversation-level process-job stack and live tails, atomic `AskUser` forms, tests, and its own dependency lockfile. |

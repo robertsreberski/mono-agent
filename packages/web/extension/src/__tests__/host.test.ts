@@ -15,14 +15,17 @@ let host: ExtensionHostType;
 let socket: FakeSocket;
 let nextId = 1;
 
-async function boot(options: { debuggerIdleMs?: number; prepare?: (fake: Fake) => void | Promise<void>; keep?: Fake } = {}): Promise<void> {
+async function boot(options: { debuggerIdleMs?: number; build?: string; prepare?: (fake: Fake) => void | Promise<void>; keep?: Fake } = {}): Promise<void> {
   FakeSocket.instances.length = 0;
   fake = options.keep ?? createChromeFake();
   await options.prepare?.(fake);
   vi.stubGlobal("chrome", fake.chrome);
   const { ExtensionHost } = await import("../host.js");
   const { registerListeners } = await import("../listeners.js");
-  host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never, ...(options.debuggerIdleMs === undefined ? {} : { debuggerIdleMs: options.debuggerIdleMs }) });
+  host = new ExtensionHost({
+    version: "0.0.0-test", WebSocketImpl: FakeSocket as never, ...(options.debuggerIdleMs === undefined ? {} : { debuggerIdleMs: options.debuggerIdleMs }),
+    ...(options.build === undefined ? {} : { build: options.build }),
+  });
   registerListeners(host);
   await host.ready;
   await settle();
@@ -64,6 +67,17 @@ describe("relay connection", () => {
     socket.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example plans" } });
     await settle();
     expect(socket.frames("session.opened")).toEqual([{ type: "session.opened", session: THREAD }]);
+  });
+
+  it("reports the compiled build fingerprint in hello, and only a well-formed one", async () => {
+    const build = "89abcdef01234567".repeat(4);
+    await boot({ build });
+    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus", "probe", "share"], build } }]);
+    host.connection.stop();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+    await boot({ build: "unbuilt" });
+    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus", "probe", "share"] } }]);
   });
 
   it("answers the console's connection test from chrome.permissions alone, opening no tab and attaching nothing", async () => {

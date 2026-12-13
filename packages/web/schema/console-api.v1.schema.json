@@ -13206,6 +13206,13 @@
             "type": "string"
           },
           "description": "The optional abilities this console's copy announces when it connects (`focus`, `probe`, `share`; `[]` without a build). A connected extension missing one is an older copy even when its version number matches."
+        },
+        "build": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The verified fingerprint (64 hex) of the build this console offers: every byte of every file, stamp sites checked. `null` when there is no build or it does not verify; absent from older consoles. Metadata only."
         }
       },
       "required": [
@@ -13389,6 +13396,10 @@
                     "type": "string"
                   },
                   "description": "Optional abilities the extension announced, such as `focus`."
+                },
+                "build": {
+                  "type": "string",
+                  "description": "The build fingerprint compiled into the connected worker (64 hex), when it reported one. It describes the running code, unlike `version`, which Chrome takes from the folder's manifest. Metadata, never a grant."
                 }
               },
               "required": [
@@ -13530,6 +13541,10 @@
               "items": {
                 "type": "string"
               }
+            },
+            "build": {
+              "type": "string",
+              "description": "The fingerprint the answering worker reported, as in `WebBrowserStatus`."
             }
           },
           "required": [

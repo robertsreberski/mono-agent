@@ -74,11 +74,21 @@ export const BROWSER_RELAY_FEATURES: readonly BrowserRelayFeature[] = ["share"];
 /** Why the relay refused to prepare a share. */
 export type BrowserShareRefusal = "thread_unavailable" | "open_failed" | "busy";
 
+/** A build fingerprint: 64 lowercase hex characters (see `browser-extension-build.ts`). */
+export const BROWSER_EXTENSION_BUILD_PATTERN = /^[0-9a-f]{64}$/u;
+
 /** What the extension says about itself in `hello`. */
 export interface BrowserExtensionInfo {
   readonly version: string;
   readonly platform?: BrowserPlatform;
   readonly features?: readonly BrowserExtensionFeature[];
+  /**
+   * The fingerprint compiled into the running worker. Metadata only: it says
+   * which build runs, never grants anything. Absent from builds that predate
+   * it; a malformed value is ignored like one that is absent. `version` is not
+   * evidence of the running code (Chrome reports the folder's manifest).
+   */
+  readonly build?: string;
 }
 
 /** Frames the extension sends. */
@@ -204,9 +214,13 @@ export function parseExtensionFrame(text: string): ExtensionFrame | undefined {
       const features = Array.isArray(extension.features)
         ? BROWSER_EXTENSION_FEATURES.filter((feature) => (extension.features as unknown[]).slice(0, 16).includes(feature))
         : undefined;
+      const build = typeof extension.build === "string" && BROWSER_EXTENSION_BUILD_PATTERN.test(extension.build) ? extension.build : undefined;
       return {
         type: "hello", protocol: frame.protocol as number,
-        extension: { version: extension.version as string, ...(platform === undefined ? {} : { platform }), ...(features === undefined ? {} : { features }) },
+        extension: {
+          version: extension.version as string, ...(platform === undefined ? {} : { platform }), ...(features === undefined ? {} : { features }),
+          ...(build === undefined ? {} : { build }),
+        },
       };
     }
     case "ping":

@@ -568,6 +568,15 @@ describe("release pack validation", () => {
           files: [{ path: "package.json" }, { path: "README.md" }],
         }, packDestination),
       ).toThrow(/webapp\/dist\/index\.html/);
+      // The extension ships with its build fingerprint record.
+      expect(() =>
+        assertPackResult(webPackage, {
+          name: webPackage.name,
+          version: "1.2.3",
+          filename: tarballPath,
+          files: ["package.json", "README.md", "webapp/dist/index.html", "extension/dist/manifest.json"].map((file) => ({ path: file })),
+        }, packDestination),
+      ).toThrow(/missing extension\/dist\/build\.json$/);
     } finally {
       fs.rmSync(packDestination, { recursive: true, force: true });
     }

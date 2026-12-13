@@ -1365,6 +1365,12 @@ export interface WebBrowserExtensionPackage {
    * one is an older copy even when its version number matches.
    */
   readonly features: readonly string[];
+  /**
+   * The verified fingerprint (64 hex) of the build this console offers:
+   * every byte of every file, stamp sites checked. `null` when there is no
+   * build or it does not verify; absent from older consoles. Metadata only.
+   */
+  readonly build?: string | null;
 }
 
 /** The operating system the connected Chrome runs on. */
@@ -1381,6 +1387,12 @@ export interface WebBrowserStatus {
     readonly platform?: WebBrowserPlatform;
     /** Optional abilities the extension announced, such as `focus`. */
     readonly features?: readonly string[];
+    /**
+     * The build fingerprint compiled into the connected worker (64 hex), when
+     * it reported one. It describes the running code, unlike `version`, which
+     * Chrome takes from the folder's manifest. Metadata, never a grant.
+     */
+    readonly build?: string;
   } | null;
   readonly groups: readonly WebBrowserGroupStatus[];
   /** Requests waiting for the user; the console can answer them even while Chrome is away. */
@@ -1410,6 +1422,8 @@ export interface WebBrowserTestResult {
     readonly connectedAt: string;
     readonly platform?: WebBrowserPlatform;
     readonly features: readonly string[];
+    /** The fingerprint the answering worker reported, as in `WebBrowserStatus`. */
+    readonly build?: string;
   };
   readonly roundTripMs: number;
   /** The API permissions Chrome has granted the extension; `null` when Chrome's permissions API failed to answer. */

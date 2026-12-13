@@ -3,7 +3,7 @@ import { NotesLease } from "./notes-lease.js";
 import { RelayConnection } from "./connection.js";
 import { captureElement, CaptureRefused } from "./capture.js";
 import {
-  AGENT_ACTIVE_MS, BROWSER_EXTENSION_FEATURES, DEBUGGER_IDLE_MS, DEFAULT_CONSOLE_URL, firstFreeColor, isGroupColor,
+  AGENT_ACTIVE_MS, BROWSER_EXTENSION_FEATURES, DEBUGGER_IDLE_MS, DEFAULT_CONSOLE_URL, EXTENSION_BUILD, firstFreeColor, isGroupColor,
   normalizeConsoleUrl, NOTES_LIMITS, restrictedPage, STORAGE_CONSOLE_URL,
   type BrowserGroupColor, type CdpMessage, type ConnectionState, type ContentHello, type ContentToWorker,
   type OverlayState, type PanelContext, type PanelNotesRequest, type PanelPick, type PanelTab, type PanelTabGroup, type PanelTarget, type PanelToWorker,
@@ -135,6 +135,8 @@ interface HandoffRecord {
 
 export interface HostOptions {
   readonly version: string;
+  /** The compiled build fingerprint; defaults to this bundle's own (tests pass a fictional one). */
+  readonly build?: string;
   readonly now?: () => number;
   readonly WebSocketImpl?: typeof WebSocket;
   readonly debuggerIdleMs?: number;
@@ -189,6 +191,7 @@ export class ExtensionHost {
     this.connection = new RelayConnection({
       consoleUrl: () => this.consoleUrl(),
       version: options.version,
+      build: options.build ?? EXTENSION_BUILD,
       platform: async () => typeof chrome.runtime.getPlatformInfo === "function" ? (await chrome.runtime.getPlatformInfo()).os : undefined,
       features: [...BROWSER_EXTENSION_FEATURES],
       onFrame: (frame) => void this.ready.then(() => this.onFrame(frame)),
