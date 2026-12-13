@@ -320,6 +320,52 @@ describe("App mobile screens", () => {
       expect(screen.getByRole("region", { name: "Unsaved changes" })).toBeVisible();
     }
 
+    it("fences late workspace reads across a retained restart and verifies fresh evidence without a generation change", async () => {
+      const backend = createSettingsFixture();
+      const status = { id: "apply", save: { kind: "committed", savedAt: new Date().toISOString(), changeCount: 1 }, restart: "unknown" } as const;
+      const waiting = { ...status, reconnect: "waiting", waitingUntil: new Date(Date.now() + 60_000).toISOString(),
+        recovery: { status: "unavailable", reason: "down_unverified" } } as const;
+      const verified = { ...status, reconnect: "verified", recovery: { status: "unavailable", reason: "already_used" } } as const;
+      let finish!: () => void;
+      const confirmation = new Promise<typeof verified>(resolve => { finish = () => resolve(verified); });
+      vi.spyOn(api, "managedSettingsStatus").mockResolvedValueOnce(waiting).mockReturnValue(confirmation);
+      let rejectOld!: () => void;
+      const stale = new Promise<never>((_, reject) => { rejectOld = () => reject(new Error("Old process")); });
+      const settings = vi.spyOn(api, "agentSettings").mockReturnValueOnce(stale).mockImplementation(async () => backend.read());
+      const setup = vi.mocked(api.capabilitySetup).mockReturnValueOnce(stale);
+      const actions = vi.mocked(api.capabilityActions).mockReturnValueOnce(stale);
+      const view = render(<App />);
+      expect(await screen.findByRole("list", { name: "Settings progress" })).toHaveTextContent("Restart not confirmed");
+      storeMock.agents = [atlas, { ...grove, providers: [] }] as never[];
+      view.rerender(<App />);
+      for (const mock of [settings, setup, actions]) {
+        expect(mock).toHaveBeenCalledOnce();
+        expect(mock.mock.calls[0]?.[1]?.aborted).toBe(true);
+      }
+      await act(async () => finish());
+      expect(await screen.findByRole("heading", { name: "Running the saved settings" }, { timeout: 4000 })).toBeVisible();
+      await editName();
+      await act(async () => rejectOld());
+      expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Grove Research");
+      expect(screen.queryByText(/validation is unavailable|Enable availability could not be verified|Saved settings are unavailable/)).toBeNull();
+      for (const mock of [settings, setup, actions]) expect(mock).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([0, undefined])("keeps the interruption warning when the running count is %s", async count => {
+      storeMock.agents = [atlas, { ...grove, runningCount: count }] as never[];
+      const backend = createSettingsFixture();
+      vi.spyOn(api, "managedSettingsStatus").mockResolvedValue(null);
+      vi.spyOn(api, "managedSettingsEligibility").mockResolvedValue({ available: true });
+      vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());
+      vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_, input) => backend.preview(input));
+      render(<App />);
+      await editName();
+      fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+      const restart = await screen.findByRole("button", { name: "Save & restart" });
+      expect(restart).toHaveAccessibleDescription(/Restart stops running conversations, jobs and monitors/);
+      expect(restart).toHaveAccessibleDescription(count === 0 ? /No running conversations reported/ : /conversation count is unknown/);
+    });
+
     it("keeps the qualified agent and its draft on Back to an older source-less directory", async () => {
       const backend = createSettingsFixture();
       vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());

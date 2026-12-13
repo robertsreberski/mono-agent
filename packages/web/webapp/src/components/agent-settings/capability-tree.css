@@ -183,8 +183,14 @@
 .cap-blocked ul { list-style: none; padding: 0; color: var(--text-soft); }
 .cap-blocked li + li { margin-top: 6px; }
 .cap-blocked button { text-decoration: underline; }
-.cap-review-routes { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
-.cap-review-routes .settings-chip { margin-inline-start: 5px; }
+.cap-review-routes { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.cap-change .cap-review-routes + .cap-review-routes, .cap-change div + .cap-review-routes { margin-top: 6px; }
+.cap-review-routes li { display: grid; gap: 3px; padding: 8px 10px; background: var(--surface-subtle); border-radius: 8px; }
+.cap-review-routes b { color: var(--text-soft); font-size: 11px; }
+.cap-review-routes .cap-diff-line { align-items: center; }
+.cap-save-details { color: var(--text-soft); }
+.cap-save-details summary { cursor: pointer; font-weight: 600; padding-block: 8px; }
+.cap-save-details p + p { margin-top: 6px; }
 .cap-review .cap-effect { margin-top: 4px; color: var(--text-soft); font-size: 11px; }
 .cap-effect::before { content: ""; display: inline-block; vertical-align: 1px; width: 6px; height: 6px; margin-inline-end: 7px; border-radius: 50%; background: var(--warning); }
 .cap-review-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px calc(13px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
@@ -212,8 +218,8 @@
 }
 @media (max-width: 560px) {
   .cap-editor .cap-text-wrap, .settings-page[data-leaf="capabilities"] .cap-editor .cap-edit-line .model-selector__trigger { width: 100%; }
-  .cap-review-routes .settings-chip { display: flex; width: max-content; margin: 2px 0 0 14px; }
-  .cap-review .cap-change { grid-template-columns: 1fr; }
+  .cap-save-details summary { padding-block: 13px; }
+  .cap-review .cap-change { grid-template-columns: minmax(0, 1fr); }
   .cap-review-actions > button { flex: 1; min-height: 44px; }
   .cap-savebar .settings-savebar-text { line-height: 1.35; }
   .cap-savebar .cap-restart-link { max-width: 100%; }
@@ -254,14 +260,18 @@
   .cap-savebar.is-saved .settings-savebar-text { flex-basis: 100%; }
 }
 
-.cap-restart-cost { margin: 0; padding: 10px 20px; color: var(--text-muted); font-size: 12px; }
+.cap-restart-cost { margin: 0; padding: 10px 20px; color: var(--text-soft); font-size: 12px; line-height: 1.45; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.cap-restart-cost > span { display: block; margin-top: 4px; text-indent: 0; }
 .cap-restart-cost.is-warning { padding-inline-start: 32px; text-indent: -12px; }
 .cap-restart-cost.is-warning strong { color: var(--text); }
 .cap-review-actions.has-restart > :first-child { margin-inline-end: auto; }
 .cap-review-actions .settings-button.is-primary:hover:not(:disabled) { color: var(--on-accent); background: var(--accent-strong); filter: brightness(1.06); }
-.managed-settings-status h3, .managed-settings-status dl, .managed-settings-status dd { margin: 0; }
-.managed-settings-status > .settings-row:first-child .settings-row-note:first-child { color: var(--text-muted); font-size: 10px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; margin-bottom: 4px; }
-.managed-settings-status h3 { color: var(--text); font-size: var(--settings-item-title); font-weight: 650; line-height: 1.35; }
+.managed-settings-status { overflow-wrap: anywhere; }
+.managed-settings-status .host-update-headline:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.apply-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; list-style: none; margin: 3px 0; padding: 0; font-size: 11px; color: var(--text-soft); }
+.apply-steps li[aria-current] { color: var(--text); font-weight: 650; }
+.apply-steps .host-update-bar-segment { display: block; height: 7px; margin-bottom: 5px; }
+.managed-settings-status dl, .managed-settings-status dd { margin: 0; }
 .managed-settings-status dl { border-top: 1px solid var(--line); }
 .managed-settings-status dl .settings-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); justify-content: normal; }
 .managed-settings-status dt { color: var(--text-soft); font-size: 11px; font-weight: 600; }
@@ -278,8 +288,6 @@
   .cap-review-actions.has-restart > :first-child { margin-inline-end: 0; }
   .cap-save-restart { grid-column: 1 / -1; grid-row: 1; }
   .managed-settings-status dl .settings-row { grid-template-columns: 1fr; gap: 2px; }
-  .settings-page .cap-savebar.cap-verified-savebar { flex-wrap: nowrap; }
-  .cap-verified-savebar.is-saved .settings-savebar-text { flex-basis: auto; }
 }
 
 /* Negotiated delegation, tools and sandbox controls. Same metrics as the B1a fields above:

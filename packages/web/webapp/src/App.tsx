@@ -1,5 +1,6 @@
 import { SettingsDiscardDialog } from "./components/agent-settings/AgentSettingsReview";
 import { useModalFocus } from "./use-modal-focus";
+import { useManagedSettingsOwner } from "./components/agent-settings/ManagedSettingsStatus";
 import { useAgentSettingsEditor } from "./components/agent-settings/use-agent-settings-editor";
 import {
   type TouchEvent as ReactTouchEvent,
@@ -378,7 +379,8 @@ export function App() {
   const settingsOpen = settings !== null;
   const settingsSource = settings === null ? undefined : settings.sourceId ?? selectedAgent?.sourceId;
   const settingsAgent = selectedAgent?.sourceId === settingsSource ? selectedAgent : agents?.find(({ sourceId }) => sourceId === settingsSource);
-  const settingsEditor = useAgentSettingsEditor(settingsAgent, settings?.section === "capabilities", settingsSource);
+  const managedSettings = useManagedSettingsOwner(settingsSource);
+  const settingsEditor = useAgentSettingsEditor(settingsAgent, settings?.section === "capabilities", settingsSource, managedSettings);
   const currentEditor = useRef(settingsEditor); currentEditor.current = settingsEditor;
   const [leavingSettings, setLeavingSettings] = useState<{ run: () => void; cancel?: (() => void) | undefined } | null>(null);
   const leavingRef = useRef(false);
@@ -1141,7 +1143,7 @@ export function App() {
             onNavigate={section => navigateSettings(section, "internal")} onSelectAgent={selectSettingsAgent}
             directLeaf={settings.section !== null && ownedSettingsEntry()?.directoryChild !== true}
             {...(settings.sourceId === undefined ? {} : { sourceId: settings.sourceId })}
-            onNotice={setNotice} onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} onOpenAutomations={openSettingsAutomations} capabilityAnchor={capabilityAnchor} settingsEditor={settingsEditor} />
+            onNotice={setNotice} onOpenConversation={openUsageConversation} onOpenProject={openUsageProject} onOpenAutomations={openSettingsAutomations} capabilityAnchor={capabilityAnchor} settingsEditor={settingsEditor} managedSettings={managedSettings} />
         </div>
       )}
       {leavingSettings && <SettingsDiscardDialog count={settingsEditor.discardableCount} label={settingsAgent?.label ?? "this agent"} leaving

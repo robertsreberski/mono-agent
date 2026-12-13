@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Make fallback changes easier to review in web Capabilities. Follow Save &
+  restart or Undo & restart in one progress panel, with automatic refresh
+  after verification instead of offline and recovery prompts during restart.
+
 - Keep the web Providers list within phone screens by showing usage
   percentages with at most one decimal place.
 

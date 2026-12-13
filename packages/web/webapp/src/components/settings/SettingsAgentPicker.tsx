@@ -4,12 +4,13 @@ import type { AgentSummary } from "../../types";
 import { AgentMark } from "../dashboard/AgentMark";
 import { Icon } from "../Icon";
 
-function Tile({ agent }: { readonly agent: AgentSummary }) {
+function Tile({ agent, applying }: { readonly agent: AgentSummary; readonly applying: boolean }) {
   return <AgentMark label={agent.label} url={agent.logoUrl} initials={agent.label.slice(0, 2).toUpperCase()}
-    className={`settings-agent-switch-tile${agent.status === "offline" ? " is-offline" : ""}`} />;
+    className={`settings-agent-switch-tile${!applying && agent.status === "offline" ? " is-offline" : ""}`} />;
 }
 
-export function SettingsAgentPicker({ agent, sourceId, agents, onSelect }: {
+export function SettingsAgentPicker({ agent, sourceId, agents, onSelect, isApplyingSource }: {
+  readonly isApplyingSource?: (source: string) => boolean;
   readonly agent: AgentSummary | null;
   readonly sourceId: string | undefined;
   readonly agents: readonly AgentSummary[];
@@ -19,26 +20,28 @@ export function SettingsAgentPicker({ agent, sourceId, agents, onSelect }: {
   const display = useRef<HTMLDivElement>(null);
   const restoreToDisplay = useRef(false);
   const canChoose = onSelect !== undefined && agents.some(item => item.sourceId !== sourceId);
-  const placeholder = canChoose ? "Choose an agent" : "Agent unavailable";
-  const label = agent ? `Settings agent: ${agent.label}, ${agent.status}` : placeholder;
-  const statusTitle = agent && agent.status !== "online" ? `${agent.label} is ${agent.status}` : undefined;
+  const applying = sourceId !== undefined && isApplyingSource?.(sourceId) === true;
+  const placeholder = applying ? "Applying settings" : canChoose ? "Choose an agent" : "Agent unavailable";
+  const label = agent ? `Settings agent: ${agent.label}, ${applying ? "applying settings" : agent.status}` : placeholder;
+  const statusTitle = agent && !applying && agent.status !== "online" ? `${agent.label} is ${agent.status}` : undefined;
   useLayoutEffect(() => {
     // Selecting the only remaining agent removes the menu and its trigger.
     if (!canChoose && restoreToDisplay.current) display.current?.focus({ preventScroll: true });
     restoreToDisplay.current = false;
   }, [sourceId, canChoose]);
-  const field = <>{agent && <Tile agent={agent} />}<span className="settings-agent-switch-name">{agent?.label ?? placeholder}</span>
-    {agent && agent.status !== "online" && <span className={`chat-status is-${agent.status}`}><i aria-hidden="true" /><span>{agent.status}</span></span>}</>;
+  const field = <>{agent && <Tile agent={agent} applying={applying} />}<span className="settings-agent-switch-name">{agent?.label ?? placeholder}</span>
+    {agent && !applying && agent.status !== "online" && <span className={`chat-status is-${agent.status}`}><i aria-hidden="true" /><span>{agent.status}</span></span>}</>;
   if (!canChoose) {
     return <div ref={display} tabIndex={-1} className="settings-agent-switch-trigger" role="group" aria-label={label} title={statusTitle}>{field}</div>;
   }
   const pinned = agents.filter(item => item.pinned);
-  const connected = agents.filter(item => !item.pinned && item.status !== "offline");
-  const offline = agents.filter(item => !item.pinned && item.status === "offline");
+  const isApplying = (item: AgentSummary) => isApplyingSource?.(item.sourceId) === true;
+  const connected = agents.filter(item => !item.pinned && (isApplying(item) || item.status !== "offline"));
+  const offline = agents.filter(item => !item.pinned && !isApplying(item) && item.status === "offline");
   const option = (item: AgentSummary, inOfflineGroup = false) => <Menu.RadioItem key={item.sourceId} value={item.sourceId} label={item.label} closeOnClick
-    className="conversation-menu-item" aria-label={`${item.label}, ${item.status}`}>
-    <Tile agent={item} /><span className="settings-agent-switch-name">{item.label}</span>
-    {!inOfflineGroup && item.status !== "online" && <span className="conversation-menu-hint">{item.status === "offline" ? "Offline" : "Degraded"}</span>}
+    className="conversation-menu-item" aria-label={`${item.label}, ${isApplying(item) ? "applying settings" : item.status}`}>
+    <Tile agent={item} applying={isApplying(item)} /><span className="settings-agent-switch-name">{item.label}</span>
+    {isApplying(item) ? <span className="conversation-menu-hint">Applying</span> : !inOfflineGroup && item.status !== "online" && <span className="conversation-menu-hint">{item.status === "offline" ? "Offline" : "Degraded"}</span>}
     <Menu.RadioItemIndicator render={<Icon name="check" size={13} />} />
   </Menu.RadioItem>;
   return <Menu.Root>
