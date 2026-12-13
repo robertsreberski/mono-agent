@@ -1,5 +1,4 @@
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
@@ -12,13 +11,14 @@ import { buildSubagentsOptions, createSubagentsRuntimeExtension } from "../compo
 import { configuredToolPolicyInput } from "../host/computer-use.js";
 import { createComputerUseDispatchBinding, createComputerUseRuntimeExtension } from "../request-tools/computer-use.js";
 import { createSharedBrowserRuntimeExtension } from "../request-tools/shared-browser.js";
+import { trustedTestScratch } from "./trusted-test-scratch.js";
 
 // Fictional agent, thread and fake driver; nothing here reaches a desktop.
 let dir: string;
 let command: string;
 let config: MonoAgentConfig;
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), "computer-exposure-"));
+  dir = trustedTestScratch("computer-exposure-");
   command = join(dir, "cua-driver");
   await writeFile(command, `#!${process.execPath}\nprocess.exit(0);\n`);
   await chmod(command, 0o755);
