@@ -1504,6 +1504,8 @@ function defaultLabelFor(id: string): string {
     return "auto-detected";
   }
   if (id === "runtime.session.root") return ".mono-agent/sessions (continuous)";
+  // Deliberately no static default: a materialized value would pin the command.
+  if (id === "tools.web.fetch.browserCommand") return "agent-browser on the service PATH";
   if (id === "slack.stripMentionText") {
     return "preserve";
   }
@@ -1585,7 +1587,6 @@ function defaultValueFor(id: string): SettingsJsonValue | undefined {
     "tools.web.search.ollama.trustPublicUrl": false,
     "tools.web.search.codex.model": "gpt-5.6-luna",
     "tools.web.fetch.render": "never",
-    "tools.web.fetch.browserCommand": "agent-browser",
     "sandbox.network.mode": "none",
     "sandbox.fallback": "fail-closed",
     "sandbox.unsafeAllowHostProcess": false,
@@ -1651,6 +1652,7 @@ function exampleFor(id: string): SettingsJsonValue {
   const examples: Record<string, SettingsJsonValue> = {
     "artifacts.replyFiles.maxStorageBytes": "unlimited",
     "runtime.session.root": "./.mono-agent/sessions",
+    "tools.web.fetch.browserCommand": "/opt/homebrew/bin/agent-browser",
     "providers.piNative.cacheRetention": "long",
     "agent.name": "Research Partner",
     "runtime.model": { model: "openai-codex:gpt-6.1-sol", context1M: true },
@@ -1942,7 +1944,7 @@ function descriptionFor(id: string): string {
     return "Browser-render capability for sparse JavaScript pages. never forces every call to static extraction; auto permits an isolated agent-browser session when needed.";
   }
   if (id === "tools.web.fetch.browserCommand") {
-    return "Direct executable name or path for agent-browser; shell fragments are not evaluated.";
+    return "Direct executable name or path for agent-browser, used exclusively when set, including the bare name agent-browser; shell fragments are not evaluated. Omit it to use agent-browser from the agent service PATH. A blank value counts as the explicit name agent-browser.";
   }
   if (id === "providers.piNative.transport") {
     return "Preferred Pi provider transport: auto, sse, websocket, or websocket-cached. Providers without multiple transports ignore it.";

@@ -152,7 +152,8 @@ export async function attestChangedSettingsPaths(before: MonoAgentConfig, after:
     if (input.account?.platform === "win32" || (!input.account?.platform && process.platform === "win32") || nextFetch === undefined) throw new UnsafeSettingsPath();
     // Validate exactly what browser resolution will select: the first present
     // PATH entry, with only the proven npm twin as an extra link. Never run it.
-    evidence.push(await trust.firstPresentLinkedExecutable(typeof authoredCommand === "string" ? authoredCommand : nextFetch.browserCommand,
+    // Unset still selects agent-browser from the service PATH.
+    evidence.push(await trust.firstPresentLinkedExecutable(typeof authoredCommand === "string" ? authoredCommand : nextFetch.browserCommand ?? "agent-browser",
       input.env.PATH, (canonical) => npmBrowserSecondLink(canonical)));
   }
   for (const id of SETTINGS_V2_FIELD_IDS) {

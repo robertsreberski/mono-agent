@@ -136,7 +136,14 @@ export function readWebSearchCodexModel(raw: string | undefined): string {
   return value;
 }
 
-export function readWebBrowserCommand(raw: string | undefined): string {
+/**
+ * Keeps an omitted command distinct from an authored one. Only an absent key
+ * is unset. A blank authored value always meant `agent-browser`, so it stays
+ * that explicit command rather than becoming unset; removing the key is how a
+ * configuration returns to the default selection.
+ */
+export function readWebBrowserCommand(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
   const value = normalizeOptionalString(raw) ?? "agent-browser";
   if (/[\u0000-\u001f\u007f]/u.test(value)) {
     throw new MonoAgentConfigError(

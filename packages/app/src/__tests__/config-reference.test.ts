@@ -651,6 +651,22 @@ describe("config reference", () => {
     expect(node.examples).toEqual(["./.mono-agent/sessions", false]);
   });
 
+  it("leaves the browser command without a static default, so editors never pin it implicitly", () => {
+    const field = allConfigReferenceFields().find((entry) => entry.jsonPath === "tools.web.fetch.browserCommand");
+    expect(field).toMatchObject({ type: "string", defaultLabel: "agent-browser on the service PATH", example: "/opt/homebrew/bin/agent-browser" });
+    expect(field).not.toHaveProperty("defaultValue");
+    expect(field?.description).toMatch(/used exclusively when set, including the bare name agent-browser/u);
+    const node = schemaNode(buildMonoAgentConfigSchema() as SchemaNode, "tools", "web", "fetch", "browserCommand");
+    // Materializing a schema default would turn an unset command into an explicit one.
+    expect(node).not.toHaveProperty("default");
+    expect(node).toMatchObject({ type: "string", examples: ["/opt/homebrew/bin/agent-browser"] });
+    // The example must stay loader-valid and authored.
+    expect(resolveJsonMonoAgentConfig({ cwd: "/repo", json: {
+      runtime: { model: "pi:openai-codex:gpt-5.5" }, context: { identityPath: "IDENTITY.md" },
+      tools: { web: { fetch: { browserCommand: field?.example as string } } },
+    } }).tools.web?.fetch.browserCommand).toBe("/opt/homebrew/bin/agent-browser");
+  });
+
   it("uses loader-valid examples for generated complex fields", () => {
     const cronJobs = allConfigReferenceFields().find((field) => field.jsonPath === "cron.jobs");
     expect(cronJobs?.example).toEqual([

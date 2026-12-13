@@ -245,7 +245,10 @@ credential variable; omit them for anonymous Parallel access.
 Fetch rendering config is `never` by default (browser capability disabled) or
 `auto` to authorize isolated `agent-browser` use. With config `auto`, an
 individual WebFetch call may use `render: "always"` for a strict browser-first
-request.
+request. `fetch.browserCommand` is resolved only when authored: an omitted key
+stays absent (consumers then use `agent-browser` from the service `PATH`),
+while any authored value, including `"agent-browser"` and a blank value read as
+`"agent-browser"`, is an explicit command.
 
 
 ### Retained conversation evidence

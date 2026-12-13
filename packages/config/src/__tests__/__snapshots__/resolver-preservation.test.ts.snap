@@ -2,32 +2,32 @@
 
 exports[`resolver extraction preservation > preserves complete shapes and ordered views: defaults 1`] = `
 {
-  "config": "d8e78a033c6560fd93ab855f27a78c04b96af02d9017fe0d4afe5150ec11456c",
-  "redacted": "d8e78a033c6560fd93ab855f27a78c04b96af02d9017fe0d4afe5150ec11456c",
+  "config": "72cc62aec2ed543dce7252f7818a1e1566840aed8e382c757fd8dd2ffc532963",
+  "redacted": "72cc62aec2ed543dce7252f7818a1e1566840aed8e382c757fd8dd2ffc532963",
   "view": "3f18ea9ae50791b1e89b6897077edae4039f155608d07be668a527db12877086",
 }
 `;
 
 exports[`resolver extraction preservation > preserves complete shapes and ordered views: domains 1`] = `
 {
-  "config": "48a66bc44ace011a9a72a916ad72d4b1ae4b76b0ab7d40bb3ee2945a5bd14bcb",
-  "redacted": "cb19ce0dffae9712db24ed5098f49ac8d99915b9dd0067a6a94318e5de1f9d8e",
+  "config": "8fc914a9d3fe7514e316d5539f6ee4642b2e0c32edd2b4a08c0f195c7294bbd8",
+  "redacted": "fe7bfb672e075379f8c07c1e37360643cc55c479670076ae3f00cb5fd7dc7848",
   "view": "ca5c6a8dd0dd0fa5fc10d027d1a85148d735cfa48d52a0714eb02609fea4b90e",
 }
 `;
 
 exports[`resolver extraction preservation > preserves complete shapes and ordered views: providers 1`] = `
 {
-  "config": "fbf4fb71f2ff393889e1cff0309985335ee74caf1f1e0817644c8b357400bd57",
-  "redacted": "d3df5eb7f3800aa096fd6a10822f771178f163a99c7cf2c2bcee9ef6ddd9e3f7",
+  "config": "8228f76c80f2ffbe257f17171466b907d3042e29b695fb6f218fd2a3a0627adf",
+  "redacted": "a5fb9b9b5140194b3f624d36f1f1b021aa1bc51bb5abcb428d2f2886029b11dc",
   "view": "28527d6613c613a7ed39f44fb0ea0105310e8f2f5cd2d85444fa62ed0432d8e7",
 }
 `;
 
 exports[`resolver extraction preservation > preserves complete shapes and ordered views: sparse 1`] = `
 {
-  "config": "3203201d6546cab953f0cc56d9e9e98225321365d2537d31acc5a21ca9abb49a",
-  "redacted": "ddb92aa4decc1c926ac6ca5d377f5a5d1bec2bf5824e5a572d83c2d5a69d2d21",
+  "config": "895e15c2167a30e33c6de84c4f17cdb3799d933224a55bbb30f4bb1aaf55c357",
+  "redacted": "a1d2668cb5514bf57e9a0beba8726c95a38c26f884042bb962ed5c98c8792320",
   "view": "e81c5459ae4d17133db591ce7bf0da33ee1ed68baffe01ca13bfbd175d07b990",
 }
 `;

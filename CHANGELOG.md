@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Keep an omitted `tools.web.fetch.browserCommand` distinct from a
+  configured one, including `"agent-browser"`. The configuration schema no
+  longer declares a default, so editors do not insert one, and
+  `mono-agent config` no longer marks an explicit `"agent-browser"` as the
+  default. Settings review treats adding or removing the command as a
+  browser binding change. Unset still uses `agent-browser` from the service
+  `PATH`, and a blank value still means `agent-browser`.
+
 - Let the agent start an isolated browser or desktop control itself in a web
   chat when you left them unselected, with nothing extra to enable. The
   isolated browser is a fresh browser without your Chrome or its logins, never

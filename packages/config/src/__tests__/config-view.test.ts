@@ -74,6 +74,16 @@ describe("buildMonoAgentConfigView", () => {
       .toMatchObject({ source: "json", restatesDefault: true });
   });
 
+  it("shows an explicit agent-browser command as authored, not as the unset default", () => {
+    const id = "tools.web.fetch.browserCommand";
+    const label = "Web browser command";
+    expect(field(buildView({}), id)).toEqual({ id, label, value: "agent-browser", source: "default" });
+    expect(field(buildView({ tools: { web: { fetch: { browserCommand: "agent-browser" } } } }), id))
+      .toEqual({ id, label, value: "agent-browser", source: "json" });
+    expect(field(buildView({ tools: { web: { fetch: { browserCommand: "" } } } }), id))
+      .toEqual({ id, label, value: "agent-browser", source: "json" });
+  });
+
   it("shows an explicitly selected classifier model without inventing an unset default", () => {
     const memory = { mode: "bujo" as const, path: "/repo/memory", writeMode: "capture" as const,
       embeddings: { provider: "ollama" as const, model: "nomic-embed-text" },

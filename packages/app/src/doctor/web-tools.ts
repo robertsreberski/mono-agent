@@ -21,7 +21,9 @@ export async function webToolsSection(
     maxRequestsPerRun: 4,
     codex: { model: "gpt-5.6-luna" },
   };
-  const fetchConfig = web?.fetch ?? { render: "never" as const, browserCommand: "agent-browser" };
+  const fetchConfig: NonNullable<MonoAgentConfig["tools"]["web"]>["fetch"] = web?.fetch ?? { render: "never" };
+  // Unset still means agent-browser from the service PATH here.
+  const browserCommand = fetchConfig.browserCommand ?? "agent-browser";
   const details = [
     `WebSearch backend: ${search.backend}.`,
     `WebSearch request budget: ${search.maxRequestsPerRun ?? 4} per logical run.`,
@@ -148,9 +150,9 @@ export async function webToolsSection(
   if (fetchConfig.render === "never") {
     details.push("Static Defuddle/Readability extraction is active; agent-browser is not required.");
   } else if (!liveness) {
-    details.push(`agent-browser liveness was not probed (${fetchConfig.browserCommand}).`);
+    details.push(`agent-browser liveness was not probed (${browserCommand}).`);
   } else {
-    const version = await readAgentBrowserVersion(fetchConfig.browserCommand, input);
+    const version = await readAgentBrowserVersion(browserCommand, input);
     if (version === null || compareVersion(version, MIN_AGENT_BROWSER_VERSION) < 0) {
       status = "waiting";
       const found = version === null ? "missing or unreadable" : `v${version.join(".")}`;

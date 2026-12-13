@@ -777,6 +777,38 @@ it("selects the browser command's first present PATH entry, never a later execut
   expect(await f.edit([render])).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
 });
 
+it("keeps an unset browser command distinct from an explicit agent-browser across review, removal and unrelated saves", async () => {
+  const root = trustedTestScratch("settings-browser-provenance-"); roots.push(root);
+  const bin = join(root, "bin"), sentinel = join(root, "browser-started");
+  await mkdir(bin, { mode: 0o755 });
+  await writeFile(join(bin, "agent-browser"), `#!/bin/sh\nprintf ran > '${sentinel}'\nexit 99\n`, { mode: 0o755 });
+  const f = await fixture({ tools: { web: { fetch: { provider: "local", render: "auto" } } } }, { live: { PATH: bin } });
+  const savedFetch = async () => JSON.parse(await readFile(f.configPath, "utf8")).tools.web.fetch;
+  const pin = { kind: "set", field: "tools.web.fetch.browserCommand", value: "agent-browser" } as const;
+  const budget = (value: number) => ({ kind: "set", field: "tools.web.search.maxRequestsPerRun", value }) as const;
+  const binding = { kind: "ready", effects: [{ code: "browser-rendering" }], restartUnavailable: "browser-binding-changed" };
+  // An unrelated save never authors the command.
+  await f.save(await f.edit([budget(3)]));
+  expect(await savedFetch()).toEqual({ provider: "local", render: "auto" });
+  // Pinning the bare name changes the binding even though it names the same PATH entry today.
+  const pinned = await f.edit([pin]);
+  expect(pinned).toMatchObject(binding);
+  await f.save(pinned);
+  expect(await savedFetch()).toEqual({ provider: "local", render: "auto", browserCommand: "agent-browser" });
+  await f.save(await f.edit([budget(2)]));
+  expect(await savedFetch()).toEqual({ provider: "local", render: "auto", browserCommand: "agent-browser" });
+  // Removal deletes the key rather than writing a blank or default value.
+  const removed = await f.edit([{ kind: "unset", field: "tools.web.fetch.browserCommand" }]);
+  expect(removed).toMatchObject(binding);
+  await f.save(removed);
+  expect(await savedFetch()).toEqual({ provider: "local", render: "auto" });
+  await expect(lstat(sentinel)).rejects.toMatchObject({ code: "ENOENT" });
+  // A blank authored command is never presented as unset.
+  const blank = await fixture({ tools: { web: { fetch: { provider: "local", browserCommand: "" } } } });
+  expect(parseSettingsV2Snapshot(await blank.service.v2.read("web")).fields.find(({ id }) => id === "tools.web.fetch.browserCommand"))
+    .toMatchObject({ saved: { state: "invalid" } });
+});
+
 it("refuses browser command parent segments and a service PATH over 128 entries, as runtime selection does", async () => {
   const root = trustedTestScratch("settings-browser-spelling-"); roots.push(root);
   const bin = join(root, "bin");
