@@ -8,7 +8,7 @@ import {
   AGENT_ACTIVE_MS, BROWSER_EXTENSION_FEATURES, DEBUGGER_IDLE_MS, DEFAULT_CONSOLE_URL, DISARMED, EXTENSION_BUILD, firstFreeColor, isGroupColor,
   NEUTRAL_OVERLAY, normalizeConsoleUrl, NOTES_LIMITS, restrictedPage, STORAGE_CONSOLE_URL,
   type BrowserGroupColor, type CdpMessage, type ConnectionState, type ContentHello, type ContentPing, type ContentToWorker,
-  type OptionsStatus, type OverlayState, type PanelContext, type PanelNotesRequest, type PanelPick, type PanelRefusal, type PanelTab,
+  type ExtensionFrame, type OptionsStatus, type OverlayState, type PanelContext, type PanelNotesRequest, type PanelPick, type PanelRefusal, type PanelTab,
   type PanelTabGroup, type PanelTarget, type PanelToWorker, type PickState, type PickTarget, type RelayFrame, type ShareErrorCode,
   type WorkerToContent, type WorkerToPanel,
 } from "./shared.js";
@@ -40,8 +40,10 @@ import { TakeoverTracker } from "./takeover.js";
  *   served only after a handshake naming the worker's build from its exact
  *   URL. A command that acts on a page (anything but setup and reads) runs
  *   only after that page's own live content script of this build answered for
- *   it, and every command is checked again right before dispatch (tab still
- *   granted, same page, user not driving). Restraint (the user's input, a
+ *   it. Every command is fixed on arrival to its relay connection, its page
+ *   and the user's latest take-over, and checked again after every wait and
+ *   right before dispatch: nothing is carried over to another page, past a
+ *   take-over or to another connection. Restraint (the user's input, a
  *   take-over, a cancelled pick, ending a mark, dragging a tab out of its
  *   group) works in every state.
  */
@@ -124,7 +126,42 @@ export const NOT_A_WEB_PAGE = "This tab shows no web page that mono-agent for Ch
 /** Told to the agent when the tab loaded another page while its command waited. */
 export const PAGE_CHANGED = "The page in this tab changed while the command waited. Retry it on the new page.";
 const USER_INTERACTING = "The user is interacting with this tab. Retry after they finish.";
+/** Told to the agent when the user took a tab over, and handed it back, while its command waited. */
+export const USER_TOOK_OVER = "The user took over this tab while the command waited. Look at the tab again before you act on it.";
+/** Why a command of a relay connection that has ended does not run (its answer is not sent anywhere). */
+export const RELAY_CHANGED = "mono-agent for Chrome's connection to the console ended while the command waited.";
 const NOT_IN_GROUP = "That tab is no longer in this conversation's group.";
+/**
+ * Commands that act where the user is working, beyond input and navigation:
+ * the relay holds dialogs and file choosers for a tab the user drives, and
+ * DOM edits, focus and scrolling change what they are looking at. None runs
+ * while the user drives the tab.
+ */
+const USER_DRIVE_METHODS = new Set([
+  "Page.handleJavaScriptDialog", "DOM.setFileInputFiles", "DOM.focus", "DOM.scrollIntoViewIfNeeded",
+  "DOM.setAttributeValue", "DOM.setAttributesAsText", "DOM.removeAttribute", "DOM.setNodeValue", "DOM.setNodeName", "DOM.setOuterHTML",
+  "DOM.removeNode", "DOM.moveTo", "DOM.copyTo", "DOM.undo", "DOM.redo",
+  "CSS.setStyleTexts", "CSS.setStyleSheetText", "CSS.setRuleSelector", "CSS.setMediaText", "CSS.addRule",
+]);
+const drivesPage = (method: string, need: CommandNeed): boolean =>
+  need === "navigation" || method.startsWith("Input.") || USER_DRIVE_METHODS.has(method);
+
+/**
+ * What an agent command was accepted under, frozen before anything
+ * asynchronous. It runs only while all of it still holds; nothing is carried
+ * over to another page, a take-over or another relay connection.
+ */
+interface Admission {
+  readonly tab: TabRecord;
+  readonly method: string;
+  readonly need: CommandNeed;
+  /** The relay connection the command came over. */
+  readonly relay: number;
+  /** The page it was meant for (the tab's navigation epoch when it arrived). */
+  epoch: number;
+  /** The user's latest take-over of the tab when it arrived. */
+  readonly user: number;
+}
 
 /**
  * The worker's own generation: `intact` while the folder still holds the
@@ -306,12 +343,18 @@ export class ExtensionHost {
       build: this.build,
       platform: async () => typeof chrome.runtime.getPlatformInfo === "function" ? (await chrome.runtime.getPlatformInfo()).os : undefined,
       features: [...BROWSER_EXTENSION_FEATURES],
-      onFrame: (frame) => void this.ready.then(() => this.onFrame(frame)),
+      onFrame: (frame) => {
+        // The connection a frame came over, fixed on arrival: what it asks for is answered only there.
+        const relay = this.relayGeneration;
+        void this.ready.then(() => this.onFrame(frame, relay));
+      },
       onWelcome: (features) => {
         this.relayShare = features.includes("share");
         void this.ready.then(() => this.onWelcome());
       },
       onLost: () => {
+        // At once: every command of the lost connection fails its next check from here on.
+        this.relayGeneration += 1;
         this.relayShare = false;
         void this.ready.then(() => this.onLost());
       },
@@ -438,31 +481,40 @@ export class ExtensionHost {
 
   /**
    * Positive protection for a command that acts on a page: this worker's
-   * own content script answers, live, from the tab's current main document.
-   * Asked for every such command, never cached, retried while a web page
-   * loads and bounded by {@link HostOptions.protectionWaitMs}. An answer that
-   * a load overtook is discarded. Navigating away from a blank or error page
-   * needs none; anything else there has none and is refused at once.
-   * Resolves with the navigation epoch the answer belongs to.
+   * own content script answers, live, from the page the command was meant
+   * for. Asked for every such command, never cached, retried while that page
+   * loads and bounded by {@link HostOptions.protectionWaitMs}. If the tab
+   * loads another page meanwhile, the command is refused, never carried over,
+   * even when the new page answers. Leaving a blank or error page (no web
+   * page shown or on the way) needs none; anything else there has none and is
+   * refused at once.
    */
-  private async protection(tab: TabRecord, need: "navigation" | "protected"): Promise<number> {
+  private async protection(admission: Admission): Promise<void> {
+    const { tab } = admission;
     const deadline = Date.now() + this.protectionWaitMs;
     for (;;) {
       const current = await chrome.tabs.get(tab.tabId).catch(() => undefined);
-      if (current === undefined || this.tabs.get(tab.tabId) !== tab) throw cdpFailure(NOT_IN_GROUP);
+      if (current === undefined) throw cdpFailure(NOT_IN_GROUP);
+      this.live(admission);
       const epoch = this.navEpochs.get(tab.tabId) ?? 0;
-      if (need === "navigation" && !isWebUrl(current.url)) return epoch;
+      if (admission.need === "navigation" && !isWebUrl(current.url) && !isWebUrl(current.pendingUrl)) {
+        // Nothing of the user's is shown: the navigation is bound to this blank page from now on.
+        admission.epoch = epoch;
+        return;
+      }
+      if (epoch !== admission.epoch) throw cdpFailure(PAGE_CHANGED);
       if (!isWebUrl(current.url) && !isWebUrl(current.pendingUrl)) throw cdpFailure(NOT_A_WEB_PAGE);
       const answer = await this.ping(tab.tabId);
-      if ((this.navEpochs.get(tab.tabId) ?? 0) === epoch) {
-        if (answer === "same") {
-          this.mismatches.delete(tab.tabId);
-          return epoch;
-        }
-        if (answer === "other") {
-          this.mismatches.set(tab.tabId, epoch);
-          throw cdpFailure(TAB_GENERATION);
-        }
+      this.live(admission);
+      // An answer is about the page it came from: a load meanwhile ends the command.
+      if ((this.navEpochs.get(tab.tabId) ?? 0) !== admission.epoch) throw cdpFailure(PAGE_CHANGED);
+      if (answer === "same") {
+        this.mismatches.delete(tab.tabId);
+        return;
+      }
+      if (answer === "other") {
+        this.mismatches.set(tab.tabId, admission.epoch);
+        throw cdpFailure(TAB_GENERATION);
       }
       if (Date.now() >= deadline) throw cdpFailure(UNPROTECTED_PAGE);
       await new Promise((resolve) => setTimeout(resolve, PROTECTION_POLL_MS));
@@ -481,19 +533,35 @@ export class ExtensionHost {
   }
 
   /**
-   * The last check, after every wait and right before Chrome runs the
-   * command: the tab is still this conversation's (not revoked, not given
-   * again), the worker's own build is still on disk, the page is the one
-   * that answered, and the user is not driving it or marking in it.
+   * Checked after every wait: the tab is still this conversation's (not
+   * revoked, not given again), the relay connection the command came over is
+   * still the current one, and, for a command that acts on the page, the
+   * user has not taken the tab over since it arrived (even if they handed it
+   * back since).
    */
-  private dispatchable(tab: TabRecord, method: string, need: CommandNeed, epoch: number | undefined): void {
+  private live(admission: Admission): void {
+    const { tab } = admission;
     if (this.tabs.get(tab.tabId) !== tab) throw cdpFailure(NOT_IN_GROUP);
+    if (admission.relay !== this.relayGeneration || !this.connection.connected) throw cdpFailure(RELAY_CHANGED);
+    if (admission.need !== "bootstrap" && this.takeover.userEpoch(tab.tabId) !== admission.user) {
+      throw cdpFailure(this.takeover.isUserDriving(tab.tabId) ? USER_INTERACTING : USER_TOOK_OVER);
+    }
+  }
+
+  /**
+   * The last check, right before Chrome runs the command: everything
+   * {@link live} checks, the worker's own build is still on disk, the page is
+   * the one the command was meant for, and the user is not driving it or
+   * marking in it.
+   */
+  private dispatchable(admission: Admission): void {
+    const { tab, method, need } = admission;
+    this.live(admission);
     if (this.intact !== true) throw cdpFailure(RELOAD_REQUIRED);
     if (this.knownMismatch(tab.tabId)) throw cdpFailure(TAB_GENERATION);
-    if (epoch !== undefined && (this.navEpochs.get(tab.tabId) ?? 0) !== epoch) throw cdpFailure(PAGE_CHANGED);
-    const input = method.startsWith("Input.");
-    if ((input || need === "navigation") && this.takeover.isUserDriving(tab.tabId)) throw cdpFailure(USER_INTERACTING);
-    if (input && this.inputBlocked(tab.tabId)) throw cdpFailure(USER_INTERACTING);
+    if (need !== "bootstrap" && (this.navEpochs.get(tab.tabId) ?? 0) !== admission.epoch) throw cdpFailure(PAGE_CHANGED);
+    if (drivesPage(method, need) && this.takeover.isUserDriving(tab.tabId)) throw cdpFailure(USER_INTERACTING);
+    if (method.startsWith("Input.") && this.inputBlocked(tab.tabId)) throw cdpFailure(USER_INTERACTING);
   }
 
   // ---- startup and persistence ----------------------------------------------
@@ -577,7 +645,6 @@ export class ExtensionHost {
   }
 
   private onLost(): void {
-    this.relayGeneration += 1;
     for (const settle of [...this.shareWaits.values()]) settle("not_connected");
     for (const record of this.sessions.values()) {
       record.autoAttach = false;
@@ -591,13 +658,13 @@ export class ExtensionHost {
     }
   }
 
-  private onFrame(frame: RelayFrame): void {
+  private onFrame(frame: RelayFrame, relay: number): void {
     switch (frame.type) {
       case "session.open":
-        void this.openSession(frame.session, frame.group.title, frame.group.color ?? null);
+        void this.openSession(frame.session, frame.group.title, frame.group.color ?? null, relay);
         return;
       case "cdp":
-        void this.onCdp(frame.session, frame.message);
+        void this.onCdp(frame.session, frame.message, relay);
         return;
       case "activity":
         this.onActivity(frame.session, frame.targetId, frame.kind, frame.x, frame.y);
@@ -612,10 +679,10 @@ export class ExtensionHost {
         void this.endSession(frame.session);
         return;
       case "focus":
-        void this.onFocus(frame.session, frame.requestId, frame.targetId);
+        void this.onFocus(frame.session, frame.requestId, frame.targetId, relay);
         return;
       case "probe":
-        void this.onProbe(frame.requestId);
+        void this.onProbe(frame.requestId, relay);
         return;
       case "share.ready":
         this.shareWaits.get(frame.requestId)?.(frame.ok ? "ok" : frame.error?.code ?? "open_failed");
@@ -624,7 +691,7 @@ export class ExtensionHost {
     }
   }
 
-  private async openSession(thread: string, title: string, color: BrowserGroupColor | null): Promise<void> {
+  private async openSession(thread: string, title: string, color: BrowserGroupColor | null, relay: number): Promise<void> {
     const existing = this.sessions.get(thread);
     const record: SessionRecord = existing ?? { thread, title, requestedColor: color, color: null, groupId: null, autoAttach: false };
     record.title = title;
@@ -641,7 +708,7 @@ export class ExtensionHost {
       }
     }
     await this.save();
-    if (this.sessions.get(thread) === record) this.connection.send({ type: "session.opened", session: thread });
+    if (this.sessions.get(thread) === record) this.sendOver(relay, { type: "session.opened", session: thread });
   }
 
   /** D2: the conversation was archived or deleted; its group turns grey and keeps its tabs. */
@@ -675,15 +742,21 @@ export class ExtensionHost {
 
   // ---- CDP ------------------------------------------------------------------
 
-  private reply(thread: string, id: number, sessionId: string | undefined, outcome: { result: Record<string, unknown> } | { error: { code: number; message: string } }): void {
-    this.connection.send({ type: "cdp", session: thread, message: { id, ...outcome, ...(sessionId === undefined ? {} : { sessionId }) } });
+  /** Send an answer only over the connection whose frame asked for it; a later connection never hears it. */
+  private sendOver(relay: number, frame: ExtensionFrame): void {
+    if (relay === this.relayGeneration) this.connection.send(frame);
   }
 
-  private async onCdp(thread: string, message: CdpMessage): Promise<void> {
-    if (message.id === undefined || message.method === undefined) return;
+  private reply(relay: number, thread: string, id: number, sessionId: string | undefined, outcome: { result: Record<string, unknown> } | { error: { code: number; message: string } }): void {
+    this.sendOver(relay, { type: "cdp", session: thread, message: { id, ...outcome, ...(sessionId === undefined ? {} : { sessionId }) } });
+  }
+
+  private async onCdp(thread: string, message: CdpMessage, relay: number): Promise<void> {
+    // A command of a connection that has ended is not started at all.
+    if (message.id === undefined || message.method === undefined || relay !== this.relayGeneration) return;
     const { id, method, sessionId } = message;
     const params = message.params ?? {};
-    const fail = (text: string): void => this.reply(thread, id, sessionId, { error: { code: CDP_ERROR, message: text } });
+    const fail = (text: string): void => this.reply(relay, thread, id, sessionId, { error: { code: CDP_ERROR, message: text } });
     const record = this.sessions.get(thread);
     if (record === undefined) {
       fail("mono-agent for Chrome has no tab group for this conversation; reconnect.");
@@ -696,7 +769,7 @@ export class ExtensionHost {
           fail(RELOAD_REQUIRED);
           return;
         }
-        this.reply(thread, id, undefined, { result: await this.browserCommand(record, method, params) });
+        this.reply(relay, thread, id, undefined, { result: await this.browserCommand(record, method, params, relay) });
         return;
       }
       const tab = this.tabBySession(thread, sessionId);
@@ -706,7 +779,7 @@ export class ExtensionHost {
       }
       const child = sessionId === tab.session ? undefined : sessionId;
       if (child === undefined && method === "Target.getTargetInfo") {
-        this.reply(thread, id, sessionId, { result: { targetInfo: await this.targetInfo(tab) } });
+        this.reply(relay, thread, id, sessionId, { result: { targetInfo: await this.targetInfo(tab) } });
         return;
       }
       if (method === "Page.captureScreenshot") {
@@ -718,22 +791,24 @@ export class ExtensionHost {
           fail("That tab is no longer in this conversation's group.");
           return;
         }
-        const result = await this.tabCommand(tab, child, method, params);
+        const result = await this.tabCommand(tab, child, method, params, relay);
         if (!await this.inOwnGroup(tab)) {
           fail("That tab is no longer in this conversation's group.");
           return;
         }
-        this.reply(thread, id, sessionId, { result });
+        this.reply(relay, thread, id, sessionId, { result });
         return;
       }
-      this.reply(thread, id, sessionId, { result: await this.tabCommand(tab, child, method, params) });
+      this.reply(relay, thread, id, sessionId, { result: await this.tabCommand(tab, child, method, params, relay) });
     } catch (error) {
       const cdp = cdpError(error);
-      this.reply(thread, id, sessionId, { error: cdp });
+      this.reply(relay, thread, id, sessionId, { error: cdp });
     }
   }
 
-  private async browserCommand(record: SessionRecord, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async browserCommand(record: SessionRecord, method: string, params: Record<string, unknown>, relay: number): Promise<Record<string, unknown>> {
+    // Nothing is opened, closed or shown for a connection that ended while the worker checked its files.
+    if (relay !== this.relayGeneration) throw cdpFailure(RELAY_CHANGED);
     switch (method) {
       case "Target.setAutoAttach": {
         record.autoAttach = params.autoAttach === true;
@@ -744,7 +819,7 @@ export class ExtensionHost {
       }
       case "Target.createTarget": {
         if (typeof params.url !== "string") throw cdpFailure("Target.createTarget needs a url.");
-        const tab = await this.createTab(record, params.url, params.background === true);
+        const tab = await this.createTab(record, params.url, params.background === true, relay);
         await this.announce(tab);
         return { targetId: tab.targetId };
       }
@@ -765,8 +840,14 @@ export class ExtensionHost {
     }
   }
 
-  private async tabCommand(tab: TabRecord, child: string | undefined, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async tabCommand(tab: TabRecord, child: string | undefined, method: string, params: Record<string, unknown>, relay: number): Promise<Record<string, unknown>> {
     const input = method.startsWith("Input.");
+    const need = commandNeed(method, params);
+    // Frozen now, before any wait: the page, the take-overs and the connection this command is for.
+    const admission: Admission = {
+      tab, method, need, relay, epoch: this.navEpochs.get(tab.tabId) ?? 0, user: this.takeover.userEpoch(tab.tabId),
+    };
+    this.live(admission);
     if (input && this.inputBlocked(tab.tabId)) throw cdpFailure(USER_INTERACTING);
     tab.inFlight += 1;
     tab.lastCommand = this.now();
@@ -775,15 +856,16 @@ export class ExtensionHost {
     if (input) this.reserveInput(tab.tabId, 1);
     let dispatched = false;
     try {
-      const need = commandNeed(method, params);
       // Nothing is driven by a worker whose own generation left the folder.
       if (!await this.capable()) throw cdpFailure(RELOAD_REQUIRED);
+      this.live(admission);
       if (need === "bootstrap" && this.knownMismatch(tab.tabId)) throw cdpFailure(TAB_GENERATION);
       // A command that acts on a page needs that page's live protection, asked now.
-      const epoch = need === "bootstrap" ? undefined : await this.protection(tab, need);
-      await this.ensureAttached(tab);
+      if (need !== "bootstrap") await this.protection(admission);
+      await this.ensureAttached(tab, relay);
+      this.live(admission);
       if (need !== "bootstrap" && !await this.inOwnGroup(tab)) throw cdpFailure(NOT_IN_GROUP);
-      this.dispatchable(tab, method, need, epoch);
+      this.dispatchable(admission);
       if (input) {
         this.takeover.agentInputStarted(tab.tabId);
         dispatched = true;
@@ -805,14 +887,21 @@ export class ExtensionHost {
     }
   }
 
-  private async ensureAttached(tab: TabRecord): Promise<void> {
+  private async ensureAttached(tab: TabRecord, relay: number): Promise<void> {
     // While a re-attach is still replaying, later commands wait for it, so the
     // agent's own commands (a viewport clear, say) are never sent between replayed ones.
     if (tab.attached && tab.attaching === undefined) return;
     tab.attaching ??= (async () => {
       const current = await chrome.tabs.get(tab.tabId);
       if (NON_DEBUGGABLE.test(current.url ?? "")) throw cdpFailure(`Chrome does not allow debugging ${current.url ?? "this page"}.`);
+      if (relay !== this.relayGeneration) throw cdpFailure(RELAY_CHANGED);
       await chrome.debugger.attach({ tabId: tab.tabId }, DEBUGGER_PROTOCOL);
+      // The connection ended or the tab left the conversation while Chrome attached:
+      // let go at once and replay nothing for it.
+      if (relay !== this.relayGeneration || this.tabs.get(tab.tabId) !== tab) {
+        await chrome.debugger.detach({ tabId: tab.tabId }).catch(() => undefined);
+        throw cdpFailure(relay !== this.relayGeneration ? RELAY_CHANGED : NOT_IN_GROUP);
+      }
       tab.attached = true;
       // A re-attached tab: restore what the agent enabled before the detach.
       for (const [method, params] of tab.sticky) {
@@ -962,10 +1051,11 @@ export class ExtensionHost {
     this.scheduleTarget();
   }
 
-  private async createTab(record: SessionRecord, url: string, background: boolean): Promise<TabRecord> {
+  private async createTab(record: SessionRecord, url: string, background: boolean, relay: number): Promise<TabRecord> {
     const group = record.groupId === null ? undefined : await chrome.tabGroups.get(record.groupId).catch(() => undefined);
     if (group === undefined) record.groupId = null;
     const windowId = group?.windowId ?? (await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => undefined))?.id;
+    if (relay !== this.relayGeneration) throw cdpFailure(RELAY_CHANGED);
     const created = await chrome.tabs.create({ url, active: !background, ...(windowId === undefined ? {} : { windowId }) });
     if (created.id === undefined) throw cdpFailure("Chrome did not open a tab.");
     this.creating.add(created.id);
@@ -1106,9 +1196,9 @@ export class ExtensionHost {
    * in this conversation's group now; the answer reports what Chrome says
    * afterwards rather than assuming the tab came to the front.
    */
-  private async onFocus(thread: string, requestId: string, targetId: string): Promise<void> {
+  private async onFocus(thread: string, requestId: string, targetId: string, relay: number): Promise<void> {
     const answer = (result: { ok: boolean; active?: boolean; windowFocused?: boolean; error?: { code: string } }): void => {
-      this.connection.send({ type: "focus.result", session: thread, requestId, ...result });
+      this.sendOver(relay, { type: "focus.result", session: thread, requestId, ...result });
     };
     const record = this.sessions.get(thread);
     const tab = this.tabByTarget(thread, targetId);
@@ -1118,6 +1208,8 @@ export class ExtensionHost {
       answer({ ok: false, error: { code: "tab_not_found" } });
       return;
     }
+    // Asked over a connection that has ended: nobody is waiting to see the tab.
+    if (relay !== this.relayGeneration) return;
     try {
       await this.reveal(tab.tabId);
       const current = await chrome.tabs.get(tab.tabId);
@@ -1134,14 +1226,14 @@ export class ExtensionHost {
    * When Chrome's API fails, the answer says it does not know (`null`,
    * `unknown`) rather than reporting permissions or site access as missing.
    */
-  private async onProbe(requestId: string): Promise<void> {
+  private async onProbe(requestId: string, relay: number): Promise<void> {
     const granted = await chrome.permissions.getAll().then((value) => value, () => undefined);
     const all = await chrome.permissions.contains({ origins: ["<all_urls>"] }).then((value) => value, () => undefined);
     const permissions = granted === undefined ? null
       : (granted.permissions ?? []).filter((item) => /^[A-Za-z][A-Za-z0-9._-]{0,63}$/u.test(item)).slice(0, 32);
     const hostAccess = all === true ? "all" : all === undefined || granted === undefined ? "unknown"
       : (granted.origins ?? []).length > 0 ? "some" : "none";
-    this.connection.send({ type: "probe.result", requestId, permissions, hostAccess });
+    this.sendOver(relay, { type: "probe.result", requestId, permissions, hostAccess });
   }
 
   // ---- overlay, take-over, handoff -------------------------------------------

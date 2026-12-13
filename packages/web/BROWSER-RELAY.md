@@ -367,6 +367,12 @@ builds silently (`extension/src/generation.ts`):
   removed removes everything of its own at its next event, or within 2 s
   while its overlay shows. It never removes page nodes it did not create. A
   page's notes channel must name the worker's build.
+- **Each command is fixed to what it was sent for.** When an agent command
+  for a tab arrives, the worker notes the relay connection it came over, the
+  page the tab shows (its navigation epoch) and the user's latest take-over
+  of the tab. The command runs only while all three still hold. Nothing is
+  carried over to another page, past a take-over or to another connection:
+  the agent sends a new command for what it sees now.
 - **Page protection per command.** Setup and reads need no protection from
   the page: domain enables, lifecycle and auto-attach, the emulation and
   network setup agents send to every tab, an empty-source world script, and
@@ -375,20 +381,34 @@ builds silently (`extension/src/generation.ts`):
   navigating a web page: the worker asks the content script in the tab's
   current main document (`worker.ping`, frame 0) right before each such
   command.
-  - It runs only on a live answer from this build. An answer for a page that
-    loaded meanwhile is discarded and asked again.
-  - Silence is never remembered. The worker retries while a page loads and
-    refuses after 10 s.
-  - A blank or error page may be navigated without protection, but nothing
-    else runs there.
+  - It runs only on a live answer from this build, for the page the command
+    was sent for. If the tab loads another page first, the command is
+    refused, even when the new page answers.
+  - Silence is never remembered. The worker retries while that page loads
+    and refuses after 10 s.
+  - A page without an http(s) address, shown or on the way (a new blank
+    tab), may be navigated without protection, but nothing else runs there.
+    Such a navigation is then bound to that blank page: if a web page
+    replaces it first, it is refused.
+  - A dialog blocks its page's script, so the worker never answers a dialog;
+    the user does.
   - A page of another build is not driven at all, not even setup.
-- **Checked again at dispatch.** After every wait, right before Chrome runs
-  the command:
+- **Checked again after every wait.** After every wait, and right before
+  Chrome runs the command:
   - the tab is still the conversation's, not revoked or granted again;
+  - the relay connection the command came over is still the current one;
+  - for a command that acts on the page, the user has not taken the tab over
+    since it arrived, even if they handed it back since;
   - the worker's own build is still on disk;
-  - the page is still the one that answered;
-  - for input and navigation, the user is not driving it (a take-over during
-    the wait counts).
+  - the page is still the one the command was sent for;
+  - for input, navigation, dialogs, file choosers and DOM or CSS edits,
+    focus and scrolling, the user is not driving it. Reads and page script
+    still run while the user drives, as the relay allows.
+
+  A debugger that attached for a connection that ended meanwhile is detached
+  at once, and nothing is replayed into it. An answer is sent only over the
+  connection that asked for it: a console that reconnects never hears what
+  the earlier connection asked for.
 
   Agent input reserves the tab against design-note marks from the moment it
   is accepted, but the window in which the page's trusted input counts as

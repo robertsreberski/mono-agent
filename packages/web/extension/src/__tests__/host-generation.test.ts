@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ExtensionHost as ExtensionHostType } from "../host.js";
-import { NOT_A_WEB_PAGE, PAGE_CHANGED, RELOAD_REQUIRED, TAB_GENERATION, UNPROTECTED_PAGE } from "../host.js";
+import { NOT_A_WEB_PAGE, PAGE_CHANGED, RELOAD_REQUIRED, TAB_GENERATION, UNPROTECTED_PAGE, USER_TOOK_OVER } from "../host.js";
 import { DISARMED, NEUTRAL_OVERLAY } from "../shared.js";
 import { createChromeFake, EXTENSION_ROOT, FakeSocket, TEST_BUILD, type FakePort } from "./chrome-fake.js";
 
@@ -351,26 +351,60 @@ describe("positive protection for commands that act on a page", () => {
     expect(evaluated()).toHaveLength(1);
   });
 
-  it("discards an answer a load overtook and asks the new page", async () => {
+  it("refuses a command whose tab loaded another page while it waited, even when the new page answers, and drives the new page only on a new command", async () => {
     await boot();
     const { tabId, session } = await agentTab();
     const pings: string[] = [];
     fake.content.set(tabId, () => {
       pings.push(fake.tabs.get(tabId)!.url);
-      // The first answer comes from the old page while the tab loads another; the new page has no script yet.
-      if (pings.length === 1) {
-        fake.navigate(tabId, `${SITE}?next`);
-        fake.content.set(tabId, () => { pings.push(fake.tabs.get(tabId)!.url); return null; });
-      }
+      // The tab loads another page while the first page answers; the new page is protected too.
+      if (pings.length === 1) fake.navigate(tabId, `${SITE}?next`);
       return { build: TEST_BUILD, active: true };
     });
-    expect((await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, session))?.error?.message).toBe(UNPROTECTED_PAGE);
-    expect(pings.length).toBeGreaterThan(1);
-    expect(pings.slice(1).every((url) => url === `${SITE}?next`)).toBe(true);
-    // A late hello of the new page authorizes nothing by itself either.
-    await host.onContentMessage({ type: "content.hello", build: TEST_BUILD }, sender(tabId));
-    expect((await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, session))?.error?.message).toBe(UNPROTECTED_PAGE);
+    expect((await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, session))?.error?.message).toBe(PAGE_CHANGED);
+    // The press meant for the first page was neither sent nor asked about again on the next one.
+    expect(pings).toEqual([SITE]);
     expect(evaluated()).toEqual([]);
+    // A command sent for the new page drives it.
+    expect((await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, session))?.error).toBeUndefined();
+    expect(pings).toEqual([SITE, `${SITE}?next`]);
+    expect(evaluated()).toHaveLength(1);
+  });
+
+  it("refuses a command whose tab started loading another page before its first question, and a late hello authorizes nothing", async () => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    const get = fake.chrome.tabs.get;
+    vi.spyOn(fake.chrome.tabs, "get").mockImplementationOnce(async (id: number) => {
+      fake.navigate(tabId, `${SITE}?next`);
+      return await get(id);
+    });
+    expect((await cdp("Runtime.evaluate", { expression: "document.title" }, session))?.error?.message).toBe(PAGE_CHANGED);
+    fake.content.set(tabId, null);
+    await host.onContentMessage({ type: "content.hello", build: TEST_BUILD }, sender(tabId));
+    expect((await cdp("Runtime.evaluate", { expression: "document.title" }, session))?.error?.message).toBe(UNPROTECTED_PAGE);
+    expect(evaluated()).toEqual([]);
+  });
+
+  it("binds a navigation from a blank page to the blank page it finds, but never to a web page that replaced it", async () => {
+    await boot();
+    const { tabId, session } = await agentTab("about:blank");
+    const get = fake.chrome.tabs.get;
+    // The new tab's own late events (another blank document) do not refuse the agent's first navigation.
+    vi.spyOn(fake.chrome.tabs, "get").mockImplementationOnce(async (id: number) => {
+      fake.navigate(tabId, "about:blank");
+      return await get(id);
+    });
+    expect((await cdp("Page.navigate", { url: SITE }, session))?.error).toBeUndefined();
+    expect(fake.calls.filter((call) => call.method === "Page.navigate")).toHaveLength(1);
+    // The user opened a web page in the blank tab meanwhile: the navigation meant for the blank page does not replace it.
+    fake.navigate(tabId, "about:blank");
+    vi.spyOn(fake.chrome.tabs, "get").mockImplementationOnce(async (id: number) => {
+      fake.navigate(tabId, "https://bank.example/");
+      return await get(id);
+    });
+    expect((await cdp("Page.navigate", { url: SITE }, session))?.error?.message).toBe(PAGE_CHANGED);
+    expect(fake.calls.filter((call) => call.method === "Page.navigate")).toHaveLength(1);
   });
 
   it("navigates a blank tab without protection, but never runs page script, input or dialogs there", async () => {
@@ -464,6 +498,79 @@ describe("the user's own input while an agent command waits", () => {
     expect(fake.calls.some((call) => call.method === "Page.reload")).toBe(false);
   });
 
+  /** Send a command and let it reach its held question to the page. */
+  async function held(method: string, params: Record<string, unknown>, session: string): Promise<number> {
+    const id = nextId++;
+    socket.receive({ type: "cdp", session: THREAD, message: { id, method, params, sessionId: session } });
+    await settle();
+    return id;
+  }
+  const takeOver = (tabId: number, active: boolean) => host.onContentMessage({ type: "content.takeover", active, build: TEST_BUILD }, sender(tabId));
+  const sent = (method: string) => fake.calls.filter((call) => call.method === method);
+
+  it.each([
+    ["Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1, button: "left", clickCount: 1 }],
+    ["Input.insertText", { text: "fictional" }],
+    ["DOM.setFileInputFiles", { files: ["/fixtures/example.txt"], nodeId: 1 }],
+    ["Page.handleJavaScriptDialog", { accept: true }],
+    ["Page.navigate", { url: `${SITE}?elsewhere` }],
+    ["DOM.setAttributeValue", { nodeId: 1, name: "value", value: "fictional" }],
+    ["Runtime.evaluate", { expression: "document.forms[0].submit()" }],
+  ] as const)("refuses %s accepted before a take-over the user already handed back, and runs it when sent again", async (method, params) => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    const release = holdAnswer(tabId);
+    const id = await held(method, params, session);
+    await takeOver(tabId, true);
+    await takeOver(tabId, false);
+    release();
+    expect((await answer(id))?.error?.message).toBe(USER_TOOK_OVER);
+    expect(sent(method)).toEqual([]);
+    // Decided again after the hand-back, it runs.
+    fake.content.delete(tabId);
+    expect((await cdp(method, params, session))?.error).toBeUndefined();
+    expect(sent(method)).toHaveLength(1);
+  });
+
+  it.each([
+    ["DOM.setFileInputFiles", { files: ["/fixtures/example.txt"], nodeId: 1 }],
+    ["Page.handleJavaScriptDialog", { accept: false }],
+    ["Input.dispatchKeyEvent", { type: "keyDown", key: "Enter" }],
+  ] as const)("refuses %s while the user drives the tab, whether they took over before or after it arrived", async (method, params) => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    const release = holdAnswer(tabId);
+    const id = await held(method, params, session);
+    await takeOver(tabId, true);
+    release();
+    expect((await answer(id))?.error?.message).toContain("The user is interacting with this tab");
+    fake.content.delete(tabId);
+    expect((await cdp(method, params, session))?.error?.message).toContain("The user is interacting with this tab");
+    expect(sent(method)).toEqual([]);
+  });
+
+  it("still reads a page the user drives, as the relay allows, but changes nothing in it", async () => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    await takeOver(tabId, true);
+    for (const [method, params] of [["Runtime.evaluate", { expression: "document.title" }], ["DOM.getDocument", {}], ["Page.captureScreenshot", {}]] as const) {
+      expect((await cdp(method, params, session))?.error, method).toBeUndefined();
+    }
+    for (const [method, params] of [["DOM.setAttributeValue", { nodeId: 1, name: "value", value: "x" }], ["DOM.focus", { nodeId: 1 }], ["DOM.scrollIntoViewIfNeeded", { nodeId: 1 }]] as const) {
+      expect((await cdp(method, params, session))?.error?.message, method).toContain("The user is interacting with this tab");
+      expect(sent(method)).toEqual([]);
+    }
+  });
+
+  it("never answers a dialog that blocks the page: its script cannot answer, so the user does", async () => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    // While alert() or confirm() blocks the page, its content script cannot answer either.
+    fake.content.set(tabId, () => new Promise(() => undefined));
+    expect((await cdp("Page.handleJavaScriptDialog", { accept: true }, session))?.error?.message).toBe(UNPROTECTED_PAGE);
+    expect(sent("Page.handleJavaScriptDialog")).toEqual([]);
+  });
+
   it.each([
     ["dragged out of its group", async (tabId: number) => { fake.drag(tabId, -1); }],
     ["dragged out and back again", async (tabId: number) => {
@@ -490,6 +597,152 @@ describe("the user's own input while an agent command waits", () => {
     const error = (await answer(id))?.error?.message;
     expect([`No tab found for sessionId: ${session}`, "That tab is no longer in this conversation's group."]).toContain(error);
     expect(inputs()).toEqual([]);
+  });
+});
+
+describe("a relay connection that ends while a command waits", () => {
+  function holdAnswer(tabId: number): () => void {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    fake.content.set(tabId, async () => { await held; return { build: TEST_BUILD, active: true }; });
+    return release;
+  }
+  const inputs = () => fake.calls.filter((call) => call.method.startsWith("Input."));
+  /** The console comes back: a new connection, welcomed. */
+  async function reconnect(): Promise<FakeSocket> {
+    await host.connection.ensure();
+    const next = FakeSocket.last;
+    next.open();
+    next.receive({ type: "welcome", protocol: 1, heartbeatMs: 20_000, features: ["share"] });
+    await settle();
+    return next;
+  }
+  const answers = (target: FakeSocket, id: number) => target.cdp().filter((message) => message.id === id);
+
+  it.each([
+    ["while it is away", false],
+    ["after it came back", true],
+  ])("neither attaches, runs nor answers a command of the old connection %s, and runs the new connection's commands", async (_label, back) => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    const first = socket;
+    const release = holdAnswer(tabId);
+    const id = nextId++;
+    first.receive({ type: "cdp", session: THREAD, message: { id, method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 1, y: 1 }, sessionId: session }  });
+    await settle();
+    first.serverClose(1006);
+    await settle();
+    expect(host.connection.connected).toBe(false);
+    const next = back ? await reconnect() : undefined;
+    release();
+    await settle(30);
+    expect(inputs()).toEqual([]);
+    expect(fake.attached.has(tabId)).toBe(false);
+    expect(answers(first, id)).toEqual([]);
+    if (next === undefined) return;
+    expect(answers(next, id)).toEqual([]);
+    // The new connection's own command runs and is answered there.
+    fake.content.delete(tabId);
+    socket = next;
+    expect((await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, session))?.error).toBeUndefined();
+    expect(inputs()).toHaveLength(1);
+  });
+
+  it("lets go of a debugger that attached for a connection that ended meanwhile, and replays nothing", async () => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    await cdp("Emulation.setDeviceMetricsOverride", { width: 800, height: 600, deviceScaleFactor: 1, mobile: false }, session);
+    fake.attached.delete(tabId);
+    fake.events.debuggerDetach.emit({ tabId }, "canceled_by_user");
+    await settle();
+    const before = fake.calls.length;
+    const attach = fake.chrome.debugger.attach;
+    vi.spyOn(fake.chrome.debugger, "attach").mockImplementationOnce(async (target) => {
+      socket.serverClose(1006);
+      await attach(target);
+    });
+    const id = nextId++;
+    socket.receive({ type: "cdp", session: THREAD, message: { id, method: "Page.enable", params: {}, sessionId: session } });
+    await settle(30);
+    expect(fake.attached.has(tabId)).toBe(false);
+    expect(fake.calls.slice(before)).toEqual([]);
+    expect(answers(socket, id)).toEqual([]);
+  });
+
+  it("does not answer a later connection with what an earlier one asked for", async () => {
+    await boot();
+    const { session } = await agentTab();
+    await cdp("Page.enable", {}, session);
+    let finish!: (value: unknown) => void;
+    fake.onCommand((call) => call.method === "Page.getLayoutMetrics" ? new Promise((resolve) => { finish = resolve; }) : {});
+    const first = socket;
+    const id = nextId++;
+    first.receive({ type: "cdp", session: THREAD, message: { id, method: "Page.getLayoutMetrics", params: {}, sessionId: session } });
+    await settle();
+    first.serverClose(1006);
+    await settle();
+    const next = await reconnect();
+    // The relay that came back may reuse the same id for its own command.
+    finish({ cssLayoutViewport: { clientWidth: 1, clientHeight: 1 } });
+    await settle();
+    expect(answers(first, id)).toEqual([]);
+    expect(answers(next, id)).toEqual([]);
+  });
+
+  it("tells a later connection neither that an earlier one's conversation opened nor what Chrome granted", async () => {
+    await boot();
+    const first = socket;
+    let granted!: () => void;
+    const getAll = fake.chrome.permissions.getAll;
+    vi.spyOn(fake.chrome.permissions, "getAll").mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { granted = resolve; });
+      return await getAll();
+    });
+    let saved!: () => void;
+    const set = fake.chrome.storage.local.set;
+    vi.spyOn(fake.chrome.storage.local, "set").mockImplementationOnce(async (items) => {
+      await new Promise<void>((resolve) => { saved = resolve; });
+      await set(items);
+    });
+    first.receive({ type: "probe", requestId: "probe-1" });
+    first.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example generation" } });
+    await settle();
+    first.serverClose(1006);
+    await settle();
+    const next = await reconnect();
+    granted();
+    saved();
+    await settle(20);
+    for (const target of [first, next]) {
+      expect(target.frames("probe.result")).toEqual([]);
+      expect(target.frames("session.opened")).toEqual([]);
+    }
+    // Asked again over the new connection, both are answered there.
+    next.receive({ type: "probe", requestId: "probe-2" });
+    next.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example generation" } });
+    await settle(20);
+    expect(next.frames("probe.result")).toMatchObject([{ requestId: "probe-2" }]);
+    expect(next.frames("session.opened")).toEqual([{ type: "session.opened", session: THREAD }]);
+  });
+
+  it("opens no tab for a connection that ended while the worker checked its files", async () => {
+    await boot();
+    socket.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example generation" } });
+    await settle();
+    let readBack!: () => void;
+    fake.worker.read = async (url) => { await new Promise<void>((resolve) => { readBack = resolve; }); return fake.folder.get(url); };
+    later();
+    const first = socket;
+    const id = nextId++;
+    const tabs = fake.tabs.size;
+    first.receive({ type: "cdp", session: THREAD, message: { id, method: "Target.createTarget", params: { url: SITE } } });
+    await settle();
+    first.serverClose(1006);
+    await settle();
+    readBack();
+    await settle(20);
+    expect(fake.tabs.size).toBe(tabs);
+    expect(answers(first, id)).toEqual([]);
   });
 });
 
