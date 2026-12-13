@@ -1,0 +1,355 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ExtensionHost as ExtensionHostType } from "../host.js";
+import { RELOAD_REQUIRED, TAB_GENERATION } from "../host.js";
+import { DISARMED, NEUTRAL_OVERLAY } from "../shared.js";
+import { createChromeFake, EXTENSION_ROOT, FakeSocket, TEST_BUILD, type FakePort } from "./chrome-fake.js";
+
+/**
+ * The worker across builds: its own directory from its own script URL and
+ * compiled build, the panel handshake, pages of another build, and its own
+ * build leaving the folder (a dist rebuilt in place, a removed or replaced
+ * `b/<build>/`). Every fixture is fictional.
+ */
+type Fake = ReturnType<typeof createChromeFake>;
+
+const THREAD = "thread-generation";
+const OTHER = "0123456789abcdef".repeat(4);
+const VERSIONED = `b/${TEST_BUILD}/`;
+const SITE = "https://shop.example/cart";
+const record = (build: string) => JSON.stringify({ schema: 1, algorithm: "fixture", build, stamps: {} });
+const settle = async (rounds = 12): Promise<void> => {
+  for (let round = 0; round < rounds; round += 1) await new Promise((resolve) => setTimeout(resolve, 2));
+};
+
+let fake: Fake;
+let host: ExtensionHostType;
+let socket: FakeSocket;
+let nextId = 1;
+
+async function boot(prepare?: (fake: Fake) => void): Promise<void> {
+  FakeSocket.instances.length = 0;
+  fake = createChromeFake();
+  prepare?.(fake);
+  vi.stubGlobal("chrome", fake.chrome);
+  const { ExtensionHost } = await import("../host.js");
+  const { registerListeners } = await import("../listeners.js");
+  host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never, ...fake.workerOptions() });
+  registerListeners(host);
+  await host.ready;
+  await settle();
+  socket = FakeSocket.last;
+  socket.open();
+  socket.receive({ type: "welcome", protocol: 1, heartbeatMs: 20_000, features: ["share"] });
+  await settle();
+}
+
+/** A layout where the worker runs from `b/<build>/` and the folder holds that build. */
+function versioned(fake: Fake): void {
+  fake.worker.scriptUrl = `${EXTENSION_ROOT}${VERSIONED}background.js`;
+  fake.folder.clear();
+  fake.folder.set(`${EXTENSION_ROOT}${VERSIONED}build.json`, record(TEST_BUILD));
+}
+
+async function cdp(method: string, params: Record<string, unknown> = {}, sessionId?: string) {
+  const id = nextId++;
+  socket.receive({ type: "cdp", session: THREAD, message: { id, method, params, ...(sessionId === undefined ? {} : { sessionId }) } });
+  await settle(12);
+  return socket.cdp().find((message) => message.id === id);
+}
+
+/** An agent's tab in the conversation's group, with its debugger session. */
+async function agentTab(url = SITE): Promise<{ tabId: number; session: string; targetId: string }> {
+  socket.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example generation" } });
+  await settle();
+  await cdp("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+  const created = await cdp("Target.createTarget", { url });
+  const tabId = [...fake.tabs.values()].find((tab) => tab.url === url)!.id;
+  return { tabId, session: `tab-${String(tabId)}`, targetId: String(created?.result?.targetId) };
+}
+
+async function panel(windowId = 1, url?: string, hello: Record<string, unknown> = {}): Promise<FakePort> {
+  const port = fake.connectPanel(url === undefined ? {} : { url });
+  fake.hello(port, windowId, hello);
+  await settle();
+  return port;
+}
+
+const sender = (tabId: number, extra: Record<string, unknown> = {}) =>
+  ({ id: "fake-extension-id", tab: { id: tabId, windowId: 1 }, frameId: 0, documentId: `doc-${String(tabId)}`, ...extra }) as unknown as chrome.runtime.MessageSender;
+
+/** Let the worker's cached check of its own folder lapse. */
+function later(): void {
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + 6_000);
+}
+
+beforeEach(() => { nextId = 1; });
+afterEach(async () => {
+  host?.connection.stop();
+  await settle(10);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.resetModules();
+});
+
+describe("the panel handshake", () => {
+  it("answers a panel of its own build from its exact URL with the nonce first, then everything else", async () => {
+    await boot();
+    const port = await panel();
+    expect(port.received[0]).toEqual({ type: "worker.welcome", nonce: "nonce-0001", build: TEST_BUILD });
+    expect(port.received[1]).toMatchObject({ type: "worker.connection" });
+    expect(host.pickState(1).armed).toBe(true);
+  });
+
+  it.each([
+    ["another build", { build: OTHER }, "panel_mismatch", "nonce-0001"],
+    ["a panel without a build (older than the handshake)", { build: undefined, nonce: undefined }, "panel_mismatch", null],
+    ["a malformed nonce", { nonce: "short" }, "panel_mismatch", null],
+  ])("refuses %s, tells it why and serves it nothing", async (_label, hello, reason, nonce) => {
+    await boot();
+    const port = await panel(1, undefined, hello);
+    expect(port.received).toEqual([{ type: "worker.refused", nonce, reason, build: TEST_BUILD }]);
+    expect(host.pickState(1)).toEqual(DISARMED);
+    const tabId = await fake.userOpens(SITE);
+    fake.activate(tabId);
+    port.send({ type: "panel.context", context: { consoleOrigin: "http://localhost:5050", consoleGeneration: 1, sourceId: "agent", threadId: THREAD, title: "Example", shareable: true } });
+    port.send({ type: "panel.pick-toggle", on: true });
+    port.send({ type: "panel.share", requestId: "share-1", tabId, epoch: 0, context: { consoleOrigin: "http://localhost:5050", consoleGeneration: 1, sourceId: "agent", threadId: THREAD, title: "Example", shareable: true } });
+    port.send({ type: "panel.notes", requestId: "notes-1", op: "start", tabId, epoch: 0, activation: 0, context: {} });
+    // A second hello on the same connection does not count either.
+    fake.hello(port, 1);
+    await settle(20);
+    expect(port.received).toHaveLength(1);
+    expect(socket.frames("share.prepare")).toEqual([]);
+    expect(host.pickState(1)).toEqual(DISARMED);
+  });
+
+  it("refuses its own build at another panel URL, and ignores pages that are not panel pages at all", async () => {
+    await boot();
+    const elsewhere = await panel(1, `${EXTENSION_ROOT}${VERSIONED}sidepanel.html`);
+    expect(elsewhere.received).toEqual([{ type: "worker.refused", nonce: "nonce-0001", reason: "panel_location", build: TEST_BUILD }]);
+    for (const url of [`${EXTENSION_ROOT}options.html`, `${EXTENSION_ROOT}sidepanel.html?build=${TEST_BUILD}`, "https://shop.example/sidepanel.html"]) {
+      const stranger = await panel(1, url);
+      expect(stranger.received, url).toEqual([]);
+    }
+    expect(host.pickState(1)).toEqual(DISARMED);
+  });
+});
+
+describe("a versioned build directory", () => {
+  it("binds only its own directory's panel and injects only its own content script", async () => {
+    await boot(versioned);
+    const flat = await panel(1);
+    expect(flat.received).toEqual([{ type: "worker.refused", nonce: "nonce-0001", reason: "panel_location", build: TEST_BUILD }]);
+    const own = await panel(1, `${EXTENSION_ROOT}${VERSIONED}sidepanel.html`);
+    expect(own.received[0]).toEqual({ type: "worker.welcome", nonce: "nonce-0002", build: TEST_BUILD });
+
+    // ↻ re-injects into the tabs that were open before, from this build's directory.
+    const before = await fake.userOpens(SITE);
+    fake.events.installed.emit();
+    await settle();
+    expect(fake.executed).toContainEqual({ tabId: before, files: [`${VERSIONED}content.js`] });
+
+    // A page without a content script gets this build's before its overlay.
+    const { tabId } = await agentTab("https://shop.example/checkout");
+    vi.spyOn(fake.chrome.tabs, "sendMessage").mockRejectedValueOnce(new Error("Could not establish connection. Receiving end does not exist."));
+    socket.receive({ type: "activity", session: THREAD, targetId: `target-${String(tabId)}`, kind: "input", method: "Input.dispatchMouseEvent", x: 4, y: 4 });
+    await settle();
+    expect(fake.executed.at(-1)).toEqual({ tabId, files: [`${VERSIONED}content.js`] });
+    expect(fake.executed.flatMap((item) => item.files).every((file) => file === `${VERSIONED}content.js`)).toBe(true);
+  });
+
+  it.each([
+    ["another build's directory", `${EXTENSION_ROOT}b/${OTHER}/background.js`],
+    ["a query", `${EXTENSION_ROOT}background.js?x=1`],
+    ["another extension", "chrome-extension://another-extension-id/background.js"],
+  ])("does nothing from %s", async (_label, scriptUrl) => {
+    await boot((fake) => { fake.worker.scriptUrl = scriptUrl; });
+    expect(await host.integrity()).toEqual({ state: "invalid_location" });
+    socket.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example generation" } });
+    await settle();
+    expect((await cdp("Target.createTarget", { url: SITE }))?.error?.message).toBe(RELOAD_REQUIRED);
+    expect(fake.tabs.size).toBe(0);
+    expect((await panel()).received).toEqual([{ type: "worker.refused", nonce: "nonce-0001", reason: "worker_stale", build: TEST_BUILD }]);
+    await fake.userOpens(SITE);
+    fake.events.installed.emit();
+    await settle();
+    expect(fake.executed).toEqual([]);
+    expect(await host.optionsStatus()).toMatchObject({ build: TEST_BUILD, intact: false });
+  });
+});
+
+describe("its own build leaving the folder", () => {
+  it.each([
+    ["removed", (fake: Fake) => { fake.folder.clear(); }, "missing"],
+    ["replaced by another build", (fake: Fake) => { fake.folder.set(`${EXTENSION_ROOT}build.json`, record(OTHER)); }, "replaced"],
+  ])("stops what it started when its build is %s, keeps restraint working, and serves again once it is back", async (_label, change, state) => {
+    await boot();
+    const port = await panel();
+    port.send({ type: "panel.pick-toggle", on: true });
+    const { tabId, session, targetId } = await agentTab();
+    expect((await cdp("Runtime.evaluate", { expression: "1" }, session))?.error).toBeUndefined();
+    expect(fake.attached.has(tabId)).toBe(true);
+    expect(host.pickState(1)).toEqual({ armed: true, toggle: true });
+
+    change(fake);
+    later();
+    expect(await host.integrity()).toEqual({ state });
+    await settle();
+    expect(port.last("worker.refused")).toEqual({ type: "worker.refused", nonce: "nonce-0001", reason: "worker_stale", build: TEST_BUILD });
+    expect(host.pickState(1)).toEqual(DISARMED);
+    expect(fake.attached.size).toBe(0);
+    const calls = fake.calls.length;
+    expect((await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, session))?.error?.message).toBe(RELOAD_REQUIRED);
+    expect((await cdp("Target.createTarget", { url: "https://shop.example/other" }))?.error?.message).toBe(RELOAD_REQUIRED);
+    expect(fake.calls.length).toBe(calls);
+    expect(fake.attached.size).toBe(0);
+    // A refused panel's requests and a page's pick reach nothing.
+    const received = port.received.length;
+    port.send({ type: "panel.pick-toggle", on: true });
+    fake.events.message.emit({ type: "content.pick", build: TEST_BUILD, page: { url: SITE, title: "Cart" }, element: {} } as never, sender(tabId) as never, () => undefined);
+    await settle();
+    expect(port.received.length).toBe(received);
+    expect((await panel()).received).toEqual([{ type: "worker.refused", nonce: "nonce-0002", reason: "worker_stale", build: TEST_BUILD }]);
+
+    // Restraint needs no intact build: the user's input still stops the agent, and a drag out of the group still revokes the tab.
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    await host.onContentMessage({ type: "content.user-input", kind: "pointerdown", build: TEST_BUILD }, sender(tabId));
+    expect(socket.frames("takeover")).toEqual([{ type: "takeover", session: THREAD, targetId, active: true }]);
+    fake.drag(tabId, -1);
+    await settle();
+    expect(host.snapshot().tabs).toEqual([]);
+
+    // The build is back (the dist rebuilt to the running build): new work is served again; the old panel reconnects itself.
+    fake.folder.set(`${EXTENSION_ROOT}build.json`, record(TEST_BUILD));
+    vi.mocked(Date.now).mockReturnValue(Date.now() + 12_000);
+    expect(await host.integrity()).toEqual({ state: "intact", base: "" });
+    expect((await panel()).received[0]).toEqual({ type: "worker.welcome", nonce: "nonce-0003", build: TEST_BUILD });
+    expect((await cdp("Target.createTarget", { url: "https://shop.example/again" }))?.error).toBeUndefined();
+  });
+
+  it("waits a bounded time for an unreadable folder, refuses meanwhile, never caches it and retires nothing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      FakeSocket.instances.length = 0;
+      fake = createChromeFake();
+      vi.stubGlobal("chrome", fake.chrome);
+      const { ExtensionHost } = await import("../host.js");
+      host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never, ...fake.workerOptions() });
+      await host.ready;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await host.integrity()).toEqual({ state: "intact", base: "" });
+      const reads = vi.fn(() => new Promise<string | undefined>(() => undefined));
+      fake.worker.read = reads;
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6_000);
+      const pending = host.integrity();
+      await vi.advanceTimersByTimeAsync(1_999);
+      let settled = false;
+      void pending.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toEqual({ state: "unknown" });
+      // Not cached: the next question reads again, and a readable folder counts at once.
+      fake.worker.read = undefined;
+      expect(await host.integrity()).toEqual({ state: "intact", base: "" });
+      expect(reads).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("pages of another build", () => {
+  it("drives no tab whose content script is another build, while that page's restraint still counts", async () => {
+    await boot();
+    const { tabId, session, targetId } = await agentTab();
+    const hello = await host.onContentMessage({ type: "content.hello", build: OTHER }, sender(tabId));
+    expect(hello).toEqual({ build: TEST_BUILD, overlay: NEUTRAL_OVERLAY, pick: DISARMED });
+    expect((await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, session))?.error?.message).toBe(TAB_GENERATION);
+    expect((await cdp("Runtime.evaluate", { expression: "1" }, session))?.error?.message).toBe(TAB_GENERATION);
+    expect(fake.attached.has(tabId)).toBe(false);
+
+    // Input and a take-over from it still stop the agent; ending one, a handoff answer or a pick do not count.
+    await host.onContentMessage({ type: "content.takeover", active: true, build: OTHER }, sender(tabId));
+    expect(socket.frames("takeover")).toEqual([{ type: "takeover", session: THREAD, targetId, active: true }]);
+    await host.onContentMessage({ type: "content.takeover", active: false, build: OTHER }, sender(tabId));
+    await host.onContentMessage({ type: "content.takeover", active: false }, sender(tabId));
+    expect(socket.frames("takeover")).toHaveLength(1);
+    socket.receive({ type: "handoff", session: THREAD, handoffId: "handoff-1", reason: "Sign in to the example shop.", targetId, expiresAt: "2030-01-02T12:10:00.000Z" });
+    await settle();
+    await host.onContentMessage({ type: "content.handoff", handoffId: "handoff-1", outcome: "done", build: OTHER }, sender(tabId));
+    expect(socket.frames("handoff.resolve")).toEqual([]);
+    expect(host.overlayFor(tabId).handoff?.handoffId).toBe("handoff-1");
+
+    // The page loads again with this build's content script: it is driven again.
+    fake.navigate(tabId, `${SITE}?step=2`);
+    await host.onContentMessage({ type: "content.hello", build: TEST_BUILD }, sender(tabId));
+    expect((await cdp("Runtime.evaluate", { expression: "1" }, session))?.error).toBeUndefined();
+  });
+
+  it("asks a page which build it runs once per load after a restart, and treats a stopped one as unprotected", async () => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    const pings: Array<{ message: unknown; options: unknown }> = [];
+    let answer: unknown = { build: OTHER, active: true };
+    vi.spyOn(fake.chrome.tabs, "sendMessage").mockImplementation(async (_id: number, message: unknown, options?: unknown) => {
+      if ((message as { type?: string }).type !== "worker.ping") return undefined;
+      pings.push({ message, options });
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    // A restarted worker knows nothing about the page (its listeners start over too).
+    host.connection.stop();
+    for (const event of Object.values(fake.events)) event.listeners.clear();
+    const { ExtensionHost } = await import("../host.js");
+    const { registerListeners } = await import("../listeners.js");
+    host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never, ...fake.workerOptions() });
+    registerListeners(host);
+    await host.ready;
+    await settle();
+    expect(FakeSocket.last).not.toBe(socket);
+    socket = FakeSocket.last;
+    socket.open();
+    socket.receive({ type: "welcome", protocol: 1, heartbeatMs: 20_000 });
+    socket.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example generation" } });
+    await settle();
+    const restored = host.snapshot().tabs.find((tab) => tab.tabId === tabId);
+    expect(restored).toBeDefined();
+
+    expect((await cdp("Runtime.evaluate", { expression: "1" }, session))?.error?.message).toBe(TAB_GENERATION);
+    expect(pings).toEqual([{ message: { type: "worker.ping", build: TEST_BUILD }, options: { frameId: 0 } }]);
+    await cdp("Runtime.evaluate", { expression: "2" }, session);
+    expect(pings).toHaveLength(1);
+
+    for (const [reply, error] of [
+      [{ build: TEST_BUILD, active: false }, TAB_GENERATION],
+      [{ active: true }, TAB_GENERATION],
+      [{ build: TEST_BUILD, active: true }, undefined],
+      // No content script answers (a page Chrome gives none, or one still loading): driven as before.
+      [new Error("Could not establish connection. Receiving end does not exist."), undefined],
+    ] as const) {
+      answer = reply;
+      fake.navigate(tabId, `${SITE}?load=${String(pings.length)}`);
+      expect((await cdp("Runtime.evaluate", { expression: "3" }, session))?.error?.message).toBe(error);
+    }
+    expect(pings).toHaveLength(5);
+  });
+});
+
+describe("the options page", () => {
+  it("hears this build and whether its files are in place", async () => {
+    await boot();
+    const reply = await new Promise((resolve) => {
+      fake.events.message.emit({ type: "options.status", build: TEST_BUILD }, { id: "fake-extension-id", url: `${EXTENSION_ROOT}options.html` }, resolve);
+    });
+    expect(reply).toMatchObject({ build: TEST_BUILD, intact: true, status: "connected" });
+    fake.folder.clear();
+    later();
+    const stale = await new Promise((resolve) => {
+      fake.events.message.emit({ type: "options.status", build: TEST_BUILD }, { id: "fake-extension-id", url: `${EXTENSION_ROOT}options.html` }, resolve);
+    });
+    expect(stale).toMatchObject({ build: TEST_BUILD, intact: false });
+  });
+});

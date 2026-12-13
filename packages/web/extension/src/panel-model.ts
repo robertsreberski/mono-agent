@@ -15,6 +15,8 @@ export interface TabRowState {
   /** The outcome of the last request, shown until the next change. */
   readonly result: { readonly ok: boolean; readonly action: "share" | "unshare"; readonly text: string } | null;
   readonly superseded: boolean;
+  /** Why the panel serves nothing (it shows how to reload the extension instead). */
+  readonly blocked?: string;
 }
 
 export interface TabRowAction {
@@ -51,6 +53,7 @@ const RESTRICTED_TEXT = {
 export function tabRowView(state: TabRowState): TabRowView {
   const muted = (text: string): TabRowView => ({ text, tone: "muted", swatch: null, action: null });
   if (state.superseded) return muted("Another mono-agent panel is open for this window.");
+  if (state.blocked !== undefined) return muted(`${state.blocked}: Chrome is not shared from this panel.`);
   const tab = state.target?.tab ?? null;
   if (state.target === null) return muted("Looking at this window…");
   if (tab === null) return muted("No tab is open in this window.");

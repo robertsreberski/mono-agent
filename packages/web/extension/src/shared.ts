@@ -150,25 +150,51 @@ export interface PickedElement {
   readonly details?: unknown;
 }
 
-export type ContentToWorker =
+/**
+ * Every message a content script sends names the build it was compiled from
+ * (`build`, absent from older content scripts). The worker takes messages
+ * that only restrain the agent (input, a take-over, a cancelled pick) from
+ * any content script of this extension, and everything else only from its
+ * own build.
+ */
+export type ContentToWorker = (
   | { readonly type: "content.hello" }
   | { readonly type: "content.user-input"; readonly kind: string }
   | { readonly type: "content.takeover"; readonly active: boolean }
   | { readonly type: "content.handoff"; readonly handoffId: string; readonly outcome: "done" | "cancelled" }
   /** `page.url` is the raw `location.href`; it never leaves the worker unredacted. */
   | { readonly type: "content.pick"; readonly page: { readonly url: string; readonly title: string }; readonly element: PickedElement }
-  | { readonly type: "content.pick-cancel" };
+  | { readonly type: "content.pick-cancel" }
+) & { readonly build?: string };
 
-export type WorkerToContent =
+/**
+ * Every message the worker sends a content script names the worker's build;
+ * a content script of another build stops (see content.ts). `worker.ping`
+ * asks a page's content script which build it runs and whether it is live.
+ */
+export type WorkerToContent = (
   | NotesCommand
   | { readonly type: "worker.pick-check"; readonly crop: PickRect; readonly paint: boolean }
-  | { readonly type: "worker.state"; readonly overlay: OverlayState; readonly pick: PickState };
+  | { readonly type: "worker.state"; readonly overlay: OverlayState; readonly pick: PickState }
+  | { readonly type: "worker.ping" }
+) & { readonly build: string };
 
-/** The worker's answer to `content.hello`. */
+/** The worker's answer to `content.hello`: neutral (nothing owned, nothing armed) for another build. */
 export interface ContentHello {
+  readonly build: string;
   readonly overlay: OverlayState;
   readonly pick: PickState;
 }
+
+/** A content script's answer to `worker.ping`: `active` is false once it stopped for another build. */
+export interface ContentPing {
+  readonly build: string;
+  readonly active: boolean;
+}
+
+/** What a page shows when the worker does not vouch for it: nothing owned, nothing armed. */
+export const NEUTRAL_OVERLAY: OverlayState = { owned: false, color: "grey", groupTitle: "", driver: null, cursor: null, handoff: null };
+export const DISARMED: PickState = { armed: false, toggle: false };
 
 // ---- side panel <-> service worker (a runtime Port named "sidepanel") ------
 
@@ -232,11 +258,12 @@ export interface PanelTarget {
 export type ShareErrorCode =
   | "not_connected" | "console_outdated" | "context_changed" | "no_conversation" | "target_changed" | "restricted_page"
   | "in_other_conversation" | "in_user_group" | "group_in_other_window" | "thread_unavailable" | "open_failed" | "busy"
-  | "timeout" | "group_edit_failed" | "not_shared" | "panel_replaced";
+  | "timeout" | "group_edit_failed" | "not_shared" | "panel_replaced" | "reload_required";
 
 export type PanelToWorker =
   | PanelNotesRequest
-  | { readonly type: "panel.hello"; readonly windowId: number }
+  /** `build` is the panel's compiled fingerprint; `nonce` is new for every connection, so only this one's answer counts. */
+  | { readonly type: "panel.hello"; readonly windowId: number; readonly build?: string; readonly nonce?: string }
   | { readonly type: "panel.context"; readonly context: PanelContext | null }
   | { readonly type: "panel.pick-toggle"; readonly on: boolean }
   | { readonly type: "panel.share"; readonly requestId: string; readonly tabId: number; readonly epoch: number; readonly context: PanelContext }
@@ -272,7 +299,22 @@ export type WorkerToPanel =
     readonly title?: string; readonly error?: { readonly code: ShareErrorCode; readonly message: string };
   }
   /** Another panel took over this window (the newest one wins); this one no longer receives picks. */
-  | { readonly type: "worker.superseded" };
+  | { readonly type: "worker.superseded" }
+  /** The first answer to a matching `panel.hello`: same build, own exact URL, intact worker. Nothing else is sent before it. */
+  | { readonly type: "worker.welcome"; readonly nonce: string; readonly build: string }
+  /** The worker will not serve this panel (or no longer can); `build` is the worker's, when its own location is valid. */
+  | { readonly type: "worker.refused"; readonly nonce: string | null; readonly reason: PanelRefusal; readonly build: string | null };
+
+/**
+ * Why the worker refuses a panel: another build than the worker's
+ * (`panel_mismatch`), not the worker's own exact panel URL
+ * (`panel_location`), or the worker's own generation is no longer on disk or
+ * cannot be checked (`worker_stale`). Every one needs a ↻ on the card.
+ */
+export type PanelRefusal = "panel_mismatch" | "panel_location" | "worker_stale";
+
+/** How long a panel waits for its handshake before it shows the ↻ guidance (it keeps listening). */
+export const HANDSHAKE_TIMEOUT_MS = 8_000;
 
 // ---- options page <-> service worker ----------------------------------------
 
@@ -282,14 +324,20 @@ export interface ConnectionState {
   readonly detail: string | null;
 }
 
-export type OptionsToWorker =
+export type OptionsToWorker = (
   | { readonly type: "options.status" }
-  | { readonly type: "options.reconnect" };
+  | { readonly type: "options.reconnect" }
+) & { readonly build?: string };
+
+/** The worker's answer to the options page: its connection, its build and whether its own files are still in place. */
+export type OptionsStatus = ConnectionState & { readonly build: string; readonly intact: boolean };
 
 export const STORAGE_CONSOLE_URL = "consoleUrl";
 
 // Design notes are never part of worker.state, the relay or the Quick Pick queue.
 export const NOTES_PORT = "design-notes:";
+/** A page's notes channel names its session and its content script's build; the worker accepts only its own build's. */
+export const notesPortName = (session: string, build: string): string => `${NOTES_PORT}${session}/${build}`;
 export { NOTES_LIMITS } from "../../src/browser-design-notes.js";
 export type PanelNotesRequest = { type: "panel.notes"; requestId: string } & (
   | { op: "start"; tabId: number; epoch: number; activation: number; context: PanelContext }

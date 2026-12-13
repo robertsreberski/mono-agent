@@ -599,11 +599,15 @@ async function checkNotesPanel(panel: Page, page: Page, shots?: string) {
 async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOrigin: string, threadId: string, agent: AgentDriver, shots?: string) {
   const context = { consoleOrigin, consoleGeneration: 1, sourceId: "example", threadId, title: "Example", shareable: true,
     notes: { peer: "fixture-peer", token: "fixture-selection" } };
-  await panel.evaluate(async context => {
+  // The worker serves a panel only after a handshake naming its build (extension/dist/build.json).
+  const extensionDir = new URL("../../extension/dist/", import.meta.url).pathname;
+  const { build } = JSON.parse(await readFile(join(extensionDir, "build.json"), "utf8")) as { build: string };
+  await panel.evaluate(async ({ context, build }) => {
     const port = chrome.runtime.connect({ name: "sidepanel" });
     const events: any[] = [];
     window.fixtureNotes = { port, events };
     port.onMessage.addListener((message: any) => {
+      if (message.type === "worker.welcome") port.postMessage({ type: "panel.context", context });
       if (message.type === "worker.target") window.fixtureNotes.tab = message.target.tab;
       if (message.type === "worker.notes") {
         const { pick, ...event } = message;
@@ -612,9 +616,8 @@ async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOri
           omitted: pick?.screenshotError, redacted: pick?.element?.selector === "[redacted]" });
       }
     });
-    port.postMessage({ type: "panel.hello", windowId: (await chrome.windows.getCurrent()).id });
-    port.postMessage({ type: "panel.context", context });
-  }, context);
+    port.postMessage({ type: "panel.hello", windowId: (await chrome.windows.getCurrent()).id, build, nonce: crypto.randomUUID() });
+  }, { context, build });
   const target = () => until("the page under review", async () => await panel.evaluate(id => {
     const tab = window.fixtureNotes.tab;
     return tab?.tabId === id ? { epoch: tab.epoch, activation: tab.activation } : undefined;

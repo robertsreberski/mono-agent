@@ -8,7 +8,8 @@
 import { ExtensionHost } from "./host.js";
 import { registerListeners } from "./listeners.js";
 
-const host = new ExtensionHost({ version: chrome.runtime.getManifest().version });
+// The worker's own script URL names its build directory; see generation.ts.
+const host = new ExtensionHost({ version: chrome.runtime.getManifest().version, scriptUrl: globalThis.location.href });
 // Diagnostics (and the end-to-end test) reach the registry from the worker's own console.
 (globalThis as { monoAgentHost?: ExtensionHost }).monoAgentHost = host;
 registerListeners(host);

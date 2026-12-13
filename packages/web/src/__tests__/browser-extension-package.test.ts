@@ -126,17 +126,20 @@ describe("the mono-agent for Chrome build", () => {
     expect((await describeExtensionPackage(first)).build).toBe((await describeExtensionPackage(second)).build);
   });
 
-  it("stamps a verified fingerprint into the worker only, and keeps the manifest free of it", async () => {
+  it("stamps a verified fingerprint into the worker, content script and pages only, and keeps the manifest free of it", async () => {
     const dir = await built();
     const record = JSON.parse(await readFile(join(dir, "build.json"), "utf8")) as { build: string; stamps: Record<string, number> };
     expect(record.build).toMatch(/^[0-9a-f]{64}$/u);
-    expect(record.stamps).toEqual({ "background.js": 1, "build.json": 1 });
+    expect(record.stamps).toEqual({ "background.js": 1, "build.json": 1, "content.js": 1, "options.js": 1, "sidepanel.js": 1 });
     for (const name of await readdir(dir)) {
       const text = (await readFile(join(dir, name))).toString("latin1");
       expect(text.split(record.build).length - 1, name).toBe(record.stamps[name] ?? 0);
       expect(text, name).not.toContain(identity.EXTENSION_BUILD_PLACEHOLDER);
     }
-    expect(await readFile(join(dir, "background.js"), "utf8")).toContain(`var EXTENSION_BUILD = "${record.build}";`);
+    // Every context compiles the same fingerprint to compare with its peers'.
+    for (const name of ["background.js", "content.js", "options.js", "sidepanel.js"]) {
+      expect(await readFile(join(dir, name), "utf8"), name).toContain(`EXTENSION_BUILD = "${record.build}";`);
+    }
     expect((await describeExtensionPackage(dir)).build).toBe(record.build);
   });
 

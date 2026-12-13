@@ -1697,7 +1697,14 @@ What the build contains:
   excerpt of at most 2 KB without scripts, styles or handlers, the text (300
   characters) and box, and a PNG cropped from `captureVisibleTab`.
 - **Options page** (`options.html`): the console URL, with a warning for
-  addresses that are not a secure context.
+  addresses that are not a secure context, and a ↻ hint when the worker that
+  answers is another build or its files left the folder.
+- **Generations** (`generation.ts`): the worker takes its build directory
+  only from its own script URL and compiled fingerprint. It serves only
+  panels and pages of its own build and refuses to drive while its own build
+  is gone from the folder. The panel frames the console only after a
+  build-and-nonce handshake; see "Stale and mixed builds" in
+  [BROWSER-RELAY.md](./BROWSER-RELAY.md).
 
 The design follows Playwright's extension (Apache-2.0) — group membership as
 ownership, flat sessions, a browser-state refusal list — but the code is this

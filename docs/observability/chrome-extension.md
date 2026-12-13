@@ -418,6 +418,9 @@ files become eligible for cleanup after 24 hours; this isn't immediate erasure.
 | **Test connection** warns about site access | On the extension's card choose **Details → Site access → On all sites**. |
 | Settings says connections keep replacing each other | Keep the extension in one Chrome profile and remove the other copy. |
 | The side panel stays empty or says **Open the console in a tab** | Open the console once in a normal tab, then reopen the side panel. |
+| The side panel says **Reload mono-agent for Chrome** | Its files changed since Chrome loaded it. Press ↻ on the extension's card in `chrome://extensions`, then reopen the side panel. To stop sharing a tab right away, drag it out of its tab group. |
+| The side panel says **mono-agent for Chrome isn't answering** | If Chrome restarted after the console updated, press ↻ on the extension's card, then reopen the side panel. Otherwise press **Try again**. |
+| An agent says mono-agent for Chrome must be reloaded, or that a tab runs another build | Press ↻ on the extension's card, then reload the tab the agent names. |
 | An agent says shared Chrome is not connected | Open Chrome; the extension reconnects within 30 seconds of Chrome starting. |
 | An agent says the user is driving the tab | Press **Hand back** in that tab, or wait 30 seconds. |
 | The microphone does not work in the side panel | Use the console at `localhost` or HTTPS, and allow the microphone when Chrome asks. |

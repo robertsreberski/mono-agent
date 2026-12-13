@@ -26,8 +26,12 @@ export const EXTENSION_PERMISSIONS = Object.freeze(["alarms", "debugger", "scrip
 
 /** The one compile-time constant the fingerprint is stamped into (see extension/src/shared.ts). */
 const BUILD_DEFINE = "globalThis.__MONO_AGENT_EXTENSION_BUILD__";
-/** Where the fingerprint appears, and how often: only the worker reports it. */
-export const EXTENSION_STAMP_SITES = Object.freeze({ "background.js": 1 });
+/**
+ * Where the fingerprint appears, and how often: the worker reports it, and
+ * every context compares it with its peers' (generation.ts, content.js,
+ * sidepanel.js, options.js). The build fails if any count differs.
+ */
+export const EXTENSION_STAMP_SITES = Object.freeze({ "background.js": 1, "content.js": 1, "options.js": 1, "sidepanel.js": 1 });
 
 /**
  * @param {{ manifestKey: string, version: string, outDir: string, identity: import("./build.d.mts").ExtensionBuildIdentity }} options

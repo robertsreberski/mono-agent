@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ExtensionHost as ExtensionHostType } from "../host.js";
-import { createChromeFake, FakeSocket } from "./chrome-fake.js";
+import { createChromeFake, FakeSocket, TEST_BUILD } from "./chrome-fake.js";
 
 type Fake = ReturnType<typeof createChromeFake>;
 
@@ -23,7 +23,7 @@ async function boot(options: { debuggerIdleMs?: number; build?: string; prepare?
   const { ExtensionHost } = await import("../host.js");
   const { registerListeners } = await import("../listeners.js");
   host = new ExtensionHost({
-    version: "0.0.0-test", WebSocketImpl: FakeSocket as never, ...(options.debuggerIdleMs === undefined ? {} : { debuggerIdleMs: options.debuggerIdleMs }),
+    version: "0.0.0-test", WebSocketImpl: FakeSocket as never, ...fake.workerOptions(), ...(options.debuggerIdleMs === undefined ? {} : { debuggerIdleMs: options.debuggerIdleMs }),
     ...(options.build === undefined ? {} : { build: options.build }),
   });
   registerListeners(host);
@@ -63,7 +63,7 @@ describe("relay connection", () => {
   it("says hello with protocol 1 and the extension version, then answers session.open", async () => {
     await boot();
     expect(socket.url).toBe("ws://localhost:5050/api/v1/browser/extension");
-    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus", "probe", "share"] } }]);
+    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus", "probe", "share"], build: TEST_BUILD } }]);
     socket.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example plans" } });
     await settle();
     expect(socket.frames("session.opened")).toEqual([{ type: "session.opened", session: THREAD }]);
@@ -544,16 +544,16 @@ describe("overlay, take-over and handoff", () => {
     fake.onCommand((call) => call.method === "Input.dispatchMouseEvent" ? new Promise((resolve) => { release = () => resolve({}); }) : {});
     socket.receive({ type: "cdp", session: THREAD, message: { id: 500, method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 1, y: 1 }, sessionId: `tab-${String(tabId)}` } });
     await settle();
-    await host.onContentMessage({ type: "content.user-input", kind: "pointerdown" }, tabSender(tabId));
+    await host.onContentMessage({ type: "content.user-input", kind: "pointerdown", build: TEST_BUILD }, tabSender(tabId));
     release();
     await settle();
     expect(socket.frames("takeover")).toEqual([]);
 
     await new Promise((resolve) => setTimeout(resolve, 450));
-    await host.onContentMessage({ type: "content.user-input", kind: "pointerdown" }, tabSender(tabId));
+    await host.onContentMessage({ type: "content.user-input", kind: "pointerdown", build: TEST_BUILD }, tabSender(tabId));
     expect(socket.frames("takeover")).toEqual([{ type: "takeover", session: THREAD, targetId, active: true }]);
     expect(host.overlayFor(tabId).driver).toBe("user");
-    await host.onContentMessage({ type: "content.takeover", active: false }, tabSender(tabId));
+    await host.onContentMessage({ type: "content.takeover", active: false, build: TEST_BUILD }, tabSender(tabId));
     expect(socket.frames("takeover").at(-1)).toEqual({ type: "takeover", session: THREAD, targetId, active: false });
     expect(host.overlayFor(tabId).driver).not.toBe("user");
   });
@@ -567,7 +567,7 @@ describe("overlay, take-over and handoff", () => {
     await settle();
     expect(fake.tabs.get(tabId)?.active).toBe(true);
     expect(host.overlayFor(tabId).handoff).toEqual({ handoffId: "handoff-1", reason: "Sign in to the example shop.", expiresAt: "2030-01-02T12:10:00.000Z" });
-    await host.onContentMessage({ type: "content.handoff", handoffId: "handoff-1", outcome: "done" }, tabSender(tabId));
+    await host.onContentMessage({ type: "content.handoff", handoffId: "handoff-1", outcome: "done", build: TEST_BUILD }, tabSender(tabId));
     expect(socket.frames("handoff.resolve")).toEqual([{ type: "handoff.resolve", session: THREAD, handoffId: "handoff-1", outcome: "done" }]);
     expect(host.overlayFor(tabId).handoff).toBeNull();
     // Answered in the console instead: the relay ends it and the banner goes.

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ExtensionHost as ExtensionHostType } from "../host.js";
-import { createChromeFake, FakeSocket, type FakePort } from "./chrome-fake.js";
+import { createChromeFake, FakeSocket, TEST_BUILD, type FakePort } from "./chrome-fake.js";
 
 type Fake = ReturnType<typeof createChromeFake>;
 
@@ -23,7 +23,7 @@ async function boot(options: { relayFeatures?: string[] } = {}): Promise<void> {
   vi.stubGlobal("chrome", fake.chrome);
   const { ExtensionHost } = await import("../host.js");
   const { registerListeners } = await import("../listeners.js");
-  host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never });
+  host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never, ...fake.workerOptions() });
   registerListeners(host);
   await host.ready;
   await settle();
@@ -39,7 +39,9 @@ const context = (overrides: Record<string, unknown> = {}) => ({
 
 async function panelFor(windowId: number, ctx: Record<string, unknown> | null = context()): Promise<FakePort> {
   const port = fake.connectPanel();
-  port.send({ type: "panel.hello", windowId });
+  fake.hello(port, windowId);
+  // The panel speaks only after the worker's welcome.
+  await settle();
   port.send({ type: "panel.context", context: ctx });
   await settle(40);
   return port;
@@ -81,7 +83,7 @@ const resultFor = (port: FakePort, requestId: string) => port.messages("worker.s
 function contentPick(tabId: number, windowId: number, element: Record<string, unknown> = {}, sender: Record<string, unknown> = {}): void {
   const tab = fake.tabs.get(tabId)!;
   fake.events.message.emit({
-    type: "content.pick",
+    type: "content.pick", build: TEST_BUILD,
     page: { url: tab.url, title: "Example layout" },
     element: {
       selector: "#save", html: "<button id=\"save\">Save</button>", text: "Save", rect: { x: 10, y: 10, width: 80, height: 30 },
@@ -271,13 +273,13 @@ describe("sharing this tab from the side panel", () => {
     expect((await host.targetFor(1)).tab?.group.kind).toBe("unconfirmed");
     host.connection.stop();
     const { ExtensionHost } = await import("../host.js");
-    host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never });
+    host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never, ...fake.workerOptions() });
     await host.ready;
     expect(host.snapshot().tabs.map((item) => item.tabId)).toEqual([kept]);
     expect((await host.targetFor(1)).tab?.group.kind).toBe("unconfirmed");
     fake.restart();
     for (const key of Object.keys(fake.session)) delete fake.session[key];
-    host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never });
+    host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never, ...fake.workerOptions() });
     await host.ready;
     expect(host.snapshot().tabs).toEqual([]);
   });
@@ -517,14 +519,14 @@ describe("panel document supersession", () => {
     const paused = new Promise<void>(resolve => { release = resolve; });
     vi.spyOn(fake.chrome.windows, "get").mockImplementationOnce(async id => { await paused; return read(id); });
     const older = fake.connectPanel();
-    older.send({ type: "panel.hello", windowId: 1 });
+    fake.hello(older, 1);
     await settle(2);
     const current = await panelFor(1);
     current.disconnect();
     release();
     await settle(3);
     expect(older.messages("worker.superseded")).toHaveLength(1);
-    older.send({ type: "panel.hello", windowId: 1 });
+    fake.hello(older, 1);
     older.send({ type: "panel.pick-toggle", on: true });
     await settle(2);
     expect(host.pickState(1)).toEqual({ armed: false, toggle: false });
@@ -535,14 +537,15 @@ describe("panel document supersession", () => {
     await boot();
     const id = await openTab(fake.chrome.runtime.getURL("sidepanel.html"));
     const moving = fake.connectPanel({ tab: { id, windowId: 1 } });
-    moving.send({ type: "panel.hello", windowId: 1 });
+    fake.hello(moving, 1);
+    await settle(2);
     moving.send({ type: "panel.context", context: context() });
     const delayed = fake.connectPanel();
     const winner = await panelFor(2);
     winner.disconnect();
     fake.tabs.get(id)!.windowId = 2;
     fake.events.tabsAttached.emit(id, { newWindowId: 2, newPosition: 0 });
-    delayed.send({ type: "panel.hello", windowId: 2 });
+    fake.hello(delayed, 2);
     moving.send({ type: "panel.pick-toggle", on: true });
     const tabId = await openTab(SITE, 2);
     await settle(40);
@@ -565,7 +568,7 @@ describe("panel document supersession", () => {
     await boot();
     const id = await openTab(fake.chrome.runtime.getURL("sidepanel.html"));
     const older = fake.connectPanel({ tab: { id, windowId: 1 } });
-    older.send({ type: "panel.hello", windowId: 2 });
+    fake.hello(older, 2);
     await settle(2);
     expect(host.pickState(1).armed).toBe(true);
     await panelFor(1);

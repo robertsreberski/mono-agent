@@ -1,13 +1,16 @@
 import { parsePickDetails, redactText, redactUrl } from "../../src/browser-pick.js";
+import { BROWSER_EXTENSION_BUILD_PATTERN } from "../../src/browser-relay/protocol.js";
 import { NotesLease } from "./notes-lease.js";
 import { RelayConnection } from "./connection.js";
 import { captureElement, CaptureRefused } from "./capture.js";
+import { assetBase, recordedBuild } from "./generation.js";
 import {
-  AGENT_ACTIVE_MS, BROWSER_EXTENSION_FEATURES, DEBUGGER_IDLE_MS, DEFAULT_CONSOLE_URL, EXTENSION_BUILD, firstFreeColor, isGroupColor,
-  normalizeConsoleUrl, NOTES_LIMITS, restrictedPage, STORAGE_CONSOLE_URL,
-  type BrowserGroupColor, type CdpMessage, type ConnectionState, type ContentHello, type ContentToWorker,
-  type OverlayState, type PanelContext, type PanelNotesRequest, type PanelPick, type PanelTab, type PanelTabGroup, type PanelTarget, type PanelToWorker,
-  type PickState, type PickTarget, type RelayFrame, type ShareErrorCode, type WorkerToContent, type WorkerToPanel,
+  AGENT_ACTIVE_MS, BROWSER_EXTENSION_FEATURES, DEBUGGER_IDLE_MS, DEFAULT_CONSOLE_URL, DISARMED, EXTENSION_BUILD, firstFreeColor, isGroupColor,
+  NEUTRAL_OVERLAY, normalizeConsoleUrl, NOTES_LIMITS, restrictedPage, STORAGE_CONSOLE_URL,
+  type BrowserGroupColor, type CdpMessage, type ConnectionState, type ContentHello, type ContentPing, type ContentToWorker,
+  type OptionsStatus, type OverlayState, type PanelContext, type PanelNotesRequest, type PanelPick, type PanelRefusal, type PanelTab,
+  type PanelTabGroup, type PanelTarget, type PanelToWorker, type PickState, type PickTarget, type RelayFrame, type ShareErrorCode,
+  type WorkerToContent, type WorkerToPanel,
 } from "./shared.js";
 import { TakeoverTracker } from "./takeover.js";
 
@@ -29,6 +32,15 @@ import { TakeoverTracker } from "./takeover.js";
  *   `chrome.storage.session`; the thread → group map is in
  *   `chrome.storage.local`, so a restarted browser re-associates its restored
  *   groups by title.
+ * - Generations (see generation.ts): the worker finds its own build directory
+ *   from its own script URL and compiled fingerprint, and checks that the
+ *   folder still holds it (`build.json`, re-read at most every few seconds).
+ *   While it does not, the worker drives, shares, picks and marks nothing;
+ *   only a ↻ on the card (or the files coming back) restores it. A panel is
+ *   served only after a handshake naming the worker's build from its exact
+ *   URL, and a tab whose content script is another build is not driven.
+ *   Restraint (the user's input, a take-over, a cancelled pick, ending a
+ *   mark, dragging a tab out of its group) works in every state.
  */
 
 const STORAGE_SESSIONS = "sessions";
@@ -53,6 +65,28 @@ const STICKY_RESETS: ReadonlyMap<string, string> = new Map([
   ["Page.clearDeviceMetricsOverride", "Emulation.setDeviceMetricsOverride"],
   ["Page.setDeviceMetricsOverride", "Emulation.setDeviceMetricsOverride"],
 ]);
+/** How long a check of the worker's own build directory counts, and the most it may take. */
+const INTEGRITY_TTL_MS = 5_000;
+const INTEGRITY_TIMEOUT_MS = 2_000;
+/** The most a tab's first command after a load waits to learn which build its content script runs. */
+const CONTENT_PING_TIMEOUT_MS = 1_000;
+const NONCE = /^[A-Za-z0-9-]{8,64}$/u;
+/** Told to the agent while the worker's own generation is not on disk. */
+export const RELOAD_REQUIRED = "mono-agent for Chrome must be reloaded before it can use Chrome: its files changed since Chrome loaded it. "
+  + "Ask the user to press ↻ (Reload) on the mono-agent for Chrome card in chrome://extensions.";
+/** Told to the agent for a tab whose content script is another build (no overlay, no take-over detection). */
+export const TAB_GENERATION = "This tab runs another build of mono-agent for Chrome than its service worker, so its take-over protection is off. "
+  + "Ask the user to press ↻ (Reload) on the mono-agent for Chrome card in chrome://extensions, then reload the tab.";
+
+/**
+ * The worker's own generation: `intact` while the folder still holds the
+ * build directory its script was loaded from. Anything else refuses every
+ * capability; only definite answers retire what the worker started.
+ */
+export type WorkerIntegrity =
+  | { readonly state: "intact"; readonly base: string }
+  | { readonly state: "invalid_location" | "missing" | "replaced" | "unknown" };
+
 /** A tab Chrome groups this soon after it opened, from an agent's tab, is that agent's popup. */
 const POPUP_GROUPING_MS = 1_000;
 const NON_DEBUGGABLE = /^(?:chrome|chrome-extension|chrome-untrusted|devtools|edge|view-source):/u;
@@ -100,6 +134,12 @@ interface PanelBinding {
   closed: boolean;
   superseded: boolean;
   hello: boolean;
+  /** The port comes from exactly this worker's own panel URL. */
+  readonly exact: boolean;
+  /** The handshake passed and nothing refused the panel since: only now may it see or ask anything. */
+  verified: boolean;
+  /** This connection's handshake nonce. */
+  nonce: string | null;
   notes?: NotesLease;
   targetTimer: ReturnType<typeof setTimeout> | undefined;
 }
@@ -123,6 +163,7 @@ const SHARE_MESSAGES: Readonly<Record<ShareErrorCode, string>> = {
   group_edit_failed: "Check the tab group. If needed, drag the tab out and try again.",
   not_shared: "This tab is no longer shared with that conversation.",
   panel_replaced: "Another mono-agent panel took over this window.",
+  reload_required: "Reload mono-agent for Chrome: press ↻ on its card in chrome://extensions.",
 };
 
 interface HandoffRecord {
@@ -137,6 +178,10 @@ export interface HostOptions {
   readonly version: string;
   /** The compiled build fingerprint; defaults to this bundle's own (tests pass a fictional one). */
   readonly build?: string;
+  /** The worker's own script URL (`self.location.href`): its build directory comes from here and nowhere else. */
+  readonly scriptUrl: string;
+  /** Read one of the extension's own files as it is on disk now; `undefined` when it is missing (tests pass a fake). */
+  readonly readOwnFile?: (url: string) => Promise<string | undefined>;
   readonly now?: () => number;
   readonly WebSocketImpl?: typeof WebSocket;
   readonly debuggerIdleMs?: number;
@@ -176,9 +221,22 @@ export class ExtensionHost {
   private epochCounter = 0;
   private groupQueue: Promise<unknown> = Promise.resolve();
   private readonly debuggerIdleMs: number;
+  /** This worker's compiled build. */
+  readonly build: string;
+  /** Its asset base from its own script URL (`""` flat, `b/<build>/`), or undefined when that URL is not its own exact one. */
+  private readonly base: string | undefined;
+  private readonly readOwnFile: (url: string) => Promise<string | undefined>;
+  private integrityCheck: { readonly at: number; pending: boolean; result: Promise<WorkerIntegrity> } | undefined;
+  /** The last definite answer; undefined before the first. */
+  private intact: boolean | undefined;
+  /** Which build each tab's top document runs, for the navigation epoch it was learned in. */
+  private readonly contentBuilds = new Map<number, { readonly epoch: number; readonly state: "same" | "other" | "none" }>();
 
   constructor(options: HostOptions) {
     this.now = options.now ?? Date.now;
+    this.build = options.build ?? EXTENSION_BUILD;
+    this.base = assetBase(options.scriptUrl, chrome.runtime.getURL(""), this.build, "background.js");
+    this.readOwnFile = options.readOwnFile ?? readExtensionFile;
     this.debuggerIdleMs = options.debuggerIdleMs ?? DEBUGGER_IDLE_MS;
     this.takeover = new TakeoverTracker({
       now: this.now,
@@ -191,7 +249,7 @@ export class ExtensionHost {
     this.connection = new RelayConnection({
       consoleUrl: () => this.consoleUrl(),
       version: options.version,
-      build: options.build ?? EXTENSION_BUILD,
+      build: this.build,
       platform: async () => typeof chrome.runtime.getPlatformInfo === "function" ? (await chrome.runtime.getPlatformInfo()).os : undefined,
       features: [...BROWSER_EXTENSION_FEATURES],
       onFrame: (frame) => void this.ready.then(() => this.onFrame(frame)),
@@ -210,6 +268,8 @@ export class ExtensionHost {
       ...(options.WebSocketImpl === undefined ? {} : { WebSocketImpl: options.WebSocketImpl }),
     });
     this.ready = this.restore();
+    // Learn early whether this generation is still on disk; every capability asks again anyway.
+    void this.ready.then(() => this.integrity());
   }
 
   async consoleUrl(): Promise<string> {
@@ -219,6 +279,106 @@ export class ExtensionHost {
 
   connectionState(): ConnectionState {
     return this.connection.current;
+  }
+
+  /** The options page's view: the connection, this build, and whether its own files are still in place. */
+  async optionsStatus(): Promise<OptionsStatus> {
+    const integrity = await this.integrity();
+    return { ...this.connection.current, build: this.build, intact: integrity.state === "intact" };
+  }
+
+  // ---- this worker's own generation --------------------------------------------
+
+  /**
+   * Whether the folder still holds the build directory this worker was
+   * loaded from, re-read at most every {@link INTEGRITY_TTL_MS} (never cached
+   * when the answer is unknown) and never longer than {@link INTEGRITY_TIMEOUT_MS}.
+   */
+  integrity(): Promise<WorkerIntegrity> {
+    const now = Date.now();
+    const cached = this.integrityCheck;
+    if (cached !== undefined && (cached.pending || now - cached.at < INTEGRITY_TTL_MS)) return cached.result;
+    const check: { readonly at: number; pending: boolean; result: Promise<WorkerIntegrity> } = { at: now, pending: true, result: Promise.resolve({ state: "unknown" }) };
+    check.result = this.checkIntegrity().then((result) => {
+      check.pending = false;
+      if (result.state === "unknown" && this.integrityCheck === check) this.integrityCheck = undefined;
+      this.integrityChanged(result);
+      return result;
+    });
+    this.integrityCheck = check;
+    return check.result;
+  }
+
+  /** The content script file of this generation, or undefined while the worker may not inject one. */
+  async contentScriptFile(): Promise<string | undefined> {
+    const integrity = await this.integrity();
+    return integrity.state === "intact" ? `${integrity.base}content.js` : undefined;
+  }
+
+  private async checkIntegrity(): Promise<WorkerIntegrity> {
+    if (this.base === undefined) return { state: "invalid_location" };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const text = await Promise.race([
+        this.readOwnFile(chrome.runtime.getURL(`${this.base}build.json`)),
+        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), INTEGRITY_TIMEOUT_MS); }),
+      ]);
+      if (text === null) return { state: "unknown" };
+      if (text === undefined) return { state: "missing" };
+      return recordedBuild(text) === this.build ? { state: "intact", base: this.base } : { state: "replaced" };
+    } catch {
+      return { state: "unknown" };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private integrityChanged(result: WorkerIntegrity): void {
+    if (result.state === "unknown") return;
+    const before = this.intact;
+    this.intact = result.state === "intact";
+    if (before !== false && !this.intact) this.retireCapabilities();
+  }
+
+  /**
+   * The worker's own generation left the folder: stop what it started. Each
+   * panel is told why and unbound (its picks and notes end); debuggers detach.
+   * Group membership, take-overs and handoffs stay as they are.
+   */
+  private retireCapabilities(): void {
+    for (const binding of [...this.panels]) if (binding.verified) this.refusePanel(binding, "worker_stale");
+    for (const tab of this.tabs.values()) void this.detach(tab, true);
+  }
+
+  /** Whether the worker may act for the user or an agent now (a fresh or cached check). */
+  private async capable(): Promise<boolean> {
+    return (await this.integrity()).state === "intact";
+  }
+
+  /** Which build a tab's top document runs: asked when the worker does not know it for the tab's current load. */
+  private async contentState(tabId: number): Promise<"same" | "other" | "none"> {
+    const epoch = this.navEpochs.get(tabId) ?? 0;
+    const known = this.contentBuilds.get(tabId);
+    if (known?.epoch === epoch) return known.state;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let state: "same" | "other" | "none" = "none";
+    try {
+      const reply: unknown = await Promise.race([
+        chrome.tabs.sendMessage(tabId, { type: "worker.ping", build: this.build } satisfies WorkerToContent, { frameId: 0 }),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(undefined), CONTENT_PING_TIMEOUT_MS); }),
+      ]);
+      if (typeof reply === "object" && reply !== null) {
+        const { build, active } = reply as Partial<ContentPing>;
+        state = build === this.build && active === true ? "same" : "other";
+      }
+    } catch { /* no content script answered */ } finally {
+      clearTimeout(timer);
+    }
+    // The page's own hello, or a load during the question, wins over this answer.
+    const now = this.contentBuilds.get(tabId);
+    if (now?.epoch === epoch) return now.state;
+    if ((this.navEpochs.get(tabId) ?? 0) === epoch) this.contentBuilds.set(tabId, { epoch, state });
+    return state;
   }
 
   // ---- startup and persistence ----------------------------------------------
@@ -416,6 +576,11 @@ export class ExtensionHost {
     }
     try {
       if (sessionId === undefined) {
+        // Nothing is opened or driven by a worker whose own generation left the folder.
+        if (!await this.capable()) {
+          fail(RELOAD_REQUIRED);
+          return;
+        }
         this.reply(thread, id, undefined, { result: await this.browserCommand(record, method, params) });
         return;
       }
@@ -492,8 +657,13 @@ export class ExtensionHost {
     }
     tab.inFlight += 1;
     tab.lastCommand = this.now();
+    // Reserved before any wait, so a mark armed meanwhile still sees the agent's input.
     if (input) this.takeover.agentInputStarted(tab.tabId);
     try {
+      // Nothing is driven by a worker whose own generation left the folder, nor in a
+      // page whose content script is another build (no overlay, no take-over detection).
+      if (!await this.capable()) throw cdpFailure(RELOAD_REQUIRED);
+      if (await this.contentState(tab.tabId) === "other") throw cdpFailure(TAB_GENERATION);
       await this.ensureAttached(tab);
       const target: chrome.debugger.DebuggerSession = child === undefined ? { tabId: tab.tabId } : { tabId: tab.tabId, sessionId: child };
       const result = (await chrome.debugger.sendCommand(target, method, params)) as Record<string, unknown> | undefined;
@@ -764,6 +934,7 @@ export class ExtensionHost {
 
   onTabRemoved(tabId: number): void {
     this.retirePage(tabId);
+    this.contentBuilds.delete(tabId);
     this.opened.delete(tabId);
     if (this.unconfirmed.delete(tabId)) void this.save();
     this.removeTab(tabId);
@@ -874,7 +1045,27 @@ export class ExtensionHost {
 
   private async pushOverlay(tabId: number): Promise<void> {
     const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-    await sendToTab(tabId, { type: "worker.state", overlay: this.overlayFor(tabId), pick: this.pickState(tab?.windowId) });
+    await this.sendToTab(tabId, { type: "worker.state", overlay: this.overlayFor(tabId), pick: this.pickState(tab?.windowId), build: this.build });
+  }
+
+  /** Message a tab's content script, injecting this generation's first into a tab that has none. */
+  private async sendToTab(tabId: number, message: WorkerToContent): Promise<void> {
+    try {
+      await chrome.tabs.sendMessage(tabId, message);
+    } catch {
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      if (tab === undefined || !/^https?:/u.test(tab.url ?? "")) return;
+      const file = await this.contentScriptFile();
+      if (file === undefined) return;
+      try {
+        await chrome.scripting.executeScript({ target: { tabId }, files: [file] });
+      } catch {
+        // A page that refuses scripts, or this generation's file is gone: look again next time.
+        this.integrityCheck = undefined;
+        return;
+      }
+      await chrome.tabs.sendMessage(tabId, message).catch(() => undefined);
+    }
   }
 
   private async onHandoff(thread: string, handoffId: string, reason: string, expiresAt: string, targetId: string | undefined): Promise<void> {
@@ -902,19 +1093,30 @@ export class ExtensionHost {
 
   // ---- messages from pages ----------------------------------------------------
 
+  /**
+   * A message from a page's content script. Its build decides what it may
+   * do: input, a take-over and a cancelled pick only restrain the agent and
+   * count from any of this extension's content scripts; ending a take-over,
+   * answering a handoff and picking count only from this worker's own build.
+   */
   async onContentMessage(message: ContentToWorker, sender: chrome.runtime.MessageSender): Promise<ContentHello | undefined> {
     const tabId = sender.tab?.id;
     if (tabId === undefined) return undefined;
+    const same = message.build === this.build;
     switch (message.type) {
       case "content.hello":
-        return { overlay: this.overlayFor(tabId), pick: this.pickState(sender.tab?.windowId) };
+        // The page's own word about its build, for its current load (see contentState).
+        if (sender.frameId === 0) this.contentBuilds.set(tabId, { epoch: this.navEpochs.get(tabId) ?? 0, state: same ? "same" : "other" });
+        return same ? { build: this.build, overlay: this.overlayFor(tabId), pick: this.pickState(sender.tab?.windowId) }
+          : { build: this.build, overlay: NEUTRAL_OVERLAY, pick: DISARMED };
       case "content.user-input":
         if (this.tabs.has(tabId) && this.connection.connected) this.takeover.userInput(tabId);
         return undefined;
       case "content.takeover":
-        if (this.tabs.has(tabId)) this.takeover.explicit(tabId, message.active);
+        if (this.tabs.has(tabId) && (message.active === true || same)) this.takeover.explicit(tabId, message.active === true);
         return undefined;
       case "content.handoff": {
+        if (!same) return undefined;
         const handoff = this.handoffs.get(message.handoffId);
         if (handoff === undefined || handoff.tabId !== tabId) return undefined;
         this.connection.send({ type: "handoff.resolve", session: handoff.thread, handoffId: handoff.handoffId, outcome: message.outcome });
@@ -922,7 +1124,7 @@ export class ExtensionHost {
         return undefined;
       }
       case "content.pick":
-        if (sender.frameId !== 0 || sender.tab?.windowId === undefined) return undefined;
+        if (!same || sender.frameId !== 0 || sender.tab?.windowId === undefined) return undefined;
         await this.onPick(tabId, sender.tab.windowId, sender.documentId ?? null, message);
         return undefined;
       case "content.pick-cancel": {
@@ -943,6 +1145,11 @@ export class ExtensionHost {
     const binding = this.windowPanels.get(windowId);
     if (binding === undefined || binding.closed) return;
     this.setPickToggle(binding, false);
+    if (!await this.capable()) {
+      this.postPanel(binding, { type: "worker.pick-failed", message: "Reload mono-agent for Chrome (↻ on its card in chrome://extensions), then pick again." });
+      return;
+    }
+    if (this.windowPanels.get(windowId) !== binding || binding.closed) return;
     const context = binding.context;
     if (context === null || context.sourceId === null) {
       this.postPanel(binding, { type: "worker.pick-failed", message: "Wait for the console to load in this panel, then pick again." });
@@ -965,7 +1172,7 @@ export class ExtensionHost {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const response: unknown = await Promise.race([
-          chrome.tabs.sendMessage(tabId, { type: "worker.pick-check", crop: element.crop, paint } satisfies WorkerToContent, { documentId }),
+          chrome.tabs.sendMessage(tabId, { type: "worker.pick-check", crop: element.crop, paint, build: this.build } satisfies WorkerToContent, { documentId }),
           new Promise((resolve) => { timer = setTimeout(() => resolve(undefined), 1_500); }),
         ]);
         return typeof response === "string" && response !== "inactive" ? response : undefined;
@@ -1005,9 +1212,17 @@ export class ExtensionHost {
 
   // ---- side panels ------------------------------------------------------------
 
+  /**
+   * A panel page connected (listeners.ts admitted only this extension's own
+   * panel-shaped URLs). It is told nothing and may ask nothing until its
+   * `panel.hello` names this worker's build from this worker's exact panel
+   * URL while the worker's own generation is intact (see greetPanel).
+   */
   onPanelConnected(port: chrome.runtime.Port): void {
+    const exact = this.base !== undefined && port.sender?.url === chrome.runtime.getURL(`${this.base}sidepanel.html`);
     const binding: PanelBinding = {
-      id: this.nextPanelId++, port, windowId: null, ownTabId: port.sender?.tab?.id ?? null, context: null, toggle: false, closed: false, superseded: false, hello: false, targetTimer: undefined,
+      id: this.nextPanelId++, port, windowId: null, ownTabId: port.sender?.tab?.id ?? null, context: null, toggle: false, closed: false, superseded: false, hello: false,
+      exact, verified: false, nonce: null, targetTimer: undefined,
     };
     this.panels.add(binding);
     port.onMessage.addListener((message: PanelToWorker) => void this.onPanelMessage(binding, message));
@@ -1021,18 +1236,19 @@ export class ExtensionHost {
         void this.broadcastPickState(binding.windowId);
       }
     });
-    this.postPanel(binding, { type: "worker.connection", connection: this.connection.current });
   }
 
   private async onPanelMessage(binding: PanelBinding, message: PanelToWorker): Promise<void> {
     await this.ready;
     if (binding.closed || binding.superseded || typeof message !== "object" || message === null) return;
+    if (message.type === "panel.hello") {
+      if (binding.hello) return;
+      binding.hello = true;
+      await this.greetPanel(binding, message);
+      return;
+    }
+    if (!binding.verified) return;
     switch (message.type) {
-      case "panel.hello":
-        if (binding.hello) return;
-        binding.hello = true;
-        await this.bindPanel(binding, message.windowId);
-        return;
       case "panel.context":
         binding.context = parsePanelContext(message.context);
         binding.notes?.contextChanged();
@@ -1042,7 +1258,10 @@ export class ExtensionHost {
         if (this.isCurrent(binding)) await this.onNotes(binding, message);
         return;
       case "panel.pick-toggle":
-        if (message.on === true) binding.notes?.cancel();
+        if (message.on === true) {
+          binding.notes?.cancel();
+          if (!await this.capable()) return;
+        }
         if (this.isCurrent(binding)) this.setPickToggle(binding, message.on === true);
         return;
       case "panel.share":
@@ -1053,6 +1272,44 @@ export class ExtensionHost {
         return;
       default:
     }
+  }
+
+  /**
+   * The handshake. The panel must name this worker's build with a fresh
+   * nonce, from this worker's own exact panel URL, while the worker's own
+   * generation is on disk. Then, and only then, it gets `worker.welcome`
+   * (echoing the nonce, so an older connection's answer never counts) and
+   * everything else; otherwise it gets `worker.refused` with the reason.
+   */
+  private async greetPanel(binding: PanelBinding, hello: Extract<PanelToWorker, { type: "panel.hello" }>): Promise<void> {
+    const nonce = typeof hello.nonce === "string" && NONCE.test(hello.nonce) ? hello.nonce : null;
+    binding.nonce = nonce;
+    if (nonce === null || hello.build !== this.build) return this.refusePanel(binding, "panel_mismatch");
+    const capable = await this.capable();
+    if (binding.closed || binding.superseded) return;
+    if (!capable) return this.refusePanel(binding, "worker_stale");
+    if (!binding.exact) return this.refusePanel(binding, "panel_location");
+    binding.verified = true;
+    this.postPanel(binding, { type: "worker.welcome", nonce, build: this.build });
+    this.postPanel(binding, { type: "worker.connection", connection: this.connection.current });
+    await this.bindPanel(binding, hello.windowId);
+  }
+
+  /** Stop serving a panel and tell it why; its window's picking and its notes end with it. */
+  private refusePanel(binding: PanelBinding, reason: PanelRefusal): void {
+    binding.notes?.close("unavailable");
+    binding.verified = false;
+    binding.toggle = false;
+    binding.context = null;
+    clearTimeout(binding.targetTimer);
+    binding.targetTimer = undefined;
+    if (binding.windowId !== null && this.windowPanels.get(binding.windowId) === binding) {
+      this.windowPanels.delete(binding.windowId);
+      void this.broadcastPickState(binding.windowId);
+    }
+    this.postPanel(binding, {
+      type: "worker.refused", nonce: binding.nonce, reason, build: BROWSER_EXTENSION_BUILD_PATTERN.test(this.build) ? this.build : null,
+    });
   }
 
   /**
@@ -1068,12 +1325,12 @@ export class ExtensionHost {
     } else if (typeof claimed === "number" && Number.isSafeInteger(claimed)) {
       windowId = (await chrome.windows.get(claimed).catch(() => undefined))?.id;
     }
-    if (windowId === undefined || binding.closed || binding.windowId !== null || binding.superseded) return;
+    if (windowId === undefined || binding.closed || !binding.verified || binding.windowId !== null || binding.superseded) return;
     this.attachPanel(binding, windowId);
   }
 
   private attachPanel(binding: PanelBinding, windowId: number): void {
-    if (binding.superseded || binding.closed) return;
+    if (binding.superseded || binding.closed || !binding.verified) return;
     const before = binding.windowId;
     const moving = this.isCurrent(binding) && before !== windowId;
     if (moving && before !== null) {
@@ -1108,7 +1365,7 @@ export class ExtensionHost {
   }
 
   private isCurrent(binding: PanelBinding): boolean {
-    return !binding.superseded && !binding.closed && binding.windowId !== null && this.windowPanels.get(binding.windowId) === binding;
+    return binding.verified && !binding.superseded && !binding.closed && binding.windowId !== null && this.windowPanels.get(binding.windowId) === binding;
   }
 
   private setPickToggle(binding: PanelBinding, on: boolean): void {
@@ -1127,7 +1384,8 @@ export class ExtensionHost {
   }
 
   private postPanel(binding: PanelBinding, message: WorkerToPanel): void {
-    if (binding.closed || (binding.superseded && message.type !== "worker.superseded"
+    const handshake = message.type === "worker.welcome" || message.type === "worker.refused";
+    if (binding.closed || (!handshake && !binding.verified) || (binding.superseded && message.type !== "worker.superseded"
       && !(message.type === "worker.share-result" && !message.ok))) return;
     try { binding.port.postMessage(message); } catch { /* the panel closed */ }
   }
@@ -1158,11 +1416,17 @@ export class ExtensionHost {
     if (typeof request.requestId !== "string" || !/^[\w:-]{1,128}$/u.test(request.requestId)) return;
     const stale = () => this.postPanel(binding, { type: "worker.notes", requestId: request.requestId,
       session: request.op === "start" ? "" : request.session, state: "failed", reason: "stale" });
+    // Opening, resuming or arming marks needs an intact worker; closing, pausing or cancelling never does.
     if (request.op !== "start") {
       if (!binding.notes || binding.notes.session !== request.session) return stale();
-      await binding.notes.request(request);
+      if ((request.op === "resume" || request.op === "arm") && !await this.capable()) {
+        if (binding.notes?.session === request.session) binding.notes.close("unavailable", request.requestId);
+        return;
+      }
+      await binding.notes?.request(request);
       return;
     }
+    if (!await this.capable() || !this.isCurrent(binding)) return stale();
     const context = parsePanelContext(request.context);
     const windowId = binding.windowId!;
     const activation = () => this.activeEpochs.get(windowId) ?? 0;
@@ -1171,7 +1435,7 @@ export class ExtensionHost {
       || context.notes.token !== binding.context.notes.token || !Number.isSafeInteger(request.tabId)
       || !Number.isSafeInteger(request.epoch) || request.activation !== activation()) return stale();
     const lease = new NotesLease({ ...request, context }, {
-      windowId, activation, context: () => binding.context,
+      build: this.build, windowId, activation, context: () => binding.context,
       send: result => this.postPanel(binding, result),
       agentInput: () => this.takeover.agentWindowOpen(request.tabId),
       admitted: () => this.setPickToggle(binding, false),
@@ -1284,7 +1548,7 @@ export class ExtensionHost {
   onTabAttached(tabId: number, windowId: number): void {
     this.retirePage(tabId);
     this.navEpochs.set(tabId, ++this.epochCounter);
-    for (const binding of this.panels) if (binding.ownTabId === tabId && binding.hello && binding.windowId !== windowId) this.attachPanel(binding, windowId);
+    for (const binding of this.panels) if (binding.ownTabId === tabId && binding.verified && binding.windowId !== windowId) this.attachPanel(binding, windowId);
     void this.pushOverlay(tabId);
     this.scheduleTarget();
   }
@@ -1308,6 +1572,10 @@ export class ExtensionHost {
       ...(title === undefined ? {} : { title }),
       ...(outcome === "ok" ? {} : { error: { code: outcome, message: SHARE_MESSAGES[outcome] } }),
     });
+    if (!await this.capable()) {
+      reply("reload_required");
+      return;
+    }
     const context = parsePanelContext(request.context);
     if (context === null || !Number.isSafeInteger(request.tabId) || !Number.isSafeInteger(request.epoch)) {
       reply("context_changed");
@@ -1516,18 +1784,38 @@ async function retryEdit<T>(edit: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Message a tab's content script, injecting it first into a tab that predates the extension. */
-export async function sendToTab(tabId: number, message: WorkerToContent): Promise<void> {
+/**
+ * One of the extension's own files as it is on disk now (`no-store`), or
+ * `undefined` when Chrome finds no such file. Reads at most 4 KiB + 1.
+ */
+async function readExtensionFile(url: string): Promise<string | undefined> {
+  let response: Response;
   try {
-    await chrome.tabs.sendMessage(tabId, message);
+    response = await fetch(url, { cache: "no-store" });
   } catch {
-    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-    if (tab === undefined || !/^https?:/u.test(tab.url ?? "")) return;
-    try {
-      await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
-      await chrome.tabs.sendMessage(tabId, message);
-    } catch { /* a page that refuses scripts */ }
+    return undefined;
   }
+  if (!response.ok || response.body === null) return undefined;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size <= 4_096) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } finally {
+    void reader.cancel().catch(() => undefined);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 /** A panel context from the panel page, strictly shaped, or null. */

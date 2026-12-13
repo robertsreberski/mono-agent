@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExtensionHost } from "../host.js";
 import { registerListeners } from "../listeners.js";
 import { cropRect } from "../pick-dom.js";
-import { AGENT_INPUT_GRACE_MS, DEFAULT_CONSOLE_URL, NOTES_LIMITS, NOTES_PORT, type NotesCommand } from "../shared.js";
-import { createChromeFake, FakePort, FakeSocket } from "./chrome-fake.js";
+import { AGENT_INPUT_GRACE_MS, DEFAULT_CONSOLE_URL, NOTES_LIMITS, notesPortName, type NotesCommand } from "../shared.js";
+import { createChromeFake, FakePort, FakeSocket, TEST_BUILD } from "./chrome-fake.js";
 
 const context = { consoleOrigin: DEFAULT_CONSOLE_URL, consoleGeneration: 1, sourceId: "example", threadId: "layout",
   title: "Layout", shareable: true, notes: { peer: "console", token: "first" } };
@@ -24,6 +24,8 @@ let capture: ReturnType<typeof vi.fn<(windowId: number) => Promise<string>>>;
 let commands: NotesCommand[];
 let sender: Record<string, unknown>;
 let serial = 0;
+/** The build the page's content script was compiled from. */
+let pageBuild = TEST_BUILD;
 const replies = new Map<NotesCommand["op"], () => unknown>();
 function stall(op: NotesCommand["op"]) {
   let release!: (value: unknown) => void;
@@ -51,14 +53,17 @@ const marked = () => panel.messages("worker.notes").filter(item => item.state ==
 
 beforeEach(async () => {
   vi.useFakeTimers();
+  pageBuild = TEST_BUILD;
   fake = createChromeFake();
   vi.stubGlobal("chrome", fake.chrome);
-  host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never });
+  host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never, ...fake.workerOptions() });
   registerListeners(host);
   await host.ready;
   tabId = await fake.userOpens(site);
   panel = fake.connectPanel();
-  panel.send({ type: "panel.hello", windowId: 1 });
+  fake.hello(panel, 1);
+  // The panel speaks only after the worker's welcome.
+  await flush();
   panel.send({ type: "panel.context", context });
   await flush();
   commands = [];
@@ -73,7 +78,8 @@ beforeEach(async () => {
     commands.push(command);
     if (id !== tabId) return;
     if (command.op === "open" && options?.frameId === 0) {
-      page = new FakePort(NOTES_PORT + command.session, sender);
+      // The page's content script names its own build (here the worker's).
+      page = new FakePort(notesPortName(command.session, pageBuild), sender);
       fake.events.connect.emit(page);
       return !page.disconnected;
     }
@@ -121,9 +127,20 @@ describe("document-bound marks", () => {
       expect(page.disconnected).toBe(true);
     });
 
+  it("refuses a page channel naming another build; every command names the worker's", async () => {
+    pageBuild = "0123456789abcdef".repeat(4);
+    expect((await request("start", { tabId, activation: 0, epoch: 0, context }))?.state).toBe("closed");
+    expect(page.disconnected).toBe(true);
+    expect(commands).toEqual([expect.objectContaining({ op: "open", build: TEST_BUILD })]);
+    pageBuild = TEST_BUILD;
+    await start();
+    expect(commands.length).toBeGreaterThan(1);
+    expect(commands.every((command) => (command as { build?: string }).build === TEST_BUILD)).toBe(true);
+  });
+
   it("only consumes an armed action once, keeps numbering stable and never captures without consent", async () => {
     const other = fake.connectPanel();
-    other.send({ type: "panel.hello", windowId: 2 });
+    fake.hello(other, 2);
     await start();
     expect((await request("arm", { screenshot: false }))?.state).toBe("armed");
     const used = action;
@@ -200,7 +217,7 @@ describe("document-bound marks", () => {
         case "origin": await fake.chrome.storage.local.set({ consoleUrl: "https://example.test" }); break;
         case "peer": panel.send({ type: "panel.context", context: { ...context, consoleGeneration: 2 } }); break;
         case "disconnect": panel.disconnect(); break;
-        case "panel": next = fake.connectPanel(); next.send({ type: "panel.hello", windowId: 1 }); break;
+        case "panel": next = fake.connectPanel(); fake.hello(next, 1); break;
       }
       return "";
     };

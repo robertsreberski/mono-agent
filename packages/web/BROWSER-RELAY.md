@@ -318,14 +318,51 @@ The console serves the build at `GET /api/v1/browser/extension-package`
 
 **Build fingerprint.** Each build folder carries `build.json`
 (`{ schema: 1, algorithm, build, stamps }`) and its fingerprint is compiled
-into the worker. The fingerprint is SHA-256 over every file (name, length and
-SHA-256 of its bytes, sorted by name) with the fingerprint replaced by a fixed
-placeholder at exactly the sites `stamps` declares; any other byte change,
-site or leftover placeholder fails verification. Same-version builds with
-different scripts or assets get different fingerprints. The console reports a
-build it verified itself (`build` in the description, `null` otherwise) and
-the one a worker announced (`extension.build` in the status); neither
-authorizes anything.
+into the worker, the content script, the side panel and the options page. The
+fingerprint is SHA-256 over every file (name, length and SHA-256 of its
+bytes, sorted by name) with the fingerprint replaced by a fixed placeholder at
+exactly the sites `stamps` declares; any other byte change, site or leftover
+placeholder fails verification. Same-version builds with different scripts or
+assets get different fingerprints. The console reports a build it verified
+itself (`build` in the description, `null` otherwise) and the one a worker
+announced (`extension.build` in the status); neither authorizes anything.
+
+**Stale and mixed builds.** Chrome keeps the service worker it registered at
+the last ↻ or install, even across a restart, while it reads pages and
+injected files from the folder as it is now. So the extension never mixes
+builds silently (`extension/src/generation.ts`):
+
+- **Own directory.** The worker takes its directory only from its own script
+  URL and compiled fingerprint: the flat layout (`background.js`) or
+  `b/<fingerprint>/background.js`, nothing else. It injects that directory's
+  `content.js` and binds only that directory's `sidepanel.html`.
+- **Own build still on disk.** The worker re-reads its directory's
+  `build.json` (`no-store`, at most every 5 s, never longer than 2 s). While
+  it is missing, names another build or cannot be read, the worker drives,
+  opens, shares, picks and marks nothing, and tells the agent to have the
+  user press ↻. When it is missing or names another build, the worker also
+  detaches its debuggers and refuses its panels. Restraint still works: the
+  user's input and take-overs, a cancelled pick, ending a mark and dragging a
+  tab out of its group.
+- **Panel handshake.** The side panel checks its own URL, then sends
+  `panel.hello` with its fingerprint and a fresh nonce. It frames the console
+  only after `worker.welcome` echoes both. `worker.refused`, a worker that
+  speaks first (older than the handshake), no worker, or no answer within 8 s
+  shows how to press ↻ (conditionally, when nothing answers). The panel then
+  stops talking to the worker and unloads a console it framed. The worker
+  sends a panel nothing before its welcome.
+- **Content scripts.** Every message names its sender's build. A content
+  script stops for good on a worker of another build. It removes its own
+  element and listeners and only answers `worker.ping` as stopped, and the
+  worker drives no tab whose page runs another build or a stopped script. The
+  worker asks once per load when it does not know. With a worker older than
+  build reporting, the overlay and input reports stay but picking and notes do
+  not. A content script whose extension was reloaded or removed removes
+  everything of its own at its next event, or within 2 s while its overlay
+  shows. It never removes page nodes it did not create. A page's notes channel
+  must name the worker's build.
+
+None of this reloads the extension or asks for a permission.
 
 ## The owner's console view of one group
 
