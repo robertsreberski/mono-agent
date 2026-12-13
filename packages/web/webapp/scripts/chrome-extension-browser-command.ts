@@ -8,6 +8,7 @@ import { createServer as createHttpServer, request as httpRequest, type Server }
 import { createServer as createNetServer } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
 import type { BrowserContext, FrameLocator, Page, Route, Worker } from "playwright";
 import type { BrowserCommand } from "vitest/node";
@@ -600,8 +601,7 @@ async function checkPageLease(panel: Page, page: Page, tabId: number, consoleOri
   const context = { consoleOrigin, consoleGeneration: 1, sourceId: "example", threadId, title: "Example", shareable: true,
     notes: { peer: "fixture-peer", token: "fixture-selection" } };
   // The worker serves a panel only after a handshake naming its build (extension/dist/build.json).
-  const extensionDir = new URL("../../extension/dist/", import.meta.url).pathname;
-  const { build } = JSON.parse(await readFile(join(extensionDir, "build.json"), "utf8")) as { build: string };
+  const { build } = JSON.parse(await readFile(new URL("../../extension/dist/build.json", import.meta.url), "utf8")) as { build: string };
   await panel.evaluate(async ({ context, build }) => {
     const port = chrome.runtime.connect({ name: "sidepanel" });
     const events: any[] = [];
@@ -908,12 +908,12 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
   const { chromium } = await import("playwright");
   const { startWebServer } = await import(/* @vite-ignore */ new URL("../../dist/server.js", import.meta.url).href);
   const { prepareWebStatePaths } = await import(/* @vite-ignore */ new URL("../../dist/state-paths.js", import.meta.url).href);
-  const extensionDir = new URL("../../extension/dist/", import.meta.url).pathname;
+  const extensionDir = fileURLToPath(new URL("../../extension/dist/", import.meta.url));
   const manifest = JSON.parse(await readFile(join(extensionDir, "manifest.json"), "utf8")) as { key: string; version: string };
   assert.equal(chromeExtensionIdFromManifestKey(manifest.key), ID, "the built manifest key yields the pinned id");
   const cache = new URL("../node_modules/.cache/", import.meta.url);
   await mkdir(cache, { recursive: true });
-  const root = await mkdtemp(new URL("chrome-extension-", cache).pathname);
+  const root = await mkdtemp(fileURLToPath(new URL("chrome-extension-", cache)));
   const shots = process.env.VITE_CHROME_EXTENSION_SHOTS;
   const composerShots = process.env.VITE_CHROME_COMPOSER_SHOTS;
   if (composerShots) await mkdir(composerShots, { recursive: true });
@@ -1016,7 +1016,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
   const port = await freePort();
   const server: { port: number; stateDir: string; stop(): Promise<void> } = await startWebServer({
     port, host: "127.0.0.1", name: "Example Console", stateDir: join(root, "state"), voice: false, env: {},
-    staticDir: new URL("../dist/", import.meta.url).pathname, discoveryIntervalMs: 0, purgeIntervalMs: 0,
+    staticDir: fileURLToPath(new URL("../dist/", import.meta.url)), discoveryIntervalMs: 0, purgeIntervalMs: 0,
     discoverImpl: async () => [agentRecord], fetchImpl,
   });
   const base = `http://127.0.0.1:${String(port)}`;
