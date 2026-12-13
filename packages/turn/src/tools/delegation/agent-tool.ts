@@ -41,8 +41,8 @@ const DEFAULT_TIMEOUT_MS = 4 * 60 * 60 * 1_000;
  * Fixed turn budget for the single post-max-turns wrap-up continuation (issue
  * #994). Deliberately not configurable in this change: the behaviour ships
  * first, a `subagents.wrapUp` knob can follow once it has proven itself. Three
- * turns cover inspect → commit + report → spare without giving the child room
- * to resume real work.
+ * turns cover a state check, an explicitly authorized handoff step and the
+ * checkpoint reply without giving the child room to resume real work.
  */
 const WRAP_UP_MAX_TURNS = 3;
 /** Shape an authored subagent's name must take, mirroring a configured one. */
@@ -627,8 +627,9 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         });
         /**
          * The issue-#994 wrap-up: when the main turn exhausted its per-run
-         * maxTurns budget, give it one bounded continuation carrying a
-         * commit-and-report instruction instead of cutting it off with nothing.
+         * maxTurns budget, give it one bounded continuation asking for a
+         * short checkpoint under the original authority instead of cutting it
+         * off with nothing.
          * Runs inside the same wall-clock timeout (the guard timer keeps
          * running; the wrap-up never extends it), on the same instance turn,
          * and never recurses. Returns null when no wrap-up applies.
@@ -650,7 +651,6 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
               turnsAllowed: maxTurns,
               activity: collector.entries(),
               ...(context.cwd === undefined ? {} : { cwd: context.cwd }),
-              ...(params.verification?.reportPath === undefined ? {} : { reportPath: params.verification.reportPath }),
               persistent: instance !== undefined,
             });
             collector.nextRun();
@@ -676,7 +676,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
             const first = await invokeChildRun(params.prompt, maxTurns);
             collector.endPhase(first);
             // The steering mailbox belongs to the main run only. The max-turns
-            // wrap-up is a commit-and-report continuation, so a late steer must
+            // wrap-up is a checkpoint-only continuation, so a late steer must
             // read as not applied instead of being injected into it.
             execution?.managed?.liveInput?.close();
             const wrapUp = await maybeRunWrapUp(first);
@@ -1486,16 +1486,18 @@ function toWrapUpRecord(wrapResult: any, { turnsUsed, turnsAllowed }: { turnsUse
 }
 
 /**
- * The instruction carried by the single post-limit continuation. Explicit
- * about what the budget situation is, what is forbidden (new work), and what
- * protects the run (commit in-progress work, write the assignment's report,
- * state the position). The original task and the previous turn's recent tool
- * calls ride along because a stateless continuation starts a fresh session
- * without the prior transcript — and a resumed persistent session was rolled
- * back to its pre-turn leaf, so neither wrap-up can rely on seeing the work
- * in the transcript.
+ * The instruction carried by the single post-limit continuation: a short,
+ * task-neutral checkpoint, not a workflow. It forbids new work and makes no
+ * side effect the default — no commit, file or report is implied by the
+ * tools, working directory or paths the child happens to have. The only
+ * permitted action is a closing handoff the request (or, on a persistent
+ * instance, the assignment it continues) explicitly asked for, inside its
+ * original constraints. The request and the stopped turn's recent tool calls
+ * ride along because a stateless continuation starts a fresh session without
+ * the prior transcript, and a resumed persistent session was rolled back to
+ * its pre-turn leaf, so neither can rely on seeing the stopped turn's work.
  */
-function buildWrapUpPrompt({ prompt, turnsUsed, turnsAllowed, activity, cwd, reportPath, persistent }: { prompt: string; turnsUsed: number | null; turnsAllowed: number; activity: ReadonlyArray<{ name: string; args: unknown; isError: boolean; }>; cwd?: string; reportPath?: string; persistent: boolean; }) {
+function buildWrapUpPrompt({ prompt, turnsUsed, turnsAllowed, activity, cwd, persistent }: { prompt: string; turnsUsed: number | null; turnsAllowed: number; activity: ReadonlyArray<{ name: string; args: unknown; isError: boolean; }>; cwd?: string; persistent: boolean; }) {
   const used = turnsUsed ?? "all";
   const recent = Array.isArray(activity) ? activity.slice(-12) : [];
   const lines = recent.map((entry: any) => {
@@ -1503,27 +1505,26 @@ function buildWrapUpPrompt({ prompt, turnsUsed, turnsAllowed, activity, cwd, rep
     return `- ${entry?.name ?? "unknown"}${args ? ` ${args}` : ""} → ${entry?.isError ? "error" : "ok"}`;
   });
   return [
-    `MAX-TURNS WRAP-UP — your per-run turn budget is exhausted (${used} of ${turnsAllowed} turns used). Do not start or continue new work.`,
+    `MAX-TURNS CHECKPOINT — the stopped turn used ${used} of ${turnsAllowed} allowed turns. Do not start, continue or finish the task.`,
     "",
-    `This is one bounded continuation of at most ${WRAP_UP_MAX_TURNS} turns, ${persistent
-      ? "on the same persistent instance (the stopped turn's transcript may not be visible, so work from the task and activity below)"
-      : "in a fresh session without the prior transcript (stateless run), so work only from the task and activity below"}.`,
+    `This is one final continuation of at most ${WRAP_UP_MAX_TURNS} turns, ${persistent
+      ? "on the same persistent instance. The stopped turn is likely missing from your transcript; earlier turns, and the assignment and constraints they carry, still apply"
+      : "in a fresh session without the prior transcript, so the request and tool calls below are all you know of it"}.`,
     "",
-    "Original task:",
+    "Request for the stopped turn:",
     prompt,
     "",
-    "Previous turn's most recent tool calls:",
+    "Most recent tool calls of the stopped turn:",
     ...(lines.length > 0 ? lines : ["(none recorded)"]),
-    ...(cwd === undefined ? [] : ["", `Worktree: ${cwd}`]),
-    ...(reportPath === undefined ? [] : [`The assignment names its report file: ${reportPath}`]),
+    ...(cwd === undefined ? [] : ["", `Working directory: ${cwd}`]),
     "",
-    "Do exactly this, in order:",
-    "1. Inspect the current state of the work (git status/diff where your tools allow; otherwise re-read the files touched above).",
-    "2. Commit work already in progress with a clear message. Do not start new work or try to finish the task.",
-    "3. Write the assignment's report file summing up what was completed, the current position (committed vs uncommitted), and precisely what remains undone.",
-    "4. End with a concise final statement of position: where you got to, what is committed vs uncommitted, the report path, and what remains.",
+    "Rules:",
+    "- Make no changes by default: no edits, commits, file or report writes, messages or other side effects. Available tools, the working directory and any paths are not permission.",
+    "- Only if the request or the assignment it continues explicitly requires a handoff step when work stops (for example, saving a named checkpoint or report), you may do just that step, within its original constraints, to record work already done.",
+    "- You may read to confirm the current state. Do not fix, retry, test or verify anything further.",
+    "- If you cannot see that an action is authorized, do not take it; say so instead.",
     "",
-    "If your tools do not permit committing or writing files, say so plainly and put the full statement of position in your final reply text.",
+    "Reply with a short checkpoint: what was completed, the state it was left in (including unsaved or partial changes), what was and was not verified, any handoff step you took, and what remains. Mark anything uncertain as unverified; do not claim the task is complete.",
   ].join("\n");
 }
 

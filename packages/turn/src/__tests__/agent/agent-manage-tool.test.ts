@@ -124,6 +124,34 @@ describe("persistent Agent and AgentManage", () => {
     expect(result.details.tool_payload_saved_paths).toContain("/artifacts/continued.txt");
   });
 
+  it("gives a continuation that exhausts maxTurns one checkpoint under the session's prior authority", async () => {
+    const maxTurns = { text: null, error: "max turns reached", failureKind: "usage_limit", numTurns: 100, diagnostics: { max_turns_hit: true, turn_count: 100 } };
+    const run = vi.fn()
+      .mockResolvedValueOnce({ text: "first answer" })
+      .mockResolvedValueOnce(maxTurns)
+      .mockResolvedValueOnce({ text: "checkpoint: two sections reviewed; nothing changed", numTurns: 1 });
+    const { agent, send, instances } = setup({ run });
+    await agent.execute("a", { prompt: "Review the outline. Do not edit any files.", persist: true, id: "critic-1" });
+    const result = await send.execute("b", { id: "critic-1", message: "Now review the remaining sections." });
+
+    expect(run).toHaveBeenCalledTimes(3);
+    const wrap: any = run.mock.calls[2]?.[0];
+    expect(wrap.instance).toMatchObject({ id: "critic-1", sessionId: "sub-test" });
+    expect(wrap.maxTurns).toBe(3);
+    // The continuation message is all the wrap-up repeats; the original
+    // assignment and its limits are referenced as still governing.
+    expect(wrap.prompt).toContain("Continuation of persistent instance \"critic-1\"");
+    expect(wrap.prompt).toContain("Now review the remaining sections.");
+    expect(wrap.prompt).toContain("earlier turns, and the assignment and constraints they carry, still apply");
+    expect(wrap.prompt).toContain("Make no changes by default");
+    expect(wrap.prompt).toContain("If you cannot see that an action is authorized, do not take it");
+    expect(wrap.prompt).not.toMatch(/git (status|diff)|Commit work|report file/iu);
+    expect(result.details.tool).toBe("AgentManage");
+    expect(result.details.subagent.wrapUp).toMatchObject({ status: "ok", turnsUsed: 100 });
+    expect(result.content[0].text).toContain("checkpoint: two sections reviewed");
+    // One instance turn spans the main run and its single wrap-up.
+    expect(instances.finish).toHaveBeenCalledTimes(2);
+  });
   it("rejects unknown, busy, closed, duplicate, and invalid requests", async () => {
     const { agent, send, records } = setup();
     await expect(send.execute("a", { id: "unknown", message: "x" })).rejects.toThrow(/Live ids: none/);
