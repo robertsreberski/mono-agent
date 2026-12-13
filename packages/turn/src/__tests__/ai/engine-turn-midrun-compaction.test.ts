@@ -465,8 +465,9 @@ describe("mid-run compaction guards", () => {
       }
       const frame = fixture.events.at(-1)!;
       expect(frame).toMatchObject({ type: "context_compaction_progress", trigger: "proactive", progress: {
-        stage: "summarize", attempt: 1, sample: { remainingSeconds: expect.any(Number) },
+        stage: "summarize", attempt: 1, sample: { characters: expect.any(Number) },
       } });
+      expect(frame.progress).not.toHaveProperty("sample.remainingSeconds"); // No visible guide for this model.
       expect(JSON.stringify(frame)).not.toContain("Synthetic draft");
       stream.push({ type: "done", message, reason: "stop" });
       stream.end(message);

@@ -17,10 +17,12 @@ const model = { provider: "openai-codex", model: "gpt-6.1-sol", reference: "open
 const messages = Array.from({ length: 60 }, () => ["user", "assistant"].map(role => ({ role, content: "x".repeat(2000) }))).flat();
 const summaries = (frames: AgentCompactionProgress[]) => frames.filter(frame => frame.stage === "summarize");
 
-it.each([false, true])("observes the same native Pi manual request through attribution and context1M=%s", async enabled => {
+it.each([
+  { enabled: false, guided: true }, { enabled: true, guided: true }, { enabled: true, guided: false },
+])("observes one native Pi manual request with context1M=$enabled and size guidance=$guided", async ({ enabled, guided }) => {
   vi.useFakeTimers({ toFake: ["performance", "Date"] });
   const collection = builtinModels();
-  const faux = fauxProvider({ provider: model.provider, api: "openai-codex-responses",
+  const faux = fauxProvider({ provider: model.provider, api: guided ? "openai-codex-responses" : "openai-responses",
     models: [{ id: model.model, contextWindow: 500_000, maxTokens: 16_000 }] });
   const stream = createAssistantMessageEventStream();
   const dispatch = vi.fn(() => stream);
@@ -51,8 +53,14 @@ it.each([false, true])("observes the same native Pi manual request through attri
   expect(observed[1]!.sample?.remainingSeconds).toBeUndefined();
   const latest = observed.at(-1)!.sample!;
   expect(latest.at - observed[1]!.sample!.at).toBeGreaterThan(120_000);
-  expect(latest.remainingSeconds).toBeGreaterThan(10);
-  expect(JSON.stringify(dispatch.mock.calls[0])).toContain(`Visible summary target: at most ${latest.targetCharacters} UTF-16`);
+  if (guided) {
+    expect(latest.remainingSeconds).toBeGreaterThan(10);
+    expect(JSON.stringify(dispatch.mock.calls[0])).toContain(`Visible summary target: at most ${latest.targetCharacters} UTF-16`);
+  } else {
+    expect(JSON.stringify(dispatch.mock.calls[0])).not.toContain("Visible summary target:");
+    expect(latest.characters).toBeGreaterThan(5000);
+    expect(observed.every(frame => frame.sample?.remainingSeconds === undefined)).toBe(true);
+  }
   expect(JSON.stringify(frames)).not.toMatch(/unpublished|fictional|hidden/u);
   const result = fauxAssistantMessage(delta.repeat(30));
   result.usage = { ...result.usage, input: 1800, output: 1500, totalTokens: 3300 };
@@ -86,7 +94,7 @@ it("coalesces rapid deltas, expires stalled rates, resets retries and reserves t
   }, "abcdef01-2345-4678-89ab-cdef01234567", "proactive");
   report("prepare");
   for (const part of ["history", "history", "prefix"] as const) {
-    const count = report("summarize", part, 10_000)!;
+    const count = report("summarize", part, { characters: 10_000, guided: true })!;
     const latest = () => summaries(frames).at(-1)!;
     expect(latest().sample).toBeUndefined();
     for (let i = 0; i < 3; i++) {

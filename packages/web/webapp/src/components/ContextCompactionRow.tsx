@@ -36,6 +36,8 @@ function stageLabel(fact: AgentCompactionProgress): string {
   }
 }
 
+const targetExplanation = "Based on current writing speed and the requested summary size. This stage may finish earlier or later.";
+
 function approximateTime(seconds: number) {
   if (seconds < 55) return `${Math.max(1, Math.round(seconds / 10)) * 10}s`;
   return `${Math.round(seconds / 60)} min`;
@@ -43,7 +45,7 @@ function approximateTime(seconds: number) {
 
 /** Only this non-live line ticks. Wall time survives tab suspension and
  * reattachment; never infer output (or a new estimate) from elapsed time. */
-function StageTiming({ fact, startedAt }: { fact?: AgentCompactionProgress; startedAt?: number }) {
+function StageTiming({ fact, startedAt, receivedAt }: { fact?: AgentCompactionProgress; startedAt?: number; receivedAt?: number }) {
   const [mounted] = useState(Date.now);
   const [, tick] = useState(0);
   useEffect(() => {
@@ -60,20 +62,26 @@ function StageTiming({ fact, startedAt }: { fact?: AgentCompactionProgress; star
   const since = start && start <= mounted && mounted - start < 86_400_000 ? start : mounted;
   const elapsed = Math.max(0, Math.floor((now - since) / 1000));
   const sample = fact?.stage === "summarize" ? fact.sample : undefined;
-  const age = (now - (sample?.at ?? since)) / 1000;
-  const remaining = sample?.remainingSeconds;
-  const eta = remaining && age >= 0 && age < Math.min(30, remaining) ? approximateTime(remaining) : undefined;
+  // Freeze clock-skew eligibility on receipt. A tick can expire a projection,
+  // never create one. Don't count down based on unobserved writing.
+  const observed = sample && Math.min(sample.at, receivedAt ?? mounted);
+  const age = (now - (observed ?? since)) / 1000;
+  const remaining = sample && sample.at === observed ? sample.remainingSeconds : undefined;
+  const eta = remaining && age >= 0 && age < Math.min(30, remaining / 3) ? approximateTime(remaining) : undefined;
+  const reachedTarget = sample && sample.characters >= sample.targetCharacters;
   return <span className="compaction-progress-time" aria-live="off">
     <span>{elapsed >= 60 && `${Math.floor(elapsed / 60)}m `}{elapsed % 60}s elapsed</span>
-    {eta ? <span>≈{eta} left in stage</span> : age >= 30 && <span>Waiting for update</span>}
+    {reachedTarget ? <span>Still summarizing</span> : eta ? <span title={targetExplanation}>
+      ≈{eta} to target<span className="sr-only">. {targetExplanation}</span>
+    </span> : age >= 30 && <span>Waiting for update</span>}
   </span>;
 }
 
 function RunningProgress({ fact, startedAt }: { readonly fact?: AgentCompactionProgress; readonly startedAt?: number }) {
-  const [highest, setHighest] = useState<{ fact: AgentCompactionProgress; percent: number } | undefined>(undefined);
+  const [highest, setHighest] = useState<{ fact: AgentCompactionProgress; percent: number; receivedAt: number } | undefined>(undefined);
   let current = highest;
   if (fact && (!current || fact.sequence > current.fact.sequence)) {
-    current = { fact, percent: Math.max(current?.percent ?? 0, estimate(fact)) };
+    current = { fact, receivedAt: Date.now(), percent: Math.max(current?.percent ?? 0, estimate(fact)) };
     setHighest(current);
   }
   const stage = current ? stageLabel(current.fact) : "Compacting context…";
@@ -89,7 +97,7 @@ function RunningProgress({ fact, startedAt }: { readonly fact?: AgentCompactionP
       aria-valuenow={current?.percent} aria-valuetext={current ? `Estimated progress: ${current.percent}%` : undefined}>
       <span className="compaction-progress-fill" data-indeterminate={!current || undefined} style={current ? { width: `${current.percent}%` } : undefined} />
     </span>
-    <StageTiming key={`${stage}:${attempt}:${current?.fact.stageStartedAt}`} fact={current?.fact} startedAt={startedAt} />
+    <StageTiming key={`${stage}:${attempt}:${current?.fact.stageStartedAt}`} fact={current?.fact} startedAt={startedAt} receivedAt={current?.receivedAt} />
   </span>;
 }
 

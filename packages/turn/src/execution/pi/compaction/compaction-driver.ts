@@ -11,7 +11,7 @@ import { CompactionError } from "../../../engine/compaction-kit/result.js";
 import { ENGINE_CONTEXT as BACKGROUND_CONTEXT } from "../../../engine/context.js";
 import { planSummaryBudget, planSummaryProtection } from "../../../engine/compaction-kit/historical-preservation.js";
 import { assembleSummaryContext, prepareSummaryInput, prepareSummaryRequest, summaryModels } from "./compaction-summary.js";
-import { summarySampler } from "./summary-progress.js";
+import { summarySampler, type SummaryTarget } from "./summary-progress.js";
 import { compactionFailureGuard } from "./compaction-failures.js";
 import { summaryThinkingLevel } from "./summary-policy.js";
 import { clearProactivePreservationRefusal, proactivePreservationGuard } from "./preservation-refusals.js";
@@ -272,7 +272,7 @@ export function createCompactionProgressReporter(onEvent: (event: unknown) => un
     try { void Promise.resolve(onEvent?.({ type: "context_compaction_progress", trigger: canonicalCompactionTrigger(trigger), progress })).catch(() => undefined); }
     catch { /* Never await or let an observer change the outcome. */ }
   };
-  return (stage: AgentCompactionProgress["stage"], part?: "history" | "prefix", targetCharacters?: number) => {
+  return (stage: AgentCompactionProgress["stage"], part?: "history" | "prefix", target?: SummaryTarget) => {
     if (sequence >= MAX_COMPACTION_PROGRESS_SEQUENCE || (stage !== "summarize" && stage === previous)) return;
     previous = stage;
     const identity = { operationId, sequence: ++sequence, stageStartedAt: Date.now() };
@@ -282,10 +282,11 @@ export function createCompactionProgressReporter(onEvent: (event: unknown) => un
     }
     const dispatch = { ...identity, stage, part: part!, attempt: ++attempts[part!], summaryIndex: ++summaryIndex } as const;
     publish({ ...dispatch });
+    if (!target) return;
     // Keep room for a split prefix and an independent revision/retry.
     const reserved = summaryIndex === 1 ? 18 : summaryIndex === 2 ? 6 : 0;
     const budget = MAX_COMPACTION_PROGRESS_SEQUENCE - 10 - samples - reserved;
-    return summarySampler(targetCharacters ?? 0, budget, sample => {
+    return summarySampler(target, budget, sample => {
       if (previous !== "summarize" || summaryIndex !== dispatch.summaryIndex || sequence >= MAX_COMPACTION_PROGRESS_SEQUENCE) return;
       samples++;
       publish({ ...dispatch, sequence: ++sequence, sample });

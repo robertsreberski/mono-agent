@@ -264,12 +264,15 @@ it.each(layouts)("advances only on measured output in %s at %ipx", async (scheme
       if (shots) await page.screenshot({ path: `${shots}/${width}-${scheme}-${label}.png` });
     };
     expect(screen.getByText("5s elapsed")).toBeVisible();
-    expect(screen.queryByText(/left in stage/u)).toBeNull();
+    expect(screen.queryByText(/to target/u)).toBeNull();
     await check("early", 21);
     clock.mockReturnValue(start + 132_000);
     const later = { ...fact, sequence: 18, sample: { ...fact.sample, at: Date.now(), characters: 8800, remainingSeconds: 108 } };
     rerender(<StagedConversation manual={manual} fact={later} />);
-    expect(await screen.findByText("≈2 min left in stage")).toBeVisible();
+    const estimate = await screen.findByText("≈2 min to target");
+    expect(estimate).toBeVisible();
+    expect(estimate.title).toMatch(/current writing speed.*requested summary size.*earlier or later/u);
+    expect(estimate.querySelector(".sr-only")).toHaveTextContent(estimate.title);
     expect(screen.getByText("2m 12s elapsed")).toBeVisible();
     expect(screen.getByText("Summarizing history")).toBe(status);
     expect(status).toHaveTextContent(/^Summarizing history$/u);
@@ -278,28 +281,70 @@ it.each(layouts)("advances only on measured output in %s at %ipx", async (scheme
     fireEvent(document, new Event("visibilitychange"));
     expect(await screen.findByText("4m 6s elapsed")).toBeVisible();
     expect(screen.getByText("Waiting for update")).toBeVisible();
-    expect(screen.queryByText(/left in stage/u)).toBeNull();
+    expect(screen.queryByText(/to target/u)).toBeNull();
     await check("waiting", 44);
     rerender(<StagedConversation manual={manual} fact={{ ...later, sequence: 19,
       sample: { ...later.sample, at: Date.now(), characters: 17_000 } }} />);
     expect(await screen.findByText("≈63%")).toBeVisible();
-    expect(screen.queryByText(/left in stage/u)).toBeNull();
+    expect(screen.getByText("Still summarizing")).toBeVisible();
+    clock.mockReturnValue(start + 300_000);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(await screen.findByText("5m 0s elapsed")).toBeVisible();
+    expect(screen.getByText("Still summarizing")).toBeVisible();
+    expect(screen.queryByText("Waiting for update")).toBeNull();
+    expect(screen.queryByText(/to target/u)).toBeNull();
+    await check("overrun", 63);
     rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 20, stage: "validate", summaryIndex: 1 }} />);
     expect(await screen.findByText("≈64%")).toBeVisible();
     const retry = { ...fact, sample: undefined, attempt: 2, sequence: 21, summaryIndex: 2, stageStartedAt: Date.now() };
     rerender(<StagedConversation manual={manual} fact={retry} />);
     expect(await screen.findByText("(attempt 2)")).toBeVisible();
     expect(screen.getByText("0s elapsed")).toBeVisible();
-    expect(screen.queryByText(/left in stage/u)).toBeNull();
+    expect(screen.queryByText(/to target/u)).toBeNull();
     await check("retry", 66);
     rerender(<StagedConversation manual={manual} fact={{ ...retry, sequence: 22, sample: { ...later.sample, at: Date.now() } }} />);
     expect(await screen.findByText("≈74%")).toBeVisible();
     rerender(<StagedConversation manual={manual} fact={{ ...retry, part: "prefix", attempt: 1, sequence: 23, summaryIndex: 3 }} />);
     expect(await screen.findByText("≈83%")).toBeVisible();
-    expect(screen.queryByText(/left in stage/u)).toBeNull();
+    expect(screen.queryByText(/to target/u)).toBeNull();
     rerender(<StagedConversation manual={manual} succeeded />);
     expect(await screen.findByText("Context compacted")).toBeVisible();
     expect(screen.queryByText(/elapsed/u)).toBeNull();
+  } finally { clock.mockRestore(); }
+});
+
+it("expires short projections early and never activates future-dated samples on a tick", async () => {
+  const start = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const fact = { operationId: fixtureOperation, sequence: 10, stage: "summarize", part: "history", attempt: 1,
+    summaryIndex: 1, stageStartedAt: start - 60_000,
+    sample: { at: start, characters: 4000, targetCharacters: 6000, remainingSeconds: 30 } } as const;
+  const advance = (seconds: number) => {
+    clock.mockReturnValue(start + seconds * 1000);
+    fireEvent(document, new Event("visibilitychange"));
+  };
+  try {
+    const { rerender } = render(<StagedConversation manual fact={fact} />);
+    expect(await screen.findByText("≈30s to target")).toBeVisible();
+    const bar = screen.getByRole("progressbar");
+    advance(12);
+    expect(await screen.findByText("1m 12s elapsed")).toBeVisible();
+    expect(screen.queryByText(/to target/u)).toBeNull();
+    advance(28);
+    expect(await screen.findByText("1m 28s elapsed")).toBeVisible();
+    expect(screen.queryByText(/to target/u)).toBeNull();
+    expect(bar).toHaveAttribute("aria-valuenow", "49");
+    const future = { ...fact, sequence: 11, sample: { ...fact.sample, at: start + 35_000, characters: 4400 } };
+    rerender(<StagedConversation manual fact={future} />);
+    expect(await screen.findByText("≈52%")).toBeVisible();
+    expect(screen.queryByText(/to target/u)).toBeNull();
+    advance(36);
+    rerender(<StagedConversation manual fact={future} />);
+    expect(await screen.findByText("1m 36s elapsed")).toBeVisible();
+    expect(screen.queryByText(/to target/u)).toBeNull();
+    expect(bar).toHaveAttribute("aria-valuenow", "52");
+    rerender(<StagedConversation manual fact={{ ...future, sequence: 12, sample: { ...future.sample, at: Date.now() } }} />);
+    expect(await screen.findByText("≈30s to target")).toBeVisible();
   } finally { clock.mockRestore(); }
 });
 
@@ -313,7 +358,7 @@ it("reserves output headroom after validating reused history and expires replaye
     sample: { at: start + 90_000, characters: 4000, targetCharacters: 8000, remainingSeconds: 100 } }} />);
   expect(await screen.findByText("≈42%")).toBeVisible();
   expect(screen.getByText("Waiting for update")).toBeVisible();
-  expect(screen.queryByText(/left in stage/u)).toBeNull();
+  expect(screen.queryByText(/to target/u)).toBeNull();
 });
 
 function expectBalancedSavedRules(row: HTMLElement) {

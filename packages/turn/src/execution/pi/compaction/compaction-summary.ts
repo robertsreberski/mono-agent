@@ -1,5 +1,5 @@
 import type { AgentManualCompactionDiagnostic } from "@mono-agent/contracts";
-import { observeSummary } from "./summary-progress.js";
+import { observeSummary, type SummaryTarget } from "./summary-progress.js";
 import { classifyCompactionFailure } from "./manual-failure.js";
 // Runtime-owned preparation around Pi's public compact(), never its cut rules.
 import { codexTextCapacity, summaryRequestOptions } from "./summary-policy.js";
@@ -201,7 +201,7 @@ export function summaryModels(models: any, { operationId, focus, evidence = "", 
     retryTruncated?: boolean;
     allowWarmDegradation?: boolean;
     nativeStream?: boolean;
-    onDispatch?: (part: "history" | "prefix", targetCharacters: number) => ((length: number) => void) | undefined;
+    onDispatch?: (part: "history" | "prefix", target: SummaryTarget) => ((length: number) => void) | undefined;
     onDiagnostic?: (diagnostic: AgentManualCompactionDiagnostic | undefined) => void;
     unprotected?: { preservation: InputHeadroomFallback["preservation"]; targets: number[]; minimumAnswerTokens: number };
 }): any {
@@ -242,7 +242,7 @@ export function summaryModels(models: any, { operationId, focus, evidence = "", 
               const observedPart = rest[0] === "prefix" ? "prefix" : "history";
               const { textTargetTokens, providerMaxTokens, reasoningAllowance } = policy.metadata;
               const targetTokens = visibleTarget ?? Math.min(textTargetTokens, providerMaxTokens - reasoningAllowance);
-              try { count = onDispatch(observedPart, targetTokens * 4); } catch { /* A progress observer cannot veto dispatch. */ }
+              try { count = onDispatch(observedPart, { characters: targetTokens * 4, guided: visibleTarget !== undefined }); } catch { /* A progress observer cannot veto dispatch. */ }
             }
             const request = timeoutMs === undefined ? policy.options : { ...policy.options, timeoutMs };
             const response = nativeStream && count

@@ -1,13 +1,16 @@
 import type { AgentCompactionProgress } from "@mono-agent/contracts";
 import type { AssistantMessageEventStream } from "@earendil-works/pi-ai";
 
+/** Only explicit visible-size guidance supports a time-to-target projection. */
+export type SummaryTarget = { readonly characters: number; readonly guided: boolean };
+
 type Sample = NonNullable<Extract<AgentCompactionProgress, { stage: "summarize" }>["sample"]>;
 
 /** Each dispatch starts cold. Count only visible UTF-16 units, never blocks or drafts.
  * Spread observations over the text target, with a time cap for slow streams.
  * Neither the clock alone nor the provider's reasoning can emit a sample.
  */
-export function summarySampler(targetCharacters: number, budget: number, publish: (sample: Sample) => void) {
+export function summarySampler({ characters: targetCharacters, guided }: SummaryTarget, budget: number, publish: (sample: Sample) => void) {
   if (!Number.isSafeInteger(targetCharacters) || targetCharacters < 1 || targetCharacters > 16_000_000 || budget < 1) return;
   let characters = 0, emitted = 0, lastVolume = 0;
   let lastSample = performance.now(), lastDelta = lastSample;
@@ -36,7 +39,7 @@ export function summarySampler(targetCharacters: number, budget: number, publish
       intervals++;
     }
     const seconds = rate ? (targetCharacters - characters) / rate / 1000 : 0;
-    const confident = intervals >= 2 && now - anchor >= 8_000 && characters - anchorVolume >= 256
+    const confident = guided && intervals >= 2 && now - anchor >= 8_000 && characters - anchorVolume >= 256
       && characters >= targetCharacters * 0.05 && seconds >= 5 && seconds <= 900;
     lastSample = now;
     lastVolume = characters;

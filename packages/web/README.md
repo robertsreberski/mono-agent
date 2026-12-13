@@ -846,11 +846,13 @@ transcript shows a transient running divider and then the persisted result.
 New agents report content-free prepare, summarize, validate, and save stages.
 The divider labels the current stage, shows its elapsed time and distinguishes
 summary parts and actual retries. Its estimated percentage and bar advance at
-stage changes and with measured visible output relative to the summary target,
-not with elapsed time. With enough recent output it shows roughly how long
-that **stage** may take to reach its target. A summary can finish earlier or
-later. The estimate disappears on a stall, overrun or new attempt. Older
-agents show stage-only or indeterminate progress.
+stage changes and with measured visible output relative to the summary size
+or budget, not with elapsed time. With an explicit size guide and enough
+recent output, **time to target** projects the current writing speed to that
+size. The stage can finish earlier or later. Projections expire without fresh
+samples and reset on retry. At the target, sampling stops and the card says
+**Still summarizing** until the stage changes. Older agents show stage-only
+or indeterminate progress.
 Automatic stages use the existing turn stream; manual and scheduled stages update
 the running thread hint. The final divider distinguishes success, skips,
 failures, interruptions, and explicitly unknown outcomes.
