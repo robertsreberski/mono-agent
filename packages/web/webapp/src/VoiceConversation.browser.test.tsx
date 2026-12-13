@@ -188,6 +188,11 @@ async function send() {
   const button = screen.getByRole("button", { name: "Send message" });
   await waitFor(() => expect(button).toBeEnabled()); await userEvent.click(button);
 }
+function expectNoRecordingRecovery() {
+  expect(screen.queryByRole("group", { name: "Pending recorded message" })).toBeNull();
+  expect(screen.queryByText(/Retry (with|without)|recording doesn’t use|to resend this recording/iu)).toBeNull();
+  expect(screen.queryByRole("button", { name: /^(Retry|Check \/ retry send|Remove)$/u })).toBeNull();
+}
 const shots = import.meta.env.VITE_VOICE_SHOTS as string | undefined;
 const shot = async (name: string) => { if (shots) await page.screenshot({ path: `${shots}/attachments-synthetic-${navigator.userAgent.includes("Chrome") ? "chromium" : "webkit"}-${name}.png` }); };
 function message(id: string, threadId: string, role: WebMessage["role"], text: string): WebMessage {
@@ -245,6 +250,7 @@ for (const width of [390, 744]) {
     await userEvent.click(screen.getByRole("button", { name: "Stop recording" }));
     await screen.findByText("Attaching recording…");
     expect(view.container.querySelectorAll(".capture-pill, .composer-attachments .voice-note")).toHaveLength(1);
+    expectNoRecordingRecovery();
     await shot(`resilience-${width}-attaching`);
     const upload = attachment("synthetic-durable-upload", { name: "recording.webm", contentType: "audio/webm", sizeBytes: 7 });
     await act(async () => reserve(upload));
@@ -253,10 +259,15 @@ for (const width of [390, 744]) {
     await act(async () => transfer({ ...upload, uploaded: true }));
     await waitFor(() => expect(screen.queryByRole("progressbar")).toBeNull());
     expect(screen.getByRole("button", { name: /Play voice note, 0:0[1-9]/ })).toBeVisible();
+    expectNoRecordingRecovery();
     await shot(`resilience-${width}-attached-duration`);
     vi.mocked(api.transcribe).mockRejectedValueOnce(new DOMException("Synthetic interrupted preparation", "AbortError"));
     await send(); await screen.findByRole("button", { name: "Retry" });
     expect(screen.getByRole("button", { name: "Remove" })).toBeVisible();
+    const recovery = screen.getByRole("group", { name: "Pending recorded message" });
+    expect(recovery).not.toHaveTextContent(/browser|Chrome/i);
+    expect(within(recovery).getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(within(recovery).getByRole("button", { name: "Remove" })).toBeVisible();
     await shot(`resilience-${width}-recoverable-retry`);
     view.unmount(); mount();
     await screen.findByRole("button", { name: "Retry" });
@@ -552,6 +563,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
         vi.mocked(api.submit).mockRejectedValueOnce(new Error("Acknowledgement unavailable"));
         vi.mocked(api.submission).mockRejectedValueOnce(new Error("Receipt unavailable"));
         await userEvent.click(screen.getByRole("button", { name: "Retry" })); await screen.findByText("Preparing message…");
+        expectNoRecordingRecovery();
         checkLayout(); await capture("06-preparing");
         act(() => store.setModel("provider/model"));
         await waitFor(() => expect(resolveTranscript).toBeTypeOf("function"));
@@ -996,6 +1008,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
     try {
       await screen.findByText("Checking saved send…");
       await waitFor(() => expect(api.submission).toHaveBeenCalledTimes(2));
+      expectNoRecordingRecovery();
       await shot("resilience-390-checking-saved-send");
       act(() => store.selectThread(other.id));
       await waitFor(() => expect(store.selectedThreadId).toBe(other.id));
@@ -1458,17 +1471,70 @@ describe("browser choice at Send", () => {
       { mode: "shared", instance },
     ]);
   });
+  it("shows no recovery prompts while recording, preparing or sending, including with Chrome", async () => {
+    await page.viewport(320, 740);
+    await commands.emulateColorScheme("dark");
+    await setup(created);
+    await record();
+    expectNoRecordingRecovery();
+    await shot("chrome-recording-320");
+    await stop();
+    expectNoRecordingRecovery();
+    let transcribe!: () => void;
+    vi.mocked(api.transcribe).mockImplementationOnce(() => new Promise(resolve => {
+      transcribe = () => resolve({ text: "Check the order" });
+    }));
+    let accept!: () => void;
+    vi.mocked(api.submit).mockImplementationOnce((threadId, submissionId) => new Promise(resolve => {
+      accept = () => resolve({ threadId, submissionId, outcome: "turn" });
+    }));
+    await send();
+    await waitFor(() => expect(transcribe).toBeTypeOf("function"));
+    expect(screen.getByText("Preparing message…")).toBeVisible();
+    expectNoRecordingRecovery();
+    await shot("chrome-preparing-320");
+    await act(async () => transcribe());
+    await waitFor(() => expect(accept).toBeTypeOf("function"));
+    expectNoRecordingRecovery();
+    expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toEqual({ mode: "shared", instance });
+    await act(async () => accept());
+    await waitFor(() => expect(recorded.pending).toBe(false));
+    expectNoRecordingRecovery();
+    expect(api.submit).toHaveBeenCalledTimes(1);
+  });
   it("never upgrades a legacy recorded attempt after selecting Chrome", async () => {
+    await page.viewport(390, 844);
     const saved = savedAttempt("previous-off", created.id);
     await saveRecordedDraft(saved);
     vi.mocked(api.submission).mockRejectedValue(new ApiError("Missing receipt", 404, "submission_not_found"));
     await setup(created);
-    await screen.findByText("Retry without browser tools");
+    const check = await screen.findByRole("button", { name: "Check / retry send" });
+    expect(check).toHaveAccessibleDescription("This recording doesn’t use a browser.");
+    expect(screen.queryByText("Retry without browser tools")).toBeNull();
+    expect(screen.getByRole("button", { name: active })).toBeVisible();
+    expect(api.submit).not.toHaveBeenCalled();
+    await shot("recovery-originally-without-browser");
     await userEvent.click(await screen.findByRole("button", { name: "Check / retry send" }));
     await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.submit).mock.calls[0]?.[1]).toBe(saved.owner.submissionId);
     expect(vi.mocked(api.submit).mock.calls[0]?.[3]).toBeUndefined();
     expect(api.browserReadiness).not.toHaveBeenCalled();
+  });
+  it("explains a different saved browser but checks the receipt even when the selection is unavailable", async () => {
+    const saved = savedAttempt("previous-isolated", created.id);
+    await saveRecordedDraft({ ...saved, owner: { ...saved.owner, browserMode: "isolated" } });
+    vi.mocked(api.submission).mockRejectedValueOnce(new ApiError("Missing receipt", 404, "submission_not_found"));
+    await setup(created);
+    push(disconnected);
+    const check = await screen.findByRole("button", { name: "Check / retry send" });
+    expect(check).toHaveAccessibleDescription("Select the isolated browser to resend this recording.");
+    vi.mocked(api.submission).mockResolvedValueOnce({ threadId: created.id, submissionId: saved.owner.submissionId, outcome: "turn" });
+    await userEvent.click(check);
+    await waitFor(() => expect(recorded.pending).toBe(false));
+    expect(api.submission).toHaveBeenLastCalledWith(created.id, saved.owner.submissionId);
+    expect(api.submit).not.toHaveBeenCalled();
+    expect(api.browserReadiness).not.toHaveBeenCalled();
+    expect(store.browserChoice.mode).toBe("shared");
   });
   it("cancels a pending check when the user turns Chrome off without sending an off request", async () => {
     const input = await setup(created);
@@ -1565,12 +1631,17 @@ describe("browser choice at Send", () => {
     expect(api.transcribe).toHaveBeenCalledTimes(1);
   });
   it("retains the recorded choice, refusing an opted-out retry", async () => {
+    await page.viewport(320, 740);
     await setup(created);
     await record(); await stop();
-    vi.mocked(api.transcribe).mockRejectedValueOnce(new Error("Try again"));
+    vi.mocked(api.transcribe).mockRejectedValueOnce(new Error("Couldn’t transcribe this recording."));
     await send();
-    await screen.findByText("Retry with Chrome");
+    await screen.findByRole("button", { name: "Retry" });
+    expect(recorded.browserMode).toBe("shared");
+    expect(screen.getByRole("group", { name: "Pending recorded message" })).not.toHaveTextContent(/browser|Chrome/i);
     await userEvent.click(screen.getByRole("button", { name: active }));
+    await screen.findByText("Select Chrome to resend this recording.");
+    await shot("recovery-needs-chrome");
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText(/Select this recording’s browser mode/u);
     expect(api.submit).not.toHaveBeenCalled();

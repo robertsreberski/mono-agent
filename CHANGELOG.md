@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show recording recovery actions only when you can use them. If a saved
+  voice message uses a different browser choice, explain that beside Retry.
+
 - Keep **Use Chrome** disabled in the web composer until Chrome is connected
   and the agent supports it. Show why it’s unavailable and put the selected
   browser above attachments. If Chrome disconnects, reconnect or remove the

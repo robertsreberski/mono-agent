@@ -352,7 +352,10 @@ within one 150-second preparation deadline and composes filename-associated,
 numbered transcripts with authored text once, then uses the existing synchronous
 submission/receipt path. Send continues for its frozen conversation when you
 navigate elsewhere or hide the app. Failed or interrupted preparation keeps a separate pending message with
-**Retry** and **Remove**, without overwriting newer drafts. Retry retranscribes
+**Retry** and **Remove**, without overwriting newer drafts. These actions
+appear only when recovery is available, not during capture or preparation.
+If the original browser choice differs from the current one, the recovery
+card explains which choice applies to the recording. Retry retranscribes
 preparation failures; **Check / retry send** reuses the exact prepared
 payload/settings/UUID for a possibly accepted send, without retranscription.
 

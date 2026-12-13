@@ -3045,8 +3045,14 @@ html.keyboard-viewport .skill-browser-popup {
 }
 
 /* A frozen send remains separate from newer editable work in this conversation. */
-.recorded-recovery { display: grid; gap: 4px; max-height: 220px; overflow-y: auto; min-width: 0; }
-.recorded-recovery-text { margin: 0; padding: 4px 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.recorded-recovery { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-subtle); }
+.recorded-recovery-preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-height: min(160px, 24dvh); overflow-y: auto; }
+.recorded-recovery-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.recorded-recovery-context, .recorded-recovery .voice-error { margin: 0; font-size: 12px; line-height: 1.4; }
+.recorded-recovery-context { color: var(--text-soft); }
+.recorded-recovery-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.recorded-recovery-actions .attachment-retry { padding-inline: 12px; color: var(--text-soft); font-size: 12px; font-weight: 600; background: var(--surface-raised); border: 1px solid var(--line); }
+.recorded-recovery-actions .attachment-retry:first-child { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
 
 /* Feedback outlives the menu; the ready link retains a real iOS user gesture. */
 .pdf-export-notice {

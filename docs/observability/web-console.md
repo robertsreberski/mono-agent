@@ -187,6 +187,8 @@ attachment/attempt memory, keyed by immutable upload ID. Preparation failures
 send nothing and restore owned content without overwriting newer drafts. An
 uncertain dispatched attempt stays separate from newer work; Check / retry send
 reuses its exact prepared payload/settings/UUID, without retranscription.
+Recovery actions appear only when available. If you changed your browser
+choice, the recording keeps its original choice and shows it beside Retry.
 After navigation loses ownership or reload, recovery reads only saved
 thread/receipt references: it never reconstructs
 or automatically resubmits a request.
