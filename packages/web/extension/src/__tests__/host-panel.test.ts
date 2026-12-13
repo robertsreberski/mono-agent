@@ -94,11 +94,39 @@ function contentPick(tabId: number, windowId: number, element: Record<string, un
 }
 
 beforeEach(() => { nextId = 1; });
+/**
+ * Close every panel the test opened while its fake Chrome is still installed,
+ * then let already-started work finish: a panel's coalesced target refresh
+ * (50 ms) must not outlive the test that scheduled it.
+ */
+async function closePanels(): Promise<void> {
+  for (const port of fake?.panels ?? []) if (!port.disconnected) port.disconnect();
+  await settle(40);
+}
 afterEach(async () => {
   host?.connection.stop();
-  await settle(10);
+  await closePanels();
   vi.unstubAllGlobals();
   vi.resetModules();
+});
+
+describe("fixture lifecycle", () => {
+  it("leaves no target refresh reading Chrome after teardown removes it", async () => {
+    await boot();
+    const panel = await panelFor(1);
+    const tabId = await openTab(`${SITE}/lifecycle`);
+    const refreshes = panel.messages("worker.target").length;
+    // A tab event schedules the open panel's refresh 50 ms out; teardown starts before it runs.
+    fake.events.tabsUpdated.emit(tabId, { status: "complete" }, { ...fake.tabs.get(tabId)! });
+    host.connection.stop();
+    await closePanels();
+    expect(panel.disconnected).toBe(true);
+    // Chrome is gone now, as after vi.unstubAllGlobals(). A refresh still pending
+    // would read it and reject unhandled, failing this run.
+    vi.stubGlobal("chrome", undefined);
+    await settle(40);
+    expect(panel.messages("worker.target").length).toBe(refreshes);
+  });
 });
 
 describe("sharing this tab from the side panel", () => {

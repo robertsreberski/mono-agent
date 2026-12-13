@@ -59,6 +59,8 @@ export function createChromeFake() {
     readOwnFile: async (url: string) => worker.read !== undefined ? await worker.read(url) : folder.get(url),
   });
   const executed: Array<{ tabId: number; files: string[] }> = [];
+  /** Every panel port a test opened, so its teardown can close them while this fake is still installed. */
+  const panels: FakePort[] = [];
   const capture: { handler: (windowId: number) => Promise<string> } = { handler: async () => "data:image/png;base64," };
 
   const events = {
@@ -235,7 +237,7 @@ export function createChromeFake() {
   };
 
   return {
-    chrome, events, tabs, groups, attached, calls, contentMessages, local, session, focusedWindow, capture, folder, worker, workerOptions, executed,
+    chrome, events, tabs, groups, attached, calls, contentMessages, local, session, focusedWindow, capture, folder, worker, workerOptions, executed, panels,
     /** The user switches to a tab in its window. */
     activate(tabId: number): void {
       const tab = tabs.get(tabId)!;
@@ -252,6 +254,7 @@ export function createChromeFake() {
     /** A side panel (or the panel page open as a tab) connects to the worker. */
     connectPanel(sender: { tab?: { id: number; windowId: number }; url?: string } = {}): FakePort {
       const port = new FakePort("sidepanel", { id: "fake-extension-id", url: `${EXTENSION_ROOT}sidepanel.html`, ...sender });
+      panels.push(port);
       events.connect.emit(port as never);
       return port;
     },
