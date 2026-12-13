@@ -11,7 +11,7 @@ import { createRequestScopedMcpRuntimeExtension } from "../mcp/request-scoped-mc
 import { BROWSER_INPUT_SCHEMA, type BrowserInput } from "./browser-actions.js";
 import type { BrowserTurnScope } from "@mono-agent/channel-operator";
 import { bindingFailure, takeBrowserDispatch } from "../channels/browser-intent.js";
-import { resolveBrowserCommand } from "./browser-command.js";
+import { browserCommandSelection, resolveBrowserCommand } from "./browser-command.js";
 import { BrowserCliSession, type BrowserCliOptions } from "./browser-cli.js";
 import { createBrowserTool } from "./browser-tool.js";
 
@@ -79,7 +79,11 @@ export function createSharedBrowserRuntimeExtension(options: {
   readonly networkAllowsUrl?: (policy: SandboxPolicy | undefined, url: string) => boolean;
   readonly createClient?: typeof createWebSharedBrowserClient;
   readonly onUnavailable?: (reason: string) => void;
-  /** The agent-browser executable the Browser tool runs (`tools.web.fetch.browserCommand`). */
+  /**
+   * The agent-browser executable the Browser tool runs, exactly as configured
+   * (`tools.web.fetch.browserCommand`). Omitted: `agent-browser` on the
+   * service PATH, or the copy installed with Mono Agent when the PATH has none.
+   */
   readonly browserCommand?: string;
   /** Where the Browser tool's processes start (the agent's workspace). */
   readonly workspace?: string;
@@ -197,7 +201,7 @@ export function createSharedBrowserRuntimeExtension(options: {
     };
     try {
       const cli = await resolveBrowserCommand({
-        command: options.browserCommand ?? "agent-browser", workspace: options.workspace ?? process.cwd(),
+        ...browserCommandSelection(options.browserCommand), workspace: options.workspace ?? process.cwd(),
         ...options.browserCli,
         ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
         ...(sandboxEngine === undefined ? {} : { sandboxEngine }),

@@ -250,6 +250,31 @@ async function readTrustedFile(trust: Trust, uid: number | undefined, directory:
   } finally { await handle.close(); }
 }
 
+/**
+ * True only when the app's manifest plainly lacks the target's declaration.
+ * That can only deny, so it needs no path trust: a dev checkout or untrusted
+ * location without the declaration stays "undeclared", never "invalid".
+ * Anything else, including an unreadable manifest, goes on to the attested read.
+ */
+async function plainlyUndeclared(appPath: string, pin: BundledAgentBrowserPin): Promise<boolean> {
+  try {
+    const handle = await open(join(appPath, "package.json"), constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > MAX_MANIFEST_BYTES) return false;
+      const bytes = Buffer.alloc(info.size);
+      for (let count = 0; count < bytes.length;) {
+        const { bytesRead } = await handle.read(bytes, count, bytes.length - count, count);
+        if (bytesRead === 0) return false;
+        count += bytesRead;
+      }
+      const manifest = json(bytes);
+      return field(manifest, "name") === PACKAGE_NAME && typeof field(manifest, "version") === "string"
+        && field(field(manifest, "optionalDependencies"), pin.packageName) === undefined;
+    } finally { await handle.close(); }
+  } catch { return false; }
+}
+
 /** An optional evidence file: undefined only when it does not exist. */
 async function readOptionalEvidence(trust: Trust, uid: number | undefined, directory: string, name: string, maxBytes: number) {
   try { return await readTrustedFile(trust, uid, directory, name, maxBytes); } catch (error) {
@@ -335,6 +360,7 @@ export async function locateBundledAgentBrowser(options: BundledAgentBrowserOpti
     step();
     // The executing app and its exact production declaration for this target.
     const appPath = options.appRoot ?? defaultBundledAgentBrowserAppRoot();
+    if (await plainlyUndeclared(appPath, pin)) return { kind: "undeclared" };
     const app = await trust.attest(appPath, "directory").catch(() => refuse("app"));
     const appManifest = await readTrustedFile(trust, uid, app.canonical, "package.json", MAX_MANIFEST_BYTES).catch(() => refuse("app"));
     const appPackage = json(appManifest.bytes);
@@ -447,15 +473,4 @@ export async function locateBundledAgentBrowser(options: BundledAgentBrowserOpti
     if (options.signal?.aborted) throw error;
     return { kind: "invalid", reason: error instanceof Refused ? error.reason : "entry" };
   }
-}
-
-/** True only while a fresh location yields the same executable and evidence. */
-export async function bundledAgentBrowserUnchanged(
-  selected: Extract<BundledAgentBrowser, { kind: "valid" }>,
-  options: BundledAgentBrowserOptions = {},
-): Promise<boolean> {
-  try {
-    const current = await locateBundledAgentBrowser(options);
-    return current.kind === "valid" && current.path === selected.path && current.evidence === selected.evidence;
-  } catch { return false; }
 }

@@ -5,7 +5,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  BUNDLED_AGENT_BROWSER_PINS, BUNDLED_AGENT_BROWSER_VERSION, bundledAgentBrowserPin, bundledAgentBrowserUnchanged,
+  BUNDLED_AGENT_BROWSER_PINS, BUNDLED_AGENT_BROWSER_VERSION, bundledAgentBrowserPin,
   defaultBundledAgentBrowserAppRoot, libcFromElf, locateBundledAgentBrowser,
   type BundledAgentBrowser, type BundledAgentBrowserOptions, type BundledAgentBrowserPin,
 } from "../request-tools/bundled-agent-browser.js";
@@ -35,6 +35,11 @@ afterEach(async () => {
 
 const locate = (appRoot: string, extra: Partial<BundledAgentBrowserOptions> = {}) =>
   locateBundledAgentBrowser({ appRoot, host, pins: [pin], ...extra });
+/** The recheck before a launch: a fresh location must name the same executable with the same evidence. */
+const bundledAgentBrowserUnchanged = async (selected: Extract<BundledAgentBrowser, { kind: "valid" }>, options: BundledAgentBrowserOptions) => {
+  const current = await locateBundledAgentBrowser(options);
+  return current.kind === "valid" && current.path === selected.path && current.evidence === selected.evidence;
+};
 const valid = (result: BundledAgentBrowser) => {
   if (result.kind !== "valid") throw new Error(`Expected a valid copy, got ${JSON.stringify(result)}`);
   return result;
@@ -252,6 +257,19 @@ describe("app declaration", () => {
       expect(await locateBundledAgentBrowser({ appRoot: app, pins: [candidate], host: { platform: candidate.platform, arch: candidate.arch, libc: () => "glibc" } }))
         .toEqual({ kind: "undeclared" });
     }
+  });
+
+  it("says undeclared without trusting the location, but trusts it before honouring a declaration", async () => {
+    const { app } = await npmNested();
+    const untrusted = join(root, "npm-global", "lib");
+    await chmod(untrusted, 0o777);
+    try {
+      await writeApp(app, null);
+      expect(await locate(app)).toEqual({ kind: "undeclared" });
+      await writeApp(app);
+      expect(await locate(app)).toEqual({ kind: "invalid", reason: "app" });
+    } finally { await chmod(untrusted, 0o755); }
+    expect(valid(await locate(app))).toMatchObject({ layout: "npm" });
   });
 
   it("refuses a missing, foreign or inexact declaration distinctly", async () => {

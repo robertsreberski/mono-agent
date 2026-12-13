@@ -1,6 +1,7 @@
 import { bindBrowserIntent } from "../channels/browser-intent.js";
 import { bindBrowserReadiness } from "../channels/browser-readiness.js";
 import { createBrowserReadiness } from "../request-tools/browser-readiness.js";
+import { browserCommandSelection } from "../request-tools/browser-command.js";
 import { messagingConfig, messagingToolConfig } from "../channels/loaded-messaging.js";
 import { protectSandboxRoots } from "@mono-agent/turn/host/sandbox";
 import { compactionPreviewCredentialDirectory } from "@mono-agent/channel-operator";
@@ -328,11 +329,13 @@ export async function buildResponder(
   const root = dirname(coreConfig.artifacts.dir);
   const checkedPolicy = clearPolicy && processJobsProtectedRoots.length && Object.keys(coreConfig.peers ?? {}).length
     ? protectSandboxRoots(clearPolicy, [join(root, "peer-threads"), join(root, "acp-peer-handoff")]) : clearPolicy ?? policy;
+  const configuredBrowserCommand = coreConfig.tools.web?.fetch?.browserCommand;
   const sharedBrowserExtension = observabilityContext.sourceId === undefined ? undefined : createSharedBrowserRuntimeExtension({
     sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
     ...(checkedPolicy === undefined ? {} : { sandboxPolicy: checkedPolicy }),
     ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
-    browserCommand: coreConfig.tools.web?.fetch?.browserCommand ?? "agent-browser",
+    // Exactly as authored: an omitted command keeps the default selection.
+    ...(configuredBrowserCommand === undefined ? {} : { browserCommand: configuredBrowserCommand }),
     workspace: coreConfig.runtime.workspace,
     onUnavailable: (reason) => { controller.logger?.warn?.("Shared Chrome or Use Computer is unavailable for this web turn.", { reason }); },
     computer: createComputerUseDispatchBinding({ config: coreConfig, env: controller.env }),
@@ -504,7 +507,7 @@ export async function buildResponder(
     }
     bindBrowserReadiness(finalResponder, createBrowserReadiness({
       sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
-      command: coreConfig.tools.web?.fetch?.browserCommand ?? "agent-browser", workspace: coreConfig.runtime.workspace,
+      ...browserCommandSelection(configuredBrowserCommand), workspace: coreConfig.runtime.workspace,
       ...(checkedPolicy === undefined ? {} : { sandboxPolicy: checkedPolicy }),
       ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
       async acquire() {
