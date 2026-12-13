@@ -303,7 +303,8 @@ async function checkPanelSend(panel: Page, name: string) {
       if (!visible) return false;
       const layout = await send.evaluate((node: any, bounds) => {
         const rect = node.getBoundingClientRect();
-        const shell = document.querySelector(".app-shell").getBoundingClientRect();
+        const shellNode = document.querySelector(".app-shell");
+        const shell = shellNode.getBoundingClientRect();
         const scroll = [document.documentElement.scrollWidth, document.documentElement.scrollHeight];
         const chatTop = node.closest(".thread-viewport").getBoundingClientRect().top;
         const chip = document.querySelector(".browser-indicator").getBoundingClientRect();
@@ -312,8 +313,14 @@ async function checkPanelSend(panel: Page, name: string) {
           && shell.top === 0 && shell.bottom === window.innerHeight && scroll[0] <= window.innerWidth && scroll[1] <= window.innerHeight
           && chip.top >= chatTop && chip.bottom <= files.top && chip.left >= 0 && chip.right <= window.innerWidth
           && rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight;
+        // Anything outside the shell that reaches past the frame: element kind, position and edges only.
+        const outside = Array.from(document.body.querySelectorAll("*")).filter((item: any) => !shellNode.contains(item) && !item.contains(shellNode))
+          .map((item: any) => ({ item, box: item.getBoundingClientRect(), position: window.getComputedStyle(item).position as string }))
+          .filter(({ box, position }) => position !== "fixed" && (box.bottom > window.innerHeight || box.right > window.innerWidth))
+          .slice(0, 5).map(({ item, box, position }) => ({ tag: item.tagName.toLowerCase(), position, closed: item.closest("[data-closed]") !== null,
+            top: box.top, bottom: box.bottom, right: box.right }));
         return { fits, bounds, viewport: [window.innerWidth, window.innerHeight], shell: shell.toJSON(), scroll, send: rect.toJSON(),
-          chatTop, chip: chip.toJSON(), files: files.toJSON() };
+          chatTop, chip: chip.toJSON(), files: files.toJSON(), outside };
       }, visible, { timeout: 3000 });
       last = layout;
       return layout.fits;
@@ -900,6 +907,11 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await (await chooser).setFiles({ name: "order.txt", mimeType: "text/plain", buffer: Buffer.from("Example order") });
     const file = view.locator('.composer-attachments .attachment-chip[aria-label="document attachment"]');
     await file.waitFor();
+    // Base UI keeps a closed menu laid out until an animation frame confirms
+    // it has no exit animation. Measure the settled composer: while a
+    // background frame renders nothing, the closing menu otherwise keeps its
+    // pre-resize position and extends the document's scroll height.
+    await view.locator(".attachment-menu").waitFor({ state: "detached" });
     const chip = (await remove.boundingBox())!;
     assert.ok(chip.y + chip.height <= (await file.boundingBox())!.y);
     assert.equal((await input.boundingBox())!.width, width);
