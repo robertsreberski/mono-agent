@@ -13,6 +13,7 @@ import { createToolContext, updateToolContext } from "../../tools/shared/tool-co
 import { createFakeSandbox } from "../helpers/fake-sandbox.js";
 import { closePiMcpClients, initPiMcpTools } from "../../tools/mcp/tools.js";
 import { PROGRESSIVE_DESCRIBE_MAX_TOOLS } from "../../tools/mcp/progressive.js";
+import { createLazyMcpBinding } from "../../tools/mcp/lazy-binding.js";
 import { APP_REPLY_PRESENTATION } from "../../tools/mcp/reply-presentation.js";
 import { adaptRequestTools } from "../../engine/tool-schema-adaptation.js";
 
@@ -523,5 +524,217 @@ describe("built-in computer-use through a Pi turn", () => {
       .rejects.toThrow(/complete MCP declarations/u);
     expect(closeSpy.mock.calls).toHaveLength(2);
     expect(callTool).not.toHaveBeenCalled();
+  });
+});
+
+describe("lazily started built-in computer-use", () => {
+  const stdio = { command: "/fictional/bin/desktop-driver", args: ["mcp"] };
+  type Hooks = { enter: any; confirm: any; gate: any; abandon: any };
+  function hooks(overrides: Partial<Hooks> = {}): Hooks & { order: string[] } {
+    const order: string[] = [];
+    const base: Hooks = {
+      enter: vi.fn(async () => { order.push("enter"); return stdio; }),
+      confirm: vi.fn(async () => { order.push("confirm"); }),
+      gate: vi.fn(async () => { order.push("gate"); }),
+      abandon: vi.fn((reason: string) => { order.push(`abandon:${reason}`); }),
+    };
+    return Object.assign(base, overrides, { order });
+  }
+  async function lazyInit(binding: unknown, options: Record<string, unknown> = {}, servers: Record<string, unknown> = {}) {
+    return await initPiMcpTools(servers, new Set(), { ctx, builtinComputerUse: true, lazyBuiltinComputerUse: binding, ...options });
+  }
+
+  it("declares the stable pair without connecting, listing or asking the host", async () => {
+    const list = listings(FIXTURE_TOOLS);
+    const host = hooks();
+    const first = await lazyInit(createLazyMcpBinding(host));
+    const second = await lazyInit(createLazyMcpBinding(hooks()));
+    expect(first.tools.map((tool) => tool.name)).toEqual([describeTool, callToolName]);
+    expect(declarations(first.tools)).toBe(declarations(second.tools));
+    expect(connectSpy).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+    expect(host.order).toEqual([]);
+    expect(first.offeredTools.size).toBe(0);
+    // No tool names or schemas leak into the idle declaration.
+    expect(declarations(first.tools)).not.toContain("click");
+    expect(byName(first.tools, callToolName).parameters.properties.tool.enum).toBeUndefined();
+  });
+
+  it.each([
+    ["a missing binding", undefined],
+    ["a plain object", { kind: "lazy-mcp-binding" }],
+    ["a copied binding", { ...createLazyMcpBinding(hooks()) }],
+    ["a serialized binding", JSON.parse(JSON.stringify(createLazyMcpBinding(hooks())))],
+    ["a stdio spec", stdio],
+  ])("ignores %s and never connects", async (_label, binding) => {
+    const { tools } = await lazyInit(binding);
+    expect(tools).toEqual([]);
+    expect(connectSpy).not.toHaveBeenCalled();
+  });
+
+  it("is ignored without the built-in flag, under an eager same-named server and when policy denies it", async () => {
+    const host = hooks();
+    const binding = createLazyMcpBinding(host);
+    expect((await initPiMcpTools({}, new Set(), { ctx, lazyBuiltinComputerUse: binding })).tools).toEqual([]);
+    for (const denied of ["*", `mcp__${SERVER}__*`, describeTool, callToolName]) {
+      expect((await lazyInit(binding, { disallowedTools: [denied] })).tools).toEqual([]);
+    }
+    listings(FIXTURE_TOOLS);
+    const eager = await lazyInit(binding, {}, { [SERVER]: http });
+    await closePiMcpClients(eager.clients);
+    // The eager (manually selected) server wins; the lazy hooks stay unused.
+    expect(byName(eager.tools, callToolName).parameters.properties.tool.enum).toEqual(FIXTURE_TOOLS.map((tool) => tool.name));
+    expect(host.order).toEqual([]);
+    expect(() => createLazyMcpBinding({ ...host, gate: undefined } as never)).toThrow(/needs enter, confirm, gate and abandon/u);
+  });
+
+  it("keeps sorted placement among other servers", async () => {
+    listings([{ name: "lookup", inputSchema: { type: "object" } }], [{ name: "find", inputSchema: { type: "object" } }]);
+    const { tools, clients } = await lazyInit(createLazyMcpBinding(hooks()), {}, { zeta: http, alpha: http });
+    await closePiMcpClients(clients);
+    expect(tools.map((tool) => tool.name)).toEqual(["lookup", describeTool, callToolName, "find"]);
+  });
+
+  it("opens on first use in host order: enter, connect, list, confirm, then the action; later actions pass the gate", async () => {
+    const list = listings();
+    const host = hooks();
+    const { tools, clients } = await lazyInit(createLazyMcpBinding(host));
+    connectSpy.mockImplementationOnce(async () => { host.order.push("connect"); });
+    list.mockImplementationOnce(async () => { host.order.push("list"); return { tools: FIXTURE_TOOLS } as never; });
+    const index = await byName(tools, describeTool).execute("d-1", {});
+    expect(host.order).toEqual(["enter", "connect", "list", "confirm"]);
+    expect(index.content[0].text).toContain("- click: Click at a screen point.");
+    expect(index.details).toEqual({ server: SERVER, listed: FIXTURE_TOOLS.map((tool) => tool.name) });
+
+    const schemas = JSON.parse((await byName(tools, describeTool).execute("d-2", { tools: ["click"] })).content[0].text);
+    expect(schemas.tools[0].inputSchema).toEqual(FIXTURE_TOOLS[0]!.inputSchema);
+    callTool.mockImplementationOnce(async (params: any) => { host.order.push(`call:${params.name}`); return { content: [{ type: "text", text: "ok" }] }; });
+    const result = await byName(tools, callToolName).execute("c-1", { tool: "click", arguments: { x: "4", y: 5 } });
+    expect(result.details).toMatchObject({ server: SERVER, tool: "click" });
+    expect(callTool.mock.calls[0]![0]).toEqual({ name: "click", arguments: { x: 4, y: 5 } });
+    expect(host.order).toEqual(["enter", "connect", "list", "confirm", "gate", "gate", "call:click"]);
+    expect(host.enter).toHaveBeenCalledTimes(1);
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+    // Closing the run closes the lazily opened client too.
+    await closePiMcpClients(clients);
+    expect(clients).toHaveLength(1);
+    expect(closeSpy).toHaveBeenCalled();
+  });
+
+  it("rejects malformed input before asking the host", async () => {
+    const host = hooks();
+    const { tools } = await lazyInit(createLazyMcpBinding(host));
+    await expect(byName(tools, callToolName).execute("bad", { tool: "click" })).rejects.toThrow(/arguments to be an object/u);
+    await expect(byName(tools, callToolName).execute("bad", { tool: 3, arguments: {} })).rejects.toThrow(/Unknown or unavailable/u);
+    await expect(byName(tools, describeTool).execute("bad", { tools: FIXTURE_TOOLS.map((tool) => tool.name) })).rejects.toThrow(/at most 8/u);
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(byName(tools, describeTool).execute("bad", {}, aborted.signal)).rejects.toThrow(/aborted/u);
+    expect(host.order).toEqual([]);
+    expect(connectSpy).not.toHaveBeenCalled();
+  });
+
+  it("refuses without connecting when the host refuses, and never asks again in the run", async () => {
+    const host = hooks({ enter: vi.fn(async () => { throw new Error("fictional refusal"); }) });
+    const { tools } = await lazyInit(createLazyMcpBinding(host));
+    await expect(byName(tools, describeTool).execute("d-1", {})).rejects.toThrow(/Use Computer is unavailable for this response: fictional refusal/u);
+    await expect(byName(tools, callToolName).execute("c-1", { tool: "click", arguments: { x: 1, y: 2 } })).rejects.toThrow(/fictional refusal/u);
+    expect(host.enter).toHaveBeenCalledTimes(1);
+    expect(connectSpy).not.toHaveBeenCalled();
+    expect(host.abandon).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["connect fails", () => { connectSpy.mockRejectedValueOnce(new Error("fictional connect failure")); }, /fictional connect failure/u],
+    ["listing fails", () => { listings().mockRejectedValueOnce(new Error("fictional listing failure")); }, /fictional listing failure/u],
+    ["no tool is allowed", () => { listings([]); }, /no allowed tools/u],
+    ["confirmation is refused", () => { listings(FIXTURE_TOOLS); }, /fictional stop/u],
+  ])("abandons and closes when %s", async (label, arrange, message) => {
+    arrange();
+    const host = hooks(label === "confirmation is refused" ? { confirm: vi.fn(async () => { throw new Error("fictional stop"); }) } : {});
+    const { tools } = await lazyInit(createLazyMcpBinding(host));
+    await expect(byName(tools, callToolName).execute("c-1", { tool: "click", arguments: { x: 1, y: 2 } })).rejects.toThrow(message);
+    expect(host.abandon).toHaveBeenCalledTimes(1);
+    expect(callTool).not.toHaveBeenCalled();
+    if (label !== "connect fails") expect(closeSpy).toHaveBeenCalled();
+  });
+
+  it("applies the effective policy to the opened listing and rechecks it", async () => {
+    const host = hooks({ enter: vi.fn(async () => ({ ...stdio, appOwnedTools: { version: 1, aliases: {} } })) });
+    listings(FIXTURE_TOOLS);
+    const { tools } = await lazyInit(createLazyMcpBinding(host), { allowedTools: ["*"], disallowedTools: ["click"] });
+    const index = await byName(tools, describeTool).execute("d-1", {});
+    expect(index.details.listed).not.toContain("click");
+    await expect(byName(tools, callToolName).execute("c-1", { tool: "click", arguments: { x: 1, y: 2 } })).rejects.toThrow(/Unknown or unavailable/u);
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it("stops an action when the gate refuses after activation", async () => {
+    listings(FIXTURE_TOOLS);
+    let allow = true;
+    const host = hooks({ gate: vi.fn(async () => { if (!allow) throw new Error("fictional stopped"); }) });
+    const { tools } = await lazyInit(createLazyMcpBinding(host));
+    await byName(tools, callToolName).execute("c-1", { tool: "click", arguments: { x: 1, y: 2 } });
+    allow = false;
+    await expect(byName(tools, callToolName).execute("c-2", { tool: "click", arguments: { x: 1, y: 2 } })).rejects.toThrow(/fictional stopped/u);
+    expect(callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts nothing in a Pi turn that never uses it, and only on the model's call when it does", async () => {
+    const sessionsRoot = mkdtempSync(join(tmpdir(), "mcp-computer-lazy-"));
+    try {
+      const run = async (binding: unknown, responses: Parameters<ReturnType<typeof fauxProvider>["setResponses"]>[0]) => {
+        const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-model", contextWindow: 100_000, maxTokens: 4_096 }], tokensPerSecond: undefined! });
+        const models = createModels();
+        models.setProvider(faux.provider);
+        const model = faux.getModel();
+        faux.setResponses(responses);
+        return await generateEngineTurnResponse("system", {
+          model: { provider: model.provider, model: model.id, reference: `${model.provider}:${model.id}` },
+          piResolvedModel: model, piResolvedModels: models, effort: "none", allowedTools: [], compaction: { enabled: false },
+          messages: [{ role: "user", content: "Fictional request" }], toolContext: createToolContext({ workspace: sessionsRoot }),
+          mcpServers: {}, toolExposure: { builtinComputerUse: true }, lazyBuiltinComputerUse: binding,
+        } as never);
+      };
+      const idle = hooks();
+      let names: string[] = [];
+      await run(createLazyMcpBinding(idle), [(context) => {
+        names = getCurrentTools(context.messages as never).map((tool) => tool.name);
+        return fauxAssistantMessage([fauxText("Done.")]);
+      }]);
+      expect(names).toEqual([describeTool, callToolName]);
+      expect(idle.order).toEqual([]);
+      expect(connectSpy).not.toHaveBeenCalled();
+
+      listings(FIXTURE_TOOLS);
+      const used = hooks();
+      const result = await run(createLazyMcpBinding(used), [
+        fauxAssistantMessage([fauxToolCall(callToolName, { tool: "click", arguments: { x: 1, y: 2 } }, { id: "c-1" })], { stopReason: "toolUse" }),
+        fauxAssistantMessage([fauxText("Done.")]),
+      ]);
+      expect(result.text).toBe("Done.");
+      expect(used.order).toEqual(["enter", "confirm"]);
+      expect(callTool).toHaveBeenCalledTimes(1);
+      expect(closeSpy).toHaveBeenCalled();
+
+      const prepared = hooks();
+      const lease = await preparePiNativeDispatch("system", {
+        model: { provider: "faux", model: "faux-model", reference: "faux:faux-model" },
+        ...(() => {
+          const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-model", contextWindow: 100_000, maxTokens: 4_096 }], tokensPerSecond: undefined! });
+          const models = createModels();
+          models.setProvider(faux.provider);
+          faux.setResponses([fauxAssistantMessage([fauxText("Done.")])]);
+          return { piResolvedModel: faux.getModel(), piResolvedModels: models };
+        })(),
+        effort: "none", allowedTools: [], compaction: { enabled: false },
+        messages: [{ role: "user", content: "Fictional request" }], toolContext: createToolContext({ workspace: sessionsRoot }),
+        mcpServers: {}, toolExposure: { builtinComputerUse: true }, lazyBuiltinComputerUse: createLazyMcpBinding(prepared),
+      } as never);
+      try {
+        expect(lease.snapshot.tools.map((tool) => tool.name)).toEqual([describeTool, callToolName]);
+        expect(prepared.order).toEqual([]);
+      } finally { await lease.close(); }
+    } finally { rmSync(sessionsRoot, { recursive: true, force: true }); }
   });
 });

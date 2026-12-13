@@ -8,7 +8,8 @@ import { MCP_TEXT_RESULT_LIMIT, MCP_IMAGE_INLINE_MAX_BYTES, normalizeMcpToolPara
 import { DEFAULT_MCP_CALL_MAX_TOTAL_TIMEOUT_MS } from "./timeouts.js";
 import { registerMcpAppForToolResult } from "./apps.js";
 import { APP_REPLY_PRESENTATION } from "./reply-presentation.js";
-import { COMPUTER_USE_MCP_SERVER_NAME, createProgressiveMcpTools, progressiveMcpToolNames, type ProgressiveMcpEntry } from "./progressive.js";
+import { COMPUTER_USE_MCP_SERVER_NAME, createLazyProgressiveMcpTools, createProgressiveMcpTools, progressiveMcpToolNames, type ProgressiveMcpEntry } from "./progressive.js";
+import { lazyMcpActivation, type LazyMcpActivation } from "./lazy-binding.js";
 
 function mcpToolName(serverName: any, toolName: any, reservedNames: any) {
   if (!reservedNames.has(toolName)) return toolName;
@@ -33,7 +34,7 @@ function withTimeout(promise: any, timeoutMs: any, signal: any, label: any, regi
   return Promise.race([promise, timer]).finally(() => clearTimeout(timeout));
 }
 
-export function initPiMcpTools(mcpConfig: any, reservedNames?: Set<any>, { allowedTools, disallowedTools, limits, mcpCallNoTotalTimeoutTools, cwd, persistArtifact, qaOutputDir, onTruncate, toolPayloadMaxBytes, sandboxPolicy, sandboxEngine, onToolProgress, ctx, mcpApps, onRichOutput, runId, builtinComputerUse, }?: { allowedTools?: readonly string[]; disallowedTools?: readonly string[]; limits?: any; mcpCallNoTotalTimeoutTools?: readonly string[]; builtinComputerUse?: boolean; cwd?: any; persistArtifact?: any; qaOutputDir?: any; onTruncate?: any; toolPayloadMaxBytes?: number; sandboxPolicy?: any; sandboxEngine?: any; onToolProgress?: any; ctx?: any; mcpApps?: any; onRichOutput?: () => void; runId?: string; }): Promise<{ clients: { name: any; client: import("@modelcontextprotocol/sdk/client").Client<{ method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }>; transport: import("@modelcontextprotocol/sdk/client/streamableHttp").StreamableHTTPClientTransport | import("@modelcontextprotocol/sdk/client/sse").SSEClientTransport | import("@modelcontextprotocol/sdk/client/stdio").StdioClientTransport; connectionId: `${string}-${string}-${string}-${string}-${string}`; retainedByMcpApps: boolean; privateCapabilityUrl: boolean; closed: boolean; inFlight: Set<any>; }[]; tools: any[]; warnings: { server: string; message: any; code?: string; type: string; warning_kind: string; }[]; offeredTools: Map<string, Set<string>>; }>;
+export function initPiMcpTools(mcpConfig: any, reservedNames?: Set<any>, { allowedTools, disallowedTools, limits, mcpCallNoTotalTimeoutTools, cwd, persistArtifact, qaOutputDir, onTruncate, toolPayloadMaxBytes, sandboxPolicy, sandboxEngine, onToolProgress, ctx, mcpApps, onRichOutput, runId, builtinComputerUse, lazyBuiltinComputerUse, }?: { allowedTools?: readonly string[]; disallowedTools?: readonly string[]; limits?: any; mcpCallNoTotalTimeoutTools?: readonly string[]; builtinComputerUse?: boolean; lazyBuiltinComputerUse?: unknown; cwd?: any; persistArtifact?: any; qaOutputDir?: any; onTruncate?: any; toolPayloadMaxBytes?: number; sandboxPolicy?: any; sandboxEngine?: any; onToolProgress?: any; ctx?: any; mcpApps?: any; onRichOutput?: () => void; runId?: string; }): Promise<{ clients: { name: any; client: import("@modelcontextprotocol/sdk/client").Client<{ method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }>; transport: import("@modelcontextprotocol/sdk/client/streamableHttp").StreamableHTTPClientTransport | import("@modelcontextprotocol/sdk/client/sse").SSEClientTransport | import("@modelcontextprotocol/sdk/client/stdio").StdioClientTransport; connectionId: `${string}-${string}-${string}-${string}-${string}`; retainedByMcpApps: boolean; privateCapabilityUrl: boolean; closed: boolean; inFlight: Set<any>; }[]; tools: any[]; warnings: { server: string; message: any; code?: string; type: string; warning_kind: string; }[]; offeredTools: Map<string, Set<string>>; }>;
 export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = new Set(), {
   allowedTools,
   disallowedTools = [],
@@ -52,7 +53,8 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
   onRichOutput = null,
   runId = null,
   builtinComputerUse = false,
-}: { allowedTools?: readonly string[]; disallowedTools?: readonly string[]; limits?: any; mcpCallNoTotalTimeoutTools?: readonly string[]; builtinComputerUse?: boolean; cwd?: any; persistArtifact?: any; qaOutputDir?: any; onTruncate?: any; toolPayloadMaxBytes?: number; sandboxPolicy?: any; sandboxEngine?: any; onToolProgress?: any; ctx?: any; mcpApps?: any; onRichOutput?: (() => void) | null; runId?: string | null } = {}) {
+  lazyBuiltinComputerUse = undefined,
+}: { allowedTools?: readonly string[]; disallowedTools?: readonly string[]; limits?: any; mcpCallNoTotalTimeoutTools?: readonly string[]; builtinComputerUse?: boolean; lazyBuiltinComputerUse?: unknown; cwd?: any; persistArtifact?: any; qaOutputDir?: any; onTruncate?: any; toolPayloadMaxBytes?: number; sandboxPolicy?: any; sandboxEngine?: any; onToolProgress?: any; ctx?: any; mcpApps?: any; onRichOutput?: (() => void) | null; runId?: string | null } = {}) {
   // The host's built-in computer-use integration is always disclosed through a
   // describe/call pair. Its two documented names are owned for the whole run,
   // whether or not the server connects or lists, and are reserved before any
@@ -62,8 +64,16 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
   if (progressivePair !== undefined && (reservedNames.has(progressivePair.describe) || reservedNames.has(progressivePair.call))) {
     throw new Error(`Built-in computer-use tool names collide with reserved tool names: ${progressivePair.describe}, ${progressivePair.call}.`);
   }
-  const clients = [];
+  const clients: any[] = [];
   const tools = [];
+  // Host-only lazy built-in server: only a binding minted by the host, only for
+  // the built-in name, only when no eager server of that name exists, and only
+  // when policy does not already deny it. It never connects here.
+  const lazyActivation = progressivePair !== undefined && !Object.hasOwn(mcpConfig || {}, COMPUTER_USE_MCP_SERVER_NAME)
+    ? lazyMcpActivation(lazyBuiltinComputerUse) : undefined;
+  const lazyDenied = ["*", `mcp__${COMPUTER_USE_MCP_SERVER_NAME}__*`, progressivePair?.describe, progressivePair?.call]
+    .some((name) => name !== undefined && disallowedTools.includes(name));
+  let lazyPending = lazyActivation !== undefined && !lazyDenied;
   const entries = Object.entries(mcpConfig || {}).sort(([a]: [string, any], [b]: [string, any]) => a < b ? -1 : a > b ? 1 : 0);
   const replyPresentationServers = new Set(entries.filter(([, spec]) =>
     typeof spec === "object" && spec !== null && Object.hasOwn(spec, APP_REPLY_PRESENTATION) && (spec as Record<symbol, unknown>)[APP_REPLY_PRESENTATION] === true,
@@ -90,61 +100,11 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
     seen.add(progressivePair.call);
   }
 
-  // Phase 1: collect connected clients in entry order (so tool registration is
-  // deterministic) and record connect failures.
-  const connectedList = [];
-  for (const [index, result] of settled.entries()) {
-    const serverName = entries[index]?.[0]!;
-    if (result.status !== "fulfilled") {
-      warnings.push({
-        type: "runtime_warning",
-        warning_kind: "mcp_init_failed",
-        ...(result.reason?.code === "sandbox_denied" || result.reason?.code === "EPERM" ? { code: result.reason.code } : {}),
-        server: serverName,
-        message: result.reason?.message || String(result.reason),
-      });
-      continue;
-    }
-    clients.push(result.value);
-    connectedList.push({ serverName, connected: result.value });
-  }
-
-  // Phase 2: list tools from every connected server CONCURRENTLY (previously
-  // serial, adding ~Nx the slowest listTools to turn startup, painful over a
-  // SOCKS proxy). Results are awaited in entry order to keep registration stable.
-  const listings = await Promise.all(connectedList.map(async ({ serverName, connected }: { serverName: string; connected: Awaited<ReturnType<typeof connectMcpClient>> }) => {
-    try {
-      return { serverName, connected, listed: await connected.client.listTools() };
-    } catch (err: any) {
-      return { serverName, connected, error: err };
-    }
-  }));
-
-  for (const { serverName, connected, listed, error } of listings) {
-    if (error) {
-      warnings.push({
-        type: "runtime_warning",
-        warning_kind: "mcp_list_tools_failed",
-        server: serverName,
-        message: connected.privateCapabilityUrl
-          ? "Private request-scoped MCP server did not expose its tools."
-          : error?.message || String(error),
-      });
-      continue;
-    }
-
-    const appReplyPresentation = replyPresentationServers.has(serverName);
-    // Progressive servers build the same per-tool closures and reserve the
-    // same names as eager registration, so other servers keep their names and
-    // collision prefixes; only the declarations the model sees differ.
-    const progressiveEntries: ProgressiveMcpEntry[] | undefined = progressivePair !== undefined && serverName === COMPUTER_USE_MCP_SERVER_NAME ? [] : undefined;
-    const isAllowed = guards.get(serverName)!;
-    for (const sourceTool of [...(listed!.tools || [])].sort((a: { inputSchema: { [x: string]: unknown; type: "object"; properties?: Record<string, object> | undefined; required?: string[] | undefined; }; name: string; description?: string | undefined; outputSchema?: { [x: string]: unknown; type: "object"; properties?: Record<string, object> | undefined; required?: string[] | undefined; } | undefined; annotations?: { title?: string | undefined; readOnlyHint?: boolean | undefined; destructiveHint?: boolean | undefined; idempotentHint?: boolean | undefined; openWorldHint?: boolean | undefined; } | undefined; execution?: { taskSupport?: "optional" | "required" | "forbidden" | undefined; } | undefined; _meta?: Record<string, unknown> | undefined; icons?: { src: string; mimeType?: string | undefined; sizes?: string[] | undefined; theme?: "light" | "dark" | undefined; }[] | undefined; title?: string | undefined; }, b: { inputSchema: { [x: string]: unknown; type: "object"; properties?: Record<string, object> | undefined; required?: string[] | undefined; }; name: string; description?: string | undefined; outputSchema?: { [x: string]: unknown; type: "object"; properties?: Record<string, object> | undefined; required?: string[] | undefined; } | undefined; annotations?: { title?: string | undefined; readOnlyHint?: boolean | undefined; destructiveHint?: boolean | undefined; idempotentHint?: boolean | undefined; openWorldHint?: boolean | undefined; } | undefined; execution?: { taskSupport?: "optional" | "required" | "forbidden" | undefined; } | undefined; _meta?: Record<string, unknown> | undefined; icons?: { src: string; mimeType?: string | undefined; sizes?: string[] | undefined; theme?: "light" | "dark" | undefined; }[] | undefined; title?: string | undefined; }) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
-      if (!isAllowed(sourceTool.name)) continue;
-      const name = mcpToolName(serverName, sourceTool.name, seen);
-      if (seen.has(name)) continue;
-      seen.add(name);
-      const tool = {
+  // One MCP tool closure: policy recheck, abort, progress, timeouts, images,
+  // truncation and result details. Shared by eager registration and the
+  // lazily started built-in server, so both behave the same.
+  function makeTool(serverName: string, connected: any, sourceTool: any, listed: any, isAllowed: (name: string) => boolean, name: string, appReplyPresentation: boolean) {
+    return {
         name,
         ...(appReplyPresentation ? { [APP_REPLY_PRESENTATION]: true as const } : {}),
         label: sourceTool.title || sourceTool.name,
@@ -249,7 +209,7 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
               serverName,
               connected,
               sourceTool,
-              listedTools: (listed!.tools || []).filter((tool) => isAllowed(tool.name)),
+              listedTools: (listed.tools || []).filter((tool: any) => isAllowed(tool.name)),
               toolCallId,
               toolInput: normalizedParams || {},
               toolResult: out,
@@ -300,7 +260,112 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
           };
           }
         },
-      };
+    };
+  }
+
+  // Opens the built-in server only after the host's `enter`, with the same
+  // sandboxed connection, policy guard and tool closures as eager servers.
+  // A run that closes meanwhile still closes the client: it joins `clients`
+  // before listing, and an aborted call closes it itself.
+  function lazyComputerUseTools(activation: LazyMcpActivation) {
+    const serverName = COMPUTER_USE_MCP_SERVER_NAME;
+    return createLazyProgressiveMcpTools(serverName, {
+      gate: (signal) => activation.gate(signal),
+      open: async (signal) => {
+        let connected: any;
+        try {
+          const spec = await activation.enter(signal);
+          if (spec === null || typeof spec !== "object" || typeof spec.command !== "string" || spec.command.length === 0) {
+            throw new Error("The host returned no desktop driver.");
+          }
+          signal.throwIfAborted();
+          connected = await connectMcpClient(serverName, spec, { cwd, sandboxPolicy, sandboxEngine, ctx, mcpApps });
+          clients.push(connected);
+          signal.throwIfAborted();
+          const listed = await connected.client.listTools();
+          signal.throwIfAborted();
+          const isAllowed = createMcpToolPolicyGuard(spec, serverName, allowedTools, disallowedTools);
+          const sourceTools = [...(listed?.tools || [])].sort((a: any, b: any) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+            .filter((tool: any) => isAllowed(tool.name));
+          if (sourceTools.length === 0) throw new Error("The desktop driver offered no allowed tools.");
+          const opened = {
+            isAllowed,
+            entries: sourceTools.map((sourceTool: any) => ({ sourceName: sourceTool.name as string,
+              tool: makeTool(serverName, connected, sourceTool, listed, isAllowed, sourceTool.name, false) as any })),
+          };
+          await activation.confirm(signal);
+          return opened;
+        } catch (error) {
+          activation.abandon(error instanceof Error ? error.message : String(error));
+          if (connected !== undefined) await closeConnectedMcpClient(connected, 5000);
+          throw new Error(`Use Computer is unavailable for this response: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      },
+    }, {
+      describe: "Desktop control, off until you need it: the first call starts it for this response and the user sees that you started it.",
+      call: "Run one desktop control tool.",
+    });
+  }
+
+  // Phase 1: collect connected clients in entry order (so tool registration is
+  // deterministic) and record connect failures.
+  const connectedList = [];
+  for (const [index, result] of settled.entries()) {
+    const serverName = entries[index]?.[0]!;
+    if (result.status !== "fulfilled") {
+      warnings.push({
+        type: "runtime_warning",
+        warning_kind: "mcp_init_failed",
+        ...(result.reason?.code === "sandbox_denied" || result.reason?.code === "EPERM" ? { code: result.reason.code } : {}),
+        server: serverName,
+        message: result.reason?.message || String(result.reason),
+      });
+      continue;
+    }
+    clients.push(result.value);
+    connectedList.push({ serverName, connected: result.value });
+  }
+
+  // Phase 2: list tools from every connected server CONCURRENTLY (previously
+  // serial, adding ~Nx the slowest listTools to turn startup, painful over a
+  // SOCKS proxy). Results are awaited in entry order to keep registration stable.
+  const listings = await Promise.all(connectedList.map(async ({ serverName, connected }: { serverName: string; connected: Awaited<ReturnType<typeof connectMcpClient>> }) => {
+    try {
+      return { serverName, connected, listed: await connected.client.listTools() };
+    } catch (err: any) {
+      return { serverName, connected, error: err };
+    }
+  }));
+
+  for (const { serverName, connected, listed, error } of listings) {
+    if (lazyPending && COMPUTER_USE_MCP_SERVER_NAME < serverName) {
+      lazyPending = false;
+      tools.push(...lazyComputerUseTools(lazyActivation!));
+    }
+    if (error) {
+      warnings.push({
+        type: "runtime_warning",
+        warning_kind: "mcp_list_tools_failed",
+        server: serverName,
+        message: connected.privateCapabilityUrl
+          ? "Private request-scoped MCP server did not expose its tools."
+          : error?.message || String(error),
+      });
+      continue;
+    }
+
+    const appReplyPresentation = replyPresentationServers.has(serverName);
+    // Progressive servers build the same per-tool closures and reserve the
+    // same names as eager registration, so other servers keep their names and
+    // collision prefixes; only the declarations the model sees differ.
+    const progressiveEntries: ProgressiveMcpEntry[] | undefined = progressivePair !== undefined && serverName === COMPUTER_USE_MCP_SERVER_NAME ? [] : undefined;
+    const isAllowed = guards.get(serverName)!;
+    for (const sourceTool of [...(listed!.tools || [])].sort((a: { inputSchema: { [x: string]: unknown; type: "object"; properties?: Record<string, object> | undefined; required?: string[] | undefined; }; name: string; description?: string | undefined; outputSchema?: { [x: string]: unknown; type: "object"; properties?: Record<string, object> | undefined; required?: string[] | undefined; } | undefined; annotations?: { title?: string | undefined; readOnlyHint?: boolean | undefined; destructiveHint?: boolean | undefined; idempotentHint?: boolean | undefined; openWorldHint?: boolean | undefined; } | undefined; execution?: { taskSupport?: "optional" | "required" | "forbidden" | undefined; } | undefined; _meta?: Record<string, unknown> | undefined; icons?: { src: string; mimeType?: string | undefined; sizes?: string[] | undefined; theme?: "light" | "dark" | undefined; }[] | undefined; title?: string | undefined; }, b: { inputSchema: { [x: string]: unknown; type: "object"; properties?: Record<string, object> | undefined; required?: string[] | undefined; }; name: string; description?: string | undefined; outputSchema?: { [x: string]: unknown; type: "object"; properties?: Record<string, object> | undefined; required?: string[] | undefined; } | undefined; annotations?: { title?: string | undefined; readOnlyHint?: boolean | undefined; destructiveHint?: boolean | undefined; idempotentHint?: boolean | undefined; openWorldHint?: boolean | undefined; } | undefined; execution?: { taskSupport?: "optional" | "required" | "forbidden" | undefined; } | undefined; _meta?: Record<string, unknown> | undefined; icons?: { src: string; mimeType?: string | undefined; sizes?: string[] | undefined; theme?: "light" | "dark" | undefined; }[] | undefined; title?: string | undefined; }) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      if (!isAllowed(sourceTool.name)) continue;
+      const name = mcpToolName(serverName, sourceTool.name, seen);
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const tool = makeTool(serverName, connected, sourceTool, listed!, isAllowed, name, appReplyPresentation);
       if (progressiveEntries === undefined) {
         tools.push(tool);
         offer(serverName, [sourceTool.name]);
@@ -311,6 +376,7 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
       offer(serverName, progressiveEntries.map(entry => entry.sourceName));
     }
   }
+  if (lazyPending) tools.push(...lazyComputerUseTools(lazyActivation!));
   return {
     clients,
     tools: wrapToolsWithBloatGuard(tools, {
