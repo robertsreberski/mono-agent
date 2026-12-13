@@ -129,6 +129,21 @@ that remains with the agent; the console fails the turn independently.
   handoff and revoke paths remain unchanged. Revoke partial grants on failure
   and all grants when the owning turn ends. Never persist a dispatch or grant.
 
+Agent-started access (an unselected capability the agent starts itself; see
+[the composer contract](./README.md#agent-started-access)) never touches this
+relay or Chrome. It is the isolated browser or desktop control only:
+
+- `confirmWebAgentEntry` sends `POST /internal/v2/browser/entry` with the owner
+  bearer and the full scope `{ version: 1, sourceId, instance, entryId,
+  browser?: "isolated", computer?: true, threadId, turnId, userMessageId }`
+  plus `phase` (and `capability` after `claim`). `claim` happens once per
+  request; then, per capability, `activate`, `bind`, `use` before every later
+  action, or `abandon`. Each must match the live owner turn and the current
+  operator and connection generations. The only success is the exact
+  `{ version: 1, status: "confirmed", phase, entryId, ... }`; anything else is
+  403 and final for that capability. No endpoint, grant, tab or CDP
+  environment is ever issued.
+
 Shared capability use:
 
 - `POST /internal/v1/browser/turns` is retired and refuses issuance even with

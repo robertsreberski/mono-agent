@@ -180,6 +180,32 @@ required, and selecting the option grants, installs or checks nothing.
 - Terminal and peer operator clients, other channels, and custom MCP servers
   keep their configured behavior.
 
+### When the agent starts it itself
+
+If you leave **Use Computer** unselected, the agent can start desktop control
+itself when a task needs it. Nothing extra to enable: it needs
+`tools.computerUse` (without it, nothing can start) and a console and agent
+that both support it. The pair of tools is listed, but the driver doesn't
+start in a turn that doesn't use them.
+
+- On the agent's first desktop call, the console checks that exact message
+  and live turn, shows **Agent is starting desktop control**, the driver
+  starts, and the console shows **Agent is using this computer** before the
+  first action runs. Every later action is checked again.
+- **Stop** next to that status ends desktop control for the rest of the
+  response: the next action is refused, but one already running finishes. The
+  composer's Stop ends the whole response.
+- To keep the agent from starting it in a chat, clear
+  **+ → Agent may use this computer**. Selecting **Use Computer** yourself, or
+  an explicit Off, always wins.
+- Once started, it's final for that response if stopped, refused or lost:
+  nothing restarts or replays an action. Follow-ups queue as new messages.
+- Voice recordings, wake-ups, scheduled and background work, subagents and
+  older clients never start it.
+
+This controls which tools mono-agent offers and when; it isn't an OS
+sandbox. The driver acts with the permissions you granted it.
+
 A queued follow-up keeps its own choice. It isn't steered into a running turn,
 and if the agent changes or restarts before it's sent, it fails visibly
 instead of being replayed. This controls which tools a turn is given. It is

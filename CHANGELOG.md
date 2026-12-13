@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Let the agent start an isolated browser or desktop control itself in a web
+  chat when you left them unselected. The isolated browser never uses your
+  Chrome or its logins, and desktop control needs `tools.computerUse`. Nothing
+  starts until the agent uses it; the console then shows that the agent started
+  it, before the first action, with **Stop** to end it for the rest of the
+  response (an action already running finishes). Other chats show it in their
+  status. Clear **+ → Agent may use isolated browser** or **Agent may use this
+  computer** to keep it off in a chat; your own selection always wins. Voice
+  recordings, wake-ups, scheduled and background work, subagents and older
+  clients never start it. Console and agent must both be updated.
+
 - Remove the "⌘↵ to send · / commands · $ skills" line under the web console
   composer. It was already hidden on phones; desktop and tablet layouts now
   drop it too, so the composer is one row shorter when no status is showing.

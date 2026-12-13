@@ -923,7 +923,10 @@ validateSessionTurn
 ContinuityUpkeepBinding
 ContinuityUpkeepReceipt
 ContinuityUpkeepResult
+LazyMcpActivation
+LazyMcpBinding
 completeContinuityUpkeep
+createLazyMcpBinding
 createMonoRuntime
 describeMonoRuntimeSupport
 discoverLocalProviderModels

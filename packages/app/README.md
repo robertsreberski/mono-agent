@@ -1747,7 +1747,13 @@ policy. In the web console the operator responder offers them per message:
 only a message sent with **+ → Use Computer** (confirmed through the one-shot
 web dispatch) gets the server, with a run-level requirement that it starts;
 other web turns never start it, while terminal and peer operator clients and
-other channels keep the configured server. See
+other channels keep the configured server. A message that left Use Computer
+unselected may instead let the agent start it itself: the same pair is
+declared through an inert host binding (`createLazyMcpBinding` from
+`@mono-agent/turn/host`), and the driver starts only on the first call, after
+the console confirms and shows it; every later call is re-confirmed. The same
+holds for an isolated `Browser` tool (never shared Chrome, no Chrome grant or
+Bash CDP environment). See
 [Computer use](../../docs/tools/computer-use.md) for installation,
 OS grants, privacy, and safe unattended-operation limits.
 

@@ -1908,6 +1908,16 @@ no request and starts nothing. Messages sent without it, wake-ups and
 background work don't get the desktop tools. See
 [Computer use](/tools/computer-use/#choose-desktop-control-for-a-web-message).
 
+When you leave these unselected, the agent may start an **isolated browser**
+(never your Chrome or its logins) or, if desktop control is set up, use this
+computer itself when it needs to. Nothing starts until it does. While one is
+starting or in use, a status above the message box says so and that the agent
+started it, with **Stop** to end it for the rest of the response (an action
+already running finishes). Other chats show it in their status line. Clear
+**+ → Agent may use isolated browser** or **Agent may use this computer** to
+keep it off for new messages in that chat. See
+[Computer use](/tools/computer-use/#when-the-agent-starts-it-itself).
+
 If a send is unconfirmed, check its receipt before sending another draft.
 **Close if unsent** prevents a delayed message from starting if it hasn't
 already arrived. It won't cancel accepted work or send the current draft.
