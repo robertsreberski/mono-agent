@@ -1540,23 +1540,29 @@ The console sends the eligible bits to the operator with a fresh one-use
 Nothing starts until the agent first uses the capability. Then the agent's
 host asks the owner ingress (`POST /internal/v2/browser/entry`) to `claim`
 once, `activate` (the console projects **starting**), `bind` after
-preparation (projects **active**) and `use` before every later action. A
-refused, stopped, lost or timed-out (15 s to start) capability is final for
-the turn; nothing reconnects or replays an action. Once something starts,
-follow-ups queue rather than steer, and an explicit Off sent meanwhile
-refuses a capability that has not started. A queued neutral message keeps
-its eligibility in memory only; after an agent or console change it runs
-unarmed.
+preparation (projects **active**) and `use` before every action, the first
+included. A refused, stopped, lost or timed-out (15 s to start) capability is
+final for the turn, and the host reports `abandon` (best effort) when its
+own step failed or what it started is gone; nothing reconnects, starts a
+second driver or replays an action. Once something started, steering stays
+closed for the rest of the turn (also after Stop, matching the agent), and an
+explicit Off sent meanwhile refuses a capability that has not started. Each
+neutral message keeps its own eligibility in memory only: a steer that races
+an activation and queues keeps it, a delivered steer drops it, nothing is
+upgraded, and after an agent or console change it runs unarmed.
 
 `WebThread.agentAccess: { turnId, revision, browser?, computer? }` is a live,
 unstored projection (`state: "starting" | "active"`, `origin: "agent"`); a
 lower `revision` for the same turn is stale. `POST
 /api/v1/threads/:id/agent-access/stop` with an exact Origin and `{ turnId,
 capability }` stops one capability for the rest of that turn and returns
-`{ stopped, thread }`. The next action is refused; an action already running
-finishes. The composer's Stop still cancels the whole response. This governs
-the agent's tools only: the desktop driver keeps its own OS permissions, and
-it is not an OS sandbox.
+`{ stopped, thread }` (`stopped: false` when nothing of that turn was starting
+or active); it is in the published console API contract. The next action is
+refused; an action already running finishes. The composer's Stop still
+cancels the whole response. Clients keep the newest projection seen per
+thread and turn, so a stale read, a late Stop answer or a reconnect cannot
+bring access back. This governs the agent's tools only: the desktop driver
+keeps its own OS permissions, and it is not an OS sandbox.
 
 A bound shared turn gets separate commands and typed tool capabilities on the
 loopback ingress. The agent's CDP client connects to

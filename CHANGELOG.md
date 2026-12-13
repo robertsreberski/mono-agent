@@ -3,15 +3,22 @@
 ## Unreleased
 
 - Let the agent start an isolated browser or desktop control itself in a web
-  chat when you left them unselected. The isolated browser never uses your
-  Chrome or its logins, and desktop control needs `tools.computerUse`. Nothing
-  starts until the agent uses it; the console then shows that the agent started
-  it, before the first action, with **Stop** to end it for the rest of the
-  response (an action already running finishes). Other chats show it in their
-  status. Clear **+ → Agent may use isolated browser** or **Agent may use this
-  computer** to keep it off in a chat; your own selection always wins. Voice
+  chat when you left them unselected, with nothing extra to enable. The
+  isolated browser is a fresh browser without your Chrome or its logins, never
+  Use Chrome; desktop control needs `tools.computerUse`. Nothing starts until
+  the agent first uses it: the console checks that exact message, shows that
+  the agent started it, and checks again before every action. **Stop** next to
+  that status ends it for the rest of the response: the next action is
+  refused, one already running finishes, and the composer's Stop still ends
+  the whole response. It starts at most once per response; a refusal, a failed
+  or slow start, a lost connection or the driver exiting ends it the same way,
+  and nothing is retried. Once it started, follow-ups queue as new messages.
+  **+ → Agent access** turns either off for new messages in a chat; selecting
+  Use Chrome, the isolated browser or Use Computer yourself always wins. Voice
   recordings, wake-ups, scheduled and background work, subagents and older
-  clients never start it. Console and agent must both be updated.
+  clients never start it. Console and agent must both be updated. This
+  decides which tools are offered and when; it is not OS or shell
+  enforcement.
 
 - Remove the "⌘↵ to send · / commands · $ skills" line under the web console
   composer. It was already hidden on phones; desktop and tablet layouts now
@@ -55,9 +62,9 @@
 
 - Add **+ → Use Computer** to the web console composer. Like Use Chrome, it
   applies to new messages in the current chat in this window, shows a
-  removable chip, and works alone or together with a browser choice. Only a
+  removable chip, and works alone or together with a browser choice. A
   message sent with it selected gives the agent its configured
-  `tools.computerUse` desktop tools; the agent confirms that exact message with
+  `tools.computerUse` desktop tools from the start; the agent confirms that exact message with
   the console before the turn starts, and a driver that is missing or does not
   start stops the turn with a visible error instead of running without it.
   With a browser choice too, the turn also stops if the Browser tool is not
@@ -67,11 +74,12 @@
   tool exposure, not OS or shell enforcement.
 
 - Change web console turns to no longer receive the `tools.computerUse`
-  desktop tools unless the message selected Use Computer. This includes
-  messages from older consoles and native clients that cannot select it, and
-  unattended web wake-ups and their children; detached subagents never inherit
-  it. Terminal and peer operator clients, other channels, and custom MCP
-  servers keep their configured behavior.
+  desktop tools up front unless the message selected Use Computer; otherwise
+  only the agent can start them, on first use (above). Messages from older
+  consoles and native clients, and unattended web wake-ups and their
+  children, get neither; detached subagents never inherit it. Terminal and
+  peer operator clients, other channels, and custom MCP servers keep their
+  configured behavior.
 
 - Change computer use (`tools.computerUse`) to show the model two compact
   tools instead of every driver tool: `mcp__computer-use__describe` returns

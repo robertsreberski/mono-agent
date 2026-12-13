@@ -137,8 +137,9 @@ relay or Chrome. It is the isolated browser or desktop control only:
   bearer and the full scope `{ version: 1, sourceId, instance, entryId,
   browser?: "isolated", computer?: true, threadId, turnId, userMessageId }`
   plus `phase` (and `capability` after `claim`). `claim` happens once per
-  request; then, per capability, `activate`, `bind`, `use` before every later
-  action, or `abandon`. Each must match the live owner turn and the current
+  request; then, per capability, `activate`, `bind`, `use` before every
+  action (the first included), or `abandon` when the host's own step failed or
+  what it started is gone. Each must match the live owner turn and the current
   operator and connection generations. The only success is the exact
   `{ version: 1, status: "confirmed", phase, entryId, ... }`; anything else is
   403 and final for that capability. No endpoint, grant, tab or CDP

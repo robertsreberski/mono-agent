@@ -149,69 +149,88 @@ driver tool. As before, `tools.allowedTools` and `tools.disallowedTools` do not
 restrict these external tools. The two names only exist for the configured
 integration: they are reserved for it, so a tool with the same name on another
 MCP server is renamed `mcp__<server>__<name>`, and if the driver is missing or
-fails to start or list its tools, neither name is offered. Subagent profiles
+fails to start or list its tools, neither name is offered. (When the agent may
+start desktop control itself, the names are declared before anything starts,
+and a driver that fails then makes that first call report that desktop control
+is unavailable for the response; see below.) Subagent profiles
 that select `computer-use` see the same two tools. Without `tools.computerUse`,
 an ordinary MCP server you name `computer-use` is declared like any other server.
 
 ## Choose desktop control for a web message
 
-In the web console, desktop tools are offered per message. Choose
-**+ → Use Computer** in the composer, then send. The selection applies to new
-messages in that chat in this window until you remove **Use Computer ×** or
-reload, and works alone or with **Use Chrome**. There's nothing to configure
-beyond `tools.computerUse`; the driver and its OS permissions are still
-required, and selecting the option grants, installs or checks nothing.
+In the web console, desktop control is decided per message, in one of two
+ways. You can select it for a message yourself, so the agent has it from the
+start. Or, when you leave it unselected, the agent can start it itself if the
+task needs it. There's nothing to configure beyond `tools.computerUse`; the
+driver and its OS permissions are still required either way, and neither
+choice grants, installs or checks anything by itself.
+
+### Select Use Computer for a message
+
+Choose **+ → Use Computer** in the composer, then send. The selection applies
+to new messages in that chat in this window until you remove
+**Use Computer ×** or reload, and works alone or with **Use Chrome**.
 
 - A web message sent with it selected gets `mcp__computer-use__describe` and
-  `mcp__computer-use__call`. The agent confirms that exact message with the
-  console before the turn starts. If the driver is missing, or doesn't start
-  or offer any tools, the turn fails with a visible error before the model
-  runs; it never continues without desktop control or switches to Chrome.
-  With **Use Chrome** also selected, the turn likewise fails if the Browser
-  tool isn't offered, so neither choice is dropped.
-- Other web turns, including messages from consoles or clients that can't
-  select it, wake-ups, scheduled or background work, start no driver. The
-  model only sees a short note that desktop control wasn't selected for that
-  message.
+  `mcp__computer-use__call` from the start. The agent confirms that exact
+  message with the console before the turn starts. If the driver is missing,
+  or doesn't start or offer any tools, the turn fails with a visible error
+  before the model runs; it never continues without desktop control or
+  switches to Chrome. With **Use Chrome** also selected, the turn likewise
+  fails if the Browser tool isn't offered, so neither choice is dropped.
 - A foreground subagent of a selected message gets `computer-use` only if its
   profile names it. Detached subagents and children of unselected turns don't.
   If the driver is missing, only a subagent that would get it fails, with a
   visible error; other turns are unaffected.
-- Terminal and peer operator clients, other channels, and custom MCP servers
-  keep their configured behavior.
+- A queued follow-up keeps its own choice. It isn't steered into a running
+  turn, and if the agent changes or restarts before it's sent, it fails
+  visibly instead of being replayed.
 
 ### When the agent starts it itself
 
 If you leave **Use Computer** unselected, the agent can start desktop control
 itself when a task needs it. Nothing extra to enable: it needs
 `tools.computerUse` (without it, nothing can start) and a console and agent
-that both support it. The pair of tools is listed, but the driver doesn't
-start in a turn that doesn't use them.
+that both support it. The two tool names are declared, but the driver doesn't
+start in a response that doesn't use them.
 
 - On the agent's first desktop call, the console checks that exact message
-  and live turn, shows **Agent is starting desktop control**, the driver
-  starts, and the console shows **Agent is using this computer** before the
-  first action runs. Every later action is checked again.
+  and live response and shows **Agent is starting desktop control**; the
+  driver starts, and the console shows **Agent is using this computer**.
+  Every action, the first one included, is checked with the console again
+  before it runs.
 - **Stop** next to that status ends desktop control for the rest of the
   response: the next action is refused, but one already running finishes. The
   composer's Stop ends the whole response.
+- It starts at most once per response. A refusal, a failed or slow start (15
+  seconds), a lost connection to the console or the driver exiting ends it for
+  the rest of the response the same way as Stop. Nothing is retried: no
+  second driver starts, even for a provider retry or fallback, and no action
+  is replayed.
+- Once something started, later messages in that chat queue as new messages
+  instead of steering the response, also after Stop.
 - To keep the agent from starting it in a chat, clear
-  **+ → Agent may use this computer**. Selecting **Use Computer** yourself, or
-  an explicit Off, always wins.
-- Once started, it's final for that response if stopped, refused or lost:
-  nothing restarts or replays an action. Follow-ups queue as new messages.
-- Voice recordings, wake-ups, scheduled and background work, subagents and
-  older clients never start it.
+  **+ → Agent access → This computer**. That explicit Off applies to new
+  messages and to a running response that hasn't started it yet; each queued
+  message keeps the choice it was sent with. Selecting **Use Computer**
+  yourself always wins.
+- Voice recordings, wake-ups, scheduled and background work, subagents,
+  messages from older consoles or clients, and terminal or other channels
+  never start it this way. Without either choice, the model only sees a short
+  note that desktop control wasn't selected for that message.
 
-This controls which tools mono-agent offers and when; it isn't an OS
-sandbox. The driver acts with the permissions you granted it.
+### What this does and doesn't control
 
-A queued follow-up keeps its own choice. It isn't steered into a running turn,
-and if the agent changes or restarts before it's sent, it fails visibly
-instead of being replayed. This controls which tools a turn is given. It is
-not OS or shell enforcement: commands allowed by the agent's tool policy and
+This decides which tools a web turn is given, and when. It is not an OS
+sandbox or shell restriction: commands allowed by the agent's tool policy and
 other MCP servers are unaffected, and the driver keeps the permissions it
-already has.
+already has. `tools.disallowedTools` entries `*`, `mcp__computer-use__*`,
+`mcp__computer-use__describe` or `mcp__computer-use__call` keep desktop
+control from being offered to the agent at all. Other allow and deny entries
+don't restrict the driver's own tools: external MCP tools are allowed by
+default, so restrict the driver itself (below). Terminal and peer operator
+clients, other channels, and custom MCP servers keep their configured
+behavior.
 
 ## Restricting cua-driver
 
