@@ -145,6 +145,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("GET", "/threads/:id/submissions/:submissionId", "NoBody", "ApiSubmissionReceipt"),
   route("POST", "/threads/:id/live-input", "ApiLiveInput", "ApiLiveInputReceipt", [202]),
   route("POST", "/threads/:id/cancel", "ApiCancel", "ApiCancelled", [202]),
+  route("POST", "/threads/:id/agent-access/stop", "ApiAgentAccessStop", "ApiAgentAccessStopped", [200], "exact", { requiresOriginHeader: true }),
   route("GET", "/threads/:id/ask", "NoBody", "ApiAsk"),
   route("GET", "/threads/:id/ask/:interactionId", "NoBody", "ApiAsk"),
   route("POST", "/threads/:id/ask", "ApiAnswerAsk", "ApiAskResult"),
