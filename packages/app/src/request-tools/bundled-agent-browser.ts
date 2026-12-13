@@ -251,17 +251,19 @@ async function readTrustedFile(trust: Trust, uid: number | undefined, directory:
 }
 
 /**
- * True only when the app's manifest plainly lacks the target's declaration.
- * That can only deny, so it needs no path trust: a dev checkout or untrusted
+ * True only when the app's own manifest, a bounded single-link regular file
+ * read without following a link, plainly lacks the target's declaration. That
+ * can only deny, so it needs no path trust: a dev checkout or untrusted
  * location without the declaration stays "undeclared", never "invalid".
- * Anything else, including an unreadable manifest, goes on to the attested read.
+ * Anything else, including a linked or unreadable manifest, goes on to the
+ * attested read, which refuses it.
  */
 async function plainlyUndeclared(appPath: string, pin: BundledAgentBrowserPin): Promise<boolean> {
   try {
-    const handle = await open(join(appPath, "package.json"), constants.O_RDONLY | constants.O_NONBLOCK);
+    const handle = await open(join(appPath, "package.json"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = await handle.stat();
-      if (!info.isFile() || info.size > MAX_MANIFEST_BYTES) return false;
+      if (!info.isFile() || info.nlink !== 1 || info.size > MAX_MANIFEST_BYTES) return false;
       const bytes = Buffer.alloc(info.size);
       for (let count = 0; count < bytes.length;) {
         const { bytesRead } = await handle.read(bytes, count, bytes.length - count, count);

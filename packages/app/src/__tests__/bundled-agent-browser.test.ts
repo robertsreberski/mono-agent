@@ -272,6 +272,21 @@ describe("app declaration", () => {
     expect(valid(await locate(app))).toMatchObject({ layout: "npm" });
   });
 
+  it("never follows or accepts a linked manifest as undeclared, even when it lacks the declaration", async () => {
+    const { app } = await npmNested();
+    const elsewhere = join(root, "elsewhere");
+    await writeApp(elsewhere, null);
+    await unlink(join(app, "package.json"));
+    await symlink(join(elsewhere, "package.json"), join(app, "package.json"));
+    expect(await locate(app)).toEqual({ kind: "invalid", reason: "app" });
+    await unlink(join(app, "package.json"));
+    await link(join(elsewhere, "package.json"), join(app, "package.json"));
+    expect(await locate(app)).toEqual({ kind: "invalid", reason: "app" });
+    await unlink(join(app, "package.json"));
+    await writeApp(app, null);
+    expect(await locate(app)).toEqual({ kind: "undeclared" });
+  });
+
   it("refuses a missing, foreign or inexact declaration distinctly", async () => {
     const { app, bin } = await npmNested();
     await writeFile(bin, OTHER);
