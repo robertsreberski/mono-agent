@@ -42,9 +42,16 @@ const STICKY_METHODS = new Set([
   "Inspector.enable", "Page.setLifecycleEventsEnabled", "Target.setAutoAttach", "Emulation.setDeviceMetricsOverride",
   "Emulation.setUserAgentOverride", "Network.setExtraHTTPHeaders", "Page.setBypassCSP",
 ]);
-/** Commands that undo a sticky command: once Chrome accepts one, re-attaching must not restore what it undid. */
+/**
+ * Commands that undo or replace a sticky command: once Chrome accepts one,
+ * re-attaching must not restore what it undid. Chromium still accepts the
+ * deprecated `Page.*DeviceMetricsOverride` aliases for the same override; they
+ * only invalidate the remembered one and are never replayed themselves.
+ */
 const STICKY_RESETS: ReadonlyMap<string, string> = new Map([
   ["Emulation.clearDeviceMetricsOverride", "Emulation.setDeviceMetricsOverride"],
+  ["Page.clearDeviceMetricsOverride", "Emulation.setDeviceMetricsOverride"],
+  ["Page.setDeviceMetricsOverride", "Emulation.setDeviceMetricsOverride"],
 ]);
 /** A tab Chrome groups this soon after it opened, from an agent's tab, is that agent's popup. */
 const POPUP_GROUPING_MS = 1_000;

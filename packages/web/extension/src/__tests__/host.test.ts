@@ -361,7 +361,8 @@ describe("CDP on tab sessions", () => {
     }
 
     const replayed = (tabId: number, before: string) => {
-      const index = fake.calls.findIndex((call) => call.method === before);
+      const index = fake.calls.findIndex((call) => call.tabId === tabId && call.method === before);
+      expect(index, `${before} was sent to tab ${String(tabId)}`).toBeGreaterThanOrEqual(0);
       return fake.calls.slice(0, index).filter((call) => call.tabId === tabId && call.sessionId === undefined);
     };
 
@@ -388,6 +389,40 @@ describe("CDP on tab sessions", () => {
       await reconnect();
       await cdp("Page.getLayoutMetrics", {}, session);
       expect(replayed(tabId, "Page.getLayoutMetrics")).toEqual([{ tabId, method: SET, params: tablet }]);
+    });
+
+    // Chromium still accepts the deprecated Page domain aliases, which act on the same override.
+    it.each([
+      ["Page.clearDeviceMetricsOverride", {}],
+      ["Page.setDeviceMetricsOverride", tablet],
+    ] as const)("forgets a viewport %s replaced, without replaying the alias itself", async (alias, params) => {
+      const { tabId, session } = await tabSession();
+      await cdp("Page.enable", {}, session);
+      await cdp(SET, phone, session);
+      expect((await cdp(alias, params, session))?.error).toBeUndefined();
+      await reconnect();
+      await cdp("Page.getLayoutMetrics", {}, session);
+      expect(replayed(tabId, "Page.getLayoutMetrics")).toEqual([{ tabId, method: "Page.enable", params: {} }]);
+    });
+
+    it.each([
+      ["Page.clearDeviceMetricsOverride", {}],
+      ["Page.setDeviceMetricsOverride", tablet],
+    ] as const)("keeps the viewport when %s fails or targets a child session", async (alias, params) => {
+      const { tabId, session } = await tabSession();
+      await cdp(SET, phone, session);
+      fake.events.debuggerEvent.emit({ tabId }, "Target.attachedToTarget", { sessionId: "child-4", targetInfo: { targetId: "frame-4", type: "iframe" } });
+      await settle();
+      expect((await cdp(alias, params, "child-4"))?.error).toBeUndefined();
+      fake.onCommand((call) => {
+        if (call.method === alias) throw new Error(JSON.stringify({ code: -32601, message: "Example unsupported" }));
+        return {};
+      });
+      expect((await cdp(alias, params, session))?.error).toEqual({ code: -32601, message: "Example unsupported" });
+      fake.onCommand(() => ({}));
+      await reconnect();
+      await cdp("Page.getLayoutMetrics", {}, session);
+      expect(replayed(tabId, "Page.getLayoutMetrics")).toEqual([{ tabId, method: SET, params: phone }]);
     });
 
     it("keeps the viewport when the clear fails, and ignores clears on child sessions", async () => {
