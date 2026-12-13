@@ -1621,7 +1621,7 @@ What the build contains:
   needs it and detaches after 60 s without one (D8). After any detach (idle,
   the user cancelling Chrome's debugging bar, a crash) the next command
   attaches again and first replays the agent's `*.enable`, auto-attach and
-  emulation commands (R2). `Target.getTargetInfo` on a tab session is
+  emulation commands, except a viewport it since cleared (R2). `Target.getTargetInfo` on a tab session is
   answered from `chrome.tabs`, without attaching.
 - **Content script** (`content.js`, http and https pages): the overlay in a
   closed shadow root, never an iframe (R3) — the group-colour frame, the agent's
