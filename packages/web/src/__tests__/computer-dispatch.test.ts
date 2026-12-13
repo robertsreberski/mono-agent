@@ -6,6 +6,7 @@ import { startTuiAdapter, type BrowserTurnScope } from "@mono-agent/channel-oper
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BrowserDispatch } from "../browser-admission.js";
+import { BrowserRelay } from "../browser-relay/relay.js";
 import { confirmWebBrowserTurn, createWebSharedBrowserClient, deliverWebNotification } from "../notification-client.js";
 import { startWebServer, type WebServerHandle } from "../server.js";
 import { WebService } from "../service.js";
@@ -197,6 +198,29 @@ describe("Use Computer dispatch state", () => {
     expect(v1.version).toBe(1);
     const legacyScope = { ...v1, threadId: "thread", turnId: "turn", userMessageId: "message" };
     expect(legacy.confirm({ ...legacyScope, phase: "claim" })).toEqual({ version: 1, mode: "isolated", dispatchId: v1.dispatchId, status: "confirmed", phase: "claim" });
+  });
+
+  it("binds a combined shared + Computer dispatch only after both Chrome grants, as one v2 scope", () => {
+    const relay = new BrowserRelay({ assertTurn() {}, assertShare() {}, group: () => ({ title: "Example" }), onStatus() {} });
+    relay.attachExtension({ send() {}, close() {} }, "0.0.0-test");
+    try {
+      const dispatch = new BrowserDispatch({ sourceId: "agent-one", threadId: "thread", mode: "shared", computer: true, generation: "one", instance: browserInstance },
+        "turn", "message", new AbortController(), relay);
+      const intent = dispatch.send();
+      expect(intent).toMatchObject({ version: 2, mode: "shared", computer: true });
+      const scope = { ...intent, threadId: "thread", turnId: "turn", userMessageId: "message" };
+      expect(dispatch.confirm({ ...scope, phase: "claim" })).toEqual({ version: 2, mode: "shared", computer: true, dispatchId: intent.dispatchId, status: "confirmed", phase: "claim" });
+      expect(() => dispatch.confirm({ ...scope, phase: "bind" })).toThrow();
+      dispatch.mint({ ...scope, client: "commands" });
+      expect(() => dispatch.confirm({ ...scope, phase: "bind" })).toThrow();
+      dispatch.mint({ ...scope, client: "tool" });
+      // Dropping the Computer half from the scope is a different dispatch.
+      const { computer: _computer, ...browserOnly } = scope;
+      expect(() => dispatch.confirm({ ...browserOnly, version: 1, phase: "bind" })).toThrow();
+      expect(dispatch.confirm({ ...scope, phase: "bind" })).toMatchObject({ status: "confirmed", phase: "bind" });
+      expect(dispatch.bound).toBe(true);
+      dispatch.close();
+    } finally { relay.stop(); }
   });
 
   it("refuses unconfigured agents and a queued Computer message once the agent stops offering it", async () => {
