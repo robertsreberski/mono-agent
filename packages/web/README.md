@@ -352,7 +352,10 @@ within one 150-second preparation deadline and composes filename-associated,
 numbered transcripts with authored text once, then uses the existing synchronous
 submission/receipt path. Send continues for its frozen conversation when you
 navigate elsewhere or hide the app. Failed or interrupted preparation keeps a separate pending message with
-**Retry** and **Remove**, without overwriting newer drafts. Retry retranscribes
+**Retry** and **Remove**, without overwriting newer drafts. These actions
+appear only when recovery is available, not during capture or preparation.
+If the original browser choice differs from the current one, the recovery
+card explains which choice applies to the recording. Retry retranscribes
 preparation failures; **Check / retry send** reuses the exact prepared
 payload/settings/UUID for a possibly accepted send, without retranscription.
 
@@ -1486,14 +1489,19 @@ required. Saved voice attempts instead use their own locked receipt flow;
 an explicit browser retry checks the current agent before rebinding the
 same destination, payload, mode and UUID to its fresh instance.
 
-**+** (Add files and tools) → **Use Chrome** starts off in the web composer and on only in a side-panel
-embed whose immediate parent origin matches bootstrap's extension allowlist.
+**+** (Add files and tools) → **Use Chrome** starts off in the web composer.
+It becomes available when the console confirms a compatible Chrome connection
+and the online agent advertises browser submission and check support. Only a
+side-panel embed whose immediate parent origin matches bootstrap's extension
+allowlist defaults to Chrome, and only if those checks pass at the start.
 A URL flag alone never enables it. The choice is per conversation and window;
 recorded drafts retain their own mode for explicit retries. A positive Send
 checks the selected agent's prerequisites (locally) and, for shared mode,
 Chrome's connection. A failed check keeps the draft. The control doesn't
 share the current tab. Choose isolated mode separately in **+ → Browser options**.
-Remove **Chrome ×** or **Isolated ×** to turn it off for future messages.
+Remove **Use Browser ×** or **Isolated ×** above the attachments to turn it off for
+future messages. Losing the connection leaves Chrome selected and blocks Send
+until you reconnect, switch browsers or turn it off.
 
 Positive turns require a human send in an ordinary web conversation and a
 [one-use operator dispatch and owner check](./BROWSER-RELAY.md#agent-endpoint).

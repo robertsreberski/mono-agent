@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { browserMode, useBrowserChoice, verifiedPanel } from "./browser-choice";
+import { setSidePanelEmbedForTests } from "./extension-bridge";
 import { agent, bootstrap, thread } from "./test/fixtures";
 
 describe("browser intent in this window", () => {
@@ -13,6 +14,25 @@ describe("browser intent in this window", () => {
     expect(verifiedPanel(ids, true, "https://example.test")).toBe(false);
     expect(verifiedPanel(ids, true, `${origin}x`)).toBe(false);
     expect(verifiedPanel([], true, origin)).toBe(false);
+  });
+  it("pins an explicit verified-panel opt-out before a slow first status can select Chrome", () => {
+    const ids = ["kehghgpcncogfhnhfjcflnclopebgfcj"];
+    const selected = agent("alpha");
+    const data = { ...bootstrap([selected], []), browserExtension: { ids } };
+    Object.defineProperty(window.location, "ancestorOrigins", { value: [`chrome-extension://${ids[0]}`], configurable: true });
+    setSidePanelEmbedForTests(true);
+    try {
+      const { result } = renderHook(() => useBrowserChoice(data, selected.sourceId, null, data.threads, selected));
+      expect(result.current.pendingPanel).toBe(true);
+      const late = result.current.settlePanel;
+      act(() => result.current.choose("off"));
+      act(() => late(true));
+      expect(result.current.pendingPanel).toBe(false);
+      expect(result.current.send).toEqual({ mode: "off" });
+    } finally {
+      setSidePanelEmbedForTests(false);
+      Reflect.deleteProperty(window.location, "ancestorOrigins");
+    }
   });
   it("accepts only known modes and treats legacy recorded drafts as off", () => {
     expect(browserMode(undefined)).toBe("off");

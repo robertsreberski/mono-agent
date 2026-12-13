@@ -324,6 +324,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
         >
           <AttachmentErrorListener />
           <ExtensionPickIntake canUpload={canUpload && !voiceBusy} composerKey={pickComposerKey} runtimeThreadId={runtimeThreadId} inputRef={inputRef} />
+          {browser.indicator}
           <ComposerAttachments><RecordingCapture /></ComposerAttachments>
           <RecordingDraft />
           {review && <div className="submission-review" role="group" aria-label="Previous send">
@@ -364,12 +365,11 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
               onKeyUp={(event) => captureSelection(event.currentTarget)}
               onClick={(event) => captureSelection(event.currentTarget)}
             />
-            {browser.indicator}
           </div>
           {browser.feedback}
           <div className="composer-toolbar">
             <div className="composer-tools">
-              {(canUpload || browser.menu) && <AttachmentMenu trigger={browser.trigger} canUpload={canUpload && !voiceBusy}>
+              {(canUpload || browser.menu) && <AttachmentMenu onOpenChange={browser.onOpenChange} trigger={browser.trigger} canUpload={canUpload && !voiceBusy}>
                 {browser.menu}
               </AttachmentMenu>}
               {!voiceBusy && <SkillBrowser
@@ -385,7 +385,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
                 <button type="submit"
                   className="composer-send"
                   aria-label="Send message"
-                  disabled={!sendable || browser.checking}
+                  disabled={!sendable || browser.checking || browser.blocked}
                 >
                   <Icon name="send" size={16} />
                 </button>

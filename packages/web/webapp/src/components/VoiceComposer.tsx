@@ -1,9 +1,9 @@
 import { ComposerPrimitive, useAssistantRuntime, useAuiState } from "@assistant-ui/react";
 import { Menu } from "@base-ui/react/menu";
-import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { createAudioLevelStore } from "../audio-level-store";
 import { useConsoleStore } from "../console-store";
-import { useRecordedAudio } from "../recorded-audio-context";
+import { useRecordedAudio, type RecordedAudioState } from "../recorded-audio-context";
 import { recordingFile, VoiceRecorder, voiceUnavailableReason } from "../voice-recorder";
 import { noteRecordingDuration } from "../recording-metadata";
 import { VoiceNote } from "./VoiceNote";
@@ -146,12 +146,13 @@ export const useVoiceBusy = () => { const phase = useContext(CaptureContext)?.ph
 
 export const useUnattachedRecording = () => Boolean(useContext(CaptureContext)?.retryAttachment);
 
-export function AttachmentMenu({ canUpload, trigger, children }: {
+export function AttachmentMenu({ canUpload, trigger, children, onOpenChange }: {
+  onOpenChange: (open: boolean) => void;
   canUpload: boolean; trigger: Ref<HTMLButtonElement>; children: ReactNode;
 }) {
   const capture = useContext(CaptureContext);
   const blocked = !canUpload ? "Attachments are unavailable in this conversation." : capture?.blocked;
-  return <Menu.Root><Menu.Trigger ref={trigger} className="icon-button composer-tool" aria-label="Add files and tools" title="Add files and tools"><Icon name="new" size={20} /></Menu.Trigger>
+  return <Menu.Root onOpenChange={onOpenChange}><Menu.Trigger ref={trigger} className="icon-button composer-tool" aria-label="Add files and tools" title="Add files and tools"><Icon name="new" size={20} /></Menu.Trigger>
     <Menu.Portal><Menu.Positioner className="conversation-menu-positioner" side="top" align="start" sideOffset={8}><Menu.Popup className="menu-popup attachment-menu">
       {canUpload && <Menu.Item nativeButton render={<ComposerPrimitive.AddAttachment multiple />} className="menu-item"><Icon name="file" size={16} />Upload files</Menu.Item>}
       {canUpload && <Menu.Item className="menu-item" aria-disabled={Boolean(blocked)} onClick={() => { if (!blocked) capture?.start(); }}><Icon name="mic" size={16} />Record audio</Menu.Item>}
@@ -171,20 +172,41 @@ export function RecordingDraft() {
   const capture = useContext(CaptureContext);
   const recorded = useRecordedAudio();
   if (!capture) return null;
+  // Pending includes the normal send path. Recovery only makes sense once
+  // the user can act on it, not during capture, preparation or a receipt read.
+  const idle = capture.phase === "idle" && !recorded?.busy && !recorded?.checking;
   return <>
     {capture.retryAttachment && capture.phase === "idle" && <div className="recording-draft"><span>Recording not attached</span><button type="button" className="attachment-retry" onClick={capture.retryAttachment}>Retry attachment</button><button type="button" className="icon-button" aria-label="Remove recording" onClick={capture.cancel}><Icon name="close" size={14} /></button></div>}
-    {(capture.error || recorded?.error) && <p role="alert" className="voice-error">{capture.error ?? recorded?.error}</p>}
+    {capture.error && <p role="alert" className="voice-error">{capture.error}</p>}
     {recorded?.notice && <p className="voice-ready" role="status">{recorded.notice}</p>}
     {recorded?.checking && <p className="voice-ready" role="status">Checking saved send…</p>}
     {recorded?.busy && <div className="recording-draft voice-preparing" role="status"><span className="voice-spinner" aria-hidden="true" />Preparing message…</div>}
-    {recorded?.pending && <div className="recorded-recovery" aria-label="Pending recorded message">
-      <span>{recorded.browserMode === "shared" ? "Retry with Chrome" : recorded.browserMode === "isolated" ? "Retry with isolated browser" : "Retry without browser tools"}</span>
-      {recorded.text && <p className="recorded-recovery-text">{recorded.text}</p>}
-      {recorded.files?.map(({ id, file, recorded: isRecording }) => !file.type.startsWith("audio/") ? <span key={id} className="attachment-chip">{file.name}</span> : <VoiceNote key={id} id={id} name={file.name} contentType={file.type} file={file} recorded={isRecording} />)}
-      {!recorded.busy && !recorded.checking && <div className="recording-draft"><button type="button" className="attachment-retry" onClick={recorded.retry}>{recorded.uncertain ? "Check / retry send" : "Retry"}</button><button type="button" className="attachment-retry" onClick={recorded.remove}>Remove</button></div>}
-    </div>}
-    {recorded?.uncertain && !recorded.pending && <button type="button" onClick={recorded.retry}>Check / retry send</button>}
+    {idle && recorded && (recorded.pending || recorded.uncertain) && <RecordingRecovery recorded={recorded} />}
   </>;
+}
+
+function RecordingRecovery({ recorded }: { recorded: RecordedAudioState }) {
+  const description = useId();
+  const current = useConsoleStore().browserChoice?.mode ?? "off";
+  const original = recorded.browserMode ?? "off"; // Older recordings never gain browser access.
+  const context = original === current ? null
+    : original === "off" ? "This recording doesn’t use a browser."
+    : original === "shared" ? "Select Chrome to resend this recording."
+    : "Select the isolated browser to resend this recording.";
+  return <div className="recorded-recovery" role="group" aria-label="Pending recorded message">
+    {recorded.error && <p role="alert" className="voice-error">{recorded.error}</p>}
+    {recorded.pending && <div className="recorded-recovery-preview">
+      {recorded.text && <p className="recorded-recovery-text">{recorded.text}</p>}
+      {recorded.files?.map(({ id, file, recorded: isRecording }) => !file.type.startsWith("audio/")
+        ? <span key={id} className="attachment-chip">{file.name}</span>
+        : <VoiceNote key={id} id={id} name={file.name} contentType={file.type} file={file} recorded={isRecording} />)}
+    </div>}
+    {context && <p id={description} className="recorded-recovery-context">{context}</p>}
+    <div className="recorded-recovery-actions">
+      <button type="button" className="attachment-retry" aria-describedby={context ? description : undefined} onClick={recorded.retry}>{recorded.uncertain ? "Check / retry send" : "Retry"}</button>
+      {recorded.pending && recorded.remove && <button type="button" className="attachment-retry" onClick={recorded.remove}>Remove</button>}
+    </div>
+  </div>;
 }
 
 /** Presentation seam used by the actual recording draft and synthetic stories. */

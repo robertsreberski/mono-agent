@@ -187,6 +187,8 @@ attachment/attempt memory, keyed by immutable upload ID. Preparation failures
 send nothing and restore owned content without overwriting newer drafts. An
 uncertain dispatched attempt stays separate from newer work; Check / retry send
 reuses its exact prepared payload/settings/UUID, without retranscription.
+Recovery actions appear only when available. If you changed your browser
+choice, the recording keeps its original choice and shows it beside Retry.
 After navigation loses ownership or reload, recovery reads only saved
 thread/receipt references: it never reconstructs
 or automatically resubmits a request.
@@ -1884,10 +1886,11 @@ on-demand, timestamped screenshot of that tab that is never saved. See
 [the Browser card](/observability/chrome-extension/#the-browser-card).
 
 Choose **+ → Use Chrome** before sending in ordinary web chat. The verified
-extension panel starts with Chrome selected. Remove **Chrome ×** to opt out
-for future messages. Sharing a tab is separate. **+ → Browser options** shows
-connection status and lets you choose an isolated browser without your logins;
-there is no automatic fallback. Skills stay in **Browse skills**. Reading
+extension panel starts with Chrome selected only when Chrome is connected
+and the agent supports it. If Chrome disconnects, reconnect or remove
+**Use Browser ×** above your files to send without it. Sharing a tab is separate.
+**+ → Browser options** shows connection status and lets you choose an
+isolated browser without your logins. There is no automatic fallback. Skills stay in **Browse skills**. Reading
 `mono-agent-browser` does not enable access.
 
 If a send is unconfirmed, check its receipt before sending another draft.

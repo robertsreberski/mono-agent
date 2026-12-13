@@ -9,8 +9,9 @@ import { createServer as createNetServer } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
-import type { BrowserContext, Page, Worker } from "playwright";
+import type { BrowserContext, FrameLocator, Page, Route, Worker } from "playwright";
 import type { BrowserCommand } from "vitest/node";
+import { withPendingPanelStatus } from "./extension-embed-browser-command";
 import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "../../src/browser-extension.js";
 
 /**
@@ -291,6 +292,93 @@ async function contentState(page: Page): Promise<{ overlay: { owned: boolean; dr
   }
 }
 
+// A background iframe can still have the previous viewport after a resize.
+// Keep the full Send bounds check and report only numeric layout data on failure.
+async function checkPanelSend(panel: Page, name: string) {
+  const send = panel.frameLocator("#console").getByRole("button", { name: "Send message", exact: true });
+  let last: unknown;
+  try {
+    await until(`Send fits in ${name}`, async () => {
+      const visible = await panel.locator("#console").boundingBox({ timeout: 3000 });
+      if (!visible) return false;
+      const layout = await send.evaluate((node: any, bounds) => {
+        const rect = node.getBoundingClientRect();
+        const shellNode = document.querySelector(".app-shell");
+        const shell = shellNode.getBoundingClientRect();
+        const scroll = [document.documentElement.scrollWidth, document.documentElement.scrollHeight];
+        const chatTop = node.closest(".thread-viewport").getBoundingClientRect().top;
+        const chip = document.querySelector(".browser-indicator").getBoundingClientRect();
+        const files = document.querySelector(".composer-attachments").getBoundingClientRect();
+        const fits = Math.abs(bounds.width - window.innerWidth) < 1 && Math.abs(bounds.height - window.innerHeight) < 1
+          && shell.top === 0 && shell.bottom === window.innerHeight && scroll[0] <= window.innerWidth && scroll[1] <= window.innerHeight
+          && chip.top >= chatTop && chip.bottom <= files.top && chip.left >= 0 && chip.right <= window.innerWidth
+          && rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight;
+        // Anything outside the shell that reaches past the frame: element kind, position and edges only.
+        const outside = Array.from(document.body.querySelectorAll("*")).filter((item: any) => !shellNode.contains(item) && !item.contains(shellNode))
+          .map((item: any) => ({ item, box: item.getBoundingClientRect(), position: window.getComputedStyle(item).position as string }))
+          .filter(({ box, position }) => position !== "fixed" && (box.bottom > window.innerHeight || box.right > window.innerWidth))
+          .slice(0, 5).map(({ item, box, position }) => ({ tag: item.tagName.toLowerCase(), position, closed: item.closest("[data-closed]") !== null,
+            top: box.top, bottom: box.bottom, right: box.right }));
+        return { fits, bounds, viewport: [window.innerWidth, window.innerHeight], shell: shell.toJSON(), scroll, send: rect.toJSON(),
+          chatTop, chip: chip.toJSON(), files: files.toJSON(), outside };
+      }, visible, { timeout: 3000 });
+      last = layout;
+      return layout.fits;
+    }, 3000);
+  } catch (error) {
+    throw new Error(`${String(error)}; last layout: ${JSON.stringify(last ?? null)}`, { cause: error });
+  }
+}
+
+/** A synthetic disconnected relay for exactly `run`, in one console document.
+ * Every status read in the interval (any consumer, retries, aborted reads)
+ * gets the disconnected body, and genuine `browser.changed` pushes are held
+ * back, so nothing can replace the state under inspection. Afterwards the
+ * route is removed and held pushes are delivered in order, also on failure. */
+async function withDisconnectedStatus<T>(page: Page, view: Page | FrameLocator, run: (reads: () => number) => Promise<T>): Promise<T> {
+  let reads = 0;
+  const disconnected = async (route: Route) => {
+    reads += 1;
+    try {
+      await route.fulfill({ json: { connected: false, extension: null, groups: [], handoffs: [] } });
+    } catch (error) {
+      // Only a cancelled Chromium read has nothing left to answer.
+      if (route.request().failure()?.errorText !== "net::ERR_ABORTED") throw error;
+    }
+  };
+  // The console store relays each SSE `browser.changed` with
+  // `window.dispatchEvent` (shared-chrome.ts BROWSER_CHANGED_EVENT). Hold those
+  // at the dispatch itself: a window listener cannot run before listeners
+  // that consumers registered earlier.
+  const release = await view.locator("body").evaluateHandle(() => {
+    const type = "mono-agent:browser-changed";
+    const held: unknown[] = [];
+    const native = window.dispatchEvent;
+    window.dispatchEvent = (event: any) => {
+      if (event.type !== type) return native.call(window, event);
+      held.push(event);
+      return true;
+    };
+    return () => {
+      delete window.dispatchEvent;
+      for (const event of held.splice(0)) window.dispatchEvent(event);
+    };
+  });
+  let settled = false;
+  try {
+    await page.route("**/api/v1/browser/status", disconnected);
+    const result = await run(() => reads);
+    settled = true;
+    return result;
+  } finally {
+    await page.unroute("**/api/v1/browser/status", disconnected);
+    // Keep the original failure if the document itself is already gone.
+    const delivered = release.evaluate((deliver: () => void) => deliver());
+    await (settled ? delivered : delivered.catch(() => undefined));
+    await release.dispose().catch(() => undefined);
+  }
+}
+
 /** Real unpacked panel, production handshake, embedded composer and server.
  * Only the second content PUT is intercepted, to exercise rollback. */
 async function checkNotesPanel(panel: Page, page: Page, shots?: string) {
@@ -326,14 +414,7 @@ async function checkNotesPanel(panel: Page, page: Page, shots?: string) {
       return document.documentElement.scrollWidth <= window.innerWidth && node.scrollWidth <= node.clientWidth
         && node.getBoundingClientRect().bottom <= frame.top && frame.height >= 268 && frame.bottom <= window.innerHeight + 1;
     }), `notes layout: ${name}`);
-    await until(`Send fits in ${name}`, async () => {
-      const visible = await panel.locator("#console").boundingBox();
-      return !!visible && await frame.getByRole("button", { name: "Send message", exact: true }).evaluate((node: any, bounds) => {
-        const rect = node.getBoundingClientRect();
-        return Math.abs(bounds.width - window.innerWidth) < 1 && Math.abs(bounds.height - window.innerHeight) < 1
-          && rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight;
-      }, visible);
-    }, 3000);
+    await checkPanelSend(panel, name);
     if (shots) {
       // A background extension tab can still have the previous iframe
       // surface composited for one frame after a theme/viewport change.
@@ -836,6 +917,66 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
   const composerShot = async (page: Page, name: string) => {
     if (composerShots) await page.screenshot({ path: join(composerShots, `${name}.png`), animations: "disabled" });
   };
+  // Exercise the same composer in the built web console and extension frame.
+  const inspectComposer = async (page: Page, view: Page | FrameLocator, name: string) => {
+    const input = view.getByRole("combobox", { name: "Message" });
+    const remove = view.getByRole("button", { name: "Use Browser — turn off Chrome for new messages" });
+    const tools = view.getByRole("button", { name: "Add files and tools" });
+    const toggle = view.getByRole("menuitemcheckbox", { name: "Use Chrome", exact: true });
+    await remove.click();
+    await remove.waitFor({ state: "hidden" });
+    const width = (await input.boundingBox())!.width;
+    await composerShot(page, `${name}-idle`);
+    // This menu session sees a disconnected relay; the reopen below uses the real one.
+    await withDisconnectedStatus(page, view, async (reads) => {
+      await tools.click();
+      await view.getByText("Chrome disconnected", { exact: true }).waitFor();
+      assert.ok(reads() >= 1, "the menu read status in the disconnected interval");
+      assert.equal(await toggle.getAttribute("aria-disabled"), "true");
+      assert.equal(await toggle.getAttribute("aria-checked"), "false");
+      await composerShot(page, `${name}-unavailable`);
+      await view.getByRole("menuitem", { name: "Browser options" }).click();
+      const settings = view.getByRole("menuitem", { name: "Chrome settings" });
+      await until("the expanded menu to fit above the toolbar", async () => {
+        const item = await settings.boundingBox();
+        const trigger = await tools.boundingBox();
+        return !!item && !!trigger && item.y + item.height <= trigger.y;
+      });
+      await composerShot(page, `${name}-expanded`);
+      await page.keyboard.press("Escape");
+      await toggle.waitFor({ state: "hidden" });
+    });
+    await tools.click();
+    await toggle.click();
+    await remove.waitFor();
+    assert.equal((await input.boundingBox())!.width, width);
+    await tools.click();
+    const chooser = page.waitForEvent("filechooser");
+    await view.getByRole("menuitem", { name: "Upload files" }).click();
+    await (await chooser).setFiles({ name: "order.txt", mimeType: "text/plain", buffer: Buffer.from("Example order") });
+    const file = view.locator('.composer-attachments .attachment-chip[aria-label="document attachment"]');
+    await file.waitFor();
+    // Base UI keeps a closed menu laid out until an animation frame confirms
+    // it has no exit animation. Measure the settled composer: while a
+    // background frame renders nothing, the closing menu otherwise keeps its
+    // pre-resize position and extends the document's scroll height.
+    await view.locator(".attachment-menu").waitFor({ state: "detached" });
+    const chip = (await remove.boundingBox())!;
+    assert.ok(chip.y + chip.height <= (await file.boundingBox())!.y);
+    assert.equal((await input.boundingBox())!.width, width);
+    assert.equal(await remove.innerText(), "Use Browser");
+    await composerShot(page, `${name}-active-file`);
+    if (name === "panel-320") {
+      await page.setViewportSize({ width: 320, height: 540 });
+      await checkPanelSend(page, "short-dark-320-active-file");
+      await composerShot(page, "panel-320-short-active-file");
+      await page.setViewportSize({ width: 320, height: 720 });
+      await checkPanelSend(page, "restored-dark-320-active-file");
+      await composerShot(page, "panel-320-restored-active-file");
+    }
+    await file.getByRole("button", { name: "Remove file" }).click();
+    await file.waitFor({ state: "hidden" });
+  };
   if (shots) await mkdir(shots, { recursive: true });
   const shot = async (page: Page, name: string): Promise<void> => {
     if (shots) await page.screenshot({ path: join(shots, name), animations: "disabled" });
@@ -1077,12 +1218,21 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const panel = await browser.newPage();
     await panel.setViewportSize({ width: 400, height: 800 });
     panel.setDefaultTimeout(15_000);
-    await panel.goto(`chrome-extension://${ID}/sidepanel.html`);
     const frame = panel.frameLocator("#console");
-    await frame.getByRole("button", { name: "Open New conversation" }).click();
-    await frame.getByRole("combobox", { name: "Message" }).waitFor();
-    const useChrome = frame.getByRole("button", { name: "Turn off Chrome for new messages", exact: true });
+    const firstInput = frame.getByRole("combobox", { name: "Message" });
+    const useChrome = frame.getByRole("button", { name: "Use Browser — turn off Chrome for new messages", exact: true });
+    await withPendingPanelStatus(panel, base, `chrome-extension://${ID}/sidepanel.html`, async () => {
+      await firstInput.fill("Review the order");
+      assert.equal(await frame.getByRole("button", { name: "Send message" }).isDisabled(), true);
+      assert.equal(await useChrome.count(), 0);
+      await panel.setViewportSize({ width: 320, height: 720 });
+      await frame.getByRole("button", { name: "Continue without Chrome" }).waitFor();
+      await composerShot(panel, "panel-320-pending");
+      await panel.setViewportSize({ width: 400, height: 800 });
+    });
     await useChrome.waitFor();
+    assert.equal(await firstInput.inputValue(), "Review the order");
+    await firstInput.fill("");
     await useChrome.click();
     await useChrome.waitFor({ state: "hidden" });
     await composerShot(panel, "panel-off-400");
@@ -1231,7 +1381,11 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await composerShot(panel, "panel-menu-320");
     await panel.keyboard.press("Escape");
     await panelChoice.waitFor({ state: "hidden" });
+    await panel.emulateMedia({ colorScheme: "dark" });
+    await inspectComposer(panel, frame, "panel-320");
+    await panel.emulateMedia({ colorScheme: "light" });
     await panel.setViewportSize({ width: 360, height: 800 });
+    await inspectComposer(panel, frame, "panel-360");
     const desktop = await plain.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1, colorScheme: "light", reducedMotion: "reduce" });
     const consoleTab = await desktop.newPage();
     consoleTab.setDefaultTimeout(15_000);
@@ -1239,7 +1393,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await consoleTab.getByRole("button", { name: "Open Fix the example checkout layout" }).first().click();
     const webTools = consoleTab.getByRole("button", { name: "Add files and tools" });
     const webChoice = consoleTab.getByRole("menuitemcheckbox", { name: "Use Chrome", exact: true });
-    const webOff = consoleTab.getByRole("button", { name: "Turn off Chrome for new messages" });
+    const webOff = consoleTab.getByRole("button", { name: "Use Browser — turn off Chrome for new messages" });
     await webTools.waitFor();
     assert.equal(await webOff.count(), 0);
     assert.equal(await consoleTab.locator(".shared-chrome-chip").count(), 0);
@@ -1258,6 +1412,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await webChoice.click();
     await webOff.waitFor();
     await composerShot(consoleTab, "web-on-1280");
+    await inspectComposer(consoleTab, consoleTab, "web-1280");
     await webOff.click();
     await consoleTab.setViewportSize({ width: 390, height: 844 });
     await webTools.waitFor();
@@ -1269,6 +1424,8 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await webOff.waitFor();
     await shot(consoleTab, "synthetic-console-use-chrome-390x844.png");
     await composerShot(consoleTab, "web-on-390");
+    await consoleTab.emulateMedia({ colorScheme: "dark" });
+    await inspectComposer(consoleTab, consoleTab, "web-390");
     await desktop.close();
 
     // The agent's first turn in that conversation: BrowserStatus lists the shared tab before any browse; it is used only once selected.

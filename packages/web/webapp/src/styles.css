@@ -248,6 +248,13 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
   overflow: clip;
   background: var(--panel);
 }
+/* A resized Chrome side-panel iframe can retain the previous 100dvh even
+   after its layout viewport changes. Size the entire shell chain from the
+   frame instead. Standalone WebKit still needs the dynamic units above. */
+html[data-embed="sidepanel"],
+html[data-embed="sidepanel"] body,
+html[data-embed="sidepanel"] #root,
+html[data-embed="sidepanel"] .app-shell { height: 100%; }
 .dashboard-panel, .chat-region { min-width: 0; height: 100%; outline: 0; }
 .dashboard-panel { grid-area: 1 / 1; position: relative; z-index: 8; }
 /* Settings shares the desktop chat slot. A hidden chat still occupies its
@@ -1383,6 +1390,12 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
 .message-attachments { justify-content: flex-end; margin-bottom: 8px; }
 .composer-attachments { max-height: 108px; margin-bottom: 6px; overflow-y: auto; }
 .composer-attachments:empty, .message-attachments:empty { display: none; }
+/* Design notes can leave only 268px for the whole chat. When the thread
+   cannot fit the full dock, scroll files in one row below the browser chip. */
+html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
+@container panel-thread (max-height: 272px) {
+  .browser-choice-row + .composer-attachments:not(:has(.voice-note, .capture-pill)) { max-height: 34px; }
+}
 .attachment-chip { position: relative; min-width: 0; max-width: 250px; height: 34px; display: flex; align-items: center; gap: 7px; padding: 0 8px; overflow: hidden; color: var(--text-soft); background: var(--surface-raised); border: 1px solid var(--line); border-radius: 9px; font-size: 11px; }
 .attachment-chip.is-error { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
 .attachment-icon { width: 20px; height: 20px; display: grid; place-items: center; flex: none; color: var(--accent); background: var(--accent-soft); border-radius: 6px; }
@@ -3045,8 +3058,14 @@ html.keyboard-viewport .skill-browser-popup {
 }
 
 /* A frozen send remains separate from newer editable work in this conversation. */
-.recorded-recovery { display: grid; gap: 4px; max-height: 220px; overflow-y: auto; min-width: 0; }
-.recorded-recovery-text { margin: 0; padding: 4px 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.recorded-recovery { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-subtle); }
+.recorded-recovery-preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-height: min(160px, 24dvh); overflow-y: auto; }
+.recorded-recovery-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.recorded-recovery-context, .recorded-recovery .voice-error { margin: 0; font-size: 12px; line-height: 1.4; }
+.recorded-recovery-context { color: var(--text-soft); }
+.recorded-recovery-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.recorded-recovery-actions .attachment-retry { padding-inline: 12px; color: var(--text-soft); font-size: 12px; font-weight: 600; background: var(--surface-raised); border: 1px solid var(--line); }
+.recorded-recovery-actions .attachment-retry:first-child { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
 
 /* Feedback outlives the menu; the ready link retains a real iOS user gesture. */
 .pdf-export-notice {
@@ -3087,13 +3106,22 @@ html[data-embed="sidepanel"] .header-notifications { display: none; }
 .attachment-menu-divider { margin: 4px 6px; height: 1px; background: var(--line); }
 .attachment-menu .menu-check { display: inline-flex; margin-left: auto; color: var(--accent); }
 .attachment-menu [aria-expanded=true] > svg { transform: rotate(180deg); }
-.browser-indicator { display: inline-flex; align-items: center; align-self: flex-start; flex: none; gap: 4px; padding: 0 8px; margin: 3px 2px; min-height: 30px; border-radius: 20px; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); cursor: pointer; }
+.browser-choice-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.browser-choice-row [role=status] { font-size: 12px; color: var(--text-soft); overflow-wrap: anywhere; }
+.browser-indicator { display: inline-flex; align-items: center; flex: none; gap: 4px; padding: 0 8px; min-height: 30px; border-radius: 20px; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); cursor: pointer; }
 .browser-indicator:hover, .browser-indicator:focus-visible { outline: 1px solid currentColor; }
 .composer-browser button { padding: 4px; background: transparent; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; }
 .composer-browser button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .composer-browser button:hover { background: var(--surface-hover); }
 .composer-browser [role=alert] { color: var(--danger); }
+.browser-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; }
+.browser-pending button { min-height: 36px; padding-inline: 8px; background: var(--accent-soft); }
+.attachment-menu .browser-action { color: var(--text); font-weight: 600; }
+.attachment-menu .browser-action[aria-disabled=true] { cursor: not-allowed; }
+.attachment-menu .browser-reason { margin: -5px 10px 6px 35px; color: var(--text-soft); font-size: 12px; }
 .browser-choice-detail { border-radius: 8px; padding: 4px; background: var(--surface-subtle); }
+.browser-choice-detail .menu-item { background: var(--surface-raised); border: 1px solid var(--line); }
+.browser-choice-detail .attachment-menu-reason { font-size: 12px; color: var(--text-soft); }
 
 .submission-review { margin: 4px; padding: 8px; border-radius: 8px; background: var(--surface-subtle); color: var(--text-soft); font-size: 12px; line-height: 1.4; }
 .submission-review span { display: block; }

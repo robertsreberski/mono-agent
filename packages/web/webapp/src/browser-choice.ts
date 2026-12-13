@@ -37,20 +37,27 @@ export function useBrowserChoice(bootstrap: Bootstrap | null, source: string | n
   const [, refresh] = useState(0);
   const id = key(source ?? "", thread);
   const panel = verifiedPanel(bootstrap?.browserExtension?.ids);
-  const defaultMode = panel ? "shared" : "off";
   const choice = choices.current.get(id);
-  const mode = choice?.panelDefault && !panel ? "off" : choice?.mode ?? defaultMode;
+  const mode = choice?.panelDefault && !panel ? "off" : choice?.mode ?? "off";
+  const pendingPanel = panel && !choice;
+  // Only a live, ready composer can opt a verified panel in. Pin the first
+  // decision even when unavailable; reconnecting must not change the draft.
+  const settlePanel = useCallback((ready: boolean) => {
+    if (choices.current.has(id)) return;
+    choices.current.set(id, ready ? { mode: "shared", panelDefault: true } : { mode: "off" });
+    refresh(value => value + 1);
+  }, [id]);
   // Pin the first usable default. A late bootstrap refresh must not enable an
   // already visible composer. A revoked allowlist cannot keep a panel default.
   useLayoutEffect(() => {
     // The device snapshot omits the extension allowlist. It must not pin an
     // unverified default before the first live bootstrap has arrived.
-    if (source && bootstrap && live && !choices.current.has(id)) choices.current.set(id, { mode: defaultMode, panelDefault: panel });
+    if (source && bootstrap && live && !panel && !choices.current.has(id)) choices.current.set(id, { mode: "off" });
     if (!panel) for (const [name, entry] of choices.current) {
       if (entry.panelDefault) choices.current.set(name, { mode: "off" });
     }
     for (const item of threads) if (item.archivedAt) choices.current.delete(key(item.sourceId, item.id));
-  }, [bootstrap, defaultMode, id, live, panel, source, threads]);
+  }, [bootstrap, id, live, panel, source, threads]);
   const choose = useCallback((next: BrowserMode) => {
     choices.current.set(id, { mode: next });
     refresh(value => value + 1);
@@ -69,6 +76,6 @@ export function useBrowserChoice(bootstrap: Bootstrap | null, source: string | n
   const instance = selected?.browserIntentInstance;
   return useMemo(() => {
     const send: BrowserSend = mode === "off" ? { mode } : { mode, instance };
-    return { mode, panel, choose, forget, birth, send };
-  }, [birth, choose, forget, instance, mode, panel]);
+    return { mode, panel, pendingPanel, settlePanel, choose, forget, birth, send };
+  }, [birth, choose, forget, instance, mode, panel, pendingPanel, settlePanel]);
 }

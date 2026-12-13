@@ -26,7 +26,7 @@ export async function sendFromPanel(base: string, threadId: string, page: string
     await panel.goto(`${origin}/sidepanel.html`);
     const frame = panel.frameLocator("#console");
     await frame.getByRole("button", { name: "Open New conversation" }).click();
-    const selected = frame.getByRole("button", { name: "Turn off Chrome for new messages" });
+    const selected = frame.getByRole("button", { name: "Use Browser — turn off Chrome for new messages" });
     await selected.waitFor();
     const order = await browser.newPage();
     await order.goto(page);

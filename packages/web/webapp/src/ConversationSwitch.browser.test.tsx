@@ -18,6 +18,7 @@ import { agentTurn, launchCall, parentMessage } from "./test/agent-group-fixture
 import { agent, bootstrap, processJob, thread, uploadLimits } from "./test/fixtures";
 import type { CronOverview, ProcessJobProjection, RestartOperation, RestartProposalPart, ThreadDetail, ThreadSummary, WebMessage } from "./types";
 import "./styles.css";
+import styles from "./styles.css?raw";
 
 vi.mock("./api", async (importOriginal) => ({
   ...await importOriginal<typeof import("./api")>(),
@@ -279,6 +280,42 @@ afterEach(async () => {
 });
 
 describe("viewport shell", () => {
+  it("keeps Send in a resized side panel even when dynamic viewport units retain the previous height", async () => {
+    // The test runner is itself an iframe. Model the 81px panel bar outside
+    // it and freeze only the stylesheet's viewport measurement, not layout.
+    await page.viewport(320, 639);
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.append(root);
+    const frozen = document.createElement("style");
+    document.head.append(frozen);
+    const html = document.documentElement;
+    html.dataset.embed = "sidepanel";
+    try {
+      render(<ConsoleStoreProvider><WebRuntimeProvider><App /></WebRuntimeProvider></ConsoleStoreProvider>, { container: root });
+      await waitForLiveConsole();
+      await enterConversation(alphaThread.title, true);
+      const send = await screen.findByRole("button", { name: "Send message" });
+      await waitFor(() => expect(getComputedStyle(chatRegion()).transform).toBe("none"));
+      for (const [previous, height] of [[639, 459], [459, 639]] as const) {
+        frozen.textContent = styles.replaceAll("100dvh", `${previous}px`);
+        await page.viewport(320, height);
+        await waitFor(() => expect(window.innerHeight).toBe(height));
+        const box = send.getBoundingClientRect();
+        expect(box.bottom).toBeLessThanOrEqual(height);
+        expect(box.top).toBeGreaterThan(0);
+        for (const node of [html, document.body, root, root.querySelector(".app-shell")!, chatRegion()]) {
+          expect([node.getBoundingClientRect().height, node.scrollWidth, node.scrollHeight]).toEqual([height, 320, height]);
+        }
+      }
+    } finally {
+      cleanup();
+      delete html.dataset.embed;
+      frozen.remove();
+      root.remove();
+    }
+  });
+
   it.each([{ width: 1440, height: 900 }, { width: 390, height: 844 }])("keeps the right scrollers at $width", async ({ width, height }) => {
     await page.viewport(width, height);
     const mobile = width < 900;

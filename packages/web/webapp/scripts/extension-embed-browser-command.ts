@@ -5,6 +5,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import type { Page } from "playwright";
 import type { BrowserCommand } from "vitest/node";
 import {
   CHROME_EXTENSION_ID,
@@ -67,6 +68,61 @@ async function freePort(): Promise<number> {
       probe.close(() => typeof address === "object" && address !== null ? resolve(address.port) : reject(new Error("no port")));
     });
   });
+}
+
+// The console can select a thread during bootstrap, before its row appears.
+// Install before navigation. Hold delivery, not the native request: on opt-out
+// an aborted route with no terminal action can block unrouteAll({behavior: "wait"}).
+export async function withPendingPanelStatus(panel: Page, base: string, url: string, inspect: () => Promise<void>): Promise<void> {
+  type TestWindow = typeof globalThis & { location: { origin: string }; releaseStatus?: () => number };
+  const script = await panel.addInitScript(origin => {
+    const scope = globalThis as TestWindow;
+    if (scope.location.origin !== origin) return;
+    const original = scope.fetch;
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    let reads = 0;
+    scope.fetch = async (...args) => {
+      if (args[0] !== "/api/v1/browser/status") return original(...args);
+      reads++;
+      const response = await original(...args);
+      await gate;
+      return response;
+    };
+    scope.releaseStatus = () => {
+      delete scope.releaseStatus;
+      scope.fetch = original;
+      resume();
+      return reads;
+    };
+  }, base);
+  const frame = panel.frameLocator("#console");
+  try {
+    await panel.goto(url);
+    await frame.getByRole("button", { name: "Open New conversation" }).click();
+  } finally {
+    await script.dispose();
+  }
+  let reads: number;
+  try {
+    await frame.getByText("Checking Chrome before you send…").waitFor();
+    await inspect();
+  } finally {
+    reads = await frame.locator("body").evaluate(() => (globalThis as TestWindow).releaseStatus!());
+  }
+  assert.ok(reads > 0, "The verified panel must actually request Chrome status");
+}
+
+// Page timeouts don't cover promises returned by evaluate or server shutdown.
+async function bounded<T>(stage: string, operation: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([operation, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Extension embed timed out: ${stage}`)), 10_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** A small PNG of a fictional "Save" button, drawn in the extension page. */
@@ -154,9 +210,10 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     ...(process.env.CHROME_EXTENSION_E2E_CHROMIUM === undefined ? {} : { executablePath: process.env.CHROME_EXTENSION_E2E_CHROMIUM }),
     args: [`--disable-extensions-except=${pinnedDir},${devDir}`, `--load-extension=${pinnedDir},${devDir}`],
   });
+  browser.setDefaultTimeout(10_000);
   const plain = await chromium.launch();
   try {
-    const created = await fetch(`${base}/api/v1/threads`, { method: "POST", headers: { "content-type": "application/json" },
+    const created = await fetch(`${base}/api/v1/threads`, { method: "POST", signal: AbortSignal.timeout(10_000), headers: { "content-type": "application/json" },
       body: JSON.stringify({ sourceId: "alpha" }) });
     assert.equal(created.status, 201);
 
@@ -182,28 +239,37 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
 
     // 2. An extension the server does not name cannot frame the console.
     const stranger = await browser.newPage();
-    const strangerFrame = stranger.waitForEvent("console", (message) => message.text().includes("frame-ancestors"));
-    await stranger.goto(`chrome-extension://${devId}/sidepanel.html?console=${encodeURIComponent(base)}`);
-    const violation = (await strangerFrame).text();
+    const [violation] = await Promise.all([
+      stranger.waitForEvent("console", (message) => message.text().includes("frame-ancestors")),
+      stranger.goto(`chrome-extension://${devId}/sidepanel.html?console=${encodeURIComponent(base)}`),
+    ]);
     const strangerChild = stranger.frames().find((frame) => frame !== stranger.mainFrame());
     const strangerHref = await strangerChild?.evaluate("location.href").catch(() => "unreachable") as string | undefined;
-    const frameBlockedForUnknownExtension = violation.includes("frame-ancestors chrome-extension://")
+    const frameBlockedForUnknownExtension = violation.text().includes("frame-ancestors chrome-extension://")
       && strangerHref?.startsWith("chrome-error://") === true;
     await stranger.close();
 
     // 3. The pinned extension frames it; a pick becomes two attachments that upload and send.
     const panel = await browser.newPage();
-    panel.setDefaultTimeout(10_000);
-    await panel.goto(`chrome-extension://${CHROME_EXTENSION_ID}/sidepanel.html?console=${encodeURIComponent(base)}`);
+    const panelUrl = `chrome-extension://${CHROME_EXTENSION_ID}/sidepanel.html?console=${encodeURIComponent(base)}`;
     const frame = panel.frameLocator("#console");
+    const send = frame.getByRole("button", { name: "Send message" });
+    await withPendingPanelStatus(panel, base, panelUrl, async () => {
+      const input = frame.getByRole("combobox", { name: "Message" });
+      await input.fill("Review this page");
+      assert.equal(await send.isDisabled(), true);
+      await input.press("Control+Enter");
+      await frame.getByRole("button", { name: "Continue without Chrome" }).click();
+      assert.equal(await send.isEnabled(), true);
+      assert.equal(await input.inputValue(), "Review this page");
+      assert.equal(turns.length, 0);
+    });
     const consoleFrame = await (await panel.locator("#console").elementHandle())?.contentFrame();
     if (!consoleFrame) throw new Error("The side panel has no console frame");
-    await frame.getByRole("button", { name: "Open New conversation" }).click();
-    await frame.getByRole("combobox", { name: "Message" }).waitFor();
     // A function predicate, not a string: extension pages forbid eval.
     await panel.waitForFunction(() => (globalThis as unknown as { __fromConsole: { type: string; threadId?: unknown }[] }).__fromConsole
       .some((message) => message.type === "mono-agent/context" && typeof message.threadId === "string"));
-    await panel.evaluate(`(${PICK_SCRIPT})({ consoleOrigin: ${JSON.stringify(base)} })`);
+    await bounded("pick screenshot and post", panel.evaluate(`(${PICK_SCRIPT})({ consoleOrigin: ${JSON.stringify(base)} })`));
     const chips = frame.locator(".composer-attachments .attachment-chip");
     await chips.nth(1).waitFor();
     // Upload progress is part of each chip's accessible name until it completes.
@@ -215,7 +281,7 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     if (shots) await panel.screenshot({ path: join(shots, "sidepanel-400x800-picked-element.png"), animations: "disabled" });
     const embeddedAfterRoute = await consoleFrame.evaluate('document.documentElement.dataset.embed === "sidepanel"') === true;
     // The MCP App proxy is framed by the console, which is framed by the extension.
-    const proxyFramed = await consoleFrame.evaluate(`(async () => {
+    const proxyFramed = await bounded("MCP proxy frame load", consoleFrame.evaluate(`(async () => {
       const doc = document;
       const proxy = doc.createElement("iframe");
       proxy.src = "/api/v1/mcp-app-proxy";
@@ -223,21 +289,23 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
       doc.body.append(proxy);
       await loaded;
       try { return proxy.contentWindow.location.pathname === "/api/v1/mcp-app-proxy"; } catch { return false; } finally { proxy.remove(); }
-    })()`) === true;
-    // This older operator has no browser-intent capability. Panel default
-    // must not silently downgrade, send twice or lose the picked files.
-    const toggle = frame.getByRole("button", { name: "Turn off Chrome for new messages", exact: true });
-    const send = frame.getByRole("button", { name: "Send message" });
-    await toggle.waitFor();
-    await send.click();
-    await frame.getByText(/Reconnect or update the agent/u).waitFor();
+    })()`)) === true;
+    // A verified panel alone isn't enough: this extension has no relay and
+    // this older operator has no browser support. The pick stays an ordinary draft.
+    const toggle = frame.getByRole("button", { name: "Use Browser — turn off Chrome for new messages", exact: true });
+    await frame.getByRole("button", { name: "Add files and tools" }).click();
+    await frame.getByText("Chrome disconnected").waitFor();
+    const choice = frame.getByRole("menuitemcheckbox", { name: "Use Chrome" });
+    assert.equal(await choice.getAttribute("aria-checked"), "false");
+    assert.equal(await choice.getAttribute("aria-disabled"), "true");
+    assert.equal(await toggle.count(), 0);
     assert.equal(turns.length, 0);
     assert.equal(await chips.count(), 2);
-    await toggle.click();
-    await toggle.waitFor({ state: "hidden" });
-    const response = panel.waitForResponse(item => item.url().endsWith("/composer-submissions"));
-    await send.click();
-    const submitted = await response;
+    await panel.keyboard.press("Escape");
+    const [submitted] = await Promise.all([
+      panel.waitForResponse(item => item.url().endsWith("/composer-submissions")),
+      send.click(),
+    ]);
     assert.equal(submitted.request().postDataJSON().browserMode, "off");
     assert.equal(submitted.request().headers()["x-mono-browser-instance"], undefined);
     await frame.getByRole("main").getByText("Noted the picked button.").waitFor();
@@ -245,20 +313,25 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     assert.equal(turns[0]?.browserIntent, undefined);
     const sentImage = frame.locator("main img").first();
     await sentImage.waitFor();
-    await sentImage.evaluate((node) => (node as unknown as { decode(): Promise<void> }).decode());
+    await bounded("sent attachment decode", sentImage.evaluate((node) => (node as unknown as { decode(): Promise<void> }).decode()));
     const sent = turns.at(-1)?.attachments as readonly { readonly mimeType?: string; readonly contentType?: string }[] | undefined;
     const sentAttachmentTypes = (sent ?? []).map((attachment) => attachment.mimeType ?? attachment.contentType ?? "unknown");
     const messageTypes = [...new Set(await panel.evaluate('window.__fromConsole.map((message) => message.type)') as string[])];
     if (shots) await panel.screenshot({ path: join(shots, "sidepanel-400x800-sent.png"), animations: "disabled" });
-    const reloaded = panel.waitForEvent("framenavigated", (navigated) => navigated === consoleFrame);
-    // As after one of the console's own route writes (they drop the query):
-    // the reload asks for a plain URL and embed mode must come from the frame's session.
-    await consoleFrame.evaluate('history.replaceState(history.state, "", "/"); location.reload()').catch(() => undefined);
-    await reloaded;
+    // Route writes drop the query. Finish this same-document navigation before
+    // listening so it can't satisfy the reload check for the new document.
+    await consoleFrame.evaluate('history.replaceState(history.state, "", "/")');
+    await Promise.all([
+      panel.waitForEvent("framenavigated", (navigated) => navigated === consoleFrame),
+      consoleFrame.evaluate("location.reload()"),
+    ]);
     await consoleFrame.waitForLoadState("load");
     await frame.locator("#root > *").first().waitFor();
-    // Reload starts a new window-local choice, even with cached conversations.
-    await toggle.waitFor();
+    // A cached conversation cannot supply a ready Chrome connection on reload.
+    await frame.getByRole("button", { name: "Add files and tools" }).click();
+    await frame.getByText("Chrome disconnected").waitFor();
+    assert.equal(await choice.getAttribute("aria-checked"), "false");
+    assert.equal(await toggle.count(), 0);
     if (!embeddedAfterRoute) throw new Error("The framed console did not enter embed mode");
     const embedModeSurvivesReload = embeddedAfterRoute
       && await consoleFrame.evaluate('document.documentElement.dataset.embed === "sidepanel" && !location.search.includes("embed")') === true;
@@ -270,17 +343,17 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     //    the precached policy.
     const tab = await browser.newPage();
     await tab.goto(base);
-    await tab.evaluate("navigator.serviceWorker.ready.then(() => true)");
+    await bounded("service worker readiness", tab.evaluate("navigator.serviceWorker.ready.then(() => true)"));
     const replayed = await tab.reload();
     assert.equal(replayed?.fromServiceWorker(), true, "A normal reload is answered by the service worker");
     await tab.close();
-    await server.stop();
+    await bounded("server stop before policy change", server.stop());
     server = await start({ MONO_AGENT_WEB_EXTENSION_IDS: devId });
     const dev = await browser.newPage();
-    dev.setDefaultTimeout(10_000);
-    const shell = dev.waitForResponse((response) => response.url().startsWith(`${base}/?embed=sidepanel`));
-    await dev.goto(`chrome-extension://${devId}/sidepanel.html?console=${encodeURIComponent(base)}`);
-    const shellResponse = await shell;
+    const [shellResponse] = await Promise.all([
+      dev.waitForResponse((response) => response.url().startsWith(`${base}/?embed=sidepanel`)),
+      dev.goto(`chrome-extension://${devId}/sidepanel.html?console=${encodeURIComponent(base)}`),
+    ]);
     await dev.frameLocator("#console").getByRole("button", { name: /^Alpha Agent, online/u }).first().waitFor();
     const freshShellAfterPolicyChange = !shellResponse.fromServiceWorker()
       && (shellResponse.headers()["content-security-policy"] ?? "").includes(`chrome-extension://${devId}`);
@@ -298,9 +371,7 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
       normalUnchanged,
     } satisfies ExtensionEmbedResult;
   } finally {
-    await browser.close();
-    await plain.close();
-    await server?.stop();
+    await bounded("fixture teardown", Promise.all([browser.close(), plain.close(), server?.stop()]));
     await rm(root, { recursive: true, force: true });
   }
 };
