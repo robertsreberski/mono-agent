@@ -380,7 +380,8 @@ export function App() {
   const settingsSource = settings === null ? undefined : settings.sourceId ?? selectedAgent?.sourceId;
   const settingsAgent = selectedAgent?.sourceId === settingsSource ? selectedAgent : agents?.find(({ sourceId }) => sourceId === settingsSource);
   const managedSettings = useManagedSettingsOwner(settingsSource);
-  const settingsEditor = useAgentSettingsEditor(settingsAgent, settings?.section === "capabilities", settingsSource, managedSettings);
+  const editingProviders = settings?.section === "providers" && settingsAgent?.agentSettingsV2Groups?.includes("providers") === true;
+  const settingsEditor = useAgentSettingsEditor(settingsAgent, settings?.section === "capabilities" || editingProviders, settingsSource, managedSettings);
   const currentEditor = useRef(settingsEditor); currentEditor.current = settingsEditor;
   const [leavingSettings, setLeavingSettings] = useState<{ run: () => void; cancel?: (() => void) | undefined } | null>(null);
   const leavingRef = useRef(false);

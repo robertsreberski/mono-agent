@@ -298,6 +298,17 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/agents/:id/agent-settings/local-providers",
+      "requestType": "NoBody",
+      "responseType": "ApiLocalProviderDetection",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/agents/:id/agent-settings/eligibility",
       "requestType": "NoBody",
       "responseType": "ApiManagedSettingsEligibility",

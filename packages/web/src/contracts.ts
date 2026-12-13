@@ -1093,6 +1093,14 @@ export interface WebCronReplyReceipt {
   readonly messages: readonly WebMessage[];
 }
 
+export type LocalProviderStatus = "configured" | "detected" | "empty" | "no-response" | "unavailable";
+export interface LocalProviderDetection {
+  readonly revision: string;
+  readonly process: { readonly pid: number; readonly startedAt: string };
+  readonly ollama: LocalProviderStatus;
+  readonly lmstudio: LocalProviderStatus;
+}
+
 /** One provider an agent advertises as supported. */
 export interface WebAgentProvider {
   readonly id: string;

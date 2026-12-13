@@ -15,6 +15,19 @@ Declaring a provider widens selection to that provider's **whole advertised cata
 
 Coverage: **config**. Configure the map in `mono-agent.config.json` under `providers`.
 
+In **Settings → Agent → Providers → Add provider**, choose GitHub Copilot
+(`github-copilot`), OpenAI Codex (`openai-codex`), Claude (`anthropic`),
+OpenCode Go (`opencode-go`), Ollama (`ollama`) or LM Studio (`lmstudio`).
+The preset adds an empty declaration with the provider’s defaults. If a saved
+provider is off, enabling it keeps its existing settings. For a different
+server, choose **Custom endpoint** instead. [Local detection](/runtime/local-providers/#zero-config-autodiscovery)
+is advisory; you can add a local provider even when its server is stopped.
+
+Choose **Review changes**, then **Save only** or, when offered, **Save & restart**.
+After a save-only change, use **Restart & status** when ready. Once the agent
+restarts, return to **Providers** and choose **Authenticate** if needed.
+Adding a provider does not change your model or fallbacks.
+
 In **Settings → Agent → Advanced → Capabilities → Provider definitions**, edit
 canonical `providers.<id>` rows, model metadata, and Pi request options. Save
 and restart before adding a route to a newly declared provider. The editor
@@ -95,9 +108,9 @@ A route that names a provider in none of `providers`, Pi's built-in catalog, nor
 ### Provider authentication in Agent Settings
 
 Every current app-owned running agent advertises provider auth by default. The
-web console’s **Settings → Agent → Providers** page lists only providers used by its effective
-primary/fallback routes, agent-host memory LLM, and enabled static cron/webhook
-overrides. Each row distinguishes credential detection (`present`, `expired`,
+web console’s **Settings → Agent → Providers** page shows authentication rows for
+enabled provider declarations and providers used by effective routes (including
+primary, fallback, continuity upkeep, memory, subagents and static triggers). Each row distinguishes credential detection (`present`, `expired`,
 `missing`, or keyless `not applicable`) from proof by a successful live model
 request. A completed login is therefore detected but remains unverified until a
 real turn succeeds. Recent process-local provider-auth and provider-unavailable

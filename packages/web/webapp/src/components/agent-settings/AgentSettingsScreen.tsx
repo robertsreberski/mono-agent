@@ -19,6 +19,8 @@ import { runningCountFor } from "../running-count";
 import { AgentLogoSettings } from "./AgentLogoSettings";
 import { AgentAbout, AgentPinRow, AgentSection, BuildRow } from "./AgentSection";
 import { NewConversationsSection } from "./NewConversationsSection";
+import { ActiveProviderIds } from "./AddProvider";
+import { ProviderSetup } from "./ProviderSetup";
 import { ProvidersSection } from "./ProvidersSection";
 import { checkTerminal } from "./provider-auth-presentation";
 import { useRestartOwner } from "./RestartOwner";
@@ -28,11 +30,12 @@ type ProviderState = ReturnType<typeof useProviderAuth>;
 type RestartState = ReturnType<typeof useRestartOwner>;
 // The two async owners must remount on their own lifetime boundaries, but the
 // screen (focus, announcer, picker) must NOT be their render-prop child.
-const ProvidersOwnerBridge = memo(function ProvidersOwnerBridge({ agent, onChange }: {
+const ProvidersOwnerBridge = memo(function ProvidersOwnerBridge({ agent, ownerKey, onChange }: {
+  readonly ownerKey: string;
   readonly agent: AgentSummary; readonly onChange: (key: string, state: ProviderState) => void;
 }) {
   const state = useProviderAuth(agent);
-  useEffect(() => onChange(`${agent.sourceId}:${agent.generation ?? "unknown"}`, state), [agent.sourceId, agent.generation, state, onChange]);
+  useEffect(() => onChange(ownerKey, state), [ownerKey, state, onChange]);
   return null;
 });
 const RestartOwnerBridge = memo(function RestartOwnerBridge({ agent, onChange }: {
@@ -56,7 +59,7 @@ type Scope = (typeof scopes)[number];
 const scopeKeys = { Agent: "agent", Console: "console", "This browser": "this-browser" } as const;
 const leaves = {
   "new-conversations": { scope: "Agent", title: "New conversations", summary: "The model and effort new conversations start with. Existing conversations keep theirs." },
-  providers: { scope: "Agent", title: "Providers", summary: "Sign-in and subscription usage for this agent." },
+  providers: { scope: "Agent", title: "Providers", summary: "Provider setup, sign-in and subscription usage for this agent." },
   usage: { scope: "Agent", title: "Usage analytics", summary: "Review quota history, model usage and conversation costs for this agent." },
   capabilities: { scope: "Agent", title: "Capabilities", summary: null },
   agent: { scope: "Agent", title: "Restart & status", summary: "Restart this agent and review its latest operation." },
@@ -120,7 +123,8 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   const compound = managedSettings ?? localManaged;
   const agent = target === undefined ? null : store.selectedAgent?.sourceId === target
     ? store.selectedAgent : store.agents?.find(item => item.sourceId === target) ?? null;
-  const localEditor = useAgentSettingsEditor(agent, section === "capabilities" && settingsEditor === undefined, target, compound);
+  const editingProviders = section === "providers" && agent?.agentSettingsV2Groups?.includes("providers") === true;
+  const localEditor = useAgentSettingsEditor(agent, (section === "capabilities" || editingProviders) && settingsEditor === undefined, target, compound);
   const editor = settingsEditor ?? localEditor;
   // Refresh after a confirmed file-only write. The latest status endpoint
   // suppresses verified history for a superseded config; the operation remains
@@ -150,7 +154,9 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   const opensAgentOwners = section === null || (section !== "usage" && leaves[section].scope === "Agent");
   const [visitedAgent, setVisitedAgent] = useState(opensAgentOwners);
   useEffect(() => { if (opensAgentOwners) setVisitedAgent(true); }, [opensAgentOwners]);
-  const providerKey = agent ? `${agent.sourceId}:${agent.generation ?? "unknown"}` : null;
+  // A verified settings restart may arrive before discovery reports a new
+  // generation. Refresh auth and settings together even in that window.
+  const providerKey = JSON.stringify([agent?.sourceId, agent?.generation, compound.verifiedId]);
   const provider = providerOwner?.key === providerKey ? providerOwner.state : null;
   const credentialFences = editor.groups.filter(({ channelSetup, listener }) => channelSetup?.activation?.target === "credential-setup" || listener?.pending !== undefined);
   const fencedChannel = credentialFences.length === 1 ? credentialFences[0]?.group : undefined;
@@ -203,15 +209,16 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   const providerBadge = providerSettingsBadge(agent, provider?.statusRead === "ready" ? provider.status : null);
   const updatesBadge = updateSettingsBadge(useHostUpdate());
   const settingsReconnect = compound.currentReconnect;
-  const applyPage = section === "capabilities" || section === "agent";
+  const editorPage = section === "capabilities" || section === "providers";
+  const applyPage = editorPage || section === "agent";
   const superseded = fileOnlyWrite && settingsReconnect === "verified";
-  const reconciling = section === "capabilities" && editor.flight && (compound.status?.save.kind === "unknown" || settingsReconnect === "verified");
+  const reconciling = editorPage && editor.flight && (compound.status?.save.kind === "unknown" || settingsReconnect === "verified");
   const showApply = compound.waiting || (compound.status !== undefined && !superseded && !reconciling);
   const compoundNotice = showApply && settingsReconnect !== "verified";
   const settingsBadge: SettingsBadge | undefined = compound.waiting ? { text: "Applying", tone: "accent" }
     : compound.status !== undefined && settingsReconnect !== "verified" ? settingsWarning("Needs attention") : undefined;
   const badges: Partial<Record<SettingsLeaf, SettingsBadge | undefined>> = {
-    providers: providerBadge,
+    providers: compound.waiting ? undefined : providerBadge,
     updates: updatesBadge,
     agent: settingsBadge,
     ...(appearance.dirty ? { console: settingsWarning("Unsaved") } : {}),
@@ -351,7 +358,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   const consoleBuild = store.bootstrap?.console?.build;
   return <div className="settings-workspace" data-view={section === null ? "directory" : "page"} data-dir-motion={returning ? "back" : undefined} data-leaf-motion={pushed ? "push" : undefined} data-modal-surface="settings">
     {restartAgents.map(owner => <RestartOwnerBridge key={owner.sourceId} agent={owner} onChange={onRestartChange} />)}
-    {agent && (visitedAgent || opensAgentOwners) && <ProvidersOwnerBridge key={providerKey} agent={agent} onChange={onProviderChange} />}
+    {agent && (visitedAgent || opensAgentOwners) && <ProvidersOwnerBridge key={providerKey} ownerKey={providerKey} agent={agent} onChange={onProviderChange} />}
     <div className="sr-only" role="status" aria-atomic="true">{announcement}</div>
     <nav ref={directory} className="settings-directory" aria-label="Settings">
       <header className="settings-header settings-directory-header">
@@ -384,7 +391,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {agent && section === "usage" && <RelatedSettingsLink sourceId={agent.sourceId} leaf="providers" onNavigate={navigate}>Manage provider access</RelatedSettingsLink>}
           {registered?.scope === "Agent" && !agent && !compound.waiting && compound.status === undefined && <p className="settings-notice">{unavailable}</p>}
           {applyPage && showApply &&
-            <ManagedSettingsStatusGroup key={`managed-settings:${target}`} owner={compound} label={applyLabel} compact={section === "capabilities"} offline={agent?.status !== "online"} />}
+            <ManagedSettingsStatusGroup key={`managed-settings:${target}`} owner={compound} label={applyLabel} compact={editorPage} offline={agent?.status !== "online"} />}
           {registered?.scope === "Agent" && agent?.status === "offline" && !compound.waiting && (!applyPage || !compoundNotice) && <div className="settings-notice">{agent.label} is offline. Changes that need the agent are paused. Using the agent config still works.</div>}
           {section === null && <div className="settings-group">
             {scopes.map(scope => <button key={scope} type="button" className="settings-row" disabled={scope === "Agent" && !agent}
@@ -396,7 +403,9 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {section === "new-conversations" && agent && <section data-settings-target="new-conversations" className="settings-page-section">
             <NewConversationsSection key={agent.sourceId} agent={agent} onNotice={message => { setAnnouncement(message); onNotice(message); }} onSaveError={message => { if (announcementSource.current === agent.sourceId) setAnnouncement(message); }} />
           </section>}
-          {section === "providers" && agent && <section className="settings-page-section">
+          <ActiveProviderIds.Provider value={provider?.status?.providers.map(({ providerId }) => providerId) ?? []}>
+          {section === "providers" && agent && !compound.waiting && !(compoundNotice && agent.status === "offline") && <section className="settings-page-section">
+            <ProviderSetup key={providerKey} agent={agent} editor={editor} catalog={settingsCatalog} navigate={navigate} compound={compound.save} runningCount={runningCountFor(agent, store.activeThreads)} />
             {provider ? <ProvidersSection agent={agent} controller={provider} compact={mobile || narrowPane} /> : <p className="settings-row-note">Loading provider status…</p>}
           </section>}
           {section === "agent" && agent && !compound.waiting && (restart ? <AgentSection agent={agent} restart={restart} runningCount={agent.status === "offline" ? undefined : runningCountFor(agent, store.activeThreads)} /> : <p className="settings-row-note">Checking restart status…</p>)}
@@ -405,6 +414,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
               ? <button className="settings-button" type="button" onClick={onOpenAutomations}>Open Automations</button>
               : <span className="settings-row-note">Open them from this agent’s dashboard.</span>)
               : <RelatedSettingsLink sourceId={agent.sourceId} leaf={leaf} onNavigate={navigate}>{label}</RelatedSettingsLink>} />}
+          </ActiveProviderIds.Provider>
           {section === "agent-about" && agent && <>
             <AgentAbout agent={agent} consoleBuild={consoleBuild} includeConsoleBuild={false} />
             <AgentLogoSettings key={agent.sourceId} agent={agent} />

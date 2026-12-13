@@ -97,6 +97,7 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
     if (body === null || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => !keys.includes(key))) return invalid();
     return body as Record<string, unknown>;
   };
+  app.get("/api/v1/agents/:id/agent-settings/local-providers", exact((req) => exactRequestOrigin(req)), compound((source) => service.detectLocalProviders(source)));
   app.get("/api/v1/agents/:id/agent-settings/eligibility", exact((req) => exactRequestOrigin(req)), compound((source) => service.managedSettingsEligibility(source)));
   app.get("/api/v1/agents/:id/agent-settings/operations", exact((req) => exactRequestOrigin(req)), compound((source) => service.managedSettingsStatus(source)));
   app.get("/api/v1/agents/:id/agent-settings/operations/:operationId", exact((req) => exactRequestOrigin(req)), compound((source, req) => service.managedSettingsStatus(source, requireId(req.params.operationId))));

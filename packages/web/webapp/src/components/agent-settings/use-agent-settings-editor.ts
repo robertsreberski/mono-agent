@@ -115,7 +115,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   const [expandedIssues, setExpandedIssues] = useState<readonly SettingsV2Issue[]>([]);
   const [error, setError] = useState(false);
   const [savingSource, setSavingSource] = useState<string>();
-  const [completion, setCompletion] = useState<{ readonly source: string; readonly generation: string | undefined; readonly kind: "saved" | "undone" | "match"; readonly dismissed?: true; readonly fields: readonly FieldIdV1[] }>();
+  const [completion, setCompletion] = useState<{ readonly source: string; readonly generation: string | undefined; readonly kind: "saved" | "undone" | "match"; readonly dismissed?: true; readonly providers?: true; readonly fields: readonly FieldIdV1[] }>();
   const [settled, setSettled] = useState(0);
   const call = useRef(0);
   const readCall = useRef(0);
@@ -356,7 +356,8 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       setIssues([]);
       setExpandedIssues([]);
       if (compound === undefined) {
-        setCompletion({ source, generation, kind: receipt.kind, fields: result.changes.map(({ field }) => field) });
+        setCompletion({ source, generation, kind: receipt.kind, fields: result.changes.map(({ field }) => field),
+          ...(receipt.kind === "saved" && extended?.changes.some(({ field }) => field === "providers") ? { providers: true } : {}) });
         setSettled((previous) => previous + 1);
         await load();
       } else setCompletion(prior => prior?.source === source ? undefined : prior);

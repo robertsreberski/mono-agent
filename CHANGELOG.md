@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add provider presets in web Settings for GitHub Copilot, OpenAI Codex,
+  Claude, OpenCode Go, Ollama and LM Studio. Check local defaults on the
+  agent’s host and review changes before saving, without changing routes.
+
 - Add elapsed stage time to manual and automatic web compaction. During
   summary generation, show progress from measured output and, when enough
   recent samples are available, a rough time to the requested summary size.

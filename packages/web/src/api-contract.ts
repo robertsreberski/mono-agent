@@ -53,6 +53,7 @@ export interface WebApiDtos {
   readonly ApiManagedSettingsV2RestoreInput: { readonly confirmed: true; readonly receipt: string; readonly groups?: readonly W.SettingsV2Group[] };
   readonly ApiManagedSettingsV2RestorePreviewInput: { readonly groups?: readonly W.SettingsV2Group[] };
   readonly ApiManagedSettingsV2RestoreReview: M.SettingsV2RestoreReview;
+  readonly ApiLocalProviderDetection: W.LocalProviderDetection;
   readonly ApiManagedSettingsEligibility: M.SettingsEligibility;
   readonly ApiManagedSettingsStatus: M.ManagedSettingsStatus | null;
   readonly ApiManagedSettingsSave: M.SettingsSaveRequest;

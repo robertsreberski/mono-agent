@@ -1,3 +1,4 @@
+import { AddProvider, providerPreset } from "./AddProvider";
 import { INLINE_SUBAGENT_UNGRANTABLE } from "../../../../../contracts/src/subagent-tools.js";
 import { Fragment, useId, useState, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_EFFECT_TEXT, SETTINGS_V2_MAX_ROWS, SETTINGS_V2_PROMPT_BYTES, isSettingsV2Listener, parseSettingsV2Edit, settingsV2Rows, settingsV2WebBackendLabel,
@@ -979,7 +980,8 @@ function changeCells(row: SettingsV2ModelRowEdit, base: SettingsV2ModelRow | und
   return cells;
 }
 
-function DefinitionList<Edit extends SettingsV2ModelRowEdit>({ saved, rows, disabled, noun, set, render, title, blank, restore, agent = "The agent", foot }: { readonly agent?: string; readonly foot?: ReactNode; readonly saved: readonly SettingsV2ModelRow[]; readonly rows: readonly Edit[]; readonly blank: () => Edit; readonly restore: (handle: string) => Edit;
+function DefinitionList<Edit extends SettingsV2ModelRowEdit>({ saved, rows, disabled, noun, set, render, title, blank, restore, agent = "The agent", foot, choose, compact }: {
+  readonly choose?: (trigger: string, custom: () => void, collapseRows: () => void) => ReactNode; readonly compact?: boolean; readonly agent?: string; readonly foot?: ReactNode; readonly saved: readonly SettingsV2ModelRow[]; readonly rows: readonly Edit[]; readonly blank: () => Edit; readonly restore: (handle: string) => Edit;
   readonly disabled: boolean; readonly noun: "provider" | "model"; readonly set: (rows: readonly Edit[]) => void;
   readonly title?: string; readonly render: (base: SettingsV2ModelRow | undefined, row: Edit, key: string, disabled: boolean, update: (row: Edit) => void) => ReactNode }) {
   const prefix = useId();
@@ -987,65 +989,76 @@ function DefinitionList<Edit extends SettingsV2ModelRowEdit>({ saved, rows, disa
   const [announcement, announce] = useState("");
   const label = (cells: SettingsV2ModelRow["cells"]) => String(cells[noun === "provider" ? "id" : "name"] ?? `New ${noun}`);
   const removed = saved.filter(({ handle }) => !rows.some((row) => row.handle === handle));
+  const add = () => {
+    const key = `new-${rows.length}`; set([...rows, blank()]); setOpened((old) => new Set([...old, key])); announce(`New ${noun} added.`);
+    moveFocus(`${prefix}-${key}-${noun === "provider" ? "id" : "name"}`);
+  };
   return <section className={`cap-list cap-definitions cap-${noun}-list`} aria-label={title ?? "Provider definitions"}>
     {title && <header><strong>{title} <small>{rows.length}</small></strong></header>}
     <ul className="cap-list-items">{rows.map((row, index) => {
       const base = saved.find(({ handle }) => handle === row.handle), key = row.handle ?? `new-${index}`;
       const id = `${prefix}-${key}`, cells = withCells(base, row), name = label(cells), title = cells.displayName ?? cells.baseUrl ?? (cells.type && choices[String(cells.type)]);
       const provider = noun === "provider" ? base as SettingsV2Row | undefined : undefined;
+      if (compact && base && !provider?.afterRestart && !Object.keys(row.cells).length && !("models" in row)) return null;
+      const preset = noun === "provider" && (compact || !base) ? providerPreset(name) : undefined;
       const expanded = opened.has(key);
+      // Presets have no setup form. Existing definitions stay editable in
+      // Capabilities, and an intentional custom override keeps its editor.
+      const presetOnly = preset && !expanded && (base || Object.keys(row.cells).length === 1 && !("models" in row));
       const status = !base ? "New" : provider?.afterRestart ? "After restart" : cells.enabled === false ? "Off" : provider?.credentialBound ? "Key bound" : undefined;
       return <li key={key} className="cap-item" data-dirty={!base || Object.keys(row.cells).length > 0 || "models" in row || undefined}><div className="cap-item-row" data-open={expanded || undefined}>
-        <div className="cap-item-id"><button className="settings-button is-ghost" id={`${id}-toggle`} type="button" aria-expanded={expanded} aria-controls={`${id}-body`} onClick={() => setOpened((old) => {
+        <div className="cap-item-id">{presetOnly ? <strong>{preset.name}</strong> : <button className="settings-button is-ghost" id={`${id}-toggle`} type="button" aria-expanded={expanded} aria-controls={`${id}-body`} onClick={() => setOpened((old) => {
           const next = new Set(old); if (expanded) next.delete(key); else next.add(key); return next;
-        })}><Icon name="chevron" size={12} className="cap-tree-chevron" />{name}</button></div>
+        })}><Icon name="chevron" size={12} className="cap-tree-chevron" />{preset?.name ?? name}</button>}</div>
         <span className="cap-item-summary">{typeof title === "string" && title}</span>{status && <span className="cap-item-state" data-tone={status === "Key bound" || status === "Off" ? "quiet" : undefined}><i aria-hidden="true" />{status}</span>}
-        <div className="cap-item-actions cap-route-actions"><ActionIcon action="close" label={`Remove ${name}`} disabled={disabled || provider?.credentialBound === true || base?.opaque === true}
-          onClick={() => { set(rows.filter((_, n) => n !== index)); announce(`${name} removed.`); moveFocus(base ? `${id}-restore` : `${prefix}-add`); }} /></div>
+        <div className="cap-item-actions cap-route-actions">{(!compact || !base) && <ActionIcon action="close" label={`Remove ${preset?.name ?? name}`} disabled={disabled || provider?.credentialBound === true || base?.opaque === true}
+          onClick={() => { if (!base && noun === "provider") setOpened(new Set()); set(rows.filter((_, n) => n !== index)); announce(`${name} removed.`); moveFocus(base ? `${id}-restore` : `${prefix}-add`); }} />}</div>
       </div>
-      {provider?.credentialBound && !expanded && <p className="settings-row-note cap-item-reason cap-v2-reason"><Reason text={boundCopy} /></p>}
-      {base?.opaque && <p className="settings-row-note cap-item-reason cap-v2-reason"><Reason text="Retained settings. This row can’t be removed here; unrecognized values stay in the file." /></p>}
-      {provider?.afterRestart && <p className="settings-row-note cap-item-reason cap-v2-reason"><Reason text={`Not in Model routes yet. ${agent} loads this provider when it next starts.`} /></p>}
+      {!presetOnly && provider?.credentialBound && !expanded && <p className="settings-row-note cap-item-reason cap-v2-reason"><Reason text={boundCopy} /></p>}
+      {!presetOnly && base?.opaque && <p className="settings-row-note cap-item-reason cap-v2-reason"><Reason text="Retained settings. This row can’t be removed here; unrecognized values stay in the file." /></p>}
+      {!compact && provider?.afterRestart && <p className="settings-row-note cap-item-reason cap-v2-reason"><Reason text={`Not in Model routes yet. ${agent} loads this provider when it next starts.`} /></p>}
       {expanded && <div id={`${id}-body`} className="cap-item-body">{render(base, row, id, disabled, (next) => set(rows.map((item, n) => n === index ? next : item)))}</div>}</li>;
     })}{removed.map((row) => <li className="cap-item" data-dirty key={row.handle}><div className="cap-item-row is-removed"><s>{label(row.cells)}</s><span>Removed</span>
       <button id={`${prefix}-${row.handle}-restore`} type="button" className="settings-button cap-drawn" aria-label={`Restore ${label(row.cells)}`} disabled={disabled} onClick={() => {
-        set([...rows, restore(row.handle)]); announce(`${label(row.cells)} restored.`); moveFocus(`${prefix}-${row.handle}-toggle`);
+        set([...rows, restore(row.handle)]); announce(`${label(row.cells)} restored.`); moveFocus(compact ? `${prefix}-add` : `${prefix}-${row.handle}-toggle`);
       }}>Restore</button></div></li>)}</ul>
-    <div className="cap-list-foot"><button id={`${prefix}-add`} type="button" className="settings-button is-ghost cap-drawn cap-add-trigger" disabled={disabled || rows.length >= SETTINGS_V2_MAX_ROWS} onClick={() => {
-      const key = `new-${rows.length}`; set([...rows, blank()]); setOpened((old) => new Set([...old, key])); announce(`New ${noun} added.`);
-      moveFocus(`${prefix}-${key}-${noun === "provider" ? "id" : "name"}`);
-    }}><Icon name="new" size={14} />Add {noun}</button>{foot}</div><span className="sr-only" role="status">{announcement}</span>
+    <div className="cap-list-foot">{choose ? choose(`${prefix}-add`, add, () => setOpened(new Set())) : <button id={`${prefix}-add`} type="button" className="settings-button is-ghost cap-drawn cap-add-trigger" disabled={disabled || rows.length >= SETTINGS_V2_MAX_ROWS} onClick={add}>
+      <Icon name="new" size={14} />Add {noun}</button>}{foot}</div><span className="sr-only" role="status">{announcement}</span>
   </section>;
 }
 
-function ProviderRows({ field, editor, disabled, providerLink, label }: { readonly label: string; readonly field: SettingsV2Projection; readonly editor: AgentSettingsEditor; readonly disabled: boolean; readonly providerLink: ReactNode }) {
+export function ProviderRows({ field, editor, disabled, providerLink, label, compact = false }: { readonly compact?: boolean; readonly label: string; readonly field: SettingsV2Projection; readonly editor: AgentSettingsEditor; readonly disabled: boolean; readonly providerLink: ReactNode }) {
   const saved = collection(field.saved);
   const defaults = saved.map(({ handle }) => ({ handle, cells: {} }));
   const draft = editor.expanded.providers;
+  const disabledPicker = disabled || (field.saved.state !== "unset" && field.saved.state !== "value");
   const rows = draft?.kind === "rows" ? draft.rows : defaults;
   const persist = (next: readonly SettingsV2RowEdit[]) => {
     const ordered = [...saved.flatMap(({ handle }) => next.filter((row) => row.handle === handle)), ...next.filter(({ handle }) => handle === undefined)];
     editor.changeExpanded("providers", JSON.stringify(defaults) === JSON.stringify(ordered) ? undefined : { field: "providers", kind: "rows", rows: ordered });
   };
-  return <><p className="settings-row-note">Changes apply when {label} next starts. Add a provider and restart before choosing its models in Model routes.</p>
+  return <>{!compact && <p className="settings-row-note">Changes apply when {label} next starts. Add a provider and restart before choosing its models in Model routes.</p>}
+    {draft && <p className="settings-row-note" role="status">Review and save your changes, then restart {label}. After restart, choose Authenticate on Providers if prompted.</p>}
     {providerLink && <div className="cap-links">{providerLink}</div>}
-    <DefinitionList<SettingsV2RowEdit> blank={() => ({ cells: {} })} restore={(handle) => ({ handle, cells: {} })} saved={saved} rows={rows} disabled={disabled} noun="provider" set={persist} agent={label}
+    <DefinitionList<SettingsV2RowEdit> blank={() => ({ cells: {} })} restore={(handle) => ({ handle, cells: {} })} saved={saved} rows={rows} disabled={disabled} noun="provider" set={persist} agent={label} compact={compact}
+      choose={(trigger, custom, collapseRows) => <AddProvider trigger={trigger} label={label} saved={saved} rows={rows} persist={(next) => { collapseRows(); persist(next); }} editor={editor} disabled={disabledPicker} custom={custom} />}
       foot={draft && <button className="cap-revert" type="button" disabled={disabled} onClick={() => editor.changeExpanded("providers")}>Revert</button>}
       render={(base, edit, id, disabled, update) => {
         const provider = base as SettingsV2Row | undefined, row = edit as SettingsV2RowEdit;
         const cells = withCells(base, row), providerId = String(cells.id ?? ""), intrinsic = providerId === "ollama" || providerId === "lmstudio";
+        const builtin = provider?.builtin || (!provider && providerPreset(providerId) !== undefined && !intrinsic);
         const bound = provider?.credentialBound === true;
         const editCell = (key: string, value: SettingsV2Scalar | null) => update({ ...row, cells: changeCells(row, base, key, value) });
         const control = (key: keyof typeof SETTINGS_V2_FIELDS.providers[2]["keys"], lock = false, note?: ReactNode) => providerControl(`${id}-${key}`, key, providerLabels[key]!, SETTINGS_V2_FIELDS.providers[2].keys[key], cells[key], disabled || lock, (value) => editCell(key, value), note);
         const modelDefaults = provider?.models?.map(({ handle }) => ({ handle, cells: {} })) ?? [];
         return <>{base ? <div className="cap-v2-cell"><strong>Provider ID</strong><div><code>{providerId || "Unavailable"}</code><p className="settings-row-note">Fixed after the first save.</p></div></div>
           : control("id", false, "Lowercase letters, digits and hyphens. Fixed after the first save.")}
-          {control("type", bound || !!provider?.builtin || intrinsic, intrinsic ? `Built-in local type: ${choices[providerId]}.` : provider?.builtin ? "Pi owns the endpoint for this provider. You can narrow its catalog." : undefined)}
-          {control("baseUrl", bound || !!provider?.builtin || !!provider?.addressUnavailable, provider?.addressUnavailable || bound ? <>
+          {control("type", bound || !!builtin || intrinsic, intrinsic ? `Built-in local type: ${choices[providerId]}.` : builtin ? "Pi owns the endpoint for this provider. You can narrow its catalog." : undefined)}
+          {control("baseUrl", bound || !!builtin || !!provider?.addressUnavailable, provider?.addressUnavailable || bound ? <>
             {bound && <Reason text={boundCopy} />}{provider?.addressUnavailable && <>{bound && " "}This saved address is hidden. Correct it in the owner terminal.</>}
-            </> : provider?.builtin ? "Pi owns this address." : "Public endpoints require HTTPS and explicit trust. Never put a key in an address.")}
-          {control("enabled")}{control("trustPublicUrl", !!provider?.builtin)}{control("maxAdvertisedModels")}
-          {!provider?.builtin && <More title={bound ? "Key set in terminal" : "Set up in terminal"} count=""><p className="settings-row-note">In the agent folder, put the key in <code>.env</code> (or the configured environment file) and set this provider’s <code>apiKeyEnv</code> to the variable’s name. Then restart {label}. To move or remove the provider later, remove its <code>apiKeyEnv</code> and any old inline <code>apiKey</code> first, then restart. Keys are never shown here and are not part of Undo.</p></More>}
+            </> : builtin ? "Pi owns this address." : "Public endpoints require HTTPS and explicit trust. Never put a key in an address.")}
+          {control("enabled")}{control("trustPublicUrl", !!builtin)}{control("maxAdvertisedModels")}
+          {!builtin && (base || !intrinsic) && <More title={bound ? "Key set in terminal" : "Set up in terminal"} count=""><p className="settings-row-note">In the agent folder, put the key in <code>.env</code> (or the configured environment file) and set this provider’s <code>apiKeyEnv</code> to the variable’s name. Then restart {label}. To move or remove the provider later, remove its <code>apiKeyEnv</code> and any old inline <code>apiKey</code> first, then restart. Keys are never shown here and are not part of Undo.</p></More>}
           {provider?.modelsUnavailable ? <p className="settings-row-note"><Reason text={reasons[provider.modelsUnavailable]} /></p> : <DefinitionList<SettingsV2ModelRowEdit> blank={() => ({ cells: {} })} restore={(handle) => ({ handle, cells: {} })} saved={provider?.models ?? []} rows={row.models ?? modelDefaults} noun="model" title="Models" disabled={disabled}
             set={(models) => {
               const ordered = [...modelDefaults.flatMap(({ handle }) => models.filter((model) => model.handle === handle)), ...models.filter(({ handle }) => handle === undefined)];
