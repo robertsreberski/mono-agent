@@ -96,7 +96,8 @@ describe("agent entry state", () => {
       expect(entry.stop("browser")).toBe(false);
     } finally { vi.useRealTimers(); }
 
-    const other = new AgentEntry({ ...fence, browser: undefined }, "turn", "message", () => undefined, () => 1);
+    const { browser: _browser, ...computerOnly } = fence;
+    const other = new AgentEntry(computerOnly, "turn", "message", () => undefined, () => 1);
     const scope = { ...other.send(), threadId: "thread", turnId: "turn", userMessageId: "message" };
     other.confirm({ ...scope, phase: "claim" }, () => true);
     expect(() => other.confirm({ ...scope, phase: "activate", capability: "browser" }, () => true)).toThrow();

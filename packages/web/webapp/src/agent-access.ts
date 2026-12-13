@@ -1,4 +1,4 @@
-import type { AgentAccess, ThreadSummary } from "./types";
+import type { AgentAccess, ThreadSummary } from "./types.js";
 
 /**
  * What the agent itself started in a running turn, from the console's live
@@ -12,7 +12,7 @@ export function newerAgentAccess(held: AgentAccess | undefined, incoming: AgentA
 }
 
 /** The access to show for this thread now: only for its running turn, never from another turn. */
-export function agentAccessFor(thread: Pick<ThreadSummary, "runState" | "agentAccess"> | null | undefined, latest?: AgentAccess): AgentAccess | undefined {
+export function agentAccessFor(thread: ThreadSummary | null | undefined, latest?: AgentAccess): AgentAccess | undefined {
   if (!thread || thread.runState.status !== "running") return undefined;
   const turnId = thread.runState.id;
   const own = thread.agentAccess?.turnId === turnId ? thread.agentAccess : undefined;

@@ -1,4 +1,4 @@
-import { agentAccessFor, agentAccessText } from "./agent-access";
+import { agentAccessFor, agentAccessText } from "./agent-access.js";
 import type { JobActivity, ThreadSummary } from "./types.js";
 
 const jobOutcome: Readonly<Record<NonNullable<JobActivity["latestTerminal"]>["state"], string>> = {

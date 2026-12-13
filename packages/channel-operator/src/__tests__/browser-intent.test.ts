@@ -172,14 +172,14 @@ describe("agent-started access on the positive path", () => {
       ...extra,
     };
     const adapter = await startTuiAdapter({ port: 0, browserIntent: operator,
-      responder: { respond, ...(responder.offerLiveInput ? { offerLiveInput: responder.offerLiveInput, liveInputOwnership: { version: 1 } } : {}) } });
+      responder: { respond, ...(responder.offerLiveInput ? { offerLiveInput: responder.offerLiveInput, liveInputOwnership: { version: 1 } } : {}) } as never });
     const info = await (await fetch(adapter.infoUrl)).json() as { capabilities: Record<string, any> };
     const instance = info.capabilities.browserIntent.instance as string;
     return { adapter, info, instance, respond, calls, url: `${adapter.baseUrl}/v1/browser/turns`, headers: { "X-Mono-Browser-Instance": instance } };
   }
 
   it("is advertised only by operators that arm, and refuses every malformed, tampered or overlapping envelope before dispatch", async () => {
-    const without = await start({ agentEntry: undefined });
+    const without = await start({ agentEntry: undefined } as never);
     try {
       expect(without.info.capabilities).not.toHaveProperty("agentEntry");
       const body = { ...turn, metadata: { web: { ...plainWeb, agentEntry: hint() } }, agentEntry: envelope(without.instance) };
