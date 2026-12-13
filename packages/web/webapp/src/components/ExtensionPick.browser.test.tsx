@@ -1,4 +1,4 @@
-import { useAssistantRuntime } from "@assistant-ui/react";
+import { type AppendMessage, useAssistantRuntime } from "@assistant-ui/react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,18 +12,30 @@ const limits: UploadLimits = { maxFileBytes: 1024 * 1024, maxFilesPerTurn: 10, m
 
 const storeMock = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 
+// Observe both runtime entry points without substituting a composer,
+// attachment core or queue. Normal thread.append goes through enqueue.
+let direct: (message: AppendMessage) => Promise<void>;
+vi.mock("@assistant-ui/react", async importOriginal => {
+  const actual = await importOriginal<typeof import("@assistant-ui/react")>();
+  return { ...actual, useExternalStoreRuntime: (options: Parameters<typeof actual.useExternalStoreRuntime>[0]) => {
+    direct = message => Promise.resolve(options.onNew(message));
+    return actual.useExternalStoreRuntime(options);
+  } };
+});
 vi.mock("../console-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../console-store")>();
   return { ...actual, useConsoleStore: () => storeMock.current, useUploadLimits: () => limits };
 });
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  return { ...actual, api: { createUpload: vi.fn(), deleteUpload: vi.fn() }, uploadContent: vi.fn() };
+  return { ...actual, api: { createUpload: vi.fn(), deleteUpload: vi.fn(), browserStatus: vi.fn() }, uploadContent: vi.fn() };
 });
 
 import { api, uploadContent } from "../api";
 import { NotesReceiver } from "../design-notes";
 import type { DeliveryResult } from "../../../src/browser-design-notes.js";
+import { VoiceComposerScope } from "./VoiceComposer";
+import { VoiceRecorder } from "../voice-recorder";
 import { Composer } from "./Composer";
 import { SidePanelBridge } from "./SidePanelBridge";
 import { WebRuntimeProvider } from "../runtime";
@@ -108,12 +120,12 @@ describe("Chrome side panel picks", () => {
     vi.resetAllMocks();
   });
 
-  const app = () => <WebRuntimeProvider><RuntimeProbe /><SidePanelBridge /><Composer key={String(storeMock.current?.selectedAgentId)} /></WebRuntimeProvider>;
+  const app = () => <WebRuntimeProvider><RuntimeProbe /><SidePanelBridge chatVisible /><Composer key={String(storeMock.current?.selectedAgentId)} /></WebRuntimeProvider>;
   const mount = () => render(app());
 
-  async function notesFixture() {
+  async function notesFixture(voice = false) {
     storeMock.current!.detail = { thread: open, messages: [] };
-    const view = mount();
+    const view = voice ? render(<WebRuntimeProvider><RuntimeProbe /><VoiceComposerScope><Composer /></VoiceComposerScope></WebRuntimeProvider>) : mount();
     const results: DeliveryResult[] = [];
     const receiver = new NotesReceiver(result => results.push(result));
     const target = { threadId: open.id, sourceId: alpha.sourceId };
@@ -125,11 +137,11 @@ describe("Chrome side panel picks", () => {
       element: { selector: "button", text: "Order", html: "", details: null, rect: { x: 1, y: 1, width: 5, height: 5 } }, image, omission: null }];
     const send = (op: string, extra?: object) => receiver.receive({ ...identity, op, ...(op === "stage" ? { notes } : {}), ...extra });
     const result = (outcome: string) => waitFor(() => expect(results.at(-1)?.outcome).toBe(outcome));
-    return { receiver, view, results, send, result, target };
+    return { receiver, view, results, send, result, target, identity, notes };
   }
 
   it("publishes a staged pair only on commit; status on return never repeats it", async () => {
-    const { send, result, target, receiver } = await notesFixture();
+    const { send, result, target, receiver, results } = await notesFixture();
     const composer = runtime.thread.composer;
     await composer.addAttachment(new File(["Manual"], "design-notes-123456abcdef.md", { type: "text/markdown" }));
     composer.setText("Existing text");
@@ -141,11 +153,24 @@ describe("Chrome side panel picks", () => {
     expect(composer.getState().text).toBe("Existing text");
     expect(composer.getState().quote?.text).toBe("Existing quote");
     receiver.select(); receiver.select({ ...target, token: "two" });
+    results.length = 0; // the original success ACK was lost
     send("status", { currentToken: "two" }); await result("attached");
     await composer.getAttachmentByIndex(1).remove();
     send("status", { currentToken: "two" }); await result("previous");
     expect(api.createUpload).toHaveBeenCalledTimes(3);
     expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
+  });
+
+  it("expires a private stage and rejects replay even after ledger eviction", async () => {
+    const { send, result } = await notesFixture();
+    const expiresAt = Date.now() + 1_000;
+    send("stage", { expiresAt }); await result("staged");
+    await result("cancelled");
+    expect(api.deleteUpload).toHaveBeenCalledTimes(2);
+    for (let attempt = 2; attempt <= 66; attempt++) send("cancel", { attempt });
+    send("stage", { expiresAt }); await result("unknown");
+    expect(api.createUpload).toHaveBeenCalledTimes(2);
+    expect(chipNames()).toEqual([]);
   });
 
   it("revokes an old staged commit across a route transition", async () => {
@@ -182,20 +207,41 @@ describe("Chrome side panel picks", () => {
       fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
       fireEvent.submit(input.closest("form")!);
       await composer.send();
-      runtime.thread.append({ content: [{ type: "text", text: "Synthetic queue race" }], attachments: [
-        { id: "upload-2", name: "notes.md", type: "document", status: { type: "complete" }, content: [] },
-      ] });
+      const race: AppendMessage = { parentId: null, sourceId: null, role: "user", createdAt: new Date(), runConfig: {}, metadata: { custom: {} },
+        content: [{ type: "text", text: "Synthetic queue race" }], attachments: [
+          { id: "upload-2", name: "notes.md", type: "document", status: { type: "complete" }, content: [] },
+        ] };
+      runtime.thread.append(race);
+      await direct(race);
       expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
       expect(composer.getState().attachments).toHaveLength(nth + 1);
       vi.mocked(api.deleteUpload).mockImplementation(() => new Promise(() => {}));
       send("cancel");
       await result("unknown");
+      await waitFor(() => expect(composer.getState().attachments.map(item => item.id)).toEqual(["upload-1"]));
       expect(api.deleteUpload).toHaveBeenCalledTimes(2);
     } finally { release(); spy.mockRestore(); }
     await result("cancelled");
     expect(composer.getState().attachments.map(item => item.id)).toEqual(["upload-1"]);
     expect(composer.getState().text).toBe("Existing text");
     expect(composer.getState().quote?.text).toBe("Existing quote");
+    expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
+  });
+
+  it("can retire partial chips even if upload capability disappears before publication settles", async () => {
+    const { send, result, view } = await notesFixture();
+    const composer = runtime.thread.composer;
+    await composer.addAttachment(new File(["Manual"], "manual.md", { type: "text/markdown" }));
+    send("stage"); await result("staged");
+    const real = composer.addAttachment.bind(composer);
+    const spy = vi.spyOn(composer, "addAttachment").mockImplementationOnce(async file => {
+      await real(file);
+      storeMock.current!.selectedAgent = { ...alpha, supportsAttachments: false };
+      view.rerender(app());
+    });
+    try { send("commit"); await result("cancelled"); } finally { spy.mockRestore(); }
+    expect(composer.getState().attachments.map(item => item.id)).toEqual(["upload-1"]);
+    expect(api.deleteUpload).toHaveBeenCalledTimes(2);
     expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
   });
 
@@ -214,14 +260,88 @@ describe("Chrome side panel picks", () => {
   });
 
   it("rejects malformed, stale and duplicate envelopes and never reserves invalid pixels", async () => {
-    const { send, result, results } = await notesFixture();
+    const { send, result, results, notes } = await notesFixture();
     send("stage", { peer: "other" }); send("stage", { contextToken: "stale" }); send("stage", { extra: true });
     send("stage", { attempt: 0 }); send("stage", { version: 2 });
     expect(results).toHaveLength(0);
-    send("stage", { notes: [] }); await result("invalid");
+    const truncated = notes[0]!.image.slice(0, 33, "image/png");
+    send("stage", { notes: [{ ...notes[0], image: truncated }] }); await result("invalid");
     send("stage");
     expect(results.map(r => r.outcome)).toEqual(["invalid", "invalid"]);
     expect(api.createUpload).not.toHaveBeenCalled();
+  });
+
+  it("requires a fresh challenge and rejects foreign frame, origin and stale route tokens", async () => {
+    const { identity, notes, view } = await notesFixture();
+    const events = (name: string) => parentPost.mock.calls.map(([message]) => message as Record<string, unknown>).filter(message => message.type === `mono-agent/${name}`);
+    const peer = events("ready").at(-1)!.peer;
+    const challenge = { type: "mono-agent/design-notes-context", version: 1, challenge: "fresh", peer };
+    deliver(challenge, { source: window }); deliver(challenge, { origin: location.origin });
+    deliver({ ...challenge, peer: "wrong" });
+    expect(events("context").at(-1)!.challenge).toBeUndefined();
+    deliver(challenge);
+    await waitFor(() => expect(events("context").at(-1)!.challenge).toBe("fresh"));
+    const contextToken = events("context").at(-1)!.contextToken;
+    const stage = { ...identity, peer, contextToken, op: "stage", notes };
+    deliver(stage, { source: window }); deliver(stage, { origin: location.origin });
+    storeMock.current!.selectionGeneration = 2;
+    view.rerender(app());
+    await waitFor(() => expect(events("context").at(-1)!.contextToken).not.toBe(contextToken));
+    deliver(stage);
+    const refreshed = events("context").at(-1)!.contextToken;
+    storeMock.current!.selectedAgent = { ...alpha, generation: "replacement" };
+    view.rerender(app());
+    await waitFor(() => expect(events("context").at(-1)!.contextToken).not.toBe(refreshed));
+    deliver({ ...stage, contextToken: refreshed });
+    deliver(challenge); // duplicate challenge must not retire the refreshed context
+    deliver({ ...stage, contextToken: events("context").at(-1)!.contextToken, notes: [] });
+    await waitFor(() => expect(events("design-notes-result").map(item => item.outcome)).toEqual(["invalid"]));
+    expect(api.createUpload).not.toHaveBeenCalled();
+  });
+
+  it("revokes the batch when a voice permission request starts, without accessing a microphone", async () => {
+    storeMock.current!.conversationVisible = true;
+    const { send, result } = await notesFixture(true);
+    send("stage"); await result("staged");
+    const start = vi.spyOn(VoiceRecorder.prototype, "start").mockResolvedValue(undefined);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
+      fireEvent.click(await screen.findByText("Record audio"));
+      await waitFor(() => expect(start).toHaveBeenCalledOnce());
+      await result("cancelled");
+      send("stage", { attempt: 2 }); await result("busy");
+      expect(chipNames()).toEqual([]);
+    } finally { start.mockRestore(); }
+  });
+
+  it("preserves text and cancels staging before an asynchronous browser preflight", async () => {
+    storeMock.current!.browserChoice = { mode: "shared", choose: vi.fn() };
+    storeMock.current!.selectedAgent = { ...alpha, browserIntentInstance: "instance" };
+    storeMock.current!.bootstrap = { browserExtension: { ids: [EXTENSION_ID], composerSubmissionVersion: 1 } };
+    vi.mocked(api.browserStatus).mockImplementationOnce(() => new Promise(() => {}));
+    const { send, result } = await notesFixture();
+    runtime.thread.composer.setText("Existing text");
+    send("stage"); await result("staged");
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(api.browserStatus).toHaveBeenCalled());
+    await result("cancelled");
+    send("stage", { attempt: 2 }); await result("busy");
+    expect(runtime.thread.composer.getState().text).toBe("Existing text");
+    expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
+  });
+
+  it("checks retained ids after each yield and won't replace a removed chip", async () => {
+    const { send, result } = await notesFixture();
+    const composer = runtime.thread.composer;
+    send("stage"); await result("staged");
+    const real = composer.addAttachment.bind(composer);
+    const spy = vi.spyOn(composer, "addAttachment").mockImplementation(async file => {
+      await real(file);
+      if (composer.getState().attachments.length === 2) await composer.getAttachmentByIndex(0).remove();
+    });
+    try { send("commit"); await result("failed"); } finally { spy.mockRestore(); }
+    expect(api.deleteUpload).toHaveBeenCalledTimes(2);
+    expect(composer.getState().attachments).toEqual([]);
   });
 
   function draft(id: string) {
@@ -296,7 +416,7 @@ describe("Chrome side panel picks", () => {
 
   it("announces itself and the open conversation only to the allowed extension origin", async () => {
     mount();
-    await waitFor(() => expect(parentPost).toHaveBeenCalledWith({ type: "mono-agent/ready", version: 1, features: ["pick-ack", "pick-details", "pick-target"] }, EXTENSION_ORIGIN));
+    await waitFor(() => expect(parentPost).toHaveBeenCalledWith({ type: "mono-agent/ready", version: 1, features: ["pick-ack", "pick-details", "pick-target", "design-notes-v1"], peer: expect.any(String) }, EXTENSION_ORIGIN));
     expect(parentPost).toHaveBeenCalledWith({
       type: "mono-agent/context", version: 1, threadId: open.id, sourceId: alpha.sourceId, title: "Fictional checkout page", shareable: true,
     }, EXTENSION_ORIGIN);

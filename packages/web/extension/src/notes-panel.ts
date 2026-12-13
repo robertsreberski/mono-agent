@@ -1,4 +1,4 @@
-import type { DesignBrief } from "../../src/browser-design-notes.js";
+import { deliveryResult, sameAttempt, type Attempt, type DesignBrief, type DesignNotesMessage } from "../../src/browser-design-notes.js";
 import { reviewNotes } from "./notes-images.js";
 import { NotesTray } from "./notes-tray.js";
 import { NotesView, type EditFocus } from "./notes-view.js";
@@ -36,6 +36,7 @@ interface Session {
   armId?: string;
   reviewing?: boolean;
   brief?: DesignBrief;
+  delivery?: { authorized?: boolean; identity: Attempt; count: number; phase: "checking" | "staging" | "validating" | "committing" | "revoked"; timer?: ReturnType<typeof setTimeout> };
   clock?: ReturnType<typeof setInterval>;
 }
 const ended = "Notes cleared. The page or panel changed.";
@@ -49,8 +50,11 @@ export class NotesPanel {
   private scope: Scope | undefined;
   private readonly view: NotesView;
   private collapsed = false;
+  private attempt = 0;
+  private success?: ReturnType<typeof setTimeout>;
 
-  constructor(entry: HTMLButtonElement, region: HTMLElement, private readonly post: (message: PanelNotesRequest) => void) {
+  constructor(entry: HTMLButtonElement, region: HTMLElement, private readonly post: (message: PanelNotesRequest) => void,
+    private readonly send?: (message: DesignNotesMessage) => void) {
     this.view = new NotesView(entry, region, {
       arm: include => this.arm(include), cancel: () => this.cancel(),
       select: number => {
@@ -65,6 +69,7 @@ export class NotesPanel {
       discard: () => { this.end(); entry.focus(); }, resume: () => this.resume(),
     });
     entry.addEventListener("click", () => {
+      this.clearSuccess();
       if (this.view.visible) { this.collapse(); return; }
       this.collapsed = false;
       this.entry();
@@ -74,8 +79,14 @@ export class NotesPanel {
     entry.hidden = true;
   }
 
+  private clearSuccess(): void {
+    clearTimeout(this.success);
+    const text = document.getElementById("notes-result");
+    if (text) { text.hidden = true; text.textContent = ""; }
+  }
   /** A ready/reload, port loss, replacement or origin change is terminal. */
   invalidate(): void {
+    this.clearSuccess();
     this.scope = undefined;
     if (this.session) this.end(ended);
     this.entry();
@@ -84,6 +95,7 @@ export class NotesPanel {
   update(context: PanelContext | null, target: PanelTarget | null): void {
     const previous = this.scope;
     this.scope = eligible(context, target);
+    if (previous && !sameOperation(previous, this.scope)) this.clearSuccess();
     const s = this.session;
     if (s && s.tray && Date.now() >= s.tray.expiresAt) return this.end(expired);
     if (s && !sameOperation(s.scope, this.scope) && s.phase !== "paused" && s.phase !== "pausing") this.pause(s);
@@ -130,6 +142,10 @@ export class NotesPanel {
     this.session = undefined;
     this.collapsed = false;
     if (s) {
+      if (s.delivery) {
+        this.revoke(s);
+        if (reason) reason += " Check the message: files may already have been added.";
+      }
       this.settled(s);
       clearInterval(s.clock);
       delete s.brief;
@@ -157,6 +173,9 @@ export class NotesPanel {
   }
   private pause(s: Session, fromWorker = false): void {
     if (s.tray && Date.now() >= s.tray.expiresAt) return this.end(expired);
+    if (s.delivery?.phase === "checking") delete s.delivery;
+    if (s.delivery?.phase !== "revoked") this.revoke(s);
+    else clearTimeout(s.delivery.timer);
     s.tray?.pause();
     s.reviewing = false;
     delete s.brief;
@@ -186,7 +205,8 @@ export class NotesPanel {
     if (s.phase === "paused") {
       this.view.paused(sameTarget(s.scope, this.scope), message);
       this.view.timing(s.tray!.expiresAt);
-    } else if (s.phase === "active") this.edit("comment", message);
+    } else if (s.phase === "active" && s.delivery) this.uncertain(s);
+    else if (s.phase === "active") this.edit("comment", message);
     else this.view.waiting("Checking page…");
   }
   private destination(s: Session): string {
@@ -230,7 +250,7 @@ export class NotesPanel {
   private validate(): void {
     const s = this.live();
     if (!s?.tray || s.pending || !s.tray.notes.length) return;
-    this.view.waiting("Checking page…", () => this.restore());
+    this.view.waiting(s.delivery ? "Adding files…" : "Checking page…", s.delivery ? () => this.stopDelivery(s) : () => this.restore());
     this.wait(s, { type: "panel.notes", op: "validate", requestId: crypto.randomUUID(), session: s.tray.session, grant: s.grant });
   }
   private async review(s: Session): Promise<void> {
@@ -248,6 +268,100 @@ export class NotesPanel {
     } catch {
       if (!signal.aborted && this.live() === s) this.restore("Could not prepare the files. Remove a large image or note and retry.");
     }
+  }
+
+  private showReview(s: Session, error = ""): void {
+    const brief = s.brief!;
+    this.view.review(brief, this.destination(s), new URL(s.scope.context.consoleOrigin).host, this.send && (() => {
+      if (this.live() !== s || !s.tray || s.pending || s.delivery || s.brief !== brief) return;
+      const { sourceId, threadId, notes } = s.scope.context;
+      const identity: Attempt = { version: 1, peer: notes.peer, contextToken: notes.token, target: { sourceId, threadId },
+        expiresAt: Math.min(s.tray.expiresAt, Date.now() + 60_000), batchId: brief.batchId, attempt: ++this.attempt };
+      s.delivery = { identity, count: brief.files.length, phase: "checking" };
+      this.validate();
+    }), error);
+  }
+  private revoke(s: Session): void {
+    const d = s.delivery;
+    if (!d) return;
+    clearTimeout(d.timer);
+    d.phase = "revoked";
+    this.send?.({ ...d.identity, type: "mono-agent/design-notes", op: "cancel" });
+  }
+  private stopDelivery(s: Session): void {
+    if (this.live() !== s || !s.delivery) return;
+    if (s.pending?.op === "validate") this.settled(s);
+    if (s.delivery.phase === "checking") {
+      delete s.delivery;
+      if (s.brief) this.showReview(s);
+      else this.edit("review");
+      return;
+    }
+    this.revoke(s);
+    this.awaitResult(s, "Cancelling…");
+  }
+  private uncertain(s: Session): void {
+    if (this.live() !== s) return;
+    this.view.uncertain(() => this.status(s), () => this.stopDelivery(s));
+  }
+  private status(s: Session): void {
+    if (this.live() !== s || !s.delivery) return;
+    this.awaitResult(s, "Checking status…");
+    this.send?.({ ...s.delivery.identity, type: "mono-agent/design-notes", op: "status", currentToken: s.scope.context.notes.token });
+  }
+  private awaitResult(s: Session, title: string): void {
+    const d = s.delivery!;
+    clearTimeout(d.timer);
+    this.view.waiting(title, d.phase === "revoked" ? undefined : () => this.stopDelivery(s));
+    d.timer = setTimeout(() => { if (s.delivery === d) this.uncertain(s); }, 10_000);
+  }
+  private authorized(s: Session): void {
+    const d = s.delivery!;
+    if (!s.brief || d.identity.contextToken !== s.scope.context.notes.token || Date.now() >= d.identity.expiresAt) return this.stopDelivery(s);
+    const base = { ...d.identity, type: "mono-agent/design-notes" } as const;
+    if (d.phase === "checking") {
+      d.phase = "staging";
+      this.awaitResult(s, "Uploading files…");
+      this.send?.({ ...base, op: "stage", notes: s.brief.notes });
+    } else if (d.phase === "validating") {
+      d.phase = "committing";
+      d.authorized = true;
+      this.awaitResult(s, "Adding to message…");
+      this.send?.({ ...base, op: "commit" });
+    }
+  }
+  result(value: unknown): void {
+    const s = this.live();
+    const d = s?.delivery;
+    if (!s || !d || !deliveryResult(value) || !sameAttempt(value, d.identity) || (value.count && value.count !== d.count)) return;
+    if (value.outcome === "working" || (!d.authorized && (value.outcome === "attached" || value.outcome === "previous"))) return;
+    if (value.outcome === "staged") {
+      if (d.phase === "staging") {
+        clearTimeout(d.timer);
+        d.phase = "validating";
+        this.validate();
+      } else if (d.phase === "revoked") this.stopDelivery(s);
+      return;
+    }
+    clearTimeout(d.timer);
+    if (value.outcome === "unknown") return this.uncertain(s);
+    delete s.delivery;
+    if (s.pending?.op === "validate") this.settled(s);
+    if (value.outcome === "attached" || value.outcome === "previous") {
+      this.end();
+      const text = document.getElementById("notes-result");
+      if (text) {
+        text.hidden = false;
+        text.textContent = value.outcome === "previous" ? "Previously added · Check the message" : `Added to message · ${value.count} ${value.count === 1 ? "file" : "files"}`;
+        this.success = setTimeout(() => this.clearSuccess(), 6_000);
+      }
+      return;
+    }
+    const reason = { invalid: "Cannot verify the files. Edit the notes and review again.", cancelled: "Not added. Check the notes and try again.",
+      capacity: "Not enough room. Remove files from the message or edit your notes.", busy: "Message box unavailable. Finish any pending actions first.",
+      failed: "Could not add the files. Check your connection and try again." }[value.outcome];
+    if (s.brief && value.outcome !== "invalid") this.showReview(s, reason);
+    else this.edit("review", reason);
   }
 
   receive(result: NotesResult): void {
@@ -278,6 +392,7 @@ export class NotesPanel {
       } else s.tray.resume(result);
       if (s.phase === "pausing" || this.collapsed || !sameOperation(s.scope, this.scope)) return this.pause(s);
       s.phase = "active";
+      if (s.delivery) { this.status(s); this.view.timing(s.tray.expiresAt); return; }
       this.edit(s.selected ? "comment" : "mark");
       return;
     }
@@ -305,6 +420,7 @@ export class NotesPanel {
         s.phase = "paused";
         return this.restore("Cannot resume yet. Check the page and chat.");
       }
+      if (s.delivery) return this.stopDelivery(s);
       if (pending?.op !== "arm" && pending?.op !== "validate") return this.end(ended);
       s.tray.cancel();
       delete s.armId;
@@ -314,11 +430,13 @@ export class NotesPanel {
     if (result.state === "missing") {
       if (!s.tray.notes.some(item => item.number === result.number && !item.missing)) return;
       s.tray.missing(result.number);
+      if (s.delivery) { delete s.brief; return this.stopDelivery(s); }
       if (s.reviewing) this.restore("An element disappeared. Check the notes and review again.");
       else this.view.missing(result.number);
     } else if (result.state === "validated" && matching && pending?.op === "validate") {
       this.settled(s);
-      if (s.brief) this.view.review(s.brief, this.destination(s), new URL(s.scope.context.consoleOrigin).host);
+      if (s.delivery) this.authorized(s);
+      else if (s.brief) this.showReview(s);
       else void this.review(s);
     } else if (result.state === "removed" && matching && pending?.op === "remove") {
       this.settled(s);

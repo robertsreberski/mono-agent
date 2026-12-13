@@ -42,7 +42,10 @@ const tabText = document.querySelector<HTMLElement>("#tab-text")!;
 const tabSwatch = document.querySelector<HTMLElement>("#tab-swatch")!;
 const tabAction = document.querySelector<HTMLButtonElement>("#tab-action")!;
 
-const notes = new NotesPanel(document.querySelector<HTMLButtonElement>("#design-notes")!, document.querySelector("#notes-panel")!, post);
+const notes = new NotesPanel(document.querySelector<HTMLButtonElement>("#design-notes")!, document.querySelector("#notes-panel")!, post, message => {
+  if (message.peer !== notesPeer || !ready || !challenge) return;
+  try { frame.contentWindow?.postMessage(message, consoleOrigin()); } catch { /* Unknown until status reconciliation. */ }
+});
 let notesPeer: string | undefined;
 let challenge: string | undefined;
 let consoleUrl = DEFAULT_CONSOLE_URL;
@@ -336,6 +339,7 @@ window.addEventListener("message", (event: MessageEvent) => {
   if (row.superseded || event.source !== frame.contentWindow || event.origin !== consoleOrigin()) return;
   const data = event.data as unknown;
   if (!isRecord(data) || data.version !== 1) return;
+  if (data.type === "mono-agent/design-notes-result") return notes.result(data);
   if (data.type === "mono-agent/ready") {
     ready = true;
     generation += 1;

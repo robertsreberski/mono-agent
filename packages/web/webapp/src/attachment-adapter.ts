@@ -248,9 +248,26 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
   // No active upload or File is public until all composer chips are retained.
   // File identity is single-use, even if a late add follows cancellation.
   private readonly noteFiles = new WeakSet<File>();
+  // assistant-ui also needs an adapter to *remove* a pending chip. During
+  // capability loss, keep only that operation available for rollback.
+  readonly rollbackOnly: AttachmentAdapter = {
+    accept: "",
+    add: async () => { throw new Error("Attachments unavailable"); },
+    send: async () => { throw new Error("Attachments unavailable"); },
+    remove: async item => {
+      if (!item.file || !this.noteFiles.has(item.file)) throw new Error("Attachments unavailable");
+      await this.remove(item);
+    },
+  };
   private readonly permits = new WeakMap<File, PendingAttachment>();
   private readonly provisional = new Map<string, File>();
   private readonly publicationListeners = new Set<Wake>();
+  private attempt?: AbortController;
+  watchNotes(owner: AbortController): void {
+    this.attempt = owner;
+    owner.signal.addEventListener("abort", () => { if (this.attempt === owner) this.attempt = undefined; }, { once: true });
+  }
+  interruptNotes(): void { this.attempt?.abort(); }
   private locked = false;
   publishing = () => this.locked;
   subscribePublication = (listener: Wake) => {
@@ -591,6 +608,7 @@ export class WebUploadAttachmentAdapter implements AttachmentAdapter {
   }
 
   disposeUnsent({ includeRecovering = false }: { readonly includeRecovering?: boolean } = {}): void {
+    this.interruptNotes();
     this.generation += 1;
     this.provisional.clear();
     const ids = [...this.uploads.keys()].filter(

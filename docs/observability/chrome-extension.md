@@ -19,7 +19,7 @@ does four things:
 - **Pick & comment.** Alt/Option-click any element on a page (or press **Pick
   element** in the side panel, then click it), and a note with its selector,
   layout details and HTML plus a screenshot land in your message as two
-  attachments.
+  attachments. For several changes, use **Design notes** to review them together.
 
 ## Requirements
 
@@ -144,7 +144,7 @@ see. Changing it doesn't stop a message already sent or queued.
 To work on a page that's already open, **Share** it with this conversation
 from the side panel, then ask, for example, “Check the total on the order
 page I shared.” Follow up normally. Opening the panel, picking an element,
-sharing a tab or mentioning Chrome in a message doesn't start browser work.
+adding design notes, sharing a tab or mentioning Chrome in a message doesn't start browser work.
 
 **+ → Browser options** shows the connection and this chat's tab counts. Choose
 **Use isolated browser** instead for a separate browser without your Chrome
@@ -291,6 +291,42 @@ The side panel's top bar says **Adding…** and then **Added to message** once
 the console has the attachments. **Added without screenshot** stays in red
 with the reason; **Not sure the pick was added** (for example after the
 console reloaded) and **Couldn't add the pick** offer **Add again**.
+
+## Design notes
+
+To report several changes on one page, open an existing, unarchived chat
+and select **Design notes** beside **Pick element**. Use an ordinary web page
+that isn't pinned or grouped with another conversation. If the control is
+missing, update the extension and console, then reload the page and panel.
+
+1. Choose **Mark element**, then click an element or focus it and press Enter.
+   Esc cancels the mark. Each mark gets a number. Add a comment and repeat.
+   Choose a number to edit or delete that note. Removed numbers aren't reused.
+2. For a picture, check **Include screenshot for next mark** *before* marking.
+   It resets each time. **Draw** lets you drag on the crop or use the arrow
+   keys (Shift moves faster) and Space to start and finish a line. **Undo**
+   removes a stroke; **Done** saves the drawing. You can remove the image.
+3. **Review** the destination, exact Markdown and images. Page text, layout,
+   HTML and source hints come from the page and can be misleading. A private
+   field or unstable crop can leave a note without a screenshot. Even a
+   permitted crop can include sensitive details. Drawing isn't redaction.
+4. **Add to message** uploads one numbered Markdown file plus the reviewed
+   PNGs to the console. It doesn't send, share the tab or change your browser
+   choice. Check the files and browser indicator in the message box before
+   pressing **Send**. Remove individual files there like other attachments.
+
+Up to eight notes, 1,000 characters per comment and 64 strokes per image.
+The ordinary attachment limits include files already in your message. Notes
+expire ten minutes after opening the tray. Collapse the tray or switch tabs
+or chats to pause. Return to the original page and chat and choose **Resume**.
+Reloading or navigating the page, replacing the panel or losing the connection
+to the extension worker clears the tray. The panel doesn't save notes to disk.
+
+If adding fails, free space or reconnect and choose **Try again**. If the
+result isn't confirmed, choose **Check status** and inspect the message rather
+than adding another copy. **Cancel** can't undo files already added. An upload
+may remain on the console even if adding fails or is cancelled. Unsent staged
+files become eligible for cleanup after 24 hours; this isn't immediate erasure.
 
 ## Limits
 

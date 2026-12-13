@@ -273,6 +273,15 @@ relies on:
   tabs and uses it only after selecting it (R6). Stop sharing ungroups exactly
   the tab the panel showed from exactly the group it showed, also while the
   console is away.
+- **Design notes.** The current panel can hold one short-lived lease on the
+  active top-frame document and navigation entry. A tab or chat switch pauses
+  marking and hides the notes; verified Resume is explicit. Page replacement
+  clears the lease. A mark and agent input cannot own the same tab together.
+  Number badges follow original elements, never a new match for a selector.
+  Comments and edits stay in the panel. Crops require per-mark consent and
+  stricter privacy checks than quick picks. Adding the reviewed brief uses
+  the embedded console's normal uploads, not the relay. It neither shares a
+  tab nor grants an agent access or changes the browser mode.
 - **Pick screenshots.** Taken only when the picked tab stayed the active tab
   of its window, on the same load, from before the capture until after it
   (tab switches and loads are counted, so a switch away and back is caught),

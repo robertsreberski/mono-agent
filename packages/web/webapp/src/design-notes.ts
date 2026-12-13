@@ -13,6 +13,7 @@ interface Draft {
   readonly composer: ThreadComposerRuntime;
   readonly signal: AbortSignal;
   readonly focus: () => void;
+  readonly current: () => boolean;
 }
 
 // A document has at most one eligible, mounted composer. Changes invalidate
@@ -39,6 +40,8 @@ interface Active {
   readonly timer: ReturnType<typeof setTimeout>;
   batch?: NotesBatch;
   committing?: boolean;
+  removing?: Promise<void>;
+  decoding?: boolean;
 }
 
 type Selection = Attempt["target"] & { token: string };
@@ -50,6 +53,7 @@ export class NotesReceiver {
   readonly peer = crypto.randomUUID();
   private context?: Selection;
   private active?: Active;
+  private decoding = false;
   private highWater = 0;
   private readonly ledger = new Map<number, Receipt>();
   private readonly reply: (result: DeliveryResult) => void;
@@ -61,13 +65,13 @@ export class NotesReceiver {
   }
   private current(a: Active): boolean {
     const { target, contextToken, expiresAt } = a.receipt.identity;
-    return this.active === a && a.owner === draft && !a.owner.signal.aborted && !a.lifetime.signal.aborted
+    return this.active === a && a.owner === draft && !a.owner.signal.aborted && !a.lifetime.signal.aborted && a.owner.current()
       && Date.now() < expiresAt && contextToken === this.context?.token && sameChat(target, this.context);
   }
   private report({ identity, outcome, ids }: Receipt): void {
     if (outcome === "attached") {
       const chips = draft?.composer.getState().attachments;
-      if (!sameChat(identity.target, draft) || !ids.every(id => chips?.some(chip => chip.id === id && chip.status.type === "requires-action"))) outcome = "previous";
+      if (!draft?.current() || !sameChat(identity.target, draft) || !ids.every(id => chips?.some(chip => chip.id === id && chip.status.type === "requires-action"))) outcome = "previous";
     }
     this.reply({ ...identity, type: "mono-agent/design-notes-result", outcome,
       count: outcome === "attached" || outcome === "previous" || outcome === "staged" ? ids.length : 0 });
@@ -109,11 +113,12 @@ export class NotesReceiver {
     this.highWater = attempt;
     if (op === "cancel" || expiresAt <= Date.now()) return this.remember({ ...receipt, outcome: "cancelled" });
     if (op !== "stage" || expiresAt > Date.now() + 60_000) return this.remember({ ...receipt, outcome: "invalid" });
-    if (a || !draft || !sameChat(target, draft) || draft.adapter.publishing()) return this.remember({ ...receipt, outcome: "busy" });
+    if (a || this.decoding || !draft || !sameChat(target, draft) || !draft.current() || draft.adapter.publishing()) return this.remember({ ...receipt, outcome: "busy" });
     const lifetime = new AbortController();
     receipt.outcome = "working";
     const next: Active = { owner: draft, receipt, lifetime, timer: setTimeout(() => lifetime.abort(), expiresAt - Date.now()) };
     this.active = next;
+    draft.adapter.watchNotes(lifetime);
     draft.signal.addEventListener("abort", () => lifetime.abort(), { signal: lifetime.signal, once: true });
     lifetime.signal.addEventListener("abort", () => {
       if (this.active !== next) return;
@@ -121,9 +126,10 @@ export class NotesReceiver {
         // A yield may already be in assistant-ui's microtask queue. Keep
         // Send locked until publication settles and rollback is observed.
         next.batch?.rollback();
+        next.removing = this.removeChips(next);
         next.receipt.outcome = "unknown";
         this.report(next.receipt);
-      } else if (next.batch) this.finish(next, "cancelled");
+      } else if (next.batch || next.decoding) this.finish(next, "cancelled");
     }, { once: true });
     void this.stage(next, value.notes);
   }
@@ -133,16 +139,23 @@ export class NotesReceiver {
     try {
       const brief = designBrief(a.receipt.identity.batchId, notes);
       if (!brief) return this.finish(a, "invalid");
+      a.decoding = true;
       for (const { image } of brief.notes) {
         if (!image) continue;
         const size = await pngSize(image);
         if (!this.current(a)) return this.finish(a, "cancelled");
-        const bitmap = await createImageBitmap(image);
+        // Browser decode itself isn't abortable. Refuse another batch
+        // until even a cancelled decode has released its surface.
+        this.decoding = true;
+        let bitmap: ImageBitmap | undefined;
         try {
+          bitmap = await createImageBitmap(image);
           if (bitmap.width !== size.width || bitmap.height !== size.height) return this.finish(a, "invalid");
-        } finally { bitmap.close(); }
+        } finally { bitmap?.close(); this.decoding = false; }
+        if (!this.current(a)) return this.finish(a, "cancelled");
       }
       if (!this.current(a)) return this.finish(a, "cancelled");
+      a.decoding = false;
       failure = "failed";
       const files = brief.files.map(({ name, blob }) => new File([blob], name, { type: blob.type }));
       a.batch = await a.owner.adapter.stageNotes(files, a.lifetime.signal, () => a.owner.composer.getState().attachments);
@@ -152,6 +165,14 @@ export class NotesReceiver {
       this.report(a.receipt);
     } catch (error) {
       this.finish(a, !this.current(a) ? "cancelled" : error instanceof NotesCapacityError ? "capacity" : failure);
+    }
+  }
+
+  private async removeChips(a: Active): Promise<void> {
+    const { composer } = a.owner;
+    for (const { file } of a.batch!.entries) {
+      const index = composer.getState().attachments.findIndex(chip => chip.file === file);
+      if (index >= 0) await composer.getAttachmentByIndex(index).remove().catch(() => undefined);
     }
   }
 
@@ -183,10 +204,9 @@ export class NotesReceiver {
     } catch {
       if (this.active !== a) return;
       batch.rollback();
-      for (const { file } of entries) {
-        const index = composer.getState().attachments.findIndex(chip => chip.file === file);
-        if (index >= 0) await composer.getAttachmentByIndex(index).remove().catch(() => undefined);
-      }
+      // Cancellation sweeps immediately. Check again after any late yield.
+      await a.removing;
+      await this.removeChips(a);
       this.finish(a, ours().length ? "unknown" : a.lifetime.signal.aborted ? "cancelled" : "failed");
     } finally { adapter.setPublishing(false); }
   }

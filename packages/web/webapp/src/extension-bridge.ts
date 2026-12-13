@@ -25,7 +25,8 @@
  * Contract (version 1; later fields are optional and additive):
  * - console → panel `{ type: "mono-agent/ready", version: 1, features }` once
  *   the console has booted; `features` lists `pick-ack`, `pick-details` and
- *   `pick-target`. The panel must wait for it before posting picks; a panel
+ *   `pick-target`; SidePanelBridge also negotiates `design-notes-v1`
+ *   with a document peer (see design-notes.ts). The panel must wait for it before posting picks; a panel
  *   that never hears it should offer to open the console in a tab (for
  *   example while an old service worker still serves an old shell).
  * - console → panel `{ type: "mono-agent/context", version: 1, threadId,

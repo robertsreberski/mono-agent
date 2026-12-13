@@ -811,6 +811,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
       // Both direct runtime append and queue admission converge here. Do
       // not park provisional IDs or let voice recovery snapshot a batch.
       if (attachmentAdapter.publishing() || attachmentAdapter.hasProvisional(message.attachments ?? [])) return;
+      attachmentAdapter.interruptNotes();
       const admitted = frozen.current;
       frozen.current = null;
       const sender = admitted?.sender ?? store;
@@ -1071,7 +1072,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
     unstable_capabilities: { copy: true },
     adapters: {
       threadList,
-      attachments: selectedCanUpload ? attachmentAdapter : undefined,
+      attachments: selectedCanUpload ? attachmentAdapter : publishingNotes ? attachmentAdapter.rollbackOnly : undefined,
     },
   });
 

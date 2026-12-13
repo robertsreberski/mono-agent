@@ -151,14 +151,14 @@ export class NotesView {
     this.focus(keep);
   }
 
-  private preview(image: Blob, strokes: readonly Stroke[], number: number, small: boolean): HTMLElement {
+  private preview(image: Blob, strokes: readonly Stroke[], number: number, small: boolean, ready?: () => void): HTMLElement {
     const container = el("div", "", small ? "notes-thumb" : "notes-preview");
     const canvas = labelled(el("canvas"), `Screenshot for note ${number}`);
     canvas.setAttribute("role", "img");
     container.setAttribute("aria-busy", "true");
     container.append(canvas);
     const signal = this.signal;
-    void thumbnail(canvas, image, strokes, signal).catch(() => {
+    void thumbnail(canvas, image, strokes, signal).then(() => { if (!signal.aborted) ready?.(); }, () => {
       if (!signal.aborted) container.replaceChildren(alertText("Preview unavailable. Remove this image."));
     }).finally(() => { if (!signal.aborted) container.setAttribute("aria-busy", "false"); });
     return container;
@@ -259,19 +259,29 @@ export class NotesView {
     }, () => { if (!signal.aborted) status.replaceChildren(alertText("Cannot open image. Cancel and remove it.")); });
   }
 
-  review(brief: DesignBrief, where: string, consoleHost: string): void {
+  uncertain(check: () => void, cancel: () => void): void {
+    this.begin("Not confirmed", this.actions.collapse);
+    const status = this.button("Check status", check, "notes-primary");
+    this.region.append(el("p", "Check the message before adding anything again. Cancel cannot undo files already added."),
+      row(this.button("Cancel", cancel), status), this.button("Discard all", () => this.confirm(), "notes-link"));
+    this.focus(status);
+  }
+  review(brief: DesignBrief, where: string, consoleHost: string, addFiles?: () => void, error = ""): void {
     const edit = () => this.actions.back("review");
     this.begin("Review notes", edit);
     const back = this.button("Back to edit", edit);
-    const add = el("button", "Add to message", "notes-primary");
-    add.type = "button";
-    // The console must not advertise this capability until the intake and
-    // two-phase acknowledgement path exist. Never simulate an upload.
-    add.disabled = true;
+    let remaining = brief.files.length - 1;
+    const add = this.button(error ? "Try again" : "Add to message", () => {
+      if (!add.disabled && remaining === 0) addFiles?.();
+    }, "notes-primary");
+    add.disabled = !addFiles || remaining > 0;
+    const ready = () => { if (--remaining === 0 && addFiles) add.disabled = false; };
     const summary = el("div", "", "notes-card");
     summary.append(el("strong", where), el("p", `${brief.files.length} ${brief.files.length === 1 ? "file" : "files"} · ${brief.files.reduce((sum, file) => sum + file.blob.size, 0).toLocaleString()} bytes`),
       el("p", `Add uploads attachments to ${consoleHost}. It does not send or share the tab. Unsent uploads can remain until cleanup.`));
-    this.region.append(summary, row(back, add), el("p", "Review only · Adding is not available in this version."));
+    this.region.append(summary);
+    if (error) this.region.append(alertText(error));
+    this.region.append(row(back, add));
     for (const item of brief.notes) {
       const card = el("div", "", "notes-card");
       card.append(el("strong", `#${item.number} · ${item.element.selector}`, "notes-descriptor"),
@@ -280,7 +290,7 @@ export class NotesView {
       if (item.redactions) card.append(el("p", `Redactions: ${item.redactions}`));
       if (item.image) {
         const file = brief.files.find(file => file.blob === item.image)!;
-        card.append(this.preview(item.image, [], item.number, false), el("p", `${file.name} · ${file.blob.size.toLocaleString()} bytes`));
+        card.append(this.preview(item.image, [], item.number, false, ready), el("p", `${file.name} · ${file.blob.size.toLocaleString()} bytes`));
       } else card.append(el("p", item.omission ?? "No screenshot."));
       this.region.append(card);
     }

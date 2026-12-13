@@ -291,10 +291,9 @@ async function contentState(page: Page): Promise<{ overlay: { owned: boolean; dr
   }
 }
 
-/** The console does not advertise notes yet. Only this fixture, running
- * inside the actual embedded frame, offers the new context handshake.
- * Everything from the panel entry through review uses the unpacked build. */
-async function checkNotesPanel(panel: Page, page: Page, threadId: string, shots?: string) {
+/** Real unpacked panel, production handshake, embedded composer and server.
+ * Only the second content PUT is intercepted, to exercise rollback. */
+async function checkNotesPanel(panel: Page, page: Page, shots?: string) {
   const entry = panel.locator("#design-notes");
   const tray = panel.locator("#notes-panel");
   const frame = panel.frameLocator("#console");
@@ -305,19 +304,12 @@ async function checkNotesPanel(panel: Page, page: Page, threadId: string, shots?
     if (["POST", "PUT"].includes(req.method()) && req.url().includes("/uploads")) uploads.push(req.method());
   };
   panel.on("request", onUpload);
-  assert.equal(await entry.isVisible(), false);
+  const message = frame.getByRole("combobox", { name: "Message" });
+  await message.fill("Check the heading");
+  await page.bringToFront();
+  await entry.waitFor();
   await panel.setViewportSize({ width: 320, height: 720 });
   await panel.emulateMedia({ colorScheme: "light" });
-  await frameBody.evaluate((_body, { origin, threadId }) => {
-    const post = (type: string, fields: object) => window.parent.postMessage({ version: 1, type: `mono-agent/${type}`, peer: "fixture", ...fields }, origin);
-    window.addEventListener("message", (event: any) => {
-      if (event.origin !== origin || event.source !== window.parent || event.data.type !== "mono-agent/design-notes-context") return;
-      window.fixtureContext = (visible: boolean) => post("context", { threadId, sourceId: "example", title: "Checkout layout", shareable: true,
-        chatVisible: visible, contextToken: window.crypto.randomUUID(), challenge: event.data.challenge });
-      window.fixtureContext(true);
-    });
-    post("ready", { features: ["pick-target", "pick-ack", "design-notes-v1"] });
-  }, { origin: `chrome-extension://${ID}`, threadId });
   const button = (name: string) => tray.getByRole("button", { name, exact: true });
   const mark = async (target: string, image: boolean) => {
     const check = tray.getByRole("checkbox");
@@ -394,7 +386,7 @@ async function checkNotesPanel(panel: Page, page: Page, threadId: string, shots?
   await comment.fill("Align the heading with the name field.");
   await button("Review").click();
   await button("Back to edit").waitFor();
-  assert.equal(await button("Add to message").isDisabled(), true);
+  await until("the reviewed PNG", () => button("Add to message").isEnabled());
   const markdown = await tray.locator("pre").textContent();
   assert.match(markdown!, /## Note 1[\s\S]*Align the heading[\s\S]*-1\.png[\s\S]*## Note 2[\s\S]*Untrusted/u);
   assert.doesNotMatch(markdown!, /## Note 3|receipt link easier|-2\.png/u);
@@ -427,12 +419,12 @@ async function checkNotesPanel(panel: Page, page: Page, threadId: string, shots?
   await button("Back to edit").waitFor();
   await snapshot("review-dark-360");
   assert.ok(await annotated(), "cancelled edits never replace the saved drawing");
-  await frameBody.evaluate(() => window.fixtureContext(false));
+  await panel.bringToFront();
   await tray.getByText("Notes paused").waitFor();
   assert.equal(await tray.locator("canvas, textarea, pre").count(), 0);
-  assert.equal(await button("Resume").isDisabled(), true);
+  await until("the active tab change to disable Resume", () => button("Resume").isDisabled());
   await snapshot("paused-dark-360");
-  await frameBody.evaluate(() => window.fixtureContext(true));
+  await page.bringToFront();
   await button("Resume").click();
   await button("Edit note 1").click();
   assert.equal(await comment.inputValue(), "Align the heading with the name field.");
@@ -440,11 +432,70 @@ async function checkNotesPanel(panel: Page, page: Page, threadId: string, shots?
   await snapshot("short-dark-320");
   await tray.evaluate((node: any) => { node.scrollTop = node.scrollHeight; });
   await snapshot("short-actions-dark-320");
+  await panel.setViewportSize({ width: 360, height: 800 });
+  await snapshot("restored-dark-360");
+  await button("Review").click();
+  await button("Back to edit").waitFor().catch(async error => {
+    throw new Error(`${error}; review step: ${await tray.locator("h2").textContent()}`);
+  });
+  await snapshot("add-dark-360");
+  const reviewed = await tray.locator("pre").textContent();
+  const reviewedPixels = await tray.locator("canvas").evaluate((node: any) => node.toDataURL());
+  const puts: string[] = [];
+  assert.equal(uploads.length, 0);
+  await panel.route("**/api/v1/uploads/*/content", async route => {
+    if (route.request().method() === "PUT") {
+      puts.push(route.request().url());
+      if (puts.length === 2) return await route.fulfill({ status: 503, body: "Synthetic upload failure" });
+    }
+    await route.continue();
+  });
+  await button("Add to message").click();
+  await button("Try again").waitFor().catch(async error => {
+    throw new Error(`${error}; adding step: ${await tray.locator("h2").textContent()}, PUTs: ${puts.length}`);
+  });
+  await snapshot("retry-dark-360");
+  assert.equal(puts.length, 2);
+  assert.equal(await frame.locator(".attachment-chip").count(), chips);
+  assert.equal(await message.inputValue(), "Check the heading");
+  assert.equal(await tray.locator("pre").textContent(), reviewed);
+  await button("Try again").click();
+  await panel.locator("#notes-result").filter({ hasText: /Added to message/ }).waitFor();
+  await tray.waitFor({ state: "hidden" });
+  assert.equal(puts.length, 4);
+  assert.equal(new Set(puts).size, 4);
+  assert.equal(await (await fetch(puts[2]!)).text(), reviewed);
+  assert.equal(await frameBody.evaluate(async (_node, url) => {
+    const image = await window.createImageBitmap(await (await window.fetch(url)).blob());
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width; canvas.height = image.height;
+    canvas.getContext("2d").drawImage(image, 0, 0);
+    image.close();
+    return canvas.toDataURL();
+  }, puts[3]!), reviewedPixels);
+  await panel.unroute("**/api/v1/uploads/*/content");
+  const names = frame.locator(".composer-attachments .attachment-name");
+  await until("the whole design brief", async () => await names.count() === chips + 2);
+  await until("the new chips in the visible strip", () => names.last().evaluate((node: any) => {
+    const rect = node.getBoundingClientRect();
+    const strip = node.closest(".composer-attachments").getBoundingClientRect();
+    return rect.top >= strip.top && rect.bottom <= strip.bottom + 1;
+  }));
+  assert.match((await names.allTextContents()).slice(-2).join(" "), /^design-notes-([a-f0-9]{12})\.md design-notes-\1-1\.png$/u);
+  assert.equal(await message.inputValue(), "Check the heading");
+  if (shots) {
+    await panel.screenshot({ animations: "disabled" });
+    await panel.waitForTimeout(150);
+    await panel.screenshot({ path: join(shots, "synthetic-notes-added-dark-360.png"), animations: "disabled" });
+  }
+  uploads.length = 0;
+  await entry.click();
+  await mark("h1", true);
   await button("Remove image").click();
   await button("Discard all").click();
   await button("Discard").click();
   await tray.waitFor({ state: "hidden" });
-  assert.equal(await frame.locator(".attachment-chip").count(), chips);
+  assert.equal(await frame.locator(".attachment-chip").count(), chips + 2);
   assert.equal(uploads.length, 0);
   await panel.setViewportSize({ width: 360, height: 800 });
   await entry.click();
@@ -459,6 +510,7 @@ async function checkNotesPanel(panel: Page, page: Page, threadId: string, shots?
   panel.off("request", onUpload);
   await page.evaluate(() => { document.querySelector("h1").style.width = ""; });
   await panel.emulateMedia({ colorScheme: "light" });
+  return { count: chips + 2, ids: puts.slice(-2).map(url => new URL(url).pathname.split("/").at(-2)) };
 }
 
 /** Drive the private panel protocol from the actual extension document, not
@@ -1379,7 +1431,9 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       stopped: { ungrouped: ungrouped === true, agentTabKept: ownTab !== null && ownTab.groupId === layoutTab.groupId, sharedTabCount: relayAfterStop?.sharedTabCount ?? -1 },
     };
 
-    await checkNotesPanel(panel, layoutPage, shareThreadId, shots);
+    const beforeNotes = dispatches.length;
+    const brief = await checkNotesPanel(panel, layoutPage, shots);
+    assert.equal(dispatches.length, beforeNotes);
     assert.equal((await findTab(`${siteUrl}/layout`))?.groupId, -1);
 
     // 7e. A fresh panel port and an explicitly grouped fixture page.
@@ -1388,7 +1442,22 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await layoutPage.bringToFront();
     await activate(layoutTab.id);
     await until("the layout page overlay", async () => (await contentState(layoutPage))?.overlay.owned);
-    const inputTurn = await liveTurnIn(shareThreadId, "Check the heading");
+    const inputTurn = await liveTurnIn(shareThreadId, "Check the heading", async () => {
+      const response = panel.waitForResponse(item => item.url() === `${base}/api/v1/threads/${shareThreadId}/composer-submissions`);
+      await frame.getByRole("button", { name: "Send message" }).click();
+      const submitted = await response;
+      assert.equal(submitted.status(), 202);
+      const body = submitted.request().postDataJSON();
+      assert.equal(body.browserMode, "shared");
+      assert.equal(body.text, "Check the heading");
+      assert.equal(body.attachmentIds.length, brief.count);
+      assert.deepEqual(body.attachmentIds.slice(-2), brief.ids);
+      return ((await submitted.json()) as { turn: { id: string } }).turn.id;
+    });
+    assert.equal(dispatches.length, beforeNotes + 1);
+    const sentFiles = (dispatches.at(-1) as { attachments?: { mimeType: string }[] }).attachments;
+    assert.equal(sentFiles?.length, brief.count);
+    assert.deepEqual(sentFiles?.slice(-2).map(file => file.mimeType), ["text/markdown", "image/png"]);
     const inputDriver = await cdpScriptDriver(inputTurn.minted.endpoint!);
     try {
       const tabs = await until("the grouped layout in the scripted client", async () => {

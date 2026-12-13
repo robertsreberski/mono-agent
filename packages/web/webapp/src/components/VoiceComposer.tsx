@@ -98,7 +98,8 @@ export function VoiceComposerScope({ children, unavailableReason }: { readonly c
   }, []);
   const blocked = (finished ? "Retry or remove the finished recording first." : undefined) ?? unavailableReason ?? voiceUnavailableReason() ?? (!recorded?.adapter.recordingBudget(attachments) ? "Remove an attachment to make room for a recording." : undefined);
   const start = () => {
-    if (blocked || phase !== "idle" || !recorded) return;
+    if (blocked || phase !== "idle" || !recorded || recorded.adapter.publishing()) return;
+    recorded.adapter.interruptNotes();
     cleanup();
     const token = epoch.current;
     const generation = store.selectionGeneration;

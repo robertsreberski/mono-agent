@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DesignNotesMessage } from "../../../src/browser-design-notes.js";
+import * as images from "../notes-images.js";
 import { NotesPanel } from "../notes-panel.js";
 import { NOTES_LIMITS, type NotesResult, type PanelContext, type PanelNotesRequest, type PanelTarget } from "../shared.js";
 
@@ -9,6 +11,7 @@ const target: PanelTarget = { windowId: 1, relay: { connected: false, share: fal
   title: "Shop", host: "example.test", group: { kind: "none" }, restricted: null } };
 const base = { type: "worker.notes", session: "session" } as const;
 const sent: PanelNotesRequest[] = [];
+const deliveries: DesignNotesMessage[] = [];
 let control: NotesPanel;
 let entry: HTMLButtonElement;
 let region: HTMLElement;
@@ -55,20 +58,96 @@ function resume() {
 beforeEach(() => {
   vi.useFakeTimers();
   expiresAt = Date.now() + NOTES_LIMITS.lifetime;
-  sent.length = 0;
+  deliveries.length = sent.length = 0;
   entry = document.createElement("button");
   region = document.createElement("section");
   region.hidden = true;
   document.body.replaceChildren(entry, region);
-  control = new NotesPanel(entry, region, message => sent.push(message));
+  control = new NotesPanel(entry, region, message => sent.push(message), message => deliveries.push(message));
   control.update(context, target);
 });
 afterEach(() => {
   control.invalidate();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
 describe("panel notes controller", () => {
+  const validate = () => control.receive({ ...base, requestId: last("validate"), state: "validated" });
+  async function review() {
+    start(); control.receive(marked(arm(), 1)); comment("Review only");
+    button("Review").click(); validate(); await vi.advanceTimersByTimeAsync(0); validate();
+  }
+  function receipt(outcome: string, count = 0) {
+    const { peer, version, contextToken, target, attempt, batchId, expiresAt } = deliveries.at(-1)!;
+    return { type: "mono-agent/design-notes-result", peer, version, contextToken, target, attempt, batchId, expiresAt, outcome, count };
+  }
+
+  it("does not enable Add if the exact review PNG fails to preview", async () => {
+    const prepare = images.reviewNotes;
+    vi.spyOn(images, "reviewNotes").mockImplementation(async (notes, signal) => {
+      const brief = await prepare(notes, signal);
+      const blob = new Blob(["invalid"], { type: "image/png" });
+      return { ...brief, notes: [{ ...brief.notes[0]!, image: blob, omission: null }], files: [...brief.files, { name: "example.png", blob }] };
+    });
+    await review();
+    expect(button("Add to message").disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(region.textContent).toContain("Preview unavailable");
+    expect(button("Add to message").disabled).toBe(true);
+    expect(deliveries).toEqual([]);
+  });
+
+  it("uses two fresh lease checks, no replay after lost ACK and read-only reconciliation after resume", async () => {
+    await review();
+    const add = button("Add to message");
+    add.click(); add.click();
+    expect(deliveries).toEqual([]);
+    validate();
+    expect(deliveries[0]).toMatchObject({ op: "stage", notes: [{ comment: "Review only" }] });
+    const staged = receipt("staged", 1);
+    const before = sent.length;
+    for (const change of [{ count: 2 }, { extra: true }, { attempt: 9 }, { peer: "other" }, { target: { threadId: "other", sourceId: "example" } },
+      { contextToken: "stale" }, { outcome: "attached" }]) control.result({ ...staged, ...change });
+    expect(sent.length).toBe(before);
+    control.result(staged);
+    expect(deliveries).toHaveLength(1);
+    validate();
+    expect(deliveries.at(-1)).toMatchObject({ op: "commit", batchId: staged.batchId });
+    expect(deliveries.at(-1)).not.toHaveProperty("notes");
+    vi.advanceTimersByTime(10_001);
+    button("Check status").click();
+    expect(deliveries.at(-1)?.op).toBe("status");
+    control.update(null, target); paused();
+    control.result(receipt("attached", 1));
+    control.update({ ...context, notes: { peer: "console", token: "fresh" } }, target);
+    resume();
+    expect(deliveries.at(-1)).toMatchObject({ op: "status", currentToken: "fresh", contextToken: "one", batchId: staged.batchId });
+    control.result(receipt("staged", 1));
+    expect(deliveries.map(item => item.op)).toEqual(["stage", "commit", "status", "cancel", "status", "cancel"]);
+    control.result(receipt("previous", 1));
+    expect(region.hidden).toBe(true);
+    last("close");
+  });
+
+  it("retries an unchanged brief only after rollback, never commits after cancellation", async () => {
+    await review(); button("Add to message").click(); validate();
+    const old = receipt("staged", 1);
+    control.result(receipt("failed"));
+    expect(region.querySelector("pre")?.textContent).toContain("Review only");
+    button("Try again").click(); validate();
+    expect(deliveries.at(-1)).toMatchObject({ op: "stage", batchId: old.batchId, attempt: old.attempt + 1 });
+    control.result(old);
+    control.result(receipt("staged", 1));
+    const id = last("validate");
+    button("Cancel").click();
+    control.receive({ ...base, requestId: id, state: "validated" });
+    expect(deliveries.map(item => item.op)).toEqual(["stage", "stage", "cancel"]);
+    control.result(receipt("cancelled"));
+    button("Back to edit").click();
+    expect(field().value).toBe("Review only");
+  });
+
   it("needs a visible chat and compatible target; opening alone never arms or shares", () => {
     for (const change of [{ threadId: null }, { sourceId: null }, { shareable: false }]) {
       control.update({ ...context, ...change }, target);
@@ -111,7 +190,7 @@ describe("panel notes controller", () => {
     expect(text).toContain("Element no longer");
     expect(text).toContain("Private field nearby.");
     expect(region.querySelector("img,script")).toBeNull();
-    expect(button("Add to message").disabled).toBe(true);
+    expect(button("Add to message").disabled).toBe(false);
     button("Back to edit").click();
     expect(field().value).toBe("Line one\nLine two");
     expect(JSON.stringify(sent)).not.toContain("Line one");
