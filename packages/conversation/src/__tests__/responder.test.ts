@@ -971,7 +971,8 @@ describe("createConversationResponder", () => {
 
 describe("streamEventFromRuntimeEvent telemetry mapping", () => {
   it("maps only validated content-free stages on the existing automatic turn stream", () => {
-    const progress = { operationId: "abcdef01-2345-4678-89ab-cdef01234567", sequence: 3, stage: "summarize", part: "prefix", attempt: 2 };
+    const progress = { operationId: "abcdef01-2345-4678-89ab-cdef01234567", sequence: 3, stage: "summarize", part: "prefix", attempt: 2,
+      stageStartedAt: 1, summaryIndex: 2, sample: { at: 15_000, characters: 400, targetCharacters: 1200, remainingSeconds: 30 } };
     for (const trigger of ["proactive", "overflow"]) {
       expect(streamEventFromRuntimeEvent({ type: "context_compaction_progress", trigger, progress: { ...progress, summary: "not telemetry" } }))
         .toEqual({ type: "runtime_telemetry", kind: "context_compaction", data: { status: "running", sdk: "pi", trigger, operationId: progress.operationId, progress } });

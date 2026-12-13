@@ -1,4 +1,5 @@
 import type { AgentManualCompactionDiagnostic } from "@mono-agent/contracts";
+import { observeSummary, type SummaryTarget } from "./summary-progress.js";
 import { classifyCompactionFailure } from "./manual-failure.js";
 // Runtime-owned preparation around Pi's public compact(), never its cut rules.
 import { codexTextCapacity, summaryRequestOptions } from "./summary-policy.js";
@@ -154,7 +155,7 @@ export function prepareSummaryRequest(model: any, context: any, options: any, ef
   return { context: preparedContext, policy };
 }
 
-type PreparedRequest = ReturnType<typeof prepareSummaryRequest>;
+type PreparedRequest = ReturnType<typeof prepareSummaryRequest> & { visibleTarget?: number };
 
 /** Pi's Codex cap covers both reasoning and text (and is omitted if unsupported).
  * Prompt for a smaller visible answer, in the same units as the summary estimate.
@@ -185,7 +186,7 @@ type SummaryRequestRow = {
 };
 
 /** A narrow facade for prepared summary requests. */
-export function summaryModels(models: any, { operationId, focus, evidence = "", requests, effort = "auto", minimumAnswerTokens, unprotected, timeoutMs, onDiagnostic, recoveryReason, guideVisibleSize, protectedHistoryFloor = 0, protectedSplit, retryTruncated, allowWarmDegradation, onDispatch }: {
+export function summaryModels(models: any, { operationId, focus, evidence = "", requests, effort = "auto", minimumAnswerTokens, unprotected, timeoutMs, onDiagnostic, recoveryReason, guideVisibleSize, protectedHistoryFloor = 0, protectedSplit, retryTruncated, allowWarmDegradation, onDispatch, nativeStream }: {
     operationId: string;
     focus: string;
     evidence?: string;
@@ -199,7 +200,8 @@ export function summaryModels(models: any, { operationId, focus, evidence = "", 
     protectedSplit?: { prefixTarget: number; proseMinimum: number };
     retryTruncated?: boolean;
     allowWarmDegradation?: boolean;
-    onDispatch?: (part: "history" | "prefix") => void;
+    nativeStream?: boolean;
+    onDispatch?: (part: "history" | "prefix", target: SummaryTarget) => ((length: number) => void) | undefined;
     onDiagnostic?: (diagnostic: AgentManualCompactionDiagnostic | undefined) => void;
     unprotected?: { preservation: InputHeadroomFallback["preservation"]; targets: number[]; minimumAnswerTokens: number };
 }): any {
@@ -225,7 +227,7 @@ export function summaryModels(models: any, { operationId, focus, evidence = "", 
           };
           requests.push(row);
           try {
-            const { context: preparedContext, policy } = prepare();
+            const { context: preparedContext, policy, visibleTarget } = prepare();
             Object.assign(row, policy.metadata, { model: `${model.provider}:${model.id}` });
             if (!policy.canDispatch || options.signal?.aborted) {
               Object.assign(row, { status: "rejected", reason: options.signal?.aborted ? "aborted" : "insufficient_summary_headroom",
@@ -235,11 +237,17 @@ export function summaryModels(models: any, { operationId, focus, evidence = "", 
             }
             // Codex auto can resend on websocket failure independently of retries.
             row.providerInvoked = true;
+            let count;
             if (onDispatch) {
               const observedPart = rest[0] === "prefix" ? "prefix" : "history";
-              try { onDispatch(observedPart); } catch { /* A progress observer cannot veto dispatch. */ }
+              const { textTargetTokens, providerMaxTokens, reasoningAllowance } = policy.metadata;
+              const targetTokens = visibleTarget ?? Math.min(textTargetTokens, providerMaxTokens - reasoningAllowance);
+              try { count = onDispatch(observedPart, { characters: targetTokens * 4, guided: visibleTarget !== undefined }); } catch { /* A progress observer cannot veto dispatch. */ }
             }
-            const response = await target.completeSimple(model, preparedContext, timeoutMs === undefined ? policy.options : { ...policy.options, timeoutMs }, ...(onDispatch ? rest.slice(1) : rest));
+            const request = timeoutMs === undefined ? policy.options : { ...policy.options, timeoutMs };
+            const response = nativeStream && count
+              ? await observeSummary(target.streamSimple(model, preparedContext, request), request.signal, count)
+              : await target.completeSimple(model, preparedContext, request, ...(onDispatch ? rest.slice(1) : rest));
             for (const key of ["input", "cacheRead", "cacheWrite", "output"] as const) row[key] = finite(response?.usage?.[key]);
             row.costUsd = finite(response?.usage?.cost?.total);
             if (["error", "aborted"].includes(response?.stopReason) && ![row.input, row.output, row.cacheRead, row.cacheWrite, row.costUsd].some(value => value !== null && value > 0)) {

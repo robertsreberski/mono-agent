@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add elapsed stage time to manual and automatic web compaction. During
+  summary generation, show progress from measured output and, when enough
+  recent samples are available, a rough time to the requested summary size.
+
 - Make fallback changes easier to review in web Capabilities. Follow Save &
   restart or Undo & restart in one progress panel, with automatic refresh
   after verification instead of offline and recovery prompts during restart.

@@ -365,6 +365,8 @@ describe("web HTTP server", () => {
     const retained = new Map<string, { text: string; redacted: boolean }>();
     const reads: string[] = [];
     const manualText = "Fictional preserved cobalt proposal", automaticText = "Fictional retained revised proposal";
+    const timing = { stageStartedAt: 1, summaryIndex: 2,
+      sample: { at: 15_000, characters: 400, targetCharacters: 1200, remainingSeconds: 30 } };
     let releaseSummary!: () => void, releaseAuto!: () => void;
     const summaryGate = new Promise<void>(resolve => { releaseSummary = resolve; });
     const autoGate = new Promise<void>(resolve => { releaseAuto = resolve; });
@@ -373,8 +375,8 @@ describe("web HTTP server", () => {
       async respond(request, stream) {
         const emit = async (data: Record<string, unknown>) => stream.event?.({ type: "runtime_telemetry", kind: "context_compaction",
           data: { operationId: autoId, trigger: "overflow", ...data } });
-        const progress = { operationId: autoId, sequence: 3, stage: "summarize", part: "prefix", attempt: 2 };
-        await emit({ status: "running", progress: { ...progress, summary: automaticText } });
+        const progress = { ...timing, operationId: autoId, sequence: 3, stage: "summarize", part: "prefix", attempt: 2 };
+        await emit({ status: "running", progress: { ...progress, sample: { ...timing.sample, draft: automaticText }, summary: automaticText } });
         await emit({ status: "running", progress: { operationId: autoId, stage: "prepare", sequence: 1 } });
         await autoGate;
         retained.set(`${request.conversationId}:${autoId}`, { text: automaticText, redacted: false });
@@ -387,7 +389,7 @@ describe("web HTTP server", () => {
         const invocation = ++submissions;
         if (invocation === 3) return { status: "skipped", operationId: "old-agent", trigger: "manual", reason: "nothing_to_compact" };
         if (invocation !== 1) return { status: "failed", operationId: failedId, trigger: "manual", previewSupported: true };
-        const sample = { operationId: manualId, sequence: 2, stage: "summarize", part: "history", attempt: 1, summary: manualText } as const;
+        const sample = { ...timing, sample: { ...timing.sample, draft: manualText }, operationId: manualId, sequence: 2, stage: "summarize", part: "history", attempt: 1, summary: manualText } as const;
         onProgress?.(sample);
         onProgress?.({ operationId: manualId, sequence: 1, stage: "prepare" });
         onProgress?.({ ...sample, operationId: failedId, sequence: 3 });
@@ -412,7 +414,7 @@ describe("web HTTP server", () => {
       const post = (url: string, origin = baseUrl, body = "{}") => fetch(url, { method: "POST", headers: { "content-type": "application/json", origin }, body });
       const runningCompaction = post(`${threadPath(threadId)}/compact`);
       await waitFor(async () => JSON.stringify((await detail()).thread).includes('"stage":"summarize"'));
-      expect((await detail()).thread).toMatchObject({ compaction: { progress: { operationId: manualId, sequence: 2 } } });
+      expect((await detail()).thread).toMatchObject({ compaction: { progress: { ...timing, operationId: manualId, sequence: 2 } } });
       expect(JSON.stringify(await detail())).not.toContain(manualText);
       expect((await post(`${threadPath(threadId)}/compact`)).status).toBe(409);
       releaseSummary();
@@ -423,12 +425,14 @@ describe("web HTTP server", () => {
       expect(turn.status).toBe(202);
       await waitFor(async () => JSON.stringify((await detail()).messages).includes('"attempt":2'));
       expect(JSON.stringify(await detail())).not.toContain(automaticText);
+      expect(JSON.stringify((await detail()).messages)).toContain('"remainingSeconds":30');
       releaseAuto();
       await waitFor(async () => ((await detail()).thread as { runState: { status: string } }).runState.status !== "running");
       const settled = await detail();
       expect(JSON.stringify(settled)).not.toContain(manualText);
       expect(JSON.stringify(settled)).not.toContain(automaticText);
       expect(JSON.stringify(settled)).not.toContain('"stage":"save"');
+      expect(JSON.stringify(settled)).not.toContain('"remainingSeconds"');
       expect((settled.thread as { compaction?: unknown }).compaction).toBeUndefined();
       const markers = (settled.messages as Array<{ id: string; parts: Array<{ kind?: string; operationId?: string }> }>);
       const marker = (id: string) => markers.find(row => row.parts.some(part => part.kind === "compaction" && part.operationId === id))!.id;

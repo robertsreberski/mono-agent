@@ -1917,6 +1917,16 @@ save boundaries. They carry no conversation content and do not certify
 completion. The native operation identity in the durable checkpoint remains
 separate from the public compaction operation.
 
+For native Pi collections, the bridge observes visible text deltas from the
+same summary stream whose result determines the outcome. It publishes only
+bounded counts against the visible guide (otherwise the requested text
+budget at four UTF-16 units per estimated token). After sustained output,
+a smoothed rate gives rough seconds to an explicit visible-size guide. A
+generic output ceiling alone never yields a time projection. Estimates reset
+on a stall or new dispatch and disappear at the target. No extra request is made.
+Injected or decorated Models keep their own `completeSimple` path and
+report stages without output samples.
+
 Hosts pass the typed `RuntimeCompactionPolicy` through `runOptions.compaction`; the
 flat `runOptions.settings` inputs are rejected with migration instructions.
 The config-first host exposes this as `runtime.compaction.*` (there are no

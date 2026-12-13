@@ -732,8 +732,13 @@ final delivery facts keyed by offer ID, without the steer text.
 
 The browser-safe `@mono-agent/contracts/compaction-progress` entrypoint exposes
 `parseCompactionProgress()` for content-free stage updates, operation ID
-validation, and the separate preview type and byte limit. Progress updates
-never carry summary text.
+validation, and the separate preview type and byte limit. Within the same
+64-frame limit, observations can include `stageStartedAt` (epoch ms),
+`summaryIndex` (dispatch order across parts), and a summary-only `sample`
+with observation time, visible and target UTF-16 counts and an optional
+approximate `remainingSeconds` to an explicit size target, not a completion
+prediction. The parser drops malformed measurements and unknown fields.
+Progress updates never carry summary text.
 
 The browser-safe `@mono-agent/contracts/provider-usage` entrypoint exposes
 the same strict parser and usage DTOs without the Node-only root helpers.

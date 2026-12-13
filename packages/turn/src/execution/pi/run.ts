@@ -438,7 +438,7 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
   const runtimeWarnings: PiWarning[] = [];
   let mcpClients: PiMcpClient[] = [];
   let closeRunTools = async () => {};
-  let harness: (Omit<Awaited<ReturnType<typeof buildTurnHarness>>, "endTurn"> & { compactionFailureKey?: string; endTurn: (status: string, result?: any) => Promise<void> }) | null = null;
+  let harness: (Omit<Awaited<ReturnType<typeof buildTurnHarness>>, "endTurn"> & { nativeSummaryStream?: boolean; compactionFailureKey?: string; endTurn: (status: string, result?: any) => Promise<void> }) | null = null;
   let midRunCompaction = null;
   // The ONE explicit runState the extracted modules (stream subscriber, session
   // lifecycle, compaction driver, turn runner, result builder) read/write.
@@ -812,6 +812,9 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       options: { ...options, onEffectiveEffort: (effectiveEffort: string | undefined) => onEvent({ type: "provider_execution_config", sdk: "pi", model: reference,
         ...(options.effort ? { effort: options.effort } : {}), ...(effectiveEffort ? { effectiveEffort } : {}), timestamp: Date.now() }) },
     });
+    // Only the native Pi collection and our symmetric context-window, attribution
+    // and output-cap wrappers have equivalent completeSimple/streamSimple paths.
+    harness.nativeSummaryStream = !options.piResolvedModels && !options.piModelsDecorator;
     harness.compactionFailureKey = JSON.stringify([options.sessionsRoot || options.cwd || "runtime", requestedSessionId || providerSessionId]);
 
     if (options.nativeSessionProjection) {
