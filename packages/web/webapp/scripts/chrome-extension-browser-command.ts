@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import type { BrowserContext, FrameLocator, Page, Worker } from "playwright";
 import type { BrowserCommand } from "vitest/node";
+import { withPendingPanelStatus } from "./extension-embed-browser-command";
 import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "../../src/browser-extension.js";
 
 /**
@@ -291,6 +292,30 @@ async function contentState(page: Page): Promise<{ overlay: { owned: boolean; dr
   }
 }
 
+// A background iframe can still have the previous viewport after a resize.
+// Keep the full Send bounds check and report only numeric layout data on failure.
+async function checkPanelSend(panel: Page, name: string) {
+  const send = panel.frameLocator("#console").getByRole("button", { name: "Send message", exact: true });
+  let last: unknown;
+  try {
+    await until(`Send fits in ${name}`, async () => {
+      const visible = await panel.locator("#console").boundingBox({ timeout: 3000 });
+      if (!visible) return false;
+      const layout = await send.evaluate((node: any, bounds) => {
+        const rect = node.getBoundingClientRect();
+        const fits = Math.abs(bounds.width - window.innerWidth) < 1 && Math.abs(bounds.height - window.innerHeight) < 1
+          && rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight;
+        return { fits, bounds, viewport: [window.innerWidth, window.innerHeight], send: rect.toJSON(),
+          chipHeight: document.querySelector(".browser-indicator")?.getBoundingClientRect().height ?? 0 };
+      }, visible, { timeout: 3000 });
+      last = layout;
+      return layout.fits;
+    }, 3000);
+  } catch (error) {
+    throw new Error(`${String(error)}; last layout: ${JSON.stringify(last ?? null)}`, { cause: error });
+  }
+}
+
 /** Real unpacked panel, production handshake, embedded composer and server.
  * Only the second content PUT is intercepted, to exercise rollback. */
 async function checkNotesPanel(panel: Page, page: Page, shots?: string) {
@@ -326,14 +351,7 @@ async function checkNotesPanel(panel: Page, page: Page, shots?: string) {
       return document.documentElement.scrollWidth <= window.innerWidth && node.scrollWidth <= node.clientWidth
         && node.getBoundingClientRect().bottom <= frame.top && frame.height >= 268 && frame.bottom <= window.innerHeight + 1;
     }), `notes layout: ${name}`);
-    await until(`Send fits in ${name}`, async () => {
-      const visible = await panel.locator("#console").boundingBox();
-      return !!visible && await frame.getByRole("button", { name: "Send message", exact: true }).evaluate((node: any, bounds) => {
-        const rect = node.getBoundingClientRect();
-        return Math.abs(bounds.width - window.innerWidth) < 1 && Math.abs(bounds.height - window.innerHeight) < 1
-          && rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight;
-      }, visible);
-    }, 3000);
+    await checkPanelSend(panel, name);
     if (shots) {
       // A background extension tab can still have the previous iframe
       // surface composited for one frame after a theme/viewport change.
@@ -1123,21 +1141,10 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const panel = await browser.newPage();
     await panel.setViewportSize({ width: 400, height: 800 });
     panel.setDefaultTimeout(15_000);
-    await panel.goto(`chrome-extension://${ID}/sidepanel.html`);
     const frame = panel.frameLocator("#console");
-    // Hold the first status until the verified panel's pending UI is visible.
-    let release!: () => void;
-    const slowStatus = new Promise<void>(resolve => { release = resolve; });
-    await panel.route("**/api/v1/browser/status", async route => {
-      await slowStatus;
-      // Opt-out or a superseding status can already have aborted this read.
-      if (!route.request().failure()) await route.continue();
-    });
     const firstInput = frame.getByRole("combobox", { name: "Message" });
     const useChrome = frame.getByRole("button", { name: "Turn off Chrome for new messages", exact: true });
-    try {
-      await frame.getByRole("button", { name: "Open New conversation" }).click();
-      await frame.getByText("Checking Chrome before you send…").waitFor();
+    await withPendingPanelStatus(panel, base, `chrome-extension://${ID}/sidepanel.html`, async () => {
       await firstInput.fill("Review the order");
       assert.equal(await frame.getByRole("button", { name: "Send message" }).isDisabled(), true);
       assert.equal(await useChrome.count(), 0);
@@ -1145,10 +1152,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       await frame.getByRole("button", { name: "Continue without Chrome" }).waitFor();
       await composerShot(panel, "panel-320-pending");
       await panel.setViewportSize({ width: 400, height: 800 });
-    } finally {
-      release();
-      await panel.unrouteAll({ behavior: "wait" });
-    }
+    });
     await useChrome.waitFor();
     assert.equal(await firstInput.inputValue(), "Review the order");
     await firstInput.fill("");
