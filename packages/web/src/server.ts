@@ -1592,12 +1592,14 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     try {
       if (!req.headers.origin) throw new WebConsoleError("origin_required", "An exact console Origin is required.", 403);
       exactRequestOrigin(req);
-      const { browserMode, ...body } = requireRecord(req.body);
+      const { browserMode, computerUse, ...body } = requireRecord(req.body);
       if (req.originalUrl.includes("?") || (browserMode !== "off" && browserMode !== "shared" && browserMode !== "isolated")
+        || (computerUse !== undefined && computerUse !== true)
         || Object.keys(body).some(key => !["submissionId", "text", "quote", "attachmentIds", "model", "effort", "context1M", "inheritRunSettings"].includes(key))) {
-        throw invalidBody("A composer submission requires one explicit browser mode.");
+        throw invalidBody("A composer submission requires one explicit browser mode and at most computerUse: true.");
       }
-      const receipt = service.submit(pathParam(req.params.id), { ...parseSubmission(body), browserMode }, req.header("X-Mono-Browser-Instance"));
+      const receipt = service.submit(pathParam(req.params.id), { ...parseSubmission(body), browserMode, ...(computerUse ? { computerUse } : {}) },
+        req.header("X-Mono-Browser-Instance"));
       res.status(receipt.outcome === "rejected" ? 409 : 202).json(receipt);
     } catch (error) { next(error); }
   });
@@ -2436,8 +2438,8 @@ function parsePatchThread(value: unknown): PatchWebThreadInput {
 }
 
 function rejectBrowserFields(body: Record<string, unknown>): void {
-  if (["browser", "browserMode", "browserIntent", "sharedBrowser", "dispatchId"].some(key => Object.hasOwn(body, key))) {
-    throw invalidBody("Browser mode requires a composer submission.");
+  if (["browser", "browserMode", "browserIntent", "sharedBrowser", "dispatchId", "computerUse"].some(key => Object.hasOwn(body, key))) {
+    throw invalidBody("Browser mode and Use Computer require a composer submission.");
   }
 }
 

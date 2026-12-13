@@ -220,6 +220,12 @@ export interface WebAgentSummary {
   readonly browserCheckInstance?: string;
   /** Public operator freshness fence, never a dispatch credential. */
   readonly browserIntentInstance?: string;
+  /**
+   * Present when this live agent accepts Use Computer selections. `configured`
+   * reflects `tools.computerUse` only: not driver installation, OS permission
+   * or readiness. Absent on older agents, which never receive the selection.
+   */
+  readonly computerUse?: { readonly configured: boolean };
   readonly supportsCapabilityActions?: true;
   readonly agentSettingsVersion?: 1;
   readonly agentSettingsV2Groups?: readonly import("@mono-agent/channel-operator/client").SettingsV2Group[];
@@ -1669,6 +1675,8 @@ export interface StartWebSubmissionInput extends StartWebTurnInput {
 
 export interface StartWebComposerSubmissionInput extends StartWebSubmissionInput {
   readonly browserMode: "off" | "shared" | "isolated";
+  /** Use Computer for this exact message. Omitted means not selected. */
+  readonly computerUse?: true;
 }
 
 export interface WebSubmissionReceipt {

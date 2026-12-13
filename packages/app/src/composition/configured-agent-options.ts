@@ -128,6 +128,12 @@ export type RunArtifactCommitHook = (event: RunArtifactCommitEvent) => void | Pr
 export interface ConfiguredAgentInternalHooks {
   /** App-owned browser binding runs after all request policy and protection overlays. */
   readonly browserExtension?: ReturnType<typeof import("../request-tools/shared-browser.js").createSharedBrowserRuntimeExtension>;
+  /**
+   * The web operator responder's per-request built-in desktop exposure. When
+   * present the static tool policy omits the built-in server and subagent
+   * options are built per request.
+   */
+  readonly computerUseExtension?: ReturnType<typeof import("../request-tools/computer-use.js").createComputerUseRuntimeExtension>;
   /** Reuse the controller-created endpoint; standalone configured harnesses construct their own. */
   /** null explicitly suppresses the standalone fallback on unsupported controller routes. */
   readonly historyExtension?: NonNullable<ConfiguredConversationHarnessOptions["runtimeOptionsForRequest"]> | null;

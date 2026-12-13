@@ -192,7 +192,7 @@ export async function buildTurnTools(runState: PiRunState, {
     // REUSED MCP tool bridge: same initPiMcpTools sandboxing path (see the cast
     // note above — the option bag crosses the same untyped tool-builder boundary).
     const mcpInit = capabilities.tool_use === false
-      ? { clients: [], tools: [], warnings: [] }
+      ? { clients: [], tools: [], warnings: [], offeredServers: new Set<string>() }
       : await initPiMcpTools(options.mcpServers || {}, reservedNames, (({
         allowedTools: options.allowedTools,
         disallowedTools: options.disallowedTools,
@@ -218,6 +218,13 @@ export async function buildTurnTools(runState: PiRunState, {
     for (const warning of mcpInit.warnings || []) {
       onEvent(warning);
       runtimeWarnings.push(warning);
+    }
+    // A host-required server that did not start, list or offer a tool stops
+    // the turn before inference instead of running without it.
+    const missingRequired = (options.requiredMcpServers ?? []).filter((name: string) => !mcpInit.offeredServers.has(name));
+    if (missingRequired.length > 0) {
+      throw Object.assign(new Error(`Required MCP server unavailable: ${missingRequired.join(", ")}. It did not start or offer any tools this turn.`),
+        { code: "required_mcp_unavailable" });
     }
 
     const tools = [

@@ -185,6 +185,8 @@ export interface OperatorInfo {
   /** Always fail closed on older or malformed producers. */
   readonly restart: OperatorRestartSupport;
   readonly browserIntent?: { readonly instance: string; readonly sourceId: string };
+  /** The agent accepts v2 (Use Computer) dispatches; `configured` reports tools.computerUse only, never readiness. */
+  readonly computerUse?: { readonly configured: boolean };
   readonly browserReadiness?: { readonly instance: string; readonly sourceId: string };
   readonly supportsCapabilitySetup?: true;
   readonly supportsCapabilityActions?: true;
@@ -350,6 +352,7 @@ export class OperatorClient {
     const preview = record(capabilities?.compactionPreview);
     const browser = record(capabilities?.browserReadiness);
     const intent = record(capabilities?.browserIntent);
+    const computer = record(capabilities?.computerUse);
     return {
       schema: body.schema,
       ...(build === undefined ? {} : { build }),
@@ -390,7 +393,9 @@ export class OperatorClient {
       ...(intent?.version === 1 && !/[?#]/u.test(this.baseUrl) && Object.keys(intent).length === 3 && typeof intent.instance === "string"
         && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(intent.instance)
         && typeof intent.sourceId === "string" && intent.sourceId.length > 0 && intent.sourceId.length <= 512
-        ? { browserIntent: { instance: intent.instance, sourceId: intent.sourceId } } : {}),
+        ? { browserIntent: { instance: intent.instance, sourceId: intent.sourceId },
+          ...(computer?.version === 1 && Object.keys(computer).length === 2 && typeof computer.configured === "boolean"
+            ? { computerUse: { configured: computer.configured } } : {}) } : {}),
       ...(browser?.version === 1 && typeof browser.instance === "string"
         && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(browser.instance)
         && typeof browser.sourceId === "string" && browser.sourceId.length > 0 && browser.sourceId.length <= 512

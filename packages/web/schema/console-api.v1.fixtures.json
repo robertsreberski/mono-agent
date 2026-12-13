@@ -4435,6 +4435,26 @@
       }
     },
     {
+      "name": "composer-computer",
+      "type": "ApiComposerSubmission",
+      "value": {
+        "submissionId": "11111111-1111-4111-8111-111111111113",
+        "text": "Show an example.",
+        "browserMode": "off",
+        "computerUse": true
+      }
+    },
+    {
+      "name": "composer-computer-shared",
+      "type": "ApiComposerSubmission",
+      "value": {
+        "submissionId": "11111111-1111-4111-8111-111111111114",
+        "text": "Show an example.",
+        "browserMode": "shared",
+        "computerUse": true
+      }
+    },
+    {
       "name": "submission-request",
       "type": "ApiStartSubmission",
       "value": {
@@ -5277,6 +5297,31 @@
           "updatedAt": "2030-01-02T12:00:00.000Z",
           "browserIntentInstance": "12345678-1234-1234-1234-123456789012",
           "browserCheckInstance": "12345678-1234-1234-1234-123456789012"
+        }
+      }
+    },
+    {
+      "name": "computer-agent",
+      "type": "ApiAgent",
+      "value": {
+        "agent": {
+          "sourceId": "agent-example",
+          "label": "Example agent",
+          "status": "online",
+          "supportsAttachments": false,
+          "runSettings": {
+            "config": {},
+            "override": null,
+            "effective": {
+              "modelSource": "config",
+              "effortSource": "config"
+            }
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "browserIntentInstance": "12345678-1234-1234-1234-123456789012",
+          "computerUse": {
+            "configured": true
+          }
         }
       }
     },

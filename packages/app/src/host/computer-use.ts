@@ -81,24 +81,33 @@ export function computerUseToolExposure(config: MonoAgentConfig): { readonly bui
 
 const warnedMissingDriver = new WeakSet<MonoAgentConfig>();
 
-/** Shared by primary runs, harness policy and ordinary subagent MCP selection. */
-export function configuredToolPolicyInput(config: MonoAgentConfig, onWarning?: (message: string) => void, env?: NodeJS.ProcessEnv): ToolPolicyInput {
+/** The built-in server entry, resolved now. Undefined when not configured or the driver is missing. */
+export function computerUseServerSpec(config: MonoAgentConfig, onWarning?: (message: string) => void, env?: NodeJS.ProcessEnv): { readonly command: string; readonly args: readonly ["mcp"] } | undefined {
+  if (config.tools.computerUse === undefined) return undefined;
+  const command = resolveCuaDriverCommand(config.tools.computerUse.command, { cwd: config.runtime.workspace, ...(env === undefined ? {} : { env }) });
+  if (command === undefined && onWarning !== undefined && !warnedMissingDriver.has(config)) {
+    warnedMissingDriver.add(config);
+    try {
+      onWarning("Computer use unavailable: cua-driver executable not found; continuing without the computer-use MCP server. Install it separately or set tools.computerUse.command. See docs/tools/computer-use.md.");
+    } catch { /* Diagnostic failures must not prevent agent startup. */ }
+  }
+  return command === undefined ? undefined : { command, args: ["mcp"] };
+}
+
+/**
+ * Shared by primary runs, harness policy and ordinary subagent MCP selection.
+ * `builtinComputerUse: "request"` leaves the built-in entry to a per-request
+ * decision (the web operator responder); the reserved name stays enforced.
+ */
+export function configuredToolPolicyInput(config: MonoAgentConfig, onWarning?: (message: string) => void, env?: NodeJS.ProcessEnv,
+  options: { readonly builtinComputerUse?: "static" | "request" } = {}): ToolPolicyInput {
   const filePolicy = config.tools.mcpConfigPath === undefined ? undefined : loadToolPolicyFromJsonFileSync(config.tools.mcpConfigPath);
   let servers = filePolicy?.mcpServers;
   if (config.tools.computerUse !== undefined) assertComputerUseServerNameAvailable(servers ?? {});
   if (filePolicy !== undefined) rememberSettingsMcpInventory(config, servers ?? {});
-  if (config.tools.computerUse !== undefined) {
-    const command = resolveCuaDriverCommand(config.tools.computerUse.command, { cwd: config.runtime.workspace, ...(env === undefined ? {} : { env }) });
-    if (command === undefined) {
-      if (onWarning !== undefined && !warnedMissingDriver.has(config)) {
-        warnedMissingDriver.add(config);
-        try {
-          onWarning("Computer use unavailable: cua-driver executable not found; continuing without the computer-use MCP server. Install it separately or set tools.computerUse.command. See docs/tools/computer-use.md.");
-        } catch { /* Diagnostic failures must not prevent agent startup. */ }
-      }
-    } else {
-      servers = { ...servers, [COMPUTER_USE_SERVER_NAME]: { command, args: ["mcp"] } };
-    }
+  if (options.builtinComputerUse !== "request") {
+    const spec = computerUseServerSpec(config, onWarning, env);
+    if (spec !== undefined) servers = { ...servers, [COMPUTER_USE_SERVER_NAME]: spec };
   }
   return {
     allowedTools: config.tools.allowedTools,

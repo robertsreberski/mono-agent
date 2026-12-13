@@ -9,6 +9,7 @@ import * as z from "zod/v4";
 
 import { createRequestScopedMcpRuntimeExtension } from "../mcp/request-scoped-mcp.js";
 import { BROWSER_INPUT_SCHEMA, type BrowserInput } from "./browser-actions.js";
+import type { BrowserTurnScope } from "@mono-agent/channel-operator";
 import { bindingFailure, takeBrowserDispatch } from "../channels/browser-intent.js";
 import { resolveBrowserCommand } from "./browser-command.js";
 import { BrowserCliSession, type BrowserCliOptions } from "./browser-cli.js";
@@ -86,20 +87,55 @@ export function createSharedBrowserRuntimeExtension(options: {
   readonly sandboxEngine?: SandboxEngine;
   /** Test seam: the Browser tool's process options. */
   readonly browserCli?: Partial<BrowserCliOptions>;
+  /**
+   * Use Computer half of a v2 dispatch. Prepares the built-in desktop server
+   * for this request; the shared take/bind below admits it, never this hook.
+   */
+  readonly computer?: (input: ConversationHarnessRuntimeOptionsInput) => Promise<ConversationHarnessRuntimeOptionsExtension>;
 }): (input: ConversationHarnessRuntimeOptionsInput, overlay?: ConversationHarnessRuntimeOptionsExtension) => Promise<ConversationHarnessRuntimeOptionsExtension> {
   return async (input, overlay) => {
     const { request } = input;
+    // One take and one bind per message, whatever it selected.
     const dispatch = takeBrowserDispatch(request.metadata, options.sourceId, request.conversationId);
     if (!dispatch) return {};
     const { scope } = dispatch;
-    const shared = scope.mode === "shared";
+    // A complete policy replacement cannot preserve these request servers; refuse it.
+    if (request.continuation || overlay?.toolPolicyOverride !== undefined || request.abortSignal.aborted) throw bindingFailure(scope);
+    const parts: ConversationHarnessRuntimeOptionsExtension[] = [];
+    try {
+      if (scope.mode !== undefined) parts.push(await bindBrowser(input, overlay, scope, scope.mode));
+      if (scope.computer) {
+        if (!options.computer) throw bindingFailure(scope);
+        parts.push(await options.computer(input));
+      }
+      request.abortSignal.throwIfAborted();
+      await dispatch.bind();
+      request.abortSignal.throwIfAborted();
+    } catch {
+      await Promise.allSettled(parts.map(async part => part.cleanup?.()));
+      options.onUnavailable?.("browser_binding_failed");
+      throw bindingFailure(scope);
+    }
+    const record = (value: unknown) => (value ?? {}) as Record<string, unknown>;
+    const runtimeOptions: Record<string, unknown> = {};
+    for (const part of parts) {
+      Object.assign(runtimeOptions, part.runtimeOptions, {
+        mcpServers: { ...record(runtimeOptions.mcpServers), ...record(part.runtimeOptions?.mcpServers) },
+        hostCapabilities: { ...record(runtimeOptions.hostCapabilities), ...record(part.runtimeOptions?.hostCapabilities) },
+      });
+    }
+    return { runtimeOptions, cleanup: async () => { await Promise.all(parts.map(async part => part.cleanup?.())); } };
+  };
+
+  async function bindBrowser(input: ConversationHarnessRuntimeOptionsInput, overlay: ConversationHarnessRuntimeOptionsExtension | undefined,
+    scope: BrowserTurnScope, mode: "shared" | "isolated"): Promise<ConversationHarnessRuntimeOptionsExtension> {
+    const { request } = input;
+    const shared = mode === "shared";
     const runtime = overlay?.runtimeOptions;
-    // Never extend a static allowlist from another request tool. A complete
-    // policy replacement cannot preserve this private server; refuse it.
+    // Never extend a static allowlist from another request tool.
     const denied = runtime?.disallowedTools as readonly string[] | undefined;
     const policy = { ...options.policy, disallowedTools: [...(options.policy.disallowedTools ?? []), ...(denied ?? [])] };
-    if (request.continuation || overlay?.toolPolicyOverride !== undefined || !isBrowserToolOffered(policy)
-      || request.abortSignal.aborted || process.platform === "win32") throw bindingFailure();
+    if (!isBrowserToolOffered(policy) || process.platform === "win32") throw bindingFailure();
     const tools = SHARED_BROWSER_TOOL_NAMES.filter(tool => tool === "Browser" || (shared && isSharedBrowserToolAllowed(tool, policy)));
     const sandboxPolicy = mergeSandboxPolicies(options.sandboxPolicy, runtime?.sandboxPolicy as SandboxPolicy | undefined);
     const sandboxEngine = (runtime?.sandboxEngine as SandboxEngine | undefined) ?? options.sandboxEngine;
@@ -142,7 +178,7 @@ export function createSharedBrowserRuntimeExtension(options: {
       const environment = !connected ? {} : { toolEnvironment: {
         schema: 1 as const, values: { AGENT_BROWSER_CDP: connected.endpoint, AGENT_BROWSER_SESSION: `mono-${randomBytes(8).toString("hex")}` },
       } };
-      browserTool = createBrowserTool({ mode: scope.mode, shared: toolConnection, turnSignal: request.abortSignal, cli });
+      browserTool = createBrowserTool({ mode, shared: toolConnection, turnSignal: request.abortSignal, cli });
       const text = (value: unknown, isError = false) => ({ ...(isError ? { isError: true } : {}), content: [{ type: "text" as const, text: JSON.stringify(value) }] });
       const extension = createRequestScopedMcpRuntimeExtension({
         serverName: SHARED_BROWSER_MCP_SERVER_NAME,
@@ -188,20 +224,16 @@ export function createSharedBrowserRuntimeExtension(options: {
       bound = await extension(input);
       if (!(bound.runtimeOptions?.mcpServers as Record<string, unknown> | undefined)?.[SHARED_BROWSER_MCP_SERVER_NAME]
         || !await cli.unchanged?.()) throw bindingFailure();
-      request.abortSignal.throwIfAborted();
-      await dispatch.bind();
-      request.abortSignal.throwIfAborted();
       return {
         runtimeOptions: { ...bound.runtimeOptions, ...environment,
           hostCapabilities: Object.fromEntries(tools.map(tool => [tool, { available: true }])) },
         cleanup,
       };
-    } catch {
+    } catch (error) {
       await cleanup().catch(() => undefined);
-      options.onUnavailable?.("browser_binding_failed");
-      throw bindingFailure();
+      throw error;
     }
-  };
+  }
 }
 
 function abortSignalOf(extra: unknown, turn: AbortSignal): AbortSignal {

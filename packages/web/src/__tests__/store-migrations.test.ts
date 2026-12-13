@@ -596,6 +596,33 @@ describe("external conversation projects migration", () => {
   });
 });
 
+it("upgrades schema 48 queues without Use Computer and records it only as a non-steerable choice", async () => {
+  const stateDir = await seeded(18);
+  const store = await WebStore.open({ stateDir });
+  store.replaceAgents([{ sourceId: "fixture-agent", label: "Fixture", status: "online", supportsAttachments: false, models: [], runSettings: { config: {}, override: null, effective: { modelSource: "config", effortSource: "config" } }, updatedAt: new Date().toISOString() }]);
+  const thread = store.createThread("fixture-agent");
+  const original = store.reserveLiveInput(thread.id, "Existing input");
+  store.close();
+  const db = new DatabaseSync(join(stateDir, "state.sqlite"));
+  try { db.exec("ALTER TABLE live_inputs DROP COLUMN computer_use; PRAGMA user_version = 48"); } finally { db.close(); }
+  const upgraded = await WebStore.open({ stateDir });
+  const inspect = new DatabaseSync(join(stateDir, "state.sqlite"));
+  try {
+    expect(inspect.prepare("SELECT computer_use FROM live_inputs WHERE id = ?").get(original.input.id)).toEqual({ computer_use: null });
+    expect(() => inspect.prepare("UPDATE live_inputs SET computer_use = 2").run()).toThrow();
+    const first = upgraded.promoteNextQueuedLiveInput(thread.id)!;
+    expect(first.computerUse).toBeUndefined();
+    const next = upgraded.reserveLiveInput(thread.id, "Next", undefined, "Next", undefined, true);
+    // A Use Computer message is never steered into a running turn.
+    expect(upgraded.markLiveInputDispatchStarted(next.input.id, first.turnId)).toBe(false);
+    upgraded.queueLiveInput(next.input.id);
+    upgraded.completeTurn(first.turnId, "Done");
+    const promoted = upgraded.promoteNextQueuedLiveInput(thread.id);
+    expect(promoted?.computerUse).toBe(true);
+    expect(promoted?.browserMode).toBeUndefined();
+  } finally { inspect.close(); upgraded.close(); }
+});
+
 it("upgrades schema 47 queues as off and permits only explicit positive modes", async () => {
   const stateDir = await seeded(18);
   const store = await WebStore.open({ stateDir });
@@ -622,8 +649,8 @@ it("upgrades schema 47 queues as off and permits only explicit positive modes", 
 
 describe("named migration registry", () => {
   const step = (version: number, name: string): WebStorageMigration => ({ version, name, up: vi.fn() });
-  it("is immutable and derives schema 48 from its last step", () => {
-    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(48);
+  it("is immutable and derives schema 49 from its last step", () => {
+    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(49);
     expect(WEB_STORAGE_SCHEMA_VERSION).toBe(WEB_STORAGE_MIGRATIONS.at(-1)?.version);
     expect(Object.isFrozen(WEB_STORAGE_MIGRATIONS)).toBe(true);
     expect(WEB_STORAGE_MIGRATIONS.every(Object.isFrozen)).toBe(true);

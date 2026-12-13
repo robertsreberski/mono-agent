@@ -1,4 +1,4 @@
-import { BrowserDispatch, browserRevoked, browserUnavailable, type BrowserFence } from "./browser-admission.js";
+import { BrowserDispatch, browserRevoked, browserUnavailable, computerUnavailable, dispatchUnavailable, type BrowserFence } from "./browser-admission.js";
 import type { BrowserRelay, BrowserTurnScope } from "./browser-relay/relay.js";
 import type { WebCompactionPreview } from "./contracts.js";
 import { SETTINGS_V2_FIELDS, type SettingsV2Group, type SettingsV2PreviewInput } from "@mono-agent/channel-operator/client";
@@ -956,7 +956,8 @@ export class WebService {
       ...(agent.status === "online" && connection?.info.browserIntent?.sourceId === agent.sourceId
         && connection.pid !== undefined && agent.generation === connection.processGeneration
         && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
-        ? { browserIntentInstance: connection.info.browserIntent.instance } : {}),
+        ? { browserIntentInstance: connection.info.browserIntent.instance,
+          ...(connection.info.computerUse === undefined ? {} : { computerUse: { configured: connection.info.computerUse.configured } }) } : {}),
       ...(agent.status === "online" && connection?.info.browserReadiness?.sourceId === agent.sourceId
         && connection.pid !== undefined && agent.generation === connection.processGeneration
         && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
@@ -993,6 +994,7 @@ export class WebService {
       JSON.stringify(projected.build),
       projected.browserCheckInstance ?? "",
       projected.browserIntentInstance ?? "",
+      JSON.stringify(projected.computerUse ?? null),
       projected.supportsCapabilitySetup === true ? "capabilitySetup" : "",
       projected.supportsCredentialSetup === true ? "credentialSetup" : "",
       projected.supportsCapabilityActions === true ? "capabilityActions" : "",
@@ -1068,14 +1070,18 @@ export class WebService {
     const connection = this.connections.get(sourceId);
     const agent = this.store.getAgent(sourceId);
     const thread = this.store.getThread(threadId);
-    return !this.stopped && !!this.browserRelay && thread?.id === threadId && thread.sourceId === sourceId
+    const relay = this.browserRelay;
+    // Use Computer alone needs no relay or extension; a browser mode still does.
+    return !this.stopped && (fence.mode !== undefined || fence.computer === true) && thread?.id === threadId && thread.sourceId === sourceId
       && thread.canSend && thread.archivedAt === null && !thread.trigger && agent?.status === "online"
       && connection?.generation === generation && connection.processGeneration === agent.generation
       && connection.pid !== undefined && connection.pid === connection.info.pid && connection.startedAt === connection.info.startedAt
       && connection.info.browserIntent?.sourceId === sourceId && connection.info.browserIntent.instance === instance
       && !this.store.activeRestartOperation(sourceId)
-      && (fence.mode === "shared" ? fence.chrome !== undefined && this.browserRelay.connectionGeneration === fence.chrome
-        : fence.mode === "isolated" && this.browserRelay.extensionSeen);
+      && (fence.computer !== true || connection.info.computerUse?.configured === true)
+      && (fence.mode === undefined ? true : !!relay && (fence.mode === "shared"
+        ? fence.chrome !== undefined && relay.connectionGeneration === fence.chrome
+        : relay.extensionSeen));
   }
 
   /** A change invalidates pending acceptance too, even if an endpoint later returns. */
@@ -3038,6 +3044,7 @@ export class WebService {
   submit(threadId: string, input: StartWebSubmissionInput | StartWebComposerSubmissionInput, instance?: string): WebSubmissionReceipt {
     const mode = "browserMode" in input ? input.browserMode : "off";
     if (mode !== "off" && mode !== "shared" && mode !== "isolated") throw new WebConsoleError("invalid_browser_mode", "Unknown browser mode.", 400);
+    const computer = "computerUse" in input && input.computerUse === true;
     const requestedThread = threadId;
     if (this.stopped) throw new WebConsoleError("web_service_stopping", "The web service is stopping.", 409);
     const thread = this.store.getThread(threadId);
@@ -3052,6 +3059,7 @@ export class WebService {
     const payloadSha256 = createHash("sha256").update(JSON.stringify({
       text,
       ...(mode === "off" ? {} : { browserMode: mode }),
+      ...(computer ? { computerUse: true } : {}),
       quote: input.quote ?? null,
       attachmentIds,
       model: input.model ?? null,
@@ -3074,12 +3082,12 @@ export class WebService {
       throw new WebConsoleError("agent_offline", "This agent is offline. The conversation remains available read-only.", 409);
     }
     let fence: BrowserFence | undefined;
-    if (mode !== "off") {
-      if (requestedThread !== threadId || !instance) throw browserUnavailable();
+    if (mode !== "off" || computer) {
+      if (requestedThread !== threadId || !instance) throw computer && mode === "off" ? computerUnavailable() : browserUnavailable();
       const chrome = this.browserRelay?.connectionGeneration;
-      fence = { threadId, sourceId: thread.sourceId, mode, instance, generation: connection.generation,
-        ...(mode === "shared" && chrome !== undefined ? { chrome } : {}) };
-      if (!this.currentBrowserFence(fence)) throw browserUnavailable();
+      fence = { threadId, sourceId: thread.sourceId, ...(mode === "off" ? {} : { mode }), ...(computer ? { computer } : {}),
+        instance, generation: connection.generation, ...(mode === "shared" && chrome !== undefined ? { chrome } : {}) };
+      if (!this.currentBrowserFence(fence)) throw computer && mode === "off" ? computerUnavailable() : browserUnavailable();
     }
     let started: BeginStoredTurnResult | undefined;
     let reserved: ReturnType<WebStore["reserveLiveInput"]> | undefined;
@@ -3095,7 +3103,7 @@ export class WebService {
           return { outcome: "rejected", reason: "active_attachments_unsupported" };
         }
         if (activeTurnId !== undefined) {
-          reserved = this.store.reserveLiveInput(threadId, text, input.quote, quotedText, fence?.mode);
+          reserved = this.store.reserveLiveInput(threadId, text, input.quote, quotedText, fence?.mode, fence?.computer);
           if (fence || activeTarget?.browser || !connection.info.supportsLiveInputTargeting || !ownsActiveTarget) {
             const reason = connection.info.supportsLiveInputTargeting
               ? "closed_before_dispatch"
@@ -3476,7 +3484,7 @@ export class WebService {
       }) : preparation);
       if (browser && (!browser.live || !this.currentBrowserFence(browser.fence)
         || this.activeTurns.get(started.thread.id)?.browser !== browser || hostWakeDeliveryKey !== undefined || scheduledWake
-        || this.clientConnectionGeneration.get(client) !== browser.fence.generation)) throw browserUnavailable();
+        || this.clientConnectionGeneration.get(client) !== browser.fence.generation)) throw dispatchUnavailable(browser.fence);
       const agent = this.store.getAgent(started.thread.sourceId);
       // Queued selections retain intent, but capability can disappear while waiting.
       const context1M = agent !== undefined && this.supportsContext1M(started.thread.sourceId, agent, started.thread.runState.model)
@@ -3537,7 +3545,8 @@ export class WebService {
             ...(consoleTools ? { consoleProjects: { schema: 1 } } : {}),
             ...(this.agentLogoTurns.has(started.turnId) ? { agentLogo: { schema: 1 } } : {}),
             // A hint, never authorization. The private owner checks the dispatch separately.
-            ...(browser ? { sharedBrowser: { schema: 2, mode: browser.fence.mode } } : {}),
+            ...(browser?.fence.mode ? { sharedBrowser: { schema: 2, mode: browser.fence.mode } } : {}),
+            ...(browser?.fence.computer ? { computerUse: { schema: 1 } } : {}),
             ...(!scheduledWake && hostWakeDeliveryKey === undefined && this.store.canApplyAgentTitle(started.thread.id)
               ? { conversationTitle: { schema: 1, writable: true } }
               : {}),
@@ -3555,14 +3564,14 @@ export class WebService {
         ...(onAdmitted === undefined || browser ? {} : { onAdmitted }),
         });
         response = await (browser ? browser.wait(operation) : operation);
-        if (browser && !browser.bound) throw browserUnavailable();
+        if (browser && !browser.bound) throw dispatchUnavailable(browser.fence);
       } catch (error) {
         operatorTurnRejected = true;
         operatorTurnFailure = error;
         throw error;
       }
       await coalescer.flush();
-      if (browser && !browser.bound) throw browserUnavailable();
+      if (browser && !browser.bound) throw dispatchUnavailable(browser.fence);
       const replyProcessGeneration = this.clientProcessGeneration.get(client);
       const detail = this.store.completeTurn(
         started.turnId,
@@ -3588,7 +3597,7 @@ export class WebService {
     } catch (error) {
       const reason = controller.signal.reason;
       let failure = browser && !browser.bound
-        ? reason instanceof WebConsoleError && reason.code === "browser_session_ended" ? reason : browserUnavailable()
+        ? reason instanceof WebConsoleError && reason.code === "browser_session_ended" ? reason : dispatchUnavailable(browser.fence)
         : error;
       try {
         await coalescer.flush();
@@ -3689,7 +3698,7 @@ export class WebService {
     const threadId = started.thread.id;
     const controller = new AbortController();
     const browser = fence ? new BrowserDispatch(fence, started.turnId,
-      "userMessageId" in started ? started.userMessageId : "", controller, this.browserRelay!) : undefined;
+      "userMessageId" in started ? started.userMessageId : "", controller, this.browserRelay) : undefined;
     let resolveAdmitted!: (admitted: boolean) => void;
     const admitted = new Promise<boolean>((resolve) => { resolveAdmitted = resolve; });
     let refusedBeforeDispatch = false;
@@ -3888,8 +3897,11 @@ export class WebService {
         if (started === undefined) return;
         const fence = this.queuedBrowsers.get(started.userMessageId);
         this.queuedBrowsers.delete(started.userMessageId);
-        if (started.browserMode !== fence?.mode || (fence && (fence.threadId !== threadId || !this.currentBrowserFence(fence)))) {
-          this.failTurnBeforeDispatch(threadId, started.turnId);
+        // The durable column records what was chosen; only this process's
+        // fence can still dispatch it. A lost or stale fence refuses visibly.
+        if (started.browserMode !== fence?.mode || (started.computerUse === true) !== (fence?.computer === true)
+          || (fence && (fence.threadId !== threadId || !this.currentBrowserFence(fence)))) {
+          this.failTurnBeforeDispatch(threadId, started.turnId, undefined, started.computerUse === true);
           continue;
         }
         // Resolved anew: the queued text was stored unprefixed, and the
@@ -3931,8 +3943,11 @@ export class WebService {
    * launch failure takes: no operator call, no active turn, a visible failed
    * turn naming the bound that stopped it.
    */
-  private failTurnBeforeDispatch(threadId: string, turnId: string, composedLength?: number): void {
-    const detail = this.store.failTurn(turnId, composedLength === undefined ? {
+  private failTurnBeforeDispatch(threadId: string, turnId: string, composedLength?: number, computer = false): void {
+    const detail = this.store.failTurn(turnId, composedLength === undefined ? computer ? {
+      message: "The agent or its desktop control changed while this message was queued. Check Use Computer and send again.",
+      code: "computer_use_changed",
+    } : {
       message: "The browser connection changed while this message was queued. Check the connection and send again.",
       code: "browser_generation_changed",
     } : {

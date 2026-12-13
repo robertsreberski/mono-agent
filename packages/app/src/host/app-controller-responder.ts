@@ -16,6 +16,7 @@ import { readJsonSection, readSettingsJson, type ProviderUsageOperator } from "@
 import { createSetAgentLogoRuntimeExtension, isSetAgentLogoToolAllowed } from "../request-tools/agent-logo.js";
 import { createConsoleProjectsRuntimeExtension } from "../request-tools/console-projects.js";
 import { createSharedBrowserRuntimeExtension } from "../request-tools/shared-browser.js";
+import { createComputerUseDispatchBinding, createComputerUseRuntimeExtension } from "../request-tools/computer-use.js";
 import { dirname, join, resolve } from "node:path";
 
 import type { MonoAgentConfig } from "@mono-agent/config";
@@ -332,8 +333,15 @@ export async function buildResponder(
     ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
     browserCommand: coreConfig.tools.web?.fetch?.browserCommand ?? "agent-browser",
     workspace: coreConfig.runtime.workspace,
-    onUnavailable: (reason) => { controller.logger?.warn?.("Shared Chrome is unavailable for this web turn.", { reason }); },
+    onUnavailable: (reason) => { controller.logger?.warn?.("Shared Chrome or Use Computer is unavailable for this web turn.", { reason }); },
+    computer: createComputerUseDispatchBinding({ config: coreConfig, env: controller.env }),
   });
+  // Only the web operator responder decides built-in desktop exposure per
+  // request; every other channel keeps the configured static server.
+  const computerUseExtension = channelId === "tui" ? createComputerUseRuntimeExtension({
+    config: coreConfig, env: controller.env,
+    ...(controller.logger?.warn === undefined ? {} : { onWarning: (message: string) => { controller.logger?.warn?.(message); } }),
+  }) : undefined;
   const conversationTitleExtension = conversationTitleBase;
   const mcpAppsExtension = mcpAppsBase;
   const replyArtifactsExtension = replyArtifactsBase;
@@ -439,6 +447,7 @@ export async function buildResponder(
   }, {
     historyExtension: historyExtension ?? null,
     ...(channelId === "tui" && sharedBrowserExtension ? { browserExtension: sharedBrowserExtension } : {}),
+    ...(computerUseExtension === undefined ? {} : { computerUseExtension }),
     processJobs: {
       registry: processJobsRegistry,
       service: controller.processJobsService,
@@ -478,7 +487,9 @@ export async function buildResponder(
   };
   const finalResponder = controller.activityTracker === undefined ? observed : trackResponderActivity(observed, controller.activityTracker);
   if (channelId === "tui" && observabilityContext.sourceId) {
-    if (sharedBrowserExtension && !boundary.blocked) bindBrowserIntent(finalResponder, observabilityContext.sourceId);
+    if (sharedBrowserExtension && !boundary.blocked) {
+      bindBrowserIntent(finalResponder, observabilityContext.sourceId, { configured: coreConfig.tools.computerUse !== undefined });
+    }
     bindBrowserReadiness(finalResponder, createBrowserReadiness({
       sourceId: observabilityContext.sourceId, policy: coreConfig.tools,
       command: coreConfig.tools.web?.fetch?.browserCommand ?? "agent-browser", workspace: coreConfig.runtime.workspace,

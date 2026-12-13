@@ -574,6 +574,9 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
             ...(!browserOnLoopback || stopping || !options.browserIntent ? {} : {
               browserIntent: { version: 1, instance: browserInstance, sourceId: options.browserIntent.sourceId },
             }),
+            ...(!browserOnLoopback || stopping || !options.browserIntent?.computerUse ? {} : {
+              computerUse: { version: 1, configured: options.browserIntent.computerUse.configured === true },
+            }),
             ...(!browserOnLoopback || stopping || !options.browserReadiness ? {} : {
               browserReadiness: { version: 1, instance: browserInstance, sourceId: options.browserReadiness.sourceId },
             }),
@@ -1734,13 +1737,14 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   async function handleTurn(req: Request, res: Response, positive: boolean): Promise<void> {
     const operator = options.browserIntent;
     const scope = positive && operator && browserOnLoopback && !stopping
-      ? browserTurnScope(req.body, operator.sourceId, browserInstance) : undefined;
+      ? browserTurnScope(req.body, operator.sourceId, browserInstance, operator.computerUse !== undefined) : undefined;
     if (positive && !scope) throw new TuiAdapterError("invalid_request", "Browser dispatch unavailable.");
     const body = normalizeTurnBody(req.body, options.requestToolEnvironment);
     const requestId = randomUUID();
     const web = isRecord(body.metadata.web) ? body.metadata.web : undefined;
     if ((!positive && (req.body.browserIntent !== undefined || req.body.browserMode !== undefined || req.headers["x-mono-browser-instance"] !== undefined
-        || (isRecord(web?.sharedBrowser) && web.sharedBrowser.schema === 2))) || (positive && browserActive(body.conversationId))) {
+        || (isRecord(web?.sharedBrowser) && web.sharedBrowser.schema === 2) || (web !== undefined && Object.hasOwn(web, "computerUse"))))
+      || (positive && browserActive(body.conversationId))) {
       throw new TuiAdapterError("invalid_request", "Browser dispatch unavailable.");
     }
     const webTurnId = body.client === "web" && typeof web?.turnId === "string" && web.turnId.length > 0
@@ -1817,7 +1821,10 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
         if (scope) controller.signal.throwIfAborted();
         return options.responder.respond(request, stream);
       };
-      const response: AgentResponse = scope ? await operator!.run(scope, metadata, respond) : await respond();
+      // A web-client turn is marked at ingress, so a wrapper that rebuilds its
+      // metadata cannot make it look like a non-web operator turn.
+      const response: AgentResponse = scope ? await operator!.run(scope, metadata, respond)
+        : body.client === "web" && operator?.runWeb ? await operator.runWeb(metadata, respond) : await respond();
       await stream.writeFrame({
         kind: "finish",
         ...(response.text === undefined ? {} : { finalText: response.text }),

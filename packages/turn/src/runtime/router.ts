@@ -78,7 +78,7 @@ const RESOLVER_PROTECTED_OPTION_KEYS = new Set([
   "nativeSessionAuthority", "nativeSessionProjection", "sessionTurn", "onSessionTurnDetached", "retainedSummaryAccess", "coldContext", "detachedContext", "sessionRecovery", "sessionId", "providerSessionId", "providerAttributionSessionId", "sessionKeepAlive", "sessionIdleTimeoutMs",
   "diagnosticsSeed", "systemPromptPrefix", "sandboxPolicy", "sandboxEngine", "sandbox",
   "allowedTools", "disallowedTools", "mcpServers", "mcpApps", "skills",
-  "mcpCallNoTotalTimeoutTools",
+  "mcpCallNoTotalTimeoutTools", "requiredMcpServers",
   "webSearchState",
   "outputSchema", "liveInput", "toolEnvironment", "persistArtifact",
 ]);

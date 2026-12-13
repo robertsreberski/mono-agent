@@ -78,6 +78,17 @@ const describeTool = `mcp__${SERVER}__describe`;
 const callToolName = `mcp__${SERVER}__call`;
 
 describe("built-in computer-use disclosure", () => {
+  it("reports only servers that actually offered tools, so a host can require one before inference", async () => {
+    listings(FIXTURE_TOOLS, []);
+    const { offeredServers, clients } = await initPiMcpTools({ [SERVER]: http, zeta: http }, new Set(), { ctx, builtinComputerUse: true });
+    expect([...offeredServers]).toEqual([SERVER]);
+    await closePiMcpClients(clients);
+    listings([]);
+    const empty = await initPiMcpTools({ [SERVER]: http }, new Set(), { ctx, builtinComputerUse: true });
+    expect(empty.offeredServers.size).toBe(0);
+    await closePiMcpClients(empty.clients);
+  });
+
   it("keeps a same-named server ordinary MCP unless the host marks it as the built-in", async () => {
     listings(FIXTURE_TOOLS, FIXTURE_TOOLS);
     const eager = await init(false);

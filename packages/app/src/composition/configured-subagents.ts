@@ -9,7 +9,8 @@ import { modelReferenceKey } from "@mono-agent/turn/host/config";
 import { mergeSandboxPolicies } from "@mono-agent/turn/host/sandbox";
 import type { MonoRuntimeLike, OwnedForegroundProcesses, RuntimeModelReference, RuntimeResult, RuntimeRunOptions, SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
 
-import { computerUseToolExposure, configuredToolPolicyInput as toolPolicyInput } from "../host/computer-use.js";
+import type { ComputerExposure } from "../channels/browser-intent.js";
+import { COMPUTER_USE_SERVER_NAME, computerUseToolExposure, configuredToolPolicyInput as toolPolicyInput } from "../host/computer-use.js";
 import { BUILTIN_TOOL_NAMES, canonicalToolName, isAllowAllTools } from "../tools/known-tools.js";
 import { attestProcessJobsRootRegistrySnapshot, loadProcessJobsRootRegistryProtection, processJobsProtectionPolicyRoots, type ProcessJobsRootRegistrySnapshot } from "../process-jobs/process-jobs-root-registry.js";
 import { clearSessionsSandboxPolicy, type ClearSessionsRuntimeBoundaryOptions } from "./runtime-option-extensions.js";
@@ -177,6 +178,11 @@ export function buildSubagentsOptions(
     readonly runtimeForModel?: ConversationHarnessOptions["runtimeForModel"];
   },
   scope?: { conversationId: string; runId: string; instances: InstanceRegistryHandle },
+  /**
+   * The parent request's built-in desktop exposure, read when each child
+   * starts. Omitted keeps the configured behavior (non-web responders).
+   */
+  parentComputerExposure?: () => ComputerExposure,
 ): StaticRuntimeOptions | undefined {
   const subagents = config.subagents;
   if (subagents?.enabled !== true) {
@@ -274,6 +280,13 @@ export function buildSubagentsOptions(
       ...(request.turnBudget.instanceTurn === undefined ? {} : {
         instanceTurn: { ...request.turnBudget.instanceTurn, max: subagents.instances?.maxTurns ?? 60 } }),
     } };
+    // A child never reaches further than its parent request: only a foreground
+    // child of an admitted (or non-web configured) parent keeps the built-in
+    // desktop server its profile names. Detached children never inherit it.
+    const exposure = parentComputerExposure?.();
+    const childComputer = exposure === undefined || exposure === "configured" || (exposure === "admitted" && request.detached !== true);
+    const withoutBuiltin = (servers: Record<string, unknown>) => childComputer || config.tools.computerUse === undefined
+      ? servers : Object.fromEntries(Object.entries(servers).filter(([name]) => name !== COMPUTER_USE_SERVER_NAME));
     const recovery = request.instance && request.turnToken && runtime.recoverSession
       ? { runId: request.turnToken, revision: 0 } : undefined;
     // Mirrors the harness's main-conversation gate: an unsupported route must
@@ -338,9 +351,9 @@ export function buildSubagentsOptions(
       // Only the servers this profile named. A profile that names none gets an
       // empty map, keeping the app-owned AskUser and channel-send tools
       // structurally out of reach rather than merely denied by name.
-      mcpServers: request.instance
+      mcpServers: withoutBuiltin(request.instance
         ? selectMcpServers((toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>, request.definition.mcpServerNames ?? [], request.definition.name)
-        : request.definition.mcpServers ?? {},
+        : request.definition.mcpServers ?? {}),
       abortSignal: request.abortSignal,
       ...(request.ownedForegroundProcesses ? { ownedForegroundProcesses: request.ownedForegroundProcesses } : {}),
       onEvent: request.onEvent,
@@ -401,16 +414,20 @@ export function buildSubagentsOptions(
 export function createSubagentsRuntimeExtension(
   config: MonoAgentConfig,
   deps: Parameters<typeof buildSubagentsOptions>[1],
-  registry: ReturnType<typeof createSubagentInstanceRegistry>,
+  registry: ReturnType<typeof createSubagentInstanceRegistry> | undefined,
+  computerExposure?: (metadata: Record<string, unknown> | undefined) => ComputerExposure,
 ): NonNullable<ConfiguredConversationHarnessOptions["runtimeOptionsForRequest"]> {
-  return async ({ request, runId }) => !persistentSubagentsEnabled(config)
-    ? { runtimeOptions: buildSubagentsOptions(config, deps)! }
-    : ({
-    runtimeOptions: buildSubagentsOptions(config, deps, {
-      conversationId: request.conversationId, runId,
-      instances: await registry.open(request.conversationId),
-    })!,
-  });
+  return async ({ request, runId }) => {
+    const exposure = computerExposure === undefined ? undefined : () => computerExposure(request.metadata);
+    return registry === undefined || !persistentSubagentsEnabled(config)
+      ? { runtimeOptions: buildSubagentsOptions(config, deps, undefined, exposure)! }
+      : ({
+        runtimeOptions: buildSubagentsOptions(config, deps, {
+          conversationId: request.conversationId, runId,
+          instances: await registry.open(request.conversationId),
+        }, exposure)!,
+      });
+  };
 }
 
 export function createConfiguredSubagentRegistry(input: {

@@ -7,6 +7,7 @@ import { persistedWebDeliveryId, serializeNativeSwitchHarness } from "./configur
 import { implicitModelRuntimeOptions } from "./request-model-override.js";
 import { effectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { configuredToolPolicyInput as toolPolicyInput } from "../host/computer-use.js";
+import { computerExposure } from "../channels/browser-intent.js";
 import { isLiveSubagentInstance } from "../subagents/subagent-instances.js";
 import {
   createConversationHarness,
@@ -268,8 +269,12 @@ async function createConfiguredConversationHarnessInternal(
     harnessSandboxPolicy, clearSessionsBoundaryOptions, sandboxEngine,
   });
   bindConfiguredManagedSubagents(config, instanceRegistry, internalHooks.processJobs);
-  const persistentSubagents = instanceRegistry === undefined ? undefined
-    : createSubagentsRuntimeExtension(config, subagentDeps, instanceRegistry);
+  // The web operator responder decides built-in desktop exposure per request,
+  // so its children are configured per request too (persistent or not).
+  const computerPerRequest = internalHooks.computerUseExtension !== undefined;
+  const persistentSubagents = computerPerRequest && config.subagents?.enabled === true
+    ? createSubagentsRuntimeExtension(config, subagentDeps, instanceRegistry, computerExposure)
+    : instanceRegistry === undefined ? undefined : createSubagentsRuntimeExtension(config, subagentDeps, instanceRegistry);
   const peerAgent = createPeerAgentRuntimeExtension({
     config, service: internalHooks.processJobs?.service,
     channelId: internalHooks.processJobs?.channelId,
@@ -305,6 +310,7 @@ async function createConfiguredConversationHarnessInternal(
     memoryRemember,
     options.runtimeOptionsForRequest,
     persistentSubagents,
+    internalHooks.computerUseExtension,
   ], {
     // The app-owned, read-only MemoryRecall endpoint is part of every configured
     // memory tier. Preserve only this exact extension under an authenticated
@@ -341,7 +347,7 @@ async function createConfiguredConversationHarnessInternal(
     // dispatch settles every acquired resource, including the generation lease.
     return composeRuntimeOptionExtensions([() => result, () => browser(input, result)])!(input);
   };
-  const subagents = buildSubagentsOptions(config, subagentDeps);
+  const subagents = computerPerRequest ? undefined : buildSubagentsOptions(config, subagentDeps);
   const runtimeOptions = mergeStaticRuntimeOptions(
     runtimeOptionsForLocalProvider(model, config.providers?.local),
     configRuntimeFlags(config),
@@ -538,7 +544,8 @@ async function createConfiguredConversationHarnessInternal(
     // Inbound channel attachments are saved here (under the artifacts dir, which
     // sits inside a sandbox-readable root) so the agent can open them by path.
     attachmentsDir: artifactDerivedRoots.attachments,
-    toolPolicy: createToolPolicy(toolPolicyInput(config, options.onComputerUseWarning ?? console.warn, options.env)),
+    toolPolicy: createToolPolicy(toolPolicyInput(config, options.onComputerUseWarning ?? console.warn, options.env,
+      { builtinComputerUse: computerPerRequest ? "request" : "static" })),
     ...(harnessSandboxPolicy === undefined ? {} : { sandboxPolicy: harnessSandboxPolicy }),
     recorderFactory: ({ runId, conversationId, userInput, source, sourceDetail, isolated }) =>
       composeRunRecorder(recording, {
