@@ -155,7 +155,8 @@ describe("AskUser web form", () => {
     const announcement = within(card).getByRole("status");
     expect(await within(announcement).findByRole("heading", { name: "Input required" })).toBeVisible();
     expect(card).toHaveClass("is-pending");
-    expect(card.querySelector(".ask-user-context p strong")).toHaveTextContent("fictional cache");
+    // The Markdown primitive can commit its content a render after the heading on a cold, loaded run.
+    await waitFor(() => expect(card.querySelector(".ask-user-context p strong")).toHaveTextContent("fictional cache"));
     expect(card.querySelectorAll(".ask-user-context ul li")).toHaveLength(2);
     expect(card.querySelectorAll(".ask-user-context ol li")).toHaveLength(2);
     expect(card.querySelector(".ask-user-context p code")).toHaveTextContent("cache:v2");
@@ -191,6 +192,59 @@ describe("AskUser web form", () => {
     await screen.findByRole("heading", { name: "Answered" });
     expect(submit).toHaveBeenCalledWith("thread-1", snapshot.interactionId, [{ questionId: "q1", selectedOptionIds: ["q1o1"] }]);
     expect(screen.getByRole("region", { name: "Question from the agent" })).not.toHaveClass("is-pending");
+  });
+
+  it("marks a non-blank custom reply as the selected answer", async () => {
+    vi.spyOn(api, "pendingAsk").mockResolvedValue(snapshot);
+    vi.spyOn(api, "ask").mockResolvedValue(snapshot);
+    render(askUserTool());
+
+    const [single, multi] = await screen.findAllByRole("textbox", { name: "Custom reply" });
+    const field = (textbox: HTMLElement) => textbox.closest("label")!;
+    expect(field(single!)).not.toHaveClass("is-selected");
+    fireEvent.click(screen.getByRole("radio", { name: /Send/ }));
+    fireEvent.change(single!, { target: { value: "   " } });
+    expect(field(single!)).not.toHaveClass("is-selected");
+    expect(screen.getByRole("radio", { name: /Send/ }).closest("label")).toHaveClass("is-selected");
+    fireEvent.change(single!, { target: { value: "Hold it until Friday" } });
+    // Single-select: the custom reply takes over the selected state from the option.
+    expect(field(single!)).toHaveClass("is-selected");
+    expect(field(single!).querySelector(".ask-user-other-mark")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByRole("radio", { name: /Send/ }).closest("label")).not.toHaveClass("is-selected");
+    fireEvent.change(single!, { target: { value: "" } });
+    expect(field(single!)).not.toHaveClass("is-selected");
+    expect(field(single!).querySelector(".ask-user-other-mark")).toBeNull();
+
+    // Multi-select: the custom reply is sent with the options, so both stay selected.
+    fireEvent.click(screen.getByRole("checkbox", { name: /Owner/ }));
+    fireEvent.change(multi!, { target: { value: "Also mention risk" } });
+    expect(field(multi!)).toHaveClass("is-selected");
+    expect(screen.getByRole("checkbox", { name: /Owner/ }).closest("label")).toHaveClass("is-selected");
+    // The visual mark adds nothing to the accessible name.
+    expect(screen.getAllByRole("textbox", { name: "Custom reply" })).toHaveLength(2);
+  });
+
+  it("keeps an earlier custom-reply answer highlighted and leaves blank ones quiet", async () => {
+    const inProgress: AskSnapshot = {
+      ...snapshot,
+      questions: [snapshot.questions[0]!, snapshot.questions[1]!, { ...snapshot.questions[0]!, id: "q2" }],
+      answers: [
+        { questionId: "q0", selectedOptionIds: [], customReply: "Hold it until Friday" },
+        { questionId: "q1", selectedOptionIds: ["q1o0"] },
+      ],
+      activeQuestionIndex: 2,
+    };
+    vi.spyOn(api, "pendingAsk").mockResolvedValue(inProgress);
+    vi.spyOn(api, "ask").mockResolvedValue(inProgress);
+    render(askUserTool());
+
+    const [customPrior, optionPrior, active] = await screen.findAllByRole("textbox", { name: "Custom reply" });
+    expect(customPrior).toBeDisabled();
+    expect(customPrior).toHaveValue("Hold it until Friday");
+    expect(customPrior!.closest("label")).toHaveClass("is-selected");
+    expect(optionPrior).toBeDisabled();
+    expect(optionPrior!.closest("label")).not.toHaveClass("is-selected");
+    expect(active!.closest("label")).not.toHaveClass("is-selected");
   });
 
   it("does not locally expire a pending snapshot whose expiry is explicitly null", async () => {

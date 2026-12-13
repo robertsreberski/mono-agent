@@ -106,6 +106,9 @@ export function AskUserCard({ state, message }: { readonly state: AskUserCardSta
             const isPrior = questionIndex < snapshot.activeQuestionIndex && prior !== undefined;
             const selectedIds = isPrior ? prior.selectedOptionIds : selected[question.id] ?? [];
             const customReply = isPrior ? prior.customReply ?? "" : custom[question.id] ?? "";
+            // Non-blank text is submitted (alongside any options in multi-select), so it
+            // carries the same selected-answer treatment as a chosen option.
+            const customSelected = customReply.trim().length > 0;
             return (
               // A wrapper carries the separator: a legend straddles its fieldset's top edge.
               <div key={question.id} className="ask-user-question">
@@ -149,8 +152,11 @@ export function AskUserCard({ state, message }: { readonly state: AskUserCardSta
                       );
                     })}
                   </div>
-                  <label className="ask-user-other">
+                  <label className={`ask-user-other${customSelected ? " is-selected" : ""}`}>
                     <span className="sr-only">Custom reply</span>
+                    {customSelected && (
+                      <span className="ask-user-other-mark" aria-hidden="true"><Icon name="check" size={10} strokeWidth={3} /></span>
+                    )}
                     <textarea
                       rows={2}
                       value={customReply}

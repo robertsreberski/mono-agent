@@ -4,7 +4,7 @@ import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import { convertWebMessage } from "../runtime";
-import { cacheAskLongMessage, multiCacheAsk, singleCacheAsk } from "../test/ask-user-fixtures";
+import { cacheAskLongMessage, galleryCustomReply, galleryPlanFreshAsk, galleryPlanPriorCustomAsk, multiCacheAsk, singleCacheAsk } from "../test/ask-user-fixtures";
 import type { AskSnapshot, WebMessage } from "../types";
 import { AskReconciliationProvider, AssistantMessage, UserMessage } from "./Messages";
 import "../styles.css";
@@ -12,6 +12,8 @@ import "../styles.css";
 declare module "@vitest/browser/context" {
   interface BrowserCommands {
     emulateColorScheme(colorScheme: "light" | "dark" | null): Promise<void>;
+    emulateReducedMotion(reducedMotion: "reduce" | "no-preference" | null): Promise<void>;
+    parkPointer(): Promise<void>;
   }
 }
 
@@ -63,10 +65,13 @@ const mockAsk = (snapshot: AskSnapshot) => {
 };
 
 let themeEmulated = false;
+let motionEmulated = false;
 afterEach(async () => {
   vi.restoreAllMocks();
   if (themeEmulated) await commands.emulateColorScheme(null);
+  if (motionEmulated) await commands.emulateReducedMotion(null);
   themeEmulated = false;
+  motionEmulated = false;
 });
 
 describe("AskUser cards in Chromium", () => {
@@ -126,6 +131,80 @@ describe("AskUser cards in Chromium", () => {
     expect(disclosure).not.toHaveFocus();
     expect(getComputedStyle(disclosure).outlineStyle).toBe("none");
     expect(within(card).getByText("maps:v2")).toBeVisible();
+  });
+
+  it.each([
+    [390, 844, "mobile", "dark"], [1280, 800, "desktop", "light"],
+  ] as const)("outlines a filled custom reply as the answer at %ix%i (%s, %s)", async (width, height, size, scheme) => {
+    await page.viewport(width, height);
+    await commands.emulateColorScheme(scheme);
+    themeEmulated = true;
+    // Settled styles without transitions, so computed values compare directly.
+    await commands.emulateReducedMotion("reduce");
+    motionEmulated = true;
+    mockAsk(galleryPlanFreshAsk);
+    render(<Transcript snapshot={galleryPlanFreshAsk} />);
+    const card = await screen.findByRole("region", { name: "Question from the agent" });
+    const [reply] = await within(card).findAllByRole("textbox", { name: "Custom reply" });
+    const field = reply!.closest("label")!;
+    const quiet = getComputedStyle(reply!);
+    const quietLook = { border: quiet.borderTopColor, background: quiet.backgroundColor, shadow: quiet.boxShadow };
+    const option = within(card).getByRole("radio", { name: /Wait for the window/ });
+    await userEvent.click(option);
+    const optionLook = getComputedStyle(option.closest("label")!);
+    const chosen = { borderTopColor: optionLook.borderTopColor, boxShadow: optionLook.boxShadow, backgroundColor: optionLook.backgroundColor };
+    expect(chosen.boxShadow).not.toBe("none");
+    await userEvent.type(reply!, galleryCustomReply);
+    expect(option).not.toBeChecked();
+    reply!.blur();
+    await commands.parkPointer();
+    // Resting (blurred) state matches a chosen option: accent border and the same glow ring.
+    const filled = getComputedStyle(reply!);
+    expect(filled.boxShadow).toBe(chosen.boxShadow);
+    expect(field).toHaveClass("is-selected");
+    expect(filled.borderTopColor).toBe(chosen.borderTopColor);
+    expect(filled.borderTopColor).not.toBe(quietLook.border);
+    expect(filled.backgroundColor).toBe(chosen.backgroundColor);
+    expect(filled.backgroundColor).not.toBe(quietLook.background);
+    expect(quietLook.shadow).toBe("none");
+    expect(field.querySelector(".ask-user-other-mark")).toBeVisible();
+    expect(reply!.scrollWidth).toBeLessThanOrEqual(reply!.clientWidth);
+    reply!.closest(".ask-user-question")!.scrollIntoView({ block: "center" });
+    await capture(`ask-user-custom-pending-${size}-${scheme}-${width}x${height}`);
+    await userEvent.clear(reply!);
+    reply!.blur();
+    expect(getComputedStyle(reply!).boxShadow).toBe("none");
+    expect(field).not.toHaveClass("is-selected");
+    expect(getComputedStyle(reply!).borderTopColor).toBe(quietLook.border);
+  });
+
+  it("keeps an earlier custom-reply answer outlined and undimmed on a phone", async () => {
+    await page.viewport(390, 844);
+    await commands.emulateColorScheme("dark");
+    themeEmulated = true;
+    await commands.emulateReducedMotion("reduce");
+    motionEmulated = true;
+    mockAsk(galleryPlanPriorCustomAsk);
+    render(<Transcript snapshot={galleryPlanPriorCustomAsk} />);
+    const [prior] = await screen.findAllByRole("textbox", { name: "Custom reply" });
+    expect(prior).toBeDisabled();
+    expect(prior).toHaveValue(galleryCustomReply);
+    const look = getComputedStyle(prior!);
+    expect(prior!.closest("label")).toHaveClass("is-selected");
+    expect(look.opacity).toBe("1");
+    expect(look.boxShadow).not.toBe("none");
+    // An unselected option of the same answered question stays dimmed.
+    const unchosen = screen.getByRole("radio", { name: /Wait for the window/ }).closest("label")!;
+    expect(getComputedStyle(unchosen).opacity).toBe("0.62");
+    if (shotDirectory) {
+      // Evidence only: the transcript settles at its end after mounting, so frame the answered question after that.
+      const viewport = prior!.closest<HTMLElement>(".thread-viewport")!;
+      await waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      prior!.closest(".ask-user-question")!.scrollIntoView({ block: "center" });
+      await capture("ask-user-custom-answered-mobile-dark-390x844");
+      expect(prior!.getBoundingClientRect().bottom).toBeLessThan(844);
+    }
   });
 
   it("keeps long context in the phone transcript and the jump button inside the dock", async () => {
