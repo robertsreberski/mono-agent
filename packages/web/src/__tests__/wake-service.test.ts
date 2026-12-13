@@ -217,7 +217,25 @@ describe("compact-first scheduled wake admission", () => {
     } finally { release(); await service.stop(); }
   });
 
-  it.each(["failed", "nothing_to_compact", "model_changed", "unknown", "unsupported"])("still runs once after %s compaction", async (outcome) => {
+  // `unsupported`: the agent does not advertise manual compaction.
+  // `rejected_*`: an agent advertises it but refuses at admission (older agents
+  // without durable sessions did this), so only `unsupported` is a skip.
+  const wakeCompactionOutcomes = {
+    failed: { status: "failed" },
+    nothing_to_compact: { status: "skipped", reason: "nothing_to_compact" },
+    model_changed: { status: "skipped", reason: "model_changed" },
+    unknown: { status: "failed", reason: "outcome_unknown" },
+    unsupported: { status: "skipped", reason: "unsupported" },
+    rejected_unsupported: { status: "skipped", reason: "unsupported" },
+    rejected_busy: { status: "failed", reason: "busy" },
+    rejected_failed: { status: "failed", reason: "provider_error" },
+  } as const;
+  const operatorRejections = {
+    rejected_unsupported: [501, "compaction_unsupported"],
+    rejected_busy: [409, "compaction_busy"],
+    rejected_failed: [500, "compaction_failed"],
+  } as const;
+  it.each(Object.keys(wakeCompactionOutcomes) as (keyof typeof wakeCompactionOutcomes)[])("still runs once after %s compaction", async (outcome) => {
     const root = await temporaryRoot(); roots.push(root);
     let now = Date.parse("2027-01-02T09:59:00Z");
     let compactions = 0; let turns = 0;
@@ -226,6 +244,10 @@ describe("compact-first scheduled wake admission", () => {
       fetchImpl: operatorFetch({ supportsManualCompaction: outcome !== "unsupported", onCompact: () => {
         compactions += 1;
         if (outcome === "unknown") throw new Error("Connection lost");
+        if (outcome in operatorRejections) {
+          const [status, code] = operatorRejections[outcome as keyof typeof operatorRejections];
+          return Response.json({ error: { code, message: "Fictional operator rejection." } }, { status });
+        }
         return { status: outcome === "failed" ? "failed" : "skipped", reason: outcome,
           trigger: "manual", operationId: "compact-outcome" };
       }, onTurn: () => { turns += 1; } }),
@@ -237,11 +259,27 @@ describe("compact-first scheduled wake admission", () => {
       await waitFor(() => turns === 1 && service.store.getThread(thread.id)?.runState.status === "complete");
       expect(service.wakeSchedule(thread.id)?.lastOutcome).toBe("fired");
       expect(compactions).toBe(outcome === "unsupported" ? 0 : 1);
-      expect(service.thread(thread.id).messages.flatMap((message) => message.parts)).toEqual(expect.arrayContaining([
-        expect.objectContaining({ kind: "compaction", status: ["failed", "unknown", "unsupported"].includes(outcome) ? "failed" : "skipped",
-          ...(outcome === "unknown" ? { reason: "outcome_unknown" } : {}) }),
-      ]));
+      const markers = service.thread(thread.id).messages.flatMap((message) => message.parts)
+        .filter((part) => part.type === "conversation-marker" && part.kind === "compaction");
+      expect(markers).toEqual([expect.objectContaining({ trigger: "manual", ...wakeCompactionOutcomes[outcome] })]);
       dispatch(service); expect(turns).toBe(1);
+    } finally { await service.stop(); }
+  });
+
+  it("keeps a direct manual unsupported rejection a failure", async () => {
+    const root = await temporaryRoot(); roots.push(root);
+    const service = await WebService.create({ stateDir: join(root, "state"),
+      discoveryIntervalMs: 0, purgeIntervalMs: 0, discoverImpl: async () => [fakeDiscoveredAgent()],
+      fetchImpl: operatorFetch({ supportsManualCompaction: true, onCompact: () =>
+        Response.json({ error: { code: "compaction_unsupported", message: "Fictional operator rejection." } }, { status: 501 }) }),
+    });
+    try {
+      await service.refreshAgents();
+      const thread = service.createThread("agent-one");
+      await expect(service.compactThread(thread.id)).rejects.toMatchObject({ code: "compaction_unsupported" });
+      const markers = service.thread(thread.id).messages.flatMap((message) => message.parts)
+        .filter((part) => part.type === "conversation-marker" && part.kind === "compaction");
+      expect(markers).toEqual([expect.objectContaining({ trigger: "manual", status: "failed", reason: "unsupported" })]);
     } finally { await service.stop(); }
   });
 

@@ -596,8 +596,11 @@ five minutes in the future, or `kind: "weekly"`, `timezone`, 1–7 distinct `day
 (0=Sunday) and at most eight distinct `times` (`HH:mm`). Times are local to that
 timezone; `message` is optional, at most 1,000 UTF-8 bytes. Optional boolean
 `compactFirst` (default false) requests manual compaction before the scheduled
-turn. The turn still runs if compaction fails, is skipped, is unsupported or has
-an unknown outcome, with the normal transcript marker retained. A fired turn arrives
+turn. Manual compaction needs durable sessions (`runtime.session.root`); agents
+without them do not offer it, and a saved compact-first wake records a skipped
+marker instead. The turn still runs if compaction fails, is skipped, is
+unsupported or has an unknown outcome, with the normal transcript marker
+retained. A fired turn arrives
 later in this conversation. `ClearWakeSchedule({ expectedRevision })` removes
 it. These tools cannot target another conversation. Reads leave no operation
 receipt; mutations have replayable receipts, update browser summaries and

@@ -15,12 +15,14 @@ import { parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
 import {
   ConversationHarnessError,
   createConversationHarness,
+  createConversationResponder,
   createDurableHistoryStore,
   createInMemoryHistoryStore,
   ToolHistoryReader,
   toolHistoryLogicalConversationId,
 } from "../index.js";
 import type { ConversationHistoryStore } from "../index.js";
+import { ConversationHarnessImpl } from "../harness/index.js";
 import type { ConversationHarnessSessionOptions } from "../harness/contracts.js";
 import type { SkillsCache } from "../skills/index.js";
 import { HistoryOwnerBusyError } from "../history/canonical/claims.js";
@@ -506,14 +508,23 @@ describe("ConversationHarness manual compaction", () => {
     expect(await revision()).toBe(committedRevision);
   });
 
-  it("skips an empty conversation and rejects hosts without durable sessions", async () => {
+  it("skips an empty conversation and does not offer manual compaction without durable sessions", async () => {
     const { fake, makeHarness } = await manualFixture({ seedHistory: false });
-    await expect(makeHarness().compactConversation!("manual")).resolves.toMatchObject({ status: "skipped", reason: "nothing_to_compact" });
+    const durable = makeHarness();
+    expect(createConversationResponder({ harness: durable }).compactConversation).toBeTypeOf("function");
+    await expect(durable.compactConversation!("manual")).resolves.toMatchObject({ status: "skipped", reason: "nothing_to_compact" });
     expect(fake.calls).toEqual([]);
     const identityPath = await identityFixture();
-    const volatile = createConversationHarness({ identityPath, runtime: fake.runtime, model,
-      historyStore: await primedHistoryStore("manual"), session });
-    await expect(volatile.compactConversation!("manual")).rejects.toMatchObject({ failureKind: "compaction_unsupported" });
+    const volatileOptions = { identityPath, runtime: fake.runtime, model, historyStore: await primedHistoryStore("manual"), session };
+    const volatile = createConversationHarness(volatileOptions);
+    expect(volatile.compactConversation).toBeUndefined();
+    expect(createConversationResponder({ harness: volatile }).compactConversation).toBeUndefined();
+    // The invocation guard still refuses a direct caller before any work.
+    const direct = new ConversationHarnessImpl(volatileOptions);
+    try {
+      await expect(direct.performManualCompaction("manual")).rejects.toMatchObject({ failureKind: "compaction_unsupported" });
+    } finally { await direct.dispose(); }
+    expect(fake.calls).toEqual([]);
   });
 });
 

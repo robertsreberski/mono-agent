@@ -182,7 +182,7 @@ it.each(["provider", "exclusive", "compaction"])("harness %s acquisition cancell
     runtime: { run, syncSession, refreshSession: async () => {}, disposeSession: async () => true, disposeAllSessions: async () => {} } });
   const entered = mode === "exclusive" ? vi.spyOn(f.store.contextImport!, "beginExclusiveTurn") : vi.spyOn(f.store, "beginProviderSessionTurn");
   try {
-    const pending = mode === "compaction" ? harness.compactConversation(id, undefined, controller.signal)
+    const pending = mode === "compaction" ? harness.performManualCompaction(id, undefined, controller.signal)
       : harness.run({ conversationId: id, userMessage: "Fictional cancelled input", abortSignal: controller.signal });
     const cancelled = mode === "compaction" ? expect(pending).resolves.toMatchObject({ status: "failed", trigger: "manual", reason: "cancelled" })
       : expect(pending).resolves.toMatchObject({ failure: { kind: "cancelled" } });

@@ -2920,7 +2920,11 @@ export class WebService {
     };
   }
 
-  private async compactIdleThread(threadId: string, connection: AgentConnection, drainInputs = true): Promise<import("@mono-agent/contracts").AgentManualCompactionResult> {
+  /**
+   * `scheduledWake` marks optional compact-first preparation: the caller holds
+   * the wake reservation and launches the turn itself, so inputs do not drain.
+   */
+  private async compactIdleThread(threadId: string, connection: AgentConnection, scheduledWake = false): Promise<import("@mono-agent/contracts").AgentManualCompactionResult> {
     // The model the next turn on this thread would declare (see launchTurn metadata).
     const { model, context1M } = this.resolveTurnSelection(threadId);
     const state: { startedAt: string; progress?: AgentCompactionProgress } = { startedAt: this.currentDate().toISOString() };
@@ -2946,10 +2950,14 @@ export class WebService {
     })().catch((error: unknown) => {
       // Only an explicit agent failure is known to have failed. A lost or
       // malformed response can race an already committed provider revision.
+      // An agent that advertised compaction but refuses it at admission never
+      // started an operation, so optional wake preparation was only skipped.
+      const unsupported = error instanceof WebConsoleError && error.code === "compaction_unsupported";
       if (this.store.getThread(threadId) !== undefined) {
-        this.store.recordManualCompactionFailure(threadId,
+        if (scheduledWake && unsupported) this.recordUnsupportedWakeCompaction(threadId);
+        else this.store.recordManualCompactionFailure(threadId,
           error instanceof WebConsoleError && error.code === "compaction_busy" ? "busy"
-            : error instanceof WebConsoleError && error.code === "compaction_unsupported" ? "unsupported"
+            : unsupported ? "unsupported"
               : error instanceof WebConsoleError && error.code === "compaction_failed" ? "provider_error" : "outcome_unknown");
       }
       throw error;
@@ -2965,7 +2973,7 @@ export class WebService {
       this.manualCompactionState.delete(threadId);
       // Preparation keeps its reservation until claim/launch; do not publish
       // an idle boundary (or drain input) before that synchronous handoff.
-      if (drainInputs) {
+      if (!scheduledWake) {
         if (!this.stopped) this.emitStoredThread(threadId, ["thread.changed"]);
         // Live input queued during manual compaction can now drain.
         if (!this.stopped) void this.drainQueuedLiveInputs(threadId);
@@ -4928,12 +4936,11 @@ export class WebService {
       void (async () => {
         try {
           if (connection.info.supportsManualCompaction === true) {
-            try { await this.compactIdleThread(threadId, connection, false); }
-            catch { /* The normal compaction marker records failure/uncertainty. */ }
+            try { await this.compactIdleThread(threadId, connection, true); }
+            catch { /* The normal compaction marker records skip/failure/uncertainty. */ }
           } else {
-            this.store.recordManualCompaction(threadId, { operationId: randomUUID(), trigger: "manual",
-              status: "failed", reason: "unsupported" });
-            this.emitStoredThread(threadId, ["thread.changed"]);
+            // Nothing was attempted: an agent without the capability skips it.
+            this.recordUnsupportedWakeCompaction(threadId);
           }
           // Discovery refreshes replace connection objects even for the same
           // running endpoint. Keep that preparation; only a generation change
@@ -4955,6 +4962,13 @@ export class WebService {
       return;
     }
     this.launchScheduledWake(threadId, connection);
+  }
+
+  private recordUnsupportedWakeCompaction(threadId: string): void {
+    const messageId = this.store.recordManualCompaction(threadId, { operationId: randomUUID(), trigger: "manual",
+      status: "skipped", reason: "unsupported" });
+    if (messageId !== undefined) this.emit("message.changed", threadId, { messageId, updatedAt: new Date().toISOString() });
+    this.emitStoredThread(threadId, ["thread.changed"]);
   }
 
   private launchScheduledWake(threadId: string, connection: AgentConnection, afterCompaction = false): void {
