@@ -76,7 +76,8 @@ describe.each([
     const menu = await openMenu();
     const item = await screen.findByRole("menuitemcheckbox", { name: "Use Computer" });
     expect(item).toHaveAttribute("aria-checked", "false");
-    expect(menu).toHaveTextContent("with the permissions that driver already has");
+    expect(item).toHaveAccessibleDescription(/see and control the desktop for new messages in this chat/u);
+    expect(menu).not.toHaveTextContent(/see and control the desktop/u);
     await capture(`${label}-picker-open`);
     await userEvent.click(item);
     const chip = await screen.findByRole("button", { name: "Use Computer — turn off for new messages" });
@@ -120,7 +121,8 @@ describe.each([
     await openMenu();
     const item = await screen.findByRole("menuitemcheckbox", { name: "Use Computer" });
     expect(item).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByText("Set up desktop control in this agent’s settings first")).toBeVisible();
+    expect(item).toHaveAccessibleDescription("Desktop control isn’t configured");
+    expect(screen.getByText("Desktop control isn’t configured")).toBeVisible();
     await capture(`${label}-setup-needed`);
     await userEvent.keyboard("{Escape}");
     view.unmount();

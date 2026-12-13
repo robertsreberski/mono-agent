@@ -12,7 +12,7 @@ export function computerProblem(store: Store): string | undefined {
   if (store.connection !== "live") return "Console disconnected";
   if (agent?.status !== "online" || agent.sourceId !== store.selectedAgentId) return "Agent offline";
   if (!agent.computerUse || !agent.browserIntentInstance) return "Update or restart the agent to use this";
-  if (!agent.computerUse.configured) return "Set up desktop control in this agent’s settings first";
+  if (!agent.computerUse.configured) return "Desktop control isn’t configured";
 }
 
 /**
@@ -47,14 +47,13 @@ export function useComposerComputer(settled: boolean, trigger: RefObject<HTMLBut
   };
   const menuItem = visible && <>
     <Menu.CheckboxItem className="menu-item browser-action" checked={on} closeOnClick
-      disabled={!!reason && !on} aria-describedby={description}
+      disabled={!!reason && !on} aria-describedby={reason ? description : undefined}
+      title={reason ? undefined : "Let the agent see and control the desktop for new messages in this chat."}
       onCheckedChange={checked => choice?.choose(checked)}>
       <Icon name="desktop" size={16} />Use Computer
       <Menu.CheckboxItemIndicator className="menu-check"><Icon name="check" size={16} /></Menu.CheckboxItemIndicator>
     </Menu.CheckboxItem>
-    <p className="attachment-menu-reason browser-reason" id={description} role={reason ? "status" : undefined}>
-      {reason ?? "Lets the agent see and control this computer through its desktop driver, with the permissions that driver already has. For new messages in this chat."}
-    </p>
+    {reason && <p className="attachment-menu-reason browser-reason" id={description} role="status">{reason}</p>}
   </>;
   const indicator = visible && on && <div className="browser-choice-row computer-choice-row">
     <button type="button" className="browser-indicator" aria-label="Use Computer — turn off for new messages"
