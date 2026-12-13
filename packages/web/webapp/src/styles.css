@@ -1425,7 +1425,6 @@ html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
 .composer-tools { min-width: 0; display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
 .composer-tool { width: 32px; height: 32px; }
 .composer-hint { color: var(--text-muted); font-size: 10px; line-height: 1.5; white-space: normal; }
-.composer-hint-status + .composer-hint-keys::before { content: "·"; margin: 0 4px; }
 .composer-model-notice { display: block; margin: 9px 9px 0; padding: 7px 10px; color: var(--text-muted); background: var(--surface-hover); border: 1px solid var(--line); border-radius: 7px; font-size: 11px; line-height: 1.45; white-space: normal; }
 .composer-actions { min-width: 0; display: flex; flex: 1 1 0; align-items: center; justify-content: flex-end; gap: 6px; }
 .composer-actions .model-controls { min-width: 0; flex: 1 1 0; gap: 3px; }
@@ -2004,11 +2003,6 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
   .dashboard-header { min-height: 58px; padding-block: max(7px, var(--status-bar-inset)) 7px; }
   .conversation-title { max-width: min(42vw, 340px); }
   .chat-status { display: none; }
-  /* The mobile shell has no ⌘↵: the shortcut line is noise there, and the row
-     it occupies is better spent on the transcript. A status such as
-     "Conversation archived" still shows; the row collapses to zero height when
-     only the keys remain. */
-  .composer-hint-keys { display: none; }
   .message-column { --column-padding: 18px; padding-block: 28px 16px; }
   .thread-footer { padding-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right)); }
   /* One screen at a time. The Dashboard is the entrance and keeps the grid
@@ -2061,7 +2055,6 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
   .thread-footer {
     padding: 16px max(14px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
   }
-  .composer-hint-keys { display: none; }
   .composer-input, .title-input { font-size: 16px; }
   .composer-tool, .composer-send, .composer-stop { width: 44px; height: 44px; }
   .composer-actions .model-selector__trigger, .context-display-trigger { min-height: 44px; }

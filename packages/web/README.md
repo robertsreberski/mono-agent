@@ -561,11 +561,9 @@ proposals, reply options and reply failures stay visible, and an operator
 message steered into the running wake (pending, applied or uncertain) makes the
 reply visible. Ordinary chat turns are never silenced.
 
-The composer’s ↵ control chooses a device-local, persisted Enter preference:
-Enter sends with Shift+Enter for a newline, or Enter inserts a newline with
-Cmd/Ctrl+Enter to send. The default is newline on every device; only an explicit choice enables
-Enter-to-send, and attaching a keyboard never changes the remembered choice.
-The hint stays visible on phones as well as desktops. Escape dismisses input
+The composer’s keys are fixed on every device: Enter inserts a newline,
+Cmd/Ctrl+Enter sends and Cmd/Ctrl+Shift+Enter steers into a running turn. The
+composer shows no keyboard-shortcut hint line. Escape dismisses input
 suggestions without stopping a run; use Stop response (or `/stop`) deliberately.
 Mid-turn plain-text sends use the active turn’s live-input admission path.
 

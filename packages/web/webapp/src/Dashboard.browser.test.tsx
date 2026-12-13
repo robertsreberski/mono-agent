@@ -834,7 +834,6 @@ describe.each(tabletViewports)("tablet layout at $name", (viewport) => {
     }
     expect(element(".composer-input")).toBeVisible();
     expect(getComputedStyle(element(".composer-input")).fontSize).toBe(touchPointer ? "16px" : "14px");
-    expect(getComputedStyle(element(".composer-hint-keys")).display).toBe(touchPointer || !sidebar ? "none" : "inline");
     for (const selector of [".composer-root", ".composer-input", ".composer-send", ".composer-tool"]) {
       expectInside(element(selector), element(".chat-panel"));
     }
