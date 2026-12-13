@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { noteComposerAttachments, resetComposerDraft, writeComposerDraft } from "./composer-draft";
 import { readDataModeSetting, resetDataModeSession, writeDataModeSetting } from "./data-mode";
@@ -315,9 +315,11 @@ describe("App mobile screens", () => {
 
     async function editName() {
       await screen.findByRole("heading", { name: "Configuration recovery" });
-      await expandCapability("identity");
-      fireEvent.change(await screen.findByRole("textbox", { name: "Name" }), { target: { value: "Grove Research" } });
-      expect(screen.getByRole("region", { name: "Unsaved changes" })).toBeVisible();
+      const identity = await expandCapability("identity");
+      fireEvent.change(await within(identity).findByRole("textbox", { name: "Name" }), { target: { value: "Grove Research" } });
+      const changes = screen.getByRole("region", { name: "Unsaved changes" });
+      expect(changes).toBeVisible();
+      return changes;
     }
 
     it("fences late workspace reads across a retained restart and verifies fresh evidence without a generation change", async () => {
@@ -359,9 +361,10 @@ describe("App mobile screens", () => {
       vi.spyOn(api, "agentSettings").mockImplementation(async () => backend.read());
       vi.spyOn(api, "previewAgentSettings").mockImplementation(async (_, input) => backend.preview(input));
       render(<App />);
-      await editName();
-      fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
-      const restart = await screen.findByRole("button", { name: "Save & restart" });
+      const changes = await editName();
+      fireEvent.click(within(changes).getByRole("button", { name: "Review changes" }));
+      const review = await screen.findByRole("dialog");
+      const restart = await within(review).findByRole("button", { name: "Save & restart" });
       expect(restart).toHaveAccessibleDescription(/Restart stops running conversations, jobs and monitors/);
       expect(restart).toHaveAccessibleDescription(count === 0 ? /No running conversations reported/ : /conversation count is unknown/);
     });

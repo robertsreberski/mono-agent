@@ -21,6 +21,16 @@ Coverage: `config` — the `providers` map. The legacy `providers.local[]` JSON 
 
 ## Zero-config autodiscovery
 
+Opening **Settings → Agent → Providers → Add provider** checks the default
+Ollama and LM Studio ports on the agent’s computer, not the browser’s. The
+console reads model lists without credentials from `127.0.0.1:11434/api/tags`
+and `127.0.0.1:1234/v1/models`, skipping saved definitions. It does not follow
+redirects or check custom addresses. **Models detected** means the server
+listed models, not that inference works. If no models are listed, load a model;
+if there’s no response, start the server and choose **Retry detection**.
+**Detection unavailable** means the check could not establish a result.
+This check is separate from the catalog captured when the agent starts.
+
 `ollama` and `lmstudio` need no provider entry to be *discovered*. A route that names either id loads without one, and the agent probes their known localhost endpoints live:
 
 | Provider id | Endpoint |

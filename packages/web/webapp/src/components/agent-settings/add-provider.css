@@ -1,0 +1,14 @@
+.provider-add { flex: 1; min-width: 0; container-type: inline-size; }
+.provider-choices { display: grid; gap: 8px; padding-block: 4px 12px; color: var(--text); font-size: var(--settings-item-title); }
+.provider-options { display: grid; gap: 6px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.provider-local-title, .provider-option { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.provider-local-title { flex-wrap: wrap; font-size: var(--settings-item-title); color: var(--text); }
+.provider-option { min-width: 0; min-height: 52px; border: 1px solid var(--line); background: var(--surface-subtle); border-radius: 9px; color: var(--text); padding: 8px 10px; text-align: start; font: inherit; cursor: pointer; }
+.provider-option small { display: block; color: var(--text-muted); font-size: var(--settings-detail-help); line-height: 1.4; margin-top: 2px; }
+.provider-option svg { flex: none; color: var(--accent); }
+.provider-add .provider-option:disabled { opacity: 1; background: transparent; color: var(--text-muted); cursor: default; }
+.provider-option:is(:hover, :focus-visible):enabled { border-color: var(--accent); }
+.provider-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@container (max-width: 335px) { .provider-option { padding-inline: 8px; } .provider-option svg { display: none; } }
+@container (max-width: 278px) { .provider-options { grid-template-columns: minmax(0, 1fr); } }
+@media (hover: none), (pointer: coarse) { .provider-add .settings-button { min-height: 44px; } }

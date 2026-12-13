@@ -756,10 +756,14 @@ it("validates provider creation against reserved, canonical, legacy, Pi built-in
     { id: "harbor" }, { id: "harbor", ...atlasProvider, baseUrl: "http://example.com/v1", trustPublicUrl: true },
     { id: "harbor", ...atlasProvider, baseUrl: "https://example.com/v1" },
   ]) expect(await f.edit([providerEdit([retain, { cells }])])).toMatchObject({ kind: "blocked" });
-  const plan = await f.edit([providerEdit([retain, { cells: { id: "openai-codex" } }, { cells: { id: "ollama" } }, { cells: { id: "lmstudio" } }])]);
+  const presets = ["github-copilot", "openai-codex", "anthropic", "opencode-go", "ollama", "lmstudio"];
+  const plan = await f.edit([providerEdit([retain, ...presets.map((id) => ({ cells: { id } }))])]);
   expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "provider-destination" }] });
   await f.save(plan);
   const rows = await providerRows(f);
+  const saved = JSON.parse(await readFile(f.configPath, "utf8"));
+  for (const id of presets) expect(saved.providers[id]).toEqual({});
+  expect(saved.runtime).toEqual(f.config.runtime);
   expect(rows.find(({ cells }) => cells.id === "ollama")).toMatchObject({ afterRestart: true });
   expect(rows.find(({ cells }) => cells.id === "openai-codex")).toMatchObject({ builtin: true });
 });

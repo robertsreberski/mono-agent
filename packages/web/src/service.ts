@@ -17,6 +17,7 @@ import { loadVoiceConfig, type WebVoiceConfig } from "./voice-config.js";
 import { WebTranscriptions, WEB_VOICE_LIMITS, type VoiceOperation } from "./transcription.js";
 import { dataLayers, isUpkeepTelemetry, upkeepTelemetryData } from "./message-cost.js";
 import { type ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
+import { detectLocalProvider } from "./local-provider-detection.js";
 import type { ProviderUsageId, ProviderUsageSnapshot, ProviderUsageHistoryQuery } from "@mono-agent/contracts";
 import type { WebCancelOrigin, WebExternalConversationChannel } from "./contracts.js";
 import { validateAgentLogo, type AgentLogo } from "./agent-logo.js";
@@ -84,6 +85,7 @@ import {
   type WebAgentSummary,
   type WebAgentRestartOperation,
   type WebRestartProposalAvailability,
+  type LocalProviderDetection,
   type WebAgentProvider,
   type WebAttachment,
   type WebBootstrap,
@@ -2442,6 +2444,23 @@ export class WebService {
       return error(operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_conflict");
     }
     return result;
+  }
+
+  async detectLocalProviders(sourceId: string): Promise<LocalProviderDetection> {
+    const generation = this.connections.get(sourceId)?.generation;
+    // Reuse the negotiated settings read and process fence, not the frozen
+    // startup catalog. Saved definitions (including disabled ones) win.
+    const snapshot = await this.settingsV2(sourceId, "read", "providers");
+    const field = "group" in snapshot && snapshot.fields.find(({ id }) => id === "providers");
+    const unavailable = () => new WebConsoleError("agent_settings_unavailable", "Provider settings unavailable.", 503);
+    if (!field || field.unavailable || !["unset", "value"].includes(field.saved.state)) throw unavailable();
+    const saved = field.saved.state === "value" ? field.saved.value : [];
+    const check = (id: "ollama" | "lmstudio") => Array.isArray(saved) && saved.some((row) => row.cells.id === id)
+      ? "configured" as const : detectLocalProvider(id);
+    const [ollama, lmstudio] = await Promise.all([check("ollama"), check("lmstudio")]);
+    const connection = this.connections.get(sourceId), agent = this.store.getAgent(sourceId);
+    if (!generation || connection?.generation !== generation || agent?.status !== "online" || agent.generation !== connection.processGeneration) throw unavailable();
+    return { revision: snapshot.revision, process: snapshot.process, ollama, lmstudio };
   }
 
   async managedSettingsEligibility(sourceId: string, version?: 1 | 2): Promise<SettingsEligibility> {

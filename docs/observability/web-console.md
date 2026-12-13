@@ -938,6 +938,12 @@ Open **Settings → Agent → Providers** to manage provider access. On desktop
 the directory stays beside the selected page; on mobile, Back returns to the
 directory after opening a page from it. Pin remains beside the agent identity.
 
+On agents that support editing provider definitions, choose **Add provider**
+here or in **Capabilities → Provider definitions**. Choose a [provider preset](/runtime/providers/)
+or **Custom endpoint**, then review the change. Save and restart before signing
+in or selecting the provider’s models. Detection, sign-in and restart are
+separate: choosing a preset only changes the draft.
+
 Search the command palette for “sign in”, “quota history”, “restart”, “build”,
 “theme”, or “updates” to open the corresponding settings page. A settings command
 opens a page; it does not restart an agent, sign in, or check for updates.

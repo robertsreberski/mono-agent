@@ -103,7 +103,7 @@
 .cap-field-aside { min-height: var(--cap-control-row); display: flex; align-items: center; justify-content: flex-end; color: var(--text-muted); font-size: 11px; }
 .cap-editor .cap-tap { position: relative; display: inline-flex; align-items: center; max-width: 100%; min-width: 0; }
 .cap-editor .cap-text-wrap { width: min(100%, 300px); }
-.settings-page[data-leaf="capabilities"] .cap-editor :is(.cap-drawn, .model-selector__trigger) {
+.settings-page:is([data-leaf="capabilities"], [data-leaf="providers"]) .cap-editor :is(.cap-drawn, .model-selector__trigger) {
   box-sizing: border-box; position: relative; height: var(--cap-drawn-height); min-height: var(--cap-drawn-height); max-height: var(--cap-drawn-height);
 }
 .cap-editor :is(.cap-input, .cap-select) {
@@ -141,7 +141,7 @@
 .cap-route .cap-attempts { inline-size: 100px; gap: 6px; justify-self: start; white-space: nowrap; }
 .cap-route-actions { display: flex; gap: 2px; }
 /* Beat the Settings workspace's text-button padding regardless of import order. */
-.settings-page[data-leaf="capabilities"] .cap-editor .cap-route-actions > button {
+.settings-page:is([data-leaf="capabilities"], [data-leaf="providers"]) .cap-editor .cap-route-actions > button {
   width: var(--cap-drawn-height); padding: 0; justify-content: center;
 }
 .cap-route-actions svg { flex: none; }
@@ -325,7 +325,7 @@
 .cap-list li + li { border-top: 1px solid var(--line); }
 .cap-item-row { min-height: 36px; display: grid; grid-template-columns: 132px minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; color: var(--text-muted); font-size: 11px; }
 .cap-item-id { min-width: 0; display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; color: var(--text); font-size: var(--settings-item-title); font-weight: 650; line-height: 1.35; }
-.settings-page[data-leaf="capabilities"] .cap-editor .cap-item-id > button { min-height: var(--cap-control-row); max-width: 100%; gap: 6px; padding: 0; color: inherit; background: none; border: 0; font-size: var(--settings-item-title); font-weight: 650; text-align: left; white-space: normal; }
+.settings-page:is([data-leaf="capabilities"], [data-leaf="providers"]) .cap-editor .cap-item-id > button { min-height: var(--cap-control-row); max-width: 100%; gap: 6px; padding: 0; color: inherit; background: none; border: 0; font-size: var(--settings-item-title); font-weight: 650; text-align: left; white-space: normal; }
 .cap-item-id small { width: 12px; flex: none; color: var(--text-muted); font-size: 11px; font-weight: 400; text-align: right; }
 .cap-item-id small:empty { display: none; }
 .cap-item-summary { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; color: var(--text); font-size: var(--settings-value-type); font-weight: var(--settings-value-weight); }

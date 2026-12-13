@@ -1,3 +1,5 @@
+import { fixtureSettings } from "../../test/agent-settings-fixture";
+import { parseSettingsV2PreviewInput, type SettingsV2Row } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { commands, page } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, inject, it, vi } from "vitest";
@@ -13,7 +15,8 @@ declare module "@vitest/browser/context" {
 }
 
 const store = vi.hoisted(() => ({ bootstrap: { console: { build: { version: "1.2.3", commit: "a".repeat(40) } } }, selectedAgent: null as AgentSummary | null, agents: [] as AgentSummary[], activeThreads: null, catalogByProvider: {}, catalogBySource: {}, ensureProviderCatalog: vi.fn(), setAgentPinned: vi.fn(), setAgentRunDefaults: vi.fn(), clearAgentRunDefaults: vi.fn() }));
-const mocks = vi.hoisted(() => ({ providerAuthStatus: vi.fn(), providerUsage: vi.fn(), latestAgentRestart: vi.fn(), beginProviderAuth: vi.fn(), providerAuthSession: vi.fn(), cancelProviderAuth: vi.fn() }));
+const mocks = vi.hoisted(() => ({ agentSettings: vi.fn(), agentSettingsV2: vi.fn(), detectLocalProviders: vi.fn(), managedSettingsEligibility: vi.fn(), managedSettingsStatus: vi.fn(), saveAndRestartSettings: vi.fn(),
+  previewAgentSettingsV2: vi.fn(), saveAgentSettingsV2: vi.fn(), providerAuthStatus: vi.fn(), providerUsage: vi.fn(), latestAgentRestart: vi.fn(), beginProviderAuth: vi.fn(), providerAuthSession: vi.fn(), cancelProviderAuth: vi.fn() }));
 vi.mock("../../console-store", () => ({ useConsoleStore: () => store }));
 vi.mock("../../api", async (original) => ({ ...await original<typeof import("../../api")>(), api: mocks }));
 import { AgentSettingsScreen } from "./AgentSettingsScreen";
@@ -24,6 +27,7 @@ beforeEach(() => {
   store.agents = [];
   store.selectedAgent = agent("atlas", { label: "Atlas", supportsProviderAuth: true, supportsProviderUsage: true, supportsProviderUsageRefresh: true, supportsProviderAuthChecks: true });
   mocks.latestAgentRestart.mockResolvedValue(null);
+  mocks.managedSettingsStatus.mockResolvedValue(null);
   mocks.providerAuthStatus.mockResolvedValue({ schema: "mono-agent.provider-auth.v1", generatedAt: new Date().toISOString(), providers: [
     { providerId: "anthropic", label: "Claude", state: "missing", verification: "not_verified", methods: [{ authType: "oauth", strategy: "paste_back", label: "Sign in", recommended: true }] },
     { providerId: "openai-codex", label: "Codex", state: "present", verification: "verified_by_live_request", methods: [{ authType: "oauth", strategy: "paste_back", label: "Sign in", recommended: true }] },
@@ -265,4 +269,149 @@ it.runIf(touch)("dismisses the picker on an outside tap without activating the u
   expect(navigate).not.toHaveBeenCalled();
   await commands.tapAboutAgentRow();
   expect(navigate).toHaveBeenCalledExactlyOnceWith("agent-about");
+});
+
+it.each(["Save only", "Save & restart"])("adds cloud and detected presets using %s and offers sign-in after restart", async (action) => {
+  const width = touch ? 390 : 1200;
+  await commands.prepareCapabilityScreenshots(true);
+  await commands.emulateReducedMotion("reduce");
+  await page.viewport(width, 844);
+  const snapshot = { ...fixtureSettings(), eligibleProviders: ["openai-codex"] };
+  const { revision, process } = snapshot;
+  const custom: SettingsV2Row = { handle: "1".repeat(64), cells: { id: "harbor" }, credentialBound: true, opaque: true };
+  const disabled = { handle: "2".repeat(64), cells: { id: "opencode-go", enabled: false } };
+  const additions = ["github-copilot", "ollama"].map((id, index) => ({ handle: String(index + 3).repeat(64), cells: { id }, afterRestart: true as const }));
+  let saved: readonly SettingsV2Row[] = [custom, disabled];
+  const next = [custom, disabled, ...additions];
+  store.selectedAgent = { ...store.selectedAgent!, generation: "first", agentSettingsVersion: 1, agentSettingsV2Groups: ["providers"] };
+  mocks.agentSettings.mockResolvedValue(snapshot);
+  mocks.agentSettingsV2.mockImplementation(async () => ({ version: 2, group: "providers", revision, process, fields: [{ id: "providers", saved: { state: "value", value: saved } }] }));
+  mocks.detectLocalProviders.mockResolvedValueOnce({ revision, process, ollama: "detected", lmstudio: "empty" })
+    .mockResolvedValue({ revision, process, ollama: "detected", lmstudio: "no-response" });
+  mocks.previewAgentSettingsV2.mockImplementation(async (_source, raw) => ({ ...parseSettingsV2PreviewInput(raw), kind: "ready", intent: "edit", receipt: "a".repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    warnings: [], basicIssues: [], issues: [], basicChanges: [], effects: [{ code: "provider-destination" }],
+    changes: [{ field: "providers", before: { state: "value", value: saved }, after: { state: "value", value: next } }] }));
+  mocks.managedSettingsEligibility.mockResolvedValue({ available: true });
+  mocks.saveAgentSettingsV2.mockImplementation(async () => {
+    saved = next;
+    return { version: 2, kind: "saved", revision, process, apply: "next-start" };
+  });
+  const shell = <AgentSettingsScreen section="providers" layout={touch ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} />;
+  const view = render(shell);
+  const add = await screen.findByRole("button", { name: "Add provider" });
+  expect(mocks.detectLocalProviders).not.toHaveBeenCalled();
+  fireEvent.click(add);
+  await screen.findByText("Detected · No models");
+  expect(screen.getByRole("button", { name: /OpenAI Codex Already added/ })).toBeDisabled();
+  expect(await screen.findByRole("button", { name: /Claude Already added/ })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /OpenCode Go Off · Enable saved setup/ })).toBeEnabled();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(mocks.detectLocalProviders).toHaveBeenCalledWith("atlas", expect.any(AbortSignal));
+  const screenshots = import.meta.env.VITE_AGENT_SETTINGS_SHOTS;
+  if (screenshots && action === "Save only") {
+    await commands.parkPointer();
+    await page.screenshot({ path: `${screenshots}/provider-picker-${width}.png` });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Retry detection" }));
+  await screen.findByText("No response");
+  const copilot = screen.getByRole("button", { name: /GitHub Copilot GitHub device code/ });
+  if (touch) expectTouchTarget(copilot);
+  fireEvent.click(copilot);
+  expect(add).toHaveFocus();
+  fireEvent.click(add);
+  expect(screen.getByRole("button", { name: /GitHub Copilot In draft/ })).toBeDisabled();
+  fireEvent.click(await screen.findByRole("button", { name: /Ollama Models detected/ }));
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(mocks.previewAgentSettingsV2).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await screen.findByRole("button", { name: "Save & restart" });
+  expect(mocks.previewAgentSettingsV2.mock.calls[0]?.[1].intent).toEqual({ kind: "edit", basic: [], edits: [{ field: "providers", kind: "rows", rows: [
+    { handle: custom.handle, cells: {} }, { handle: disabled.handle, cells: {} }, { cells: { id: "github-copilot" } }, { cells: { id: "ollama" } },
+  ] }] });
+  expect(mocks.saveAgentSettingsV2).not.toHaveBeenCalled();
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+  const returnOnline = () => {
+    saved = next.map((row) => ({ handle: row.handle, cells: row.cells }));
+    mocks.providerAuthStatus.mockResolvedValue({ providers: [{ providerId: "github-copilot", label: "GitHub Copilot", state: "missing", methods: [{ authType: "oauth", strategy: "device_code", label: "Sign in", recommended: true }] }] });
+  };
+  if (action === "Save only") {
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    await screen.findByText("Applies after restart");
+    expect(mocks.saveAgentSettingsV2).toHaveBeenCalledOnce();
+    expect(mocks.saveAndRestartSettings).not.toHaveBeenCalled();
+    await screen.findAllByText("After restart");
+    expect(document.querySelector(".managed-settings-status")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Authenticate GitHub Copilot" })).toBeNull();
+    returnOnline();
+    store.selectedAgent = { ...store.selectedAgent, generation: "second" };
+    view.rerender(<AgentSettingsScreen {...shell.props} />);
+  } else {
+    const committed = { id: "apply", save: { kind: "committed", savedAt: new Date().toISOString(), changeCount: 1 }, restart: "accepted" };
+    let acknowledge!: () => void;
+    mocks.saveAndRestartSettings.mockImplementation(async () => {
+      await new Promise<void>((resolve) => { acknowledge = resolve; });
+      return { ...committed, reconnect: "waiting", waitingUntil: new Date(Date.now() + 60_000).toISOString(), recovery: { status: "unavailable", reason: "down_unverified" } };
+    });
+    mocks.agentSettingsV2.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    await screen.findByRole("heading", { name: /Saving settings for Atlas/ });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    acknowledge();
+    const heading = await screen.findByRole("heading", { name: "Restarting Atlas with the saved settings" });
+    await waitFor(() => expect(heading).toHaveFocus());
+    store.selectedAgent = { ...store.selectedAgent, status: "offline" };
+    view.rerender(<AgentSettingsScreen {...shell.props} />);
+    expect(screen.getByRole("list", { name: "Settings progress" })).toBeVisible();
+    expect(document.querySelector(".settings-workspace")).not.toHaveTextContent(/offline|Reconnect to add|Unsaved|Applies after restart|Authenticate/);
+    expect(document.querySelectorAll(".managed-settings-status")).toHaveLength(1);
+    if (screenshots) await page.screenshot({ path: `${screenshots}/provider-apply-${width}.png` });
+    // Discovery may still give us the same generation. Verification must
+    // refresh both the editor and provider auth before offering sign-in.
+    store.selectedAgent = { ...store.selectedAgent, status: "online" };
+    view.rerender(<AgentSettingsScreen {...shell.props} />);
+    expect(mocks.agentSettingsV2).not.toHaveBeenCalled();
+    returnOnline();
+    mocks.managedSettingsStatus.mockResolvedValue({ ...committed, reconnect: "verified", recovery: { status: "unavailable", reason: "already_used" } });
+    await screen.findByRole("heading", { name: "Running the saved settings" }, { timeout: 5000 });
+    await screen.findByRole("button", { name: "Add provider" });
+    expect(mocks.agentSettingsV2).toHaveBeenCalledOnce();
+    expect(mocks.saveAndRestartSettings).toHaveBeenCalledOnce();
+    expect(mocks.saveAgentSettingsV2).not.toHaveBeenCalled();
+    expect(document.querySelectorAll(".managed-settings-status")).toHaveLength(1);
+  }
+  expect(screen.queryByText("Applies after restart")).toBeNull();
+  await screen.findByRole("button", { name: "Authenticate GitHub Copilot" });
+  expect(mocks.beginProviderAuth).not.toHaveBeenCalled();
+});
+
+it("keeps disabled metadata, rejects stale detection, and forgets the picker on agent changes", async () => {
+  const { revision, process } = fixtureSettings();
+  const disabled = { handle: "e".repeat(64), cells: { id: "ollama", enabled: false, baseUrl: "http://127.0.0.1:8000" }, credentialBound: true,
+    models: [{ handle: "c".repeat(64), cells: { name: "small" }, opaque: true }] };
+  store.selectedAgent = { ...store.selectedAgent!, agentSettingsV2Groups: ["providers"] };
+  mocks.agentSettingsV2.mockResolvedValue({ version: 2, group: "providers", revision, process, fields: [{ id: "providers", saved: { state: "value", value: [disabled] } }] });
+  mocks.detectLocalProviders.mockResolvedValueOnce({ revision: "d".repeat(64), process, ollama: "configured", lmstudio: "empty" })
+    .mockRejectedValueOnce(new Error("unavailable"));
+  mocks.previewAgentSettingsV2.mockResolvedValue({ version: 2, revision, process, intent: "edit", kind: "blocked", issues: [{ field: "providers", code: "opaque-row" }], changes: [], basicIssues: [], basicChanges: [], warnings: [], effects: [] });
+  const props = { layout: touch ? "stacked" as const : "split" as const, onClose: () => undefined, onNotice: () => undefined };
+  const view = render(<AgentSettingsScreen section="providers" {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+  await screen.findByText(/Agent settings changed/);
+  const enable = screen.getByRole("button", { name: /Ollama Off · Enable saved setup/ });
+  expect(enable).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Retry detection" }));
+  await screen.findByText("Detection unavailable");
+  expect(screen.getByRole("button", { name: /Custom endpoint/ })).toBeEnabled();
+  fireEvent.click(enable);
+  fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await screen.findByRole("dialog");
+  expect(mocks.previewAgentSettingsV2.mock.calls[0]?.[1].intent.edits).toEqual([
+    { field: "providers", kind: "rows", rows: [{ handle: disabled.handle, cells: { enabled: true } }] },
+  ]);
+  expect(mocks.saveAgentSettingsV2).not.toHaveBeenCalled();
+  store.selectedAgent = agent("birch");
+  view.rerender(<AgentSettingsScreen section="providers" {...props} />);
+  expect(await screen.findByText("Update the agent to add providers here.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Add provider" })).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

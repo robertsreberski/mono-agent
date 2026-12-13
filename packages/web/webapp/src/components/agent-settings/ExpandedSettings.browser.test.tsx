@@ -530,7 +530,14 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("edits web c
   if (color === "light") await shot("06e-provider-removed", width, color, document.getElementById("capability-provider-definitions"));
   fireEvent.click(restoreProvider);
   await waitFor(() => expect(providers.getByRole("button", { name: /^grove$/ })).toHaveFocus());
+  vi.spyOn(api, "detectLocalProviders").mockResolvedValue({ process: baseline.process, revision: baseline.revision, ollama: "empty", lmstudio: "no-response" });
   fireEvent.click(providers.getByRole("button", { name: "Add provider" }));
+  fireEvent.click(await providers.findByRole("button", { name: /Ollama Detected/ }));
+  expect(providers.queryByRole("textbox", { name: "Address" })).toBeNull();
+  expect(providers.queryByText("Set up in terminal")).toBeNull();
+  fireEvent.click(providers.getByRole("button", { name: "Remove Ollama" }));
+  fireEvent.click(providers.getByRole("button", { name: "Add provider" }));
+  fireEvent.click(providers.getByRole("button", { name: /Custom endpoint/ }));
   const newId = providers.getByRole("textbox", { name: "Provider ID" });
   await waitFor(() => expect(newId).toHaveFocus());
   fireEvent.change(newId, { target: { value: "birch" } });

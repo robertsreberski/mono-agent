@@ -126,7 +126,7 @@ it("pins agent settings DTOs and the exact-origin registrar", () => {
   expect(validate("ApiAgentSettingsPreviewInput", { ...preview, intent: { kind: "edit", edits: [{ kind: "set", field: "runtime.session.root", value: "fictional" }] } })).toBe(false);
   const routes = discoverRoutes('import { registerAgentSettingsRoutes as register } from "./agent-settings-routes.js"; register(app);');
   expect(routes.map(({ method, path }) => `${method} ${path.replace("/api/v1/agents/:id/agent-settings", "")}`).sort()).toEqual([
-    "GET ", "GET /eligibility", "GET /operations", "GET /operations/:operationId", "GET /v2/:group",
+    "GET ", "GET /eligibility", "GET /local-providers", "GET /operations", "GET /operations/:operationId", "GET /v2/:group",
     "POST /operations/:operationId/restore", "POST /operations/:operationId/restore-preview", "POST /preview", "POST /save", "POST /save-and-restart",
     "POST /v2/operations/:operationId/restore", "POST /v2/operations/:operationId/restore-preview", "POST /v2/preview", "POST /v2/save", "POST /v2/save-and-restart",
   ]);
