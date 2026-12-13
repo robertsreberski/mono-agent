@@ -110,6 +110,14 @@
             },
             "sequence": {
               "type": "number"
+            },
+            "stageStartedAt": {
+              "type": "number",
+              "description": "Epoch milliseconds; unchanged across samples of the same attempt."
+            },
+            "summaryIndex": {
+              "type": "number",
+              "description": "Dispatch count across both parts, including revisions and retries."
             }
           },
           "required": [
@@ -136,11 +144,43 @@
             "attempt": {
               "type": "number"
             },
+            "sample": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "number"
+                },
+                "characters": {
+                  "type": "number"
+                },
+                "targetCharacters": {
+                  "type": "number"
+                },
+                "remainingSeconds": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "at",
+                "characters",
+                "targetCharacters"
+              ],
+              "additionalProperties": false,
+              "description": "Visible UTF-16 volume vs guidance, not a token count or a completion signal."
+            },
             "operationId": {
               "type": "string"
             },
             "sequence": {
               "type": "number"
+            },
+            "stageStartedAt": {
+              "type": "number",
+              "description": "Epoch milliseconds; unchanged across samples of the same attempt."
+            },
+            "summaryIndex": {
+              "type": "number",
+              "description": "Dispatch count across both parts, including revisions and retries."
             }
           },
           "required": [

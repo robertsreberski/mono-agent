@@ -29,5 +29,5 @@ export function ManualCompactionMarker({ thread, detail }: {
       || result.at >= Date.parse(pending.at) && (pending.operationId === undefined || (!running && result.status !== "succeeded"))));
   if (hasResult) return null;
   return <ContextCompactionRow key={`${thread?.id}:${pending.at}`} isRunning awaitingOutcome={!running}
-    payload={{ status: "running", trigger: "manual", operationId: pending.operationId, progress }} />;
+    payload={{ status: "running", trigger: "manual", timestamp: Date.parse(pending.at), operationId: pending.operationId, progress }} />;
 }

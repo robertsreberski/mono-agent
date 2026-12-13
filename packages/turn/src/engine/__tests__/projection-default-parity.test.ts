@@ -32,10 +32,10 @@ it.each([3, 4])("matches frozen harness bytes for default context/checkpoints/v%
     expect(completed).toMatchObject({ type: "context_compaction", trigger: "proactive", status: "succeeded", operationId });
     const progress = [
       { sequence: 1, stage: "prepare" },
-      { sequence: 2, stage: "summarize", part: "history", attempt: 1 },
-      { sequence: 3, stage: "summarize", part: "prefix", attempt: 1 },
-      { sequence: 4, stage: "validate" },
-    ].map(fact => ({ type: "context_compaction_progress", trigger: "proactive", progress: { operationId, ...fact } }));
+      { sequence: 2, stage: "summarize", summaryIndex: 1, part: "history", attempt: 1 },
+      { sequence: 3, stage: "summarize", summaryIndex: 2, part: "prefix", attempt: 1 },
+      { sequence: 4, stage: "validate", summaryIndex: 2 },
+    ].map(fact => ({ type: "context_compaction_progress", trigger: "proactive", progress: { operationId, stageStartedAt: running.timestamp, ...fact } }));
     // The fake harness calls the threshold hook and supplies compaction_end;
     // it never enters the native save step. JSON captures only the ID from
     // the in-process observation, not its saving callback.

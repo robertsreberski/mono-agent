@@ -1180,6 +1180,10 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.45; }
 .compaction-progress-info > :first-child { min-width: 0; color: var(--text); font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
 .compaction-progress-attempt { white-space: nowrap; color: var(--text-soft); font-size: 12px; font-weight: 500; }
 .compaction-progress-estimate { flex: none; color: var(--text-muted); font-size: 12px; font-weight: 550; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.compaction-progress-time {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; margin-top: 6px;
+  color: var(--text-muted); font-size: 11px; line-height: 1.4; font-variant-numeric: tabular-nums;
+}
 .compaction-progress-track { display: block; height: 4px; margin-top: 7px; overflow: hidden; border-radius: 99px; background: color-mix(in srgb, var(--text-muted) 24%, var(--surface)); }
 .compaction-progress-fill { height: 100%; display: block; border-radius: inherit; background: var(--accent); transition: width 180ms ease-out; }
 .compaction-progress-fill[data-indeterminate] { width: 24%; margin-inline: auto; opacity: .7; }

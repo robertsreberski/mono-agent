@@ -844,9 +844,13 @@ but not a web service restart. The composer blocks sends until it clears; extern
 still drain afterward. The
 transcript shows a transient running divider and then the persisted result.
 New agents report content-free prepare, summarize, validate, and save stages.
-The divider labels the current stage, distinguishes summary parts and actual
-retries, and shows a clearly estimated percentage and bar when the agent reports
-a stage. There is no timer or ETA. Older agents show indeterminate progress.
+The divider labels the current stage, shows its elapsed time and distinguishes
+summary parts and actual retries. Its estimated percentage and bar advance at
+stage changes and with measured visible output relative to the summary target,
+not with elapsed time. With enough recent output it shows roughly how long
+that **stage** may take to reach its target. A summary can finish earlier or
+later. The estimate disappears on a stall, overrun or new attempt. Older
+agents show stage-only or indeterminate progress.
 Automatic stages use the existing turn stream; manual and scheduled stages update
 the running thread hint. The final divider distinguishes success, skips,
 failures, interruptions, and explicitly unknown outcomes.

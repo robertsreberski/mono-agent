@@ -239,6 +239,83 @@ const layouts: [scheme: "light" | "dark", width: number, height: number][] = tou
   ? [["light", 320, 720], ["dark", 320, 720], ["light", 390, 844], ["dark", 390, 844]]
   : [["light", 1440, 1000], ["dark", 1440, 1000]];
 
+it.each(layouts)("advances only on measured output in %s at %ipx", async (scheme, width, height) => {
+  const shots = import.meta.env.VITE_COMPACTION_TIMING_SHOTS as string | undefined;
+  await page.viewport(width, height);
+  await commands.emulateColorScheme(scheme);
+  await commands.emulateReducedMotion("reduce");
+  const manual = scheme === "light";
+  const start = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start + 5000);
+  const fact = { operationId: fixtureOperation, sequence: 3, stage: "summarize", part: "history", attempt: 1,
+    summaryIndex: 1, stageStartedAt: start, sample: { at: start + 5000, characters: 400, targetCharacters: 16000 } } as const;
+  try {
+    const { rerender } = render(<StagedConversation manual={manual} fact={fact} />);
+    const status = await screen.findByText("Summarizing history");
+    const bar = screen.getByRole("progressbar");
+    const check = async (label: string, percent: number) => {
+      expect(bar).toHaveAttribute("aria-valuenow", String(percent));
+      const row = bar.closest<HTMLElement>(".context-compaction-row")!;
+      expect(row.scrollWidth).toBe(row.clientWidth);
+      expect(row.getBoundingClientRect().right).toBeLessThanOrEqual(width);
+      const timing = row.querySelector(".compaction-progress-time")!;
+      expect(timing).toHaveAttribute("aria-live", "off");
+      expect(contrast(getComputedStyle(timing).color, getComputedStyle(screen.getByRole("main")).backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      if (shots) await page.screenshot({ path: `${shots}/${width}-${scheme}-${label}.png` });
+    };
+    expect(screen.getByText("5s elapsed")).toBeVisible();
+    expect(screen.queryByText(/left in stage/u)).toBeNull();
+    await check("early", 21);
+    clock.mockReturnValue(start + 132_000);
+    const later = { ...fact, sequence: 18, sample: { ...fact.sample, at: Date.now(), characters: 8800, remainingSeconds: 108 } };
+    rerender(<StagedConversation manual={manual} fact={later} />);
+    expect(await screen.findByText("≈2 min left in stage")).toBeVisible();
+    expect(screen.getByText("2m 12s elapsed")).toBeVisible();
+    expect(screen.getByText("Summarizing history")).toBe(status);
+    expect(status).toHaveTextContent(/^Summarizing history$/u);
+    await check("later", 44);
+    clock.mockReturnValue(start + 246_000);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(await screen.findByText("4m 6s elapsed")).toBeVisible();
+    expect(screen.getByText("Waiting for update")).toBeVisible();
+    expect(screen.queryByText(/left in stage/u)).toBeNull();
+    await check("waiting", 44);
+    rerender(<StagedConversation manual={manual} fact={{ ...later, sequence: 19,
+      sample: { ...later.sample, at: Date.now(), characters: 17_000 } }} />);
+    expect(await screen.findByText("≈63%")).toBeVisible();
+    expect(screen.queryByText(/left in stage/u)).toBeNull();
+    rerender(<StagedConversation manual={manual} fact={{ operationId: fixtureOperation, sequence: 20, stage: "validate", summaryIndex: 1 }} />);
+    expect(await screen.findByText("≈64%")).toBeVisible();
+    const retry = { ...fact, sample: undefined, attempt: 2, sequence: 21, summaryIndex: 2, stageStartedAt: Date.now() };
+    rerender(<StagedConversation manual={manual} fact={retry} />);
+    expect(await screen.findByText("(attempt 2)")).toBeVisible();
+    expect(screen.getByText("0s elapsed")).toBeVisible();
+    expect(screen.queryByText(/left in stage/u)).toBeNull();
+    await check("retry", 66);
+    rerender(<StagedConversation manual={manual} fact={{ ...retry, sequence: 22, sample: { ...later.sample, at: Date.now() } }} />);
+    expect(await screen.findByText("≈74%")).toBeVisible();
+    rerender(<StagedConversation manual={manual} fact={{ ...retry, part: "prefix", attempt: 1, sequence: 23, summaryIndex: 3 }} />);
+    expect(await screen.findByText("≈83%")).toBeVisible();
+    expect(screen.queryByText(/left in stage/u)).toBeNull();
+    rerender(<StagedConversation manual={manual} succeeded />);
+    expect(await screen.findByText("Context compacted")).toBeVisible();
+    expect(screen.queryByText(/elapsed/u)).toBeNull();
+  } finally { clock.mockRestore(); }
+});
+
+it("reserves output headroom after validating reused history and expires replayed estimates", async () => {
+  const start = Date.now() - 150_000;
+  const { rerender } = render(<StagedConversation manual fact={{ operationId: fixtureOperation, sequence: 2,
+    stage: "validate", stageStartedAt: start }} />);
+  expect(await screen.findByText("≈16%")).toBeVisible();
+  rerender(<StagedConversation manual fact={{ operationId: fixtureOperation, sequence: 9, stage: "summarize",
+    stageStartedAt: start, summaryIndex: 1, part: "prefix", attempt: 1,
+    sample: { at: start + 90_000, characters: 4000, targetCharacters: 8000, remainingSeconds: 100 } }} />);
+  expect(await screen.findByText("≈42%")).toBeVisible();
+  expect(screen.getByText("Waiting for update")).toBeVisible();
+  expect(screen.queryByText(/left in stage/u)).toBeNull();
+});
+
 function expectBalancedSavedRules(row: HTMLElement) {
   const pill = row.querySelector(".compaction-pill")!.getBoundingClientRect();
   const before = getComputedStyle(row, "::before");

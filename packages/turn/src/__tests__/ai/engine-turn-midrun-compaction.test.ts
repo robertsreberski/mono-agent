@@ -25,6 +25,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  createAssistantMessageEventStream,
   createModels,
   fauxAssistantMessage,
   fauxProvider,
@@ -441,6 +442,38 @@ describe("mid-run compaction guards", () => {
     expect(fixture.events).toHaveLength(0);
     expect(fixture.runtimeWarnings).toHaveLength(0);
     expect(fixture.runState.compaction.applied).toBe(false);
+  });
+
+  it("forwards measured checkpoint samples before commit without creating more attempts", async () => {
+    const fixture = controllerFixture();
+    const stream = createAssistantMessageEventStream();
+    const streamSimple = vi.fn(() => stream);
+    Object.assign(fixture.harness, { nativeSummaryStream: true });
+    Object.assign(fixture.harness.models, { streamSimple });
+    await fixture.controller.arm();
+    fixture.setTranscript(growingTranscript(2));
+    vi.useFakeTimers({ toFake: ["performance", "Date"] });
+    try {
+      const checkpoint = fixture.checkpoint();
+      await vi.waitFor(() => expect(streamSimple).toHaveBeenCalledOnce());
+      const delta = "Synthetic draft. ".repeat(12);
+      const message = fauxAssistantMessage(delta.repeat(4));
+      for (let i = 0; i < 4; i++) {
+        vi.advanceTimersByTime(6000);
+        stream.push({ type: "text_delta", contentIndex: 0, delta, partial: message });
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      const frame = fixture.events.at(-1)!;
+      expect(frame).toMatchObject({ type: "context_compaction_progress", trigger: "proactive", progress: {
+        stage: "summarize", attempt: 1, sample: { remainingSeconds: expect.any(Number) },
+      } });
+      expect(JSON.stringify(frame)).not.toContain("Synthetic draft");
+      stream.push({ type: "done", message, reason: "stop" });
+      stream.end(message);
+      expect((await checkpoint)?.compaction).toBeDefined();
+      expect(fixture.controller.stats.attempts).toBe(1);
+      expect(fixture.events.at(-1)).toMatchObject({ type: "context_compaction", status: "succeeded" });
+    } finally { vi.useRealTimers(); }
   });
 
   it("compacts once, then requires fresh assistant progress and growth before paying again", async () => {

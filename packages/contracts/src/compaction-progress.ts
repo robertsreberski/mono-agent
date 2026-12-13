@@ -2,9 +2,24 @@
 export type AgentCompactionProgress = {
   readonly operationId: string;
   readonly sequence: number;
+  /** Epoch milliseconds; unchanged across samples of the same attempt. */
+  readonly stageStartedAt?: number;
+  /** Dispatch count across both parts, including revisions and retries. */
+  readonly summaryIndex?: number;
 } & (
   | { readonly stage: "prepare" | "validate" | "save" }
-  | { readonly stage: "summarize"; readonly part: "history" | "prefix"; readonly attempt: number }
+  | {
+      readonly stage: "summarize";
+      readonly part: "history" | "prefix";
+      readonly attempt: number;
+      /** Visible UTF-16 volume vs guidance, not a token count or a completion signal. */
+      readonly sample?: {
+        readonly at: number;
+        readonly characters: number;
+        readonly targetCharacters: number;
+        readonly remainingSeconds?: number;
+      };
+    }
 );
 
 export const COMPACTION_PROGRESS_MEDIA_TYPE = "application/x-ndjson";
@@ -22,14 +37,29 @@ export function isCompactionOperationId(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(value);
 }
 
+const positive = (value: unknown, limit: number): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= limit;
+
+function parseSample(value: unknown, start: number) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const { at, characters, targetCharacters, remainingSeconds } = value as Record<string, unknown>;
+  if (!positive(at, start + 86_400_000) || at < start || !positive(characters, 16_000_000) || !positive(targetCharacters, 16_000_000)) return;
+  return { at, characters, targetCharacters,
+    ...(characters < targetCharacters && positive(remainingSeconds, 900) ? { remainingSeconds } : {}) };
+}
+
 export function parseCompactionProgress(value: unknown): AgentCompactionProgress | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return;
-  const { operationId, sequence, stage, part, attempt } = value as Record<string, unknown>;
+  const { operationId, sequence, stage, part, attempt, stageStartedAt, summaryIndex, sample } = value as Record<string, unknown>;
   if (!isCompactionOperationId(operationId) || typeof sequence !== "number" || !Number.isSafeInteger(sequence)
     || sequence < 1 || sequence > MAX_COMPACTION_PROGRESS_SEQUENCE) return;
+  const start = positive(stageStartedAt, 9_999_999_999_999) ? stageStartedAt : undefined;
+  const identity = { operationId, sequence, ...(start ? { stageStartedAt: start } : {}),
+    ...(stage !== "prepare" && positive(summaryIndex, sequence) ? { summaryIndex } : {}) };
   if (stage === "summarize" && (part === "history" || part === "prefix")
     && typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt >= 1 && attempt <= sequence) {
-    return { operationId, sequence, stage, part, attempt };
+    const measured = start && parseSample(sample, start);
+    return { ...identity, stage, part, attempt, ...(measured ? { sample: measured } : {}) };
   }
-  if (stage === "prepare" || stage === "validate" || stage === "save") return { operationId, sequence, stage };
+  if (stage === "prepare" || stage === "validate" || stage === "save") return { ...identity, stage };
 }
