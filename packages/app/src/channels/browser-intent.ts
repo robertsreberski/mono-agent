@@ -86,6 +86,16 @@ export function takeBrowserDispatch(metadata: Record<string, unknown> | undefine
 }
 
 /**
+ * Whether this exact request carries a claimed, not yet closed dispatch that
+ * selected Use Computer. Never authority: it only keeps a "not selected" fact
+ * off a message whose own binding decides next.
+ */
+export function computerDispatchPending(metadata: Record<string, unknown> | undefined): boolean {
+  const dispatch = metadata && dispatches.get(metadata);
+  return dispatch !== undefined && dispatch.scope.computer === true && dispatch.state !== "closed";
+}
+
+/**
  * Who may see the built-in desktop tools on the operator responder.
  * `admitted`: this request's own one-shot dispatch selected Use Computer and
  * is bound. `configured`: a non-web operator client (tui or ACP), unchanged.

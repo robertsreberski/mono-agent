@@ -82,6 +82,8 @@ describe("built-in desktop exposure on the web operator responder", () => {
     const input = ownerRequest();
     const metadata = input.request.metadata!;
     const bound = await op.run(base, metadata, async () => {
+      // Before its own binding, the selected message carries no interim "not selected" fact.
+      expect(createComputerUseRuntimeExtension({ config })(input)).toEqual({});
       const result = await extension(input);
       expect(computerExposure(metadata)).toBe("admitted");
       return result;
@@ -89,11 +91,21 @@ describe("built-in desktop exposure on the web operator responder", () => {
     // No Chrome policy, CLI or relay grant was needed for Use Computer alone.
     expect(bound.runtimeOptions).toEqual({
       mcpServers: { "computer-use": { command, args: ["mcp"] } },
-      requiredMcpServers: ["computer-use"],
+      requiredMcpTools: { "computer-use": [] },
       hostCapabilities: { "computer-use": { available: true } },
     });
     expect((verify as ReturnType<typeof vi.fn>).mock.calls.map(call => (call as unknown[])[1])).toEqual(["claim", "bind"]);
     expect(computerExposure(metadata)).toBe("withheld");
+    expect(createComputerUseRuntimeExtension({ config })(input)).toMatchObject({ runtimeOptions: { hostCapabilities: { "computer-use": { reason: "not_selected_for_this_message" } } } });
+    // A Chrome-only dispatch still tells the model Use Computer was not selected.
+    const chromeOnly = ownerRequest({ sharedBrowser: { schema: 2, mode: "shared" } });
+    let interim: unknown;
+    // Never bound here, so the operator refuses the turn afterwards; only the interim fact matters.
+    await expect(op.run({ ...base, version: 1, computer: undefined, mode: "shared", dispatchId: "E".repeat(43) } as never, chromeOnly.request.metadata!, async () => {
+      interim = createComputerUseRuntimeExtension({ config })(chromeOnly);
+      return {};
+    })).rejects.toMatchObject({ code: "browser_binding_failed" });
+    expect(interim).toMatchObject({ runtimeOptions: { hostCapabilities: { "computer-use": { reason: "not_selected_for_this_message" } } } });
     // Replay of the same metadata or scope after settlement cannot take a second dispatch.
     await expect(extension(input)).rejects.toMatchObject({ code: "browser_binding_failed" });
     await expect(op.run(base, metadata, async () => extension(input))).rejects.toMatchObject({ code: "browser_binding_failed" });
@@ -150,6 +162,8 @@ describe("built-in desktop exposure on the web operator responder", () => {
     expect(Object.keys(bound.runtimeOptions?.mcpServers as object).sort()).toEqual(["computer-use", "mono-agent-shared-browser"]);
     expect(bound.runtimeOptions?.hostCapabilities).toMatchObject({ Browser: { available: true }, "computer-use": { available: true } });
     expect(bound.runtimeOptions?.toolEnvironment).toBeDefined();
+    // Both halves stay required through tool startup: a browser endpoint that later fails or offers only a helper stops the run.
+    expect(bound.runtimeOptions?.requiredMcpTools).toEqual({ "computer-use": [], "mono-agent-shared-browser": ["Browser"] });
     expect(both.verify.mock.calls.map(call => (call as unknown[])[1])).toEqual(["claim", "bind"]);
     await bound.cleanup?.();
     // Missing driver: the browser half is revoked and nothing binds.
@@ -189,5 +203,46 @@ describe("built-in desktop exposure on the web operator responder", () => {
     current = "admitted";
     await built.subagents.run({ systemPrompt: "Help.", prompt: "Look", definition: built.subagents.definitions[0], maxTurns: 2, depth: 1, abortSignal: new AbortController().signal, onEvent() {} });
     expect(Object.keys((runs.at(-1) as unknown as { mcpServers: Record<string, unknown> }).mcpServers)).toEqual(["computer-use"]);
+  });
+
+  it("keeps plain requests working when a desktop profile's driver is missing; only a child that would receive it refuses", async () => {
+    const missing = { ...config, tools: { ...config.tools, computerUse: { backend: "cua-driver" as const, command: join(dir, "absent") } } } as MonoAgentConfig;
+    const runs: RuntimeRunOptions[] = [];
+    const runtime = { run: vi.fn(async (_prompt: string, options: RuntimeRunOptions) => { runs.push(options); return { text: "ok" }; }) } as never;
+    const deps = { runtime, baseModel: missing.runtime.model };
+    let current: "admitted" | "withheld" | "configured" = "withheld";
+    const extension = createSubagentsRuntimeExtension(missing, deps, undefined, () => current);
+    const plain = { request: { conversationId: "web:t", userMessage: "Hello", abortSignal: new AbortController().signal }, runId: "r", context: {} as never };
+    // Building the request's options (every plain web turn) no longer throws.
+    const built = (await extension(plain)).runtimeOptions as unknown as { subagents: { definitions: Array<Record<string, unknown>>; run(request: unknown): Promise<unknown> } };
+    const definition = built.subagents.definitions[0]!;
+    expect(definition).toMatchObject({ mcpServers: {}, mcpServerNames: ["computer-use"] });
+    const child = (extra: Record<string, unknown> = {}) => built.subagents.run({ systemPrompt: "Help.", prompt: "Look", definition, maxTurns: 2, depth: 1,
+      abortSignal: new AbortController().signal, onEvent() {}, ...extra });
+    // A withheld parent's child never receives the built-in, so it runs as before.
+    await child();
+    expect((runs.at(-1) as unknown as { mcpServers: Record<string, unknown> }).mcpServers).toEqual({});
+    // A child that would receive it refuses visibly instead of running without it.
+    for (const exposure of ["admitted", "configured"] as const) {
+      current = exposure;
+      const count = runs.length;
+      await expect(child()).rejects.toThrow(/needs computer use, but the cua-driver executable was not found/u);
+      await expect(child({ instance: { id: "i-1", sessionId: "s-1", sessionsRoot: dir }, definition: { name: "desk", mcpServerNames: ["computer-use"] } }))
+        .rejects.toThrow(/needs computer use/u);
+      expect(runs).toHaveLength(count);
+    }
+    current = "withheld";
+    await child({ instance: { id: "i-1", sessionId: "s-1", sessionsRoot: dir }, definition: { name: "desk", mcpServerNames: ["computer-use"] } });
+    expect((runs.at(-1) as unknown as { mcpServers: Record<string, unknown> }).mcpServers).toEqual({});
+    // A truly unknown custom name is still a configuration error, at build and at an instance's start.
+    const unknownJson = join(dir, "unknown.json");
+    await writeFile(unknownJson, JSON.stringify({ runtime: { model: "openai:gpt-5.5" }, context: { identityPath: "IDENTITY.md" },
+      tools: { computerUse: { backend: "cua-driver", command: join(dir, "absent") } },
+      subagents: { enabled: true, definitions: [{ name: "odd", description: "Unknown server", prompt: "Help.", mcpServers: ["example-unknown"] }] } }));
+    const unknown = await loadMonoAgentConfig({ cwd: dir, jsonPath: unknownJson });
+    await expect(createSubagentsRuntimeExtension(unknown, deps, undefined, () => "withheld")(plain)).rejects.toThrow(/references MCP server "example-unknown"/u);
+    current = "admitted";
+    await expect(child({ instance: { id: "i-2", sessionId: "s-2", sessionsRoot: dir }, definition: { name: "odd", mcpServerNames: ["example-unknown"] } }))
+      .rejects.toThrow(/references MCP server "example-unknown"/u);
   });
 });

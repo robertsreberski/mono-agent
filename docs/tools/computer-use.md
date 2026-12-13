@@ -167,12 +167,16 @@ required, and selecting the option grants, installs or checks nothing.
   console before the turn starts. If the driver is missing, or doesn't start
   or offer any tools, the turn fails with a visible error before the model
   runs; it never continues without desktop control or switches to Chrome.
+  With **Use Chrome** also selected, the turn likewise fails if the Browser
+  tool isn't offered, so neither choice is dropped.
 - Other web turns, including messages from consoles or clients that can't
   select it, wake-ups, scheduled or background work, start no driver. The
   model only sees a short note that desktop control wasn't selected for that
   message.
 - A foreground subagent of a selected message gets `computer-use` only if its
   profile names it. Detached subagents and children of unselected turns don't.
+  If the driver is missing, only a subagent that would get it fails, with a
+  visible error; other turns are unaffected.
 - Terminal and peer operator clients, other channels, and custom MCP servers
   keep their configured behavior.
 

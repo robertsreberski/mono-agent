@@ -1,7 +1,7 @@
 import type { MonoAgentConfig } from "@mono-agent/config";
 import type { ConversationHarnessRuntimeOptionsExtension, ConversationHarnessRuntimeOptionsInput } from "@mono-agent/conversation";
 
-import { computerExposure, type ComputerExposure } from "../channels/browser-intent.js";
+import { computerDispatchPending, computerExposure, type ComputerExposure } from "../channels/browser-intent.js";
 import { COMPUTER_USE_SERVER_NAME, computerUseServerSpec } from "../host/computer-use.js";
 
 /**
@@ -27,8 +27,9 @@ export function createComputerUseRuntimeExtension(options: {
       const spec = computerUseServerSpec(options.config, options.onWarning, options.env);
       return spec === undefined ? {} : { runtimeOptions: { mcpServers: { [COMPUTER_USE_SERVER_NAME]: spec } } };
     }
-    // Admission adds the server separately, once its dispatch is bound.
-    if (exposure === "admitted") return {};
+    // Admission adds the server separately, once its dispatch is bound; a
+    // selected message still binding gets no interim "not selected" fact.
+    if (exposure === "admitted" || computerDispatchPending(request.metadata)) return {};
     const web = request.metadata?.web as Record<string, unknown> | undefined;
     const ownerTurn = request.metadata?.source === "web" && web?.trigger === undefined && typeof web?.userMessageId === "string";
     return ownerTurn ? { runtimeOptions: { hostCapabilities: { [COMPUTER_USE_SERVER_NAME]: { available: false, reason: "not_selected_for_this_message" } } } } : {};
@@ -46,7 +47,7 @@ export function createComputerUseDispatchBinding(options: {
     if (spec === undefined) throw new Error("Desktop control is not configured or its driver was not found.");
     return { runtimeOptions: {
       mcpServers: { [COMPUTER_USE_SERVER_NAME]: spec },
-      requiredMcpServers: [COMPUTER_USE_SERVER_NAME],
+      requiredMcpTools: { [COMPUTER_USE_SERVER_NAME]: [] },
       hostCapabilities: { [COMPUTER_USE_SERVER_NAME]: { available: true } },
     } };
   };

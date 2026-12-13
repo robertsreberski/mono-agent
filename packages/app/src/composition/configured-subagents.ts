@@ -192,6 +192,12 @@ export function buildSubagentsOptions(
   // resolve the named subset here rather than silently handing every child an
   // empty map. Only the servers a profile names are exposed.
   const availableMcpServers = (toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>;
+  // Per-request (web) exposure: a configured built-in whose driver is missing
+  // right now is not an unknown name. It must not fail every request of the
+  // parent; only a child that would actually receive it refuses, at its start.
+  const deferredBuiltin = (available: Record<string, unknown>) => parentComputerExposure !== undefined
+    && config.tools.computerUse !== undefined && !Object.hasOwn(available, COMPUTER_USE_SERVER_NAME);
+  const withoutName = (names: readonly string[] | undefined) => names?.filter((name) => name !== COMPUTER_USE_SERVER_NAME);
   const definitions = (subagents.definitions ?? []).map((definition) => ({
     name: definition.name,
     description: definition.description,
@@ -200,7 +206,11 @@ export function buildSubagentsOptions(
     ...(definition.effort === undefined ? {} : { effort: definition.effort }),
     allowedTools: definition.allowedTools?.length ? definition.allowedTools : [...DEFAULT_SUBAGENT_TOOLS],
     disallowedTools: [...new Set([...(definition.disallowedTools ?? []), ...SUBAGENT_HARD_DENY])],
-    mcpServers: selectMcpServers(availableMcpServers, definition.mcpServers, definition.name),
+    ...(deferredBuiltin(availableMcpServers) && definition.mcpServers?.includes(COMPUTER_USE_SERVER_NAME) === true ? {
+      mcpServers: selectMcpServers(availableMcpServers, withoutName(definition.mcpServers), definition.name),
+      // Retained as named, so the child (and a persistent instance) can refuse visibly.
+      mcpServerNames: [...definition.mcpServers],
+    } : { mcpServers: selectMcpServers(availableMcpServers, definition.mcpServers, definition.name) }),
     ...(definition.maxTurns === undefined ? {} : { maxTurns: definition.maxTurns }),
     ...(definition.timeoutMs === undefined ? {} : { timeoutMs: definition.timeoutMs }),
   }));
@@ -287,6 +297,19 @@ export function buildSubagentsOptions(
     const childComputer = exposure === undefined || exposure === "configured" || (exposure === "admitted" && request.detached !== true);
     const withoutBuiltin = (servers: Record<string, unknown>) => childComputer || config.tools.computerUse === undefined
       ? servers : Object.fromEntries(Object.entries(servers).filter(([name]) => name !== COMPUTER_USE_SERVER_NAME));
+    let childServers = request.definition.mcpServers ?? {};
+    if (request.instance) {
+      const current = (toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>;
+      const names = request.definition.mcpServerNames ?? [];
+      const skipBuiltin = config.tools.computerUse !== undefined && (!childComputer || deferredBuiltin(current));
+      childServers = selectMcpServers(current, skipBuiltin ? withoutName(names) : names, request.definition.name);
+    }
+    // A child that would receive the built-in desktop server, but whose driver
+    // is missing now, refuses visibly instead of running without it.
+    if (childComputer && config.tools.computerUse !== undefined && request.definition.mcpServerNames?.includes(COMPUTER_USE_SERVER_NAME) === true
+      && !Object.hasOwn(childServers, COMPUTER_USE_SERVER_NAME)) {
+      throw new Error(`Subagent "${request.definition.name}" needs computer use, but the cua-driver executable was not found. Install it separately or set tools.computerUse.command.`);
+    }
     const recovery = request.instance && request.turnToken && runtime.recoverSession
       ? { runId: request.turnToken, revision: 0 } : undefined;
     // Mirrors the harness's main-conversation gate: an unsupported route must
@@ -351,9 +374,7 @@ export function buildSubagentsOptions(
       // Only the servers this profile named. A profile that names none gets an
       // empty map, keeping the app-owned AskUser and channel-send tools
       // structurally out of reach rather than merely denied by name.
-      mcpServers: withoutBuiltin(request.instance
-        ? selectMcpServers((toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>, request.definition.mcpServerNames ?? [], request.definition.name)
-        : request.definition.mcpServers ?? {}),
+      mcpServers: withoutBuiltin(childServers),
       abortSignal: request.abortSignal,
       ...(request.ownedForegroundProcesses ? { ownedForegroundProcesses: request.ownedForegroundProcesses } : {}),
       onEvent: request.onEvent,

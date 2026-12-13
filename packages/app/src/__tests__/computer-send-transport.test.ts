@@ -158,3 +158,64 @@ it("exposes the built-in desktop tools only to the selected web message, on one 
   expect(seen.at(-1)?.tools).toEqual(["mcp__computer-use__call", "mcp__computer-use__describe"]);
   expect(seen.at(-1)?.fact).toBeUndefined();
 }, 120_000);
+
+it("stops a combined Chrome and Use Computer message before inference when the Browser tool is not offered at startup, and releases both grants", async () => {
+  const root = await realpath(trustedTestScratch("computer-combined-"));
+  cleanup.push(() => rm(root, { force: true, recursive: true }));
+  const workspace = join(root, "workspace");
+  await mkdir(workspace);
+  const identityPath = join(root, "IDENTITY.md");
+  await writeFile(identityPath, "You are a fictional testing agent.");
+  const driver = await fakeDriver(root);
+  const browserCommand = join(root, "agent-browser");
+  await writeFile(browserCommand, "#!/bin/sh\ntest \"$1\" = --version && echo 'agent-browser 0.33.1'\n", { mode: 0o700 });
+  const model = "claude-haiku-5-5";
+  // The run's own policy no longer offers Browser, though the bind-time check
+  // passed: this stands in for a browser endpoint that later offers only helpers.
+  const config = resolveJsonMonoAgentConfig({ cwd: root, json: {
+    runtime: { model: `anthropic:${model}`, workspace, session: { mode: "continuous", rollover: "none" } },
+    context: { identityPath },
+    tools: { allowedTools: ["*"], disallowedTools: ["mcp__mono-agent-shared-browser__Browser"], computerUse: { backend: "cua-driver", command: driver.command } },
+  } });
+  const faux = fauxProvider({ provider: "anthropic", models: [{ id: model }] });
+  const models = createModels(); models.setProvider(faux.provider);
+  let inferred = 0;
+  faux.setResponses([() => { inferred += 1; return fauxAssistantMessage([fauxText("Should not run.")]); }]);
+  const runtime = createMonoRuntime({ workspace });
+  cleanup.push(() => runtime.disposeAllSessions!());
+  const sourceId = "example";
+  const revoked: string[] = [];
+  const connection = (client: string, id: string) => ({ status: "connected" as const, endpoint: `ws://127.0.0.1:4100/internal/v1/browser/${id.repeat(43)}/cdp`,
+    group: { title: "mono · Example" }, describe: async () => ({ tabs: [] }), handoff: async () => "done", revoke: async () => { revoked.push(client); } });
+  const browserExtension = createSharedBrowserRuntimeExtension({ sourceId, workspace, browserCommand,
+    policy: { allowedTools: ["*"], disallowedTools: [] },
+    createClient: (async ({ client }: { client?: string }) => client === "tool" ? connection("tool", "B") : connection("commands", "A")) as never,
+    computer: createComputerUseDispatchBinding({ config }) });
+  const responder = await createConfiguredAgentResponderForApp({ config, cwd: root, runtime, runtimeOptions: { piResolvedModels: models } },
+    { browserExtension, computerUseExtension: createComputerUseRuntimeExtension({ config }) });
+  cleanup.push(() => (responder as typeof responder & { dispose(): Promise<void> }).dispose());
+  const phases: string[] = [];
+  const operator = await startTuiAdapter({ host: "127.0.0.1", port: 0, responder, info: { label: "Example Agent", model: config.runtime.model.reference },
+    browserIntent: browserTurnOperator(sourceId, async (_scope, phase) => { phases.push(phase); }, { configured: true }),
+  });
+  cleanup.push(() => operator.stop());
+  const info = await (await fetch(operator.infoUrl)).json() as { capabilities: { browserIntent: { instance: string } } };
+  const { instance } = info.capabilities.browserIntent;
+  const web = { threadId: "thread-combined", turnId: "turn-combined", userMessageId: "message-combined", ownerText: "Compare the page with my notes.",
+    sharedBrowser: { schema: 2, mode: "shared" }, computerUse: { schema: 1 } };
+  const response = await fetch(`${operator.baseUrl}/v1/browser/turns`, {
+    method: "POST", headers: { "content-type": "application/json", "X-Mono-Browser-Instance": instance },
+    body: JSON.stringify({ client: "web", conversationId: `web:${web.threadId}`, text: web.ownerText, metadata: { web },
+      browserIntent: { version: 2, sourceId, instance, mode: "shared", computer: true, dispatchId: "D".repeat(43) } }),
+  });
+  const body = await response.text();
+  expect(body).toContain("Required MCP server unavailable: mono-agent-shared-browser");
+  expect(body).not.toContain("Should not run.");
+  expect(inferred).toBe(0);
+  // Both halves were granted and bound, the desktop driver did start, and nothing was dropped silently.
+  expect(phases).toEqual(["claim", "bind"]);
+  expect((await readFile(driver.log, "utf8")).trim().split("\n")).toEqual(["start"]);
+  const deadline = Date.now() + 10_000;
+  while (revoked.length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+  expect(revoked.sort()).toEqual(["commands", "tool"]);
+}, 60_000);

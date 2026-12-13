@@ -122,8 +122,16 @@ export function createSharedBrowserRuntimeExtension(options: {
       Object.assign(runtimeOptions, part.runtimeOptions, {
         mcpServers: { ...record(runtimeOptions.mcpServers), ...record(part.runtimeOptions?.mcpServers) },
         hostCapabilities: { ...record(runtimeOptions.hostCapabilities), ...record(part.runtimeOptions?.hostCapabilities) },
+        requiredMcpTools: { ...record(runtimeOptions.requiredMcpTools), ...record(part.runtimeOptions?.requiredMcpTools) },
       });
     }
+    // Chosen together, neither half may be dropped later: the run must also
+    // offer the selected Browser tool itself, not just a helper, or it stops
+    // before inference. Chrome alone keeps its existing behavior.
+    if (scope.mode !== undefined && scope.computer) {
+      runtimeOptions.requiredMcpTools = { ...record(runtimeOptions.requiredMcpTools), [SHARED_BROWSER_MCP_SERVER_NAME]: ["Browser"] };
+    }
+    if (Object.keys(record(runtimeOptions.requiredMcpTools)).length === 0) delete runtimeOptions.requiredMcpTools;
     return { runtimeOptions, cleanup: async () => { await Promise.all(parts.map(async part => part.cleanup?.())); } };
   };
 
