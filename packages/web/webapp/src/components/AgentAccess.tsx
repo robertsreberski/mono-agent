@@ -51,7 +51,7 @@ function AgentEntryMenu({ browser, computer }: { browser?: Toggle | undefined; c
         <Icon name="desktop" size={16} />This computer
         <Menu.CheckboxItemIndicator className="menu-check"><Icon name="check" size={16} /></Menu.CheckboxItemIndicator>
       </Menu.CheckboxItem>}
-      <p className="attachment-menu-reason" id={note}>Only if needed and available. Never your Chrome or its logins. You’ll see it and can stop it.</p>
+      <p className="attachment-menu-reason" id={note}>For new messages, the agent can start checked tools if needed and available.</p>
     </div>}
   </>;
 }

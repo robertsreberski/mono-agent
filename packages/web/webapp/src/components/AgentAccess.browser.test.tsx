@@ -84,7 +84,7 @@ describe.each([
     const computerItem = screen.getByRole("menuitemcheckbox", { name: "This computer" });
     expect(browserItem).toHaveAttribute("aria-checked", "true");
     expect(computerItem).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByRole("group", { name: "What the agent may start when it needs it" })).toHaveTextContent("Only if needed and available. Never your Chrome or its logins.");
+    expect(screen.getByRole("group", { name: "What the agent may start when it needs it" })).toHaveTextContent("For new messages, the agent can start checked tools if needed and available.");
     await capture(`agent-entry-menu-${label}`);
     await userEvent.click(computerItem);
     await waitFor(() => expect((latest.computerChoice as { state: string }).state).toBe("off"));

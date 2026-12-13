@@ -1537,9 +1537,10 @@ wakes, cron, webhooks and continuations never carry it.
 
 The console sends the eligible bits to the operator with a fresh one-use
 `entryId`, outside metadata (`metadata.web.agentEntry` is only a hint).
-Nothing starts until the agent first uses the capability. Then the agent's
-host asks the owner ingress (`POST /internal/v2/browser/entry`) to `claim`
-once, `activate` (the console projects **starting**), `bind` after
+At turn admission the agent's host asks the owner ingress
+(`POST /internal/v2/browser/entry`) to `claim` once. No browser or desktop
+process starts until the agent first uses the capability. The remaining
+steps are `activate` (the console projects **starting**), `bind` after
 preparation (projects **active**) and `use` before every action, the first
 included. A refused, stopped, lost or timed-out (15 s to start) capability is
 final for the turn, and the host reports `abandon` (best effort) when its

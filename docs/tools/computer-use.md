@@ -210,10 +210,11 @@ start in a response that doesn't use them.
 - Once something started, later messages in that chat queue as new messages
   instead of steering the response, also after Stop.
 - To keep the agent from starting it in a chat, clear
-  **+ → Agent access → This computer**. That explicit Off applies to new
-  messages and to a running response that hasn't started it yet; each queued
-  message keeps the choice it was sent with. Selecting **Use Computer**
-  yourself always wins.
+  **+ → Agent access → This computer**. This applies to new messages in
+  this window. Sending a follow-up with it off also prevents a running
+  response from starting desktop control if it hasn’t started yet. Use
+  **Stop** to end active access. Each queued message keeps the choice it
+  was sent with. Selecting **Use Computer** yourself always wins.
 - Voice recordings, wake-ups, scheduled and background work, subagents,
   messages from older consoles or clients, and terminal or other channels
   never start it this way. Without either choice, the model only sees a short
