@@ -4,6 +4,7 @@ import { WaitingTriggerInputs } from "../setup/settings-trigger-inputs.js";
 import { loadedListener, loadedTelegramPollWatchdog, startChannel, type ChannelsControllerPort } from "../host/app-controller-channels.js";
 import { createOpenAIApiChannelDriver, createWebhookChannelDriver } from "../channels/channels.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
+import { nativeBrowserTarget, npmBrowserLayout } from "./npm-agent-browser-fixture.js";
 import { probes } from "./settings-probe-recorder.js";
 import * as net from "node:net";
 import dns from "node:dns";
@@ -699,6 +700,101 @@ it("attests browser commands without running them, fences command drift, and req
   await f.save(await f.edit([render]));
   expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "ready", effects: [{ code: "browser-rendering-disabled" }] });
   await expect(lstat(sentinel)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+async function npmBrowserSettings() {
+  const root = trustedTestScratch("settings-npm-browser-"); roots.push(root);
+  const sentinel = join(root, "browser-started");
+  const started = `printf ran >> '${sentinel}'`;
+  const layout = await npmBrowserLayout(root, `${started}\nexit 99`);
+  const earlier = join(root, "earlier"), fallback = join(root, "fallback");
+  await mkdir(earlier, { mode: 0o755 });
+  await mkdir(fallback, { mode: 0o755 });
+  await writeFile(join(fallback, "agent-browser"), `#!/bin/sh\n${started}\n`, { mode: 0o755 });
+  const f = await fixture({ tools: { web: { fetch: { provider: "local" } } } }, { live: { PATH: [earlier, layout.bin, fallback].join(delimiter) } });
+  return { f, root, sentinel, layout, earlier, render: { kind: "set", field: "tools.web.fetch.render", value: "auto" } as const,
+    pin: (value: string) => ({ kind: "set", field: "tools.web.fetch.browserCommand", value }) as const };
+}
+
+it.skipIf(nativeBrowserTarget() === undefined)("accepts a proven global npm agent-browser for rendering, unpinned or pinned, without running it", async () => {
+  const { f, sentinel, layout, render, pin } = await npmBrowserSettings();
+  const plan = await f.edit([render]);
+  expect(plan).toMatchObject({ kind: "ready", effects: [{ code: "browser-rendering" }], restartUnavailable: "browser-binding-changed" });
+  await f.save(plan);
+  expect(await f.edit([pin(layout.native)])).toMatchObject({ kind: "ready" });
+  // The nested platform copy is not the package executable npm links.
+  expect(await f.edit([pin(layout.platformCopy)])).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
+  await f.save(await f.edit([pin(layout.entry)]));
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).tools.web.fetch).toMatchObject({ render: "auto", browserCommand: layout.entry });
+  await expect(lstat(sentinel)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.skipIf(nativeBrowserTarget() === undefined)("fences npm browser drift and refuses an unsafe, dangling or non-executable first entry before a later executable", async () => {
+  const { f, root, sentinel, layout, earlier, render } = await npmBrowserSettings();
+  const blocked = { kind: "blocked", issues: [{ code: "unsafe-path" }] };
+  const shadow = join(earlier, "agent-browser");
+  let plan = await f.edit([render]);
+  expect(plan).toMatchObject({ kind: "ready" });
+  await writeFile(shadow, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  await unlink(shadow);
+  plan = await f.edit([render]);
+  await link(layout.native, join(root, "extra"));
+  await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  expect(await f.edit([render])).toMatchObject(blocked);
+  await unlink(join(root, "extra"));
+  plan = await f.edit([render]);
+  // An independent copy leaves a valid single-link executable, but not the
+  // binding this preview attested.
+  await unlink(layout.platformCopy);
+  await writeFile(layout.platformCopy, await readFile(layout.native), { mode: 0o755 });
+  await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  expect(await f.edit([render])).toMatchObject({ kind: "ready" });
+  await symlink(join(root, "missing-browser"), shadow);
+  expect(await f.edit([render])).toMatchObject(blocked);
+  await unlink(shadow);
+  await writeFile(shadow, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+  expect(await f.edit([render])).toMatchObject(blocked);
+  await expect(lstat(sentinel)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("selects the browser command's first present PATH entry, never a later executable", async () => {
+  const root = trustedTestScratch("settings-browser-path-"); roots.push(root);
+  const earlier = join(root, "earlier"), later = join(root, "later"), shadow = join(earlier, "agent-browser");
+  await mkdir(earlier, { mode: 0o755 });
+  await mkdir(later, { mode: 0o755 });
+  await writeFile(join(later, "agent-browser"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const f = await fixture({ tools: { web: { fetch: { provider: "local" } } } }, { live: { PATH: [earlier, later].join(delimiter) } });
+  const render = { kind: "set", field: "tools.web.fetch.render", value: "auto" } as const;
+  expect(await f.edit([render])).toMatchObject({ kind: "ready" });
+  await symlink(join(root, "missing-browser"), shadow);
+  expect(await f.edit([render])).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
+  await unlink(shadow);
+  await writeFile(shadow, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+  expect(await f.edit([render])).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
+  await rm(shadow);
+  await mkdir(shadow, { mode: 0o755 });
+  expect(await f.edit([render])).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
+});
+
+it("refuses browser command parent segments and a service PATH over 128 entries, as runtime selection does", async () => {
+  const root = trustedTestScratch("settings-browser-spelling-"); roots.push(root);
+  const bin = join(root, "bin");
+  await mkdir(join(root, "sub", "child"), { recursive: true, mode: 0o755 });
+  await symlink(join(root, "sub", "child"), join(root, "alias"));
+  await mkdir(bin, { mode: 0o755 });
+  await writeFile(join(root, "agent-browser"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await writeFile(join(bin, "agent-browser"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const render = { kind: "set", field: "tools.web.fetch.render", value: "auto" } as const;
+  const blocked = { kind: "blocked", issues: [{ code: "unsafe-path" }] };
+  const review = async (PATH: string, edits: readonly SettingsV2Edit[]) =>
+    (await fixture({ tools: { web: { fetch: { provider: "local" } } } }, { live: { PATH } })).edit(edits);
+  const pin = (value: string) => ({ kind: "set", field: "tools.web.fetch.browserCommand", value }) as const;
+  expect(await review(bin, [render, pin(`${root}/alias/../agent-browser`)])).toMatchObject(blocked);
+  expect(await review(`${root}/alias/..`, [render])).toMatchObject(blocked);
+  expect(await review(Array(129).fill(bin).join(delimiter), [render])).toMatchObject(blocked);
+  expect(await review(Array(128).fill(bin).join(delimiter), [render])).toMatchObject({ kind: "ready" });
+  expect(await review(Array(129).fill(bin).join(delimiter), [render, pin(join(root, "agent-browser"))])).toMatchObject({ kind: "ready" });
 });
 
 it("reports Win32 browser limitations without hiding or refusing unrelated web edits", async () => {

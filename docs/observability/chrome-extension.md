@@ -99,6 +99,26 @@ elements do not require the CLI.
   version check accepts stable 0.x releases from 0.33.1; the setup below is
   pinned to 0.33.1. A version match alone does not test newer releases.
 
+The check, the `Browser` tool and Settings review of
+`tools.web.fetch.browserCommand` select the command the same way. Without
+that setting they use the first `agent-browser` entry present on the agent
+service's `PATH`. An absolute path selects only that file; a bare name selects
+only the first `PATH` entry present for that name. A dangling, non-executable,
+unsafe or changed selection fails, even if another copy appears later on
+`PATH`. WebFetch rendering and `doctor` start the command by name and do not
+use this selection check.
+
+A global npm install can pass without configuration when its `bin` directory
+is on the service `PATH`. npm's `agent-browser` link there points to the
+package executable, `agent-browser/bin/agent-browser-<target>`, where
+`<target>` names this computer's platform, C library and architecture (for
+example `darwin-arm64` or `linux-musl-x64`). That file may have exactly one
+other hard link: `bin/agent-browser` in the matching `@agent-browser/cli-*`
+package nested in the same install. Every directory on both paths must be
+writable only by you or `root`, and no symbolic link may lead to the nested
+copy. Any other hard link, or another install layout with hard links, fails
+the check.
+
 For macOS or Linux (arm64 or x64), run this optional command in a POSIX shell
 as the agent account, from a trusted directory outside the workspace, with
 Node 24 or newer and npm. It uses a new private folder, skips package scripts

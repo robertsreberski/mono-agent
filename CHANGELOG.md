@@ -7,6 +7,14 @@
   drop it too, so the composer is one row shorter when no status is showing.
   Sending, steering and the `/` and `$` menus work as before.
 
+- Let **Check agent**, the `Browser` tool and Settings review of
+  `tools.web.fetch.browserCommand` accept a global npm install of
+  `agent-browser` on the service `PATH` without configuration. Its package
+  executable may have one proven second hard link, the nested platform
+  package copy; other hard links still fail. A configured path or name
+  selects only that command, and a dangling, non-executable or unsafe first
+  `PATH` entry now fails instead of using a later copy.
+
 - Let `Agent` and `AgentManage` subagents see their real budget. The child's
   turn envelope now shows, as of its start, the turn deadline and time left,
   whether the turn timeout or the job's runtime set it, `maxTurns`, the

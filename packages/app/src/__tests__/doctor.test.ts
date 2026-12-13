@@ -21,6 +21,7 @@ import * as webControl from "../host/web-request-coordinator.js";
 import { launchdLogsSectionFromInspection } from "../doctor/launchd-logs.js";
 import type { LaunchdLogInspection } from "../service/launchd/launchd-logs.js";
 import { appPackageVersion } from "../host/package-version.js";
+import { nativeBrowserTarget, npmBrowserLayout } from "./npm-agent-browser-fixture.js";
 import {
   PROCESS_JOB_QUARANTINE_DIRECTORY,
   recordProcessJobHealthIncident,
@@ -4208,6 +4209,16 @@ describe("validateMonoAgentFolder — web tools", () => {
       ["--version"],
       expect.objectContaining({ cwd: dir }),
     );
+  });
+
+  it.skipIf(nativeBrowserTarget() === undefined)("reads a global npm agent-browser from the service PATH without configuration", async () => {
+    const layout = await npmBrowserLayout(dir);
+    const configPath = await writeWebToolsConfig({ fetch: { render: "auto" } });
+    const report = await validateMonoAgentFolder({
+      env: { PATH: `${layout.bin}:/usr/bin:/bin` }, cwd: dir, configPath, liveness: true,
+      codexWebSearchProbe: vi.fn().mockResolvedValue({ ok: true, reason: "", model: "gpt-5.6-luna" }),
+    });
+    expect(sectionById(report, "web-tools").details).toContain("agent-browser v0.45.0 is ready.");
   });
 });
 

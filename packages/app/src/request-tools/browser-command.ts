@@ -1,5 +1,6 @@
-import { stat } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { delimiter, isAbsolute, resolve } from "node:path";
+import { npmBrowserSecondLink } from "../setup/browser-executable-layout.js";
 import { settingsPathTrust } from "../setup/settings-path-trust.js";
 import type { BrowserCliOptions } from "./browser-cli.js";
 
@@ -15,11 +16,13 @@ async function lookup(options: BrowserCliOptions, signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (!isAbsolute(dir) || dir.split("/").includes("..") || command.split("/").includes("..")) throw new Error();
     const path = resolve(dir, command);
-    try { await stat(path); } catch (error) {
+    // Any entry, even a dangling link, is this lookup's first match. Only an
+    // absent name continues to the next service PATH directory.
+    try { await lstat(path); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
     }
-    const proof = await trust.attest(path, "executable");
+    const proof = await trust.attestLinkedExecutable(path, (canonical) => npmBrowserSecondLink(canonical));
     return { path, evidence: proof.evidence };
   }
   return undefined;

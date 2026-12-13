@@ -1,8 +1,9 @@
 import { dirname, join } from "node:path";
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { link, mkdir, writeFile, rm } from "node:fs/promises";
 import { afterEach, beforeEach } from "vitest";
 import { failClosedSandboxPolicy, protectSandboxRoots } from "@mono-agent/turn/host/sandbox";
 import { accepted, browserRequest, scope } from "./browser-dispatch-fixture.js";
+import { nativeBrowserTarget, npmBrowserLayout } from "./npm-agent-browser-fixture.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { browserTurnOperator } from "../channels/browser-intent.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -294,6 +295,25 @@ describe("shared Chrome turn wiring", () => {
         expect(mismatch.structuredContent).toMatchObject({ ok: false, error: { code: "browser_mode_mismatch" } });
       });
     } finally { await bound.cleanup?.(); }
+  });
+
+  it.skipIf(nativeBrowserTarget() === undefined)("binds shared and isolated turns to a global npm install by default, never past an unaccounted link", async () => {
+    const layout = await npmBrowserLayout(workspace);
+    const { createClient } = grants();
+    const extension = createSharedBrowserRuntimeExtension({ sourceId: scope.sourceId, policy: allowAll, workspace, createClient,
+      browserCli: { hostEnv: { PATH: layout.bin } } });
+    for (const mode of ["shared", "isolated"] as const) {
+      const input = browserRequest(mode);
+      const bound = await accepted(input, () => extension(input), mode);
+      await bound.cleanup?.();
+    }
+    expect(createClient).toHaveBeenCalledTimes(2);
+    await link(layout.native, join(workspace, "extra"));
+    for (const mode of ["shared", "isolated"] as const) {
+      const input = browserRequest(mode);
+      await expect(accepted(input, () => extension(input), mode)).rejects.toMatchObject({ code: "browser_binding_failed" });
+    }
+    expect(createClient).toHaveBeenCalledTimes(2);
   });
 
   it("combines tool environments from several request extensions", async () => {

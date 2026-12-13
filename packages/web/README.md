@@ -2579,10 +2579,13 @@ bar does not appear in headless Chromium. The worker's unit tests (a
 To test **Send** itself, build the app and web packages with the standalone
 webapp dependencies installed. Use a trusted `agent-browser` 0.33.1 on `PATH`
 (or `AGENT_BROWSER_BIN`) and Playwright's full Chromium (or set
-`CHROME_EXTENSION_E2E_CHROMIUM` to its executable):
+`CHROME_EXTENSION_E2E_CHROMIUM` to its executable). Run the following smoke
+tests from the repository root. Start Vitest directly because `pnpm exec`
+can prepend a relative directory to `PATH`, which the browser command
+check refuses:
 
 ```bash
-BROWSER_SEND_SMOKE=1 pnpm --dir packages/app exec vitest run src/__tests__/browser-send-smoke.test.ts
+(cd packages/app && BROWSER_SEND_SMOKE=1 node ../../node_modules/vitest/vitest.mjs run src/__tests__/browser-send-smoke.test.ts)
 ```
 
 This loads the built panel in an extension tab in a disposable profile. It
@@ -2603,7 +2606,7 @@ and refusal once Chrome leaves:
 
 ```bash
 pnpm run build
-BROWSER_RELAY_SMOKE=1 pnpm --dir packages/app exec vitest run src/__tests__/shared-browser-smoke.test.ts
+(cd packages/app && BROWSER_RELAY_SMOKE=1 node ../../node_modules/vitest/vitest.mjs run src/__tests__/shared-browser-smoke.test.ts)
 ```
 
 Add `BROWSER_RELAY_SMOKE_EXTENSION=built` to run the same smoke against the

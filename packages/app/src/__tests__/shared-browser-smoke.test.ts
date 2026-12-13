@@ -30,8 +30,8 @@ import { createSharedBrowserRuntimeExtension, SHARED_BROWSER_MCP_SERVER_NAME } f
  * build (packages/web/extension/dist) loaded unpacked into the same headless
  * Chromium, pointed at this console through its own storage.
  *
- *   BROWSER_RELAY_SMOKE=1 pnpm --dir packages/app exec vitest run src/__tests__/shared-browser-smoke.test.ts
- *   BROWSER_RELAY_SMOKE=1 BROWSER_RELAY_SMOKE_EXTENSION=built pnpm --dir packages/app exec vitest run src/__tests__/shared-browser-smoke.test.ts
+ *   (cd packages/app && BROWSER_RELAY_SMOKE=1 node ../../node_modules/vitest/vitest.mjs run src/__tests__/shared-browser-smoke.test.ts)
+ *   (cd packages/app && BROWSER_RELAY_SMOKE=1 BROWSER_RELAY_SMOKE_EXTENSION=built node ../../node_modules/vitest/vitest.mjs run src/__tests__/shared-browser-smoke.test.ts)
  *
  * Needs a fresh `pnpm run build`, `agent-browser` on PATH (or AGENT_BROWSER_BIN)
  * and a Chromium (BROWSER_RELAY_SMOKE_CHROME, or Playwright's).
