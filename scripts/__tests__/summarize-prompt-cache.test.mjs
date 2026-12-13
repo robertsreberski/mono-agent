@@ -1,7 +1,8 @@
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
-import { resolve, join } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, dirname, resolve, join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createJsonlRunRecorder } from "@mono-agent/observability";
 import { installPromptCacheDiagnostics } from "../../packages/turn/src/execution/pi/prompt-cache-diagnostics.js";
 import { summarizePromptCache, formatPromptCache } from "../summarize-prompt-cache.mjs";
@@ -9,7 +10,9 @@ import { summarizePromptCache, formatPromptCache } from "../summarize-prompt-cac
 const artifactsDir = resolve("scripts/__tests__/fixtures/prompt-cache");
 const temporary = [];
 afterEach(async () => { await Promise.all(temporary.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
-async function temp() { const dir = await mkdtemp(resolve(".prompt-cache-test-")); temporary.push(dir); return dir; }
+// Scratch lives under the OS temp parent: an untracked directory in the checkout
+// would make concurrent clean-source checks observe a dirty tree.
+async function temp() { const dir = await mkdtemp(join(tmpdir(), ".prompt-cache-test-")); temporary.push(dir); return dir; }
 
 describe("artifact prompt cache summary", () => {
   it("weights tokens, replaces snapshots, and compares requests and conversation runs", async () => {
@@ -218,5 +221,17 @@ describe("consecutiveFirstRequests", () => {
       ["changed", "requested=short;observed=5m"], ["stable", "requested=long;observed=1h"],
     ]);
     expect(analysis.pairs.at(-1).previousRunId).toBeNull();
+  });
+});
+
+describe("scratch isolation", () => {
+  it("creates scratch under the temp parent, not the working directory", async () => {
+    const parent = await mkdtemp(join(tmpdir(), "prompt-cache-parent-"));
+    vi.stubEnv("TMPDIR", parent); vi.stubEnv("TMP", parent); vi.stubEnv("TEMP", parent);
+    try {
+      const dir = await temp();
+      expect(dirname(dir)).toBe(parent);
+      expect(basename(dir)).toMatch(/^\.prompt-cache-test-/u);
+    } finally { vi.unstubAllEnvs(); await rm(parent, { recursive: true, force: true }); }
   });
 });
