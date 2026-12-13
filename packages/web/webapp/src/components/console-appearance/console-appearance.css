@@ -11,9 +11,9 @@
 .appearance-swatches label:has(:checked) { border-color: var(--accent); background: var(--surface-subtle); }
 .appearance-swatches input { margin: 0; accent-color: var(--accent); }
 .appearance-swatch { display: inline-block; flex: none; width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--text-soft); }
-.settings-group.appearance-icon { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 16px; row-gap: 12px; }
+.appearance-preview { display: flex; align-items: center; gap: 10px; }
 .appearance-preview img { display: block; border-radius: 20%; }
 .appearance-icon input { width: 5rem; }
-.appearance-reinstall { grid-column: 1 / -1; margin: 0; }
+.appearance-reinstall { margin: 0; }
 .appearance-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .appearance-status { color: var(--text-soft); min-height: 1.25em; font-size: .85rem; }

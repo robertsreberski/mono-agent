@@ -5,6 +5,10 @@
 - Keep the web Providers list within phone screens by showing usage
   percentages with at most one decimal place.
 
+- Fix uneven field widths in web Settings on wider phones. Give theme
+  choices full-height touch targets, line up the icon preview with its
+  monogram, and keep restart actions clear of status text on narrow screens.
+
 - Add `mono-agent-browser` to new agents as an on-demand skill, not a
   selected prompt or permission. For existing managed skills, review
   `mono-agent install-skill --project --check` before using `--update`.

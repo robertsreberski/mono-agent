@@ -20,6 +20,13 @@ const prepareCapabilityScreenshots: BrowserCommand<[unscaled?: boolean]> = async
   if (unscaled || process.env.VITE_CAPABILITY_SHOTS || process.env.VITE_AGENT_SETTINGS_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
 };
 
+// The Settings geometry fixture uses the unlettered Evergreen icon, without a console server.
+const mockEvergreenPreview: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  await context.page.route("**/console-icon-preview.png?theme=evergreen&monogram=", route =>
+    route.fulfill({ path: join(process.cwd(), "public/icon-192.png") }), { times: 1 });
+};
+
 // Host update screenshots: a runner tall enough for whole-page captures at 1 CSS px per pixel.
 const prepareHostUpdateScreenshots: BrowserCommand<[]> = async (context) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
@@ -360,7 +367,7 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkServiceWorkerHandoff, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });
