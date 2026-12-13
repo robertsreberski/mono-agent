@@ -40,6 +40,9 @@ const observe = async () => {
   } catch { return "unknown"; }
 };
 appendFileSync(log, "start:" + await observe() + "\\n");
+const exit = () => { try { appendFileSync(log, "exit\\n"); } catch {} process.exit(0); };
+process.once("SIGTERM", exit);
+process.stdin.once("end", exit);
 const { McpServer } = await import(${JSON.stringify(sdk("server/mcp.js"))});
 const { StdioServerTransport } = await import(${JSON.stringify(sdk("server/stdio.js"))});
 const server = new McpServer({ name: "fictional-driver", version: "1.0.0" });
@@ -176,20 +179,21 @@ it("starts desktop control only when the agent uses it in a neutral owner messag
   const after = await settled(2);
   expect(after).toContain("Stopped as asked.");
   // The driver started only after the console showed "starting", and acted only once "active".
-  expect(await driverLog()).toEqual(["start:starting", "call:screenshot:active"]);
+  expect((await driverLog()).filter(line => line !== "exit")).toEqual(["start:starting", "call:screenshot:active"]);
   expect(results[0]?.text).toContain("- screenshot: Capture the fictional screen.");
   expect(results[1]?.text).toContain("A fictional notes window is open.");
   expect(stopped).toMatchObject({ stopped: true });
   expect(results[2]).toMatchObject({ isError: true });
   expect(results[2]?.text).toMatch(/not available for the rest of this response/u);
-  expect(steps).toEqual(["claim", "claim", "activate:computer", "bind:computer", "use:computer", "use:computer"]);
+  // Every action is gated, the first included; the refused one ends access and tells the console.
+  expect(steps).toEqual(["claim", "claim", "activate:computer", "bind:computer", "use:computer", "use:computer", "use:computer", "abandon:computer"]);
   expect((await detail()).thread.agentAccess).toBeUndefined();
 
   await send("Only answer in text.", { computer: "off" });
   expect(await settled(3)).toContain("Off answer.");
   await send("Hello from an older client.");
   expect(await settled(4)).toContain("Old client answer.");
-  expect(await driverLog()).toHaveLength(2);
+  expect((await driverLog()).filter(line => line !== "exit")).toHaveLength(2);
   expect(seen).toEqual([
     { tools: ["mcp__computer-use__call", "mcp__computer-use__describe"], fact: '"computer-use":{"available":true,"reason":"starts_on_first_use"}' },
     { tools: ["mcp__computer-use__call", "mcp__computer-use__describe"], fact: '"computer-use":{"available":true,"reason":"starts_on_first_use"}' },
@@ -320,7 +324,7 @@ it("offers agent-started browsing only as the isolated browser, confirms each st
   expect(results[0]?.isError).toBe(true);
   expect(results[1]?.isError).toBe(false);
   expect(results[2]?.text).toContain("Track parcel");
-  expect(steps).toEqual(["claim", "activate:browser", "bind:browser", "use:browser"]);
+  expect(steps).toEqual(["claim", "activate:browser", "bind:browser", "use:browser", "use:browser"]);
   const calls = await browserCalls();
   expect(calls.length).toBeGreaterThan(0);
   expect(calls.every(call => call.cdp === null)).toBe(true);
@@ -335,4 +339,127 @@ it("offers agent-started browsing only as the isolated browser, confirms each st
   expect(results[3]?.text).toContain("browser_access_ended");
   expect((await browserCalls()).length).toBe(before);
   await writeFile(join(process.cwd(), "..", "..", "node_modules", "agent-entry-logs", "roster-browser-bytes.txt"), `${String(browserDeclaration.length)}\n`).catch(() => undefined);
+}, 120_000);
+
+it("runs a manual Use Computer and an agent-started isolated browser together, ends both on cancel, and never runs auto-only when the manual half fails", async () => {
+  const root = await realpath(trustedTestScratch("agent-entry-mixed-"));
+  cleanup.push(() => rm(root, { force: true, recursive: true }));
+  const workspace = join(root, "workspace");
+  await mkdir(workspace);
+  const identityPath = join(root, "IDENTITY.md");
+  await writeFile(identityPath, "You are a fictional testing agent.");
+  const browserCommand = join(root, "agent-browser");
+  await writeFile(browserCommand, FAKE_BROWSER, { mode: 0o700 });
+  const driver = await fakeDriver(root);
+  const model = "claude-haiku-5-5";
+  const config = resolveJsonMonoAgentConfig({ cwd: root, json: {
+    runtime: { model: `anthropic:${model}`, workspace, session: { mode: "continuous", rollover: "none" } },
+    context: { identityPath }, tools: { allowedTools: ["*"], computerUse: { backend: "cua-driver", command: driver.command } },
+  } });
+  const faux = fauxProvider({ provider: "anthropic", models: [{ id: model }] });
+  const models = createModels(); models.setProvider(faux.provider);
+  const runtime = createMonoRuntime({ workspace });
+  cleanup.push(() => runtime.disposeAllSessions!());
+  const sourceId = "example";
+  const browserExtension = createSharedBrowserRuntimeExtension({ sourceId, workspace, policy: config.tools, browserCommand,
+    computer: createComputerUseDispatchBinding({ config }),
+    agentEntry: createAgentEntryRuntimeExtension({ sourceId, config, policy: config.tools, workspace, browserCommand,
+      browserCli: { hostEnv: { PATH: process.env.PATH, HOME: root } } }) });
+  const responder = await createConfiguredAgentResponderForApp({ config, cwd: root, runtime, runtimeOptions: { piResolvedModels: models } },
+    { browserExtension, computerUseExtension: createComputerUseRuntimeExtension({ config }) });
+  cleanup.push(() => (responder as typeof responder & { dispose(): Promise<void> }).dispose());
+  const manual: string[] = [];
+  const steps: string[] = [];
+  let refuseManual: string | undefined;
+  const operator = await startTuiAdapter({ host: "127.0.0.1", port: 0, responder, info: { label: "Example Agent", model: config.runtime.model.reference },
+    browserIntent: browserTurnOperator(sourceId, async (_scope, phase) => {
+      manual.push(phase);
+      if (phase === refuseManual) throw new Error("fictional manual refusal");
+    }, { configured: true }, {
+      verify: async (_scope, step) => { steps.push("capability" in step ? `${step.phase}:${step.capability}` : step.phase); },
+    }),
+  });
+  cleanup.push(() => operator.stop());
+  const info = await (await fetch(operator.infoUrl)).json() as { capabilities: { browserIntent: { instance: string } } };
+  const { instance } = info.capabilities.browserIntent;
+  const threadId = "thread-mixed";
+  let turn = 0;
+  const body = (tamper?: "overlap" | "hint") => {
+    turn += 1;
+    const web = { threadId, turnId: `turn-${String(turn)}`, userMessageId: `message-${String(turn)}`, ownerText: "Compare the example parcel page with my notes.",
+      computerUse: { schema: 1 }, agentEntry: tamper === "hint" ? { schema: 1, browser: "isolated", computer: true } : { schema: 1, browser: "isolated" } };
+    return JSON.stringify({ client: "web", conversationId: `web:${threadId}`, text: web.ownerText, metadata: { web },
+      browserIntent: { version: 2, sourceId, instance, computer: true, dispatchId: String.fromCharCode(64 + turn).repeat(43) },
+      agentEntry: { version: 1, sourceId, instance, entryId: String.fromCharCode(96 + turn).repeat(43), browser: "isolated", ...(tamper === "overlap" ? { computer: true } : {}) } });
+  };
+  const dispatch = async (payload: string, signal?: AbortSignal) => {
+    const response = await fetch(`${operator.baseUrl}/v1/browser/turns`, {
+      method: "POST", headers: { "content-type": "application/json", "X-Mono-Browser-Instance": instance }, body: payload, ...(signal ? { signal } : {}),
+    });
+    return { status: response.status, text: await response.text().catch(() => "") };
+  };
+  const browserCalls = async () => (await readFile(join(root, "calls.log"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean)
+    .map(line => JSON.parse(line) as { args: string[]; cdp: string | null });
+  const driverLog = async () => (await readFile(driver.log, "utf8").catch(() => "")).trim().split("\n").filter(Boolean);
+  const rosters: string[][] = [];
+  const results: Array<{ text: string; isError: boolean } | undefined> = [];
+  let cancelled = 0;
+  faux.setResponses([
+    (context) => {
+      rosters.push(toolNames(context));
+      return fauxAssistantMessage([fauxToolCall("Browser", { action: "open", url: "https://shop.example/", browser: "isolated" }, { id: "open" })]);
+    },
+    (context) => {
+      results.push(lastToolResult(context));
+      return fauxAssistantMessage([fauxToolCall("mcp__computer-use__call", { tool: "screenshot", arguments: {} }, { id: "shot" })]);
+    },
+    async (context) => {
+      results.push(lastToolResult(context));
+      // The owner cancels the response (the console does the same when the manual grant is invalidated).
+      cancelled = (await fetch(`${operator.baseUrl}/v1/conversations/${encodeURIComponent(`web:${threadId}`)}/cancel`, { method: "POST" })).status;
+      return fauxAssistantMessage([
+        fauxToolCall("Browser", { action: "snapshot", browser: "isolated" }, { id: "late-browser" }),
+        fauxToolCall("mcp__computer-use__call", { tool: "screenshot", arguments: {} }, { id: "late-shot" }),
+      ]);
+    },
+    () => fauxAssistantMessage([fauxText("Should not run after cancel.")]),
+  ]);
+
+  await dispatch(body());
+  expect(cancelled).toBe(202);
+  expect(manual).toEqual(["claim", "bind"]);
+  // Both halves were offered: the manual desktop pair and the agent-started isolated Browser.
+  expect(rosters[0]).toEqual(expect.arrayContaining(["Browser", "mcp__computer-use__call", "mcp__computer-use__describe"]));
+  expect(results[0]?.isError).toBe(false);
+  expect(results[1]?.text).toContain("A fictional notes window is open.");
+  // The agent-started half confirmed with its own one-use entry; the manual desktop never asked it.
+  expect(steps).toEqual(["claim", "activate:browser", "bind:browser", "use:browser"]);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  // Nothing acted after cancel, and cleanup closed both halves.
+  expect((await driverLog()).filter(line => line.startsWith("call:"))).toHaveLength(1);
+  expect(await driverLog()).toContain("exit");
+  const calls = await browserCalls();
+  expect(calls.some(call => call.args.includes("snapshot"))).toBe(false);
+  expect(calls.some(call => call.args.includes("close"))).toBe(true);
+  expect(calls.every(call => call.cdp === null)).toBe(true);
+
+  // The manual half failing never leaves an auto-only turn: nothing is claimed, started or answered.
+  for (const phase of ["claim", "bind"]) {
+    refuseManual = phase;
+    const beforeSteps = steps.length, beforeCalls = (await browserCalls()).length, beforeStarts = (await driverLog()).filter(line => line.startsWith("start:")).length;
+    const refused = await dispatch(body());
+    expect(refused.text).toContain("browser_binding_failed");
+    expect(steps.slice(beforeSteps).filter(step => step !== "claim")).toEqual([]);
+    expect((await browserCalls()).length).toBe(beforeCalls);
+    if (phase === "claim") expect((await driverLog()).filter(line => line.startsWith("start:")).length).toBe(beforeStarts);
+  }
+  refuseManual = undefined;
+  // A tampered body (overlapping halves, or a hint that does not match) is refused before dispatch.
+  for (const tamper of ["overlap", "hint"] as const) {
+    const beforeManual = manual.length, beforeSteps = steps.length;
+    const refused = await dispatch(body(tamper));
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(manual.length).toBe(beforeManual);
+    expect(steps.length).toBe(beforeSteps);
+  }
 }, 120_000);

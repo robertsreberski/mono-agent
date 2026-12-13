@@ -113,22 +113,32 @@ export function createAgentEntryRuntimeExtension(options: {
     };
   };
 
-  /** One activation; a retry attempt with access already active only passes the gate. */
+  /**
+   * One driver per request: the first call activates, starts and binds; every
+   * call then passes the gate. A second start (a retry attempt or a later run)
+   * is refused, and the driver closing ends access for the rest of the response.
+   */
   function computerBinding(handle: AgentEntryHandle, resolveSpec: () => { readonly command: string; readonly args: readonly ["mcp"] } | undefined) {
-    let entered: "entered" | "active" | undefined;
+    let state: "idle" | "entered" | "bound" | "ended" = "idle";
     return createLazyMcpBinding({
       async enter(signal) {
-        entered = await handle.enter("computer", signal);
+        if (state !== "idle") throw new AgentEntryEnded("computer");
+        state = "entered";
+        await handle.enter("computer", signal);
         const spec = resolveSpec();
         if (spec === undefined) throw new Error("The desktop driver was not found.");
         return { command: spec.command, args: [...spec.args] };
       },
       async confirm(signal) {
-        if (entered === "entered") { entered = "active"; await handle.bind("computer", signal); return; }
+        if (state !== "entered") throw new AgentEntryEnded("computer");
+        await handle.bind("computer", signal);
+        state = "bound";
+      },
+      async gate(signal) {
+        if (state !== "bound") throw new AgentEntryEnded("computer");
         await handle.gate("computer", signal);
       },
-      gate: signal => handle.gate("computer", signal),
-      abandon: () => { if (entered !== "active") handle.abandon("computer"); },
+      abandon: () => { state = "ended"; handle.abandon("computer"); },
     });
   }
 }
@@ -144,14 +154,15 @@ function isolatedBrowser(input: ConversationHarnessRuntimeOptionsInput, handle: 
 }) {
   const { request } = input;
   let tool: ReturnType<typeof createBrowserTool> | undefined;
+  /** The one start; concurrent first calls share it. */
+  let started: Promise<void> | undefined;
   let ended = false;
   const text = (value: unknown) => ({ isError: true as const, content: [{ type: "text" as const, text: JSON.stringify(value) }] });
   const close = async () => { ended = true; const current = tool; tool = undefined; await current?.close(); };
 
   const start = async (signal: AbortSignal) => {
-    const state = await handle.enter("browser", signal);
-    if (state === "active") return;
     try {
+      await handle.enter("browser", signal);
       const cli = await resolveBrowserCommand({
         command: options.browserCommand ?? "agent-browser", workspace: options.workspace ?? process.cwd(), ...options.browserCli,
         ...(options.sandboxPolicy === undefined ? {} : { sandboxPolicy: options.sandboxPolicy }),
@@ -180,16 +191,27 @@ function isolatedBrowser(input: ConversationHarnessRuntimeOptionsInput, handle: 
         async (args: Record<string, unknown>, extra: unknown) => {
           const signal = AbortSignal.any([request.abortSignal, ...((extra as { signal?: AbortSignal } | undefined)?.signal ? [(extra as { signal: AbortSignal }).signal] : [])]);
           if (ended || signal.aborted) return text({ error: "browser_access_ended" }) as never;
+          let starting = false;
           try {
-            // The first call starts (and confirms) access; every later one passes the gate.
-            if (tool === undefined) await start(signal);
-            else await handle.gate("browser", signal);
+            // The first call starts and confirms access; every call, that one
+            // included, then passes the gate before acting.
+            if (started === undefined) started = start(signal);
+            starting = true;
+            await started;
+            starting = false;
+            await handle.gate("browser", signal);
           } catch (error) {
-            if (error instanceof AgentEntryEnded) await close();
-            return text({ error: error instanceof AgentEntryEnded ? "browser_access_ended" : "browser_unavailable",
-              message: error instanceof AgentEntryEnded ? error.message : "The isolated browser could not start for this response." }) as never;
+            // Not an ordinary page error: access itself is refused, stopped,
+            // lost or cancelled. Final for this response; it never restarts.
+            handle.abandon("browser");
+            await close();
+            return text(starting && !(error instanceof AgentEntryEnded)
+              ? { error: "browser_unavailable", message: "The isolated browser could not start for this response." }
+              : { error: "browser_access_ended", message: new AgentEntryEnded("browser").message }) as never;
           }
-          return await tool!.call({ ...(args as BrowserInput), browser: "isolated" }, (extra as { signal?: AbortSignal } | undefined)?.signal) as never;
+          if (ended || signal.aborted || tool === undefined) return text({ error: "browser_access_ended" }) as never;
+          // A failed page action is an ordinary tool error; access stays.
+          return await tool.call({ ...(args as BrowserInput), browser: "isolated" }, (extra as { signal?: AbortSignal } | undefined)?.signal) as never;
         });
       return server;
     },

@@ -147,7 +147,7 @@ export type LazyProgressiveOpening = { readonly entries: readonly ProgressiveMcp
 export type LazyProgressiveLifecycle = {
   /** Authorize and start the server, then list it. Called at most once per run. */
   readonly open: (signal: AbortSignal) => Promise<LazyProgressiveOpening>;
-  /** Before every action after the first. */
+  /** Before every action, including the first after `open` confirmed it. */
   readonly gate: (signal: AbortSignal) => Promise<void>;
 };
 
@@ -155,7 +155,7 @@ export type LazyProgressiveLifecycle = {
  * The same describe/call names for a server that has not started yet. The
  * roster is stable and carries no tool names, because nothing is listed until
  * the model asks: the first call opens the server through the host (which may
- * refuse), and every later call passes the host's gate first. One failure is
+ * refuse), and every call passes the host's gate first. One failure is
  * final for the run; nothing is retried or reopened.
  */
 export function createLazyProgressiveMcpTools(
@@ -178,7 +178,10 @@ export function createLazyProgressiveMcpTools(
       opening.catch((error: unknown) => { failure = error instanceof Error ? error : new Error(String(error)); });
     }
     const opened = await opening!;
-    if (!first) await lifecycle.gate(live);
+    // Every action passes the host's gate, the first one after confirmation too,
+    // so a Stop or cancellation that lands while starting is honored before it.
+    await lifecycle.gate(live);
+    if (live.aborted) throw new Error("tool execution aborted");
     const byName = new Map<string, InnerTool>();
     for (const entry of opened.entries) if (!byName.has(entry.sourceName)) byName.set(entry.sourceName, entry.tool);
     return { byName, isAllowed: opened.isAllowed };

@@ -274,15 +274,25 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
       open: async (signal) => {
         let connected: any;
         try {
+          // One start per binding: a retry attempt or later run never spawns a second driver.
+          if (openedLazyActivations.has(activation)) throw new Error("it already started once for this response and does not restart.");
+          openedLazyActivations.add(activation);
           const spec = await activation.enter(signal);
           if (spec === null || typeof spec !== "object" || typeof spec.command !== "string" || spec.command.length === 0) {
             throw new Error("The host returned no desktop driver.");
           }
           signal.throwIfAborted();
-          connected = await connectMcpClient(serverName, spec, { cwd, sandboxPolicy, sandboxEngine, ctx, mcpApps });
+          // Cancellation while connecting stops waiting; a late connection is closed, never used.
+          const connecting = connectMcpClient(serverName, spec, { cwd, sandboxPolicy, sandboxEngine, ctx, mcpApps });
+          connected = await untilAborted(connecting, signal, (late) => closeConnectedMcpClient(late, 5000));
           clients.push(connected);
+          // The driver exiting or the run closing it ends access for the rest of the response.
+          const previousOnClose = connected.client.onclose;
+          connected.client.onclose = () => {
+            try { previousOnClose?.(); } finally { activation.abandon("The desktop driver closed."); }
+          };
           signal.throwIfAborted();
-          const listed = await connected.client.listTools();
+          const listed = await connected.client.listTools(undefined, { signal });
           signal.throwIfAborted();
           const isAllowed = createMcpToolPolicyGuard(spec, serverName, allowedTools, disallowedTools);
           const sourceTools = [...(listed?.tools || [])].sort((a: any, b: any) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
@@ -387,6 +397,38 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
     warnings,
     offeredTools,
   };
+}
+
+/** Activations that already opened once; see `lazyMcpActivation`. */
+const openedLazyActivations = new WeakSet<LazyMcpActivation>();
+
+/** Resolve with `work`, or reject on abort; a result arriving after the abort goes to `discard`. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal, discard: (late: T) => unknown): Promise<T> {
+  if (signal.aborted) {
+    void work.then(discard, () => undefined);
+    return Promise.reject(signal.reason ?? new Error("aborted"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      void work.then(discard, () => undefined);
+      reject(signal.reason ?? new Error("aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then((value) => {
+      signal.removeEventListener("abort", onAbort);
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    }, (error: unknown) => {
+      signal.removeEventListener("abort", onAbort);
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
+  });
 }
 
 export async function closePiMcpClients(clients: any, { timeoutMs = 5000 }: { timeoutMs?: number } = {}): Promise<void> {

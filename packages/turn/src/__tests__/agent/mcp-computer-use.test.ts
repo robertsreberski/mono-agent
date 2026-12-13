@@ -595,14 +595,14 @@ describe("lazily started built-in computer-use", () => {
     expect(tools.map((tool) => tool.name)).toEqual(["lookup", describeTool, callToolName, "find"]);
   });
 
-  it("opens on first use in host order: enter, connect, list, confirm, then the action; later actions pass the gate", async () => {
+  it("opens on first use in host order: enter, connect, list, confirm, then the gate and the action; later actions pass the gate", async () => {
     const list = listings();
     const host = hooks();
     const { tools, clients } = await lazyInit(createLazyMcpBinding(host));
     connectSpy.mockImplementationOnce(async () => { host.order.push("connect"); });
     list.mockImplementationOnce(async () => { host.order.push("list"); return { tools: FIXTURE_TOOLS } as never; });
     const index = await byName(tools, describeTool).execute("d-1", {});
-    expect(host.order).toEqual(["enter", "connect", "list", "confirm"]);
+    expect(host.order).toEqual(["enter", "connect", "list", "confirm", "gate"]);
     expect(index.content[0].text).toContain("- click: Click at a screen point.");
     expect(index.details).toEqual({ server: SERVER, listed: FIXTURE_TOOLS.map((tool) => tool.name) });
 
@@ -612,7 +612,7 @@ describe("lazily started built-in computer-use", () => {
     const result = await byName(tools, callToolName).execute("c-1", { tool: "click", arguments: { x: "4", y: 5 } });
     expect(result.details).toMatchObject({ server: SERVER, tool: "click" });
     expect(callTool.mock.calls[0]![0]).toEqual({ name: "click", arguments: { x: 4, y: 5 } });
-    expect(host.order).toEqual(["enter", "connect", "list", "confirm", "gate", "gate", "call:click"]);
+    expect(host.order).toEqual(["enter", "connect", "list", "confirm", "gate", "gate", "gate", "call:click"]);
     expect(host.enter).toHaveBeenCalledTimes(1);
     expect(connectSpy).toHaveBeenCalledTimes(1);
     // Closing the run closes the lazily opened client too.
@@ -680,6 +680,64 @@ describe("lazily started built-in computer-use", () => {
     expect(callTool).toHaveBeenCalledTimes(1);
   });
 
+  it("gates the first action too, so a stop while starting refuses it before the driver acts", async () => {
+    listings(FIXTURE_TOOLS);
+    const host = hooks({ gate: vi.fn(async () => { host.order.push("gate"); throw new Error("fictional stop while starting"); }) });
+    const { tools, clients } = await lazyInit(createLazyMcpBinding(host));
+    await expect(byName(tools, callToolName).execute("c-1", { tool: "click", arguments: { x: 1, y: 2 } })).rejects.toThrow(/fictional stop while starting/u);
+    expect(host.order).toEqual(["enter", "confirm", "gate"]);
+    expect(callTool).not.toHaveBeenCalled();
+    await closePiMcpClients(clients);
+  });
+
+  it("never opens a second driver from the same binding, in a retry attempt or a later run", async () => {
+    listings(FIXTURE_TOOLS, FIXTURE_TOOLS);
+    const host = hooks();
+    const binding = createLazyMcpBinding(host);
+    const first = await lazyInit(binding);
+    await byName(first.tools, callToolName).execute("c-1", { tool: "click", arguments: { x: 1, y: 2 } });
+    await closePiMcpClients(first.clients);
+    const retry = await lazyInit(binding);
+    expect(retry.tools.map((tool) => tool.name)).toEqual([describeTool, callToolName]);
+    await expect(byName(retry.tools, callToolName).execute("c-2", { tool: "click", arguments: { x: 1, y: 2 } }))
+      .rejects.toThrow(/Use Computer is unavailable for this response: it already started once/u);
+    expect(host.enter).toHaveBeenCalledTimes(1);
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(host.abandon).toHaveBeenCalled();
+  });
+
+  it("releases the host when the opened driver closes, so access cannot stay live without it", async () => {
+    listings(FIXTURE_TOOLS);
+    const host = hooks();
+    const { tools, clients } = await lazyInit(createLazyMcpBinding(host));
+    await byName(tools, describeTool).execute("d-1", {});
+    expect(host.abandon).not.toHaveBeenCalled();
+    // The driver process exiting (or the attempt closing it) reaches the client's onclose.
+    clients[0]!.client.onclose?.();
+    expect(host.abandon).toHaveBeenCalledWith("The desktop driver closed.");
+    await closePiMcpClients(clients);
+  });
+
+  it("stops waiting for a connection on cancellation and closes a late one unused", async () => {
+    listings(FIXTURE_TOOLS);
+    let finish!: () => void;
+    connectSpy.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const host = hooks();
+    const { tools, clients } = await lazyInit(createLazyMcpBinding(host));
+    const controller = new AbortController();
+    const pending = byName(tools, callToolName).execute("c-1", { tool: "click", arguments: { x: 1, y: 2 } }, controller.signal);
+    await vi.waitFor(() => expect(connectSpy).toHaveBeenCalledTimes(1));
+    controller.abort(new Error("fictional cancel"));
+    await expect(pending).rejects.toThrow(/Use Computer is unavailable for this response: fictional cancel/u);
+    expect(host.abandon).toHaveBeenCalledTimes(1);
+    expect(host.confirm).not.toHaveBeenCalled();
+    expect(clients).toHaveLength(0);
+    finish();
+    await vi.waitFor(() => expect(closeSpy).toHaveBeenCalled());
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
   it("starts nothing in a Pi turn that never uses it, and only on the model's call when it does", async () => {
     const sessionsRoot = mkdtempSync(join(tmpdir(), "mcp-computer-lazy-"));
     try {
@@ -713,7 +771,7 @@ describe("lazily started built-in computer-use", () => {
         fauxAssistantMessage([fauxText("Done.")]),
       ]);
       expect(result.text).toBe("Done.");
-      expect(used.order).toEqual(["enter", "confirm"]);
+      expect(used.order).toEqual(["enter", "confirm", "gate"]);
       expect(callTool).toHaveBeenCalledTimes(1);
       expect(closeSpy).toHaveBeenCalled();
 

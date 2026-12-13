@@ -178,15 +178,20 @@ export interface AgentEntryHandle {
   readonly scope: AgentEntryScope;
   readonly offered: ReadonlySet<AgentEntryCapability>;
   readonly unavailable: ReadonlyMap<AgentEntryCapability, string>;
-  /** First use: the console projects "starting". Later calls are gates. */
-  enter(capability: AgentEntryCapability, signal: AbortSignal): Promise<"entered" | "active">;
-  /** Prepared: the console projects "active" before the first action. */
+  /** The one activation: the console projects "starting". Never a second time. */
+  enter(capability: AgentEntryCapability, signal: AbortSignal): Promise<void>;
+  /** Prepared: the console projects "active". */
   bind(capability: AgentEntryCapability, signal: AbortSignal): Promise<void>;
-  /** Before every later action. */
+  /** Before every action, the first one after `bind` included. */
   gate(capability: AgentEntryCapability, signal: AbortSignal): Promise<void>;
-  /** Preparation failed; final for the capability. Never throws. */
+  /**
+   * Final for the capability: preparation failed, or what started is gone.
+   * Tells the console (best effort, exact scope). Idempotent; never throws.
+   */
   abandon(capability: AgentEntryCapability): void;
 }
+
+type Local = "idle" | "starting" | "active" | "ended";
 
 export class AgentEntryEnded extends Error {
   readonly code = "agent_entry_ended";
@@ -213,7 +218,6 @@ export function takeAgentEntry(metadata: Record<string, unknown> | undefined, so
     || web?.trigger !== undefined || web?.turnId !== scope.turnId || web.userMessageId !== scope.userMessageId
     || typeof web.ownerText !== "string" || web.threadId !== scope.threadId
     || conversationId.replace(/#\d{4}-\d{2}-\d{2}$/u, "") !== `web:${scope.threadId}`) return;
-  type Local = "idle" | "starting" | "active" | "ended";
   const states = new Map<AgentEntryCapability, Local>([...record.offered].map(capability => [capability, "idle" as Local]));
   const queues = new Map<AgentEntryCapability, Promise<unknown>>();
   // One step at a time per capability, so concurrent calls never race a start.
@@ -222,43 +226,48 @@ export function takeAgentEntry(metadata: Record<string, unknown> | undefined, so
     queues.set(capability, next.catch(() => undefined));
     return next;
   };
-  const live = (capability: AgentEntryCapability, signal: AbortSignal) => {
-    signal.throwIfAborted();
-    if (record.state === "closed" || !states.has(capability) || states.get(capability) === "ended") throw new AgentEntryEnded(capability);
+  // Any failure ends the capability for the rest of the request and tells the
+  // console, so it never keeps showing access nothing here can use. Nothing
+  // is retried: a lost acknowledgement or an abort after an accepted step is
+  // as final as a refusal.
+  const end = (capability: AgentEntryCapability) => {
+    if (!states.has(capability) || states.get(capability) === "ended") return;
+    const started = states.get(capability) !== "idle";
+    states.set(capability, "ended");
+    if (started && record.state !== "closed") void record.verify(scope, { phase: "abandon", capability }).catch(() => undefined);
+  };
+  // An out-of-order step (a second activation, a gate before binding) is
+  // refused without touching what already started.
+  const live = (capability: AgentEntryCapability, signal: AbortSignal, expected: Local) => {
+    if (record.state === "closed") { end(capability); throw new AgentEntryEnded(capability); }
+    if (states.get(capability) !== expected) throw new AgentEntryEnded(capability);
+    if (signal.aborted) { end(capability); signal.throwIfAborted(); }
   };
   const step = async (capability: AgentEntryCapability, phase: "activate" | "bind" | "use", signal: AbortSignal) => {
     try { await record.verify(scope, { phase, capability }); } catch {
-      states.set(capability, "ended");
+      end(capability);
       throw new AgentEntryEnded(capability);
     }
-    signal.throwIfAborted();
+    if (record.state === "closed" || states.get(capability) === "ended") { end(capability); throw new AgentEntryEnded(capability); }
+    if (signal.aborted) { end(capability); signal.throwIfAborted(); }
   };
   return {
     scope, offered: record.offered, unavailable: record.unavailable,
     enter: (capability, signal) => serial(capability, async () => {
-      live(capability, signal);
-      if (states.get(capability) === "active") { await step(capability, "use", signal); return "active" as const; }
-      if (states.get(capability) !== "idle") throw new AgentEntryEnded(capability);
+      live(capability, signal, "idle");
       states.set(capability, "starting");
       await step(capability, "activate", signal);
       try { record.onEntered(); } catch { /* steering guard only */ }
-      return "entered" as const;
     }),
     bind: (capability, signal) => serial(capability, async () => {
-      live(capability, signal);
-      if (states.get(capability) !== "starting") throw new AgentEntryEnded(capability);
+      live(capability, signal, "starting");
       await step(capability, "bind", signal);
       states.set(capability, "active");
     }),
     gate: (capability, signal) => serial(capability, async () => {
-      live(capability, signal);
-      if (states.get(capability) !== "active") throw new AgentEntryEnded(capability);
+      live(capability, signal, "active");
       await step(capability, "use", signal);
     }),
-    abandon: (capability) => {
-      if (!states.has(capability) || states.get(capability) === "ended") return;
-      states.set(capability, "ended");
-      void record.verify(scope, { phase: "abandon", capability }).catch(() => undefined);
-    },
+    abandon: end,
   };
 }

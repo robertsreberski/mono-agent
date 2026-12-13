@@ -126,7 +126,7 @@ describe("agent entry arming", () => {
     } });
   });
 
-  it("starts each capability once, gates later steps and treats a refused step as final", async () => {
+  it("starts each capability once, gates every action and treats a refused step as final", async () => {
     const metadata = metadataFor();
     const steps: string[] = [];
     let refuse = "";
@@ -140,20 +140,66 @@ describe("agent entry arming", () => {
       if (!handle || !("enter" in handle)) throw new Error("expected a handle");
       const signal = new AbortController().signal;
       await expect(handle.gate("computer", signal)).rejects.toMatchObject({ code: "agent_entry_ended" });
-      expect(await handle.enter("computer", signal)).toBe("entered");
+      await handle.enter("computer", signal);
       await handle.bind("computer", signal);
-      // A retry attempt with access already active only passes the gate.
-      expect(await handle.enter("computer", signal)).toBe("active");
+      // A second activation (a retry attempt) is refused and leaves the running one alone.
+      await expect(handle.enter("computer", signal)).rejects.toMatchObject({ code: "agent_entry_ended" });
+      await handle.gate("computer", signal);
       refuse = "use:computer";
       await expect(handle.gate("computer", signal)).rejects.toMatchObject({ code: "agent_entry_ended" });
       await expect(handle.enter("computer", signal)).rejects.toMatchObject({ code: "agent_entry_ended" });
+      await expect(handle.gate("computer", signal)).rejects.toMatchObject({ code: "agent_entry_ended" });
       // Concurrent first calls start the browser once.
       const both = await Promise.allSettled([handle.enter("browser", signal), handle.enter("browser", signal)]);
       expect(both.map(item => item.status)).toEqual(["fulfilled", "rejected"]);
       handle.abandon("browser");
+      handle.abandon("browser");
       return "done";
     }, () => { entered += 1; });
     expect(entered).toBe(2);
-    expect(steps).toEqual(["claim", "activate:computer", "bind:computer", "use:computer", "use:computer", "activate:browser", "abandon:browser"]);
+    // A refused gate ends the capability and tells the console, once.
+    expect(steps).toEqual(["claim", "activate:computer", "bind:computer", "use:computer", "use:computer", "abandon:computer", "activate:browser", "abandon:browser"]);
+  });
+
+  it.each([
+    ["a wake or trigger", { trigger: { kind: "wake" } }, {}],
+    ["a cron run", {}, { cron: { jobId: "fictional" } }],
+    ["a webhook run", {}, { webhook: { name: "fictional" } }],
+    ["another message of the thread", { userMessageId: "message-other" }, {}],
+  ])("gives %s nothing, even armed on its own metadata", async (_label, web, top) => {
+    const metadata = { ...metadataFor(web), ...top };
+    const verify = vi.fn<AgentEntryVerify>(async () => {});
+    await operator(verify).arm!(scope, metadata, async () => {
+      expect(takeAgentEntry(metadata, scope.sourceId, `web:${scope.threadId}`)).toBeUndefined();
+      expect(computerEntryArmed({ ...metadata })).toBe(false);
+      return "done";
+    }, () => undefined);
+    expect(verify.mock.calls.map(([, step]) => step.phase)).toEqual(["claim"]);
+  });
+
+  it.each([
+    ["the acknowledgement of an accepted bind is lost", "lost"],
+    ["the attempt is cancelled after the console accepted bind", "abort"],
+  ])("ends access and tells the console when %s, with no retry", async (_label, mode) => {
+    const metadata = metadataFor();
+    const steps: string[] = [];
+    const controller = new AbortController();
+    await operator(async (_scope, step) => {
+      const name = "capability" in step ? `${step.phase}:${step.capability}` : step.phase;
+      steps.push(name);
+      if (name === "bind:computer") {
+        if (mode === "lost") throw new Error("fictional socket hang up");
+        controller.abort(new Error("fictional cancel"));
+      }
+    }).arm!(scope, metadata, async () => {
+      const handle = takeAgentEntry(metadata, scope.sourceId, `web:${scope.threadId}`);
+      if (!handle || !("enter" in handle)) throw new Error("expected a handle");
+      await handle.enter("computer", controller.signal);
+      await expect(handle.bind("computer", controller.signal)).rejects.toThrow(mode === "lost" ? /not available for the rest/u : /fictional cancel/u);
+      await expect(handle.gate("computer", new AbortController().signal)).rejects.toMatchObject({ code: "agent_entry_ended" });
+      await expect(handle.enter("computer", new AbortController().signal)).rejects.toMatchObject({ code: "agent_entry_ended" });
+      return "done";
+    }, () => undefined);
+    expect(steps).toEqual(["claim", "activate:computer", "bind:computer", "abandon:computer"]);
   });
 });

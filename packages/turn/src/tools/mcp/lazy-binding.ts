@@ -10,11 +10,15 @@
 export interface LazyMcpActivation {
   /** Authorize activation and return the stdio server spec. Called once per run. */
   enter(signal: AbortSignal): Promise<Readonly<Record<string, unknown>>>;
-  /** The server started and listed; confirm before its first action. */
+  /** The server started and listed; confirm it before any action. */
   confirm(signal: AbortSignal): Promise<void>;
-  /** Before every later action. */
+  /** Before every action, the first one included. */
   gate(signal: AbortSignal): Promise<void>;
-  /** Preparation failed after `enter`; release what the host started. Never throws. */
+  /**
+   * Final for the binding: preparation failed after `enter`, or the started
+   * server closed (the run or attempt ended, or the driver exited). Release
+   * what the host started. May be called more than once. Never throws.
+   */
   abandon(reason: string): void;
 }
 
@@ -39,7 +43,11 @@ export function createLazyMcpBinding(activation: LazyMcpActivation): LazyMcpBind
   return binding;
 }
 
-/** The hooks of a binding minted by {@link createLazyMcpBinding}; undefined for anything else. */
+/**
+ * The hooks of a binding minted by {@link createLazyMcpBinding}; undefined for
+ * anything else. A binding opens at most once: a later run or retry attempt
+ * given the same binding never starts a second server.
+ */
 export function lazyMcpActivation(value: unknown): LazyMcpActivation | undefined {
   return typeof value === "object" && value !== null ? activations.get(value) : undefined;
 }
