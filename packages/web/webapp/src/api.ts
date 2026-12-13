@@ -1434,8 +1434,9 @@ export const api = {
     if (!response.ok) throw await readError(response);
   },
 
-  createUpload: async (file: File) => {
+  createUpload: async (file: File, signal?: AbortSignal) => {
     const result = await request<{ attachment: WebAttachment }>("/api/v1/uploads", {
+      signal,
       method: "POST",
       body: JSON.stringify({
         name: file.name,

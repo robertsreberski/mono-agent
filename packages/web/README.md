@@ -1384,7 +1384,8 @@ origin is not an allowed `chrome-extension://` origin, and addresses its own
 messages to those origins only.
 
 - `{ type: "mono-agent/ready", version: 1, features }` once booted
-  (`pick-ack`, `pick-details`, `pick-target`). A panel that never hears it
+  (`pick-ack`, `pick-details`, `pick-target`, and `design-notes-v1` with a
+  random document `peer` on compatible builds). A panel that never hears it
   should offer to open the console in a tab.
 - `{ type: "mono-agent/context", version: 1, threadId, sourceId, title,
   shareable }` when the open conversation changes; `shareable` says whether it
@@ -1406,6 +1407,35 @@ messages to those origins only.
 - `{ type: "mono-agent/pick-result", version: 1, id, outcome }` back to the
   panel: `attached`, `partial`, `waiting`, `adding`, `failed`, `expired` or
   `interrupted`. Only a failed, expired or interrupted pick can start over. Push-notification controls are hidden in the panel.
+
+- **Design notes** is separate from quick picks. A compatible panel challenges
+  the ready peer with `mono-agent/design-notes-context`. The context echoes
+  the peer and challenge and adds `chatVisible`, `notesUpload` and a rotating
+  `contextToken`. Starting or adding notes requires attachment support. Losing
+  that support does not prevent checking an earlier receipt.
+  Both sides require the same visible ordinary chat, source and selection. No
+  unbound drafts, queue or fallback to multiple picks. Older peers keep the
+  existing pick protocol.
+- `mono-agent/design-notes` carries the peer, original token, target, batch,
+  attempt and deadline. Only **Add to message** starts `stage` with bytes.
+  The console validates the bounded evidence, decodes PNGs and rebuilds the
+  numbered Markdown. After staging, the panel rechecks its document lease
+  before `commit`. The console gates Send until every new attachment is
+  retained together or rolled back, preserving the existing draft. It replies
+  with `mono-agent/design-notes-result`. `cancel` can lose to a completed
+  transfer. `status` carries a current token for read-only reconciliation of
+  the original attempt, not permission to commit or upload again. One active
+  attempt per peer, at most 60 seconds; 64 terminal receipts in memory. If
+  staging isn't acknowledged within 10 seconds, the panel cancels the attempt
+  and requires a fresh review and Add. Once commit is authorized, an unknown
+  result requires checking the message, never automatic retry.
+- The panel keeps notes in memory for ten minutes. Up to eight marks, 1,000
+  UTF-16 units per comment, 64 strokes of 512 points per crop, 4 megapixels
+  and 8 MiB per PNG, 16 MiB per set of originals or flattened PNGs, 512 KiB
+  of Markdown. Usual turn limits apply to all attachments together. Adding
+  neither sends nor shares. Failed or cancelled staging is cleaned up best
+  effort; orphaned uploads are eligible for purge after 24 hours. Once added,
+  ordinary attachment removal, Send and recovery rules apply.
 
 ### Shared Chrome browser relay
 
@@ -2492,6 +2522,9 @@ It checks:
 - an Alt/Option-click (and a Pick-button click) arriving in the side panel's
   console as `picked-element.md` and `picked-element.png`, with the page never
   seeing the click;
+- multiple marks, optional capture, drawing, omission and review, failed
+  second PUT, explicit retry, exact uploaded brief and reviewed pixels,
+  retained existing chips and explicit Send to the fixture agent;
 - Share from the side panel in a conversation no agent has used yet: the tab
   joins a new `mono · <title>` group as a shared tab, the agent's next turn
   sees it in BrowserStatus and uses it only after selecting it, other

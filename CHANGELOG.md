@@ -9,6 +9,11 @@
   choices full-height touch targets, line up the icon preview with its
   monogram, and keep restart actions clear of status text on narrow screens.
 
+- Add **Design notes** to the Chrome side panel. Mark up to eight elements,
+  comment and draw on optional screenshots, then review and add one numbered
+  brief and its images to your message. Adding uploads files without sending
+  the message, sharing the tab or changing your browser choice.
+
 - Add `mono-agent-browser` to new agents as an on-demand skill, not a
   selected prompt or permission. For existing managed skills, review
   `mono-agent install-skill --project --check` before using `--update`.

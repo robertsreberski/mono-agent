@@ -17,7 +17,7 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import { type ContextType, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ContextType, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { RecordedAudioContext } from "./recorded-audio-context";
 import { loadRecordedDrafts, recordedStorageUnavailable, removeRecordedDraft, saveRecordedDraft, type RecordedDraft } from "./recorded-draft-store";
 import { canRenewRecordedSubmission, recordedSubmissionOutcome, withRecordedSendLock } from "./recorded-send-guard";
@@ -518,6 +518,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
   // strand attempts holding its files and could delete their staged uploads.
   const [attachmentAdapter] = useState(() => new WebUploadAttachmentAdapter(limits));
   attachmentAdapter.updateLimits(limits);
+  const publishingNotes = useSyncExternalStore(attachmentAdapter.subscribePublication, attachmentAdapter.publishing, attachmentAdapter.publishing);
   const attachmentContext = `${store.selectedAgentId ?? "none"}:${store.selectedThreadId ?? "new"}`;
   const previousAttachmentContext = useRef<string | null>(null);
   useEffect(() => {
@@ -799,14 +800,18 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
     ids: readonly string[];
   } | null>(null);
   const capture = useCallback<NonNullable<ContextType<typeof BrowserSendContext>>>((sender, draft) => {
-    if (frozen.current || turnStartingRef.current) return false;
+    if (frozen.current || turnStartingRef.current || attachmentAdapter.publishing() || attachmentAdapter.hasProvisional(draft.attachments)) return false;
     const snapshot = { sender, text: draft.text.trim(), quote: quoteFromMetadata(draft.quote), ids: draft.attachments.map(item => item.id) };
     frozen.current = snapshot;
     setTimeout(() => { if (frozen.current === snapshot) frozen.current = null; }, 0);
     return true;
-  }, []);
+  }, [attachmentAdapter]);
   const onNew = useCallback(
     async (message: AppendMessage, _options?: SubmissionOptions) => {
+      // Both direct runtime append and queue admission converge here. Do
+      // not park provisional IDs or let voice recovery snapshot a batch.
+      if (attachmentAdapter.publishing() || attachmentAdapter.hasProvisional(message.attachments ?? [])) return;
+      attachmentAdapter.interruptNotes();
       const admitted = frozen.current;
       frozen.current = null;
       const sender = admitted?.sender ?? store;
@@ -1060,14 +1065,14 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
     convertMessage,
     isLoading: store.selectionLoading || store.detailLoading,
     isRunning,
-    isSendDisabled: !selectedCanSend || turnStarting || Boolean(recordedState?.busy) || runningManualCompaction(store.selectedThread),
+    isSendDisabled: publishingNotes || !selectedCanSend || turnStarting || Boolean(recordedState?.busy) || runningManualCompaction(store.selectedThread),
     onNew,
     onCancel: () => store.cancelTurn("api"),
     queue: submissionQueue,
     unstable_capabilities: { copy: true },
     adapters: {
       threadList,
-      attachments: selectedCanUpload ? attachmentAdapter : undefined,
+      attachments: selectedCanUpload ? attachmentAdapter : publishingNotes ? attachmentAdapter.rollbackOnly : undefined,
     },
   });
 
@@ -1160,7 +1165,9 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
           >
             <ReplyAccessProvider refreshAttachment={store.refreshReplyAttachmentAccess}>
               <BrowserSendContext.Provider value={capture}>
-                <RecordedAudioContext.Provider value={{ adapter: attachmentAdapter, busy: Boolean(recordedState?.busy), checking: Boolean(recordedState?.checking),
+                <RecordedAudioContext.Provider value={{ adapter: attachmentAdapter,
+                  notesBlocked: !selectedCanSend || turnStarting || recoveries.some(item => canRestoreRecovery(item, selectionRef.current)),
+                  busy: Boolean(recordedState?.busy), checking: Boolean(recordedState?.checking),
                   error: recordedState?.error, notice: recordedNotice, uncertain: Boolean(recordedState?.uncertain),
                   pending: Boolean(recordedState), text: recordedState?.attempt.text,
                   files: recordedState ? attachmentAdapter.snapshotFiles(recordedState.attempt.attachments) : [],

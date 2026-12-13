@@ -1026,7 +1026,7 @@ export function App() {
       onTouchEnd={finishDrawerGesture}
       onTouchCancel={cancelDrawerGesture}
     >
-      <SidePanelBridge />
+      <SidePanelBridge chatVisible={!settingsOpen && (!mobile || conversationOpen)} />
       {/*
         * ONE Dashboard, mounted once. It is the desktop left column and the
         * phone's entrance screen, and the difference between them is these

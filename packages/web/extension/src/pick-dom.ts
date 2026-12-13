@@ -35,12 +35,12 @@ const inPrivateContent = (element: Element): boolean => element.ownerDocument.de
   || element.closest(PRIVATE_CONTENT) !== null || (element as HTMLElement).isContentEditable === true;
 
 /** Never serialize an editable subtree or its page-declared metadata. */
-export function pickMetadata(target: Element, view: Window) {
+export function pickMetadata(target: Element, view: Window, notes = false) {
   if (inPrivateContent(target) || target.querySelector("[contenteditable]") || isSensitiveField(target)) {
     return { selector: REDACTED, html: REDACTED, text: "", redactions: 1 };
   }
   const selector = redactText(uniqueSelector(target));
-  const excerpt = redactedExcerpt(target);
+  const excerpt = redactedExcerpt(target, notes);
   const text = visibleTextRedacted(target);
   let details: PickDetails | undefined;
   try { details = pickDetails(target, view); } catch { details = undefined; }
@@ -187,7 +187,7 @@ function redactCssUrls(value: string): { text: string; redacted: number } {
  * handlers dropped, field values and credentials redacted and long attribute
  * values shortened, cut to {@link PICK_HTML_MAX} characters.
  */
-export function redactedExcerpt(element: Element): { readonly html: string; readonly redacted: number } {
+export function redactedExcerpt(element: Element, notes = false): { readonly html: string; readonly redacted: number } {
   if (inPrivateContent(element)) return { html: REDACTED, redacted: 1 };
   const clone = element.cloneNode(true) as Element;
   let redacted = 0;
@@ -212,6 +212,12 @@ export function redactedExcerpt(element: Element): { readonly html: string; read
       redacted += 1;
     }
     for (const attribute of [...node.attributes]) {
+      // Notes carry only the validated source projection, never the
+      // underlying path (which may be absolute) in the HTML excerpt.
+      if (notes && /^(?:data-inspector-relative-path|data-insp-path)$/iu.test(attribute.name)) {
+        node.removeAttribute(attribute.name);
+        continue;
+      }
       const result = redactAttribute(node, attribute.name, attribute.value);
       redacted += result.redacted;
       if (result.value === undefined) node.removeAttribute(attribute.name);
@@ -271,41 +277,77 @@ export function isSensitiveField(element: Element): boolean {
  */
 type Crop = { x: number; y: number; width: number; height: number };
 
-export function screenshotRefusal(element: Element, crop: Crop, overlay?: Element): string | null {
+// Notes must not project the values or page-declared metadata of custom
+// editors. Check actual EditContext attachment, not just HTML attributes.
+const EDITOR_ROLE = /(?:^|\s)(?:textbox|searchbox|combobox|spinbutton|listbox|option|slider)(?:\s|$)/iu;
+function editor(node: Element): boolean {
+  return node.matches("input, textarea, select, [contenteditable], [inputmode], [aria-multiline], [aria-autocomplete], [aria-valuetext]")
+    || EDITOR_ROLE.test(node.getAttribute("role") ?? "")
+    || (node instanceof HTMLElement && (node.isContentEditable || (node as HTMLElement & { editContext?: unknown }).editContext != null));
+}
+
+export function inNotesEditor(node: Element): boolean {
+  for (let current: Element | null = node; current; current = current.parentElement) {
+    if (editor(current)) return true;
+  }
+  return false;
+}
+
+export function screenshotRefusal(element: Element, crop: Crop, overlay?: Element, notes = false): string | null {
   if (inPrivateContent(element) || element.querySelector("[contenteditable]")) return "The element contains editable or private content.";
   if (isSensitiveField(element)) return "The element is a password, payment or one-time-code field.";
   if ([...element.querySelectorAll("input, textarea, select")].some(isSensitiveField)) return "The element contains a password, payment or one-time-code field.";
   if (element.getRootNode() !== element.ownerDocument) return "The element is inside a shadow root.";
-  return cropRefusal(element.ownerDocument, crop, overlay);
+  return cropRefusal(element.ownerDocument, crop, overlay, notes, element);
 }
 
 /** Inspect the actual document, including nested open and closed component
  * roots. Never read field values. Repeat before and after the capture. */
-export function cropRefusal(doc: Document, crop: Crop, overlay?: Element): string | null {
+export function cropRefusal(doc: Document, crop: Crop, overlay?: Element, notes = false, target?: Element): string | null {
   const uncertain = "The page could not be checked safely for private fields.";
   if (doc.designMode === "on") return uncertain;
   // The device-pixel crop rounds outwards, so allow a pixel on each edge.
   const margin = 1 / (doc.defaultView?.devicePixelRatio || 1);
   const roots: (Document | ShadowRoot)[] = [doc];
+  // Walk in tree order so an editor also protects overflowing descendants,
+  // and a marked container protects metadata even for hidden fields inside it.
+  const privateTree = new WeakSet<Node>();
+  const markedTree = new WeakSet<Node>();
   let count = 0;
   let fields = 0;
   try {
+    if (notes && doc.getSelection()?.isCollapsed !== true) return "The page may contain a selection.";
     const dom = globalThis.chrome?.dom;
     if (overlay !== undefined && !dom?.openOrClosedShadowRoot) return uncertain;
     for (const root of roots) {
       const walker = doc.createTreeWalker(root, 1 /* NodeFilter.SHOW_ELEMENT */);
       for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
         if (++count > 5_000) return uncertain;
-        if (node === overlay || !(node instanceof HTMLElement)) continue;
-        const shadow = dom?.openOrClosedShadowRoot?.(node) ?? node.shadowRoot;
+        if (node === overlay || !(node instanceof Element)) continue;
+        const shadow = node instanceof HTMLElement ? dom?.openOrClosedShadowRoot?.(node) ?? node.shadowRoot : null;
         if (shadow) roots.push(shadow);
-        if (!node.matches("input, textarea, select, iframe, object, embed, [contenteditable]") && !node.isContentEditable) continue;
+        if (notes) {
+          const parent = node.parentNode ?? root;
+          const marked = node === target || markedTree.has(parent);
+          const sensitive = privateTree.has(parent) || editor(node) || node.matches("iframe, object, embed");
+          if (marked && sensitive) return "The element contains editable or private content.";
+          if (marked) { markedTree.add(node); if (shadow) markedTree.add(shadow); }
+          if (!sensitive) continue;
+          // A slot can render private light DOM outside its own box, and
+          // display:contents editors may render text without a box at all.
+          if (node instanceof HTMLSlotElement && node.assignedNodes().length) return uncertain;
+          privateTree.add(node);
+          if (shadow) privateTree.add(shadow);
+        } else if (!(node instanceof HTMLElement) || (!node.matches("input, textarea, select, iframe, object, embed, [contenteditable]") && !node.isContentEditable)) continue;
         if (++fields > 500) return "Too many fields to check this screenshot safely.";
         const embedded = node.matches("iframe, object, embed");
-        const privateContent = node.localName === "select" || inPrivateContent(node);
+        const privateContent = notes || node.localName === "select" || inPrivateContent(node);
         if (!embedded && !privateContent && !isSensitiveField(node)) continue;
         const box = node.getBoundingClientRect();
-        if (box.width <= 0 || box.height <= 0) continue;
+        if (box.width <= 0 || box.height <= 0) {
+          if (notes && doc.defaultView?.getComputedStyle(node).display === "contents") return uncertain;
+          continue;
+        }
         if (box.right > crop.x - margin && box.left < crop.x + crop.width + margin && box.bottom > crop.y - margin && box.top < crop.y + crop.height + margin) {
           if (embedded) return "An embedded page is inside the screenshot.";
           if (privateContent) return "Editable or private content is inside the screenshot.";

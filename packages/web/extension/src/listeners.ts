@@ -1,6 +1,6 @@
 import type { ExtensionHost } from "./host.js";
 import {
-  KEEPALIVE_ALARM, KEEPALIVE_PERIOD_MINUTES, SIDE_PANEL_PORT, STORAGE_CONSOLE_URL,
+  KEEPALIVE_ALARM, KEEPALIVE_PERIOD_MINUTES, NOTES_PORT, SIDE_PANEL_PORT, STORAGE_CONSOLE_URL,
   type ContentToWorker, type OptionsToWorker,
 } from "./shared.js";
 
@@ -26,7 +26,10 @@ export function registerListeners(host: ExtensionHost): void {
     if (alarm.name === KEEPALIVE_ALARM) void host.ready.then(() => host.connection.ensure());
   });
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && STORAGE_CONSOLE_URL in changes) void host.ready.then(() => host.connection.restart());
+    if (area === "local" && STORAGE_CONSOLE_URL in changes) {
+      host.retireNotes();
+      void host.ready.then(() => host.connection.restart());
+    }
   });
 
   chrome.debugger.onEvent.addListener((source, method, params) => {
@@ -41,6 +44,8 @@ export function registerListeners(host: ExtensionHost): void {
   chrome.tabs.onActivated.addListener((info) => {
     void host.ready.then(() => host.onTabActivated(info));
   });
+  chrome.tabs.onDetached.addListener(tabId => host.retirePage(tabId));
+  chrome.tabs.onReplaced.addListener((_added, removed) => host.retirePage(removed));
   chrome.tabs.onAttached.addListener((tabId, info) => {
     void host.ready.then(() => host.onTabAttached(tabId, info.newWindowId));
   });
@@ -59,8 +64,12 @@ export function registerListeners(host: ExtensionHost): void {
 
   chrome.runtime.onConnect.addListener((port) => {
     const sender = port.sender;
+    if (port.name.startsWith(NOTES_PORT) && sender?.id === chrome.runtime.id) {
+      host.onNotesConnected(port);
+      return;
+    }
     // Only the extension's own side panel page (also when opened as a tab).
-    if (port.name !== SIDE_PANEL_PORT || sender?.id !== chrome.runtime.id || !(sender.url ?? "").startsWith(chrome.runtime.getURL(""))) return;
+    if (port.name !== SIDE_PANEL_PORT || sender?.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("sidepanel.html")) return;
     // Listen at once: the panel says hello right away, and a message without a listener is lost.
     host.onPanelConnected(port);
     void host.ready.then(() => host.connection.ensure());

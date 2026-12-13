@@ -13,7 +13,9 @@
     <span class="status" id="status" role="status" aria-live="polite" hidden></span>
     <button type="button" id="retry-pick" class="retry-pick" hidden>Add again</button>
     <button type="button" id="pick" class="pick" aria-pressed="false" title="Pick an element in the page (or hold Alt/Option and click)">Pick element</button>
+    <button type="button" id="design-notes" aria-controls="notes-panel" aria-expanded="false" hidden>Design notes</button>
   </div>
+  <span id="notes-result" role="status" aria-live="polite" hidden></span>
   <span id="earlier-picks" role="status" aria-live="polite" hidden></span>
   <div class="row tab-row" id="tab-row" role="group" aria-label="This tab" data-tone="muted">
     <i class="swatch" id="tab-swatch" aria-hidden="true" hidden></i>
@@ -21,6 +23,8 @@
     <button type="button" id="tab-action" class="tab-action" hidden></button>
   </div>
 </header>
+<span id="notes-live" role="status" aria-live="polite"></span>
+<section id="notes-panel" aria-label="Design notes" hidden></section>
 <main class="stage">
   <iframe id="console" title="mono-agent console" allow="microphone; clipboard-read; clipboard-write"></iframe>
   <section id="fallback" class="fallback" hidden>

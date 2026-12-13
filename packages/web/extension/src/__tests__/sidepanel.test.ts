@@ -4,6 +4,8 @@ import { createChromeFake, FakeEvent } from "./chrome-fake.js";
 import { DEFAULT_CONSOLE_URL, type WorkerToPanel } from "../shared.js";
 
 const messages = new FakeEvent<(message: WorkerToPanel) => void>();
+const disconnect = new FakeEvent<() => void>();
+const connect = vi.fn(() => ({ onMessage: messages, onDisconnect: disconnect, postMessage: vi.fn() }));
 const postMessage = vi.fn();
 const peer = { postMessage } as unknown as Window;
 const status = () => document.querySelector("#status")!.textContent;
@@ -28,11 +30,9 @@ function pick(generation = 1, id = "sample") {
 beforeEach(async () => {
   vi.useFakeTimers();
   const fake = createChromeFake();
-  vi.stubGlobal("chrome", { ...fake.chrome, runtime: { ...fake.chrome.runtime, connect: () => ({
-    onMessage: messages, onDisconnect: new FakeEvent(), postMessage: vi.fn(),
-  }) } });
-  document.body.innerHTML = ["status", "earlier-picks", "retry-pick", "pick", "connection", "fallback", "tab-row", "tab-text", "tab-swatch", "tab-action", "retry", "open-options", "open-console", "console"]
-    .map((id) => `<button id="${id}"></button>`).join("");
+  vi.stubGlobal("chrome", { ...fake.chrome, runtime: { ...fake.chrome.runtime, connect } });
+  document.body.innerHTML = ["design-notes", "notes-panel", "status", "earlier-picks", "retry-pick", "pick", "connection", "fallback", "tab-row", "tab-text", "tab-swatch", "tab-action", "retry", "open-options", "open-console", "console"]
+    .map((id) => id === "notes-panel" ? `<section id="notes-panel" hidden></section>` : `<button id="${id}"></button>`).join("");
   Object.defineProperty(document.querySelector("#console"), "contentWindow", { value: peer });
   vi.stubGlobal("window", new EventTarget());
   await import("../sidepanel.js");
@@ -40,6 +40,8 @@ beforeEach(async () => {
 });
 afterEach(() => {
   messages.listeners.clear();
+  disconnect.listeners.clear();
+  connect.mockClear();
   postMessage.mockReset();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -118,5 +120,76 @@ describe("side panel pick delivery", () => {
     ready(["pick-target"]); pick(3); vi.advanceTimersByTime(120_000); context();
     expect(status()).toBe("Pick discarded");
     expect(postMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("replacement is permanent for this document", () => {
+  it.each([true, false])("reconnects only the surviving winner, older disconnect first: %s", async olderFirst => {
+    ready(); context(); pick(); result("failed");
+    const olderPick = document.querySelector<HTMLButtonElement>("#pick")!;
+    const olderRetry = retry();
+    const secondMessages = new FakeEvent<(message: WorkerToPanel) => void>();
+    const secondDisconnect = new FakeEvent<() => void>();
+    const winner = { onMessage: secondMessages, onDisconnect: secondDisconnect, postMessage: vi.fn() };
+    connect.mockReturnValueOnce(winner);
+    vi.resetModules();
+    document.body.innerHTML = document.body.innerHTML;
+    Object.defineProperty(document.querySelector("#console"), "contentWindow", { value: peer });
+    vi.stubGlobal("window", new EventTarget());
+    await import("../sidepanel.js");
+    await vi.advanceTimersByTimeAsync(0);
+    messages.emit({ type: "worker.superseded" });
+    messages.emit({ type: "worker.target", target: { windowId: 1, tab: null, relay: { connected: true, share: true } } });
+    expect(olderPick.disabled).toBe(true);
+    expect(olderRetry.hidden).toBe(true);
+    olderRetry.click(); pick();
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    const replacement = { ...winner, postMessage: vi.fn() };
+    connect.mockReturnValueOnce(replacement);
+    for (const event of olderFirst ? [disconnect, secondDisconnect] : [secondDisconnect, disconnect]) event.emit();
+    await vi.advanceTimersByTimeAsync(501);
+    expect(connect).toHaveBeenCalledTimes(3);
+    expect(replacement.postMessage).toHaveBeenCalledWith({ type: "panel.hello", windowId: 1 });
+    expect(replacement.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "panel.notes" }));
+    expect(document.querySelector<HTMLButtonElement>("#pick")!.disabled).toBe(false);
+  });
+});
+
+
+describe("notes peer negotiation", () => {
+  it("requires a challenged peer, exact origin, visible route, eligible tab and existing chat", async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    const entry = document.querySelector<HTMLButtonElement>("#design-notes")!;
+    messages.emit({ type: "worker.target", target: { windowId: 1, relay: { connected: false, share: false }, tab: {
+      host: "example.test", tabId: 1, title: "Sample", activation: 0, epoch: 0, restricted: null, group: { kind: "none" },
+    } } });
+    const route = { peer: "console", threadId: "one", sourceId: "example", chatVisible: true, contextToken: "active", title: "Shop", shareable: true };
+    ready(); receive("context", route);
+    expect(entry.hidden).toBe(true);
+    receive("ready", { features: ["design-notes-v1"] });
+    expect(postMessage).not.toHaveBeenCalled();
+    receive("ready", { features: ["design-notes-v1"], peer: "console" });
+    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "mono-agent/design-notes-context", peer: "console" }), new URL(DEFAULT_CONSOLE_URL).origin);
+    const challenge = postMessage.mock.calls[0]![0].challenge;
+    const data = { ...route, challenge, notesUpload: true };
+    for (const change of [{ peer: "other" }, { challenge: "stale" }, { chatVisible: false }, { notesUpload: false }, { notesUpload: undefined }, { threadId: null }, { contextToken: "" }]) {
+      receive("context", { ...data, ...change });
+      expect(entry.hidden).toBe(true);
+    }
+    window.dispatchEvent(new MessageEvent("message", { source: peer, origin: "https://example.test", data: { version: 1, type: "mono-agent/context", ...data } }));
+    expect(entry.hidden).toBe(true);
+    receive("context", data);
+    expect(entry.hidden).toBe(false);
+    entry.click();
+    const worker = connect.mock.results[0]!.value;
+    const start = worker.postMessage.mock.calls.at(-1)[0];
+    expect(start).toMatchObject({ op: "start", context: { notes: { peer: "console", token: "active" } } });
+    messages.emit({ type: "worker.notes", requestId: start.requestId, state: "open", grant: "grant", session: "session", expiresAt: Date.now() + 60_000 });
+    document.querySelector("#console")!.dispatchEvent(new Event("load"));
+    expect(worker.postMessage).toHaveBeenCalledWith(expect.objectContaining({ op: "close", session: "session" }));
+    receive("context", data);
+    expect(entry.hidden).toBe(true);
+    expect(postMessage.mock.calls[1]![0].challenge).not.toBe(challenge);
   });
 });

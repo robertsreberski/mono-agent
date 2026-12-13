@@ -4,6 +4,8 @@ import {
   ComposerPrimitive,
   unstable_useComposerInput,
   useAuiState,
+  useAui,
+  useAssistantRuntime,
 } from "@assistant-ui/react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { canUploadInConsole } from "../capabilities";
@@ -22,6 +24,8 @@ import {
   rankSkills,
 } from "../skill-discovery";
 import { AttachmentErrorListener, ComposerAttachments } from "./Attachments";
+import { bindNotesDraft } from "../design-notes";
+import { isSidePanelEmbed } from "../extension-bridge";
 import { ExtensionPickIntake } from "./ExtensionPickIntake";
 import {
   ComposerTriggerPopover,
@@ -178,6 +182,27 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
   }, []);
   const sendable = !review && canSend && !compacting && !voiceBusy && !unattachedRecording && !incompleteRecording && !(isRunning && hasRecordedDraft);
   const browser = useComposerBrowser(settled, sendable, openChromeSettings);
+  const aui = useAui();
+  const notesComposer = useAssistantRuntime().thread.composer;
+  const adapter = recorded?.adapter;
+  const acceptNotes = isSidePanelEmbed() && canUpload && settled && !review && !compacting && !voiceBusy && !unattachedRecording
+    && !incompleteRecording && !browser.checking && !recorded?.busy && !recorded?.pending && !recorded?.notesBlocked
+    && selectedAgent?.sourceId === selectedAgentId && !store.detailLoading && store.detail?.thread.id === selectedThreadId && store.detail?.thread.sourceId === selectedAgentId;
+  useLayoutEffect(() => {
+    if (!acceptNotes || !adapter || !selectedAgentId || !selectedThreadId) return;
+    return bindNotesDraft({ sourceId: selectedAgentId, threadId: selectedThreadId, adapter, composer: notesComposer,
+      current: () => aui.threadListItem().getState()?.remoteId === selectedThreadId,
+      focus: () => {
+        const input = inputRef.current;
+        input?.focus({ preventScroll: true });
+        // Only scroll the chip strip, not the conversation or containing panel.
+        requestAnimationFrame(() => {
+          if (!input || inputRef.current !== input || !input.isConnected) return;
+          const chips = input.closest(".composer-root")?.querySelector(".composer-attachments");
+          if (chips) chips.scrollTop = chips.scrollHeight;
+        });
+      } });
+  }, [acceptNotes, adapter, selectedAgentId, selectedAgent?.generation, selectedThreadId, store.selectionGeneration, notesComposer, aui]);
   const restorationRef = useRef<{ readonly key: string | null; readonly text: string } | null>(null);
   useLayoutEffect(() => {
     if (!settled) return;
@@ -275,8 +300,11 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
   return (
     <ComposerPrimitive.Unstable_TriggerPopoverRoot>
       <ComposerPrimitive.Root className="composer-root" onSubmitCapture={(event) => {
-        if (!sendable) event.preventDefault();
-        else browser.submit(event);
+        if (!sendable || adapter?.publishing()) event.preventDefault();
+        else {
+          adapter?.interruptNotes();
+          browser.submit(event);
+        }
       }}>
         <ComposerTriggerPopover commands={commands} />
         {skillQuery !== null && autocompleteSkills.length > 0 && (
