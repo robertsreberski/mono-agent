@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ExtensionHost as ExtensionHostType } from "../host.js";
-import { RELOAD_REQUIRED, TAB_GENERATION } from "../host.js";
+import { NOT_A_WEB_PAGE, PAGE_CHANGED, RELOAD_REQUIRED, TAB_GENERATION, UNPROTECTED_PAGE } from "../host.js";
 import { DISARMED, NEUTRAL_OVERLAY } from "../shared.js";
 import { createChromeFake, EXTENSION_ROOT, FakeSocket, TEST_BUILD, type FakePort } from "./chrome-fake.js";
 
@@ -54,8 +54,17 @@ function versioned(fake: Fake): void {
 async function cdp(method: string, params: Record<string, unknown> = {}, sessionId?: string) {
   const id = nextId++;
   socket.receive({ type: "cdp", session: THREAD, message: { id, method, params, ...(sessionId === undefined ? {} : { sessionId }) } });
-  await settle(12);
-  return socket.cdp().find((message) => message.id === id);
+  return await answer(id);
+}
+
+/** The extension's answer to one command, waiting for it (a command may wait for its page, bounded). */
+async function answer(id: number) {
+  for (let round = 0; round < 1_000; round += 1) {
+    const found = socket.cdp().find((message) => message.id === id);
+    if (found !== undefined) return found;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  return undefined;
 }
 
 /** An agent's tab in the conversation's group, with its debugger session. */
@@ -262,13 +271,15 @@ describe("its own build leaving the folder", () => {
 });
 
 describe("pages of another build", () => {
-  it("drives no tab whose content script is another build, while that page's restraint still counts", async () => {
+  it("drives no tab whose page runs another build, not even setup, while that page's restraint still counts", async () => {
     await boot();
     const { tabId, session, targetId } = await agentTab();
+    fake.content.set(tabId, { build: OTHER, active: true });
     const hello = await host.onContentMessage({ type: "content.hello", build: OTHER }, sender(tabId));
     expect(hello).toEqual({ build: TEST_BUILD, overlay: NEUTRAL_OVERLAY, pick: DISARMED });
     expect((await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, session))?.error?.message).toBe(TAB_GENERATION);
     expect((await cdp("Runtime.evaluate", { expression: "1" }, session))?.error?.message).toBe(TAB_GENERATION);
+    expect((await cdp("Page.enable", {}, session))?.error?.message).toBe(TAB_GENERATION);
     expect(fake.attached.has(tabId)).toBe(false);
 
     // Input and a take-over from it still stop the agent; ending one, a handoff answer or a pick do not count.
@@ -283,58 +294,202 @@ describe("pages of another build", () => {
     expect(socket.frames("handoff.resolve")).toEqual([]);
     expect(host.overlayFor(tabId).handoff?.handoffId).toBe("handoff-1");
 
-    // The page loads again with this build's content script: it is driven again.
+    // The page loads again with this build's live content script: it is driven again.
     fake.navigate(tabId, `${SITE}?step=2`);
-    await host.onContentMessage({ type: "content.hello", build: TEST_BUILD }, sender(tabId));
+    fake.content.delete(tabId);
     expect((await cdp("Runtime.evaluate", { expression: "1" }, session))?.error).toBeUndefined();
+    expect((await cdp("Page.enable", {}, session))?.error).toBeUndefined();
   });
+});
 
-  it("asks a page which build it runs once per load after a restart, and treats a stopped one as unprotected", async () => {
+describe("positive protection for commands that act on a page", () => {
+  const evaluated = () => fake.calls.filter((call) => call.method === "Runtime.evaluate" || call.method.startsWith("Input."));
+
+  it("asks the page's current main document for every such command; a hello or an earlier answer authorizes nothing", async () => {
     await boot();
     const { tabId, session } = await agentTab();
-    const pings: Array<{ message: unknown; options: unknown }> = [];
-    let answer: unknown = { build: OTHER, active: true };
-    vi.spyOn(fake.chrome.tabs, "sendMessage").mockImplementation(async (_id: number, message: unknown, options?: unknown) => {
-      if ((message as { type?: string }).type !== "worker.ping") return undefined;
-      pings.push({ message, options });
-      if (answer instanceof Error) throw answer;
-      return answer;
-    });
-    // A restarted worker knows nothing about the page (its listeners start over too).
-    host.connection.stop();
-    for (const event of Object.values(fake.events)) event.listeners.clear();
-    const { ExtensionHost } = await import("../host.js");
-    const { registerListeners } = await import("../listeners.js");
-    host = new ExtensionHost({ version: "0.0.0-test", WebSocketImpl: FakeSocket as never, ...fake.workerOptions() });
-    registerListeners(host);
-    await host.ready;
-    await settle();
-    expect(FakeSocket.last).not.toBe(socket);
-    socket = FakeSocket.last;
-    socket.open();
-    socket.receive({ type: "welcome", protocol: 1, heartbeatMs: 20_000 });
-    socket.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example generation" } });
-    await settle();
-    const restored = host.snapshot().tabs.find((tab) => tab.tabId === tabId);
-    expect(restored).toBeDefined();
-
-    expect((await cdp("Runtime.evaluate", { expression: "1" }, session))?.error?.message).toBe(TAB_GENERATION);
-    expect(pings).toEqual([{ message: { type: "worker.ping", build: TEST_BUILD }, options: { frameId: 0 } }]);
-    await cdp("Runtime.evaluate", { expression: "2" }, session);
-    expect(pings).toHaveLength(1);
-
-    for (const [reply, error] of [
-      [{ build: TEST_BUILD, active: false }, TAB_GENERATION],
-      [{ active: true }, TAB_GENERATION],
-      [{ build: TEST_BUILD, active: true }, undefined],
-      // No content script answers (a page Chrome gives none, or one still loading): driven as before.
-      [new Error("Could not establish connection. Receiving end does not exist."), undefined],
-    ] as const) {
-      answer = reply;
-      fake.navigate(tabId, `${SITE}?load=${String(pings.length)}`);
-      expect((await cdp("Runtime.evaluate", { expression: "3" }, session))?.error?.message).toBe(error);
+    const pings: unknown[] = [];
+    fake.content.set(tabId, (options) => { pings.push(options); return { build: TEST_BUILD, active: true }; });
+    await host.onContentMessage({ type: "content.hello", build: TEST_BUILD }, sender(tabId));
+    for (const expression of ["1", "2"]) expect((await cdp("Runtime.evaluate", { expression }, session))?.error).toBeUndefined();
+    expect((await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "a" }, session))?.error).toBeUndefined();
+    expect(pings).toEqual([{ frameId: 0 }, { frameId: 0 }, { frameId: 0 }]);
+    // Setup and reads need no answer.
+    for (const [method, params] of [["Page.enable", {}], ["Page.getFrameTree", {}], ["Accessibility.getFullAXTree", {}], ["Page.addScriptToEvaluateOnNewDocument", { source: "", worldName: "utility" }]] as const) {
+      expect((await cdp(method, params, session))?.error, method).toBeUndefined();
     }
-    expect(pings).toHaveLength(5);
+    expect(pings).toHaveLength(3);
+  });
+
+  it.each([
+    ["no content script answers", null],
+    ["the answer never comes", () => new Promise(() => undefined)],
+    ["a stopped script answers", { build: TEST_BUILD, active: false }],
+  ] as const)("refuses page commands when %s, dispatches nothing and remembers no silence", async (_label, answer) => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    fake.content.set(tabId, answer as never);
+    const started = Date.now();
+    const refusal = (await cdp("Runtime.evaluate", { expression: "document.title" }, session))?.error?.message;
+    expect([UNPROTECTED_PAGE, TAB_GENERATION]).toContain(refusal);
+    expect((await cdp("Input.insertText", { text: "fictional" }, session))?.error?.message).toBe(refusal);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(evaluated()).toEqual([]);
+    // As soon as this build's live script answers, the same page is driven; nothing was cached.
+    fake.content.delete(tabId);
+    if (refusal === TAB_GENERATION) fake.navigate(tabId, `${SITE}?again`);
+    expect((await cdp("Runtime.evaluate", { expression: "document.title" }, session))?.error).toBeUndefined();
+  });
+
+  it("waits for a page that is still loading, and drives it once its script answers", async () => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    let ready = false;
+    fake.content.set(tabId, () => ready ? { build: TEST_BUILD, active: true } : null);
+    setTimeout(() => { ready = true; }, 80);
+    expect((await cdp("Runtime.evaluate", { expression: "document.title" }, session))?.error).toBeUndefined();
+    expect(evaluated()).toHaveLength(1);
+  });
+
+  it("discards an answer a load overtook and asks the new page", async () => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    const pings: string[] = [];
+    fake.content.set(tabId, () => {
+      pings.push(fake.tabs.get(tabId)!.url);
+      // The first answer comes from the old page while the tab loads another; the new page has no script yet.
+      if (pings.length === 1) {
+        fake.navigate(tabId, `${SITE}?next`);
+        fake.content.set(tabId, () => { pings.push(fake.tabs.get(tabId)!.url); return null; });
+      }
+      return { build: TEST_BUILD, active: true };
+    });
+    expect((await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, session))?.error?.message).toBe(UNPROTECTED_PAGE);
+    expect(pings.length).toBeGreaterThan(1);
+    expect(pings.slice(1).every((url) => url === `${SITE}?next`)).toBe(true);
+    // A late hello of the new page authorizes nothing by itself either.
+    await host.onContentMessage({ type: "content.hello", build: TEST_BUILD }, sender(tabId));
+    expect((await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, session))?.error?.message).toBe(UNPROTECTED_PAGE);
+    expect(evaluated()).toEqual([]);
+  });
+
+  it("navigates a blank tab without protection, but never runs page script, input or dialogs there", async () => {
+    await boot();
+    const { tabId, session } = await agentTab("about:blank");
+    for (const [method, params] of [["Page.enable", {}], ["Runtime.enable", {}], ["Page.addScriptToEvaluateOnNewDocument", { source: "", worldName: "utility" }], ["Page.navigate", { url: SITE }]] as const) {
+      expect((await cdp(method, params, session))?.error, method).toBeUndefined();
+    }
+    fake.tabs.get(tabId)!.url = "about:blank";
+    for (const [method, params] of [
+      ["Runtime.evaluate", { expression: "location.href = 'https://shop.example/'" }],
+      ["Runtime.callFunctionOn", { functionDeclaration: "function () {}" }],
+      ["Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }],
+      ["Page.addScriptToEvaluateOnNewDocument", { source: "document.title = 'x'" }],
+      ["DOM.setAttributeValue", { nodeId: 1, name: "value", value: "x" }],
+      ["Page.handleJavaScriptDialog", { accept: true }],
+    ] as const) {
+      expect((await cdp(method, params, session))?.error?.message, method).toBe(NOT_A_WEB_PAGE);
+    }
+    expect(evaluated()).toEqual([]);
+  });
+
+  it("asks a web page's protection before navigating it", async () => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    fake.content.set(tabId, null);
+    expect((await cdp("Page.navigate", { url: `${SITE}?elsewhere` }, session))?.error?.message).toBe(UNPROTECTED_PAGE);
+    expect(fake.calls.some((call) => call.method === "Page.navigate")).toBe(false);
+    fake.content.delete(tabId);
+    expect((await cdp("Page.navigate", { url: `${SITE}?elsewhere` }, session))?.error).toBeUndefined();
+  });
+
+  it("refuses a command whose page changed while it waited to attach", async () => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    await cdp("Page.enable", {}, session);
+    fake.attached.delete(tabId);
+    fake.events.debuggerDetach.emit({ tabId }, "canceled_by_user");
+    await settle();
+    const attach = fake.chrome.debugger.attach;
+    vi.spyOn(fake.chrome.debugger, "attach").mockImplementationOnce(async (target) => {
+      fake.navigate(tabId, `${SITE}?during-attach`);
+      await attach(target);
+    });
+    expect((await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, session))?.error?.message).toBe(PAGE_CHANGED);
+    expect(evaluated()).toEqual([]);
+  });
+});
+
+describe("the user's own input while an agent command waits", () => {
+  /** Hold the page's answer until the test releases it. */
+  function holdAnswer(tabId: number): () => void {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    fake.content.set(tabId, async () => { await held; return { build: TEST_BUILD, active: true }; });
+    return release;
+  }
+  const inputs = () => fake.calls.filter((call) => call.method.startsWith("Input."));
+
+  it("counts as the user's take-over until the command is dispatched, and the command is then refused", async () => {
+    await boot();
+    const { tabId, session, targetId } = await agentTab();
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const release = holdAnswer(tabId);
+    const id = nextId++;
+    socket.receive({ type: "cdp", session: THREAD, message: { id, method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 1, y: 1 }, sessionId: session } });
+    await settle();
+    await host.onContentMessage({ type: "content.user-input", kind: "pointerdown", build: TEST_BUILD }, sender(tabId));
+    expect(socket.frames("takeover")).toEqual([{ type: "takeover", session: THREAD, targetId, active: true }]);
+    release();
+    expect((await answer(id))?.error?.message).toContain("The user is interacting with this tab");
+    expect(inputs()).toEqual([]);
+
+    // Handed back: the agent drives again.
+    fake.content.delete(tabId);
+    await host.onContentMessage({ type: "content.takeover", active: false, build: TEST_BUILD }, sender(tabId));
+    expect((await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, session))?.error).toBeUndefined();
+    expect(inputs()).toHaveLength(1);
+  });
+
+  it("refuses navigation the user took over from while it waited", async () => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    const release = holdAnswer(tabId);
+    const id = nextId++;
+    socket.receive({ type: "cdp", session: THREAD, message: { id, method: "Page.reload", params: {}, sessionId: session } });
+    await settle();
+    await host.onContentMessage({ type: "content.takeover", active: true, build: TEST_BUILD }, sender(tabId));
+    release();
+    expect((await answer(id))?.error?.message).toContain("The user is interacting with this tab");
+    expect(fake.calls.some((call) => call.method === "Page.reload")).toBe(false);
+  });
+
+  it.each([
+    ["dragged out of its group", async (tabId: number) => { fake.drag(tabId, -1); }],
+    ["dragged out and back again", async (tabId: number) => {
+      const group = fake.tabs.get(tabId)!.groupId;
+      fake.drag(tabId, -1);
+      await settle();
+      fake.drag(tabId, group);
+    }],
+  ])("refuses input for a tab %s while the command waited", async (_label, revoke) => {
+    await boot();
+    const { tabId, session } = await agentTab();
+    const second = await fake.userOpens("https://shop.example/other");
+    await fake.chrome.tabs.group({ groupId: fake.tabs.get(tabId)!.groupId, tabIds: [second] });
+    await settle();
+    const release = holdAnswer(tabId);
+    const id = nextId++;
+    socket.receive({ type: "cdp", session: THREAD, message: { id, method: "Input.insertText", params: { text: "fictional" }, sessionId: session } });
+    await settle();
+    await revoke(tabId);
+    await settle();
+    // Given back, the tab is a new grant: the command accepted under the old one does not run.
+    if (fake.tabs.get(tabId)!.groupId !== -1) expect(host.snapshot().tabs.find((tab) => tab.tabId === tabId)?.origin).toBe("user");
+    release();
+    const error = (await answer(id))?.error?.message;
+    expect([`No tab found for sessionId: ${session}`, "That tab is no longer in this conversation's group."]).toContain(error);
+    expect(inputs()).toEqual([]);
   });
 });
 

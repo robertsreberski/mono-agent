@@ -27,6 +27,8 @@ export const TEST_BUILD = "fedcba9876543210".repeat(4);
 /** The fake extension's own root (`chrome.runtime.getURL("")`). */
 export const EXTENSION_ROOT = "chrome-extension://fake-extension-id/";
 
+type ContentAnswer = { build?: string; active?: boolean } | null | ((options?: { frameId?: number }) => unknown);
+
 export interface DebuggerCall { readonly tabId: number; readonly sessionId?: string; readonly method: string; readonly params?: Record<string, unknown> }
 
 export function createChromeFake() {
@@ -56,11 +58,20 @@ export function createChromeFake() {
   const workerOptions = () => ({
     build: TEST_BUILD,
     scriptUrl: worker.scriptUrl,
+    // A page whose protection never answers is refused quickly in tests.
+    protectionWaitMs: 200,
     readOwnFile: async (url: string) => worker.read !== undefined ? await worker.read(url) : folder.get(url),
   });
   const executed: Array<{ tabId: number; files: string[] }> = [];
   /** Every panel port a test opened, so its teardown can close them while this fake is still installed. */
   const panels: FakePort[] = [];
+  /**
+   * What a tab's content script answers to `worker.ping`. Unset: an http(s)
+   * page answers as a live script of the worker's build, any other page has
+   * none. `null`: no content script answers. A function: the answer the test
+   * wants (late, rejected, another build).
+   */
+  const content = new Map<number, ContentAnswer>();
   const capture: { handler: (windowId: number) => Promise<string> } = { handler: async () => "data:image/png;base64," };
 
   const events = {
@@ -195,6 +206,13 @@ export function createChromeFake() {
       },
       ungroup: async (tabIds: number[]) => { for (const tabId of tabIds) setGroup(tabs.get(tabId)!, -1); },
       sendMessage: async (tabId: number, message: unknown, options?: { documentId?: string; frameId?: number }): Promise<unknown> => {
+        if ((message as { type?: string }).type === "worker.ping") {
+          const set = content.get(tabId);
+          const answer = set !== undefined ? set : /^https?:/u.test(tabs.get(tabId)?.url ?? "") ? { build: TEST_BUILD, active: true } : null;
+          const reply = typeof answer === "function" ? await answer(options) : answer;
+          if (reply === null) throw new Error("Could not establish connection. Receiving end does not exist.");
+          return reply;
+        }
         contentMessages.push({ tabId, message });
         return options?.documentId === `doc-${String(tabId)}` ? "safe" : undefined;
       },
@@ -237,7 +255,7 @@ export function createChromeFake() {
   };
 
   return {
-    chrome, events, tabs, groups, attached, calls, contentMessages, local, session, focusedWindow, capture, folder, worker, workerOptions, executed, panels,
+    chrome, events, tabs, groups, attached, calls, contentMessages, local, session, focusedWindow, capture, folder, worker, workerOptions, executed, panels, content,
     /** The user switches to a tab in its window. */
     activate(tabId: number): void {
       const tab = tabs.get(tabId)!;

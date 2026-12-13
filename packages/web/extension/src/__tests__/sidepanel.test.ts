@@ -326,6 +326,95 @@ describe("the worker handshake", () => {
   });
 });
 
+describe("a console kept while the worker is only slow", () => {
+  beforeAll(() => { handshake = false; });
+  afterAll(() => { handshake = true; });
+  const console_ = () => document.querySelector("#console")!;
+  const frameSrc = () => (console_() as unknown as { src?: string }).src ?? "";
+  const reload = () => document.querySelector<HTMLElement>("#reload")!;
+  const lastPort = () => connect.mock.results.at(-1)!.value as Port & { disconnect: ReturnType<typeof vi.fn> };
+  const workerMessages = (port: Port) => port.postMessage.mock.calls.map((call) => call[0] as { type: string });
+
+  it("keeps the framed console and its unsent message through a slow recovery, inert, and resumes the same document", async () => {
+    welcome();
+    ready(); context();
+    const framed = frameSrc();
+    expect(framed).toContain("embed=sidepanel");
+    disconnect.emit();
+    // Suspended at once: no clicks, keys or Send reach the console, and the document stays.
+    expect(console_().hasAttribute("inert")).toBe(true);
+    await vi.advanceTimersByTimeAsync(501);
+    const second = lastPort();
+    // The console keeps talking (its own state), but nothing reaches the worker before the welcome.
+    context("two");
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(reload().hidden).toBe(false);
+    expect(document.querySelector("#reload-detail")!.textContent).toContain("Your message stays in the console");
+    expect(frameSrc()).toBe(framed);
+    expect(workerMessages(second).map((message) => message.type)).toEqual(["panel.hello"]);
+    welcome(second);
+    expect(console_().hasAttribute("inert")).toBe(false);
+    expect(reload().hidden).toBe(true);
+    expect(frameSrc()).toBe(framed);
+    expect(second.postMessage).toHaveBeenLastCalledWith({ type: "panel.context", context: expect.objectContaining({ threadId: "two" }) });
+  });
+
+  it("keeps the console when no worker takes the reconnection, retrying a bounded number of times", async () => {
+    welcome();
+    const framed = frameSrc();
+    disconnect.emit();
+    await vi.advanceTimersByTimeAsync(501);
+    disconnect.emit();
+    expect(reload().hidden).toBe(false);
+    expect(document.querySelector("#reload-detail")!.textContent).toContain("Your message stays in the console");
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await vi.advanceTimersByTimeAsync(2_000);
+      disconnect.emit();
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connect).toHaveBeenCalledTimes(5);
+    expect(frameSrc()).toBe(framed);
+    expect(console_().hasAttribute("inert")).toBe(true);
+  });
+
+  it("frames a new console address only after the next welcome", async () => {
+    welcome();
+    const framed = frameSrc();
+    disconnect.emit();
+    await chrome.storage.local.set({ consoleUrl: "http://127.0.0.1:6060" });
+    await vi.advanceTimersByTimeAsync(501);
+    expect(frameSrc()).toBe(framed);
+    expect(console_().hasAttribute("inert")).toBe(true);
+    welcome();
+    expect(frameSrc()).toContain("http://127.0.0.1:6060/");
+    expect(console_().hasAttribute("inert")).toBe(false);
+  });
+
+  it("drops picks waiting for the console when it suspends, and never replays them", async () => {
+    welcome();
+    // The console has not said which conversation it shows yet: the pick waits for it.
+    ready();
+    pick();
+    expect(status()).toBe("Console loading…");
+    disconnect.emit();
+    expect(status()).toBe("Pick discarded");
+    await vi.advanceTimersByTimeAsync(501);
+    welcome();
+    ready(); context();
+    expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "mono-agent/pick" }), expect.anything());
+  });
+
+  it("still unloads the console when the worker turns out to be another build", async () => {
+    welcome();
+    disconnect.emit();
+    await vi.advanceTimersByTimeAsync(501);
+    messages.emit({ type: "worker.refused", nonce: helloOf(lastPort())!.nonce as string, reason: "panel_mismatch", build: null });
+    expect(frameSrc()).toBe("about:blank");
+    expect(reload().hidden).toBe(false);
+    expect(document.querySelector("#reload-detail")!.textContent).not.toContain("Your message stays");
+  });
+});
+
 describe("a panel page outside its own folder", () => {
   beforeAll(() => { handshake = false; panelHref = `${EXTENSION_ROOT}b/${"0123456789abcdef".repeat(4)}/sidepanel.html`; });
   afterAll(() => { handshake = true; panelHref = `${EXTENSION_ROOT}sidepanel.html`; });

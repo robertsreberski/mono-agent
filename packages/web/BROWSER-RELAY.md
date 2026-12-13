@@ -346,21 +346,54 @@ builds silently (`extension/src/generation.ts`):
   tab out of its group.
 - **Panel handshake.** The side panel checks its own URL, then sends
   `panel.hello` with its fingerprint and a fresh nonce. It frames the console
-  only after `worker.welcome` echoes both. `worker.refused`, a worker that
-  speaks first (older than the handshake), no worker, or no answer within 8 s
-  shows how to press ↻ (conditionally, when nothing answers). The panel then
-  stops talking to the worker and unloads a console it framed. The worker
-  sends a panel nothing before its welcome.
+  only after `worker.welcome` echoes both, and the worker sends a panel
+  nothing before its welcome.
+  - **Definite refusal:** `worker.refused`, a worker that speaks first (older
+    than the handshake), or a reloaded extension. The panel shows how to
+    press ↻, stops talking to the worker and unloads a console it framed.
+  - **Not answering for now:** a worker restart, no worker, or no answer
+    within 8 s. The panel keeps a framed console, with the message being
+    written, but makes it inert (no clicks, keys or its own Send), passes
+    nothing on to the worker, drops picks waiting for the console (never
+    replaying them) and frames a new console address only after the next
+    welcome. A welcome on a new connection resumes it. The guidance is
+    conditional here: a ↻ is needed if Chrome restarted after the console
+    updated.
 - **Content scripts.** Every message names its sender's build. A content
   script stops for good on a worker of another build. It removes its own
-  element and listeners and only answers `worker.ping` as stopped, and the
-  worker drives no tab whose page runs another build or a stopped script. The
-  worker asks once per load when it does not know. With a worker older than
-  build reporting, the overlay and input reports stay but picking and notes do
-  not. A content script whose extension was reloaded or removed removes
-  everything of its own at its next event, or within 2 s while its overlay
-  shows. It never removes page nodes it did not create. A page's notes channel
-  must name the worker's build.
+  element and listeners and only answers `worker.ping` as stopped. With a
+  worker older than build reporting, the overlay and input reports stay but
+  picking and notes do not. A content script whose extension was reloaded or
+  removed removes everything of its own at its next event, or within 2 s
+  while its overlay shows. It never removes page nodes it did not create. A
+  page's notes channel must name the worker's build.
+- **Page protection per command.** Setup and reads need no protection from
+  the page: domain enables, lifecycle and auto-attach, the emulation and
+  network setup agents send to every tab, an empty-source world script, and
+  reads of the frame tree, layout, DOM, accessibility tree and pixels.
+  Everything else does, including input, page script, DOM changes, dialogs and
+  navigating a web page: the worker asks the content script in the tab's
+  current main document (`worker.ping`, frame 0) right before each such
+  command.
+  - It runs only on a live answer from this build. An answer for a page that
+    loaded meanwhile is discarded and asked again.
+  - Silence is never remembered. The worker retries while a page loads and
+    refuses after 10 s.
+  - A blank or error page may be navigated without protection, but nothing
+    else runs there.
+  - A page of another build is not driven at all, not even setup.
+- **Checked again at dispatch.** After every wait, right before Chrome runs
+  the command:
+  - the tab is still the conversation's, not revoked or granted again;
+  - the worker's own build is still on disk;
+  - the page is still the one that answered;
+  - for input and navigation, the user is not driving it (a take-over during
+    the wait counts).
+
+  Agent input reserves the tab against design-note marks from the moment it
+  is accepted, but the window in which the page's trusted input counts as
+  the agent's opens only at dispatch. The user's own input while a command
+  waits is a take-over.
 
 None of this reloads the extension or asks for a permission.
 

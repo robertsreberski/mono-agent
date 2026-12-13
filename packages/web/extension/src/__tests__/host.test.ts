@@ -323,7 +323,7 @@ describe("CDP on tab sessions", () => {
   it("passes chrome.debugger's CDP errors through and refuses browser-level methods", async () => {
     await boot();
     await openSession();
-    await cdp("Target.createTarget", { url: "about:blank" });
+    await cdp("Target.createTarget", { url: "http://localhost:5173/plans" });
     const session = `tab-${String([...fake.tabs.keys()][0]!)}`;
     fake.onCommand(() => { throw new Error(JSON.stringify({ code: -32000, message: "Cannot find context with specified id" })); });
     expect((await cdp("Runtime.evaluate", { expression: "1", contextId: 9 }, session))?.error).toEqual({ code: -32000, message: "Cannot find context with specified id" });
@@ -334,7 +334,7 @@ describe("CDP on tab sessions", () => {
   it("detaches an idle debugger (D8) and re-attaches on the next command, replaying the agent's enables first (R2)", async () => {
     await boot({ debuggerIdleMs: 80 });
     await openSession();
-    await cdp("Target.createTarget", { url: "about:blank" });
+    await cdp("Target.createTarget", { url: "http://localhost:5173/plans" });
     const tabId = [...fake.tabs.keys()][0]!;
     const session = `tab-${String(tabId)}`;
     await cdp("Page.enable", {}, session);
@@ -508,7 +508,7 @@ describe("CDP on tab sessions", () => {
   it("survives the user cancelling Chrome's debugging bar: child sessions end, the tab stays, the next command attaches again", async () => {
     await boot();
     await openSession();
-    await cdp("Target.createTarget", { url: "about:blank" });
+    await cdp("Target.createTarget", { url: "http://localhost:5173/plans" });
     const tabId = [...fake.tabs.keys()][0]!;
     const session = `tab-${String(tabId)}`;
     await cdp("Page.enable", {}, session);

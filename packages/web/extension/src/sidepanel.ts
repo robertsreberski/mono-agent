@@ -13,9 +13,13 @@
  * Nothing happens before the handshake: the panel checks that it was opened
  * from its own build's exact URL, says hello with its build and a fresh
  * nonce, and frames the console only after the worker's `worker.welcome`
- * echoes both. A refusal, a worker that predates the handshake, no worker at
- * all or no answer in time shows how to reload the extension instead; the
- * console is not framed (or is unloaded), and nothing reaches the worker.
+ * echoes both. A refusal, a worker that predates the handshake, or a reloaded
+ * extension unloads a framed console and shows how to reload. A worker that
+ * is only slow or gone for now (a restart, no answer in time) suspends it
+ * instead: the console and the message being written stay, but the console is
+ * inert (no clicks, keys or Send), nothing reaches the worker, picks waiting
+ * for it are dropped (never replayed), and a new address waits for the next
+ * handshake. A welcome on a new connection resumes it.
  */
 import { DESIGN_NOTES_FEATURE } from "../../src/browser-design-notes.js";
 import { assetBase } from "./generation.js";
@@ -55,6 +59,8 @@ const GUIDANCE: Readonly<Record<Guidance, { readonly title: string; readonly det
   },
   orphan: { title: "mono-agent for Chrome was reloaded", detail: "Close this panel and open it again.", status: "Reloaded" },
 };
+/** Added while a suspended console is kept. */
+const KEPT = "Your message stays in the console, which works again once mono-agent for Chrome answers.";
 
 const frame = document.querySelector<HTMLIFrameElement>("#console")!;
 const fallback = document.querySelector<HTMLElement>("#fallback")!;
@@ -95,6 +101,8 @@ let statusTimer: ReturnType<typeof setTimeout> | undefined;
 let peer: "pending" | "ready" | "refused" | "absent" | "orphan" = "pending";
 let loaded = false;
 let consoleKnown = false;
+/** The console address changed while the panel could not reframe it: the next welcome frames the new one. */
+let consoleMoved = false;
 let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
 let autoRetries = 0;
 const extensionRoot = (() => { try { return chrome.runtime.getURL(""); } catch { return ""; } })();
@@ -175,9 +183,11 @@ function renderRow(): void {
 }
 
 function load(): void {
-  if (peer !== "ready" && !loaded) return;
+  if (peer !== "ready") return;
   loaded = true;
+  consoleMoved = false;
   frame.hidden = false;
+  frame.removeAttribute("inert");
   notesPeer = challenge = undefined;
   notes.invalidate();
   ready = false;
@@ -243,6 +253,10 @@ function message(pick: PanelPick): { readonly body: Record<string, unknown>; rea
 }
 
 function deliver(pick: PanelPick): void {
+  if (peer !== "ready") {
+    showStatus("Not added: mono-agent for Chrome isn't answering", "error", "Pick again once it answers.");
+    return;
+  }
   statusPick = pick.id;
   if (!ready || context === null) {
     queued.push({ pick, at: Date.now() });
@@ -485,6 +499,8 @@ function unloadConsole(): void {
   clearTimeout(readyTimer);
   if (loaded) frame.src = "about:blank";
   loaded = false;
+  consoleMoved = false;
+  frame.removeAttribute("inert");
   ready = false;
   frame.hidden = true;
   fallback.hidden = true;
@@ -498,12 +514,35 @@ function unloadConsole(): void {
   clearStatus();
 }
 
-/** Show how to recover instead of the console. Never reloads anything itself. */
+/**
+ * Keep a framed console, and the message the user is writing in it, while the
+ * worker is not answering for now, but let nobody act through it: it is inert
+ * (the iframe has its own Send), nothing reaches the worker, and picks waiting
+ * for it are dropped with a notice, never replayed later.
+ */
+function suspendConsole(): void {
+  if (!loaded) return;
+  frame.setAttribute("inert", "");
+  if (document.activeElement === frame) frame.blur();
+  if (queued.length > 0) {
+    clearTimeout(queueTimer);
+    queued.length = 0;
+    showStatus("Pick discarded", "error", "mono-agent for Chrome stopped answering before the console took it. Pick again once it answers.");
+  }
+}
+
+/**
+ * Show how to recover instead of the console. Never reloads anything itself.
+ * A console is kept (suspended) only while the worker is merely not answering;
+ * anything definite unloads it.
+ */
 function showGuidance(kind: Guidance): void {
   const text = GUIDANCE[kind];
-  unloadConsole();
+  const keep = kind === "absent" && loaded;
+  if (keep) suspendConsole();
+  else unloadConsole();
   reloadTitle.textContent = text.title;
-  reloadDetail.textContent = text.detail;
+  reloadDetail.textContent = keep ? `${text.detail} ${KEPT}` : text.detail;
   reloadRetry.hidden = kind === "orphan";
   reloadSection.hidden = false;
   connectionElement.dataset.status = "disconnected";
@@ -540,6 +579,8 @@ function welcomed(): void {
   delete row.blocked;
   if (!row.superseded) pickButton.disabled = false;
   post({ type: "panel.context", context });
+  if (loaded && consoleMoved) load();
+  else if (loaded) frame.removeAttribute("inert");
   maybeLoad();
   if (loaded) frame.hidden = false;
   renderRow();
@@ -665,8 +706,9 @@ function connect(): void {
     row.target = null;
     renderRow();
     if (peer === "ready") {
-      // The worker restarted: a new handshake, the console stays framed meanwhile.
+      // The worker restarted: a new handshake; the console stays, suspended, meanwhile.
       peer = "pending";
+      suspendConsole();
       setTimeout(connect, 500);
       return;
     }
@@ -739,7 +781,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   consoleUrl = next;
   consoleKnown = true;
-  if (loaded) load();
+  // Never a new frame before a handshake: a suspended console is replaced after the next welcome.
+  if (peer !== "ready") consoleMoved = loaded;
+  else if (loaded) load();
   else maybeLoad();
 });
 

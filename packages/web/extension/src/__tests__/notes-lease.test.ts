@@ -73,6 +73,8 @@ beforeEach(async () => {
   capture = vi.fn<(windowId: number) => Promise<string>>(async () => { throw new Error("Unavailable"); });
   fake.capture.handler = capture;
   vi.spyOn(fake.chrome.tabs, "sendMessage").mockImplementation(async (id, value, options) => {
+    // The page's content script is this worker's build and live.
+    if ((value as { type?: string }).type === "worker.ping") return { build: TEST_BUILD, active: true };
     const command = value as NotesCommand;
     if (command.type !== "worker.notes") return;
     commands.push(command);

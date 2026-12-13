@@ -1702,9 +1702,11 @@ What the build contains:
 - **Generations** (`generation.ts`): the worker takes its build directory
   only from its own script URL and compiled fingerprint. It serves only
   panels and pages of its own build and refuses to drive while its own build
-  is gone from the folder. The panel frames the console only after a
-  build-and-nonce handshake; see "Stale and mixed builds" in
-  [BROWSER-RELAY.md](./BROWSER-RELAY.md).
+  is gone from the folder. A command that acts on a page runs only after that
+  page's own live content script answered for it; setup and reads need no
+  answer. The panel frames the console only after a build-and-nonce handshake
+  and keeps it, inert, while the worker is only slow; see "Stale and mixed
+  builds" in [BROWSER-RELAY.md](./BROWSER-RELAY.md).
 
 The design follows Playwright's extension (Apache-2.0) — group membership as
 ownership, flat sessions, a browser-state refusal list — but the code is this

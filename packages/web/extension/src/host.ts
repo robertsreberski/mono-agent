@@ -38,9 +38,12 @@ import { TakeoverTracker } from "./takeover.js";
  *   While it does not, the worker drives, shares, picks and marks nothing;
  *   only a ↻ on the card (or the files coming back) restores it. A panel is
  *   served only after a handshake naming the worker's build from its exact
- *   URL, and a tab whose content script is another build is not driven.
- *   Restraint (the user's input, a take-over, a cancelled pick, ending a
- *   mark, dragging a tab out of its group) works in every state.
+ *   URL. A command that acts on a page (anything but setup and reads) runs
+ *   only after that page's own live content script of this build answered for
+ *   it, and every command is checked again right before dispatch (tab still
+ *   granted, same page, user not driving). Restraint (the user's input, a
+ *   take-over, a cancelled pick, ending a mark, dragging a tab out of its
+ *   group) works in every state.
  */
 
 const STORAGE_SESSIONS = "sessions";
@@ -68,15 +71,60 @@ const STICKY_RESETS: ReadonlyMap<string, string> = new Map([
 /** How long a check of the worker's own build directory counts, and the most it may take. */
 const INTEGRITY_TTL_MS = 5_000;
 const INTEGRITY_TIMEOUT_MS = 2_000;
-/** The most a tab's first command after a load waits to learn which build its content script runs. */
+/** The most one question to a page's content script may take. */
 const CONTENT_PING_TIMEOUT_MS = 1_000;
+/** How long a command that acts on a page waits for that page's protection to answer (a page still loading), by default. */
+const PROTECTION_WAIT_MS = 10_000;
+const PROTECTION_POLL_MS = 250;
 const NONCE = /^[A-Za-z0-9-]{8,64}$/u;
+/**
+ * Commands that set up an agent's session or read a page. They act on
+ * nothing the user does, so they need no protection from the page: domain
+ * enables, lifecycle and auto-attach setup, the emulation and network setup
+ * agents send to every tab (Playwright's included), and reads of the frame
+ * tree, layout, DOM, accessibility tree and pixels. Page script, input, DOM
+ * or CSS changes, request interception, dialogs and anything not named here
+ * need the page's protection.
+ */
+const BOOTSTRAP_METHODS = new Set([
+  "Page.enable", "Page.disable", "Runtime.enable", "Runtime.disable", "Network.enable", "Network.disable", "DOM.enable", "DOM.disable",
+  "CSS.enable", "CSS.disable", "Accessibility.enable", "Accessibility.disable", "Log.enable", "Log.disable", "Inspector.enable",
+  "Inspector.disable", "Performance.enable", "Performance.disable", "Security.enable", "Security.disable",
+  "Page.setLifecycleEventsEnabled", "Target.setAutoAttach", "Runtime.runIfWaitingForDebugger", "Page.createIsolatedWorld",
+  "Runtime.addBinding", "Runtime.removeBinding", "Page.removeScriptToEvaluateOnNewDocument", "Page.setInterceptFileChooserDialog",
+  "Emulation.setFocusEmulationEnabled", "Emulation.setEmulatedMedia", "Emulation.setDeviceMetricsOverride", "Emulation.clearDeviceMetricsOverride",
+  "Emulation.setUserAgentOverride", "Emulation.setLocaleOverride", "Emulation.setTimezoneOverride", "Page.setFontFamilies",
+  "Network.setCacheDisabled", "Network.setExtraHTTPHeaders", "Network.setUserAgentOverride", "Network.setBypassServiceWorker",
+  "Page.getFrameTree", "Page.getNavigationHistory", "Page.getLayoutMetrics", "Page.getResourceTree", "Page.captureScreenshot", "Page.bringToFront",
+  "DOM.getDocument", "DOM.querySelector", "DOM.querySelectorAll", "DOM.describeNode", "DOM.getBoxModel", "DOM.getContentQuads", "DOM.getOuterHTML",
+  "DOM.requestChildNodes", "Accessibility.getFullAXTree", "Accessibility.getPartialAXTree", "Accessibility.queryAXTree",
+  "DOMSnapshot.captureSnapshot", "Runtime.getProperties", "Runtime.releaseObject", "Runtime.releaseObjectGroup", "Network.getResponseBody",
+]);
+/** Navigation needs the page's protection on a web page; a blank or error page has nothing of the user's to protect. */
+const NAVIGATION_METHODS = new Set(["Page.navigate", "Page.reload", "Page.navigateToHistoryEntry", "Page.resetNavigationHistory", "Page.stopLoading", "Page.close"]);
+type CommandNeed = "bootstrap" | "navigation" | "protected";
+function commandNeed(method: string, params: Record<string, unknown>): CommandNeed {
+  if (BOOTSTRAP_METHODS.has(method)) return "bootstrap";
+  // Playwright's utility world on new documents: a name, no code. Any source is page script.
+  if (method === "Page.addScriptToEvaluateOnNewDocument" && params.source === "") return "bootstrap";
+  return NAVIGATION_METHODS.has(method) ? "navigation" : "protected";
+}
+const isWebUrl = (url: string | undefined): boolean => /^https?:/u.test(url ?? "");
 /** Told to the agent while the worker's own generation is not on disk. */
 export const RELOAD_REQUIRED = "mono-agent for Chrome must be reloaded before it can use Chrome: its files changed since Chrome loaded it. "
   + "Ask the user to press ↻ (Reload) on the mono-agent for Chrome card in chrome://extensions.";
 /** Told to the agent for a tab whose content script is another build (no overlay, no take-over detection). */
 export const TAB_GENERATION = "This tab runs another build of mono-agent for Chrome than its service worker, so its take-over protection is off. "
   + "Ask the user to press ↻ (Reload) on the mono-agent for Chrome card in chrome://extensions, then reload the tab.";
+/** Told to the agent when a web page's protection did not answer in time. */
+export const UNPROTECTED_PAGE = "mono-agent for Chrome could not confirm its take-over protection in this tab: the page's script did not answer. "
+  + "Retry once the page has loaded. If it keeps failing, ask the user to reload the tab (Chrome may not let extensions run on this page).";
+/** Told to the agent for a command that acts on a page with no web page to protect (blank, error, file). */
+export const NOT_A_WEB_PAGE = "This tab shows no web page that mono-agent for Chrome can protect. Navigate it to an http or https page first.";
+/** Told to the agent when the tab loaded another page while its command waited. */
+export const PAGE_CHANGED = "The page in this tab changed while the command waited. Retry it on the new page.";
+const USER_INTERACTING = "The user is interacting with this tab. Retry after they finish.";
+const NOT_IN_GROUP = "That tab is no longer in this conversation's group.";
 
 /**
  * The worker's own generation: `intact` while the folder still holds the
@@ -182,6 +230,8 @@ export interface HostOptions {
   readonly scriptUrl: string;
   /** Read one of the extension's own files as it is on disk now; `undefined` when it is missing (tests pass a fake). */
   readonly readOwnFile?: (url: string) => Promise<string | undefined>;
+  /** How long a command that acts on a web page waits for its protection to answer (tests shorten it). */
+  readonly protectionWaitMs?: number;
   readonly now?: () => number;
   readonly WebSocketImpl?: typeof WebSocket;
   readonly debuggerIdleMs?: number;
@@ -229,14 +279,18 @@ export class ExtensionHost {
   private integrityCheck: { readonly at: number; pending: boolean; result: Promise<WorkerIntegrity> } | undefined;
   /** The last definite answer; undefined before the first. */
   private intact: boolean | undefined;
-  /** Which build each tab's top document runs, for the navigation epoch it was learned in. */
-  private readonly contentBuilds = new Map<number, { readonly epoch: number; readonly state: "same" | "other" | "none" }>();
+  /** Tabs whose page runs another build or a stopped content script, with the navigation epoch that was learned in. */
+  private readonly mismatches = new Map<number, number>();
+  /** Agent input commands accepted for a tab and not yet answered: marks may not arm meanwhile. */
+  private readonly inputReservations = new Map<number, number>();
+  private readonly protectionWaitMs: number;
 
   constructor(options: HostOptions) {
     this.now = options.now ?? Date.now;
     this.build = options.build ?? EXTENSION_BUILD;
     this.base = assetBase(options.scriptUrl, chrome.runtime.getURL(""), this.build, "background.js");
     this.readOwnFile = options.readOwnFile ?? readExtensionFile;
+    this.protectionWaitMs = options.protectionWaitMs ?? PROTECTION_WAIT_MS;
     this.debuggerIdleMs = options.debuggerIdleMs ?? DEBUGGER_IDLE_MS;
     this.takeover = new TakeoverTracker({
       now: this.now,
@@ -355,30 +409,91 @@ export class ExtensionHost {
     return (await this.integrity()).state === "intact";
   }
 
-  /** Which build a tab's top document runs: asked when the worker does not know it for the tab's current load. */
-  private async contentState(tabId: number): Promise<"same" | "other" | "none"> {
-    const epoch = this.navEpochs.get(tabId) ?? 0;
-    const known = this.contentBuilds.get(tabId);
-    if (known?.epoch === epoch) return known.state;
+  /**
+   * Ask the content script in a tab's current main document which build it
+   * runs: `same` only for a live script of this build; `other` for another
+   * build or a script that stopped; `none` when nothing answered in time.
+   */
+  private async ping(tabId: number): Promise<"same" | "other" | "none"> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let state: "same" | "other" | "none" = "none";
     try {
       const reply: unknown = await Promise.race([
         chrome.tabs.sendMessage(tabId, { type: "worker.ping", build: this.build } satisfies WorkerToContent, { frameId: 0 }),
         new Promise((resolve) => { timer = setTimeout(() => resolve(undefined), CONTENT_PING_TIMEOUT_MS); }),
       ]);
-      if (typeof reply === "object" && reply !== null) {
-        const { build, active } = reply as Partial<ContentPing>;
-        state = build === this.build && active === true ? "same" : "other";
-      }
-    } catch { /* no content script answered */ } finally {
+      if (typeof reply !== "object" || reply === null) return "none";
+      const { build, active } = reply as Partial<ContentPing>;
+      return build === this.build && active === true ? "same" : "other";
+    } catch {
+      return "none";
+    } finally {
       clearTimeout(timer);
     }
-    // The page's own hello, or a load during the question, wins over this answer.
-    const now = this.contentBuilds.get(tabId);
-    if (now?.epoch === epoch) return now.state;
-    if ((this.navEpochs.get(tabId) ?? 0) === epoch) this.contentBuilds.set(tabId, { epoch, state });
-    return state;
+  }
+
+  /** Whether the tab's current page is known to run another build or a stopped content script. */
+  private knownMismatch(tabId: number): boolean {
+    return this.mismatches.get(tabId) === (this.navEpochs.get(tabId) ?? 0);
+  }
+
+  /**
+   * Positive protection for a command that acts on a page: this worker's
+   * own content script answers, live, from the tab's current main document.
+   * Asked for every such command, never cached, retried while a web page
+   * loads and bounded by {@link HostOptions.protectionWaitMs}. An answer that
+   * a load overtook is discarded. Navigating away from a blank or error page
+   * needs none; anything else there has none and is refused at once.
+   * Resolves with the navigation epoch the answer belongs to.
+   */
+  private async protection(tab: TabRecord, need: "navigation" | "protected"): Promise<number> {
+    const deadline = Date.now() + this.protectionWaitMs;
+    for (;;) {
+      const current = await chrome.tabs.get(tab.tabId).catch(() => undefined);
+      if (current === undefined || this.tabs.get(tab.tabId) !== tab) throw cdpFailure(NOT_IN_GROUP);
+      const epoch = this.navEpochs.get(tab.tabId) ?? 0;
+      if (need === "navigation" && !isWebUrl(current.url)) return epoch;
+      if (!isWebUrl(current.url) && !isWebUrl(current.pendingUrl)) throw cdpFailure(NOT_A_WEB_PAGE);
+      const answer = await this.ping(tab.tabId);
+      if ((this.navEpochs.get(tab.tabId) ?? 0) === epoch) {
+        if (answer === "same") {
+          this.mismatches.delete(tab.tabId);
+          return epoch;
+        }
+        if (answer === "other") {
+          this.mismatches.set(tab.tabId, epoch);
+          throw cdpFailure(TAB_GENERATION);
+        }
+      }
+      if (Date.now() >= deadline) throw cdpFailure(UNPROTECTED_PAGE);
+      await new Promise((resolve) => setTimeout(resolve, PROTECTION_POLL_MS));
+    }
+  }
+
+  /** Marks may not arm, and agent input may not start, while the user owns a tab's input. */
+  private inputBlocked(tabId: number): boolean {
+    return this.revoking.has(tabId) || [...this.panels].some(({ notes }) => notes?.tabId === tabId && notes.ownsInput);
+  }
+
+  private reserveInput(tabId: number, delta: 1 | -1): void {
+    const count = (this.inputReservations.get(tabId) ?? 0) + delta;
+    if (count > 0) this.inputReservations.set(tabId, count);
+    else this.inputReservations.delete(tabId);
+  }
+
+  /**
+   * The last check, after every wait and right before Chrome runs the
+   * command: the tab is still this conversation's (not revoked, not given
+   * again), the worker's own build is still on disk, the page is the one
+   * that answered, and the user is not driving it or marking in it.
+   */
+  private dispatchable(tab: TabRecord, method: string, need: CommandNeed, epoch: number | undefined): void {
+    if (this.tabs.get(tab.tabId) !== tab) throw cdpFailure(NOT_IN_GROUP);
+    if (this.intact !== true) throw cdpFailure(RELOAD_REQUIRED);
+    if (this.knownMismatch(tab.tabId)) throw cdpFailure(TAB_GENERATION);
+    if (epoch !== undefined && (this.navEpochs.get(tab.tabId) ?? 0) !== epoch) throw cdpFailure(PAGE_CHANGED);
+    const input = method.startsWith("Input.");
+    if ((input || need === "navigation") && this.takeover.isUserDriving(tab.tabId)) throw cdpFailure(USER_INTERACTING);
+    if (input && this.inputBlocked(tab.tabId)) throw cdpFailure(USER_INTERACTING);
   }
 
   // ---- startup and persistence ----------------------------------------------
@@ -652,19 +767,27 @@ export class ExtensionHost {
 
   private async tabCommand(tab: TabRecord, child: string | undefined, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
     const input = method.startsWith("Input.");
-    if (input && (this.revoking.has(tab.tabId) || [...this.panels].some(({ notes }) => notes?.tabId === tab.tabId && notes.ownsInput))) {
-      throw cdpFailure("The user is interacting with this tab. Retry after they finish.");
-    }
+    if (input && this.inputBlocked(tab.tabId)) throw cdpFailure(USER_INTERACTING);
     tab.inFlight += 1;
     tab.lastCommand = this.now();
-    // Reserved before any wait, so a mark armed meanwhile still sees the agent's input.
-    if (input) this.takeover.agentInputStarted(tab.tabId);
+    // Accepted input keeps marks from arming from now on. The user's own input
+    // still counts as theirs until the command is actually dispatched.
+    if (input) this.reserveInput(tab.tabId, 1);
+    let dispatched = false;
     try {
-      // Nothing is driven by a worker whose own generation left the folder, nor in a
-      // page whose content script is another build (no overlay, no take-over detection).
+      const need = commandNeed(method, params);
+      // Nothing is driven by a worker whose own generation left the folder.
       if (!await this.capable()) throw cdpFailure(RELOAD_REQUIRED);
-      if (await this.contentState(tab.tabId) === "other") throw cdpFailure(TAB_GENERATION);
+      if (need === "bootstrap" && this.knownMismatch(tab.tabId)) throw cdpFailure(TAB_GENERATION);
+      // A command that acts on a page needs that page's live protection, asked now.
+      const epoch = need === "bootstrap" ? undefined : await this.protection(tab, need);
       await this.ensureAttached(tab);
+      if (need !== "bootstrap" && !await this.inOwnGroup(tab)) throw cdpFailure(NOT_IN_GROUP);
+      this.dispatchable(tab, method, need, epoch);
+      if (input) {
+        this.takeover.agentInputStarted(tab.tabId);
+        dispatched = true;
+      }
       const target: chrome.debugger.DebuggerSession = child === undefined ? { tabId: tab.tabId } : { tabId: tab.tabId, sessionId: child };
       const result = (await chrome.debugger.sendCommand(target, method, params)) as Record<string, unknown> | undefined;
       if (child === undefined && STICKY_METHODS.has(method)) tab.sticky.set(method, params);
@@ -672,7 +795,10 @@ export class ExtensionHost {
       if (reset !== undefined) tab.sticky.delete(reset);
       return result ?? {};
     } finally {
-      if (input) this.takeover.agentInputFinished(tab.tabId);
+      if (input) {
+        this.reserveInput(tab.tabId, -1);
+        if (dispatched) this.takeover.agentInputFinished(tab.tabId);
+      }
       tab.inFlight -= 1;
       tab.lastCommand = this.now();
       this.scheduleIdleDetach(tab);
@@ -934,7 +1060,7 @@ export class ExtensionHost {
 
   onTabRemoved(tabId: number): void {
     this.retirePage(tabId);
-    this.contentBuilds.delete(tabId);
+    this.mismatches.delete(tabId);
     this.opened.delete(tabId);
     if (this.unconfirmed.delete(tabId)) void this.save();
     this.removeTab(tabId);
@@ -1105,8 +1231,9 @@ export class ExtensionHost {
     const same = message.build === this.build;
     switch (message.type) {
       case "content.hello":
-        // The page's own word about its build, for its current load (see contentState).
-        if (sender.frameId === 0) this.contentBuilds.set(tabId, { epoch: this.navEpochs.get(tabId) ?? 0, state: same ? "same" : "other" });
+        // A page of another build is remembered, to refuse even setup there. Its
+        // own word never authorizes anything: protection is asked per command.
+        if (sender.frameId === 0 && !same) this.mismatches.set(tabId, this.navEpochs.get(tabId) ?? 0);
         return same ? { build: this.build, overlay: this.overlayFor(tabId), pick: this.pickState(sender.tab?.windowId) }
           : { build: this.build, overlay: NEUTRAL_OVERLAY, pick: DISARMED };
       case "content.user-input":
@@ -1437,7 +1564,7 @@ export class ExtensionHost {
     const lease = new NotesLease({ ...request, context }, {
       build: this.build, windowId, activation, context: () => binding.context,
       send: result => this.postPanel(binding, result),
-      agentInput: () => this.takeover.agentWindowOpen(request.tabId),
+      agentInput: () => this.inputReservations.has(request.tabId) || this.takeover.agentWindowOpen(request.tabId),
       admitted: () => this.setPickToggle(binding, false),
       release: unconfirmedArm => {
         if (binding.notes === lease) delete binding.notes;
