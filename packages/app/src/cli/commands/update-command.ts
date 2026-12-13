@@ -374,15 +374,19 @@ async function runMove(
  * the npm enrollment, nightly and the pinned endpoint under them.
  */
 async function submitMove(env: HostUpdateEnvironment, move: MoveAdmission): Promise<AdmissionResult> {
-  const [{ admitUpdaterJob }, { materializeRunnerLaunch, verifyRunnerLaunch }, { ensureManagedBackgroundRuntime }, { makeLaunchctlRunner }] = await Promise.all([
+  const [{ admitUpdaterJob }, { materializeRunnerLaunch, UpdateRunnerIncompatibleError, verifyRunnerLaunch }, { makeLaunchctlRunner }] = await Promise.all([
     import("../../service/update/apply-updater.js"),
     import("../../service/update/apply-runner-launch.js"),
-    import("../../service/managed-runtime/background-runtime.js"),
     import("../../service/launchd/launchd.js"),
   ]);
-  const launch = move.kind === "new" ? await materializeRunnerLaunch({
-    ensureRuntime: async () => await ensureManagedBackgroundRuntime({ currentCliPath: move.plan.npm.cliPath, nodePath: process.execPath }),
-  }) : undefined;
+  let launch: Awaited<ReturnType<typeof materializeRunnerLaunch>> | undefined;
+  try {
+    launch = move.kind === "new" ? await materializeRunnerLaunch({ currentCliPath: move.plan.npm.cliPath }) : undefined;
+  } catch (error) {
+    // Before admission: nothing is journaled or submitted.
+    if (error instanceof UpdateRunnerIncompatibleError) return { kind: "refused", reason: "submission-failed", detail: error.message };
+    throw error;
+  }
   const paths = updatePaths(env.homeDir);
   const base = { paths, runner: makeLaunchctlRunner(), uid: env.uid, now: env.now, checkoutPath: move.plan.clone.repo, policyLocked: true };
   await ensurePrivateUpdatesDirectory(paths);
@@ -403,16 +407,20 @@ async function submitMove(env: HostUpdateEnvironment, move: MoveAdmission): Prom
 async function submitUpdate(env: HostUpdateEnvironment, plan: ApplyPlan): Promise<AdmissionResult> {
   const refusal = await runnerSourceRefusal(plan.checkoutPath);
   if (refusal !== undefined) return { kind: "refused", reason: "submission-failed", detail: refusal.detail };
-  const [{ admitUpdaterJob }, { materializeRunnerLaunch }, { ensureManagedBackgroundRuntime }, { makeLaunchctlRunner }] = await Promise.all([
+  const [{ admitUpdaterJob }, { materializeRunnerLaunch, UpdateRunnerIncompatibleError }, { makeLaunchctlRunner }] = await Promise.all([
     import("../../service/update/apply-updater.js"),
     import("../../service/update/apply-runner-launch.js"),
-    import("../../service/managed-runtime/background-runtime.js"),
     import("../../service/launchd/launchd.js"),
   ]);
   const cliPath = fileURLToPath(new URL("../../cli.js", import.meta.url));
-  const launch = await materializeRunnerLaunch({
-    ensureRuntime: async () => await ensureManagedBackgroundRuntime({ currentCliPath: cliPath, nodePath: process.execPath }),
-  });
+  let launch: Awaited<ReturnType<typeof materializeRunnerLaunch>>;
+  try {
+    launch = await materializeRunnerLaunch({ currentCliPath: cliPath });
+  } catch (error) {
+    // Before admission: nothing is journaled or submitted.
+    if (error instanceof UpdateRunnerIncompatibleError) return { kind: "refused", reason: "submission-failed", detail: error.message };
+    throw error;
+  }
   return await admitUpdaterJob({
     paths: updatePaths(env.homeDir), runner: makeLaunchctlRunner(), uid: env.uid, now: env.now,
     operationId: plan.operationId, checkoutPath: plan.checkoutPath, launch, plan,

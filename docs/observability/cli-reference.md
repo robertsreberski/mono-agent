@@ -89,7 +89,12 @@ mono-agent update --agent personal --console  # build the target, restart only t
   listed before the checkout or any service changes (a `--channel` given on
   the same command is saved first). The last operation and each service's state
   appear in `update status`; the updater's private log is
-  `~/.mono-agent/updates/apply-runner.log`. npm and pnpm output is never
+  `~/.mono-agent/updates/apply-runner.log`. A new update or move runs its
+  one-shot updater from its own verified copy of the install's CLI under
+  `~/.mono-agent/runtimes/update-runner/`, never from the runtimes running
+  services are pinned to, so preparing or repairing it cannot invalidate
+  their proofs; a move an earlier build started resumes with its recorded
+  runner. npm and pnpm output is never
   kept, not even in that log, because it can carry a credential no pattern
   recognizes. For each npm or pnpm step the log records the step, its exit,
   whether it timed out, and only the error codes the tool printed (pnpm's
@@ -412,6 +417,54 @@ promise. Once accepted teardown has completed, a bounded 10-second fallback
 forces exit 42 if an unrelated referenced handle prevents the process from
 draining on its own. None of this changes the explicit CLI `restart` lifecycle
 command.
+
+## Recovering services pinned to a replaced runtime
+
+On macOS each managed agent, the web console and their recovery helpers
+are pinned to one finalized runtime under `~/.mono-agent/runtimes/agent-app/`
+by a path-free proof that names its exact install. Services started from the
+same CLI build share that runtime. If it is later repaired in place (for
+example, another service's start or restart found a metadata change that
+its full verification refuses), the running services keep serving from what
+they already loaded, but their proofs no longer match what is at that path.
+Nothing restarts them automatically, and the set-aside copy is never trusted
+again. You may then see:
+
+- the console's agent Restart fails with *The pinned runtime no longer
+  matches this agent. It may have been replaced.*; retrying it there fails
+  the same way;
+- the recovery helpers refuse to run, and `mono-agent update` (or the
+  console's Apply) refuses because a loaded recovery helper could not be
+  verified (that refusal has other causes too, such as a slow check, so
+  retry it once first).
+
+A pinned runtime that is missing or fails integrity checks is reported
+separately (*missing or unsafe*, *failed integrity checks*) and is recovered
+the same way. Recover from a terminal, using the CLI that controls the
+services: `mono-agent`, or on a host whose services run from the managed
+clone, `node "$HOME/.mono-agent/updates/source/repo/packages/app/dist/cli.js"`
+in its place (the managed clone refuses another CLI's lifecycle commands on
+its services).
+
+1. For each affected agent, one at a time: in the agent's folder run
+   `mono-agent restart` and make sure it succeeds, then check that
+   `mono-agent status` shows health `running`. The restart verifies (or
+   repairs) the runtime once and rewrites the worker and its recovery helper
+   from it with fresh proofs.
+2. Then the console: `mono-agent web restart`, then `mono-agent web status`
+   until it is running. Do this from the terminal, not from the console.
+3. Only then retry what failed: check `mono-agent update status` before
+   updating again, or use the console's Restart.
+
+New updater runners do not cause this: since this release they are prepared
+and repaired in their own namespace, `~/.mono-agent/runtimes/update-runner/`.
+A move that an earlier build already started keeps its recorded runner
+(possibly inside `agent-app`) when it is resumed. If the install's own build
+predates the separate namespace (for example, a rolled-back checkout behind a
+newer console), the update or move is refused before anything starts; update
+it from a terminal with the install's own CLI. Any other in-place repair of a
+shared runtime can still strand the services that share it; recover them the
+same way.
 
 ## Command summary
 

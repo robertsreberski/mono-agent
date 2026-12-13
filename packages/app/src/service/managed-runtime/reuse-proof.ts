@@ -47,6 +47,7 @@ import type {
   ExecutionClosureCapture,
   ManagedBackgroundRuntimeDeps,
   ManagedRuntimeAdditionalPackage,
+  ManagedRuntimeNamespace,
   ManagedRuntimeReuseProof,
   RuntimeClosureEntry,
   RuntimeClosureManifest,
@@ -83,6 +84,7 @@ interface FastRuntimeSearchInput {
   readonly arch: string;
   readonly packageSource: string;
   readonly additionalPackages: readonly ManagedRuntimeAdditionalPackage[];
+  readonly namespace: ManagedRuntimeNamespace;
 }
 
 export async function findFastReusableRuntime(
@@ -107,7 +109,7 @@ export async function findFastReusableRuntime(
       platform: input.platform,
       arch: input.arch,
     };
-    const layout = runtimeLayout(input.home, identity, "fast-reuse", 0);
+    const layout = runtimeLayout(input.home, identity, "fast-reuse", 0, input.namespace);
     if (await verifyRuntimeFast(
       layout,
       identity,

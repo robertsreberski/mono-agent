@@ -28,11 +28,19 @@ import { inspectManagedSettingsTarget } from "../service/launchd/managed-setting
 import { withManagedSettingsLifecycle } from "../service/launchd/managed-settings-lifecycle.js";
 import { managedSettingsOperationWriter } from "../service/launchd/managed-settings-operation.js";
 
-const state = vi.hoisted(() => ({ home: "", root: "", packages: "none" }));
+const state = vi.hoisted(() => ({ home: "", root: "", packages: "none", runtimeRefusal: undefined as undefined | "mismatch" | "missing" | "integrity" | "raw" }));
 vi.mock("../host/account-home.js", () => ({ accountHomeDirectory: () => state.home }));
-vi.mock("../service/managed-runtime/background-runtime.js", async (original) => ({ ...await original<typeof import("../service/managed-runtime/background-runtime.js")>(),
-  verifyManagedRuntimeLaunch: async () => ({ installRoot: state.root, provenanceDetail: "fixture runtime", packageVersion: "0.25.1", cliSha256: "fixture", sourceClosureSha256: "a".repeat(64), nodeAbi: process.versions.modules }),
-}));
+vi.mock("../service/managed-runtime/background-runtime.js", async (original) => {
+  const actual = await original<typeof import("../service/managed-runtime/background-runtime.js")>();
+  return { ...actual,
+    verifyManagedRuntimeLaunch: async () => {
+      // The typed verifier error carries fixed text; a raw error stands in for an unclassified failure with a path.
+      if (state.runtimeRefusal === "raw") throw new Error(`EACCES: permission denied, lstat '${state.root}'`);
+      if (state.runtimeRefusal !== undefined) throw new actual.ManagedRuntimeLaunchError(state.runtimeRefusal, `fixture ${state.runtimeRefusal} at ${state.root}`);
+      return { installRoot: state.root, provenanceDetail: "fixture runtime", packageVersion: "0.25.1", cliSha256: "fixture", sourceClosureSha256: "a".repeat(64), nodeAbi: process.versions.modules };
+    },
+  };
+});
 vi.mock("../service/managed-runtime/managed-runtime-packages.js", () => ({ resolveConfiguredManagedRuntimePackages: async () => {
   if (state.packages === "missing") throw new Error("fixture package unavailable");
   if (state.packages === "outside") return [{ packageName: "@example/channel", packageSource: "/outside/package" }];
@@ -50,7 +58,7 @@ const env = { PATH: "/usr/bin:/bin", MODEL_API_KEY: "fictional-key" };
 
 beforeEach(async () => {
   dir = trustedTestScratch("restart-inputs-");
-  state.home = dir; state.root = join(dir, "runtime"); state.packages = "none";
+  state.home = dir; state.root = join(dir, "runtime"); state.packages = "none"; state.runtimeRefusal = undefined;
   configPath = join(dir, "mono-agent.config.json");
   await writeFile(configPath, config());
   await writeFile(join(dir, ".env"), "MODEL_API_KEY=fictional-key\n");
@@ -202,6 +210,25 @@ it.each(["missing", "outside"])("refuses %s config-selected package in the fixed
   const result = await preparedRequest(async () => { state.packages = packages; await writeFile(configPath, `${config()}\n`); });
   expect(result.status).toBe(409); expect(result.body.error.message).toContain("pinned runtime");
   expect(result.body.error.message).toContain("terminal"); expect(result.exitCode).toBe(0); expect(result.stop).not.toHaveBeenCalled();
+  expect(encodeBackgroundSnapshot(result.snapshot)).toBe(result.original);
+});
+
+it.each([
+  ["mismatch", /^The pinned runtime no longer matches this agent\. It may have been replaced\. /u],
+  ["missing", /^The pinned runtime is missing or unsafe\. /u],
+  ["integrity", /^The pinned runtime failed integrity checks\. /u],
+  ["raw", /^The pinned runtime could not be verified\. /u],
+] as const)("refuses a %s pinned runtime with bounded terminal recovery and no approval or stop", async (refusal, cause) => {
+  const result = await preparedRequest(async () => { state.runtimeRefusal = refusal; await writeFile(configPath, `${config()}\n`); });
+  expect(result.status).toBe(409); expect(result.exitCode).toBe(0); expect(result.stop).not.toHaveBeenCalled();
+  const message = result.body.error.message;
+  // Reaches the console intact: within the restart capability's 256-byte reason bound.
+  expect(message).toMatch(cause);
+  expect(Buffer.byteLength(message, "utf8")).toBeLessThanOrEqual(256);
+  expect(message).toContain("The old worker is still serving. In the agent folder, run `mono-agent restart` with the controlling CLI "
+    + "(managed clone if applicable). Retrying here won't repair it.");
+  expect(message).not.toContain(dir);
+  expect(message).not.toContain("fixture");
   expect(encodeBackgroundSnapshot(result.snapshot)).toBe(result.original);
 });
 

@@ -1546,6 +1546,45 @@ describe("runWebCommand", () => {
     expect(helper).not.toContain(`<string>${firstIdentity}</string>`);
   });
 
+  it("re-pins a helper whose runtime proof went stale on explicit restart, from the freshly verified runtime", async () => {
+    const home = await testHome();
+    const paths = managedWebPaths(home);
+    await mkdir(join(home, "Library"), { recursive: true, mode: 0o700 });
+    const launchd = pairedLaunchctlFixture();
+    // Fictional path-free proofs: the pin the console started with, then the runtime replaced at the same path.
+    const stale = Buffer.from("stale-pin").toString("base64url");
+    const fresh = Buffer.from("fresh-pin").toString("base64url");
+    let proof = stale;
+    const verified: string[] = [];
+    const deps = {
+      platform: "darwin" as const,
+      homeDir: home,
+      getuid: () => 501,
+      prepareState,
+      acquireLifecycleLock: async () => async () => undefined,
+      launchctl: launchd.runner,
+      tailscale: unavailableTailscaleRunner(),
+      ensureManagedRuntime: async () => ({ cliPath: "/managed/dist/cli.js", nodePath: "/managed/node", launchProof: proof }),
+      verifyMaintenanceEntrypoint: async (input: { readonly launchProof: string }) => {
+        verified.push(input.launchProof);
+        if (input.launchProof !== proof) throw new Error("The launchd maintenance entry does not match its managed runtime launch proof.");
+      },
+      healthcheck: async () => true,
+      isAlive: launchd.isAlive,
+      stdout: { write: (_text: string) => undefined },
+      stderr: { write: (_text: string) => undefined },
+    };
+    await expect(runWebCommand({ positionals: ["start"], env: {}, loopback: true }, deps)).resolves.toBe(0);
+    expect(await readFile(paths.maintenancePlistPath, "utf8")).toContain(`<string>${stale}</string>`);
+    proof = fresh;
+    await expect(runWebCommand({ positionals: ["restart"], env: {}, loopback: true }, deps)).resolves.toBe(0);
+    const helper = await readFile(paths.maintenancePlistPath, "utf8");
+    expect(verified).toContain(stale);
+    expect(helper).toContain(`<string>${fresh}</string>`);
+    expect(helper).not.toContain(stale);
+    expect(launchd.calls.filter((args) => args[0] === "bootstrap").length).toBeGreaterThanOrEqual(4);
+  });
+
   it("converges an abandoned restoring intent with zero additional rotation", async () => {
     const home = await testHome();
     const paths = managedWebPaths(home);

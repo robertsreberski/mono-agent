@@ -4,6 +4,29 @@ import type { ProcessIncarnation, SameProcessIncarnation } from "@mono-agent/con
 export const MANAGED_RUNTIME_MARKER_PACKAGE = "@mono-agent/agent-app";
 export const RUNTIME_REUSE_PROOF_SCHEMA = "mono-agent.managed-runtime-reuse-proof.v1";
 
+/**
+ * Fixed owner-private sibling namespaces under `~/.mono-agent/runtimes/`.
+ * `agent-app` holds the closures agents, the console and their recovery
+ * helpers are pinned to; `update-runner` holds only the one-shot updater
+ * runner's closures, so preparing or repairing a runner never replaces a root
+ * another service's launch proof names.
+ */
+export const AGENT_RUNTIME_NAMESPACE = "agent-app";
+export const UPDATE_RUNNER_RUNTIME_NAMESPACE = "update-runner";
+export type ManagedRuntimeNamespace = typeof AGENT_RUNTIME_NAMESPACE | typeof UPDATE_RUNNER_RUNTIME_NAMESPACE;
+
+/**
+ * Why a pinned launch proof no longer verifies. Path-free and bounded:
+ * - `mismatch`: the marker at the pinned path differs from the pinned one (with
+ *   another install time) while the pinned helper digest and the current
+ *   package, CLI and manifest are consistent (it may have been replaced, e.g.
+ *   by a same-path repair);
+ * - `missing`: the pinned root or marker is absent or not owner-private;
+ * - `integrity`: the pinned closure's bytes, layout or proof do not verify;
+ * - `unverified`: verification could not complete (fixed fallback).
+ */
+export type ManagedRuntimeLaunchRefusalReason = "mismatch" | "missing" | "integrity" | "unverified";
+
 export type ManagedRuntimeVerificationMode = "fast-reuse" | "full-reuse" | "installed" | "repaired";
 
 export interface ManagedBackgroundRuntime {

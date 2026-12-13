@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import process from "node:process";
 
 import type {
   WebHostUpdateApplyDecision, WebHostUpdateApplyRequest, WebHostUpdateOperation, WebHostUpdateProgress, WebHostUpdateSegment,
@@ -164,7 +163,9 @@ export async function applyFromConsole(
       ? "A build is running on the host, or an interrupted build left its lock. Wait for it to finish, then try again; if it persists, run mono-agent update on the host for recovery steps."
       : "The host's current build could not be verified. Run mono-agent update status on the host for details.");
   }
-  const launch = await (seams.materialize ?? materialize)(env, plan);
+  const prepared = await runnerOrRefusal(async () => await (seams.materialize ?? materialize)(env, plan));
+  if ("refusal" in prepared) return prepared.refusal;
+  const { launch } = prepared;
   // Serialize with policy commands until admission finishes. Recheck ownership
   // and policy after materialization, which can run longer than the preflight.
   let decision: WebHostUpdateApplyDecision | undefined;
@@ -255,7 +256,9 @@ async function moveFromConsole(
     move = { plan: journal.journal.handoff.plan, kind: "resume" };
   }
   // A first move's runner is the npm install's packaged runner; a resume relaunches the move's recorded, re-verified one.
-  const launch = move.kind === "new" ? await (seams.materializeMove ?? materializeMove)(env, move.plan) : undefined;
+  const prepared = move.kind === "new" ? await runnerOrRefusal(async () => await (seams.materializeMove ?? materializeMove)(env, move.plan)) : undefined;
+  if (prepared !== undefined && "refusal" in prepared) return prepared.refusal;
+  const launch = prepared?.launch;
   let decision: WebHostUpdateApplyDecision | undefined;
   try {
     return await (seams.policyLock ?? withUpdateLock)(paths.policyLockPath, "The update policy", async () => {
@@ -285,14 +288,20 @@ async function moveFromConsole(
   }
 }
 
+/** A runner this console cannot admit (it predates its isolated runtime) is a fixed refusal before admission. */
+async function runnerOrRefusal<T>(prepare: () => Promise<T>): Promise<{ readonly launch: T } | { readonly refusal: WebHostUpdateApplyDecision }> {
+  const { UpdateRunnerIncompatibleError } = await import("./apply-runner-launch.js");
+  try {
+    return { launch: await prepare() };
+  } catch (error) {
+    if (error instanceof UpdateRunnerIncompatibleError) return { refusal: refused("update_preflight_refused", error.message) };
+    throw error;
+  }
+}
+
 async function materializeMove(env: HostUpdateEnvironment, plan: HandoffPlan) {
-  const [{ materializeRunnerLaunch }, { ensureManagedBackgroundRuntime }] = await Promise.all([
-    import("./apply-runner-launch.js"), import("../managed-runtime/background-runtime.js"),
-  ]);
-  return await materializeRunnerLaunch({
-    homeDir: env.homeDir,
-    ensureRuntime: async () => await ensureManagedBackgroundRuntime({ currentCliPath: plan.npm.cliPath, nodePath: process.execPath, homeDir: env.homeDir }),
-  });
+  const { materializeRunnerLaunch } = await import("./apply-runner-launch.js");
+  return await materializeRunnerLaunch({ currentCliPath: plan.npm.cliPath, homeDir: env.homeDir });
 }
 
 async function admitMove(
@@ -320,15 +329,8 @@ async function reconcile(env: HostUpdateEnvironment) {
 }
 
 async function materialize(env: HostUpdateEnvironment, plan: ApplyPlan) {
-  const [{ materializeRunnerLaunch }, { ensureManagedBackgroundRuntime }] = await Promise.all([
-    import("./apply-runner-launch.js"), import("../managed-runtime/background-runtime.js"),
-  ]);
-  return await materializeRunnerLaunch({
-    homeDir: env.homeDir,
-    ensureRuntime: async () => await ensureManagedBackgroundRuntime({
-      currentCliPath: plan.controllerCli, nodePath: process.execPath, homeDir: env.homeDir,
-    }),
-  });
+  const { materializeRunnerLaunch } = await import("./apply-runner-launch.js");
+  return await materializeRunnerLaunch({ currentCliPath: plan.controllerCli, homeDir: env.homeDir });
 }
 
 async function admit(env: HostUpdateEnvironment, plan: ApplyPlan, launch: Awaited<ReturnType<typeof materialize>>) {

@@ -651,7 +651,7 @@ export function applyRosterFromInventory(inventory: UpdateInventory): { readonly
   }
   if (capabilityUnknown.length > 0) {
     refusals.push(refusal("helper-capability-unknown",
-      "The loaded recovery helper of these agents could not be verified in time; retry, or restart each once.", capabilityUnknown));
+      "The loaded recovery helper of these agents could not be verified; retry once, and if it persists, restart each with `mono-agent restart` from its folder using the CLI that controls it.", capabilityUnknown));
   }
   return { roster: { cohort, managedElsewhere, notRunning }, refusals };
 }
