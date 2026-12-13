@@ -1,5 +1,6 @@
 import { useSubmissionReview } from "./submission-review";
 import { browserMode, useBrowserChoice, type BrowserSend, type BrowserMode } from "./browser-choice";
+import { useComputerChoice } from "./computer-choice";
 import type { PatchWebConsoleAppearance } from "../../src/contracts.js";
 import { consoleHandoffTarget } from "./settings-navigation";
 /** Immutable destination/settings for an admitted attachment send, not UI selection. */
@@ -8,6 +9,8 @@ export interface AttachmentSubmissionSnapshot {
   readonly threadId: string | null;
   readonly submissionId: string;
   readonly browserMode?: BrowserMode;
+  /** Use Computer for this recording. Absent on older recordings, which never gain it. */
+  readonly computerUse?: true;
   readonly settings: Pick<StartTurnInput, "model" | "effort" | "inheritRunSettings" | "context1M">;
 }
 export interface AttachmentSubmissionSession {
@@ -376,6 +379,7 @@ interface ConsoleStoreValue {
   readonly selectionGeneration: number;
   readonly submissionReview: ReturnType<typeof useSubmissionReview>;
   readonly browserChoice: ReturnType<typeof useBrowserChoice>;
+  readonly computerChoice: ReturnType<typeof useComputerChoice>;
   readonly captureAttachmentSubmission: (restored?: AttachmentSubmissionSnapshot) => AttachmentSubmissionSession;
   readonly sendSubmission: (
     input: StartTurnInput,
@@ -5384,7 +5388,20 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     [projectedSelectedThread, selectedPendingRunOverrides],
   );
   const browserChoice = useBrowserChoice(bootstrap, selectedAgentId, selectedThreadId, threads, selectedAgent, connection === "live");
-  const { birth: browserBirth, forget: forgetBrowser } = browserChoice;
+  const computerChoice = useComputerChoice(selectedAgentId, selectedThreadId, threads);
+  const { birth: browserOnlyBirth, forget: forgetBrowserOnly } = browserChoice;
+  const { birth: computerBirth, forget: forgetComputer } = computerChoice;
+  // One lifecycle for both per-chat choices: a new chat inherits both, and a
+  // removed or archived chat forgets both.
+  const forgetBrowser = useCallback((thread: ThreadSummary) => { forgetBrowserOnly(thread); forgetComputer(thread); }, [forgetBrowserOnly, forgetComputer]);
+  const browserBirth = useCallback((sourceId: string) => {
+    const browser = browserOnlyBirth(sourceId), computer = computerBirth(sourceId);
+    return (created: ThreadSummary) => { browser(created); computer(created); };
+  }, [browserOnlyBirth, computerBirth]);
+  /** Exactly what the next Send selects: the browser mode and Use Computer. */
+  const composerSend = useMemo<BrowserSend>(() => computerChoice.on
+    ? { ...browserChoice.send, computer: true, instance: selectedAgent?.browserIntentInstance }
+    : browserChoice.send, [browserChoice.send, computerChoice.on, selectedAgent?.browserIntentInstance]);
   const browserTargets = useRef(agents);
   browserTargets.current = agents;
   const selectedCronOverview = cronOverviewSourceId === selectedAgentId
@@ -7387,15 +7404,17 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   const submissionReview = useSubmissionReview(selectedThreadId, applySubmissionReceipt, clearPendingSubmission);
 
   const sendSubmission = useCallback(
-    async (input: StartTurnInput, onThreadResolved?: (threadId: string) => void, target?: { readonly thread: ThreadSummary; readonly isCurrent: () => boolean }, attemptId?: string, onDispatch?: () => void, browser: BrowserSend = browserChoice.send) => {
+    async (input: StartTurnInput, onThreadResolved?: (threadId: string) => void, target?: { readonly thread: ThreadSummary; readonly isCurrent: () => boolean }, attemptId?: string, onDispatch?: () => void, browser: BrowserSend = composerSend) => {
       if (target && !target.isCurrent()) throw new Error("Conversation changed. Retry from the selected conversation.");
       let thread = target?.thread ?? selectedThread;
       if (!thread) thread = await createThread();
       if (thread.archivedAt) throw new Error("Unarchive this conversation before sending.");
       const threadId = thread.id;
       onThreadResolved?.(threadId);
+      const positive = browser.mode !== "off" || browser.computer === true;
       const payload = JSON.stringify({
         ...(browser.mode === "off" ? {} : { browserMode: browser.mode }),
+        ...(browser.computer ? { computerUse: true } : {}),
         text: input.text ?? null,
         quote: input.quote ?? null,
         attachmentIds: input.attachmentIds ?? [],
@@ -7420,15 +7439,17 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         if (target && !target.isCurrent()) throw new Error("Conversation changed. Retry from the selected conversation.");
         let receipt: SubmissionReceipt;
         try {
-          if (browser.mode !== "off") {
+          if (positive) {
             const agent = browserTargets.current.find(item => item.sourceId === thread.sourceId);
-            if (!browser.instance || agent?.status !== "online" || agent.browserIntentInstance !== browser.instance) {
-              throw new ApiError("Browser access changed. Check the agent and try again.", 409, "browser_binding_failed");
+            if (!browser.instance || agent?.status !== "online" || agent.browserIntentInstance !== browser.instance
+              || (browser.computer && agent.computerUse?.configured !== true)) {
+              throw new ApiError(browser.mode === "off" ? "Use Computer is no longer available. Check the agent and try again."
+                : "Browser access changed. Check the agent and try again.", 409, "browser_binding_failed");
             }
           }
           onDispatch?.();
           dispatched = true;
-          receipt = browser.mode === "off" ? await api.submit(threadId, submissionId, input)
+          receipt = !positive ? await api.submit(threadId, submissionId, input)
             : await api.submit(threadId, submissionId, input, browser);
         } catch (error) {
           if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !(error.status === 409 && (!error.code || error.code === "active_attachments_unsupported"))) {
@@ -7464,7 +7485,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         }
       }
     },
-    [applySubmissionReceipt, browserChoice, clearPendingSubmission, createThread, selectedThread, settleThreadWrites, submissionReview],
+    [applySubmissionReceipt, composerSend, clearPendingSubmission, createThread, selectedThread, settleThreadWrites, submissionReview],
   );
 
   const captureAttachmentSubmission = useCallback((restored?: AttachmentSubmissionSnapshot): AttachmentSubmissionSession => {
@@ -7472,9 +7493,10 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     const sourceId = restored?.sourceId ?? selectedAgentRef.current;
     if (!sourceId) throw new Error("Select an agent before sending.");
     const mode = restored ? browserMode(restored.browserMode) : browserChoice.mode;
+    const computer = restored ? restored.computerUse === true : computerChoice.on;
     const browser: BrowserSend = restored
-      ? { mode, instance: browserTargets.current.find(agent => agent.sourceId === sourceId)?.browserIntentInstance }
-      : browserChoice.send;
+      ? { mode, ...(computer ? { computer: true as const } : {}), instance: browserTargets.current.find(agent => agent.sourceId === sourceId)?.browserIntentInstance }
+      : composerSend;
     const generation = operatorSelectionRef.current;
     const visibilityGeneration = voiceVisibilityRef.current.generation;
     if (restored && !restored.threadId && selectedAgentRef.current !== sourceId) throw new Error("Select the recording’s agent before retrying.");
@@ -7514,7 +7536,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     };
     return {
       submissionId, assertCanSendAttachments, isCurrent, prepare,
-      snapshot: () => ({ sourceId, threadId: thread?.id ?? restored?.threadId ?? null, submissionId, settings, browserMode: mode }),
+      snapshot: () => ({ sourceId, threadId: thread?.id ?? restored?.threadId ?? null, submissionId, settings, browserMode: mode, ...(computer ? { computerUse: true as const } : {}) }),
       submit: async (text, attachmentIds = [], quote, onDispatch) => {
         const submissionSignal = operationSignal;
         const isActive = () => !submissionSignal?.aborted;
@@ -7523,7 +7545,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         await sendSubmission({ text, attachmentIds, quote, ...settings }, undefined, { thread, isCurrent: isActive }, submissionId, onDispatch, browser);
       },
     };
-  }, [browserChoice, context1M, createThread, effectiveEffort, effectiveModel, requireResolvedSelection, selectedThread, sendSubmission]);
+  }, [browserChoice, computerChoice.on, composerSend, context1M, createThread, effectiveEffort, effectiveModel, requireResolvedSelection, selectedThread, sendSubmission]);
 
   const saveConsoleAppearance = useCallback(async (input: PatchWebConsoleAppearance) => {
     const identity = await boundedRequest((signal) => api.saveConsoleAppearance(input, signal), THREAD_READ_TIMEOUT_MS);
@@ -7539,6 +7561,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       saveConsoleAppearance,
       selectionGeneration: operatorSelectionGeneration,
       browserChoice,
+      computerChoice,
       submissionReview,
       captureAttachmentSubmission,
       agents,
@@ -7732,6 +7755,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       sendSubmission,
       operatorSelectionGeneration,
       browserChoice,
+      computerChoice,
       submissionReview,
       captureAttachmentSubmission,
       conversationVisible,

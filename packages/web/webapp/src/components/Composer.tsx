@@ -1,5 +1,6 @@
 import { KeepReviewDraft } from "../browser-choice";
 import { useComposerBrowser } from "./ComposerBrowser";
+import { useComposerComputer } from "./ComposerComputer";
 import {
   ComposerPrimitive,
   unstable_useComposerInput,
@@ -182,6 +183,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
   }, []);
   const sendable = !review && canSend && !compacting && !voiceBusy && !unattachedRecording && !incompleteRecording && !(isRunning && hasRecordedDraft);
   const browser = useComposerBrowser(settled, sendable, openChromeSettings);
+  const computer = useComposerComputer(settled, browser.trigger);
   const aui = useAui();
   const notesComposer = useAssistantRuntime().thread.composer;
   const adapter = recorded?.adapter;
@@ -301,7 +303,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
     <ComposerPrimitive.Unstable_TriggerPopoverRoot>
       <ComposerPrimitive.Root className="composer-root" onSubmitCapture={(event) => {
         if (!sendable || adapter?.publishing()) event.preventDefault();
-        else {
+        else if (computer.allows(event)) {
           adapter?.interruptNotes();
           browser.submit(event);
         }
@@ -324,7 +326,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
         >
           <AttachmentErrorListener />
           <ExtensionPickIntake canUpload={canUpload && !voiceBusy} composerKey={pickComposerKey} runtimeThreadId={runtimeThreadId} inputRef={inputRef} />
-          {browser.indicator}
+          {(browser.indicator || computer.indicator) && <div className="composer-choice-rows">{browser.indicator}{computer.indicator}</div>}
           <ComposerAttachments><RecordingCapture /></ComposerAttachments>
           <RecordingDraft />
           {review && <div className="submission-review" role="group" aria-label="Previous send">
@@ -367,10 +369,12 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
             />
           </div>
           {browser.feedback}
+          {computer.feedback}
           <div className="composer-toolbar">
             <div className="composer-tools">
-              {(canUpload || browser.menu) && <AttachmentMenu onOpenChange={browser.onOpenChange} trigger={browser.trigger} canUpload={canUpload && !voiceBusy}>
+              {(canUpload || browser.menu || computer.menuItem) && <AttachmentMenu onOpenChange={browser.onOpenChange} trigger={browser.trigger} canUpload={canUpload && !voiceBusy}>
                 {browser.menu}
+                {computer.menuItem}
               </AttachmentMenu>}
               {!voiceBusy && <SkillBrowser
                 agentLabel={selectedAgent?.label}
@@ -385,7 +389,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
                 <button type="submit"
                   className="composer-send"
                   aria-label="Send message"
-                  disabled={!sendable || browser.checking || browser.blocked}
+                  disabled={!sendable || browser.checking || browser.blocked || computer.blocked}
                 >
                   <Icon name="send" size={16} />
                 </button>

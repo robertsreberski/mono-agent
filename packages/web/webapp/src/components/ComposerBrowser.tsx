@@ -124,7 +124,8 @@ export function useComposerBrowser(settled: boolean, sendable: boolean, openSett
     setProblem(interrupted);
   }, [visible, loss, connection, store.connection,
     store.selectedAgent?.browserCheckInstance, store.selectedAgent?.browserIntentInstance, store.conversationVisible,
-    store.bootstrap?.browserExtension?.composerSubmissionVersion, store.bootstrap?.browserExtension?.agentCheckVersion]);
+    store.bootstrap?.browserExtension?.composerSubmissionVersion, store.bootstrap?.browserExtension?.agentCheckVersion,
+    store.computerChoice?.on, store.selectedAgent?.computerUse?.configured]);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     if (active.current || !settled || blocked) { event.preventDefault(); return; }
     if (mode === "shared" && current() !== status) {

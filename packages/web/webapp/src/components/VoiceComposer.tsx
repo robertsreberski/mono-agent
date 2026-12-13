@@ -187,12 +187,15 @@ export function RecordingDraft() {
 
 function RecordingRecovery({ recorded }: { recorded: RecordedAudioState }) {
   const description = useId();
-  const current = useConsoleStore().browserChoice?.mode ?? "off";
+  const store = useConsoleStore();
+  const current = store.browserChoice?.mode ?? "off";
   const original = recorded.browserMode ?? "off"; // Older recordings never gain browser access.
-  const context = original === current ? null
-    : original === "off" ? "This recording doesn’t use a browser."
+  const computer = recorded.computerUse === true; // Nor desktop access.
+  const context = original !== current ? original === "off" ? "This recording doesn’t use a browser."
     : original === "shared" ? "Select Chrome to resend this recording."
-    : "Select the isolated browser to resend this recording.";
+    : "Select the isolated browser to resend this recording."
+    : computer !== (store.computerChoice?.on === true) ? computer ? "Select Use Computer to resend this recording." : "This recording doesn’t use the computer."
+    : null;
   return <div className="recorded-recovery" role="group" aria-label="Pending recorded message">
     {recorded.error && <p role="alert" className="voice-error">{recorded.error}</p>}
     {recorded.pending && <div className="recorded-recovery-preview">

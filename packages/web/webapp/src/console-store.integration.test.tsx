@@ -1022,6 +1022,30 @@ describe("ConsoleStoreProvider integration", () => {
     expect(sessionStorage.getItem("mono-agent.web.pending-submissions") ?? "").not.toContain("shared");
   });
 
+  it("sends Use Computer independently of the browser mode, keeps an explicit off distinct from the default and recordings on their own choice", async () => {
+    const selected = thread("computer-choice", "alpha");
+    const instance = crypto.randomUUID();
+    const offering = agent("alpha", { browserIntentInstance: instance, computerUse: { configured: true } });
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([offering], [selected], selected.id),
+      browserExtension: { ids: [], composerSubmissionVersion: 1 } });
+    vi.mocked(api.thread).mockResolvedValue(detail(selected));
+    vi.mocked(api.submit).mockImplementation(async (threadId, submissionId) => ({ submissionId, threadId, outcome: "turn" }));
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.selectedThreadId).toBe(selected.id));
+    expect(store.current.computerChoice.state).toBe("default");
+    act(() => store.current.computerChoice.choose(true));
+    await store.current.sendSubmission({ text: "Check the notes window" });
+    expect(vi.mocked(api.submit).mock.calls.at(-1)![3]).toEqual({ mode: "off", computer: true, instance });
+    act(() => store.current.computerChoice.choose(false));
+    expect(store.current.computerChoice.state).toBe("off");
+    await store.current.sendSubmission({ text: "Plain follow-up" });
+    expect(vi.mocked(api.submit).mock.calls.at(-1)).toHaveLength(3);
+    // A recording keeps its own choice; an older recording never gains it.
+    act(() => store.current.computerChoice.choose(true));
+    expect(store.current.captureAttachmentSubmission().snapshot()).toMatchObject({ computerUse: true, browserMode: "off" });
+    expect(store.current.captureAttachmentSubmission({ sourceId: "alpha", threadId: selected.id, submissionId: crypto.randomUUID(), settings: {} }).snapshot()).not.toHaveProperty("computerUse");
+  });
+
   it("shows pending creation before an implicit guarded submission", async () => {
     localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
     const created = thread("implicit-guarded", "alpha");

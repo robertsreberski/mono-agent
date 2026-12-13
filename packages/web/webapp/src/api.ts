@@ -1226,7 +1226,7 @@ export const api = {
       {
         method: "POST", redirect: "error", cache: "no-store",
         ...(browser?.instance ? { headers: { "X-Mono-Browser-Instance": browser.instance } } : {}),
-        body: JSON.stringify({ submissionId, ...input, browserMode: browser?.mode ?? "off" }),
+        body: JSON.stringify({ submissionId, ...input, browserMode: browser?.mode ?? "off", ...(browser?.computer ? { computerUse: true } : {}) }),
       },
     ),
 

@@ -37,7 +37,8 @@ export class RecordedSubmissionAttempt {
     const before = this.snapshot().owner;
     const after = session.snapshot();
     if (this.submissionPending || before.submissionId !== after.submissionId || before.threadId !== after.threadId
-      || before.sourceId !== after.sourceId || before.browserMode !== after.browserMode || before.settings !== after.settings) {
+      || before.sourceId !== after.sourceId || before.browserMode !== after.browserMode
+      || (before.computerUse === true) !== (after.computerUse === true) || before.settings !== after.settings) {
       throw new Error("Recording destination changed. Check the conversation before retrying.");
     }
     this.session = session;
