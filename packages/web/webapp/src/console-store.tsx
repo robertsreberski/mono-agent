@@ -1,6 +1,6 @@
 import { useSubmissionReview } from "./submission-review";
 import { agentEntrySend, browserMode, useBrowserChoice, type BrowserSend, type BrowserMode } from "./browser-choice";
-import { agentAccessFor, newerAgentAccess } from "./agent-access";
+import { agentAccessFor, noteAgentAccess } from "./agent-access";
 import { useComputerChoice } from "./computer-choice";
 import type { PatchWebConsoleAppearance } from "../../src/contracts.js";
 import { consoleHandoffTarget } from "./settings-navigation";
@@ -4192,20 +4192,11 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     }
   }, [flushDeltaPublishes, noteTranscriptWrite, publishDetail, repairMessage]);
 
-  // Newest agent-access projection per thread, so a stale snapshot never
-  // resurrects (or hides) what the agent started. Never a grant.
-  const agentAccessRef = useRef(new Map<string, AgentAccess>());
+  // The newest agent-access projection per thread and turn is kept in
+  // `agent-access.ts` for every reader; a newer one re-renders them. Only an
+  // admitted snapshot is noted, so a removed conversation never comes back.
   const [agentAccessTick, setAgentAccessTick] = useState(0);
-  const noteAgentAccess = useCallback((thread: ThreadSummary) => {
-    const held = agentAccessRef.current.get(thread.id);
-    const next = newerAgentAccess(held, thread.agentAccess);
-    if (next !== held && next !== undefined) {
-      agentAccessRef.current.set(thread.id, next);
-      setAgentAccessTick(value => value + 1);
-    }
-  }, []);
   const applyThreadUpdate = useCallback((incoming: ThreadSummary, issuedAt: number, live = false) => {
-    noteAgentAccess(incoming);
     // A response can outlive the conversation it describes: the migration's
     // read, an optimistic rollback, any write already in flight when the
     // operator deleted the thread. `mergeThreads` would re-add it, so the
@@ -4215,6 +4206,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     // A LOCAL decision -- an optimistic edit, a rollback, the repair a refused
     // delete owes -- is being made now and quotes the current epoch.
     if (!admitThread(removedThreadsRef.current, incoming, issuedAt)) return;
+    if (noteAgentAccess(incoming)) setAgentAccessTick(value => value + 1);
     const nextThread = live ? compactionOrderRef.current.accept(incoming) : compactionOrderRef.current.overlay(incoming);
     const held = threadCacheRef.current.get(nextThread.id);
     const membershipChanged = held !== undefined && nextThread.revision >= held.thread.revision
@@ -4230,7 +4222,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     if (threadCacheRef.current.patchThread(nextThread.id, nextThread)) {
       publishDetail(nextThread.id);
     }
-  }, [noteAgentAccess, publishDetail, reconcileCronRevision]);
+  }, [publishDetail, reconcileCronRevision]);
 
   /**
    * Apply one project summary carried by `projects.changed`.
@@ -7599,12 +7591,16 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
 
   const agentAccess = useCallback((thread: ThreadSummary | null | undefined) => {
     void agentAccessTick; // A new projection re-renders readers.
-    return agentAccessFor(thread, thread ? agentAccessRef.current.get(thread.id) : undefined);
+    return agentAccessFor(thread);
   }, [agentAccessTick]);
   const stopAgentAccess = useCallback(async (threadId: string, turnId: string, capability: "browser" | "computer") => {
-    // Only the server's answer changes what is shown; a failed request claims nothing.
+    // Only the server's answer changes what is shown; a failed request claims
+    // nothing. The answer is admitted under the epoch the request went out
+    // in, so a conversation removed meanwhile is never brought back, and its
+    // projection only counts for its own turn (newest revision wins).
+    const issuedAt = removedThreadsRef.current.epoch();
     const result = await api.stopAgentAccess(threadId, turnId, capability);
-    applyThreadUpdate(result.thread, removedThreadsRef.current.epoch(), true);
+    if (result.thread.id === threadId) applyThreadUpdate(result.thread, issuedAt, true);
     return result.stopped;
   }, [applyThreadUpdate]);
 

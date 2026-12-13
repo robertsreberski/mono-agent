@@ -75,6 +75,7 @@ import type {
 import { subscribeThreadUsageChanged } from "./thread-usage-events";
 import { WebRuntimeProvider } from "./runtime";
 import { threadPresentation } from "./thread-presentation";
+import { forgetAgentAccess } from "./agent-access";
 import { NotificationsProvider } from "./notifications";
 import { Chat } from "./components/Chat";
 import { Composer } from "./components/Composer";
@@ -121,6 +122,7 @@ vi.mock("./api", async (importOriginal) => ({
     patchProject: vi.fn(),
     deleteProject: vi.fn(),
     projectThreads: vi.fn(),
+    stopAgentAccess: vi.fn(),
   },
 }));
 
@@ -1073,6 +1075,91 @@ describe("ConsoleStoreProvider integration", () => {
     await store.current.sendSubmission({ text: "Plain" }, undefined, undefined, undefined, undefined,
       { mode: "off", instance: crypto.randomUUID(), agentEntry: { computer: "auto" } });
     expect(vi.mocked(api.submit).mock.calls.at(-1)).toHaveLength(3);
+  });
+
+  it("shows agent-started access from live events, honours Stop and never lets a stale read, late answer or reconnect bring it back", async () => {
+    forgetAgentAccess();
+    const instance = crypto.randomUUID();
+    const offering = agent("alpha", { browserIntentInstance: instance, computerUse: { configured: true }, agentEntry: { version: 1 } } as never);
+    const base = thread("agent-access", "alpha");
+    const at = (turnId: string, revision: number, agentAccess?: object) => ({ ...base, revision, runState: { status: "running" as const, id: turnId },
+      ...(agentAccess === undefined ? {} : { agentAccess }) }) as ThreadSummary;
+    const computer = { state: "active", origin: "agent" } as const;
+    const started = at("turn-two", 2);
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([offering], [started], started.id),
+      browserExtension: { ids: [], composerSubmissionVersion: 1, agentEntryVersion: 1 } } as never);
+    vi.mocked(api.thread).mockResolvedValue(detail(started));
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.selectedThreadId).toBe(started.id));
+    let sequence = 0;
+    const emitThread = (next: ThreadSummary) => {
+      sequence += 1;
+      act(() => FakeEventSource.latest?.emit("thread.changed", { id: `access-${String(sequence)}`, version: 1, type: "thread.changed", threadId: next.id,
+        at: "2026-08-14T09:00:00.000Z", payload: { thread: next } }));
+    };
+    const shown = () => store.current.agentAccess(store.current.selectedThread);
+    const listed = () => threadPresentation(store.current.threads.find((item) => item.id === base.id)!).text;
+    expect(shown()).toBeUndefined();
+
+    // SSE: starting, then active; the open chat and the list agree.
+    emitThread(at("turn-two", 2, { turnId: "turn-two", revision: 3, computer: { state: "starting", origin: "agent" } }));
+    await waitFor(() => expect(shown()?.computer?.state).toBe("starting"));
+    emitThread(at("turn-two", 2, { turnId: "turn-two", revision: 4, computer }));
+    await waitFor(() => expect(shown()?.computer).toEqual(computer));
+    expect(listed()).toBe("Working… · Agent using this computer");
+    // An out-of-order older event changes nothing.
+    emitThread(at("turn-two", 2, { turnId: "turn-two", revision: 3, computer: { state: "starting", origin: "agent" } }));
+    await waitFor(() => expect(shown()?.computer).toEqual(computer));
+
+    // Stop: only the server's answer clears it.
+    vi.mocked(api.stopAgentAccess).mockResolvedValueOnce({ stopped: true, thread: at("turn-two", 2, { turnId: "turn-two", revision: 5 }) });
+    await act(async () => { expect(await store.current.stopAgentAccess(base.id, "turn-two", "computer")).toBe(true); });
+    expect(vi.mocked(api.stopAgentAccess).mock.calls.at(-1)).toEqual([base.id, "turn-two", "computer"]);
+    expect(shown()).toBeUndefined();
+    expect(listed()).toBe("Working…");
+
+    // A reconnect re-reads the conversation; a stale snapshot (older projection) cannot bring it back.
+    vi.mocked(api.thread).mockResolvedValue(detail(at("turn-two", 2, { turnId: "turn-two", revision: 4, computer })));
+    vi.mocked(api.threadIfChanged).mockResolvedValue(detail(at("turn-two", 2, { turnId: "turn-two", revision: 4, computer })) as never);
+    act(() => FakeEventSource.latest?.onerror?.(new Event("error")));
+    await waitFor(() => expect(store.current.connection).toBe("reconnecting"));
+    act(() => FakeEventSource.latest?.onopen?.(new Event("open")));
+    act(() => FakeEventSource.latest?.emit("ready", { id: "access-ready", version: 1, type: "ready", at: "2026-08-14T09:00:00.000Z", payload: { version: 1 } }));
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 400); }); });
+    // The stale read did land in the store; the newest projection still wins.
+    await waitFor(() => expect((store.current.selectedThread as ThreadSummary & { agentAccess?: { revision: number } }).agentAccess?.revision).toBe(4));
+    expect(shown()).toBeUndefined();
+    expect(listed()).toBe("Working…");
+
+    // The next response starts the browser; a late Stop answer about the previous one cannot touch it.
+    emitThread(at("turn-three", 3, { turnId: "turn-three", revision: 6, browser: { state: "active", origin: "agent" } }));
+    await waitFor(() => expect(shown()?.browser?.state).toBe("active"));
+    let answer!: (value: { stopped: boolean; thread: ThreadSummary }) => void;
+    vi.mocked(api.stopAgentAccess).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    let late!: Promise<boolean>;
+    act(() => { late = store.current.stopAgentAccess(base.id, "turn-two", "browser"); });
+    await act(async () => { answer({ stopped: false, thread: at("turn-two", 2, { turnId: "turn-two", revision: 5 }) }); await late; });
+    expect(shown()?.browser?.state).toBe("active");
+    expect(listed()).toBe("Working… · Agent using an isolated browser");
+
+    // A restarted console counts revisions from 1 again; its new turn still shows.
+    emitThread(at("turn-four", 4, { turnId: "turn-four", revision: 1, computer }));
+    await waitFor(() => expect(shown()?.computer).toEqual(computer));
+    expect(shown()?.browser).toBeUndefined();
+    // A finished response shows nothing.
+    emitThread({ ...base, revision: 5, runState: { status: "complete" } } as ThreadSummary);
+    await waitFor(() => expect(shown()).toBeUndefined());
+    // A Stop answered after the conversation was removed never brings it back.
+    let removedAnswer!: (value: { stopped: boolean; thread: ThreadSummary }) => void;
+    vi.mocked(api.stopAgentAccess).mockImplementationOnce(() => new Promise((resolve) => { removedAnswer = resolve; }));
+    let afterRemoval!: Promise<boolean>;
+    act(() => { afterRemoval = store.current.stopAgentAccess(base.id, "turn-four", "computer"); });
+    act(() => FakeEventSource.latest?.emit("thread.changed", { id: "access-removed", version: 1, type: "thread.changed", threadId: base.id,
+      at: "2026-08-14T09:00:00.000Z", payload: { threadId: base.id, removed: true } }));
+    await waitFor(() => expect(store.current.threads.some((item) => item.id === base.id)).toBe(false));
+    await act(async () => { removedAnswer({ stopped: true, thread: at("turn-four", 6, { turnId: "turn-four", revision: 2 }) }); await afterRemoval; });
+    expect(store.current.threads.some((item) => item.id === base.id)).toBe(false);
+    forgetAgentAccess();
   });
 
   it("names both selections when a combined browser and Use Computer send can no longer apply", async () => {

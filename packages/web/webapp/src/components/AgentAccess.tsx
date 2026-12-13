@@ -1,13 +1,16 @@
 import { Menu } from "@base-ui/react/menu";
-import { useLayoutEffect, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useConsoleStore } from "../console-store";
 import { Icon } from "./Icon";
 
 /**
- * + menu: whether the agent may start the isolated browser or desktop control
- * itself for new messages in this chat. Checked is the neutral default;
- * unchecking is an explicit Off, settable without first turning anything on.
- * Hidden for a capability the user selected manually (that choice wins).
+ * + menu: one compact "Agent access" entry that expands to what the agent may
+ * start itself, when it needs it, for new messages in this chat. Checked is
+ * the neutral default; unchecking is an explicit Off, settable directly. It is
+ * a preference, not readiness: the console still decides per message (the
+ * desktop needs setup; the isolated browser needs this console to be able to
+ * run it), and nothing starts until the agent uses it. Hidden for a capability
+ * the user selected manually (that choice wins).
  */
 export function useAgentEntryMenu(settled: boolean) {
   const store = useConsoleStore();
@@ -19,19 +22,37 @@ export function useAgentEntryMenu(settled: boolean) {
   const showBrowser = available && !!browser && browser.mode === "off" && !browser.pendingPanel;
   const showComputer = available && !!computer && computer.state !== "on" && agent?.computerUse?.configured === true;
   if (!showBrowser && !showComputer) return null;
+  return <AgentEntryMenu
+    browser={showBrowser ? { on: browser!.neutral, set: (on) => { if (on) browser!.allowAgent(); else browser!.choose("off"); } } : undefined}
+    computer={showComputer ? { on: computer!.state === "default", set: (on) => { if (on) computer!.reset(); else computer!.choose(false); } } : undefined} />;
+}
+
+type Toggle = { readonly on: boolean; readonly set: (on: boolean) => void };
+
+function AgentEntryMenu({ browser, computer }: { browser?: Toggle | undefined; computer?: Toggle | undefined }) {
+  const [expanded, setExpanded] = useState(false);
+  const panel = useId();
+  const note = useId();
+  const off = [browser && !browser.on ? "browser" : undefined, computer && !computer.on ? "computer" : undefined].filter(Boolean);
   return <>
-    {showBrowser && <Menu.CheckboxItem className="menu-item browser-action agent-entry-item" checked={browser.neutral} closeOnClick
-      title="When it needs one, the agent may start a fresh browser without your logins. You’ll see it and can stop it."
-      onCheckedChange={checked => { if (checked) browser.allowAgent(); else browser.choose("off"); }}>
-      <Icon name="agent" size={16} />Agent may use isolated browser
-      <Menu.CheckboxItemIndicator className="menu-check"><Icon name="check" size={16} /></Menu.CheckboxItemIndicator>
-    </Menu.CheckboxItem>}
-    {showComputer && <Menu.CheckboxItem className="menu-item browser-action agent-entry-item" checked={computer.state === "default"} closeOnClick
-      title="When it needs to, the agent may start desktop control. You’ll see it and can stop it."
-      onCheckedChange={checked => { if (checked) computer.reset(); else computer.choose(false); }}>
-      <Icon name="agent" size={16} />Agent may use this computer
-      <Menu.CheckboxItemIndicator className="menu-check"><Icon name="check" size={16} /></Menu.CheckboxItemIndicator>
-    </Menu.CheckboxItem>}
+    <Menu.Item className="menu-item agent-entry-toggle" aria-expanded={expanded} aria-controls={expanded ? panel : undefined}
+      closeOnClick={false} onClick={() => setExpanded(!expanded)}>
+      <Icon name="chevron-down" size={16} />Agent access
+      {off.length > 0 && <span className="agent-entry-summary">{off.length === 2 ? "Off" : `${off[0] === "browser" ? "Browser" : "Computer"} off`}</span>}
+    </Menu.Item>
+    {expanded && <div id={panel} className="browser-choice-detail agent-entry-detail" role="group" aria-label="What the agent may start when it needs it" aria-describedby={note}>
+      {browser && <Menu.CheckboxItem className="menu-item browser-action agent-entry-item" checked={browser.on} closeOnClick={false}
+        onCheckedChange={checked => browser.set(checked)}>
+        <Icon name="eye-off" size={16} />Isolated browser
+        <Menu.CheckboxItemIndicator className="menu-check"><Icon name="check" size={16} /></Menu.CheckboxItemIndicator>
+      </Menu.CheckboxItem>}
+      {computer && <Menu.CheckboxItem className="menu-item browser-action agent-entry-item" checked={computer.on} closeOnClick={false}
+        onCheckedChange={checked => computer.set(checked)}>
+        <Icon name="desktop" size={16} />This computer
+        <Menu.CheckboxItemIndicator className="menu-check"><Icon name="check" size={16} /></Menu.CheckboxItemIndicator>
+      </Menu.CheckboxItem>}
+      <p className="attachment-menu-reason" id={note}>Only if needed and available. Never your Chrome or its logins. You’ll see it and can stop it.</p>
+    </div>}
   </>;
 }
 
@@ -54,14 +75,18 @@ export function AgentAccessRow() {
   const [pending, setPending] = useState<Capability>();
   const [error, setError] = useState<string>();
   const turnId = access?.turnId;
-  useLayoutEffect(() => { setPending(undefined); setError(undefined); }, [turnId, thread?.id]);
+  const key = thread && turnId ? `${thread.id}\u0000${turnId}` : undefined;
+  // A Stop's late answer only speaks for the chat and response it was sent for.
+  const current = useRef(key);
+  useLayoutEffect(() => { current.current = key; setPending(undefined); setError(undefined); }, [key]);
   if (!thread || !access) return null;
   const stop = (capability: Capability) => {
+    const sentFor = key;
     setPending(capability);
     setError(undefined);
     void store.stopAgentAccess(thread.id, access.turnId, capability).catch(() => {
-      setError("Couldn’t confirm the stop. Try again, or stop the response.");
-    }).finally(() => { setPending(undefined); });
+      if (current.current === sentFor) setError("Couldn’t confirm the stop. Try again, or stop the response.");
+    }).finally(() => { if (current.current === sentFor) setPending(undefined); });
   };
   return <div className="agent-access-row" role="group" aria-label="Started by the agent">
     {(["browser", "computer"] as const).map(capability => {

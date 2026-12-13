@@ -3107,6 +3107,7 @@ html[data-embed="sidepanel"] .header-notifications { display: none; }
 .agent-access-stop { min-height: 26px; padding: 0 10px; border-radius: 14px; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--surface); cursor: pointer; }
 .agent-access-stop:disabled { opacity: .6; cursor: default; }
 .agent-access-error { color: var(--danger); }
+.agent-entry-summary { margin-left: auto; font-size: 12px; color: var(--text-soft); }
 /* Browser and Use Computer chips share one wrapping row. */
 .composer-choice-rows { display: flex; flex-wrap: wrap; column-gap: 8px; min-width: 0; }
 .browser-choice-row [role=status] { font-size: 12px; color: var(--text-soft); overflow-wrap: anywhere; }

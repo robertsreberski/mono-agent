@@ -2,7 +2,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { page, userEvent } from "@vitest/browser/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { agentAccessFor } from "../agent-access";
+import { agentAccessFor, forgetAgentAccess } from "../agent-access";
 import { useBrowserChoice } from "../browser-choice";
 import { useComputerChoice } from "../computer-choice";
 import { forgetComposerDraft, resetComposerDraft } from "../composer-draft";
@@ -63,7 +63,7 @@ const openMenu = async () => {
   return await screen.findByRole("menu");
 };
 afterEach(() => {
-  cleanup(); stops.length = 0; storeMock.current = null;
+  cleanup(); stops.length = 0; storeMock.current = null; forgetAgentAccess();
   forgetComposerDraft("desk", idle.id); resetComposerDraft(); localStorage.clear(); sessionStorage.clear();
 });
 
@@ -71,33 +71,40 @@ describe.each([
   { label: "desktop", width: 1280, height: 800 },
   { label: "mobile", width: 390, height: 844 },
 ])("agent-started access at the $label viewport", ({ label, width, height }) => {
-  it("offers a direct explicit Off per capability, neutral by default, and hides it for a pinned or unconfigured capability", async () => {
+  it("keeps agent access compact: one entry that expands to a direct explicit Off per capability, neutral by default", async () => {
     await page.viewport(width, height);
     const view = render(<Harness selected={configured} chat={idle} />);
     await openMenu();
-    const browserItem = await screen.findByRole("menuitemcheckbox", { name: "Agent may use isolated browser" });
-    const computerItem = screen.getByRole("menuitemcheckbox", { name: "Agent may use this computer" });
+    // Collapsed: one short entry, no long permission rows.
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Isolated browser" })).toBeNull();
+    const toggle = screen.getByRole("menuitem", { name: "Agent access" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(toggle);
+    const browserItem = await screen.findByRole("menuitemcheckbox", { name: "Isolated browser" });
+    const computerItem = screen.getByRole("menuitemcheckbox", { name: "This computer" });
     expect(browserItem).toHaveAttribute("aria-checked", "true");
     expect(computerItem).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("group", { name: "What the agent may start when it needs it" })).toHaveTextContent("Only if needed and available. Never your Chrome or its logins.");
     await capture(`agent-entry-menu-${label}`);
     await userEvent.click(computerItem);
     await waitFor(() => expect((latest.computerChoice as { state: string }).state).toBe("off"));
-    await openMenu();
-    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Agent may use isolated browser" }));
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Isolated browser" }));
     await waitFor(() => expect((latest.browserChoice as { explicit: boolean; neutral: boolean })).toMatchObject({ explicit: true, neutral: false }));
-    await openMenu();
-    expect(await screen.findByRole("menuitemcheckbox", { name: "Agent may use this computer" })).toHaveAttribute("aria-checked", "false");
-    expect(screen.getByRole("menuitemcheckbox", { name: "Agent may use isolated browser" })).toHaveAttribute("aria-checked", "false");
+    expect(await screen.findByRole("menuitemcheckbox", { name: "This computer" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("menuitemcheckbox", { name: "Isolated browser" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("menuitem", { name: /Agent access/u })).toHaveTextContent("Off");
     // Re-allowing returns to the neutral default, never to a pin.
-    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "Agent may use this computer" }));
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "This computer" }));
     await waitFor(() => expect((latest.computerChoice as { state: string }).state).toBe("default"));
+    expect(screen.getByRole("menuitem", { name: /Agent access/u })).toHaveTextContent("Browser off");
     view.unmount();
 
-    // Pinned Use Computer hides its agent item; an unconfigured desktop never shows one.
+    // An unconfigured desktop never offers its choice.
     render(<Harness selected={agent("desk", { ...configured, computerUse: { configured: false } })} chat={idle} />);
     await openMenu();
-    expect(await screen.findByRole("menuitemcheckbox", { name: "Agent may use isolated browser" })).toBeVisible();
-    expect(screen.queryByRole("menuitemcheckbox", { name: "Agent may use this computer" })).toBeNull();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Agent access" }));
+    expect(await screen.findByRole("menuitemcheckbox", { name: "Isolated browser" })).toBeVisible();
+    expect(screen.queryByRole("menuitemcheckbox", { name: "This computer" })).toBeNull();
   });
 
   it("shows what the agent started with its origin and a Stop that reports failure honestly", async () => {
@@ -119,9 +126,11 @@ describe.each([
     view.unmount();
 
     // Another turn, a finished response or a disconnected console shows nothing.
+    forgetAgentAccess();
     const other = render(<Harness selected={configured} chat={working({ ...active, turnId: "turn-one" })} />);
     expect(screen.queryByRole("group", { name: "Started by the agent" })).toBeNull();
     other.unmount();
+    forgetAgentAccess();
     const offline = render(<Harness selected={configured} chat={working(active)} live={false} />);
     expect(screen.queryByRole("group", { name: "Started by the agent" })).toBeNull();
     offline.unmount();
