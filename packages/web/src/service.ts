@@ -3248,8 +3248,10 @@ export class WebService {
       this.refreshMemberProject(started.thread);
     } else if (claimed.created && reserved !== undefined) {
       if (fence) this.queuedBrowsers.set(reserved.message.id, fence);
-      // Only a message that will become its own turn keeps its eligibility.
-      if (entryFence && claimed.submission.reason !== undefined) this.queuedEntries.set(reserved.message.id, entryFence);
+      // Its own neutral eligibility, kept in memory until the message is
+      // steered (then dropped), promoted to its own turn, cancelled or stale.
+      // A steer that races an activation and queues keeps it; nothing is upgraded.
+      if (entryFence) this.queuedEntries.set(reserved.message.id, entryFence);
       this.emit("message.changed", threadId, { messageId: reserved.message.id, updatedAt: reserved.message.updatedAt });
       this.emitThread("threads.changed", { thread: reserved.thread });
       if (claimed.submission.reason !== undefined || activeTarget === undefined) {
@@ -3894,7 +3896,8 @@ export class WebService {
   private async dispatchTargetedSubmission(submission: StoredWebSubmission, active: ActiveTurn): Promise<void> {
     if (submission.inputId === undefined || submission.messageId === undefined || submission.turnId === undefined) return;
     await active.admitted;
-    if (active.browser || this.activeTurns.get(submission.threadId) !== active
+    // Started access closes steering for the rest of the turn, also when it started meanwhile.
+    if (active.browser || active.entry?.started || this.activeTurns.get(submission.threadId) !== active
       || this.store.activeTurn(submission.threadId)?.id !== submission.turnId) {
       const queued = this.store.queueLiveInput(submission.inputId, "closed_before_dispatch");
       if (queued !== undefined) {
@@ -3949,6 +3952,7 @@ export class WebService {
   ): Promise<void> {
     let queued = false;
     let changedMessage: ReturnType<WebStore["markLiveInputApplied"]>;
+    const messageId = this.store.storedLiveInput(id)?.messageId;
     try {
       // The stored text stays unprefixed; the prefix is resolved anew here, at
       // dispatch, so a context edited while the input waited still applies.
@@ -3988,6 +3992,8 @@ export class WebService {
       });
     }
     if (changedMessage !== undefined) this.emitStoredThread(threadId, ["threads.changed"]);
+    // Steered, discarded or uncertain: never its own turn, so no eligibility kept.
+    if (!queued && messageId !== undefined) this.queuedEntries.delete(messageId);
     if (queued && !this.stopped) await this.drainQueuedLiveInputs(threadId);
   }
 

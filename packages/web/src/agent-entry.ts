@@ -40,6 +40,8 @@ export class AgentEntry {
   private readonly slots = new Map<AgentEntryCapability, Slot>();
   private readonly intent: AgentEntryIntent;
   private projectionRevision = 0;
+  /** Set by the first activation and kept until the turn ends, like the agent's own steering guard. */
+  private entered = false;
 
   constructor(readonly fence: AgentEntryFence, readonly turnId: string, readonly userMessageId: string,
     private readonly onChange: () => void, private readonly nextRevision: () => number) {
@@ -52,8 +54,14 @@ export class AgentEntry {
   }
 
   get closed(): boolean { return this.state === "closed"; }
-  /** Whether any capability is starting or active (steering then queues). */
-  get started(): boolean { return [...this.slots.values()].some(slot => slot.state === "starting" || slot.state === "active"); }
+  /**
+   * Whether anything was started in this turn. Steering then queues for the
+   * rest of the turn, even after a Stop or failure, matching the agent, which
+   * keeps live input closed once access started.
+   */
+  get started(): boolean { return this.entered; }
+  /** Whether any capability is starting or active right now. */
+  private get visible(): boolean { return [...this.slots.values()].some(slot => slot.state === "starting" || slot.state === "active"); }
 
   /** The public hint for request metadata: never the entry ID. */
   hint(): { readonly schema: 1; readonly browser?: "isolated"; readonly computer?: true } {
@@ -109,6 +117,7 @@ export class AgentEntry {
       }
       if (phase === "activate") {
         slot.state = "starting";
+        this.entered = true;
         slot.timer = setTimeout(() => this.end(cap), START_MS).unref();
         this.changed();
       } else if (phase === "bind") {
@@ -139,7 +148,7 @@ export class AgentEntry {
   }
 
   close(): void {
-    const visible = this.started;
+    const visible = this.visible;
     this.state = "closed";
     for (const slot of this.slots.values()) {
       clearTimeout(slot.timer);

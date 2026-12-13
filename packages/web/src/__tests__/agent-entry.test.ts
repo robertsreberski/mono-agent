@@ -104,6 +104,9 @@ describe("agent entry state", () => {
     other.confirm({ ...scope, phase: "activate", capability: "computer" }, () => true);
     expect(other.stop("computer")).toBe(true);
     expect(other.stop("computer")).toBe(false);
+    // Steering stays closed for the rest of the turn once something started, even after Stop.
+    expect(other.started).toBe(true);
+    expect(other.projection()?.computer).toBeUndefined();
     expect(() => other.confirm({ ...scope, phase: "bind", capability: "computer" }, () => true)).toThrow();
   });
 });
@@ -244,17 +247,42 @@ describe("agent entry in the console", () => {
     const queued = service.submit(thread.id, send({ text: "Next task", agentEntry: { computer: "auto" } }) as never, browserInstance);
     expect(queued).toMatchObject({ outcome: "live-input", reason: "closed_before_dispatch" });
     expect(steers.length).toBeLessThanOrEqual(2);
-    finish(0);
-    // The queued neutral message keeps its eligibility in this process.
-    await vi.waitFor(() => expect(turns.length).toBeGreaterThanOrEqual(2));
-    const promoted = turns.find(body => (body.text as string).includes("Next task"));
-    if (promoted === undefined) {
-      finish(1);
-      await vi.waitFor(() => expect(turns.some(body => (body.text as string).includes("Next task"))).toBe(true));
+    // Each queued message becomes its own turn in order; the queued neutral one keeps its eligibility in this process.
+    for (let index = 0; !turns.some(body => (body.text as string).includes("Next task")); index += 1) {
+      finish(index);
+      await vi.waitFor(() => expect(turns.length).toBeGreaterThanOrEqual(index + 2));
     }
     const next = turns.find(body => (body.text as string).includes("Next task"))!;
     expect(next.agentEntry).toMatchObject({ computer: true });
     expect(next.agentEntry).not.toHaveProperty("browser");
+  });
+
+  it("queues a steer that races an activation with its own eligibility, and keeps steering closed after Stop", async () => {
+    const { service, thread, turns, steers } = await start();
+    service.submit(thread.id, send({ agentEntry: { computer: "auto" } }) as never, browserInstance);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const scope = scopeOf(turns[0]!);
+    entryStep(service, scope, "claim");
+    // Offered as a steer, but access starts before it is dispatched: it queues instead.
+    expect(service.submit(thread.id, send({ text: "Raced follow-up", agentEntry: { computer: "auto" } }) as never, browserInstance))
+      .toMatchObject({ outcome: "live-input" });
+    entryStep(service, scope, "activate", "computer");
+    entryStep(service, scope, "bind", "computer");
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(steers).toEqual([]);
+    expect(service.stopAgentAccess(thread.id, scope.turnId, "computer")).toMatchObject({ stopped: true });
+    // After Stop the agent still refuses steering for this turn, so the console queues too.
+    expect(service.submit(thread.id, send({ text: "After stop", agentEntry: { computer: "off" } }) as never, browserInstance))
+      .toMatchObject({ outcome: "live-input", reason: "closed_before_dispatch" });
+    expect(service.submitLiveInput(thread.id, "Typed after stop")).toMatchObject({ disposition: "queued" });
+    expect(steers).toEqual([]);
+    finish(0);
+    await vi.waitFor(() => expect(turns.length).toBeGreaterThanOrEqual(2));
+    const raced = turns.find(body => (body.text as string).includes("Raced follow-up"))!;
+    expect(raced.agentEntry).toMatchObject({ computer: true });
+    finish(1);
+    await vi.waitFor(() => expect(turns.some(body => (body.text as string).includes("After stop"))).toBe(true));
+    expect(turns.find(body => (body.text as string).includes("After stop"))).not.toHaveProperty("agentEntry");
   });
 
   it("runs a queued neutral message unarmed after the agent changed, and cancel clears access", async () => {
