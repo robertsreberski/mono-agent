@@ -145,3 +145,132 @@ describe("positive browser operator dispatch", () => {
     } finally { await adapter.stop(); }
   });
 });
+
+describe("agent-started access on the positive path", () => {
+  const { sharedBrowser: _browser, ...plainWeb } = web;
+  const envelope = (instance: string, bits: Record<string, unknown> = { computer: true }) => ({ version: 1, sourceId, instance, entryId: "E".repeat(43), ...bits });
+  const hint = (bits: Record<string, unknown> = { computer: true }) => ({ schema: 1, ...bits });
+  const entered: string[] = [];
+
+  async function start(extra: Partial<BrowserTurnOperator> = {}, responder: Record<string, unknown> = {}) {
+    const respond = vi.fn(async (request: AgentRequestBase) => {
+      (responder.onRespond as ((request: AgentRequestBase) => Promise<void>) | undefined)?.(request);
+      if (responder.hold) await responder.hold;
+      return { text: "done" };
+    });
+    const calls: Array<{ kind: string; scope?: unknown; metadata: object }> = [];
+    const operator: BrowserTurnOperator = {
+      sourceId, computerUse: { configured: true }, agentEntry: { version: 1 },
+      run: async (scope, metadata, next) => { calls.push({ kind: "run", scope, metadata }); return next(); },
+      runWeb: async (metadata, next) => { calls.push({ kind: "web", metadata }); return next(); },
+      arm: async (scope, metadata, next, onEntered) => {
+        calls.push({ kind: "arm", scope, metadata });
+        (responder.onArm as ((enter: () => void) => void) | undefined)?.(onEntered);
+        entered.push(scope.entryId);
+        return next();
+      },
+      ...extra,
+    };
+    const adapter = await startTuiAdapter({ port: 0, browserIntent: operator,
+      responder: { respond, ...(responder.offerLiveInput ? { offerLiveInput: responder.offerLiveInput, liveInputOwnership: { version: 1 } } : {}) } });
+    const info = await (await fetch(adapter.infoUrl)).json() as { capabilities: Record<string, any> };
+    const instance = info.capabilities.browserIntent.instance as string;
+    return { adapter, info, instance, respond, calls, url: `${adapter.baseUrl}/v1/browser/turns`, headers: { "X-Mono-Browser-Instance": instance } };
+  }
+
+  it("is advertised only by operators that arm, and refuses every malformed, tampered or overlapping envelope before dispatch", async () => {
+    const without = await start({ agentEntry: undefined });
+    try {
+      expect(without.info.capabilities).not.toHaveProperty("agentEntry");
+      const body = { ...turn, metadata: { web: { ...plainWeb, agentEntry: hint() } }, agentEntry: envelope(without.instance) };
+      expect((await post(without.url, body, without.headers)).status).toBe(400);
+    } finally { await without.adapter.stop(); }
+
+    const { adapter, info, instance, respond, calls, url, headers } = await start();
+    try {
+      expect(info.capabilities.agentEntry).toEqual({ version: 1 });
+      const body = { ...turn, metadata: { web: { ...plainWeb, agentEntry: hint() } }, agentEntry: envelope(instance) };
+      const manualShared = { version: 1, sourceId, instance, mode: "shared", dispatchId: "D".repeat(43) };
+      for (const patch of [
+        { agentEntry: envelope(instance, { computer: false }) },
+        { agentEntry: envelope(instance, { browser: "shared" }), metadata: { web: { ...plainWeb, agentEntry: hint({ browser: "shared" }) } } },
+        { agentEntry: envelope(instance, {}) , metadata: { web: { ...plainWeb, agentEntry: { schema: 1 } } } },
+        { agentEntry: { ...envelope(instance), version: 2 } },
+        { agentEntry: { ...envelope(instance), instance: "old" } },
+        { agentEntry: { ...envelope(instance), sourceId: "other" } },
+        { agentEntry: { ...envelope(instance), entryId: "short" } },
+        { agentEntry: { ...envelope(instance), extra: true } },
+        // The public hint must name exactly the envelope's bits.
+        { metadata: { web: plainWeb } },
+        { metadata: { web: { ...plainWeb, agentEntry: hint({ browser: "isolated" }) } } },
+        { metadata: { web: { ...plainWeb, agentEntry: hint({ computer: true, browser: "isolated" }) } } },
+        { metadata: { web: { ...plainWeb, trigger: {}, agentEntry: hint() } } },
+        { metadata: { web: { ...plainWeb, agentEntry: hint(), computerUse: { schema: 1 } } } },
+        // A manual half that does not parse refuses the whole envelope.
+        { browserIntent: { ...manualShared, mode: "off" } },
+        // A capability is never both selected and armed.
+        { browserIntent: { version: 2, sourceId, instance, computer: true, dispatchId: "C".repeat(43) },
+          metadata: { web: { ...plainWeb, computerUse: { schema: 1 }, agentEntry: hint() } } },
+        { browserIntent: manualShared, agentEntry: envelope(instance, { browser: "isolated" }),
+          metadata: { web: { ...web, agentEntry: hint({ browser: "isolated" }) } } },
+        { browserIntent: { ...manualShared, dispatchId: "E".repeat(43) }, metadata: { web: { ...web, agentEntry: hint() } } },
+      ]) expect((await post(url, { ...body, ...patch }, headers)).status, JSON.stringify(patch)).toBe(400);
+      // The hint alone is refused on both paths.
+      expect((await post(url, { ...turn, metadata: { web: { ...web, agentEntry: hint() } }, browserIntent: manualShared }, headers)).status).toBe(400);
+      expect((await post(adapter.turnsUrl, { ...turn, metadata: { web: { ...plainWeb, agentEntry: hint() } } })).status).toBe(400);
+      expect((await post(adapter.turnsUrl, body)).status).toBe(400);
+      expect(respond).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+    } finally { await adapter.stop(); }
+  });
+
+  it("arms an entry-only request under the web marker and a mixed one inside the manual guard, without the entry ID in metadata", async () => {
+    const { adapter, instance, respond, calls, url, headers } = await start();
+    try {
+      const only = { ...turn, metadata: { web: { ...plainWeb, agentEntry: hint({ browser: "isolated", computer: true }) } }, agentEntry: envelope(instance, { browser: "isolated", computer: true }) };
+      expect(await (await post(url, only, headers)).text()).toContain('"kind":"finish"');
+      expect(calls.map((call) => call.kind)).toEqual(["web", "arm"]);
+      expect(calls[1]!.scope).toEqual({ version: 1, browser: "isolated", computer: true, sourceId, instance, entryId: "E".repeat(43),
+        threadId: web.threadId, turnId: web.turnId, userMessageId: web.userMessageId });
+      expect(calls[1]!.metadata).toBe(calls[0]!.metadata);
+      expect(JSON.stringify(calls[1]!.metadata)).not.toContain("E".repeat(43));
+
+      calls.length = 0;
+      const mixed = { ...turn, metadata: { web: { ...web, agentEntry: hint() } }, agentEntry: envelope(instance),
+        browserIntent: { version: 1, sourceId, instance, mode: "shared", dispatchId: "D".repeat(43) } };
+      expect(await (await post(url, mixed, headers)).text()).toContain('"kind":"finish"');
+      expect(calls.map((call) => call.kind)).toEqual(["run", "arm"]);
+      expect(calls[1]!.metadata).toBe(calls[0]!.metadata);
+      expect(respond).toHaveBeenCalledTimes(2);
+    } finally { await adapter.stop(); }
+  });
+
+  it("keeps steering open until access starts, then queues it until the request settles", async () => {
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let enter!: () => void;
+    const offerLiveInput = vi.fn(() => ({ status: "unavailable" as const, reason: "inactive" as const }));
+    const { adapter, instance, url, headers } = await start({}, {
+      hold, offerLiveInput,
+      onRespond: (request: AgentRequestBase) => { request.onLiveInputOwnership?.({ status: "ready", runId: "run" }); },
+      onArm: (onEntered: () => void) => { enter = onEntered; },
+    });
+    try {
+      const response = await post(url, { ...turn, metadata: { web: { ...plainWeb, agentEntry: hint() } }, agentEntry: envelope(instance) }, headers);
+      expect(response.status).toBe(200);
+      const send = () => post(`${adapter.baseUrl}/v1/conversations/${encodeURIComponent(turn.conversationId)}/live-input`, {
+        id: `live-${String(Math.random()).slice(2)}`, receivedAt: new Date().toISOString(), text: "Hello",
+      });
+      await vi.waitFor(() => expect(enter).toBeDefined());
+      await send();
+      expect(offerLiveInput).toHaveBeenCalledTimes(1);
+      enter();
+      expect(await (await send()).json()).toMatchObject({ status: "unavailable" });
+      expect(offerLiveInput).toHaveBeenCalledTimes(1);
+      release();
+      expect(await response.text()).toContain('"kind":"finish"');
+      await send();
+      expect(offerLiveInput).toHaveBeenCalledTimes(2);
+    } finally { release(); await adapter.stop(); }
+  });
+});
