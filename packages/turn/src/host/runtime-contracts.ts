@@ -273,7 +273,7 @@ export type RuntimeRunOptions = Readonly<Pick<RuntimeContracts.RuntimeRunOptions
   readonly compaction?: RuntimeCompactionPolicy;
   readonly prompts?: RuntimePromptOverrides;
   /** Stable configured profile, never executable authority or retained controllers. */
-  readonly toolExposure?: { readonly persistentSubagents?: boolean; readonly askParent?: boolean };
+  readonly toolExposure?: { readonly persistentSubagents?: boolean; readonly askParent?: boolean; readonly builtinComputerUse?: boolean };
   /** Current host facts only; tools must independently enforce admission. */
   readonly hostCapabilities?: Readonly<Record<string, { readonly available: boolean; readonly reason?: string; readonly limits?: Readonly<Record<string, number | null>> }>>;
 

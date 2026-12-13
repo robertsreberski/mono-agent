@@ -68,6 +68,17 @@ export function assertComputerUseServerNameAvailable(servers: Record<string, unk
   }
 }
 
+/**
+ * Marks the reserved server this module injects as the built-in integration,
+ * which the runtime discloses through a compact describe/call pair. It grants
+ * nothing: the server is still present only when the driver resolves, and a
+ * same-named entry in tools.mcpConfigPath is rejected while this is configured.
+ * Without tools.computerUse a custom `computer-use` server stays ordinary MCP.
+ */
+export function computerUseToolExposure(config: MonoAgentConfig): { readonly builtinComputerUse: true } | undefined {
+  return config.tools.computerUse === undefined ? undefined : { builtinComputerUse: true };
+}
+
 const warnedMissingDriver = new WeakSet<MonoAgentConfig>();
 
 /** Shared by primary runs, harness policy and ordinary subagent MCP selection. */

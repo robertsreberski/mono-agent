@@ -8,6 +8,7 @@ import { MCP_TEXT_RESULT_LIMIT, MCP_IMAGE_INLINE_MAX_BYTES, normalizeMcpToolPara
 import { DEFAULT_MCP_CALL_MAX_TOTAL_TIMEOUT_MS } from "./timeouts.js";
 import { registerMcpAppForToolResult } from "./apps.js";
 import { APP_REPLY_PRESENTATION } from "./reply-presentation.js";
+import { COMPUTER_USE_MCP_SERVER_NAME, createProgressiveMcpTools, progressiveMcpToolNames, type ProgressiveMcpEntry } from "./progressive.js";
 
 function mcpToolName(serverName: any, toolName: any, reservedNames: any) {
   if (!reservedNames.has(toolName)) return toolName;
@@ -32,7 +33,7 @@ function withTimeout(promise: any, timeoutMs: any, signal: any, label: any, regi
   return Promise.race([promise, timer]).finally(() => clearTimeout(timeout));
 }
 
-export function initPiMcpTools(mcpConfig: any, reservedNames?: Set<any>, { allowedTools, disallowedTools, limits, mcpCallNoTotalTimeoutTools, cwd, persistArtifact, qaOutputDir, onTruncate, toolPayloadMaxBytes, sandboxPolicy, sandboxEngine, onToolProgress, ctx, mcpApps, onRichOutput, runId, }?: { allowedTools?: readonly string[]; disallowedTools?: readonly string[]; limits?: any; mcpCallNoTotalTimeoutTools?: readonly string[]; cwd?: any; persistArtifact?: any; qaOutputDir?: any; onTruncate?: any; toolPayloadMaxBytes?: number; sandboxPolicy?: any; sandboxEngine?: any; onToolProgress?: any; ctx?: any; mcpApps?: any; onRichOutput?: () => void; runId?: string; }): Promise<{ clients: { name: any; client: import("@modelcontextprotocol/sdk/client").Client<{ method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }>; transport: import("@modelcontextprotocol/sdk/client/streamableHttp").StreamableHTTPClientTransport | import("@modelcontextprotocol/sdk/client/sse").SSEClientTransport | import("@modelcontextprotocol/sdk/client/stdio").StdioClientTransport; connectionId: `${string}-${string}-${string}-${string}-${string}`; retainedByMcpApps: boolean; privateCapabilityUrl: boolean; closed: boolean; inFlight: Set<any>; }[]; tools: any[]; warnings: { server: string; message: any; code?: string; type: string; warning_kind: string; }[]; }>;
+export function initPiMcpTools(mcpConfig: any, reservedNames?: Set<any>, { allowedTools, disallowedTools, limits, mcpCallNoTotalTimeoutTools, cwd, persistArtifact, qaOutputDir, onTruncate, toolPayloadMaxBytes, sandboxPolicy, sandboxEngine, onToolProgress, ctx, mcpApps, onRichOutput, runId, builtinComputerUse, }?: { allowedTools?: readonly string[]; disallowedTools?: readonly string[]; limits?: any; mcpCallNoTotalTimeoutTools?: readonly string[]; builtinComputerUse?: boolean; cwd?: any; persistArtifact?: any; qaOutputDir?: any; onTruncate?: any; toolPayloadMaxBytes?: number; sandboxPolicy?: any; sandboxEngine?: any; onToolProgress?: any; ctx?: any; mcpApps?: any; onRichOutput?: () => void; runId?: string; }): Promise<{ clients: { name: any; client: import("@modelcontextprotocol/sdk/client").Client<{ method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { method: string; params?: { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }; }, { [x: string]: unknown; _meta?: { [x: string]: unknown; progressToken?: string | number; "io.modelcontextprotocol/related-task"?: { taskId: string; }; }; }>; transport: import("@modelcontextprotocol/sdk/client/streamableHttp").StreamableHTTPClientTransport | import("@modelcontextprotocol/sdk/client/sse").SSEClientTransport | import("@modelcontextprotocol/sdk/client/stdio").StdioClientTransport; connectionId: `${string}-${string}-${string}-${string}-${string}`; retainedByMcpApps: boolean; privateCapabilityUrl: boolean; closed: boolean; inFlight: Set<any>; }[]; tools: any[]; warnings: { server: string; message: any; code?: string; type: string; warning_kind: string; }[]; }>;
 export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = new Set(), {
   allowedTools,
   disallowedTools = [],
@@ -50,7 +51,17 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
   mcpApps = null,
   onRichOutput = null,
   runId = null,
-}: { allowedTools?: readonly string[]; disallowedTools?: readonly string[]; limits?: any; mcpCallNoTotalTimeoutTools?: readonly string[]; cwd?: any; persistArtifact?: any; qaOutputDir?: any; onTruncate?: any; toolPayloadMaxBytes?: number; sandboxPolicy?: any; sandboxEngine?: any; onToolProgress?: any; ctx?: any; mcpApps?: any; onRichOutput?: (() => void) | null; runId?: string | null } = {}) {
+  builtinComputerUse = false,
+}: { allowedTools?: readonly string[]; disallowedTools?: readonly string[]; limits?: any; mcpCallNoTotalTimeoutTools?: readonly string[]; builtinComputerUse?: boolean; cwd?: any; persistArtifact?: any; qaOutputDir?: any; onTruncate?: any; toolPayloadMaxBytes?: number; sandboxPolicy?: any; sandboxEngine?: any; onToolProgress?: any; ctx?: any; mcpApps?: any; onRichOutput?: (() => void) | null; runId?: string | null } = {}) {
+  // The host's built-in computer-use integration is always disclosed through a
+  // describe/call pair. Its two documented names are owned for the whole run,
+  // whether or not the server connects or lists, and are reserved before any
+  // other tool is named so no other server can take them in either sort order.
+  // Without the host signal a same-named server is ordinary MCP.
+  const progressivePair = builtinComputerUse === true ? progressiveMcpToolNames(COMPUTER_USE_MCP_SERVER_NAME) : undefined;
+  if (progressivePair !== undefined && (reservedNames.has(progressivePair.describe) || reservedNames.has(progressivePair.call))) {
+    throw new Error(`Built-in computer-use tool names collide with reserved tool names: ${progressivePair.describe}, ${progressivePair.call}.`);
+  }
   const clients = [];
   const tools = [];
   const entries = Object.entries(mcpConfig || {}).sort(([a]: [string, any], [b]: [string, any]) => a < b ? -1 : a > b ? 1 : 0);
@@ -67,6 +78,10 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
   })));
   const warnings = [];
   const seen = new Set(reservedNames);
+  if (progressivePair !== undefined) {
+    seen.add(progressivePair.describe);
+    seen.add(progressivePair.call);
+  }
 
   // Phase 1: collect connected clients in entry order (so tool registration is
   // deterministic) and record connect failures.
@@ -112,13 +127,17 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
     }
 
     const appReplyPresentation = replyPresentationServers.has(serverName);
+    // Progressive servers build the same per-tool closures and reserve the
+    // same names as eager registration, so other servers keep their names and
+    // collision prefixes; only the declarations the model sees differ.
+    const progressiveEntries: ProgressiveMcpEntry[] | undefined = progressivePair !== undefined && serverName === COMPUTER_USE_MCP_SERVER_NAME ? [] : undefined;
+    const isAllowed = guards.get(serverName)!;
     for (const sourceTool of [...(listed!.tools || [])].sort((a: { inputSchema: { [x: string]: unknown; type: "object"; properties?: Record<string, object> | undefined; required?: string[] | undefined; }; name: string; description?: string | undefined; outputSchema?: { [x: string]: unknown; type: "object"; properties?: Record<string, object> | undefined; required?: string[] | undefined; } | undefined; annotations?: { title?: string | undefined; readOnlyHint?: boolean | undefined; destructiveHint?: boolean | undefined; idempotentHint?: boolean | undefined; openWorldHint?: boolean | undefined; } | undefined; execution?: { taskSupport?: "optional" | "required" | "forbidden" | undefined; } | undefined; _meta?: Record<string, unknown> | undefined; icons?: { src: string; mimeType?: string | undefined; sizes?: string[] | undefined; theme?: "light" | "dark" | undefined; }[] | undefined; title?: string | undefined; }, b: { inputSchema: { [x: string]: unknown; type: "object"; properties?: Record<string, object> | undefined; required?: string[] | undefined; }; name: string; description?: string | undefined; outputSchema?: { [x: string]: unknown; type: "object"; properties?: Record<string, object> | undefined; required?: string[] | undefined; } | undefined; annotations?: { title?: string | undefined; readOnlyHint?: boolean | undefined; destructiveHint?: boolean | undefined; idempotentHint?: boolean | undefined; openWorldHint?: boolean | undefined; } | undefined; execution?: { taskSupport?: "optional" | "required" | "forbidden" | undefined; } | undefined; _meta?: Record<string, unknown> | undefined; icons?: { src: string; mimeType?: string | undefined; sizes?: string[] | undefined; theme?: "light" | "dark" | undefined; }[] | undefined; title?: string | undefined; }) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
-      const isAllowed = guards.get(serverName)!;
       if (!isAllowed(sourceTool.name)) continue;
       const name = mcpToolName(serverName, sourceTool.name, seen);
       if (seen.has(name)) continue;
       seen.add(name);
-      tools.push({
+      const tool = {
         name,
         ...(appReplyPresentation ? { [APP_REPLY_PRESENTATION]: true as const } : {}),
         label: sourceTool.title || sourceTool.name,
@@ -274,7 +293,12 @@ export async function initPiMcpTools(mcpConfig: any, reservedNames: Set<any> = n
           };
           }
         },
-      });
+      };
+      if (progressiveEntries === undefined) tools.push(tool);
+      else progressiveEntries.push({ sourceName: sourceTool.name, tool });
+    }
+    if (progressiveEntries !== undefined && progressiveEntries.length > 0) {
+      tools.push(...createProgressiveMcpTools(serverName, progressiveEntries, isAllowed));
     }
   }
   return {

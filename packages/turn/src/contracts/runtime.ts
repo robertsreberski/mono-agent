@@ -32,6 +32,13 @@ export type RuntimeRunOptions = {
   toolExposure?: {
     persistentSubagents?: boolean;
     askParent?: boolean;
+    /**
+     * Host-owned: the `computer-use` MCP server in this run is the built-in
+     * desktop integration. Its tools are declared as a compact describe/call
+     * pair whose names are reserved for the run. Grants no tools or servers;
+     * absent means a same-named server is ordinary MCP.
+     */
+    builtinComputerUse?: boolean;
   };
   /**
    * Current non-authorizing host facts.

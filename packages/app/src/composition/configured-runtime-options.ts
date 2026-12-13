@@ -6,6 +6,7 @@ import { createMonoRuntime } from "@mono-agent/turn/host";
 import { createSrtSandboxEngine } from "@mono-agent/turn/host/sandbox";
 import type { SandboxEngine } from "@mono-agent/turn/host/types";
 
+import { computerUseToolExposure } from "../host/computer-use.js";
 import { createHostWebRequestCoordinator } from "../host/web-request-coordinator.js";
 import type { StaticRuntimeOptions } from "./configured-agent-options.js";
 
@@ -102,9 +103,11 @@ export function configRuntimeFlags(config: MonoAgentConfig, scope: "conversation
           ? {}
           : { mcpCallMaxTotalTimeoutMs }),
       };
+  const toolExposure = scope === "conversation" ? computerUseToolExposure(config) : undefined;
   return {
     ...providerOptions,
     ...(scope === "conversation" && piRequestRetryBudgetMs !== undefined ? { piRequestRetryBudgetMs } : {}),
+    ...(toolExposure === undefined ? {} : { toolExposure }),
     ...(piNative?.cacheRetention === undefined ? {} : { cacheRetention: piNative.cacheRetention }),
     ...(piNative?.promptCacheDiagnostics === undefined ? {} : { promptCacheDiagnostics: piNative.promptCacheDiagnostics }),
     ...(compaction === undefined ? {} : { compaction }),

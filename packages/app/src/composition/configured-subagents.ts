@@ -9,7 +9,7 @@ import { modelReferenceKey } from "@mono-agent/turn/host/config";
 import { mergeSandboxPolicies } from "@mono-agent/turn/host/sandbox";
 import type { MonoRuntimeLike, OwnedForegroundProcesses, RuntimeModelReference, RuntimeResult, RuntimeRunOptions, SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
 
-import { configuredToolPolicyInput as toolPolicyInput } from "../host/computer-use.js";
+import { computerUseToolExposure, configuredToolPolicyInput as toolPolicyInput } from "../host/computer-use.js";
 import { BUILTIN_TOOL_NAMES, canonicalToolName, isAllowAllTools } from "../tools/known-tools.js";
 import { attestProcessJobsRootRegistrySnapshot, loadProcessJobsRootRegistryProtection, processJobsProtectionPolicyRoots, type ProcessJobsRootRegistrySnapshot } from "../process-jobs/process-jobs-root-registry.js";
 import { clearSessionsSandboxPolicy, type ClearSessionsRuntimeBoundaryOptions } from "./runtime-option-extensions.js";
@@ -261,7 +261,8 @@ export function buildSubagentsOptions(
     const commandTimeoutMs = remainingMs === undefined ? undefined
       : Math.max(1, Math.min(remainingMs - settlementMarginMs, subagents.commandTimeoutMs ?? 1_800_000));
     const childCapabilityOptions = {
-      toolExposure: { askParent: askParentExposed, persistentSubagents: false, },
+      // A child that selects computer-use sees it the way its parent does.
+      toolExposure: { askParent: askParentExposed, persistentSubagents: false, ...computerUseToolExposure(config) },
       ...(commandTimeoutMs === undefined ? {} : { toolLimits: { bashTimeoutMs: commandTimeoutMs } }),
       ...(askParentController === undefined ? {} : { askParentController }),
     };

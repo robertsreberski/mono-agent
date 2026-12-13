@@ -1726,7 +1726,9 @@ Opt into the separately installed cua-driver MCP server with
 `command` is optional; executable discovery also handles supervised workers'
 minimal PATH. Doctor reports the resolved binary/version and waits for unconfirmed
 macOS app-daemon permissions. The reserved `computer-use` server follows ordinary
-MCP/subagent routing; a declared-name collision is a config error. Permission
+MCP/subagent routing; a declared-name collision is a config error. Its driver
+tools reach the model as `mcp__computer-use__describe` and
+`mcp__computer-use__call`. Permission
 modes remain operator-owned and external MCP tools bypass built-in allow/deny
 policy. See [Computer use](../../docs/tools/computer-use.md) for installation,
 OS grants, privacy, and safe unattended-operation limits.
