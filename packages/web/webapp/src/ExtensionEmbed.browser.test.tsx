@@ -18,7 +18,7 @@ it.skipIf(import.meta.env.VITE_EXTENSION_EMBED_SERVER !== "1")(
       frameBlockedForUnknownExtension: true,
       embeddedAttachments: ["picked-element.md", "picked-element.png"],
       sentAttachmentTypes: ["text/markdown", "image/png"],
-      // The targeted pick survives browser refusal and is sent only after explicit opt-out.
+      // A targeted pick does not enable an unavailable browser.
       messageTypes: ["mono-agent/ready", "mono-agent/context", "mono-agent/pick-result"],
       embedModeSurvivesReload: true,
       proxyFramed: true,

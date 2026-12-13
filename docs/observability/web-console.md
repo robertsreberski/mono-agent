@@ -1884,10 +1884,11 @@ on-demand, timestamped screenshot of that tab that is never saved. See
 [the Browser card](/observability/chrome-extension/#the-browser-card).
 
 Choose **+ → Use Chrome** before sending in ordinary web chat. The verified
-extension panel starts with Chrome selected. Remove **Chrome ×** to opt out
-for future messages. Sharing a tab is separate. **+ → Browser options** shows
-connection status and lets you choose an isolated browser without your logins;
-there is no automatic fallback. Skills stay in **Browse skills**. Reading
+extension panel starts with Chrome selected only when Chrome is connected
+and the agent supports it. If Chrome disconnects, reconnect or remove
+**Chrome ×** above your files to send without it. Sharing a tab is separate.
+**+ → Browser options** shows connection status and lets you choose an
+isolated browser without your logins. There is no automatic fallback. Skills stay in **Browse skills**. Reading
 `mono-agent-browser` does not enable access.
 
 If a send is unconfirmed, check its receipt before sending another draft.

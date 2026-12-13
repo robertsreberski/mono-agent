@@ -224,17 +224,19 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
       await loaded;
       try { return proxy.contentWindow.location.pathname === "/api/v1/mcp-app-proxy"; } catch { return false; } finally { proxy.remove(); }
     })()`) === true;
-    // This older operator has no browser-intent capability. Panel default
-    // must not silently downgrade, send twice or lose the picked files.
+    // A verified panel alone isn't enough: this extension has no relay and
+    // this older operator has no browser support. The pick stays an ordinary draft.
     const toggle = frame.getByRole("button", { name: "Turn off Chrome for new messages", exact: true });
     const send = frame.getByRole("button", { name: "Send message" });
-    await toggle.waitFor();
-    await send.click();
-    await frame.getByText(/Reconnect or update the agent/u).waitFor();
+    await frame.getByRole("button", { name: "Add files and tools" }).click();
+    await frame.getByText("Chrome disconnected").waitFor();
+    const choice = frame.getByRole("menuitemcheckbox", { name: "Use Chrome" });
+    assert.equal(await choice.getAttribute("aria-checked"), "false");
+    assert.equal(await choice.getAttribute("aria-disabled"), "true");
+    assert.equal(await toggle.count(), 0);
     assert.equal(turns.length, 0);
     assert.equal(await chips.count(), 2);
-    await toggle.click();
-    await toggle.waitFor({ state: "hidden" });
+    await panel.keyboard.press("Escape");
     const response = panel.waitForResponse(item => item.url().endsWith("/composer-submissions"));
     await send.click();
     const submitted = await response;
@@ -257,8 +259,11 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     await reloaded;
     await consoleFrame.waitForLoadState("load");
     await frame.locator("#root > *").first().waitFor();
-    // Reload starts a new window-local choice, even with cached conversations.
-    await toggle.waitFor();
+    // A cached conversation cannot supply a ready Chrome connection on reload.
+    await frame.getByRole("button", { name: "Add files and tools" }).click();
+    await frame.getByText("Chrome disconnected").waitFor();
+    assert.equal(await choice.getAttribute("aria-checked"), "false");
+    assert.equal(await toggle.count(), 0);
     if (!embeddedAfterRoute) throw new Error("The framed console did not enter embed mode");
     const embedModeSurvivesReload = embeddedAfterRoute
       && await consoleFrame.evaluate('document.documentElement.dataset.embed === "sidepanel" && !location.search.includes("embed")') === true;

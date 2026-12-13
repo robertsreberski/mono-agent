@@ -146,12 +146,13 @@ export const useVoiceBusy = () => { const phase = useContext(CaptureContext)?.ph
 
 export const useUnattachedRecording = () => Boolean(useContext(CaptureContext)?.retryAttachment);
 
-export function AttachmentMenu({ canUpload, trigger, children }: {
+export function AttachmentMenu({ canUpload, trigger, children, onOpenChange }: {
+  onOpenChange: (open: boolean) => void;
   canUpload: boolean; trigger: Ref<HTMLButtonElement>; children: ReactNode;
 }) {
   const capture = useContext(CaptureContext);
   const blocked = !canUpload ? "Attachments are unavailable in this conversation." : capture?.blocked;
-  return <Menu.Root><Menu.Trigger ref={trigger} className="icon-button composer-tool" aria-label="Add files and tools" title="Add files and tools"><Icon name="new" size={20} /></Menu.Trigger>
+  return <Menu.Root onOpenChange={onOpenChange}><Menu.Trigger ref={trigger} className="icon-button composer-tool" aria-label="Add files and tools" title="Add files and tools"><Icon name="new" size={20} /></Menu.Trigger>
     <Menu.Portal><Menu.Positioner className="conversation-menu-positioner" side="top" align="start" sideOffset={8}><Menu.Popup className="menu-popup attachment-menu">
       {canUpload && <Menu.Item nativeButton render={<ComposerPrimitive.AddAttachment multiple />} className="menu-item"><Icon name="file" size={16} />Upload files</Menu.Item>}
       {canUpload && <Menu.Item className="menu-item" aria-disabled={Boolean(blocked)} onClick={() => { if (!blocked) capture?.start(); }}><Icon name="mic" size={16} />Record audio</Menu.Item>}

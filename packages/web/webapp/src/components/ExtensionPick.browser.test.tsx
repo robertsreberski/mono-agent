@@ -383,14 +383,16 @@ describe("Chrome side panel picks", () => {
 
   it("preserves text and cancels staging before an asynchronous browser preflight", async () => {
     storeMock.current!.browserChoice = { mode: "shared", choose: vi.fn() };
-    storeMock.current!.selectedAgent = { ...alpha, browserIntentInstance: "instance" };
-    storeMock.current!.bootstrap = { browserExtension: { ids: [EXTENSION_ID], composerSubmissionVersion: 1 } };
-    vi.mocked(api.browserStatus).mockImplementationOnce(() => new Promise(() => {}));
+    storeMock.current!.selectedAgent = { ...alpha, browserIntentInstance: "instance", browserCheckInstance: "instance" };
+    storeMock.current!.bootstrap = { browserExtension: { ids: [EXTENSION_ID], composerSubmissionVersion: 1, agentCheckVersion: 1 } };
+    vi.mocked(api.browserStatus).mockResolvedValueOnce({ connected: true,
+      extension: { version: "1", protocol: 1, connectedAt: "2030-01-02T00:00:00Z" }, groups: [], handoffs: [] })
+      .mockImplementationOnce(() => new Promise(() => {}));
     const { send, result } = await notesFixture();
     runtime.thread.composer.setText("Existing text");
     send("stage"); await result("staged");
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-    await waitFor(() => expect(api.browserStatus).toHaveBeenCalled());
+    await waitFor(() => expect(api.browserStatus).toHaveBeenCalledTimes(2));
     await result("cancelled");
     send("stage", { attempt: 2 }); await result("busy");
     expect(runtime.thread.composer.getState().text).toBe("Existing text");

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import { api } from "./api";
 
@@ -32,55 +32,48 @@ export function sharedChromeChip(
 function isStatus(value: unknown): value is WebBrowserStatus {
   const status = value as Partial<WebBrowserStatus> | null;
   return typeof status === "object" && status !== null && typeof status.connected === "boolean"
-    && Array.isArray(status.groups) && Array.isArray(status.handoffs);
+    && Array.isArray(status.groups) && status.groups.every(item => typeof item?.threadId === "string")
+    && Array.isArray(status.handoffs) && status.handoffs.every(item => typeof item?.threadId === "string");
 }
 
-/**
- * The relay's status: read once, then followed through the console's event
- * stream. `failed` says the first read failed and nothing was pushed since;
- * `retry` reads again. The header ignores both: a status the console cannot
- * give only hides its chip.
- */
-export function useSharedChromeStatus(): {
-  readonly status: WebBrowserStatus | null;
-  readonly failed: boolean;
-  readonly apply: (status: WebBrowserStatus) => void;
-  readonly retry: () => void;
-} {
+/** A push wins over the current read, not all future refreshes. Invalidate
+ * synchronously too: a click can arrive before React commits the change. */
+export function useSharedChromeStatus(enabled = true) {
   const [status, setStatus] = useState<WebBrowserStatus | null>(null);
   const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  // A pushed change is newer than any read still in flight: a read that
-  // answers after one (Chrome reconnected meanwhile) is dropped.
-  const pushed = useRef(false);
-  const apply = (next: WebBrowserStatus): void => {
+  const read = useRef<AbortController | null>(null);
+  const latest = useRef<WebBrowserStatus | null>(null);
+  const current = useCallback(() => latest.current, []);
+  const apply = useCallback((value: unknown) => {
+    read.current?.abort();
+    const next = isStatus(value) ? value : null;
+    latest.current = next;
     setStatus(next);
-    setFailed(false);
-  };
-  useEffect(() => {
-    const controller = new AbortController();
-    void Promise.resolve().then(() => api.browserStatus(controller.signal))
-      .then((next) => {
-        if (pushed.current || controller.signal.aborted) return;
-        if (isStatus(next)) apply(next);
-        else setFailed(true);
-      })
-      .catch(() => { if (!pushed.current && !controller.signal.aborted) setFailed(true); });
-    return () => controller.abort();
-  }, [attempt]);
-  useEffect(() => {
-    const onChanged = (event: Event): void => {
-      const detail = (event as CustomEvent<unknown>).detail;
-      if (!isStatus(detail)) return;
-      pushed.current = true;
-      apply(detail);
-    };
-    window.addEventListener(BROWSER_CHANGED_EVENT, onChanged);
-    return () => window.removeEventListener(BROWSER_CHANGED_EVENT, onChanged);
+    setFailed(next === null);
   }, []);
   const retry = useCallback(() => {
+    read.current?.abort();
+    latest.current = null;
+    setStatus(null);
     setFailed(false);
-    setAttempt((value) => value + 1);
-  }, []);
-  return { status, failed, apply, retry };
+    if (!enabled) return;
+    const controller = new AbortController();
+    read.current = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+    void Promise.resolve().then(() => api.browserStatus(signal))
+      .then(next => { if (!controller.signal.aborted) apply(next); })
+      .catch(() => { if (!controller.signal.aborted) apply(null); });
+  }, [apply, enabled]);
+  useLayoutEffect(() => {
+    retry();
+    if (!enabled) return;
+    const onChanged = (event: Event) => apply((event as CustomEvent<unknown>).detail);
+    window.addEventListener(BROWSER_CHANGED_EVENT, onChanged);
+    return () => {
+      read.current?.abort();
+      latest.current = null;
+      window.removeEventListener(BROWSER_CHANGED_EVENT, onChanged);
+    };
+  }, [apply, enabled, retry]);
+  return { status, failed, current, apply, retry };
 }

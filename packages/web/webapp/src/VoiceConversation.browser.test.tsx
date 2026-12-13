@@ -6,6 +6,7 @@ import { ApiError, api, uploadContent } from "./api";
 import { useAssistantRuntime, type PendingAttachment } from "@assistant-ui/react";
 import { ConsoleStoreProvider, SELECTED_AGENT_STORAGE_KEY, useConsoleStore } from "./console-store";
 import { readComposerDraft, resetComposerDraft, writeComposerDraft } from "./composer-draft";
+import { BROWSER_CHANGED_EVENT } from "./shared-chrome";
 import { WebRuntimeProvider } from "./runtime";
 import { CaptureStatus } from "./components/VoiceComposer";
 import { VoiceNote } from "./components/VoiceNote";
@@ -81,7 +82,7 @@ declare module "@vitest/browser/context" {
 class FixtureEventSource {
   static current: FixtureEventSource;
   constructor() { FixtureEventSource.current = this; }
-  readyState = 1; onopen = null; onmessage: ((event: MessageEvent) => void) | null = null; onerror = null;
+  readyState = 1; onopen: (() => void) | null = null; onmessage: ((event: MessageEvent) => void) | null = null; onerror: (() => void) | null = null;
   addEventListener() {} removeEventListener() {} close() {}
 }
 const persistence = createThreadPersistence();
@@ -1227,6 +1228,20 @@ describe("browser choice at Send", () => {
   const tools = () => screen.getByRole("button", { name: "Add files and tools" });
   const chrome = () => screen.getByRole("menuitemcheckbox", { name: "Use Chrome" });
   const active = "Turn off Chrome for new messages";
+  const connected = { connected: true, extension: { protocol: 1, version: "1", connectedAt: "2030-01-02T00:00:00Z" }, groups: [], handoffs: [] };
+  const disconnected = { ...connected, connected: false, extension: null };
+  const push = (detail: unknown) => act(() => { window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail })); });
+  const openComposer = async (selected?: ThreadSummary) => {
+    seed(selected);
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...await api.bootstrap(),
+      agents: [{ ...fixtureAgent, browserCheckInstance: instance, browserIntentInstance: instance }],
+      browserExtension: { ids: [], composerSubmissionVersion: 1, agentCheckVersion: 1 } });
+    vi.mocked(api.browserStatus).mockResolvedValue(connected);
+    vi.mocked(api.browserReadiness).mockResolvedValue(report);
+    mount();
+    await screen.findByRole("button", { name: "Add files and tools" });
+    expect(screen.queryByRole("button", { name: active })).toBeNull();
+  };
   const enable = async () => {
     await userEvent.click(tools());
     const toggle = await screen.findByRole("menuitemcheckbox", { name: "Use Chrome" });
@@ -1235,8 +1250,7 @@ describe("browser choice at Send", () => {
     await screen.findByRole("button", { name: active });
   };
   it("keeps Chrome available without uploads and returns focus on Escape and opt-out", async () => {
-    seed({ ...created, canUpload: false });
-    mount();
+    await openComposer({ ...created, canUpload: false });
     await waitFor(() => expect(store.detail?.thread.id).toBe(created.id));
     const trigger = await screen.findByRole("button", { name: "Add files and tools" });
     trigger.focus();
@@ -1247,6 +1261,9 @@ describe("browser choice at Send", () => {
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(trigger).toHaveFocus());
     await userEvent.keyboard("{ArrowDown}");
+    // The pending, disabled item may be skipped when the menu first opens.
+    await waitFor(() => expect(chrome()).not.toHaveAttribute("aria-disabled", "true"));
+    await userEvent.keyboard("{Home}");
     await waitFor(() => expect(chrome()).toHaveFocus());
     await userEvent.keyboard("{Enter}");
     const remove = await screen.findByRole("button", { name: active });
@@ -1258,16 +1275,118 @@ describe("browser choice at Send", () => {
     expect(screen.queryByRole("button", { name: active })).toBeNull();
     expect(api.browserReadiness).not.toHaveBeenCalled();
   });
-  const setup = async (selected?: ThreadSummary) => {
-    seed(selected);
-    vi.mocked(api.bootstrap).mockResolvedValue({ ...await api.bootstrap(),
-      agents: [{ ...fixtureAgent, browserCheckInstance: instance, browserIntentInstance: instance }],
-      browserExtension: { ids: [], composerSubmissionVersion: 1, agentCheckVersion: 1 } });
-    vi.mocked(api.browserStatus).mockResolvedValue({ connected: true, extension: { protocol: 1, version: "1", connectedAt: "2030-01-02T00:00:00Z" }, groups: [], handoffs: [] });
-    vi.mocked(api.browserReadiness).mockResolvedValue(report);
+  it("fails closed on pending, stale, invalid and failed status, then refreshes on reopen", async () => {
+    await openComposer({ ...created, canUpload: false });
+    await waitFor(() => expect(store.detail?.thread.id).toBe(created.id));
+    let answer!: (result: typeof connected) => void;
+    const read = vi.mocked(api.browserStatus).mockClear().mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    tools().focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await screen.findByText("Checking Chrome…");
+    expect(chrome()).toHaveAttribute("aria-disabled", "true");
+    chrome().focus();
+    await userEvent.keyboard("{Enter}");
+    expect(chrome()).toHaveAttribute("aria-checked", "false");
+    push(disconnected);
+    await act(async () => answer(connected));
+    expect(chrome()).toHaveAccessibleDescription("Chrome disconnected");
+    act(() => chrome().click());
+    expect(store.browserChoice.mode).toBe("off");
+    push({ ...connected, extension: null });
+    expect(chrome()).toHaveAccessibleDescription("Chrome status unavailable");
+    push({ ...connected, extension: { ...connected.extension, protocol: 2 } });
+    expect(chrome()).toHaveAccessibleDescription("Update the Chrome extension");
+    push(connected);
+    expect(chrome()).not.toHaveAttribute("aria-disabled", "true");
+    act(() => {
+      window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: {} }));
+      chrome().click(); // event already arrived, React has not committed yet
+    });
+    expect(store.browserChoice.mode).toBe("off");
+    expect(read).toHaveBeenCalledTimes(1);
+    await userEvent.keyboard("{Escape}");
+    read.mockRejectedValueOnce(new Error("unavailable"));
+    await userEvent.click(tools());
+    await screen.findByText("Chrome status unavailable");
+    expect(chrome()).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Escape}");
+    await enable();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(api.browserReadiness).not.toHaveBeenCalled();
+  });
+  it("does not offer Chrome to an agent without browser support", async () => {
+    vi.mocked(api.browserStatus).mockResolvedValue(connected);
     mount();
-    await screen.findByRole("button", { name: "Add files and tools" });
-    expect(screen.queryByRole("button", { name: active })).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: "Add files and tools" }));
+    await screen.findByText("Update the console");
+    expect(chrome()).toHaveAttribute("aria-disabled", "true");
+    expect(api.browserReadiness).not.toHaveBeenCalled();
+  });
+  it("retains intent and draft on lost Chrome or console, blocks send, and allows explicit removal", async () => {
+    const input = await setup(created);
+    await userEvent.fill(input, "Check the order");
+    let answer!: (result: typeof report) => void;
+    vi.mocked(api.browserReadiness).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    await send();
+    await waitFor(() => expect(api.browserReadiness).toHaveBeenCalled());
+    push(disconnected);
+    await act(async () => answer(report));
+    expect(screen.getByText("Chrome disconnected")).toBeVisible();
+    expect(screen.getByRole("button", { name: active })).toBeVisible();
+    const submit = screen.getByRole("button", { name: "Send message" });
+    expect(submit).toBeDisabled();
+    act(() => input.closest("form")!.requestSubmit());
+    expect(api.submit).not.toHaveBeenCalled();
+    expect(input).toHaveValue("Check the order");
+    push(connected);
+    expect(submit).toBeEnabled();
+    act(() => FixtureEventSource.current.onerror?.());
+    await screen.findByText("Console disconnected");
+    expect(submit).toBeDisabled();
+    vi.mocked(api.browserStatus).mockResolvedValue(disconnected);
+    act(() => FixtureEventSource.current.onopen?.());
+    await screen.findByText("Chrome disconnected");
+    await userEvent.click(tools());
+    expect(chrome()).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(chrome());
+    expect(store.browserChoice.mode).toBe("off");
+    expect(input).toHaveValue("Check the order");
+    expect(submit).toBeEnabled();
+    expect(api.submit).not.toHaveBeenCalled();
+  });
+  it("keeps both active choices above uploads and out of the full-width input", async () => {
+    await page.viewport(320, 720);
+    await commands.emulateColorScheme("dark");
+    await openComposer(created);
+    const input = screen.getByRole("combobox", { name: "Message" });
+    const width = input.getBoundingClientRect().width;
+    expect(document.querySelector(".browser-choice-row")).toBeNull();
+    await enable();
+    const check = () => {
+      const chip = document.querySelector(".browser-indicator")!;
+      expect(chip.closest(".composer-input-row, .composer-attachments")).toBeNull();
+      expect(input.getBoundingClientRect().width).toBe(width);
+      const file = document.querySelector(".composer-attachments .attachment-chip");
+      expect(chip.getBoundingClientRect().bottom).toBeLessThanOrEqual((file ?? input).getBoundingClientRect().top);
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
+    };
+    check();
+    await act(async () => runtime.thread.composer.addAttachment(new File(["Total"], "order.txt", { type: "text/plain" })));
+    await screen.findByText("order.txt");
+    check();
+    await userEvent.click(tools());
+    await userEvent.click(screen.getByRole("menuitem", { name: "Browser options" }));
+    const isolated = screen.getByRole("menuitemcheckbox", { name: "Use isolated browser" });
+    expect(isolated).toHaveAccessibleDescription(/fresh browser on the agent’s computer, without your Chrome logins/);
+    await userEvent.click(isolated);
+    check();
+    await userEvent.click(screen.getByRole("button", { name: "Turn off isolated browser for new messages" }));
+    expect(document.querySelector(".browser-choice-row")).toBeNull();
+    expect(screen.getByText("order.txt")).toBeVisible();
+    expect(tools()).toHaveFocus();
+  });
+  const setup = async (selected?: ThreadSummary) => {
+    await openComposer(selected);
     await enable();
     expect(api.browserReadiness).not.toHaveBeenCalled();
     return screen.getByRole("combobox", { name: "Message" });

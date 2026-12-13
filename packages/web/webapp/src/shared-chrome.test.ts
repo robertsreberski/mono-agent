@@ -52,6 +52,26 @@ describe("the relay status the console follows", () => {
     expect(result.current.status).toEqual(newer);
   });
 
+  it("refreshes after a push, ignoring superseded and disabled reads", async () => {
+    const read = vi.spyOn(api, "browserStatus").mockResolvedValueOnce(status());
+    const { result, rerender } = renderHook(enabled => useSharedChromeStatus(enabled), { initialProps: true });
+    await waitFor(() => expect(result.current.status?.connected).toBe(true));
+    act(() => { window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: status({ connected: false, extension: null }) })); });
+    let answer!: (value: WebBrowserStatus) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; })).mockResolvedValueOnce(status());
+    await act(async () => result.current.retry());
+    expect(result.current.current()).toBeNull();
+    await act(async () => result.current.retry());
+    expect(result.current.status?.connected).toBe(true);
+    await act(async () => answer(status({ connected: false, extension: null })));
+    expect(result.current.status?.connected).toBe(true);
+    rerender(false);
+    expect(result.current.status).toBeNull();
+    act(() => { window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: status() })); });
+    expect(result.current.current()).toBeNull();
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it("says a failed first read failed, and recovers on retry or on the next pushed change", async () => {
     const read = vi.spyOn(api, "browserStatus").mockRejectedValueOnce(new Error("offline"));
     const { result } = renderHook(() => useSharedChromeStatus());

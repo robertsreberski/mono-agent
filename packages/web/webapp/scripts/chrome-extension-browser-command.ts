@@ -9,7 +9,7 @@ import { createServer as createNetServer } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
-import type { BrowserContext, Page, Worker } from "playwright";
+import type { BrowserContext, FrameLocator, Page, Worker } from "playwright";
 import type { BrowserCommand } from "vitest/node";
 import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "../../src/browser-extension.js";
 
@@ -836,6 +836,52 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
   const composerShot = async (page: Page, name: string) => {
     if (composerShots) await page.screenshot({ path: join(composerShots, `${name}.png`), animations: "disabled" });
   };
+  // Exercise the same composer in the built web console and extension frame.
+  const inspectComposer = async (page: Page, view: Page | FrameLocator, name: string) => {
+    const input = view.getByRole("combobox", { name: "Message" });
+    const remove = view.getByRole("button", { name: "Turn off Chrome for new messages" });
+    const tools = view.getByRole("button", { name: "Add files and tools" });
+    const toggle = view.getByRole("menuitemcheckbox", { name: "Use Chrome", exact: true });
+    await remove.click();
+    await remove.waitFor({ state: "hidden" });
+    const width = (await input.boundingBox())!.width;
+    await composerShot(page, `${name}-idle`);
+    // Drop just the next menu status read, not the real relay used below.
+    await page.route("**/api/v1/browser/status", route => route.fulfill({ json: {
+      connected: false, extension: null, groups: [], handoffs: [],
+    } }), { times: 1 });
+    await tools.click();
+    await view.getByText("Chrome disconnected", { exact: true }).waitFor();
+    assert.equal(await toggle.getAttribute("aria-disabled"), "true");
+    assert.equal(await toggle.getAttribute("aria-checked"), "false");
+    await composerShot(page, `${name}-unavailable`);
+    await view.getByRole("menuitem", { name: "Browser options" }).click();
+    const settings = view.getByRole("menuitem", { name: "Chrome settings" });
+    await until("the expanded menu to fit above the toolbar", async () => {
+      const item = await settings.boundingBox();
+      const trigger = await tools.boundingBox();
+      return !!item && !!trigger && item.y + item.height <= trigger.y;
+    });
+    await composerShot(page, `${name}-expanded`);
+    await page.keyboard.press("Escape");
+    await toggle.waitFor({ state: "hidden" });
+    await tools.click();
+    await toggle.click();
+    await remove.waitFor();
+    assert.equal((await input.boundingBox())!.width, width);
+    await tools.click();
+    const chooser = page.waitForEvent("filechooser");
+    await view.getByRole("menuitem", { name: "Upload files" }).click();
+    await (await chooser).setFiles({ name: "order.txt", mimeType: "text/plain", buffer: Buffer.from("Example order") });
+    const file = view.locator('.composer-attachments .attachment-chip[aria-label="document attachment"]');
+    await file.waitFor();
+    const chip = (await remove.boundingBox())!;
+    assert.ok(chip.y + chip.height <= (await file.boundingBox())!.y);
+    assert.equal((await input.boundingBox())!.width, width);
+    await composerShot(page, `${name}-active-file`);
+    await file.getByRole("button", { name: "Remove file" }).click();
+    await file.waitFor({ state: "hidden" });
+  };
   if (shots) await mkdir(shots, { recursive: true });
   const shot = async (page: Page, name: string): Promise<void> => {
     if (shots) await page.screenshot({ path: join(shots, name), animations: "disabled" });
@@ -1231,7 +1277,11 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await composerShot(panel, "panel-menu-320");
     await panel.keyboard.press("Escape");
     await panelChoice.waitFor({ state: "hidden" });
+    await panel.emulateMedia({ colorScheme: "dark" });
+    await inspectComposer(panel, frame, "panel-320");
+    await panel.emulateMedia({ colorScheme: "light" });
     await panel.setViewportSize({ width: 360, height: 800 });
+    await inspectComposer(panel, frame, "panel-360");
     const desktop = await plain.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1, colorScheme: "light", reducedMotion: "reduce" });
     const consoleTab = await desktop.newPage();
     consoleTab.setDefaultTimeout(15_000);
@@ -1258,6 +1308,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await webChoice.click();
     await webOff.waitFor();
     await composerShot(consoleTab, "web-on-1280");
+    await inspectComposer(consoleTab, consoleTab, "web-1280");
     await webOff.click();
     await consoleTab.setViewportSize({ width: 390, height: 844 });
     await webTools.waitFor();
@@ -1269,6 +1320,8 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await webOff.waitFor();
     await shot(consoleTab, "synthetic-console-use-chrome-390x844.png");
     await composerShot(consoleTab, "web-on-390");
+    await consoleTab.emulateMedia({ colorScheme: "dark" });
+    await inspectComposer(consoleTab, consoleTab, "web-390");
     await desktop.close();
 
     // The agent's first turn in that conversation: BrowserStatus lists the shared tab before any browse; it is used only once selected.
