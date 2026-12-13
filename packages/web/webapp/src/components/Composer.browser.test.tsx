@@ -256,10 +256,10 @@ beforeEach(() => {
 });
 
 describe.each([
-  { label: "desktop", width: 1_440, height: 900, showsKeyboardHint: true },
-  { label: "mobile", width: 390, height: 844, showsKeyboardHint: false },
-  { label: "narrow mobile", width: 360, height: 800, showsKeyboardHint: false },
-])("single composer submission at the $label viewport", ({ label, width, height, showsKeyboardHint }) => {
+  { label: "desktop", width: 1_440, height: 900 },
+  { label: "mobile", width: 390, height: 844 },
+  { label: "narrow mobile", width: 360, height: 800 },
+])("single composer submission at the $label viewport", ({ label, width, height }) => {
   it("keeps one Send action and submits through the server-authoritative path", async () => {
     await page.viewport(width, height);
     const sendSubmission = vi.fn<SendSubmission>().mockResolvedValue(undefined);
@@ -282,17 +282,11 @@ describe.each([
       expect.objectContaining({ text: "Use the authoritative state" }),
       expect.any(Function),
     ));
-    // The ⌘↵/Ctrl+↵ line is desktop-only: a phone has no such shortcut, so the
-    // row is dropped there instead of spending composer height on noise.
-    const keyboardHint = document.querySelector(".composer-hint-keys");
-    expect(keyboardHint).not.toBeNull();
-    if (showsKeyboardHint) {
-      expect(keyboardHint).toBeVisible();
-    } else {
-      expect(keyboardHint).not.toBeVisible();
-      expect(document.querySelector(".composer-hint")?.getBoundingClientRect().height ?? -1)
-        .toBe(0);
-    }
+    // No keyboard-shortcut line on any layout: with no status to show, the hint
+    // row collapses instead of spending composer height on a reminder.
+    expect(screen.queryByText(/to send/u)).not.toBeInTheDocument();
+    expect(document.querySelector(".composer-hint")?.getBoundingClientRect().height ?? -1)
+      .toBe(0);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     await capture(`composer-${label.replace(/\s+/gu, "-")}`);
   });
@@ -300,17 +294,16 @@ describe.each([
 
 
 describe.each([
-  ["MacIntel", "Meta", "⌘↵"],
-  ["Win32", "Control", "Ctrl+↵"],
-])("fixed Enter behavior on %s", (platform, modifier, hint) => {
-  it("shows the send hint, preserves newlines, sends, steers, and ignores Escape", async () => {
+  ["MacIntel", "Meta"],
+  ["Win32", "Control"],
+])("fixed Enter behavior on %s", (platform, modifier) => {
+  it("preserves newlines, sends, steers, and ignores Escape", async () => {
     await page.viewport(1440, 900);
     const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
     try {
       const send = vi.fn<SendSubmission>().mockResolvedValue(undefined);
       storeMock.current = store(send);
       render(<WebRuntimeProvider><Composer /></WebRuntimeProvider>);
-      expect(screen.getByText(`${hint} to send · / commands · $ skills`)).toBeVisible();
       const input = screen.getByRole("combobox", { name: "Message" });
       await userEvent.fill(input, "first");
       await userEvent.keyboard("{Escape}");

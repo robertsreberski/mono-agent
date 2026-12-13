@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Remove the "⌘↵ to send · / commands · $ skills" line under the web console
+  composer. It was already hidden on phones; desktop and tablet layouts now
+  drop it too, so the composer is one row shorter when no status is showing.
+  Sending, steering and the `/` and `$` menus work as before.
+
 - Let `Agent` and `AgentManage` subagents see their real budget. The child's
   turn envelope now shows, as of its start, the turn deadline and time left,
   whether the turn timeout or the job's runtime set it, `maxTurns`, the
