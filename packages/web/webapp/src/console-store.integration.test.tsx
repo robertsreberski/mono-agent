@@ -1046,6 +1046,35 @@ describe("ConsoleStoreProvider integration", () => {
     expect(store.current.captureAttachmentSubmission({ sourceId: "alpha", threadId: selected.id, submissionId: crypto.randomUUID(), settings: {} }).snapshot()).not.toHaveProperty("computerUse");
   });
 
+  it("lets the agent start only neutral capabilities, sends explicit Off as off, never for recordings, and drops it when the agent changed", async () => {
+    const selected = thread("agent-entry", "alpha");
+    const instance = crypto.randomUUID();
+    const offering = agent("alpha", { browserIntentInstance: instance, computerUse: { configured: true }, agentEntry: { version: 1 } } as never);
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([offering], [selected], selected.id),
+      browserExtension: { ids: [], composerSubmissionVersion: 1, agentEntryVersion: 1 } } as never);
+    vi.mocked(api.thread).mockResolvedValue(detail(selected));
+    vi.mocked(api.submit).mockImplementation(async (threadId, submissionId) => ({ submissionId, threadId, outcome: "turn" }));
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.selectedThreadId).toBe(selected.id));
+    await waitFor(() => expect(store.current.agentEntrySupported).toBe(true));
+    await store.current.sendSubmission({ text: "Tidy the example notes" });
+    expect(vi.mocked(api.submit).mock.calls.at(-1)![3]).toEqual({ mode: "off", instance, agentEntry: { browser: "auto", computer: "auto" } });
+    // Explicit Off per capability; a pin replaces the agent's own start for that capability.
+    act(() => { store.current.computerChoice.choose(false); store.current.browserChoice.choose("off"); });
+    await store.current.sendSubmission({ text: "Only text please" });
+    expect(vi.mocked(api.submit).mock.calls.at(-1)![3]).toEqual({ mode: "off", instance, agentEntry: { browser: "off", computer: "off" } });
+    act(() => { store.current.computerChoice.choose(true); store.current.browserChoice.allowAgent(); });
+    await store.current.sendSubmission({ text: "Use the desktop" });
+    expect(vi.mocked(api.submit).mock.calls.at(-1)![3]).toEqual({ mode: "off", computer: true, instance, agentEntry: { browser: "auto" } });
+    // Recordings never carry it, in the first attempt or a restored one.
+    act(() => { store.current.computerChoice.reset(); });
+    expect(store.current.captureAttachmentSubmission().snapshot()).not.toHaveProperty("agentEntry");
+    // A changed agent instance drops it instead of refusing the send.
+    await store.current.sendSubmission({ text: "Plain" }, undefined, undefined, undefined, undefined,
+      { mode: "off", instance: crypto.randomUUID(), agentEntry: { computer: "auto" } });
+    expect(vi.mocked(api.submit).mock.calls.at(-1)).toHaveLength(3);
+  });
+
   it("names both selections when a combined browser and Use Computer send can no longer apply", async () => {
     const selected = thread("computer-combined", "alpha");
     const instance = crypto.randomUUID();

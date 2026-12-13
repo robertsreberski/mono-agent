@@ -1,3 +1,4 @@
+import { agentAccessFor, agentAccessText } from "./agent-access";
 import type { JobActivity, ThreadSummary } from "./types.js";
 
 const jobOutcome: Readonly<Record<NonNullable<JobActivity["latestTerminal"]>["state"], string>> = {
@@ -82,7 +83,8 @@ export function threadPresentation(thread: ThreadSummary): { readonly text: stri
   const { runState } = thread;
   const jobs = threadJobSummaries(thread);
   if (runState.status === "running") {
-    return { text: [threadAwaitingInput(thread) ? INPUT_REQUIRED : "Working…", ...jobs].join(" · "), active: true };
+    const access = agentAccessText(agentAccessFor(thread));
+    return { text: [threadAwaitingInput(thread) ? INPUT_REQUIRED : "Working…", ...(access === undefined ? [] : [access]), ...jobs].join(" · "), active: true };
   }
 
   const { terminal, jobIsLatest, error } = classifyOutcome(thread);

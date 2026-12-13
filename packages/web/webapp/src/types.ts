@@ -32,6 +32,7 @@ export type PushSubscriptionStatus = Wire.WebPushSubscriptionStatus;
 export type AgentStatus = Wire.WebAgentStatus;
 export type NotificationTriggerKind = Wire.WebThreadNotificationTriggerKind;
 export type RunStatus = Wire.WebRunStatus;
+export type AgentAccess = Wire.WebAgentAccess;
 export type ModelOption = Wire.WebModelOption;
 export type RunSettingSource = Wire.WebRunSettingSource;
 export type AgentRunSettings = Wire.WebAgentRunSettings;

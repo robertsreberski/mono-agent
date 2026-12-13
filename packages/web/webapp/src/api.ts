@@ -1226,9 +1226,17 @@ export const api = {
       {
         method: "POST", redirect: "error", cache: "no-store",
         ...(browser?.instance ? { headers: { "X-Mono-Browser-Instance": browser.instance } } : {}),
-        body: JSON.stringify({ submissionId, ...input, browserMode: browser?.mode ?? "off", ...(browser?.computer ? { computerUse: true } : {}) }),
+        body: JSON.stringify({ submissionId, ...input, browserMode: browser?.mode ?? "off", ...(browser?.computer ? { computerUse: true } : {}),
+          ...(browser?.agentEntry ? { agentEntry: browser.agentEntry } : {}) }),
       },
     ),
+
+  /** Stop one capability the agent started in this exact running turn. */
+  stopAgentAccess: (threadId: string, turnId: string, capability: "browser" | "computer") =>
+    withRequestTimeout(10_000, signal => request<{ stopped: boolean; thread: ThreadSummary }>(
+      `/api/v1/threads/${encodeURIComponent(threadId)}/agent-access/stop`,
+      { method: "POST", body: JSON.stringify({ turnId, capability }), redirect: "error", cache: "no-store", signal },
+    )),
 
   closeUnsentSubmission: (threadId: string, submissionId: string) =>
     withRequestTimeout(10_000, signal => request<SubmissionReceipt>(
