@@ -74,10 +74,44 @@ const expectSettingsTypography = (element: Element, size: "10px" | "12px") => {
   expect(settingsLength(element, "fontSize")).toBe(size);
 };
 
+/**
+ * Every provider-auth session or check poll that no test answered.
+ *
+ * A flow the hook holds as active is polled once a second on the real clock. A
+ * bare `vi.fn()` answers that poll with `undefined`, the hook's `.then` on it
+ * throws from a timer, and Vitest reports the uncaught error against whichever
+ * test happens to be running -- or passes, on a fast enough runner. So the
+ * default answer records the poll and never settles, and the test that made it
+ * fails below. A test that leaves its own flow active answers with
+ * `serveProviderPolls`; scripted `mockResolvedValueOnce` chains fall back here
+ * once exhausted, so an extra poll is a failure rather than a silent pass.
+ */
+const unservedPolls: string[] = [];
+const recordUnservedPoll = (kind: "auth" | "check") => (sourceId: string, id: string) => {
+  unservedPolls.push(`${kind} ${sourceId}/${id}`);
+  return new Promise<never>(() => undefined);
+};
+
+/**
+ * Answer the polls for the flows a test leaves active the way the server does
+ * while nothing changes: with that flow's current snapshot. Exact per source and
+ * ID, so a poll for any other flow is still recorded as unserved.
+ */
+const serveProviderPolls = (kind: "auth" | "check", ...flows: readonly { readonly id: string }[]) => {
+  const get = kind === "auth" ? apiMock.providerAuthSession : apiMock.providerAuthCheck;
+  get.mockImplementation(async (sourceId: string, id: string) => {
+    const flow = sourceId === "alpha" ? flows.find((candidate) => candidate.id === id) : undefined;
+    return flow === undefined ? await recordUnservedPoll(kind)(sourceId, id) : { ...flow };
+  });
+};
+
 beforeEach(() => {
   // Base UI's switch dispatches a PointerEvent; jsdom does not implement it.
   if (!window.PointerEvent) window.PointerEvent = MouseEvent as typeof PointerEvent;
   vi.resetAllMocks();
+  unservedPolls.length = 0;
+  apiMock.providerAuthSession.mockImplementation(recordUnservedPoll("auth"));
+  apiMock.providerAuthCheck.mockImplementation(recordUnservedPoll("check"));
   Object.assign(storeMock, { activeThreads: null });
   storeMock.selectedAgent = agent("alpha", {
     label: "Alpha",
@@ -96,6 +130,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  expect(unservedPolls, "provider polls this test neither served nor scripted").toEqual([]);
 });
 
 /**
@@ -354,6 +389,7 @@ describe("SettingsHarness", () => {
     const start = kind === "auth" ? apiMock.beginProviderAuth : apiMock.beginProviderAuthCheck;
     const cancel = kind === "auth" ? apiMock.cancelProviderAuth : apiMock.cancelProviderAuthCheck;
     start.mockResolvedValue(snapshot);
+    serveProviderPolls(kind, snapshot);
     const props = { onClose: vi.fn(), open: true };
     const view = render(<SettingsHarness {...props} section="providers" layout="split" />);
     fireEvent.click(await findStartButton(kind === "auth" ? "Re-authenticate" : "Check access"));
@@ -405,9 +441,9 @@ describe("SettingsHarness", () => {
     start.mockReturnValueOnce(old.promise).mockResolvedValueOnce(snapshot("NEW OWNED FLOW"));
     // The new scope polls once a second while this test runs. Answer that poll
     // with the scope's own snapshot so a poll firing under load cannot be read
-    // as the component losing the flow it owns.
-    const get = kind === "auth" ? apiMock.providerAuthSession : apiMock.providerAuthCheck;
-    get.mockResolvedValue(snapshot("NEW OWNED FLOW"));
+    // as the component losing the flow it owns; a poll of the disowned flow
+    // stays unserved and fails the test.
+    serveProviderPolls(kind, snapshot("NEW OWNED FLOW"));
     // Model a cancellation transport that ignores abort and never settles.
     cancel.mockReturnValueOnce(new Promise(() => undefined));
     const props = { onClose: vi.fn() };
@@ -589,12 +625,19 @@ describe("SettingsHarness", () => {
       createdAt: "2026-09-06T12:00:00.000Z", updatedAt: "2026-09-06T12:00:00.000Z", expiresAt: "2026-09-06T12:20:00.000Z",
       prompt: { id: "prompt-1", type: "secret", message: "Enter the OpenCode API key" },
     };
-    apiMock.beginProviderAuth.mockResolvedValue(awaiting);
-    apiMock.submitProviderAuth.mockImplementation(async () => {
-      expect(screen.getByLabelText("Enter the OpenCode API key")).toHaveValue("");
-      return { ...awaiting, state: "succeeded", prompt: undefined, updatedAt: "2026-09-06T12:00:01.000Z" };
+    const admission = deferred<typeof awaiting>();
+    apiMock.beginProviderAuth.mockReturnValueOnce(admission.promise);
+    // Until the key arrives the server keeps answering "still waiting for input".
+    serveProviderPolls("auth", awaiting);
+    const submitted = deferred<Record<string, unknown>>();
+    // Read the field at the moment of the request, and assert it outside: an
+    // assertion thrown in here would only become the hook's displayed error.
+    let keyFieldAtSubmit: string | undefined;
+    apiMock.submitProviderAuth.mockImplementationOnce(() => {
+      keyFieldAtSubmit = (screen.getByLabelText("Enter the OpenCode API key") as HTMLInputElement).value;
+      return submitted.promise;
     });
-    render(<SettingsHarness open onClose={vi.fn()} />);
+    const view = render(<SettingsHarness open onClose={vi.fn()} />);
 
     expect(await screen.findByText("Needs action")).toBeVisible();
     const providerName = screen.getByText("OpenCode Go");
@@ -605,24 +648,58 @@ describe("SettingsHarness", () => {
     expect(screen.queryByText("opencode-go")).not.toBeInTheDocument();
     expect(screen.queryByText(/Used by/u)).not.toBeInTheDocument();
     expect(screen.queryByText(/No credential detected/u)).not.toBeInTheDocument();
-    const authenticate = await screen.findByRole("button", { name: /^Authenticate/u });
+    const authenticate = await findStartButton("Authenticate");
     expectSettingsTypography(authenticate, "10px");
+    // From here the test owns the clock: the session poll runs when the test
+    // advances it, never because a loaded runner took a second to get here.
+    vi.useFakeTimers();
     fireEvent.click(authenticate);
-    const key = await screen.findByLabelText("Enter the OpenCode API key");
+    expect(apiMock.beginProviderAuth).toHaveBeenCalledExactlyOnceWith("alpha", "opencode-go", missingStatus.providers[0]!.methods[0]);
+    await act(async () => {
+      admission.resolve(awaiting);
+      await admission.promise;
+    });
+    const key = screen.getByLabelText("Enter the OpenCode API key");
     expect(key).toHaveAttribute("type", "password");
     expect(key).toHaveAttribute("autocomplete", "off");
     fireEvent.change(key, { target: { value: "PROVIDER_AUTH_SECRET_SENTINEL" } });
-    fireEvent.click(screen.getByRole("button", { name: "Submit once" }));
 
-    await vi.waitFor(() => expect(apiMock.submitProviderAuth).toHaveBeenCalledWith(
+    // The flow waits for input across unchanged polls: they neither submit nor
+    // disturb what has been typed.
+    await advanceProviderPollsUntil(() => expect(apiMock.providerAuthSession).toHaveBeenCalledTimes(2));
+    expect(apiMock.providerAuthSession.mock.calls).toEqual([
+      ["alpha", "session-1", expect.any(AbortSignal)],
+      ["alpha", "session-1", expect.any(AbortSignal)],
+    ]);
+    expect(key).toHaveValue("PROVIDER_AUTH_SECRET_SENTINEL");
+    expect(apiMock.submitProviderAuth).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Submit once" }));
+    expect(apiMock.submitProviderAuth).toHaveBeenCalledExactlyOnceWith(
       "alpha", "session-1", { promptId: "prompt-1", value: "PROVIDER_AUTH_SECRET_SENTINEL" },
-    ));
+    );
+    expect(keyFieldAtSubmit).toBe("");
     expect(document.body.textContent).not.toContain("PROVIDER_AUTH_SECRET_SENTINEL");
-    expect(await screen.findByRole("button", { name: "Close authentication" })).toBeVisible();
-    await vi.waitFor(() => expect(apiMock.providerAuthStatus).toHaveBeenCalledTimes(2));
-    const notVerified = await screen.findByText("Not verified");
+    await act(async () => {
+      submitted.resolve({ ...awaiting, state: "succeeded", prompt: undefined, updatedAt: "2026-09-06T12:00:01.000Z" });
+      await submitted.promise;
+    });
+    expect(screen.getByRole("button", { name: "Close authentication" })).toBeVisible();
+    expect(document.body.textContent).not.toContain("PROVIDER_AUTH_SECRET_SENTINEL");
+
+    // Terminal: the poll armed while waiting is gone and none is re-armed.
+    await advanceProviderPolls(5);
+    expect(apiMock.providerAuthSession).toHaveBeenCalledTimes(2);
+    expect(apiMock.providerAuthStatus).toHaveBeenCalledTimes(2);
+    const notVerified = screen.getByText("Not verified");
     expect(notVerified).toBeVisible();
     expectSettingsTypography(notVerified, "10px");
+
+    // Closing a finished flow neither cancels it nor wakes a poll.
+    view.unmount();
+    await advanceProviderPolls(2);
+    expect(apiMock.providerAuthSession).toHaveBeenCalledTimes(2);
+    expect(apiMock.cancelProviderAuth).not.toHaveBeenCalled();
   });
 
   it("polls an unchanged replacement to success and ignores the old poll when it completes late", async () => {
@@ -706,6 +783,11 @@ describe("SettingsHarness", () => {
     });
     const older = deferred<Record<string, unknown>>();
     const newer = deferred<Record<string, unknown>>();
+    const newerSession = sessionSnapshot("session-newer", "NEWER SESSION");
+    const finalSession = sessionSnapshot("session-final", "FINAL SUCCESS");
+    const olderValidSession = sessionSnapshot("session-older-valid", "OLDER VALID SESSION");
+    // Each adopted session stays pending; a superseded one is never polled.
+    serveProviderPolls("auth", newerSession, finalSession, olderValidSession);
     apiMock.beginProviderAuth.mockImplementation(async (_source: string, providerId: string) =>
       await (providerId === "older" ? older.promise : newer.promise));
     render(<SettingsHarness open onClose={vi.fn()} />);
@@ -716,7 +798,7 @@ describe("SettingsHarness", () => {
       buttons[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect(apiMock.beginProviderAuth).toHaveBeenCalledTimes(2);
-    newer.resolve(sessionSnapshot("session-newer", "NEWER SESSION"));
+    newer.resolve(newerSession);
     expect(await screen.findByText("NEWER SESSION")).toBeVisible();
     older.resolve(sessionSnapshot("session-older", "STALE OLDER SESSION"));
     await act(async () => await Promise.resolve());
@@ -735,7 +817,7 @@ describe("SettingsHarness", () => {
       retryButtons[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       retryButtons[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    finalSuccess.resolve(sessionSnapshot("session-final", "FINAL SUCCESS"));
+    finalSuccess.resolve(finalSession);
     expect(await screen.findByText("FINAL SUCCESS")).toBeVisible();
     staleFailure.reject(new Error("STALE START ERROR"));
     await act(async () => await Promise.resolve());
@@ -754,7 +836,7 @@ describe("SettingsHarness", () => {
     });
     invalidNewer.reject(new Error("NEWER INVALID START"));
     expect(await screen.findByText("NEWER INVALID START")).toBeVisible();
-    validOlder.resolve(sessionSnapshot("session-older-valid", "OLDER VALID SESSION"));
+    validOlder.resolve(olderValidSession);
 
     expect(await screen.findByText("OLDER VALID SESSION")).toBeVisible();
     expect(screen.queryByText("NEWER INVALID START")).not.toBeInTheDocument();
@@ -778,6 +860,9 @@ describe("SettingsHarness", () => {
       state: "awaiting_input",
       prompt: { id: "prompt-active", type: "secret", message: "Current API key" },
     } as const;
+    const replacementOne = { ...sessionSnapshot("session-replacement", "REPLACEMENT ONE"), providerId: "opencode-go" };
+    const finalSession = { ...sessionSnapshot("session-final", "FINAL SESSION"), providerId: "opencode-go" };
+    serveProviderPolls("auth", active, replacementOne, finalSession);
     const submitted = deferred<Record<string, unknown>>();
     const firstReplacement = deferred<ReturnType<typeof sessionSnapshot>>();
     const cancelled = deferred<void>();
@@ -799,7 +884,7 @@ describe("SettingsHarness", () => {
       submit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       restart.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    firstReplacement.resolve({ ...sessionSnapshot("session-replacement", "REPLACEMENT ONE"), providerId: "opencode-go" });
+    firstReplacement.resolve(replacementOne);
     expect(await screen.findByText("REPLACEMENT ONE")).toBeVisible();
     submitted.resolve({ ...active, state: "succeeded", prompt: undefined, progress: "STALE SUBMIT" });
     await act(async () => await Promise.resolve());
@@ -811,7 +896,7 @@ describe("SettingsHarness", () => {
       cancel.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       restartAgain.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    secondReplacement.resolve({ ...sessionSnapshot("session-final", "FINAL SESSION"), providerId: "opencode-go" });
+    secondReplacement.resolve(finalSession);
     expect(await screen.findByText("FINAL SESSION")).toBeVisible();
     cancelled.resolve();
     await act(async () => await Promise.resolve());
@@ -1070,7 +1155,7 @@ describe("SettingsHarness", () => {
         state: "present", source: "environment", verification: "not_verified", methods: [],
       }],
     });
-    apiMock.beginProviderAuthCheck.mockResolvedValue({
+    const running = {
       schema: "mono-agent.provider-auth-check.v1",
       id: "check-running",
       state: "running",
@@ -1081,7 +1166,9 @@ describe("SettingsHarness", () => {
         providerId: "opencode-go", label: "OpenCode Go", state: "running",
         model: "opencode-go:kimi-k2.6", selectionBasis: "catalog_pricing",
       }],
-    });
+    };
+    apiMock.beginProviderAuthCheck.mockResolvedValue(running);
+    serveProviderPolls("check", running);
     render(<SettingsHarness open onClose={vi.fn()} />);
 
     fireEvent.click(await findStartButton("Check access"));
@@ -1200,12 +1287,14 @@ describe("SettingsHarness", () => {
         state: "present", source: "stored", verification: "not_verified", methods: [],
       }],
     });
-    apiMock.beginProviderAuthCheck.mockResolvedValue({
+    const running = {
       schema: "mono-agent.provider-auth-check.v1", id: "already-absent", state: "running",
       createdAt: "2026-09-06T12:00:00.000Z", updatedAt: "2026-09-06T12:00:00.000Z",
       expiresAt: "2026-09-06T12:10:00.000Z",
       results: [{ providerId: "opencode-go", label: "OpenCode Go", state: "running", model: "opencode-go:kimi-k2.6", selectionBasis: "catalog_pricing" }],
-    });
+    };
+    apiMock.beginProviderAuthCheck.mockResolvedValue(running);
+    serveProviderPolls("check", running);
     apiMock.cancelProviderAuthCheck.mockRejectedValueOnce(Object.assign(new Error("already absent"), {
       status: 404, code: "provider_auth_not_found",
     }));
@@ -1271,7 +1360,7 @@ describe("SettingsHarness", () => {
         ],
       }],
     });
-    apiMock.beginProviderAuthCheck.mockResolvedValue({
+    const running = {
       schema: "mono-agent.provider-auth-check.v1", id: "check-methods", state: "running",
       createdAt: "2026-09-06T12:00:00.000Z", updatedAt: "2026-09-06T12:00:00.000Z",
       expiresAt: "2026-09-06T12:10:00.000Z",
@@ -1279,7 +1368,9 @@ describe("SettingsHarness", () => {
         providerId: "anthropic", label: "Anthropic", state: "running",
         model: "anthropic:claude", selectionBasis: "subscription_zero_price",
       }],
-    });
+    };
+    apiMock.beginProviderAuthCheck.mockResolvedValue(running);
+    serveProviderPolls("check", running);
 
     render(<SettingsHarness open onClose={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: /^Re-authenticate/u }));
@@ -1315,10 +1406,9 @@ describe("SettingsHarness", () => {
       createdAt: "2026-09-06T12:00:00.000Z", updatedAt: "2026-09-06T12:00:01.000Z", expiresAt: "2026-09-06T12:20:00.000Z",
       error: { code: "device_code_unavailable", message: "Device-code authentication is unavailable; retry with browser paste-back." },
     };
-    apiMock.beginProviderAuth.mockResolvedValueOnce(failed).mockResolvedValueOnce({
-      ...failed, id: "session-paste", strategy: "paste_back", state: "pending", error: undefined,
-    });
-    apiMock.beginProviderAuthCheck.mockResolvedValue({
+    const pasteBack = { ...failed, id: "session-paste", strategy: "paste_back", state: "pending", error: undefined };
+    apiMock.beginProviderAuth.mockResolvedValueOnce(failed).mockResolvedValueOnce(pasteBack);
+    const running = {
       schema: "mono-agent.provider-auth-check.v1", id: "check-retry", state: "running",
       createdAt: "2026-09-06T12:00:00.000Z", updatedAt: "2026-09-06T12:00:00.000Z",
       expiresAt: "2026-09-06T12:10:00.000Z",
@@ -1326,7 +1416,11 @@ describe("SettingsHarness", () => {
         providerId: "openai-codex", label: "OpenAI Codex", state: "running",
         model: "openai-codex:gpt-5.6-terra", selectionBasis: "subscription_zero_price",
       }],
-    });
+    };
+    apiMock.beginProviderAuthCheck.mockResolvedValue(running);
+    // The failed device-code session is terminal and never polled.
+    serveProviderPolls("check", running);
+    serveProviderPolls("auth", pasteBack);
     render(<SettingsHarness open onClose={vi.fn()} />);
 
     fireEvent.click(await screen.findByRole("button", { name: /^Authenticate/u }));
@@ -1362,7 +1456,7 @@ describe("SettingsHarness", () => {
         lastFailure: { kind: "provider_auth", message: "Provider rejected the configured credential.", model: "anthropic:claude-sonnet-4-5", observedAt: "2026-09-06T11:30:00.000Z" },
       }],
     });
-    apiMock.beginProviderAuth.mockResolvedValue({
+    const pasteBack = {
       schema: "mono-agent.provider-auth-session.v1", id: "session-anthropic", providerId: "anthropic",
       authType: "oauth", strategy: "paste_back", state: "awaiting_input",
       createdAt: "2026-09-06T12:00:00.000Z", updatedAt: "2026-09-06T12:00:01.000Z", expiresAt: "2026-09-06T12:20:00.000Z",
@@ -1371,23 +1465,40 @@ describe("SettingsHarness", () => {
         instructions: "If localhost cannot load, copy the complete final URL and paste it here.",
       },
       prompt: { id: "prompt-anthropic", type: "manual_code", message: "Paste the redirect URL" },
-    });
+    };
+    const admission = deferred<typeof pasteBack>();
+    apiMock.beginProviderAuth.mockReturnValueOnce(admission.promise);
+    serveProviderPolls("auth", pasteBack);
     const rendered = render(<SettingsHarness open onClose={vi.fn()} />);
 
     expect(await screen.findByText("Needs action")).toBeVisible();
     expect(screen.queryByText("expired")).not.toBeInTheDocument();
     expect(screen.queryByText(/Provider rejected the configured credential/u)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^Re-authenticate/u }));
-    const link = await screen.findByRole("link", { name: "Open authentication page" });
+    const reauthenticate = await findStartButton("Re-authenticate");
+    vi.useFakeTimers();
+    fireEvent.click(reauthenticate);
+    expect(apiMock.beginProviderAuth).toHaveBeenCalledExactlyOnceWith("alpha", "anthropic", method);
+    await act(async () => {
+      admission.resolve(pasteBack);
+      await admission.promise;
+    });
+    const link = screen.getByRole("link", { name: "Open authentication page" });
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
     expect(screen.getByText(/copy the complete final URL/u)).toBeVisible();
     expect(link.closest(".settings-provider-flow")).not.toHaveAttribute("aria-live");
     expect(screen.getAllByRole("status")).toHaveLength(1);
-    rendered.unmount();
-    await vi.waitFor(() => expect(apiMock.cancelProviderAuth).toHaveBeenCalledWith(
+    // The flow is live while it waits for the pasted redirect.
+    await advanceProviderPollsUntil(() => expect(apiMock.providerAuthSession).toHaveBeenCalledExactlyOnceWith(
       "alpha", "session-anthropic", expect.any(AbortSignal),
     ));
+    rendered.unmount();
+    expect(apiMock.cancelProviderAuth).toHaveBeenCalledExactlyOnceWith(
+      "alpha", "session-anthropic", expect.any(AbortSignal),
+    );
+    // Closing ends the poll with the session: no read once the screen is gone.
+    await advanceProviderPolls(3);
+    expect(apiMock.providerAuthSession).toHaveBeenCalledOnce();
   });
 
   it("offers both OpenAI methods and confirms a cross-method replacement before starting", async () => {
@@ -1400,12 +1511,14 @@ describe("SettingsHarness", () => {
         state: "present", credentialType: "api_key", source: "stored", verification: "not_verified", methods: [oauth, key] }],
     });
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
-    apiMock.beginProviderAuth.mockResolvedValue({
+    const pasteBack = {
       schema: "mono-agent.provider-auth-session.v1", id: "session-openai", providerId: "openai",
       authType: "oauth", strategy: "paste_back", state: "awaiting_input",
       createdAt: "2026-09-06T12:00:00.000Z", updatedAt: "2026-09-06T12:00:01.000Z", expiresAt: "2026-09-06T12:20:00.000Z",
       prompt: { id: "prompt-openai", type: "manual_code", message: "Paste complete redirect URL" },
-    });
+    };
+    apiMock.beginProviderAuth.mockResolvedValue(pasteBack);
+    serveProviderPolls("auth", pasteBack);
     render(<SettingsHarness open onClose={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Re-authenticate OpenAI" }));
     expect(screen.getByRole("button", { name: "Sign in with ChatGPT" })).toBeVisible();
@@ -1427,11 +1540,13 @@ describe("SettingsHarness", () => {
         state: "expired", credentialType: "oauth", source: "stored", verification: "not_verified", methods: [oauth, key] }],
     });
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
-    apiMock.beginProviderAuth.mockResolvedValue({
+    const keySession = {
       schema: "mono-agent.provider-auth-session.v1", id: "session-openai-expired", providerId: "openai",
       authType: "api_key", strategy: "api_key_prompt", state: "pending",
       createdAt: "2026-09-06T12:00:00.000Z", updatedAt: "2026-09-06T12:00:01.000Z", expiresAt: "2026-09-06T12:20:00.000Z",
-    });
+    };
+    apiMock.beginProviderAuth.mockResolvedValue(keySession);
+    serveProviderPolls("auth", keySession);
     render(<SettingsHarness open onClose={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Re-authenticate OpenAI" }));
     fireEvent.click(screen.getByRole("button", { name: "OpenAI API key" }));
