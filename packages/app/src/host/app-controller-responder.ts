@@ -345,7 +345,7 @@ export async function buildResponder(
       sourceId: observabilityContext.sourceId, config: coreConfig, ...(controller.env === undefined ? {} : { env: controller.env }), policy: coreConfig.tools,
       ...(checkedPolicy === undefined ? {} : { sandboxPolicy: checkedPolicy }),
       ...(sandboxEngine === undefined ? {} : { sandboxEngine }),
-      browserCommand: coreConfig.tools.web?.fetch?.browserCommand ?? "agent-browser",
+      ...(configuredBrowserCommand === undefined ? {} : { browserCommand: configuredBrowserCommand }),
       workspace: coreConfig.runtime.workspace,
       onUnavailable: (reason) => { controller.logger?.warn?.("Agent-started browser is unavailable for this web turn.", { reason }); },
     }),

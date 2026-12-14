@@ -10,7 +10,7 @@ import { AgentEntryEnded, takeAgentEntry, type AgentEntryCapability, type AgentE
 import { COMPUTER_USE_SERVER_NAME, computerUseServerSpec } from "../host/computer-use.js";
 import { createRequestScopedMcpRuntimeExtension } from "../mcp/request-scoped-mcp.js";
 import { BROWSER_INPUT_SCHEMA, type BrowserInput } from "./browser-actions.js";
-import { resolveBrowserCommand } from "./browser-command.js";
+import { browserCommandSelection, resolveBrowserCommand } from "./browser-command.js";
 import { BrowserCliSession, type BrowserCliOptions } from "./browser-cli.js";
 import { createBrowserTool } from "./browser-tool.js";
 import { isBrowserToolOffered, SHARED_BROWSER_MCP_SERVER_NAME } from "./shared-browser.js";
@@ -47,6 +47,10 @@ export function createAgentEntryRuntimeExtension(options: {
   readonly policy: Policy;
   readonly sandboxPolicy?: SandboxPolicy;
   readonly sandboxEngine?: SandboxEngine;
+  /**
+   * `tools.web.fetch.browserCommand` exactly as authored. Omitted: the default
+   * selection, resolved only once the console allowed the start.
+   */
   readonly browserCommand?: string;
   readonly workspace?: string;
   /** Test seam: the Browser tool's process options. */
@@ -164,7 +168,7 @@ function isolatedBrowser(input: ConversationHarnessRuntimeOptionsInput, handle: 
     try {
       await handle.enter("browser", signal);
       const cli = await resolveBrowserCommand({
-        command: options.browserCommand ?? "agent-browser", workspace: options.workspace ?? process.cwd(), ...options.browserCli,
+        ...browserCommandSelection(options.browserCommand), workspace: options.workspace ?? process.cwd(), ...options.browserCli,
         ...(options.sandboxPolicy === undefined ? {} : { sandboxPolicy: options.sandboxPolicy }),
         ...(options.sandboxEngine === undefined ? {} : { sandboxEngine: options.sandboxEngine }),
       }, signal);
