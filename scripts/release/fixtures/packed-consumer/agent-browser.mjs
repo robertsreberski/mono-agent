@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+
+/** Independently locate exactly one npm package, nested or hoisted, before comparing the app's selection. */
+export function expectedPackedAgentBrowser(appDir, consumerDir, packageName) {
+  const entries = [appDir, consumerDir].map((base) => join(base, "node_modules", ...packageName.split("/")))
+    .filter((dir) => lstatSync(dir, { throwIfNoEntry: false }) !== undefined);
+  assert.equal(entries.length, 1, `Expected exactly one installed ${packageName}`);
+  assert.ok(lstatSync(entries[0]).isDirectory(), `Expected a real npm directory for ${packageName}`);
+  return realpathSync(join(entries[0], "bin", "agent-browser"));
+}
 
 /**
  * The packed app's own selection of agent-browser for an omitted
@@ -59,7 +68,7 @@ export async function verifyPackedAgentBrowserSelection({ appDir, consumerDir, e
     }
 
     assert.equal(located.kind, "valid", JSON.stringify(located));
-    const expected = realpathSync(join(consumerDir, "node_modules", ...pin.packageName.split("/"), "bin", "agent-browser"));
+    const expected = expectedPackedAgentBrowser(appDir, consumerDir, pin.packageName);
     assert.equal(located.path, expected);
     assert.equal(located.layout, "npm");
     assert.equal(selection.kind, "bundled", JSON.stringify(selection));

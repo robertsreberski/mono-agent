@@ -20,6 +20,7 @@ import {
   runPackedConsumerVerification,
   verifyPackedHostTypes,
 } from "../verify-packed-consumer.mjs";
+import { expectedPackedAgentBrowser } from "../fixtures/packed-consumer/agent-browser.mjs";
 import { assertPackedAgentBrowserInstall, hostPlatformPackage, packedConsumerParent } from "../packed-agent-browser.mjs";
 import {
   parsePackedSmokeArgs,
@@ -498,9 +499,11 @@ describe("packed agent-browser install", () => {
     for (const placement of ["beside", "inside"]) {
       const fixture = consumer({ placement });
       expect(check(fixture.consumerDir, "installed")).toEqual({ packageName: HOST_PACKAGE, executable: fixture.executable });
+      expect(expectedPackedAgentBrowser(fixture.app, fixture.consumerDir, HOST_PACKAGE)).toBe(fs.realpathSync(fixture.executable));
     }
     // A host without a pin installs nothing, and that is all it may have.
     const bare = consumer({ install: false });
+    expect(() => expectedPackedAgentBrowser(bare.app, bare.consumerDir, HOST_PACKAGE)).toThrow(/exactly one/u);
     expect(check(bare.consumerDir, "installed", { platform: "win32", arch: "x64", glibc: () => false }))
       .toEqual({ packageName: undefined, executable: undefined });
     // --omit=optional leaves no copy at all.
@@ -518,6 +521,7 @@ describe("packed agent-browser install", () => {
     const both = consumer();
     const second = consumer({ placement: "inside" });
     fs.cpSync(path.join(second.app, "node_modules"), path.join(both.app, "node_modules"), { recursive: true });
+    expect(() => expectedPackedAgentBrowser(both.app, both.consumerDir, HOST_PACKAGE)).toThrow(/exactly one/u);
     expect(() => check(both.consumerDir, "installed")).toThrow(/found \["@agent-browser\/cli-linux-x64-gnu","@agent-browser\/cli-linux-x64-gnu"\]/u);
     for (const entry of [["node_modules", "agent-browser"], ["node_modules", ".bin", "agent-browser"],
       ["node_modules", "@mono-agent", "app", "node_modules", ".bin", "agent-browser"]]) {
