@@ -225,7 +225,7 @@ it.each(["failed", "unknown"] as const)("requires explicit recovery for %s with 
   vi.mocked(api.branchAction).mockResolvedValue(row);
   await byName("Retry");
   expect(api.branchAction).not.toHaveBeenCalled();
-  expect(document.querySelector(".thread-footer textarea")).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Message" })).toBeNull();
   expect(Boolean(screen.queryByText("Use recent transcript"))).toBe(state === "failed");
   expect(Boolean(screen.queryByText("Start empty"))).toBe(state === "failed");
   await userEvent.click(await byName(state === "failed" ? "Start empty" : "Retry"));
@@ -297,7 +297,7 @@ for (const { device, width, height } of layouts) {
     await capture("held-agent-task");
     act(() => store.selectThread(preparing.id));
     expect(await screen.findByText(/You can send a message once/)).toBeVisible();
-    expect(document.querySelector(".thread-footer textarea")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Message" })).toBeNull();
   }, 20_000);
 }
 
@@ -349,7 +349,7 @@ it.each([
       await pending;
       return { threadId, submissionId, outcome: "turn" };
     });
-    await userEvent.fill(viewport.querySelector<HTMLTextAreaElement>(".thread-footer textarea")!, "Show me the route");
+    await userEvent.fill(within(viewport).getByRole("combobox", { name: "Message" }), "Show me the route");
     await userEvent.click(await byName("Send message"));
     await waitFor(() => expect(api.submit).toHaveBeenCalled());
     // Sending resumes follow even before the server admits a new run.
