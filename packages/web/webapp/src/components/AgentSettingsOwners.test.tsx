@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agent } from "../test/fixtures";
 import { ApiError } from "../api";
@@ -1423,23 +1423,25 @@ describe("SettingsHarness", () => {
     serveProviderPolls("auth", pasteBack);
     render(<SettingsHarness open onClose={vi.fn()} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Authenticate/u }));
+    const provider = within(await screen.findByRole("article"));
+    fireEvent.click(await provider.findByRole("button", { name: /^Authenticate/u }));
     await vi.waitFor(() => expect(apiMock.beginProviderAuth).toHaveBeenNthCalledWith(
       1, "alpha", "openai-codex", methods[0],
     ));
-    const retry = await screen.findByRole("button", { name: "Retry with browser paste-back" });
+    const retry = await provider.findByRole("button", { name: "Retry with browser paste-back" });
     expect(screen.queryByText("Choose how to authenticate OpenAI Codex")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check access" }));
-    expect(await screen.findByRole("button", { name: "Cancel live provider checks" })).toBeVisible();
+    const cancelChecks = await screen.findByRole("button", { name: "Cancel live provider checks" });
+    expect(cancelChecks).toBeVisible();
     expect(retry).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel live provider checks" }));
+    fireEvent.click(cancelChecks);
     await vi.waitFor(() => expect(apiMock.cancelProviderAuthCheck).toHaveBeenCalledWith("alpha", "check-retry"));
     await vi.waitFor(() => expect(retry).toBeEnabled());
     fireEvent.click(retry);
     await vi.waitFor(() => expect(apiMock.beginProviderAuth).toHaveBeenNthCalledWith(
       2, "alpha", "openai-codex", methods[1],
     ));
-    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Cancel authentication" })).toBeEnabled());
+    await vi.waitFor(() => expect(provider.getByRole("button", { name: "Cancel authentication" })).toBeEnabled());
   });
 
   it("renders paste-back instructions as a safe external link and cancels an active session on close", async () => {
