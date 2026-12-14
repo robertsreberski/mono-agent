@@ -18,6 +18,8 @@ export const PINNED_RUNTIME_DEPENDENCIES = Object.freeze({
  * lockfile pins every tarball to the integrity below. The `agent-browser`
  * wrapper (install-time download, bin shim) is never a dependency. Changing
  * any entry is a reviewed bump with new digests, provenance and notices.
+ * `executable` repeats the app's pin of each package's `bin/agent-browser` so
+ * the packed consumer can check installed bytes without the app's source.
  */
 export const PINNED_PLATFORM_DEPENDENCIES = Object.freeze({
   owner: "@mono-agent/app",
@@ -26,18 +28,22 @@ export const PINNED_PLATFORM_DEPENDENCIES = Object.freeze({
     "@agent-browser/cli-darwin-arm64": Object.freeze({
       version: "0.45.0", os: "darwin", cpu: "arm64",
       integrity: "sha512-5oXJso0waXDJ4JhRlf0HMFWPfzCVGCDsAmQKrN05cDluqCCUj55ImWK0XEtiFkjwdJDpHJIJV3f6OOJD+K85Bg==",
+      executable: Object.freeze({ size: 20_087_232, sha256: "bdd665cddefcc61488e0ffe383d7aee33d47b7a6b5b36dc75ae10d1e827826f7" }),
     }),
     "@agent-browser/cli-darwin-x64": Object.freeze({
       version: "0.45.0", os: "darwin", cpu: "x64",
       integrity: "sha512-ILY9co+hxsupMFvKsh+qi3+5I2QiDM44eEgf/3S8scKpP4rVX/vXEk6gScJQ9fw4qQyg37A58JLqbVSZbKUsbw==",
+      executable: Object.freeze({ size: 22_157_960, sha256: "4696167af4c90394c1cd1da78d461f39bd074d3e0d686ac57cf67b29e28b2171" }),
     }),
     "@agent-browser/cli-linux-arm64-gnu": Object.freeze({
       version: "0.45.0", os: "linux", cpu: "arm64", libc: "glibc",
       integrity: "sha512-CpYFt3QaKtnKoytgXHt/pdQjN5ZSC179YrXXhLATEGxNhyJgfuSyHGPrAtfSJ1EKDEWwhcf7Lm1yn7UKBiT8XQ==",
+      executable: Object.freeze({ size: 20_192_928, sha256: "dcdab91ae7ce8ee3bd6a189e3e5ce41b8f713e4b07c25cb18506b984960cd224" }),
     }),
     "@agent-browser/cli-linux-x64-gnu": Object.freeze({
       version: "0.45.0", os: "linux", cpu: "x64", libc: "glibc",
       integrity: "sha512-3Ep+BDxFHLEqPElw/68w1OWJNs+/ucQ9RvJ47O2weqsXCLvjiDF2pmVhteXcMgbH0hUI3QK6+LG3/2ZIuC2jBQ==",
+      executable: Object.freeze({ size: 23_180_784, sha256: "5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087" }),
     }),
   }),
 });

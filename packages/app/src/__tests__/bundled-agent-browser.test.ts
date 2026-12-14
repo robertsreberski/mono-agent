@@ -257,12 +257,15 @@ describe("app declaration", () => {
     }
     // The release gate's table is the same set, version and host constraints.
     const policy = await import(new URL("../../../../scripts/release/dependency-policy.mjs", import.meta.url).href) as {
-      PINNED_PLATFORM_DEPENDENCIES: { owner: string; section: string; packages: Record<string, { version: string; os: string; cpu: string; libc?: string; integrity: string }> };
+      PINNED_PLATFORM_DEPENDENCIES: { owner: string; section: string; packages: Record<string, {
+        version: string; os: string; cpu: string; libc?: string; integrity: string; executable: { size: number; sha256: string } }> };
     };
     expect(policy.PINNED_PLATFORM_DEPENDENCIES).toMatchObject({ owner: "@mono-agent/app", section: "optionalDependencies" });
-    const byName = (rows: (string | null)[][]) => rows.sort((left, right) => String(left[0]).localeCompare(String(right[0])));
-    expect(byName(Object.entries(policy.PINNED_PLATFORM_DEPENDENCIES.packages).map(([name, { version, os, cpu, libc }]) => [name, version, os, cpu, libc ?? null])))
-      .toEqual(byName(BUNDLED_AGENT_BROWSER_PINS.map(({ packageName, version, platform, arch, libc }) => [packageName, version, platform, arch, libc ?? null])));
+    const byName = (rows: (string | number | null)[][]) => rows.sort((left, right) => String(left[0]).localeCompare(String(right[0])));
+    expect(byName(Object.entries(policy.PINNED_PLATFORM_DEPENDENCIES.packages).map(([name, { version, os, cpu, libc, executable }]) =>
+      [name, version, os, cpu, libc ?? null, executable.size, executable.sha256])))
+      .toEqual(byName(BUNDLED_AGENT_BROWSER_PINS.map(({ packageName, version, platform, arch, libc, size, sha256 }) =>
+        [packageName, version, platform, arch, libc ?? null, size, sha256])));
     // The notices travel with the package and name every pinned package and embedded component.
     expect(shipped.files).toContain("THIRD_PARTY_NOTICES.md");
     const notices = await readFile(join(defaultBundledAgentBrowserAppRoot(), "THIRD_PARTY_NOTICES.md"), "utf8");
