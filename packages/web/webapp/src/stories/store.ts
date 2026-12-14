@@ -28,6 +28,7 @@ export const storyStore = {
   attachments: [], runSettings: atlas.runSettings,
   cancelTurn: asyncNoop, sendMessage: asyncNoop,
   setModel: noop, setEffort: noop, resetRunOverride: noop,
+  resolveThreadReference: (id: string) => [planning, running].find(thread => thread.id === id),
   selectAgent: noop, selectThread: noop, selectCronJob: noop, setShowOfflineAgents: noop,
   setShowArchived: noop, setNavigationDestination: noop, openProjectById: noop,
   retryThreadList: noop, loadMoreThreads: asyncNoop, refreshCron: asyncNoop,
@@ -35,7 +36,7 @@ export const storyStore = {
   clearCachedData: async (): Promise<import("../thread-persistence").CacheClearResult> => ({ status: "cleared" }),
   ensureProviderCatalog: asyncNoop, createThread: asyncNoop, updateProject: asyncNoop,
   createProject: asyncNoop, createTag: asyncNoop, updateTag: asyncNoop,
-  loadTags: asyncNoop, setThreadTags: asyncNoop, loadProjects: asyncNoop,
+  loadTags: asyncNoop, setThreadTag: asyncNoop, loadProjects: asyncNoop,
 };
 // Most stories still use the baseline mock; previews that need isolated
 // fixtures can scope the same Storybook-only store to their own subtree.

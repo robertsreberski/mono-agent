@@ -264,7 +264,7 @@ interface ConsoleStoreValue {
   readonly createTag: (name: string, sourceId?: string, color?: TagColor) => Promise<TagSummary>;
   readonly patchTag: (id: string, patch: { readonly name?: string; readonly color?: TagColor }) => Promise<TagSummary>;
   readonly deleteTag: (id: string) => Promise<void>;
-  readonly setThreadTags: (threadId: string, tagIds: readonly string[]) => Promise<void>;
+  readonly setThreadTag: (threadId: string, tagId: string, checked: boolean) => Promise<void>;
   readonly projectsByAgent: Readonly<Record<string, readonly ProjectSummary[]>>;
   /** The project whose page replaces the Dashboard, or null for the Dashboard. */
   readonly openProjectId: string | null;
@@ -360,6 +360,7 @@ interface ConsoleStoreValue {
   readonly updateAgentLogo: (sourceId: string, previousUrl: string | undefined, file: File | null) => Promise<void>;
   readonly setAgentRunDefaults: (sourceId: string, model: string | null, effort: string | null, context1M?: boolean | null) => Promise<void>;
   readonly clearAgentRunDefaults: (sourceId: string) => Promise<void>;
+  readonly resolveThreadReference: (threadId: string) => ThreadSummary | undefined;
   readonly selectThread: (threadId: string) => void;
   readonly selectCronJob: (sourceId: string, jobId: string, threadId: string) => void;
   readonly setNavigationDestination: (destination: ConsoleNavigationDestination) => void;
@@ -1741,6 +1742,19 @@ export const createThreadWriteChain = (
   };
 };
 
+interface TagChange {
+  readonly threadId: string;
+  readonly tagId: string;
+  readonly checked: boolean;
+}
+
+const applyTagChange = (ids: readonly string[], { tagId, checked }: TagChange): string[] => {
+  const next = new Set(ids);
+  if (checked) next.add(tagId);
+  else next.delete(tagId);
+  return [...next];
+};
+
 /** One operator run-setting write for a conversation, in the order it was made. */
 export interface PendingRunOverride {
   readonly id: number;
@@ -1975,6 +1989,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   // `withPendingRunOverrides`.
   const [pendingRunOverrides, setPendingRunOverrides] = useState<Readonly<Record<string, readonly PendingRunOverride[]>>>({});
   const pendingRunOverrideSeqRef = useRef(0);
+  const [pendingTagChanges, setPendingTagChanges] = useState<readonly TagChange[]>([]);
+  const tagWriteResultsRef = useRef(new Map<string, ThreadSummary>());
   // Every write to one conversation -- the one-time migration, each operator
   // choice, rename, archive, unarchive -- queues behind the previous one, so
   // the server sees them in the order the operator made them. Two writes
@@ -1985,7 +2001,10 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     // this chain: with the queue empty there is none left to guard. Kept, the
     // map grew one entry per conversation ever written to for the life of the
     // tab and was pruned only by a permanent delete.
-    (threadId) => { overrideWriteRef.current.delete(threadId); },
+    (threadId) => {
+      overrideWriteRef.current.delete(threadId);
+      tagWriteResultsRef.current.delete(threadId);
+    },
   ));
   const deleteThreadRef = useRef<(
     threadId: string,
@@ -2000,6 +2019,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   }>>(new Map());
   const selectedThreadRef = useRef<string | null>(null);
   const pendingSubmissionPayloadsRef = useRef<Map<string, {
+    readonly browserRevoked?: () => boolean;
+    readonly legacyBrowserAccepted?: (threadId: string, turnId: string) => void;
     readonly submissionId: string;
     readonly payload: string;
   }>>(new Map());
@@ -4724,7 +4745,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
           return;
 
         case "browser.changed":
-          // The shared Chrome chip owns this state; the store only relays it.
+          // The browser session card owns this state; the store only relays it.
           window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: webEvent.payload }));
           return;
 
@@ -5390,17 +5411,40 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       setAdoptedSeenEpoch((epoch) => epoch + 1);
     });
   }, []);
-  const selectedSummary = threads.find((thread) => thread.id === selectedThreadId) ?? detail?.thread ?? null;
+  const listedSelection = threads.find((thread) => thread.id === selectedThreadId);
+  const selectedSummary = listedSelection ?? detail?.thread ?? null;
   // Detail can settle a same-revision hint without replacing unrelated sidebar
   // fields. Use the ordered hint even if this bucket still holds the old row.
   const projectedSelectedThread = selectedSummary === null ? null : compactionOrderRef.current.overlay(selectedSummary);
   const selectedPendingRunOverrides = projectedSelectedThread === null
     ? undefined : pendingRunOverrides[projectedSelectedThread.id];
-  const selectedThread = useMemo(
-    () => withPendingRunOverrides(projectedSelectedThread, selectedPendingRunOverrides),
-    [projectedSelectedThread, selectedPendingRunOverrides],
-  );
-  const browserChoice = useBrowserChoice(bootstrap, selectedAgentId, selectedThreadId, threads, selectedAgent, connection === "live");
+  const selectedThread = useMemo(() => {
+    const thread = withPendingRunOverrides(projectedSelectedThread, selectedPendingRunOverrides);
+    if (thread === null || pendingTagChanges.length === 0) return thread;
+    const changes = pendingTagChanges.filter((change) => change.threadId === thread.id);
+    if (changes.length === 0) return thread;
+    return { ...thread, tagIds: changes.reduce<readonly string[]>(applyTagChange, thread.tagIds ?? []) };
+  }, [projectedSelectedThread, selectedPendingRunOverrides, pendingTagChanges]);
+  const revokeAgentAccess = useCallback(async (threadId: string, send: () => ReturnType<typeof api.stopAgentAccess>) => {
+    // Only the server's answer changes the live projection. Apply the result
+    // under the original epoch so a late answer cannot resurrect a chat.
+    const issuedAt = removedThreadsRef.current.epoch();
+    const result = await send();
+    if (result.thread.id === threadId) applyThreadUpdate(result.thread, issuedAt, true);
+    return result.stopped;
+  }, [applyThreadUpdate]);
+  const stopAgentAccess = useCallback((threadId: string, turnId: string, capability: "browser" | "computer") =>
+    revokeAgentAccess(threadId, () => api.stopAgentAccess(threadId, turnId, capability)), [revokeAgentAccess]);
+  const browserRevoke = useMemo(() => {
+    const failed = (threadId: string) => {
+      if (selectedThreadRef.current === threadId) setActionError("Couldn’t confirm the browser stop. Try again or stop the response.");
+    };
+    return bootstrap?.browserExtension?.chromeEntryVersion === 1
+      ? { off: (threadId: string) => { void revokeAgentAccess(threadId, () => api.browserOff(threadId)).catch(() => failed(threadId)); } }
+      : { legacyStop: (threadId: string, turnId: string) => { void stopAgentAccess(threadId, turnId, "browser").catch(() => failed(threadId)); } };
+  }, [bootstrap?.browserExtension?.chromeEntryVersion, revokeAgentAccess, stopAgentAccess]);
+  const browserChoice = useBrowserChoice(selectedAgentId, selectedThreadId,
+    !listedSelection && selectedThread ? [selectedThread, ...threads] : threads, browserRevoke);
   const computerChoice = useComputerChoice(selectedAgentId, selectedThreadId, threads);
   const { birth: browserOnlyBirth, forget: forgetBrowserOnly } = browserChoice;
   const { birth: computerBirth, forget: forgetComputer } = computerChoice;
@@ -5414,22 +5458,17 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   /** Whether the console and this live agent support agent-started access. */
   const agentEntrySupported = bootstrap?.browserExtension?.agentEntryVersion === 1 && selectedAgent?.agentEntry?.version === 1
     && typeof selectedAgent.browserIntentInstance === "string" && selectedAgent.status === "online";
-  /**
-   * Exactly what the next Send selects: the browser mode and Use Computer, and
-   * for each capability left unselected whether the agent may start it itself
-   * (`auto`, the neutral default) or the user turned it off (`off`).
-   */
+  const chromeEntry = bootstrap?.browserExtension?.chromeEntryVersion === 1 && selectedAgent?.chromeEntry?.version === 1;
   const composerSend = useMemo<BrowserSend>(() => {
     const base: BrowserSend = computerChoice.on
-      ? { ...browserChoice.send, computer: true, instance: selectedAgent?.browserIntentInstance }
-      : browserChoice.send;
+      ? { mode: "off", computer: true, instance: selectedAgent?.browserIntentInstance } : { mode: "off" };
     if (!agentEntrySupported) return base;
     const entry = agentEntrySend(
-      browserChoice.mode === "off" && !browserChoice.pendingPanel ? (browserChoice.neutral ? "auto" : "off") : undefined,
+      browserChoice.neutral ? chromeEntry ? "auto-with-chrome" : "auto" : "off",
       !computerChoice.on && selectedAgent?.computerUse?.configured === true ? (computerChoice.state === "off" ? "off" : "auto") : undefined,
     );
-    return entry === undefined ? base : { ...base, instance: selectedAgent?.browserIntentInstance, agentEntry: entry };
-  }, [agentEntrySupported, browserChoice.mode, browserChoice.neutral, browserChoice.pendingPanel, browserChoice.send, computerChoice.on,
+    return { ...base, instance: selectedAgent?.browserIntentInstance, agentEntry: entry };
+  }, [agentEntrySupported, browserChoice.neutral, chromeEntry, computerChoice.on,
     computerChoice.state, selectedAgent?.browserIntentInstance, selectedAgent?.computerUse?.configured]);
   const browserTargets = useRef(agents);
   browserTargets.current = agents;
@@ -5969,6 +6008,16 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       throw pinError;
     }
   }, []);
+
+  // The visible list is only one bucket. References can also point into
+  // another agent's loaded page, fleet activity or a previously opened chat.
+  // No read is initiated until the operator explicitly selects the chip.
+  const resolveThreadReference = useMemo(() => {
+    const known = new Map<string, ThreadSummary>();
+    for (const row of projectMembers) known.set(row.id.toLowerCase(), row);
+    for (const row of observedThreads) known.set(row.id.toLowerCase(), row);
+    return (id: string) => known.get(id) ?? threadCacheRef.current.get(id)?.thread;
+  }, [observedThreads, projectMembers]);
 
   const selectThread = useCallback(
     (threadId: string) => {
@@ -6517,20 +6566,33 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     }).catch(() => undefined);
   }, [loadProjectMembers, loadProjects, selectAgent, setNavigationScope, setShowArchived]);
 
-  const setThreadTags = useCallback(async (threadId: string, tagIds: readonly string[]): Promise<void> => {
+  const setThreadTag = useCallback(async (threadId: string, tagId: string, checked: boolean): Promise<void> => {
+    const change = { threadId, tagId, checked };
+    setPendingTagChanges((pending) => [...pending, change]);
+    setActionError(null);
     try {
       const target = await fetchThreadSummary(threadId);
       const issuedAt = removedThreadsRef.current.epoch();
-      const thread = await enqueueThreadWrite(target.id, (signal) =>
-        api.patchThread(target.id, { tagIds }, signal));
+      const thread = await enqueueThreadWrite(threadId, async (signal) => {
+        // PATCH replaces the whole list. Compose only with confirmed changes,
+        // including the preceding write even if React hasn't rendered it yet.
+        const listed = threadsRef.current.find((item) => item.id === threadId);
+        const cached = threadCacheRef.current.get(threadId)?.thread;
+        const latest = [listed, cached, tagWriteResultsRef.current.get(threadId)].reduce<ThreadSummary>(newerProjection, target);
+        const tagIds = applyTagChange(latest.tagIds ?? [], change);
+        const saved = await api.patchThread(threadId, { tagIds }, signal);
+        tagWriteResultsRef.current.set(threadId, saved);
+        return saved;
+      });
       applyThreadUpdate(thread, issuedAt);
       syncProjectMember(thread);
-      setActionError(null);
     } catch (error) {
       setActionError(errorMessage(error));
       throw error;
+    } finally {
+      setPendingTagChanges((pending) => pending.filter((item) => item !== change));
     }
-  }, [applyThreadUpdate, enqueueThreadWrite, fetchThreadSummary, syncProjectMember]);
+  }, [applyThreadUpdate, enqueueThreadWrite, fetchThreadSummary, setActionError, syncProjectMember]);
 
   const setThreadProject = useCallback(async (threadId: string, projectId: string | null): Promise<void> => {
     try {
@@ -7408,6 +7470,12 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   }, [publishDetail, refreshSelectedThread, requireResolvedSelection, selectedThreadId, settleThreadWrites]);
 
   const applySubmissionReceipt = useCallback((receipt: SubmissionReceipt): string | undefined => {
+    // Exact-turn fallback only for consoles that predate thread-wide Off.
+    const pending = pendingSubmissionPayloadsRef.current.get(receipt.threadId);
+    const acceptedTurn = receipt.outcome === "turn" ? receipt.turnId ?? receipt.turn?.id : undefined;
+    if (acceptedTurn && pending?.submissionId === receipt.submissionId) {
+      pending.legacyBrowserAccepted?.(receipt.threadId, acceptedTurn);
+    }
     if (receipt.message !== undefined
       && threadCacheRef.current.upsertMessage(receipt.threadId, receipt.message)) {
       publishDetail(receipt.threadId);
@@ -7440,6 +7508,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       if (thread.archivedAt) throw new Error("Unarchive this conversation before sending.");
       const threadId = thread.id;
       onThreadResolved?.(threadId);
+      const revoked = () => !!browser.agentEntry?.browser && browser.agentEntry.browser !== "off" && browserChoice.revoked();
+      if (revoked()) browser = { ...browser, agentEntry: { ...browser.agentEntry, browser: "off" } };
       const positive = browser.mode !== "off" || browser.computer === true;
       // Neutral access is never a reason to refuse a send: a changed agent drops it.
       if (browser.agentEntry) {
@@ -7463,11 +7533,15 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       });
       const pending = pendingSubmissionPayloadsRef.current.get(threadId);
       const unresolved = submissionReview.find(threadId);
-      if (!attemptId && unresolved && (unresolved.status !== "unknown" || pending?.submissionId !== unresolved.submissionId || pending.payload !== payload)) {
+      if (!attemptId && unresolved && (unresolved.status !== "unknown" || pending?.submissionId !== unresolved.submissionId || pending.payload !== payload || pending.browserRevoked?.())) {
         throw new Error("Review the previous send before sending another message.");
       }
       const submissionId = attemptId ?? (pending?.payload === payload ? pending.submissionId : crypto.randomUUID());
-      if (!attemptId) pendingSubmissionPayloadsRef.current.set(threadId, { submissionId, payload });
+      if (!attemptId) pendingSubmissionPayloadsRef.current.set(threadId, { submissionId, payload,
+        ...(browser.agentEntry?.browser && browser.agentEntry.browser !== "off" ? {
+          browserRevoked: pending?.browserRevoked ?? browserChoice.revoked,
+          ...(browserChoice.legacyAccepted ? { legacyBrowserAccepted: browserChoice.legacyAccepted } : {}),
+        } : {}) });
       const reference: SubmissionRecoveryReference = { threadId, submissionId };
       rememberSubmissionRecoveryReference(sessionStorage, reference);
       let receiptKnown = false;
@@ -7486,6 +7560,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
                   : "Browser access changed. Check the agent and try again.", 409, "browser_binding_failed");
             }
           }
+          if (revoked()) throw new ApiError("Browser access changed. Review your message and send again.", 409, "browser_binding_failed");
           onDispatch?.();
           dispatched = true;
           receipt = !positive && !browser.agentEntry ? await api.submit(threadId, submissionId, input)
@@ -7524,14 +7599,14 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         }
       }
     },
-    [applySubmissionReceipt, composerSend, clearPendingSubmission, createThread, selectedThread, settleThreadWrites, submissionReview],
+    [applySubmissionReceipt, browserChoice, composerSend, clearPendingSubmission, createThread, selectedThread, settleThreadWrites, submissionReview],
   );
 
   const captureAttachmentSubmission = useCallback((restored?: AttachmentSubmissionSnapshot): AttachmentSubmissionSession => {
     if (!restored) requireResolvedSelection();
     const sourceId = restored?.sourceId ?? selectedAgentRef.current;
     if (!sourceId) throw new Error("Select an agent before sending.");
-    const mode = restored ? browserMode(restored.browserMode) : browserChoice.mode;
+    const mode = restored ? browserMode(restored.browserMode) : "off";
     const computer = restored ? restored.computerUse === true : computerChoice.on;
     // Recorded sends never carry agent-started access: their recovery after a
     // reload must keep the same submission identity, and a replay grants nothing.
@@ -7580,6 +7655,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       submissionId, assertCanSendAttachments, isCurrent, prepare,
       snapshot: () => ({ sourceId, threadId: thread?.id ?? restored?.threadId ?? null, submissionId, settings, browserMode: mode, ...(computer ? { computerUse: true as const } : {}) }),
       submit: async (text, attachmentIds = [], quote, onDispatch) => {
+        if (mode !== "off") throw new Error("This recording used a retired browser selection. Check the original send or remove it and send a new message.");
         const submissionSignal = operationSignal;
         const isActive = () => !submissionSignal?.aborted;
         await prepare();
@@ -7587,23 +7663,12 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         await sendSubmission({ text, attachmentIds, quote, ...settings }, undefined, { thread, isCurrent: isActive }, submissionId, onDispatch, browser);
       },
     };
-  }, [browserChoice, computerChoice.on, composerSend, context1M, createThread, effectiveEffort, effectiveModel, requireResolvedSelection, selectedThread, sendSubmission]);
+  }, [computerChoice.on, composerSend, context1M, createThread, effectiveEffort, effectiveModel, requireResolvedSelection, selectedThread, sendSubmission]);
 
   const agentAccess = useCallback((thread: ThreadSummary | null | undefined) => {
     void agentAccessTick; // A new projection re-renders readers.
     return agentAccessFor(thread);
   }, [agentAccessTick]);
-  const stopAgentAccess = useCallback(async (threadId: string, turnId: string, capability: "browser" | "computer") => {
-    // Only the server's answer changes what is shown; a failed request claims
-    // nothing. The answer is admitted under the epoch the request went out
-    // in, so a conversation removed meanwhile is never brought back, and its
-    // projection only counts for its own turn (newest revision wins).
-    const issuedAt = removedThreadsRef.current.epoch();
-    const result = await api.stopAgentAccess(threadId, turnId, capability);
-    if (result.thread.id === threadId) applyThreadUpdate(result.thread, issuedAt, true);
-    return result.stopped;
-  }, [applyThreadUpdate]);
-
   const saveConsoleAppearance = useCallback(async (input: PatchWebConsoleAppearance) => {
     const identity = await boundedRequest((signal) => api.saveConsoleAppearance(input, signal), THREAD_READ_TIMEOUT_MS);
     setBootstrap((current) => current === null ? current : { ...current, console: identity });
@@ -7676,7 +7741,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       createTag,
       patchTag,
       deleteTag,
-      setThreadTags,
+      setThreadTag,
       projectsByAgent,
       openProjectId,
       openProject,
@@ -7702,6 +7767,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       setAgentRunDefaults,
       clearAgentRunDefaults,
       updateAgentLogo,
+      resolveThreadReference,
       selectThread,
       selectCronJob,
       setNavigationDestination,
@@ -7805,6 +7871,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       refreshCron,
       selectAgent,
       selectCronJob,
+      resolveThreadReference,
       selectThread,
       selectedAgent,
       selectedAgentId,
@@ -7836,7 +7903,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       createTag,
       patchTag,
       deleteTag,
-      setThreadTags,
+      setThreadTag,
       projectsByAgent,
       openProjectId,
       openProject,

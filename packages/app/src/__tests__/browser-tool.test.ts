@@ -28,7 +28,7 @@ const session = args[args.indexOf("--session") + 1];
 const home = path.dirname(process.argv[1]);
 const modeFile = path.join(home, "mode.json");
 const mode = fs.existsSync(modeFile) ? JSON.parse(fs.readFileSync(modeFile, "utf8")) : {};
-fs.appendFileSync(path.join(home, "calls.log"), JSON.stringify({ args, env: Object.keys(process.env).sort(), cdp: process.env.AGENT_BROWSER_CDP ?? null }) + "\n");
+fs.appendFileSync(path.join(home, "calls.log"), JSON.stringify({ args, env: Object.keys(process.env).sort(), cdp: Boolean(process.env.AGENT_BROWSER_CDP) }) + "\n");
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 const stateFile = path.join(dir, session + ".state.json");
 const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : { url: "about:blank", title: "", typed: {} };
@@ -37,6 +37,13 @@ if (args.includes("close")) { fs.rmSync(path.join(dir, session + ".sock"), { for
 let input = "";
 process.stdin.on("data", (chunk) => { input += chunk; });
 process.stdin.on("end", () => {
+  if (mode.cdpFailure) {
+    const endpoint = process.env.AGENT_BROWSER_CDP;
+    const error = "Unable to connect: " + (mode.cdpFailure === "step" ? endpoint.split("/").at(-2) : endpoint);
+    const failure = { success: false, error };
+    console.log(JSON.stringify(mode.cdpFailure === "step" ? [failure] : failure));
+    return;
+  }
   const steps = [];
   fs.writeFileSync(path.join(home, "last-batch.json"), input);
   for (const command of JSON.parse(input)) {
@@ -92,8 +99,8 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-const calls = async (): Promise<Array<{ args: string[]; env: string[]; cdp: string | null }>> =>
-  existsSync(log) ? (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; env: string[]; cdp: string | null }) : [];
+const calls = async (): Promise<Array<{ args: string[]; env: string[]; cdp: boolean }>> =>
+  existsSync(log) ? (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; env: string[]; cdp: boolean }) : [];
 
 function sharedAccess(overrides: Partial<{ connected: boolean; userDriving: boolean; activeTarget: string }> = {}): SharedChromeAccess & { describe: ReturnType<typeof vi.fn>; connected: boolean; userDriving: boolean; activeTarget: string } {
   const state = { connected: true, userDriving: false, activeTarget: "T1", ...overrides };
@@ -177,7 +184,7 @@ describe("Browser tool on shared Chrome", () => {
     for (const entry of log) {
       // Fixed host arguments; nothing the model wrote.
       expect(entry.args.filter((arg) => !arg.startsWith("/")).join(" ")).toMatch(/^--json --config --content-boundaries --max-output 60000 --session s[0-9a-f]{12} batch --bail$/u);
-      expect(entry.cdp).toBe(shared.endpoint);
+      expect(entry.cdp).toBe(true);
       expect(entry.env).not.toContain("AGENT_BROWSER_PROFILE");
       expect(entry.env).not.toContain("HTTPS_PROXY");
       expect(entry.env).toContain("AGENT_BROWSER_SOCKET_DIR");
@@ -207,6 +214,18 @@ describe("Browser tool on shared Chrome", () => {
     const session = entry.args[entry.args.indexOf("--session") + 1]!;
     const state = JSON.parse(await readFile(join(dir, `${session}.state.json`), "utf8")) as { typed: Record<string, string> };
     expect(state.typed).not.toHaveProperty("@e3");
+  });
+
+  it.each(["step", "envelope"])("keeps the Chrome grant out of CLI %s diagnostics and fixture logs", async cdpFailure => {
+    const shared = sharedAccess();
+    await writeFile(join(root, "mode.json"), JSON.stringify({ cdpFailure }));
+    const failure = await tool(shared).call({ action: "open", url: "https://shop.example/" });
+    expect(failure.isError).toBe(true);
+    expect(JSON.stringify(failure)).toContain("Chrome connection failed.");
+    for (const text of [JSON.stringify(failure), await readFile(log, "utf8")]) {
+      expect(text).not.toContain("ws://");
+      expect(text).not.toContain("A".repeat(43));
+    }
   });
 
   it("redacts typed text from errors, classifies disconnects and revocation, and closes its daemon at the end", async () => {
@@ -243,7 +262,7 @@ describe("Browser tool, isolated", () => {
     const isolated = await unavailable.call({ action: "open", url: "https://shop.example/", browser: "isolated" });
     expect(isolated.structuredContent).toMatchObject({ browser: "isolated", ok: true, summary: "Opened “Example Shop”", tab: { title: "Example Shop", host: "shop.example" } });
     const entry = (await calls()).at(-1)!;
-    expect(entry.cdp).toBeNull();
+    expect(entry.cdp).toBe(false);
     expect(entry.args[entry.args.indexOf("--session") + 1]).toMatch(/^i[0-9a-f]{12}$/u);
     const shot = await unavailable.call({ action: "screenshot", browser: "isolated" });
     expect(shot.content.some((part) => part.type === "image")).toBe(true);
@@ -507,9 +526,12 @@ describe("Browser outcomes through the real transport to the card", () => {
     expect(failed).toMatchObject({ status: "failed", structuredResult: { ok: false, error: { code: "password_field_requires_user" } } });
     expect(JSON.stringify(parts.map((part) => part.structuredResult))).not.toContain("fictional-secret");
 
-    const [folded] = card.foldBrowserActivity(parts, new Map(parts.map((part) => [part.toolCallId as string, part])));
-    const model = card.browserCardModel((folded as { data: unknown }).data, false);
-    expect(model.history.map((item) => [item.text, item.state, item.mode ?? null])).toEqual([
+    const folded = card.foldBrowserActivity(parts, new Map(parts.map((part) => [part.toolCallId as string, part])));
+    expect(folded).toHaveLength(parts.length);
+    expect(JSON.stringify(folded)).not.toMatch(/fictional-secret|iVBORw0KGgo/u);
+    const rows = folded.map(row => card.browserCardModel((row as { data: unknown }).data, false));
+    const history = rows.flatMap(row => row.history);
+    expect(history.map((item) => [item.text, item.state, item.mode ?? null])).toEqual([
       ["Opened “Checkout”", "done", "shared"],
       ["Read the page", "done", "shared"],
       ["Took a screenshot", "done", "shared"],
@@ -517,8 +539,8 @@ describe("Browser outcomes through the real transport to the card", () => {
       ["Checked Chrome", "done", null],
       ["Checked Chrome: not connected", "failed", null],
     ]);
-    expect(model.history[2]).toMatchObject({ agentScreenshot: true });
-    expect(model.modes).toEqual(["shared"]);
-    expect(model.lastTab).toMatchObject({ targetId: "T1" });
+    expect(history[2]).toMatchObject({ agentScreenshot: true });
+    expect(rows[0]!.modes).toEqual(["shared"]);
+    expect(rows[0]!.lastTab).toMatchObject({ targetId: "T1" });
   }, 60_000);
 });

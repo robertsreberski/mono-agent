@@ -961,7 +961,8 @@ export class WebService {
         && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
         ? { browserIntentInstance: connection.info.browserIntent.instance,
           ...(connection.info.computerUse === undefined ? {} : { computerUse: { configured: connection.info.computerUse.configured } }),
-          ...(connection.info.agentEntry?.version === 1 ? { agentEntry: { version: 1 as const } } : {}) } : {}),
+          ...(connection.info.agentEntry?.version === 1 ? { agentEntry: { version: 1 as const },
+            ...(connection.info.chromeEntry ? { chromeEntry: connection.info.chromeEntry } : {}) } : {}) } : {}),
       ...(agent.status === "online" && connection?.info.browserReadiness?.sourceId === agent.sourceId
         && connection.pid !== undefined && agent.generation === connection.processGeneration
         && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
@@ -1000,6 +1001,7 @@ export class WebService {
       projected.browserIntentInstance ?? "",
       JSON.stringify(projected.computerUse ?? null),
       JSON.stringify(projected.agentEntry ?? null),
+      projected.chromeEntry?.version ?? "",
       projected.supportsCapabilitySetup === true ? "capabilitySetup" : "",
       projected.supportsCredentialSetup === true ? "credentialSetup" : "",
       projected.supportsCapabilityActions === true ? "capabilityActions" : "",
@@ -1104,7 +1106,8 @@ export class WebService {
       && connection?.generation === generation && connection.processGeneration === agent.generation
       && connection.pid !== undefined && connection.pid === connection.info.pid && connection.startedAt === connection.info.startedAt
       && connection.info.browserIntent?.sourceId === sourceId && connection.info.browserIntent.instance === instance
-      && connection.info.agentEntry?.version === 1 && !this.store.activeRestartOperation(sourceId);
+      && connection.info.agentEntry?.version === 1 && !this.store.activeRestartOperation(sourceId)
+      && (fence.chrome === undefined || connection.info.chromeEntry?.version === 1);
   }
 
   /** Whether this capability may start or continue now. The isolated browser has the manual isolated prerequisite. */
@@ -1127,11 +1130,12 @@ export class WebService {
       if (browser && !this.currentBrowserFence(browser.fence)) browser.invalidate();
       // Loss ends agent-started access for the turn; the turn itself continues.
       if (entry && !entry.closed && !this.currentEntryFence(entry.fence)) entry.invalidate();
+      else entry?.revalidateChrome();
     }
   }
 
   /** Ingress only. The entry checks the exact scope, step and capability. */
-  agentEntryRequest(body: Record<string, unknown>): Record<string, unknown> {
+  private ownerEntry(body: Record<string, unknown>): AgentEntry {
     const { sourceId, threadId, turnId } = body;
     if (typeof sourceId !== "string" || typeof threadId !== "string" || typeof turnId !== "string") throw agentEntryRefused();
     const active = this.activeTurns.get(threadId);
@@ -1139,20 +1143,49 @@ export class WebService {
     if (!entry || entry.closed || active.turnId !== turnId || active.controller.signal.aborted || entry.fence.sourceId !== sourceId
       || !this.currentEntryFence(entry.fence) || !this.store.isOwnerConsoleTurn(threadId, turnId, entry.userMessageId)) throw agentEntryRefused();
     this.assertConsoleToolTurn({ sourceId, threadId, turnId });
+    return entry;
+  }
+
+  agentEntryRequest(body: Record<string, unknown>): Record<string, unknown> {
+    const entry = this.ownerEntry(body);
     return entry.confirm(body, capability => this.entryCapabilityLive(entry.fence, capability));
   }
 
-  /**
-   * The user's Stop for one capability the agent started in this exact turn.
-   * Later actions are refused; an action already running is not interrupted.
-   */
+  mintAgentEntry(body: Record<string, unknown>) {
+    return this.ownerEntry(body).mint(body);
+  }
+
+  /** Acceptance, promotion and this fence all run synchronously. An accepted
+   * neutral browser is either waiting here or already owned by activeTurns.
+   * Never carry a deny bit forward to messages accepted after this point. */
+  private revokeAcceptedBrowsers(threadId: string): boolean {
+    let changed = false;
+    for (const [messageId, fence] of this.queuedEntries) {
+      if (fence.threadId !== threadId || !fence.browser) continue;
+      const { browser: _browser, chrome: _chrome, ...rest } = fence;
+      if (rest.computer) this.queuedEntries.set(messageId, rest);
+      else this.queuedEntries.delete(messageId);
+      changed = true;
+    }
+    const stopped = this.activeTurns.get(threadId)?.entry?.stop("browser");
+    return stopped === true || changed;
+  }
+
+  /** Browser Off is one thread-wide fence, independent of the client's last projection. */
+  browserOff(threadId: string): { readonly stopped: boolean; readonly thread: WebThread } {
+    const thread = this.store.getThread(threadId);
+    if (!thread) throw new WebConsoleError("thread_not_found", "Conversation not found.", 404);
+    const stopped = this.revokeAcceptedBrowsers(threadId);
+    return { stopped, thread: this.projectThread(this.store.getThread(threadId) ?? thread) };
+  }
+
+  /** Card Stop is only for this exact turn. An action already sent may have taken effect. */
   stopAgentAccess(threadId: string, turnId: string, capability: AgentEntryCapability): { readonly stopped: boolean; readonly thread: WebThread } {
     const thread = this.store.getThread(threadId);
-    if (thread === undefined) throw new WebConsoleError("thread_not_found", "Conversation not found.", 404);
-    const active = this.activeTurns.get(thread.id);
+    if (!thread) throw new WebConsoleError("thread_not_found", "Conversation not found.", 404);
+    const active = this.activeTurns.get(threadId);
     const stopped = active?.turnId === turnId && active.entry !== undefined && active.entry.stop(capability);
-    const current = this.store.getThread(thread.id) ?? thread;
-    return { stopped, thread: this.projectThread(current) };
+    return { stopped, thread: this.projectThread(this.store.getThread(threadId) ?? thread) };
   }
 
   private emitAgentAccess(threadId: string): void {
@@ -1171,6 +1204,12 @@ export class WebService {
   }
 
   assertSharedBrowserTurn(scope: BrowserTurnScope, bound = false): void {
+    // A manual Computer dispatch may coexist with a lazy Chrome slot. Never
+    // use its successful bind as proof that the browser also bound.
+    if (this.activeTurns.get(scope.threadId)?.entry?.sharedLive(bound)) {
+      this.ownerEntry({ ...scope });
+      return;
+    }
     const dispatch = this.browserDispatch({ ...scope });
     if (dispatch.fence.mode !== "shared" || (bound && !dispatch.bound)) throw browserRevoked();
   }
@@ -3169,8 +3208,11 @@ export class WebService {
     // never a refused send.
     let entryFence: AgentEntryFence | undefined;
     if (requestedEntry !== undefined && requestedThread === threadId && instance) {
+      const choice = requestedEntry.browser === "auto-with-chrome" && connection.info.chromeEntry?.version === 1;
+      const chrome = choice ? this.browserRelay?.connectionGeneration : undefined;
       const candidate: AgentEntryFence = { threadId, sourceId: thread.sourceId, instance, generation: connection.generation,
-        ...(requestedEntry.browser === "auto" && this.browserRelay?.extensionSeen === true ? { browser: true as const } : {}),
+        ...((requestedEntry.browser === "auto" || choice) && this.browserRelay?.extensionSeen === true ? { browser: true as const } : {}),
+        ...(chrome === undefined ? {} : { chrome }),
         ...(requestedEntry.computer === "auto" && connection.info.computerUse?.configured === true ? { computer: true as const } : {}) };
       if ((candidate.browser || candidate.computer) && this.currentEntryFence(candidate)) entryFence = candidate;
     }
@@ -3235,10 +3277,10 @@ export class WebService {
       },
     });
 
-    // An explicit Off sent meanwhile refuses what the running turn has not started.
-    if (claimed.created && requestedEntry !== undefined && activeTarget?.entry) {
-      if (requestedEntry.browser === "off") activeTarget.entry.deny("browser");
-      if (requestedEntry.computer === "off") activeTarget.entry.deny("computer");
+    // Browser Off also ends a racing start or active browser. Desktop stays idle-only.
+    if (claimed.created && requestedEntry !== undefined) {
+      if (requestedEntry.browser === "off") this.revokeAcceptedBrowsers(threadId);
+      if (requestedEntry.computer === "off") activeTarget?.entry?.deny("computer");
     }
     if (claimed.created && started !== undefined) {
       this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, quotedText, undefined, false, undefined, fence, entryFence).completion);
@@ -3813,7 +3855,7 @@ export class WebService {
     const browser = fence ? new BrowserDispatch(fence, started.turnId,
       "userMessageId" in started ? started.userMessageId : "", controller, this.browserRelay) : undefined;
     const entry = entryFence && entryFence.threadId === threadId && "userMessageId" in started && hostWakeDeliveryKey === undefined && !scheduledWake
-      ? new AgentEntry(entryFence, started.turnId, started.userMessageId, () => { this.emitAgentAccess(threadId); }, () => ++this.agentAccessRevision)
+      ? new AgentEntry(entryFence, started.turnId, started.userMessageId, () => { this.emitAgentAccess(threadId); }, () => ++this.agentAccessRevision, this.browserRelay)
       : undefined;
     let resolveAdmitted!: (admitted: boolean) => void;
     const admitted = new Promise<boolean>((resolve) => { resolveAdmitted = resolve; });
@@ -4162,7 +4204,9 @@ export class WebService {
       // oversized composition skips steering and falls through to the normal
       // follow-up below instead of truncating.
       const steeredText = this.withProjectPrefix(input.threadId, input.wakePrompt);
-      if (active !== undefined && !active.browser && connection.info.supportsLiveInput
+      // Even before activation, a wake must not be able to direct a signed-in
+      // browser. Let it run as an unarmed follow-up after the owner turn.
+      if (active !== undefined && !active.browser && active.entry?.fence.chrome === undefined && connection.info.supportsLiveInput
         && this.clientConnectionGeneration.get(active.client) === connection.generation
         && steeredText.length <= AGENT_LIVE_INPUT_MAX_CHARACTERS) {
         try {
@@ -4688,7 +4732,8 @@ export class WebService {
     const matches = (previous: OperatorInfo["browserIntent"], next: OperatorInfo["browserIntent"]) =>
       previous?.instance === next?.instance && previous?.sourceId === next?.sourceId;
     const verified = replacement && replacement.pid === connection.pid && replacement.startedAt === connection.startedAt;
-    const keepIntent = verified && browserIntent && matches(browserIntent, replacement.browserIntent);
+    const keepIntent = verified && browserIntent && matches(browserIntent, replacement.browserIntent)
+      && (!connection.info.chromeEntry || replacement.chromeEntry?.version === 1);
     const keepCheck = verified && browserReadiness && matches(browserReadiness, replacement.browserReadiness);
     if ((!browserIntent || keepIntent) && (!browserReadiness || keepCheck)) return;
     this.connections.set(sourceId, { ...connection, info: { ...ordinary,
@@ -4959,7 +5004,7 @@ export class WebService {
       && connection !== undefined
       && connection.generation === connectionGeneration) {
       const { preview: _preview, ...ordinaryConnection } = connection;
-      const { browserIntent: _intent, browserReadiness: _readiness, ...info } = ordinaryConnection.info;
+      const { browserIntent: _intent, browserReadiness: _readiness, chromeEntry: _chrome, ...info } = ordinaryConnection.info;
       nextConnections.set(sourceId, { ...ordinaryConnection, info });
     }
     return previous;

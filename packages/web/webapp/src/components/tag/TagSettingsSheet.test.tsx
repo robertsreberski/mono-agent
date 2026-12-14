@@ -8,10 +8,10 @@ vi.mock("../../console-store", () => ({ useConsoleStore: () => mock.current }));
 import { TagSettingsSheet } from "./TagSettingsSheet";
 const tag: TagSummary = { id: "tag", sourceId: "alpha", name: "planning", color: "green", createdAt: "2026-09-12", updatedAt: "2026-09-12", revision: 1 };
 const dialogRef = { current: null };
-beforeEach(() => { mock.current = { tagsByAgent: { alpha: [tag] }, selectedThread: thread("chat", "alpha", { tagIds: ["other"] }), threads: [], createTag: vi.fn().mockResolvedValue(tag), patchTag: vi.fn().mockResolvedValue(tag), deleteTag: vi.fn().mockResolvedValue(undefined), setThreadTags: vi.fn().mockResolvedValue(undefined) }; });
+beforeEach(() => { mock.current = { tagsByAgent: { alpha: [tag] }, selectedThread: thread("chat", "alpha", { tagIds: ["other"] }), threads: [], createTag: vi.fn().mockResolvedValue(tag), patchTag: vi.fn().mockResolvedValue(tag), deleteTag: vi.fn().mockResolvedValue(undefined), setThreadTag: vi.fn().mockResolvedValue(undefined) }; });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-it("creates and assigns a tag with the eight-color palette, preserving existing tags", async () => {
+it("creates and assigns a tag with the eight-color palette", async () => {
   const close = vi.fn();
   render(<TagSettingsSheet sheet={{ mode: "create", sourceId: "alpha", threadId: "chat" }} onClose={close} dialogRef={dialogRef} />);
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
@@ -21,12 +21,12 @@ it("creates and assigns a tag with the eight-color palette, preserving existing 
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(close).toHaveBeenCalled());
   expect(mock.current.createTag).toHaveBeenCalledWith("planning", "alpha", "green");
-  expect(mock.current.setThreadTags).toHaveBeenCalledWith("chat", ["other", "tag"]);
+  expect(mock.current.setThreadTag).toHaveBeenCalledWith("chat", "tag", true);
 });
 
 it("keeps a failed assignment visible and retries without creating a second tag", async () => {
   const assign = vi.fn().mockRejectedValueOnce(new Error("A conversation can have at most 10 tags.")).mockResolvedValue(undefined);
-  mock.current.setThreadTags = assign;
+  mock.current.setThreadTag = assign;
   const close = vi.fn();
   render(<TagSettingsSheet sheet={{ mode: "create", sourceId: "alpha", threadId: "chat" }} onClose={close} dialogRef={dialogRef} />);
   fireEvent.change(screen.getByLabelText("Tag name"), { target: { value: "planning" } });

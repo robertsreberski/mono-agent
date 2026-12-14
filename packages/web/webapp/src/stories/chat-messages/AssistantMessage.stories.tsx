@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { ThreadMessageLike } from "@assistant-ui/react";
 import { AssistantMessage } from "../../components/Messages";
 import { ManualCompactionMarker } from "../../components/ManualCompactionMarker";
-import { gardenThread } from "../fixtures";
+import { gardenThread, referenceMessages } from "../fixtures";
 import { sampleMessages } from "../runtime";
 import { convertWebMessage } from "../../runtime";
 import { autoMidTurnMessage } from "../../test/auto-midturn";
@@ -11,6 +11,7 @@ export default { title: "Chat & Messages/AssistantMessage", component: Assistant
 type Story = StoryObj<typeof AssistantMessage>;
 export const Conversation: Story = { render: () => <Transcript /> };
 export const User: Story = { render: () => <Transcript messages={[sampleMessages[0]!]} /> };
+export const ConversationReferences: Story = { render: () => <Transcript messages={[referenceMessages[1]]} /> };
 export const AssistantMarkdown: Story = { render: () => <Transcript messages={[sampleMessages[1]!]} /> };
 export const System: Story = { render: () => <Transcript messages={[sampleMessages[2]!]} /> };
 export const LongMarkdown: Story = { render: () => <Transcript messages={[sampleMessages[0]!, { role: "assistant", content: Array.from({ length: 8 }, (_, index) => `## Section ${String(index + 1)}\n\n${sampleMessages[1]!.content}`).join("\n\n") }]} /> };

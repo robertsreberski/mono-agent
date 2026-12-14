@@ -166,7 +166,7 @@ export class BrowserCliSession {
   async run(commands: readonly (readonly string[])[], options: { readonly signal?: AbortSignal; readonly timeoutMs: number }): Promise<BrowserBatchStep[]> {
     if (this.closed) throw new BrowserActionError("shared_browser_revoked", "This turn's browser has been closed.");
     const { stdout, code } = await this.exec([...this.baseArgs(), "batch", "--bail"], JSON.stringify(commands), options);
-    const parsed = parseBatch(stdout);
+    const parsed = parseBatch(stdout, this.cdpEndpoint);
     if (parsed.length > commands.length) throw new BrowserActionError("browser_action_failed", "The browser answered more steps than it was given.");
     const steps = commands.map((_, index): BrowserBatchStep => parsed[index] ?? { ok: false, ran: false, result: null, error: null });
     // A process that failed but reports every step done is not believed.
@@ -380,7 +380,15 @@ function isPng(image: Buffer): boolean {
 }
 
 /** agent-browser's `--json batch` answer: an array of steps, or one envelope for a refused batch. */
-export function parseBatch(output: string): BrowserBatchStep[] {
+export function parseBatch(output: string, cdpEndpoint?: string): BrowserBatchStep[] {
+  // The CLI can echo its environment in either an envelope or a failed step.
+  // Check decoded strings before truncation, including a bare relay capability.
+  const capability = cdpEndpoint?.match(/\/internal\/v1\/browser\/([^/]+)\/cdp$/u)?.[1];
+  const diagnostic = (value: unknown): string | null => {
+    if (typeof value !== "string") return null;
+    if (cdpEndpoint && (value.includes(cdpEndpoint) || (capability && value.includes(capability)))) return "Chrome connection failed.";
+    return value;
+  };
   const text = output.trim();
   let value: unknown;
   try {
@@ -397,10 +405,10 @@ export function parseBatch(output: string): BrowserBatchStep[] {
         ok: record.success === true,
         ran: true,
         result: typeof result === "object" && result !== null && !Array.isArray(result) ? result as Record<string, unknown> : null,
-        error: typeof record.error === "string" ? record.error : null,
+        error: diagnostic(record.error),
       };
     });
   }
   const envelope = typeof value === "object" && value !== null ? value as Record<string, unknown> : undefined;
-  throw new BrowserActionError("browser_action_failed", typeof envelope?.error === "string" ? envelope.error : "The browser returned no answer.");
+  throw new BrowserActionError("browser_action_failed", diagnostic(envelope?.error) ?? "The browser returned no answer.");
 }

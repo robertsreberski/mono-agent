@@ -44,7 +44,7 @@ export function TagSettingsSheet({ sheet, onClose, dialogRef }: {
           const current = latestStore.current;
           const thread = current.selectedThread?.id === sheet.threadId ? current.selectedThread : current.threads.find((item) => item.id === sheet.threadId);
           if (thread === undefined) throw new Error("The conversation is no longer available.");
-          await current.setThreadTags(thread.id, [...new Set([...(thread.tagIds ?? []), id])]);
+          await current.setThreadTag(thread.id, id, true);
         }
       } else if (tag !== undefined) await store.patchTag(tag.id, { name: name.trim(), color });
       onClose();

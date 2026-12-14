@@ -234,26 +234,26 @@ export async function startWebNotificationIngress(
     res.status(403).json({ error: { code: "console_tool_revoked", message: "Browser dispatch required." } });
   });
   const browserBody = express.json({ limit: 16 * 1024, strict: true, inflate: false, verify: verifyBrowserJson });
-  const browserRequest = (operation: "admission" | "turns") => (req: Request, res: Response) => {
+  const browserRequest = (operation: "admission" | "turns" | "entry/grant") => (req: Request, res: Response) => {
     res.setHeader("Cache-Control", "no-store");
     const body = asRecord(req.body);
     if (!body || req.originalUrl !== `/internal/v2/browser/${operation}`) {
       res.status(400).json({ error: { code: "invalid_browser_request", message: "Invalid browser request." } }); return;
     }
-    const dispatch = service.browserDispatch(body);
     if (operation === "admission") {
-      res.json(dispatch.confirm(body)); return;
+      res.json(service.browserDispatch(body).confirm(body)); return;
     }
     const bound = server.address();
     if (bound === null || typeof bound === "string") throw new WebConsoleError("shared_browser_unavailable", "The ingress has no address.", 503);
-    const result = dispatch.mint(body);
+    const result = operation === "entry/grant" ? service.mintAgentEntry(body) : service.browserDispatch(body).mint(body);
     res.json({ ...result, endpoint: `ws://${INGRESS_HOST}:${bound.port}/internal/v1/browser/${result.capability}/cdp` });
   };
   const browserError = (_error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     res.status(403).json({ error: { code: "browser_turn_refused", message: "Browser dispatch unavailable." } });
   };
   app.post("/internal/v2/browser/admission", ownerOnly, browserBody, browserRequest("admission"), browserError);
-  // Agent-started access (isolated browser, desktop): owner-authenticated
+  app.post("/internal/v2/browser/entry/grant", ownerOnly, browserBody, browserRequest("entry/grant"), browserError);
+  // Agent-started access (browser, desktop): owner-authenticated
   // steps against the live turn. Issues no grant, endpoint or tab.
   app.post("/internal/v2/browser/entry", ownerOnly, browserBody, (req: Request, res: Response) => {
     res.setHeader("Cache-Control", "no-store");

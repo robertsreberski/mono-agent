@@ -49,6 +49,12 @@ describe("published console API v1", () => {
     expect(validate("ApiStartSubmission", entry)).toBe(false);
     expect(validate("ApiLiveInput", { text: "Steer.", agentEntry: { computer: "auto" } })).toBe(false);
     const stop = byName("agent-access-stop").value;
+    const browserOff = byName("agent-access-browser-off").value;
+    expect(validate("ApiAgentAccessStop", browserOff)).toBe(true);
+    expect(validate("ApiAgentAccessStop", { ...browserOff, turnId: stop.turnId })).toBe(false);
+    expect(validate("ApiAgentAccessStop", { capability: "computer", off: true })).toBe(false);
+    expect(validate("ApiAgentAccessStop", { capability: "browser", off: false })).toBe(false);
+    expect(validate("ApiAgentAccessStop", { capability: "browser" })).toBe(false);
     expect(validate("ApiAgentAccessStop", { ...stop, capability: "chrome" })).toBe(false);
     expect(validate("ApiAgentAccessStop", { turnId: stop.turnId })).toBe(false);
     expect(validate("ApiAgentAccessStop", { ...stop, all: true })).toBe(false);

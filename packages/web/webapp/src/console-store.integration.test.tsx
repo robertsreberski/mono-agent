@@ -78,6 +78,7 @@ import { threadPresentation } from "./thread-presentation";
 import { forgetAgentAccess } from "./agent-access";
 import { NotificationsProvider } from "./notifications";
 import { Chat } from "./components/Chat";
+import { ConversationTags } from "./components/tag/ConversationTags";
 import { Composer } from "./components/Composer";
 import { AssistantMessage, SystemMessage, UserMessage } from "./components/Messages";
 import { ProcessJobStack } from "./components/ProcessJobStack";
@@ -123,6 +124,7 @@ vi.mock("./api", async (importOriginal) => ({
     deleteProject: vi.fn(),
     projectThreads: vi.fn(),
     stopAgentAccess: vi.fn(),
+    browserOff: vi.fn(),
   },
 }));
 
@@ -306,6 +308,8 @@ describe("ConsoleStoreProvider integration", () => {
     vi.mocked(api.threadIfChanged).mockReset();
     vi.mocked(api.submit).mockReset();
     vi.mocked(api.submission).mockReset();
+    vi.mocked(api.stopAgentAccess).mockReset();
+    vi.mocked(api.browserOff).mockReset();
     vi.mocked(api.cronOverview).mockReset().mockRejectedValue(
       new ApiError(
         "This agent does not expose first-class cron operator state.",
@@ -997,12 +1001,11 @@ describe("ConsoleStoreProvider integration", () => {
   it("never falls back to a receipt on mode conflict and requires resolution before an ambiguous mode change", async () => {
     const selected = thread("browser-recovery", "alpha");
     const instance = crypto.randomUUID();
-    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([agent("alpha", { browserIntentInstance: instance })], [selected], selected.id),
-      browserExtension: { ids: [], composerSubmissionVersion: 1 } });
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([agent("alpha", { browserIntentInstance: instance, agentEntry: { version: 1 }, chromeEntry: { version: 1 } })], [selected], selected.id),
+      browserExtension: { ids: [], composerSubmissionVersion: 1, agentEntryVersion: 1, chromeEntryVersion: 1 } });
     vi.mocked(api.thread).mockResolvedValue(detail(selected));
     const store = await renderStore();
     await waitFor(() => expect(store.current.selectedThreadId).toBe(selected.id));
-    act(() => store.current.browserChoice.choose("shared"));
     vi.mocked(api.submit).mockRejectedValueOnce(new ApiError("Conflicting mode", 409, "submission_conflict"));
     await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Conflicting mode");
     expect(api.submission).not.toHaveBeenCalled();
@@ -1011,17 +1014,74 @@ describe("ConsoleStoreProvider integration", () => {
     await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Lost response");
     const [first, second] = vi.mocked(api.submit).mock.calls;
     expect(first![1]).not.toBe(second![1]);
-    expect(second![3]).toEqual({ mode: "shared", instance });
+    expect(second![3]).toEqual({ mode: "off", instance, agentEntry: { browser: "auto-with-chrome" } });
+    vi.mocked(api.browserOff).mockResolvedValueOnce({ stopped: false, thread: selected });
     act(() => store.current.browserChoice.choose("off"));
     await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Review the previous send");
-    vi.mocked(api.submission).mockResolvedValue({ threadId: selected.id, submissionId: second![1], outcome: "turn" });
+    act(() => store.current.browserChoice.allowAgent());
+    await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Review the previous send");
+    vi.mocked(api.submission).mockResolvedValue({ threadId: selected.id, submissionId: second![1], outcome: "turn", turnId: "recovered" });
     act(() => store.current.submissionReview.current!.check());
     await waitFor(() => expect(store.current.submissionReview.current?.status).toBe("accepted"));
     await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Review the previous send");
+    expect(api.browserOff).toHaveBeenCalledExactlyOnceWith(selected.id);
+    expect(api.stopAgentAccess).not.toHaveBeenCalled();
     act(() => store.current.submissionReview.current!.acknowledge());
     expect(store.current.submissionReview.current).toBeUndefined();
     expect(api.submit).toHaveBeenCalledTimes(2);
     expect(sessionStorage.getItem("mono-agent.web.pending-submissions") ?? "").not.toContain("shared");
+  });
+
+  it.each(["idle", "running"] as const)("sends one turn-free Browser Off despite a stale %s projection after acceptance", async status => {
+    const selected = thread("receipt-gap", "alpha", { runState: { status, id: "previous" } });
+    const offering = agent("alpha", { browserIntentInstance: crypto.randomUUID(), agentEntry: { version: 1 }, chromeEntry: { version: 1 } });
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([offering], [selected], selected.id),
+      browserExtension: { ids: [], composerSubmissionVersion: 1, agentEntryVersion: 1, chromeEntryVersion: 1 } });
+    vi.mocked(api.thread).mockResolvedValue(detail(selected)); // still showing the previous projection
+    vi.mocked(api.submit).mockImplementationOnce(async (threadId, submissionId) => ({ threadId, submissionId, outcome: "turn", turnId: "accepted" }));
+    vi.mocked(api.browserOff).mockResolvedValueOnce({ stopped: true, thread: selected });
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.agentEntrySupported).toBe(true));
+    await act(async () => { await store.current.sendSubmission({ text: "Review this example" }); });
+    expect(store.current.selectedThread?.runState).toMatchObject({ status, id: "previous" });
+    expect(api.browserOff).not.toHaveBeenCalled();
+    act(() => store.current.browserChoice.choose("off"));
+    expect(api.browserOff).toHaveBeenCalledExactlyOnceWith(selected.id);
+    expect(api.stopAgentAccess).not.toHaveBeenCalled();
+  });
+
+  it.each(["current", "legacy"])("does not replay thread Off for a delayed receipt after re-enabling (%s console)", async version => {
+    const selected = thread("browser-off", "alpha");
+    const instance = crypto.randomUUID();
+    const offering = agent("alpha", { browserIntentInstance: instance, agentEntry: { version: 1 }, chromeEntry: { version: 1 } });
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([offering], [selected], selected.id),
+      browserExtension: { ids: [], composerSubmissionVersion: 1, agentEntryVersion: 1, ...(version === "current" ? { chromeEntryVersion: 1 as const } : {}) } });
+    vi.mocked(api.thread).mockResolvedValue(detail(selected));
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.agentEntrySupported).toBe(true));
+    let accept!: () => void;
+    vi.mocked(api.submit).mockImplementationOnce((threadId, submissionId) => new Promise(resolve => {
+      accept = () => resolve({ threadId, submissionId, outcome: "turn", turnId: "accepted" });
+    }));
+    if (version === "current") vi.mocked(api.browserOff).mockResolvedValueOnce({ stopped: false, thread: selected });
+    else vi.mocked(api.stopAgentAccess).mockResolvedValueOnce({ stopped: true, thread: selected });
+    const pending = store.current.sendSubmission({ text: "Review this example" });
+    await waitFor(() => expect(api.submit).toHaveBeenCalledOnce());
+    act(() => store.current.browserChoice.choose("off"));
+    expect(api.browserOff).toHaveBeenCalledTimes(version === "current" ? 1 : 0);
+    expect(api.stopAgentAccess).not.toHaveBeenCalled();
+    act(() => store.current.browserChoice.allowAgent());
+    await act(async () => { accept(); await pending; });
+    if (version === "current") {
+      expect(api.browserOff).toHaveBeenCalledExactlyOnceWith(selected.id);
+      expect(api.stopAgentAccess).not.toHaveBeenCalled();
+    } else {
+      expect(api.browserOff).not.toHaveBeenCalled();
+      expect(api.stopAgentAccess).toHaveBeenCalledExactlyOnceWith(selected.id, "accepted", "browser");
+    }
+    const legacy = store.current.captureAttachmentSubmission({ ...store.current.captureAttachmentSubmission().snapshot(), browserMode: "shared" });
+    await expect(legacy.submit("Original", [])).rejects.toThrow(/retired browser selection/u);
+    expect(api.submit).toHaveBeenCalledOnce();
   });
 
   it("sends Use Computer independently of the browser mode, keeps an explicit off distinct from the default and recordings on their own choice", async () => {
@@ -10768,13 +10828,69 @@ describe("ConsoleStoreProvider integration", () => {
       await act(async () => { await store.current.loadTags("alpha"); });
       expect(store.current.tagsByAgent.alpha).toEqual([updated]);
       vi.mocked(api.patchThread).mockResolvedValue({ ...member, tagIds: [tag.id], revision: 2 });
-      await act(async () => { await store.current.setThreadTags(member.id, [tag.id]); });
+      await act(async () => { await store.current.setThreadTag(member.id, tag.id, true); });
       expect(api.patchThread).toHaveBeenCalledWith(member.id, { tagIds: [tag.id] }, expect.any(AbortSignal));
       expect(store.current.threads.find((item) => item.id === member.id)?.tagIds).toEqual([tag.id]);
       act(() => FakeEventSource.latest?.emit("tags.changed", { version: 1, type: "tags.changed", at: "2026-09-12", payload: { tagId: tag.id, removed: true } }));
       await waitFor(() => expect(store.current.tagsByAgent.alpha).toEqual([]));
       await act(async () => { await store.current.loadTags("alpha"); });
       expect(store.current.tagsByAgent.alpha).toEqual([]);
+    });
+
+    it("adds then removes in one open menu while the first save is pending", async () => {
+      const old = { ...tag, id: "old", name: "draft" };
+      const member = thread("member", "alpha", { tagIds: [old.id, "other"] });
+      const tags = [old, tag];
+      vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([agent("alpha")], [member], member.id), tags });
+      vi.mocked(api.thread).mockResolvedValue(detail(member));
+      vi.mocked(api.listTags).mockResolvedValue(tags);
+      let finish!: (thread: ThreadSummary) => void;
+      vi.mocked(api.patchThread)
+        .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+        .mockResolvedValueOnce({ ...member, tagIds: ["other", tag.id], revision: 3 });
+      render(<ConsoleStoreProvider><ConversationTags /></ConsoleStoreProvider>);
+      fireEvent.click(await screen.findByRole("button", { name: "Conversation tags" }));
+      fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: tag.name, checked: false }));
+      await waitFor(() => expect(api.patchThread).toHaveBeenCalledWith(member.id, { tagIds: [old.id, "other", tag.id] }, expect.any(AbortSignal)));
+      fireEvent.click(screen.getByRole("menuitemcheckbox", { name: old.name, checked: true }));
+      expect(api.patchThread).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("menuitemcheckbox", { name: tag.name, checked: true })).toBeVisible();
+      expect(screen.getByRole("menuitemcheckbox", { name: old.name, checked: false })).toBeVisible();
+      await act(async () => { finish({ ...member, tagIds: [old.id, "other", tag.id], revision: 2 }); });
+      expect(api.patchThread).toHaveBeenLastCalledWith(member.id, { tagIds: ["other", tag.id] }, expect.any(AbortSignal));
+      expect(screen.getByRole("menuitemcheckbox", { name: tag.name, checked: true })).toBeVisible();
+      expect(screen.getByRole("menuitemcheckbox", { name: old.name, checked: false })).toBeVisible();
+    });
+
+    it("drops a failed add from the next write and keeps pending choices local to their conversation", async () => {
+      const member = thread("member", "alpha", { tagIds: ["old"] });
+      const other = thread("other", "alpha", { tagIds: ["separate"] });
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([agent("alpha")], [member, other], member.id));
+      vi.mocked(api.thread).mockImplementation(async (id) => detail(id === member.id ? member : other));
+      let fail!: (error: Error) => void;
+      vi.mocked(api.patchThread)
+        .mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }))
+        .mockResolvedValueOnce({ ...member, tagIds: [], revision: 2 });
+      const store = await renderStore();
+      let add!: Promise<void>;
+      let remove!: Promise<void>;
+      act(() => {
+        add = store.current.setThreadTag(member.id, tag.id, true);
+        remove = store.current.setThreadTag(member.id, "old", false);
+      });
+      expect(store.current.selectedThread?.tagIds).toEqual([tag.id]);
+      act(() => store.current.selectThread(other.id));
+      await waitFor(() => expect(store.current.selectedThread?.tagIds).toEqual(["separate"]));
+      await act(async () => {
+        fail(new Error("Tag limit reached"));
+        await expect(add).rejects.toThrow("Tag limit reached");
+        await remove;
+      });
+      expect(api.patchThread).toHaveBeenLastCalledWith(member.id, { tagIds: [] }, expect.any(AbortSignal));
+      expect(store.current.actionError).toBe("Tag limit reached");
+      expect(store.current.selectedThread?.tagIds).toEqual(["separate"]);
+      act(() => store.current.selectThread(member.id));
+      await waitFor(() => expect(store.current.selectedThread?.tagIds).toEqual([]));
     });
 
     it("retains an event-created tag across an older in-flight listing", async () => {

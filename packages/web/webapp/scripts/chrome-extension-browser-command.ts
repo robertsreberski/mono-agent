@@ -10,7 +10,7 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
-import type { BrowserContext, FrameLocator, Page, Route, Worker } from "playwright";
+import type { BrowserContext, FrameLocator, Page, Worker } from "playwright";
 import type { BrowserCommand } from "vitest/node";
 import { withPendingPanelStatus } from "./extension-embed-browser-command";
 import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "../../src/browser-extension.js";
@@ -308,11 +308,11 @@ async function checkPanelSend(panel: Page, name: string) {
         const shell = shellNode.getBoundingClientRect();
         const scroll = [document.documentElement.scrollWidth, document.documentElement.scrollHeight];
         const chatTop = node.closest(".thread-viewport").getBoundingClientRect().top;
-        const chip = document.querySelector(".browser-indicator").getBoundingClientRect();
+        const session = document.querySelector(".browser-card").getBoundingClientRect();
         const files = document.querySelector(".composer-attachments").getBoundingClientRect();
         const fits = Math.abs(bounds.width - window.innerWidth) < 1 && Math.abs(bounds.height - window.innerHeight) < 1
           && shell.top === 0 && shell.bottom === window.innerHeight && scroll[0] <= window.innerWidth && scroll[1] <= window.innerHeight
-          && chip.top >= chatTop && chip.bottom <= files.top && chip.left >= 0 && chip.right <= window.innerWidth
+          && session.top >= chatTop && session.bottom <= files.top && session.left >= 0 && session.right <= window.innerWidth
           && rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight;
         // Anything outside the shell that reaches past the frame: element kind, position and edges only.
         const outside = Array.from(document.body.querySelectorAll("*")).filter((item: any) => !shellNode.contains(item) && !item.contains(shellNode))
@@ -321,7 +321,7 @@ async function checkPanelSend(panel: Page, name: string) {
           .slice(0, 5).map(({ item, box, position }) => ({ tag: item.tagName.toLowerCase(), position, closed: item.closest("[data-closed]") !== null,
             top: box.top, bottom: box.bottom, right: box.right }));
         return { fits, bounds, viewport: [window.innerWidth, window.innerHeight], shell: shell.toJSON(), scroll, send: rect.toJSON(),
-          chatTop, chip: chip.toJSON(), files: files.toJSON(), outside };
+          chatTop, session: session.toJSON(), files: files.toJSON(), outside };
       }, visible, { timeout: 3000 });
       last = layout;
       return layout.fits;
@@ -331,54 +331,6 @@ async function checkPanelSend(panel: Page, name: string) {
   }
 }
 
-/** A synthetic disconnected relay for exactly `run`, in one console document.
- * Every status read in the interval (any consumer, retries, aborted reads)
- * gets the disconnected body, and genuine `browser.changed` pushes are held
- * back, so nothing can replace the state under inspection. Afterwards the
- * route is removed and held pushes are delivered in order, also on failure. */
-async function withDisconnectedStatus<T>(page: Page, view: Page | FrameLocator, run: (reads: () => number) => Promise<T>): Promise<T> {
-  let reads = 0;
-  const disconnected = async (route: Route) => {
-    reads += 1;
-    try {
-      await route.fulfill({ json: { connected: false, extension: null, groups: [], handoffs: [] } });
-    } catch (error) {
-      // Only a cancelled Chromium read has nothing left to answer.
-      if (route.request().failure()?.errorText !== "net::ERR_ABORTED") throw error;
-    }
-  };
-  // The console store relays each SSE `browser.changed` with
-  // `window.dispatchEvent` (shared-chrome.ts BROWSER_CHANGED_EVENT). Hold those
-  // at the dispatch itself: a window listener cannot run before listeners
-  // that consumers registered earlier.
-  const release = await view.locator("body").evaluateHandle(() => {
-    const type = "mono-agent:browser-changed";
-    const held: unknown[] = [];
-    const native = window.dispatchEvent;
-    window.dispatchEvent = (event: any) => {
-      if (event.type !== type) return native.call(window, event);
-      held.push(event);
-      return true;
-    };
-    return () => {
-      delete window.dispatchEvent;
-      for (const event of held.splice(0)) window.dispatchEvent(event);
-    };
-  });
-  let settled = false;
-  try {
-    await page.route("**/api/v1/browser/status", disconnected);
-    const result = await run(() => reads);
-    settled = true;
-    return result;
-  } finally {
-    await page.unroute("**/api/v1/browser/status", disconnected);
-    // Keep the original failure if the document itself is already gone.
-    const delivered = release.evaluate((deliver: () => void) => deliver());
-    await (settled ? delivered : delivered.catch(() => undefined));
-    await release.dispose().catch(() => undefined);
-  }
-}
 
 /** Real unpacked panel, production handshake, embedded composer and server.
  * Only the second content PUT is intercepted, to exercise rollback. */
@@ -923,36 +875,20 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
   // Exercise the same composer in the built web console and extension frame.
   const inspectComposer = async (page: Page, view: Page | FrameLocator, name: string) => {
     const input = view.getByRole("combobox", { name: "Message" });
-    const remove = view.getByRole("button", { name: "Use Browser — turn off Chrome for new messages" });
     const tools = view.getByRole("button", { name: "Add files and tools" });
-    const toggle = view.getByRole("menuitemcheckbox", { name: "Use Chrome", exact: true });
-    await remove.click();
-    await remove.waitFor({ state: "hidden" });
     const width = (await input.boundingBox())!.width;
     await composerShot(page, `${name}-idle`);
-    // This menu session sees a disconnected relay; the reopen below uses the real one.
-    await withDisconnectedStatus(page, view, async (reads) => {
-      await tools.click();
-      await view.getByText("Chrome disconnected", { exact: true }).waitFor();
-      assert.ok(reads() >= 1, "the menu read status in the disconnected interval");
-      assert.equal(await toggle.getAttribute("aria-disabled"), "true");
-      assert.equal(await toggle.getAttribute("aria-checked"), "false");
-      await composerShot(page, `${name}-unavailable`);
-      await view.getByRole("menuitem", { name: "Browser options" }).click();
-      const settings = view.getByRole("menuitem", { name: "Chrome settings" });
-      await until("the expanded menu to fit above the toolbar", async () => {
-        const item = await settings.boundingBox();
-        const trigger = await tools.boundingBox();
-        return !!item && !!trigger && item.y + item.height <= trigger.y;
-      });
-      await composerShot(page, `${name}-expanded`);
-      await page.keyboard.press("Escape");
-      await toggle.waitFor({ state: "hidden" });
-    });
     await tools.click();
+    await view.getByRole("menuitem", { name: "Agent access" }).click();
+    const toggle = view.getByRole("menuitemcheckbox", { name: "Browser" });
+    assert.equal(await toggle.getAttribute("aria-checked"), "true");
     await toggle.click();
-    await remove.waitFor();
-    assert.equal((await input.boundingBox())!.width, width);
+    assert.equal(await toggle.getAttribute("aria-checked"), "false");
+    await composerShot(page, `${name}-off`);
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-checked"), "true");
+    await toggle.press("Escape");
+    await toggle.waitFor({ state: "hidden" });
     await tools.click();
     const chooser = page.waitForEvent("filechooser");
     await view.getByRole("menuitem", { name: "Upload files" }).click();
@@ -964,10 +900,9 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     // background frame renders nothing, the closing menu otherwise keeps its
     // pre-resize position and extends the document's scroll height.
     await view.locator(".attachment-menu").waitFor({ state: "detached" });
-    const chip = (await remove.boundingBox())!;
-    assert.ok(chip.y + chip.height <= (await file.boundingBox())!.y);
-    assert.equal((await input.boundingBox())!.width, width);
-    assert.equal(await remove.innerText(), "Use Browser");
+    const session = (await view.locator(".browser-card").boundingBox())!;
+    assert.ok(session.y + session.height <= (await file.boundingBox())!.y);
+    assert.equal((await input.boundingBox())!.width, width, `composer width with attachment: ${name}`);
     await composerShot(page, `${name}-active-file`);
     if (name === "panel-320") {
       await page.setViewportSize({ width: 320, height: 540 });
@@ -989,11 +924,11 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
 
   const held: ReadableStreamDefaultController<Uint8Array>[] = [];
   const instance = crypto.randomUUID();
-  const dispatches: { browserIntent: object; metadata: { web: { userMessageId: string } } }[] = [];
+  const dispatches: { browserIntent?: object; agentEntry?: { version: number; browser: string }; metadata: { web: { userMessageId: string } } }[] = [];
   const fetchImpl = async (input: string, init?: RequestInit) => {
     const url = new URL(input);
     if (url.pathname === "/v1/info") return Response.json({ schema: 1, label: "Example Agent", model: "fixture/olive", pid: process.pid, startedAt: agentRecord.source.startedAt,
-      capabilities: { browserReadiness: { version: 1, instance, sourceId: "example" }, browserIntent: { version: 1, instance, sourceId: "example" }, attachments: true } });
+      capabilities: { agentEntry: { version: 1 }, chromeEntry: { version: 1 }, browserReadiness: { version: 1, instance, sourceId: "example" }, browserIntent: { version: 1, instance, sourceId: "example" }, attachments: true } });
     if (url.pathname === "/v1/browser/check") return Response.json({ version: 1,
       process: { pid: process.pid, startedAt: agentRecord.source.startedAt }, cli: { state: "compatible", version: "0.33.1" },
       policy: { browser: true, commands: true, status: true, handoff: true },
@@ -1072,20 +1007,28 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       const turnId = await (fromComposer ?? submit)();
       await until("the turn to reach the agent", async () => held.length > before);
       const stream = held[before]!;
-      const { browserIntent, metadata } = dispatches[before]!;
-      const owner = async (action: { phase: "claim" | "bind" } | { client: "commands" | "tool" }) => {
-        const route = "phase" in action ? "admission" : "turns";
+      const { browserIntent, agentEntry, metadata } = dispatches[before]!;
+      if (fromComposer) {
+        assert.equal(browserIntent, undefined);
+        assert.equal(agentEntry?.version, 2);
+        assert.equal(agentEntry?.browser, "choice");
+      }
+      const owner = async (action: { phase: "claim" | "activate" | "bind" | "use" } | { client: "commands" | "tool" }) => {
+        const route = agentEntry ? "phase" in action ? "entry" : "entry/grant" : "phase" in action ? "admission" : "turns";
+        const mode = agentEntry && (!("phase" in action) || action.phase !== "claim") ? { capability: "browser", mode: "shared" } : {};
         const response = await fetch(new URL(`/internal/v2/browser/${route}`, ingress.url), {
           method: "POST", headers: { authorization: `Bearer ${ingress.token}`, "content-type": "application/json" },
-          body: JSON.stringify({ ...browserIntent, threadId, turnId, userMessageId: metadata.web.userMessageId, ...action }),
+          body: JSON.stringify({ ...(agentEntry ?? browserIntent), threadId, turnId, userMessageId: metadata.web.userMessageId, ...mode, ...action }),
         });
         assert.equal(response.status, 200);
         return await response.json() as { status: string; endpoint?: string; capability?: string };
       };
       await owner({ phase: "claim" });
-      const minted = await owner({ client: "commands" });
-      await owner({ client: "tool" });
+      if (agentEntry) await owner({ phase: "activate" });
+      const minted = await owner({ client: agentEntry ? "tool" : "commands" });
+      if (!agentEntry) await owner({ client: "tool" });
       await owner({ phase: "bind" });
+      if (agentEntry) await owner({ phase: "use" });
       return {
         threadId, minted,
         finish: () => {
@@ -1237,21 +1180,15 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     panel.setDefaultTimeout(15_000);
     const frame = panel.frameLocator("#console");
     const firstInput = frame.getByRole("combobox", { name: "Message" });
-    const useChrome = frame.getByRole("button", { name: "Use Browser — turn off Chrome for new messages", exact: true });
     await withPendingPanelStatus(panel, base, `chrome-extension://${ID}/sidepanel.html`, async () => {
       await firstInput.fill("Review the order");
-      assert.equal(await frame.getByRole("button", { name: "Send message" }).isDisabled(), true);
-      assert.equal(await useChrome.count(), 0);
+      assert.equal(await frame.getByRole("button", { name: "Send message" }).isEnabled(), true, "Send while status pending");
       await panel.setViewportSize({ width: 320, height: 720 });
-      await frame.getByRole("button", { name: "Continue without Chrome" }).waitFor();
       await composerShot(panel, "panel-320-pending");
       await panel.setViewportSize({ width: 400, height: 800 });
     });
-    await useChrome.waitFor();
     assert.equal(await firstInput.inputValue(), "Review the order");
     await firstInput.fill("");
-    await useChrome.click();
-    await useChrome.waitFor({ state: "hidden" });
     await composerShot(panel, "panel-off-400");
     // Record every pick status the panel shows: where it sits, whether anything covers the console, how long it stays.
     const watchStatus = (): void => {
@@ -1376,27 +1313,37 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     });
     await until("the panel to show the tab as shared", async () => await tabAction.getAttribute("data-kind") === "unshare");
     await panelShot("synthetic-sidepanel-shared-360x800.png");
-    // A different conversation defaults to Chrome in the verified panel. The
-    // same conversation in a normal tab defaults off, even with a shared tab.
-    await useChrome.waitFor();
+    // Both surfaces observe a group without selecting it for the next message.
+    await frame.locator(".browser-card").waitFor();
     await composerShot(panel, "panel-shared-360");
     const panelTools = frame.getByRole("button", { name: "Add files and tools" });
     await panel.setViewportSize({ width: 320, height: 720 });
     await panelTools.click();
-    const panelChoice = frame.getByRole("menuitemcheckbox", { name: "Use Chrome" });
+    await frame.getByRole("menuitem", { name: "Agent access" }).click();
+    const panelChoice = frame.getByRole("menuitemcheckbox", { name: "Browser" });
     assert.equal(await panelChoice.getAttribute("aria-checked"), "true");
-    assert.equal(await panelChoice.evaluate(() => {
-      const inside = (node: any) => {
-        const box = node.getBoundingClientRect();
-        return box.width > 0 && box.left >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight && box.top >= 0;
-      };
-      return document.documentElement.scrollWidth <= window.innerWidth &&
-        Array.from(document.querySelectorAll(".attachment-menu, .browser-indicator, .composer-toolbar button")).every(inside);
-    }), true);
+    await until("the expanded menu, browser card and composer to fit at 320px", async () => {
+      const layout = await panelChoice.evaluate(() => {
+        const width = window.innerWidth, height = window.innerHeight;
+        const outside = Array.from(document.querySelectorAll(".attachment-menu, .browser-card, .composer-toolbar button"))
+          .flatMap((node: any) => {
+            const box = node.getBoundingClientRect();
+            const left = Math.max(0, -box.left), right = Math.max(0, box.right - width);
+            const top = Math.max(0, -box.top), bottom = Math.max(0, box.bottom - height);
+            if (box.width > 0 && !left && !right && !top && !bottom) return [];
+            return [{ element: node.className, width: box.width, overflowPx: { left, right, top, bottom } }];
+          });
+        return { width, height, documentOverflowPx: Math.max(0, document.documentElement.scrollWidth - width), outside };
+      });
+      // `until` includes the last error on timeout. Report only CSS classes
+      // and geometry, never labels, message text or page contents.
+      if (layout.documentOverflowPx || layout.outside.length) throw new Error(JSON.stringify(layout));
+      return true;
+    }, 3000);
     assert.equal(await tabAction.textContent(), "Stop sharing");
     assert.equal(await tabAction.evaluate((button: any) => button.scrollWidth <= button.clientWidth), true, "Stop sharing fits at 320px");
     await composerShot(panel, "panel-menu-320");
-    await panel.keyboard.press("Escape");
+    await panelChoice.press("Escape");
     await panelChoice.waitFor({ state: "hidden" });
     await panel.emulateMedia({ colorScheme: "dark" });
     await inspectComposer(panel, frame, "panel-320");
@@ -1409,39 +1356,24 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     await consoleTab.goto(`${base}/?agent=example`);
     await consoleTab.getByRole("button", { name: "Open Fix the example checkout layout" }).first().click();
     const webTools = consoleTab.getByRole("button", { name: "Add files and tools" });
-    const webChoice = consoleTab.getByRole("menuitemcheckbox", { name: "Use Chrome", exact: true });
-    const webOff = consoleTab.getByRole("button", { name: "Use Browser — turn off Chrome for new messages" });
     await webTools.waitFor();
-    assert.equal(await webOff.count(), 0);
-    assert.equal(await consoleTab.locator(".shared-chrome-chip").count(), 0);
-    await composerShot(consoleTab, "web-idle-1280");
-    await webTools.click();
-    assert.equal(await webChoice.getAttribute("aria-checked"), "false");
-    await composerShot(consoleTab, "web-menu-1280");
-    await consoleTab.getByRole("menuitem", { name: "Browser options" }).click();
-    await consoleTab.getByRole("menuitem", { name: "Chrome settings" }).waitFor();
     const composerDetail = await until("the conversation's shared tab count", async () => {
-      const text = await consoleTab.locator(".browser-choice-detail strong").textContent();
-      return text?.includes("1 tab") ? text : undefined;
+      const text = await consoleTab.locator(".browser-card-count").textContent();
+      return text === "1 tab" ? text : undefined;
     });
-    await shot(consoleTab, "synthetic-console-browser-options-1280x900.png");
-    await composerShot(consoleTab, "web-options-1280");
-    await webChoice.click();
-    await webOff.waitFor();
-    await composerShot(consoleTab, "web-on-1280");
+    await shot(consoleTab, "synthetic-console-browser-session-1280x900.png");
     await inspectComposer(consoleTab, consoleTab, "web-1280");
-    await webOff.click();
     await consoleTab.setViewportSize({ width: 390, height: 844 });
-    await webTools.waitFor();
-    await composerShot(consoleTab, "web-idle-390");
-    await webTools.click();
-    await webChoice.waitFor();
-    await composerShot(consoleTab, "web-menu-390");
-    await webChoice.click();
-    await webOff.waitFor();
-    await shot(consoleTab, "synthetic-console-use-chrome-390x844.png");
-    await composerShot(consoleTab, "web-on-390");
+    // The tools button is visible on desktop too. Wait for the phone layout
+    // before comparing the input width with and without an attachment.
+    await consoleTab.getByRole("button", { name: "Back to dashboard" }).waitFor();
+    await shot(consoleTab, "synthetic-console-browser-session-390x844.png");
     await consoleTab.emulateMedia({ colorScheme: "dark" });
+    // Switching media can briefly restore desktop padding (24px) even with
+    // the phone header visible. Measure only after the footer itself switches.
+    await until("the phone composer's 8px inset", () => consoleTab.locator(".thread-footer").evaluate(
+      (footer: any) => window.getComputedStyle(footer).paddingLeft === "8px",
+    ), 3000);
     await inspectComposer(consoleTab, consoleTab, "web-390");
     await desktop.close();
 
@@ -1453,7 +1385,8 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       await frame.getByRole("button", { name: "Send message" }).click();
       const submitted = await response;
       assert.equal(submitted.status(), 202);
-      assert.equal(submitted.request().postDataJSON().browserMode, "shared");
+      assert.equal(submitted.request().postDataJSON().browserMode, "off");
+      assert.equal(submitted.request().postDataJSON().agentEntry.browser, "auto-with-chrome");
       assert.equal(submitted.request().headers()["x-mono-browser-instance"], instance);
       return ((await submitted.json()) as { turn: { id: string } }).turn.id;
     });
@@ -1622,7 +1555,8 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       const submitted = await response;
       assert.equal(submitted.status(), 202);
       const body = submitted.request().postDataJSON();
-      assert.equal(body.browserMode, "shared");
+      assert.equal(body.browserMode, "off");
+      assert.equal(body.agentEntry.browser, "auto-with-chrome");
       assert.equal(body.text, "Check the heading");
       assert.equal(body.attachmentIds.length, brief.count);
       assert.deepEqual(body.attachmentIds.slice(-2), brief.ids);

@@ -1,5 +1,5 @@
-import { KeepReviewDraft } from "../browser-choice";
-import { useComposerBrowser } from "./ComposerBrowser";
+import { BrowserSendContext, KeepReviewDraft } from "../browser-choice";
+import { ComposerInput } from "./ComposerInput";
 import { useComposerComputer } from "./ComposerComputer";
 import { AgentAccessRow, useAgentEntryMenu } from "./AgentAccess";
 import {
@@ -87,8 +87,7 @@ export const buildComposerCommands = ({
     : []),
 ];
 
-export function Composer({ runSettings, notice, openChromeSettings }: {
-  readonly openChromeSettings?: () => void;
+export function Composer({ runSettings, notice }: {
   readonly runSettings?: ReactNode;
   readonly notice?: ReactNode;
 } = {}) {
@@ -101,6 +100,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
     selectedThreadId,
   } = store;
   const composer = unstable_useComposerInput();
+  const trigger = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [selection, setSelection] = useState({ start: composer.value.length, end: composer.value.length });
   const savedBrowseSelection = useRef(selection);
@@ -123,7 +123,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
     const root = inputRef.current?.closest(".composer-root");
     if (wasVoiceBusy.current && !voiceBusy && store.conversationVisible !== false
       && (document.activeElement === document.body || root?.contains(document.activeElement))) {
-      browser.trigger.current?.focus({ preventScroll: true });
+      trigger.current?.focus({ preventScroll: true });
     }
     wasVoiceBusy.current = voiceBusy;
   }, [voiceBusy]);
@@ -183,14 +183,14 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
     if (last.review && last.settled) last.keepDraft?.(last.files, last.quote);
   }, []);
   const sendable = !review && canSend && !compacting && !voiceBusy && !unattachedRecording && !incompleteRecording && !(isRunning && hasRecordedDraft);
-  const browser = useComposerBrowser(settled, sendable, openChromeSettings);
-  const computer = useComposerComputer(settled, browser.trigger);
+  const captureSend = useContext(BrowserSendContext);
+  const computer = useComposerComputer(settled, trigger);
   const agentEntryMenu = useAgentEntryMenu(settled);
   const aui = useAui();
   const notesComposer = useAssistantRuntime().thread.composer;
   const adapter = recorded?.adapter;
   const acceptNotes = isSidePanelEmbed() && canUpload && settled && !review && !compacting && !voiceBusy && !unattachedRecording
-    && !incompleteRecording && !browser.checking && !recorded?.busy && !recorded?.pending && !recorded?.notesBlocked
+    && !incompleteRecording && !recorded?.busy && !recorded?.pending && !recorded?.notesBlocked
     && selectedAgent?.sourceId === selectedAgentId && !store.detailLoading && store.detail?.thread.id === selectedThreadId && store.detail?.thread.sourceId === selectedAgentId;
   useLayoutEffect(() => {
     if (!acceptNotes || !adapter || !selectedAgentId || !selectedThreadId) return;
@@ -307,7 +307,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
         if (!sendable || adapter?.publishing()) event.preventDefault();
         else if (computer.allows(event)) {
           adapter?.interruptNotes();
-          browser.submit(event);
+          if (!settled || (captureSend && !captureSend(store, notesComposer.getState()))) event.preventDefault();
         }
       }}>
         <ComposerTriggerPopover commands={commands} />
@@ -329,7 +329,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
           <AttachmentErrorListener />
           <ExtensionPickIntake canUpload={canUpload && !voiceBusy} composerKey={pickComposerKey} runtimeThreadId={runtimeThreadId} inputRef={inputRef} />
           <AgentAccessRow />
-          {(browser.indicator || computer.indicator) && <div className="composer-choice-rows">{browser.indicator}{computer.indicator}</div>}
+          {computer.indicator && <div className="composer-choice-rows">{computer.indicator}</div>}
           <ComposerAttachments><RecordingCapture /></ComposerAttachments>
           <RecordingDraft />
           {review && <div className="submission-review" role="group" aria-label="Previous send">
@@ -343,7 +343,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
                 <button type="button" onClick={review.close}>Close if unsent</button>
               </>}
           </div>}
-          <div className="composer-input-row">
+          <ComposerInput inputRef={inputRef} value={composer.value}>
             <ComposerPrimitive.Input
               ref={inputRef}
               id="composer-input"
@@ -370,13 +370,11 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
               onKeyUp={(event) => captureSelection(event.currentTarget)}
               onClick={(event) => captureSelection(event.currentTarget)}
             />
-          </div>
-          {browser.feedback}
+          </ComposerInput>
           {computer.feedback}
           <div className="composer-toolbar">
             <div className="composer-tools">
-              {(canUpload || browser.menu || computer.menuItem || agentEntryMenu) && <AttachmentMenu onOpenChange={browser.onOpenChange} trigger={browser.trigger} canUpload={canUpload && !voiceBusy}>
-                {browser.menu}
+              {(canUpload || computer.menuItem || agentEntryMenu) && <AttachmentMenu trigger={trigger} canUpload={canUpload && !voiceBusy}>
                 {computer.menuItem}
                 {agentEntryMenu}
               </AttachmentMenu>}
@@ -393,7 +391,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
                 <button type="submit"
                   className="composer-send"
                   aria-label="Send message"
-                  disabled={!sendable || browser.checking || browser.blocked || computer.blocked}
+                  disabled={!sendable || computer.blocked}
                 >
                   <Icon name="send" size={16} />
                 </button>

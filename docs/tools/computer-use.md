@@ -169,15 +169,14 @@ choice grants, installs or checks anything by itself.
 
 Choose **+ → Use Computer** in the composer, then send. The selection applies
 to new messages in that chat in this window until you remove
-**Use Computer ×** or reload, and works alone or with **Use Chrome**.
+**Use Computer ×** or reload. Browser access is independent.
 
 - A web message sent with it selected gets `mcp__computer-use__describe` and
   `mcp__computer-use__call` from the start. The agent confirms that exact
   message with the console before the turn starts. If the driver is missing,
   or doesn't start or offer any tools, the turn fails with a visible error
   before the model runs; it never continues without desktop control or
-  switches to Chrome. With **Use Chrome** also selected, the turn likewise
-  fails if the Browser tool isn't offered, so neither choice is dropped.
+  switches to Chrome. Turning off Browser does not turn off desktop control.
 - A foreground subagent of a selected message gets `computer-use` only if its
   profile names it. Detached subagents and children of unselected turns don't.
   If the driver is missing, only a subagent that would get it fails, with a

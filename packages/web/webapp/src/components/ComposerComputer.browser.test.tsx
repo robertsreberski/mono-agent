@@ -37,7 +37,7 @@ let latest: Record<string, unknown> = {};
 
 function Harness({ selected, live = true }: { readonly selected: AgentSummary; readonly live?: boolean }) {
   const data = { ...bootstrap([selected], [chat]), browserExtension: { ids: [], composerSubmissionVersion: 1 as const, agentCheckVersion: 1 as const } };
-  const browserChoice = useBrowserChoice(data, selected.sourceId, chat.id, [chat], selected, live);
+  const browserChoice = useBrowserChoice(selected.sourceId, chat.id, [chat]);
   const computerChoice = useComputerChoice(selected.sourceId, chat.id, [chat]);
   const store: Record<string, unknown> = {
     bootstrap: data, agents: [selected], threads: [chat], visibleThreads: [chat], selectedAgent: selected, selectedThread: chat, detail: null,
@@ -83,7 +83,7 @@ describe.each([
     const chip = await screen.findByRole("button", { name: "Use Computer — turn off for new messages" });
     expect(latest.computerChoice).toMatchObject({ state: "on" });
     // Selecting Use Computer never selects or checks Chrome.
-    expect(latest.browserChoice).toMatchObject({ mode: "off" });
+    expect(latest.browserChoice).toMatchObject({ neutral: true });
     expect(screen.queryByRole("button", { name: /Use Browser/u })).toBeNull();
     await capture(`${label}-selected-chip`);
     expect(chip.getBoundingClientRect().right).toBeLessThanOrEqual(width);
@@ -96,22 +96,6 @@ describe.each([
     await waitFor(() => expect(screen.queryByRole("button", { name: "Use Computer — turn off for new messages" })).toBeNull());
     expect(latest.computerChoice).toMatchObject({ state: "off", on: false });
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add files and tools" }));
-  });
-
-  it("works alongside Chrome as an independent second choice", async () => {
-    await page.viewport(width, height);
-    mount(configured);
-    await openMenu();
-    const chrome = await screen.findByRole("menuitemcheckbox", { name: "Use Chrome" });
-    await waitFor(() => expect(chrome).not.toHaveAttribute("aria-disabled", "true"));
-    await userEvent.click(chrome);
-    await openMenu();
-    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Use Computer" }));
-    await screen.findByRole("button", { name: "Use Computer — turn off for new messages" });
-    await screen.findByRole("button", { name: /Use Browser — turn off Chrome/u });
-    await capture(`${label}-both-chips`);
-    await userEvent.click(screen.getByRole("button", { name: /Use Browser — turn off Chrome/u }));
-    expect(latest.computerChoice).toMatchObject({ state: "on" });
   });
 
   it("explains unavailable states and blocks Send while a selection cannot apply, keeping the draft", async () => {
@@ -129,7 +113,7 @@ describe.each([
     // An older agent never sees the option.
     const older = mount({ ...configured, computerUse: undefined });
     await openMenu();
-    await screen.findByRole("menuitemcheckbox", { name: "Use Chrome" });
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Use Chrome" })).toBeNull();
     expect(screen.queryByRole("menuitemcheckbox", { name: "Use Computer" })).toBeNull();
     await userEvent.keyboard("{Escape}");
     older.unmount();

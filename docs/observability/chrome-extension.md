@@ -232,49 +232,41 @@ Commands run separately through a shell still use that shell's `PATH`.
 Validate the configuration and restart the agent after changing its configuration
 or service environment. Choose **Check again** on the same agent.
 
-## Choose a browser for your message
+## When the agent uses a browser
 
-In the web console, choose **+** (Add files and tools) → **Use Chrome**.
-The option explains why it's disabled if Chrome isn't connected or the
-agent doesn't support it. Open **Browser options → Chrome settings** to
-check your setup. The extension's side panel starts with Chrome selected only
-when the connection and agent support are confirmed. If that first check is
-slow, **Continue without Chrome** turns it off for this chat. This doesn't
-send your message. Press **Send** when you're ready.
+Ask normally in web chat or in the Chrome side panel. On a compatible
+console and agent, **+ → Agent access → Browser** is checked by default.
+The agent can use a browser whenever it helps with the task, without asking
+first. It still respects your instructions and any required action approvals.
+There is no browser picker or setup check on Send. Use **Settings → Console
+→ Chrome extension** to check the connection and agent.
 
-If Chrome disconnects, your selection stays in place. Reconnect or click
-**Use Browser ×** above the attachments to send without browser tools. If browser
-access changes during the send check, review the unsent draft and send again.
-The choice stays with this chat in this window, including follow-ups, until
-you change it or reload. Each Send uses the choice you see. Changing it
-doesn't stop a message already sent or queued.
-
+The first browser action chooses one mode for the response. For signed-in
+work or a page you shared, the agent can use connected Chrome, including
+your sign-ins, **only in this chat’s tab group**. For other tasks it can use
+a fresh, isolated browser without your logins. Isolated browsing requires
+that the extension has connected since the console started. If the browser
+is unavailable, chat still works. Access never switches modes or retries an
+uncertain action automatically.
 To work on a page that's already open, **Share** it with this conversation
 from the side panel, then ask, for example, “Check the total on the order
 page I shared.” Follow up normally. Opening the panel, picking an element,
 adding design notes, sharing a tab or mentioning Chrome in a message doesn't start browser work.
 
-**+ → Use Computer** is a separate choice for the agent's desktop tools. It
-doesn't share Chrome or change this selection, and you can select both; if
-either can't be confirmed, the message isn't run with the other alone. See
+Uncheck **Browser** to stop agent-started browsing for messages the console
+has already accepted in this chat when it handles Off. That includes the
+current response and queued messages, even if a queued response has just
+started. This window also keeps Browser off for future sends here until you
+check it again or reload. Off does not block later sends from another window.
+Checking it again cannot restart access in the same response.
+Voice recordings, scheduled work and notifications never enable this access.
+
+**+ → Use Computer** is independent. See
 [Computer use](/tools/computer-use/#choose-desktop-control-for-a-web-message).
-
-**+ → Browser options** shows the connection and this chat's tab counts. Choose
-**Use isolated browser** instead for a fresh browser on the agent’s computer
-without your Chrome logins. This requires local browser setup. The extension must
-have connected since the console started. The agent won't switch between
-browsers in the middle of a request.
-
-When you send with a browser selected, the console checks prerequisites
-on the console computer. If the check fails, fix the problem in **Chrome
-settings** or turn browser access off and send again. The agent verifies
-access independently for every request. If access ends during a turn, check
-the page before retrying: some actions may have run. A saved recording keeps
-its original browser choice. Check the pending message before retrying.
 
 ## Conversations and tab groups
 
-When an agent in a web conversation uses a browser, its tabs open in a tab
+When an agent uses shared Chrome in a web conversation, its tabs open in a tab
 group named `mono · <conversation title>`. The group takes the colour of the
 conversation's project, or the first colour no other group uses.
 
@@ -312,33 +304,26 @@ window:
 
 ## The Browser card
 
-Each turn that uses the browser shows one **Browser** card in the
-conversation: where the agent works (**Chrome on Mac**, an **Isolated
-browser** without your logins), its latest steps such as
-`Opened “Checkout” → Selected an option in “Delivery” → Waiting for you`, and
-whether it needs you.
+One card above the message box, beside background jobs, shows this chat’s
+current browser. Connecting Chrome alone adds no card. You can see the
+latest action, page title and site (host name only), and the number of tabs
+when available. **Stop** ends agent-started browser access for the response,
+not the text reply. A step already sent to a page may have taken effect.
+The message box’s Stop cancels the entire response.
 
-- **Needs you** shows the agent's whole request with **Done** and **Cancel**.
-  On a phone, **Details** opens a sheet with the full request, the group's
-  tabs, recent steps and screenshots.
-- **Show tab** (on a computer, and in the side panel) brings exactly one tab
-  to the front in Chrome: the tab the agent's request names while it waits
-  for you, otherwise the tab it acted on last. A request about the whole group
-  names no tab, so the card offers none; the tabs are in **Details**. When
-  the tab has left the group, the card says so and never shows another one.
-  Chrome may take a moment to bring it forward.
-- **Screenshot tab** takes a timestamped picture of that one tab now, for you
-  only. It is not saved: closing it, leaving the conversation, or the card
-  moving on to another tab lets it go. A tab in the background or a minimized
-  window may not render; show the tab first. Screenshots the agent takes for
-  itself stay in the conversation's record and the agent's context like any
-  tool image, and are labelled as the agent's.
-- An older turn that used both browsers marks every step **Chrome** or **Isolated**,
-  and the buttons say **Show Chrome tab** and **Screenshot Chrome tab**.
-- Typed text never appears on the card: a step reads `Filled “Email”`.
-- Once the turn is over, the card becomes one **Browser** row in the
-  conversation's Activity. Opening it shows the group's tabs when Chrome is
-  connected; nothing is read until you open it.
+- **Needs you**: sign in, enter a password or one-time code, or complete
+  human verification in Chrome yourself. Never send the agent your code or
+  password. Press **Done** or **Cancel** on the card or in Chrome.
+- Expand the card to see this group’s tabs, including tabs you shared. On
+  a computer or in the side panel, **Show** brings that exact tab forward
+  when supported. It does not hand over control.
+- **Screenshot** requests that tab only, on demand. The timestamped image
+  stays in memory until closed or the view changes. The agent’s own
+  screenshots are different: they are kept in the conversation.
+- Every action stays in order in **Activity**, including checks, failed
+  steps and handoffs. Summaries omit typed values. The compact card remains
+  while this chat’s Chrome group has tabs. An isolated browser closes with
+  the response; its finished summary disappears on the next turn.
 
 Only an authorized message you send in a web conversation can use shared
 Chrome. A connection or a prerequisite check does not authorize a message.
@@ -360,7 +345,7 @@ pointer, and an **Agent driving · Take over** button at the bottom.
 When an agent needs you to sign in, solve a CAPTCHA or confirm something, it
 brings the tab to the front with a **needs you** banner. Press **Done** when
 you have finished, or **Cancel**. You can answer the same request from the
-Browser card or the **Chrome needs you** chip in the conversation header. The agent stops waiting
+Browser card. The agent stops waiting
 after 10 minutes.
 
 Chrome shows "mono-agent for Chrome started debugging this browser" while an
@@ -425,9 +410,8 @@ the page and panel.
    field or unstable crop can leave a note without a screenshot. Even a
    permitted crop can include sensitive details. Drawing isn't redaction.
 4. **Add to message** uploads one numbered Markdown file plus the reviewed
-   PNGs to the console. It doesn't send, share the tab or change your browser
-   choice. Check the files and browser indicator in the message box before
-   pressing **Send**. Remove individual files there like other attachments.
+   PNGs to the console. It doesn't send or share the tab. Review the files
+   before pressing **Send**. Remove individual files like other attachments.
 
 Up to eight notes, 1,000 characters per comment and 64 strokes per image.
 The ordinary attachment limits include files already in your message. Notes

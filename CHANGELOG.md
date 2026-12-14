@@ -12,6 +12,17 @@
   `doctor` reports a route still using one, so choose a listed model.
   `opencode-go:step-5` now offers `low` through `max` effort instead of
   `none` through `high`; replace `none` or `minimal` with `low`.
+- Keep the web conversation tag menu open so you can add and remove several
+  tags without waiting for each change to save.
+- Copy a `web:<threadId>` reference beside a web conversation’s title or from
+  its actions menu. Open conversations the console already knows by their
+  title chips in messages and drafts; copying or sending keeps the raw text.
+- Let agents browse when useful in ordinary web chat without asking first.
+  Connected Chrome can use your sign-ins only in that chat’s tab group;
+  isolated browsing has no sign-ins. The first use fixes the mode for the
+  response. Follow the session above the composer and each action in Activity.
+  Use **Stop** for this response or turn off **+ → Agent access → Browser**
+  for this chat in this window. Enter passwords and codes yourself in Chrome.
 
 ## 0.31.0 — Chrome side panel, browser tools and desktop control (2026-12-14)
 

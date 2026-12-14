@@ -6,7 +6,8 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCal
 import { startTuiAdapter } from "@mono-agent/channel-operator";
 import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { createMonoRuntime } from "@mono-agent/turn/host";
-import { confirmWebAgentEntry, confirmWebBrowserTurn, startWebServer } from "@mono-agent/web";
+import { confirmWebAgentEntry, confirmWebBrowserTurn, createWebSharedBrowserClient, startWebServer } from "@mono-agent/web";
+import { WebSocket } from "ws";
 import { afterEach, expect, it } from "vitest";
 
 import { browserTurnOperator } from "../channels/browser-intent.js";
@@ -211,7 +212,7 @@ const path = require("node:path");
 const args = process.argv.slice(2);
 const home = path.dirname(process.argv[1]);
 if (args[0] === "--version") { console.log("agent-browser 0.33.1"); process.exit(0); }
-fs.appendFileSync(path.join(home, "calls.log"), JSON.stringify({ args: args.filter(arg => !arg.startsWith("/")), cdp: process.env.AGENT_BROWSER_CDP ?? null }) + "\n");
+fs.appendFileSync(path.join(home, "calls.log"), JSON.stringify({ args: args.filter(arg => !arg.startsWith("/")), cdp: Boolean(process.env.AGENT_BROWSER_CDP) }) + "\n");
 if (args.includes("close")) { console.log(JSON.stringify({ success: true, data: { closed: true }, error: null })); process.exit(0); }
 let input = "";
 process.stdin.on("data", chunk => { input += chunk; });
@@ -230,7 +231,7 @@ process.stdin.on("end", () => {
 });
 `;
 
-it("offers agent-started browsing only as the isolated browser, confirms each step, and never shares Chrome or a CDP endpoint", async () => {
+async function browserFixture() {
   const root = await realpath(trustedTestScratch("agent-entry-browser-"));
   cleanup.push(() => rm(root, { force: true, recursive: true }));
   const workspace = join(root, "workspace");
@@ -249,12 +250,115 @@ it("offers agent-started browsing only as the isolated browser, confirms each st
   const runtime = createMonoRuntime({ workspace });
   cleanup.push(() => runtime.disposeAllSessions!());
   const sourceId = "example";
+  const stateDir = join(root, "console");
+  const grants: string[] = [];
   const browserExtension = createSharedBrowserRuntimeExtension({ sourceId, workspace, policy: config.tools, browserCommand,
     agentEntry: createAgentEntryRuntimeExtension({ sourceId, config, policy: config.tools, workspace, browserCommand,
-      browserCli: { hostEnv: { PATH: process.env.PATH, HOME: root } } }) });
+      createClient: async request => {
+        grants.push(request.client ?? "unknown");
+        return await createWebSharedBrowserClient(request, { stateDir });
+      }, browserCli: { hostEnv: { PATH: process.env.PATH, HOME: root } } }) });
   const responder = await createConfiguredAgentResponderForApp({ config, cwd: root, runtime, runtimeOptions: { piResolvedModels: models } },
     { browserExtension, computerUseExtension: createComputerUseRuntimeExtension({ config }) });
   cleanup.push(() => (responder as typeof responder & { dispose(): Promise<void> }).dispose());
+  return { root, stateDir, sourceId, config, responder, faux, grants };
+}
+
+it("runs a lazy Chrome tool loop through the real owner, operator and responder, without a shell grant or mode switch", async () => {
+  const { root, stateDir, sourceId, config, responder, faux, grants } = await browserFixture();
+  const steps: string[] = [];
+  const operator = await startTuiAdapter({ host: "127.0.0.1", port: 0, responder, info: { label: "Example Agent", model: config.runtime.model.reference },
+    browserIntent: browserTurnOperator(sourceId, async () => {}, { configured: false }, {
+      verify: async (scope, step) => {
+        steps.push(step.phase === "claim" ? "claim" : `${step.phase}:${step.mode}`);
+        await confirmWebAgentEntry(scope, step, { stateDir });
+      },
+    }),
+  });
+  cleanup.push(() => operator.stop());
+  const staticDir = join(root, "static");
+  await mkdir(staticDir);
+  await writeFile(join(staticDir, "index.html"), "<!doctype html><title>console</title>");
+  const startedAt = new Date(performance.timeOrigin).toISOString();
+  const web = await startWebServer({ host: "127.0.0.1", port: 0, name: "Example Console", stateDir, voice: false, env: {}, discoveryIntervalMs: 0, purgeIntervalMs: 0, staticDir,
+    discoverImpl: async () => [{ baseUrl: operator.baseUrl, source: { schema: "agent-runtime.trace-source.v1", sourceId, label: "Example Agent",
+      artifactDir: config.artifacts.dir, pid: process.pid, status: "running", health: "running", startedAt, updatedAt: startedAt, warnings: [] } }],
+  });
+  cleanup.push(() => web.stop());
+  const base = `http://127.0.0.1:${web.port}`;
+  const boot = await (await fetch(`${base}/api/v1/bootstrap`)).json() as { agents: Array<{ browserIntentInstance: string; chromeEntry?: unknown }>; browserExtension: { ids: string[] } };
+  expect(boot.agents[0]?.chromeEntry).toEqual({ version: 1 });
+  const socket = new WebSocket(`${base.replace("http", "ws")}/api/v1/browser/extension`, { origin: `chrome-extension://${boot.browserExtension.ids[0]}` });
+  cleanup.push(async () => socket.terminate());
+  await new Promise<void>((resolve, reject) => {
+    socket.once("error", reject);
+    socket.once("open", () => socket.send(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "0.0.0-test" } })));
+    socket.on("message", data => {
+      const frame = JSON.parse(String(data));
+      if (frame.type === "welcome") resolve();
+      if (frame.type === "session.open") socket.send(JSON.stringify({ type: "session.opened", session: frame.session }));
+      if (frame.type === "handoff") socket.send(JSON.stringify({ type: "handoff.resolve", session: frame.session, handoffId: frame.handoffId, outcome: "done" }));
+    });
+  });
+  const headers = { "content-type": "application/json", origin: base, "X-Mono-Browser-Instance": boot.agents[0]!.browserIntentInstance };
+  const { thread } = await (await fetch(`${base}/api/v1/threads`, { method: "POST", headers, body: JSON.stringify({ sourceId }) })).json() as { thread: { id: string } };
+  const path = `${base}/api/v1/threads/${thread.id}`;
+  const results: ReturnType<typeof lastToolResult>[] = [];
+  const call = (name: string, args: Record<string, string>) => fauxAssistantMessage([fauxToolCall(name, args, { id: `step${results.length}` })]);
+  faux.setResponses([
+    context => {
+      expect(toolNames(context).filter(name => name.startsWith("Browser"))).toEqual(["Browser", "BrowserHandoff", "BrowserStatus"]);
+      expect(grants).toEqual([]);
+      return call("Browser", { action: "open", browser: "isolated" }); // missing URL must not lock or start
+    },
+    context => { results.push(lastToolResult(context)); return call("BrowserStatus", {}); },
+    context => { results.push(lastToolResult(context)); return call("Browser", { action: "snapshot", browser: "isolated" }); },
+    context => { results.push(lastToolResult(context)); return call("Browser", { action: "snapshot", browser: "shared" }); },
+    context => { results.push(lastToolResult(context)); return call("BrowserHandoff", { reason: "Please finish signing in." }); },
+    async context => {
+      results.push(lastToolResult(context));
+      const now = await (await fetch(path)).json() as { thread: { agentAccess: { turnId: string } } };
+      await fetch(`${path}/agent-access/stop`, { method: "POST", headers, body: JSON.stringify({ turnId: now.thread.agentAccess.turnId, capability: "browser" }) });
+      return call("BrowserStatus", {});
+    },
+    context => { results.push(lastToolResult(context)); return fauxAssistantMessage([fauxText("Example finished.")]); },
+  ]);
+  expect((await fetch(`${path}/composer-submissions`, { method: "POST", headers,
+    body: JSON.stringify({ browserMode: "off", agentEntry: { browser: "auto-with-chrome" }, text: "Review the example.", submissionId: crypto.randomUUID() }),
+  })).status).toBe(202);
+  let detail = await (await fetch(path)).text();
+  const deadline = Date.now() + 20_000;
+  while (detail.includes('"status":"running"') && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+    detail = await (await fetch(path)).text();
+  }
+  expect(grants).toEqual(["tool"]);
+  expect(results.map(result => result?.isError)).toEqual([true, false, true, false, false, true]);
+  expect(results[4]?.text).toContain("done");
+  expect(results[5]?.text).toContain("browser_access_ended");
+  expect(steps).toEqual(["claim", "activate:shared", "bind:shared", "use:shared", "use:shared", "use:shared", "use:shared", "abandon:shared"]);
+  expect(detail).toContain("Example finished.");
+  expect(detail).not.toContain("ws://");
+  const log = await readFile(join(root, "calls.log"), "utf8");
+  expect(log).toContain('"cdp":true');
+  expect(log).not.toContain("/internal/v1/browser/");
+  faux.setResponses([context => {
+    expect(toolNames(context).filter(name => name.startsWith("Browser"))).toEqual([]);
+    return fauxAssistantMessage([fauxText("Text only.")]);
+  }]);
+  expect((await fetch(`${path}/composer-submissions`, { method: "POST", headers,
+    body: JSON.stringify({ browserMode: "off", agentEntry: { browser: "off" }, text: "Summarize.", submissionId: crypto.randomUUID() }),
+  })).status).toBe(202);
+  while (!detail.includes("Text only.") && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+    detail = await (await fetch(path)).text();
+  }
+  expect(detail).toContain("Text only.");
+  expect(grants).toEqual(["tool"]);
+}, 60_000);
+
+it("offers agent-started browsing only as the isolated browser, confirms each step, and never shares Chrome or a CDP endpoint", async () => {
+  const { root, sourceId, config, responder, faux } = await browserFixture();
   const steps: string[] = [];
   let refuse: string | undefined;
   const operator = await startTuiAdapter({ host: "127.0.0.1", port: 0, responder, info: { label: "Example Agent", model: config.runtime.model.reference },
@@ -283,7 +387,7 @@ it("offers agent-started browsing only as the isolated browser, confirms each st
     return await response.text();
   };
   const browserCalls = async () => (await readFile(join(root, "calls.log"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean)
-    .map(line => JSON.parse(line) as { args: string[]; cdp: string | null });
+    .map(line => JSON.parse(line) as { args: string[]; cdp: boolean });
   const results: Array<{ text: string; isError: boolean } | undefined> = [];
   const rosters: string[][] = [];
   let facts = "";
@@ -327,7 +431,7 @@ it("offers agent-started browsing only as the isolated browser, confirms each st
   expect(steps).toEqual(["claim", "activate:browser", "bind:browser", "use:browser", "use:browser"]);
   const calls = await browserCalls();
   expect(calls.length).toBeGreaterThan(0);
-  expect(calls.every(call => call.cdp === null)).toBe(true);
+  expect(calls.every(call => call.cdp === false)).toBe(true);
 
   expect(await dispatch(false)).toContain("Plain answer.");
   expect(rosters[1]!.some(name => name.includes("Browser"))).toBe(false);
@@ -399,7 +503,7 @@ it("runs a manual Use Computer and an agent-started isolated browser together, e
     return { status: response.status, text: await response.text().catch(() => "") };
   };
   const browserCalls = async () => (await readFile(join(root, "calls.log"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean)
-    .map(line => JSON.parse(line) as { args: string[]; cdp: string | null });
+    .map(line => JSON.parse(line) as { args: string[]; cdp: boolean });
   const driverLog = async () => (await readFile(driver.log, "utf8").catch(() => "")).trim().split("\n").filter(Boolean);
   const rosters: string[][] = [];
   const results: Array<{ text: string; isError: boolean } | undefined> = [];
@@ -441,7 +545,7 @@ it("runs a manual Use Computer and an agent-started isolated browser together, e
   const calls = await browserCalls();
   expect(calls.some(call => call.args.includes("snapshot"))).toBe(false);
   expect(calls.some(call => call.args.includes("close"))).toBe(true);
-  expect(calls.every(call => call.cdp === null)).toBe(true);
+  expect(calls.every(call => call.cdp === false)).toBe(true);
 
   // The manual half failing never leaves an auto-only turn: nothing is claimed, started or answered.
   for (const phase of ["claim", "bind"]) {

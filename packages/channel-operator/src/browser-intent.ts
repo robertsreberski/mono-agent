@@ -19,12 +19,14 @@ export interface BrowserTurnScope {
 
 /**
  * Agent-started access for one native web owner message: what the agent may
- * start on first use, if the owning console later confirms it. The browser is
- * only ever the isolated one. The opaque entry ID stays out of metadata.
+ * start on first use, if the owning console confirms it. Version 1 remains
+ * isolated-only. Version 2 permits a single choice of browser. Never put
+ * the opaque entry ID in metadata.
  */
-export interface AgentEntryScope {
-  readonly version: 1;
-  readonly browser?: "isolated";
+export type AgentEntryScope = (
+  | { readonly version: 1; readonly browser?: "isolated" }
+  | { readonly version: 2; readonly browser: "choice" }
+) & {
   readonly computer?: true;
   readonly sourceId: string;
   readonly instance: string;
@@ -40,6 +42,8 @@ export interface BrowserTurnOperator {
   readonly computerUse?: { readonly configured: boolean };
   /** Advertised only by agents that accept agent-started access. Not a grant. */
   readonly agentEntry?: { readonly version: 1 };
+  /** Also accepts v2 entry. Independent so v1 advertisements stay exact. */
+  readonly chromeEntry?: { readonly version: 1 };
   run<T>(scope: BrowserTurnScope, metadata: object, respond: () => Promise<T>): Promise<T>;
   /**
    * Registers agent-started access for this exact request. Never wraps the
@@ -91,29 +95,31 @@ export function browserTurnScope(body: unknown, sourceId: string, instance: stri
  * or malformed. Exact: every bit in the envelope must match the public hint,
  * and a capability selected manually in the same body cannot also be armed.
  */
-export function agentEntryScope(body: unknown, sourceId: string, instance: string): AgentEntryScope | undefined {
+export function agentEntryScope(body: unknown, sourceId: string, instance: string, chromeEntry = false): AgentEntryScope | undefined {
   if (!record(body) || body.client !== "web" || !record(body.agentEntry) || !record(body.metadata)
     || Object.keys(body).some(key => !["browserIntent", "agentEntry", "client", "metadata", "conversationId", "text", "attachments"].includes(key))
     || Object.keys(body.metadata).some(key => !["web", "tui"].includes(key))) return;
   const { agentEntry: entry, metadata: { web, tui } } = body;
   const browser = entry.browser, computer = entry.computer;
   const manual = record(body.browserIntent) ? body.browserIntent : undefined;
-  if (entry.version !== 1 || entry.sourceId !== sourceId || entry.instance !== instance
-    || (browser !== undefined && browser !== "isolated") || (computer !== undefined && computer !== true)
+  const choice = chromeEntry && entry.version === 2 && browser === "choice";
+  if ((!choice && (entry.version !== 1 || (browser !== undefined && browser !== "isolated")))
+    || entry.sourceId !== sourceId || entry.instance !== instance || (computer !== undefined && computer !== true)
     || (browser === undefined && computer === undefined)
     || Object.keys(entry).length !== 4 + (browser === undefined ? 0 : 1) + (computer === undefined ? 0 : 1)
     || typeof entry.entryId !== "string" || !/^[a-zA-Z0-9_-]{43}$/u.test(entry.entryId)
     || entry.entryId === manual?.dispatchId
     || (manual !== undefined && ((browser !== undefined && manual.mode !== undefined) || (computer !== undefined && manual.computer === true)
       || manual.instance !== instance))
-    || !record(web) || !exactHint(web.agentEntry, { schema: 1, ...(browser === undefined ? {} : { browser }), ...(computer === undefined ? {} : { computer }) })
+    || !record(web) || !exactHint(web.agentEntry, { schema: entry.version, ...(browser === undefined ? {} : { browser }), ...(computer === undefined ? {} : { computer }) })
     || (manual === undefined && (Object.hasOwn(web, "sharedBrowser") || Object.hasOwn(web, "computerUse")))
     || !identifier(web.turnId) || !identifier(web.threadId) || !identifier(web.userMessageId)
     || body.conversationId !== `web:${web.threadId}` || typeof web.ownerText !== "string"
     || typeof body.text !== "string" || web.ownerText.length > body.text.length
     || Object.keys(web).some(key => !WEB_KEYS.includes(key))
     || (tui !== undefined && (!record(tui) || Object.keys(tui).some(key => !["model", "effort", "context1M"].includes(key) || tui[key] !== web[key])))) return;
-  return Object.freeze({ version: 1 as const, ...(browser === undefined ? {} : { browser: "isolated" as const }),
+  return Object.freeze({ ...(choice ? { version: 2, browser: "choice" } as const
+    : { version: 1 as const, ...(browser === undefined ? {} : { browser: "isolated" as const }) }),
     ...(computer === undefined ? {} : { computer: true as const }), sourceId, instance, entryId: entry.entryId as string,
     threadId: web.threadId, turnId: web.turnId, userMessageId: web.userMessageId });
 }

@@ -195,6 +195,10 @@ not advertise the capability.
   no guard of its own (the manual guard or `runWeb` marker stays outer).
   Steering stays open until the app reports that access started, then queues
   until the request settles. Exported type: `AgentEntryScope`.
+  A further `capabilities.chromeEntry: { version: 1 }` permits a version-2
+  entry with `browser: "choice"` and matching schema-2 hint. Version 1 stays
+  isolated-only. Neither version selects a mode for the agent or starts a
+  browser; the owner checks the first-use choice and each subsequent action.
 - `POST {basePath}/v1/restart` accepts exactly `{}` without an operator key. The CLI host
   rechecks supervisor ownership, this PID, loaded worker identity and on-failure
   relaunch policy; unverifiable workers refuse with `409` and a short reason.

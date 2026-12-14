@@ -39,7 +39,7 @@ export const BROWSER_INPUT_SCHEMA = z.object({
     + "click/check/uncheck: a ref. fill (replace) / type (append): text into a ref. select: option values of a ref. press: a key such as Enter or Control+a. scroll: up/down/left/right.",
   ),
   browser: z.enum(["shared", "isolated"]).optional().describe(
-    "Must match the authorized turn. Shared Chrome is the default. For an isolated turn always set browser to isolated.",
+    "Must match the authorized turn. Specify the offered mode. Never change modes on failure.",
   ),
   url: z.string().max(2048).optional().describe("http(s) URL for open, tab_new."),
   ref: z.string().max(8).optional().describe("Element ref from your latest snapshot, such as @e3."),
@@ -242,7 +242,7 @@ export const BROWSER_ERROR_TEXT: Readonly<Record<string, string>> = {
   user_driving: "The user is driving this tab. Wait, or call BrowserHandoff when you need them; never work around it.",
   stale_ref: "That ref is not from a snapshot of the page as it is now. Take a new snapshot and use its refs.",
   target_changed: "The active tab changed since your snapshot. Take a new snapshot.",
-  password_field_requires_user: "This field takes a password or a one-time code. Do not type it: call BrowserHandoff and let the user enter it.",
+  password_field_requires_user: "This field takes a password or a one-time code. Do not type it: use BrowserHandoff if offered or stop for the user to take over.",
   field_check_failed: "Could not confirm that this field is not a password or one-time-code field, so nothing was typed. Take a new snapshot and try again.",
   isolated_blocked_by_policy: "This agent's sandbox network policy does not allow an isolated browser to reach the web.",
   sandbox_blocks_url: "This agent's sandbox network policy does not allow that address.",

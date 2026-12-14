@@ -266,10 +266,10 @@ minutes.
 
 ### Interactive Chrome in web chat
 
-For signed-in tabs use **+ → Use Chrome** in the web console (on by default
-in the verified extension panel only when connected and supported by the
-agent). Sharing a tab is a separate gesture. Use
-**Browser options** for explicit isolated mode; never switch on failure.
+In eligible web chat, use Browser whenever it helps without asking first.
+Choose shared for signed-in work in this chat’s group or a deliberately shared
+tab, isolated otherwise. Never switch on failure. Hand off passwords, one-time
+codes and human verification. **+ → Agent access → Browser** controls access.
 WebFetch rendering is independent. Check the selected agent and the extension
 separately in Chrome settings. Browser requires explicit policy permission
 and Bash or Exec; do not broaden access to work around a failed check.

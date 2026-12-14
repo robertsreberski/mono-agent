@@ -481,7 +481,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     type: () => true,
     verify: (req, _res, body) => { hostUpdateBodyBytes.set(req as Request, body.length); },
   }));
-  app.use("/api/v1/threads/:id/composer-submissions", express.json({
+  app.use(["/api/v1/threads/:id/composer-submissions", "/api/v1/threads/:id/agent-access/stop"], express.json({
     limit: "256kb", strict: true, inflate: false, verify: verifyBrowserJson,
   }));
   app.use("/api/v1", express.json({ limit: "256kb", strict: true }));
@@ -626,7 +626,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         .then((bootstrap) => res.status(200).json({
           ...bootstrap,
           console: consoleIdentity(),
-          browserExtension: { ids: extensionIds, agentCheckVersion: 1, composerSubmissionVersion: 1, agentEntryVersion: 1 },
+          browserExtension: { ids: extensionIds, agentCheckVersion: 1, composerSubmissionVersion: 1, agentEntryVersion: 1, chromeEntryVersion: 1 },
         }))
         .catch(next);
     } catch (error) {
@@ -1689,18 +1689,23 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       .catch(next);
   });
 
-  // The user's Stop for something the agent started in this exact turn.
+  // Stop targets an exact turn. Browser Off targets all prior acceptances in this chat.
   app.post("/api/v1/threads/:id/agent-access/stop", (req, res, next) => {
     try {
       if (!req.headers.origin) throw new WebConsoleError("origin_required", "An exact console Origin is required.", 403);
       exactRequestOrigin(req);
       const body = requireRecord(req.body);
-      if (req.originalUrl.includes("?") || Object.keys(body).sort().join(",") !== "capability,turnId"
-        || typeof body.turnId !== "string" || body.turnId.length === 0 || body.turnId.length > 256
-        || (body.capability !== "browser" && body.capability !== "computer")) {
-        throw invalidBody("Stop requires turnId and capability (browser or computer).");
+      if (req.originalUrl.includes("?")) throw invalidBody("Access requests do not accept query parameters.");
+      const threadId = pathParam(req.params.id);
+      if (Object.keys(body).length === 2 && body.capability === "browser" && body.off === true) {
+        res.status(200).json(service.browserOff(threadId));
+        return;
       }
-      res.status(200).json(service.stopAgentAccess(pathParam(req.params.id), body.turnId, body.capability));
+      if (Object.keys(body).length !== 2 || typeof body.turnId !== "string" || body.turnId.length === 0 || body.turnId.length > 256
+        || (body.capability !== "browser" && body.capability !== "computer")) {
+        throw invalidBody("Expected turnId and capability for Stop, or capability browser and off: true for Browser Off.");
+      }
+      res.status(200).json(service.stopAgentAccess(threadId, body.turnId, body.capability));
     } catch (error) { next(error); }
   });
 
@@ -2500,10 +2505,10 @@ function parseAgentEntryRequest(value: unknown): WebAgentEntryRequest {
   const body = requireRecord(value);
   const keys = Object.keys(body);
   if (keys.length === 0 || keys.some(key => key !== "browser" && key !== "computer")
-    || keys.some(key => body[key] !== "auto" && body[key] !== "off")) {
-    throw invalidBody("agentEntry names browser and/or computer, each auto or off.");
+    || keys.some(key => body[key] !== "auto" && body[key] !== "off" && !(key === "browser" && body[key] === "auto-with-chrome"))) {
+    throw invalidBody("Expected auto or off for browser and/or computer, or auto-with-chrome for browser.");
   }
-  return { ...(body.browser === undefined ? {} : { browser: body.browser as "auto" | "off" }),
+  return { ...(body.browser === undefined ? {} : { browser: body.browser as "auto" | "auto-with-chrome" | "off" }),
     ...(body.computer === undefined ? {} : { computer: body.computer as "auto" | "off" }) };
 }
 

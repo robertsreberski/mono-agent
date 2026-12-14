@@ -139,6 +139,7 @@ export class BrowserRelay {
     readonly scope: BrowserTurnScope;
     readonly client: BrowserCapabilityClient;
     readonly links: Set<AgentLink>;
+    readonly onRevoke?: () => void;
     /** The tab this capability's own connections drove last. */
     lastTarget?: string;
   }>();
@@ -292,7 +293,7 @@ export class BrowserRelay {
    * capability exists while Chrome is absent: the caller says so to the agent
    * instead of handing it an endpoint that can only fail.
    */
-  mint(scope: BrowserTurnScope, client: BrowserCapabilityClient = "commands"): BrowserCapabilityResult {
+  mint(scope: BrowserTurnScope, client: BrowserCapabilityClient = "commands", onRevoke?: () => void): BrowserCapabilityResult {
     this.options.assertTurn(scope);
     this.prune();
     if (this.extension === undefined) return { status: "unavailable", reason: "extension_not_connected" };
@@ -304,7 +305,7 @@ export class BrowserRelay {
     }
     if (this.capabilities.size >= MAX_CAPABILITIES) throw new WebConsoleError("shared_browser_busy", "Too many active shared Chrome capabilities.", 409);
     const capability = randomBytes(32).toString("base64url");
-    this.capabilities.set(capability, { scope: { sourceId: scope.sourceId, threadId: scope.threadId, turnId: scope.turnId }, client, links: new Set() });
+    this.capabilities.set(capability, { scope: { sourceId: scope.sourceId, threadId: scope.threadId, turnId: scope.turnId }, client, links: new Set(), ...(onRevoke ? { onRevoke } : {}) });
     return { status: "connected", capability, group };
   }
 
@@ -315,6 +316,7 @@ export class BrowserRelay {
     this.capabilities.delete(capability);
     for (const handoff of [...this.handoffs.values()]) if (handoff.capability === capability) handoff.settle("ended");
     if (entry.links.size > 0) this.sessions.get(entry.scope.threadId)?.closeAgents(BROWSER_CLOSE_REVOKED, "The turn that opened shared Chrome has ended.", entry.links);
+    entry.onRevoke?.();
   }
 
   /** Revoke capabilities whose turn is no longer live, optionally only one thread's. */

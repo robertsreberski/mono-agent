@@ -39,7 +39,7 @@ export const capabilityConsoleStore = {
   setAgentPinned: asyncNoop, setAgentRunDefaults: asyncNoop, clearAgentRunDefaults: asyncNoop,
   ensureProviderCatalog: asyncNoop, createThread: asyncNoop, updateProject: asyncNoop,
   createProject: asyncNoop, createTag: asyncNoop, updateTag: asyncNoop,
-  loadTags: asyncNoop, setThreadTags: asyncNoop, loadProjects: asyncNoop,
+  loadTags: asyncNoop, setThreadTag: asyncNoop, loadProjects: asyncNoop,
 };
 export const useConsoleStore = () => capabilityConsoleStore;
 export const useUploadLimits = () => uploadLimits;
