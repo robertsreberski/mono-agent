@@ -1660,6 +1660,17 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
               if (stamp) inputStamps.set(input.id, stamp); else inputStamps.delete(input.id);
             }
           }),
+          bindRuntimeSelection: async (selection: string) => await serializeTurn(async () => {
+            if (turnSettled || prepared) throw new Error("Cannot bind a runtime selection to a settled provider turn.");
+            const current = payload!;
+            if (current.identity.runtimeSelection === selection) return;
+            if (current.identity.runtimeSelection !== undefined || current.disposition !== "admitted" || current.candidate !== undefined) {
+              throw new Error("Conflicting durable runtime selection.");
+            }
+            const replacement = createPendingTurnPayload({ ...current.identity, runtimeSelection: selection }, current.inputs, current.disposition);
+            const replacementFence = await this.replacePendingPayload(fence, replacement, held);
+            payload = replacement; fence = replacementFence;
+          }),
           claim: async (disposition: PendingTurnPayload["disposition"], candidate?: PendingTurnCandidate) => await serializeTurn(async () => {
             if (turnSettled) {
               if (disposition === "detached") throw new Error("Cannot acknowledge detachment after history ownership release.");
@@ -1937,7 +1948,8 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
     // Native ownership/matching/repair/fsync happens OUTSIDE the root transaction.
     const evidence = await this.inspectProviderTurn({ descriptor: pendingTurnDescriptor(payload), purpose: payload.identity.purpose,
       ...(this.continuity ? { includeContinuity: true } : {}),
-      modelKey: payload.identity.modelKey, expectedInputs: payload.inputs.map((input) => ({ id: input.id, requestDigest: input.requestDigest, placement: input.placement })) });
+      modelKey: payload.identity.modelKey,
+      ...(payload.identity.runtimeSelection === undefined ? {} : { runtimeSelection: payload.identity.runtimeSelection }), expectedInputs: payload.inputs.map((input) => ({ id: input.id, requestDigest: input.requestDigest, placement: input.placement })) });
     await held.assertOwned();
     if (existing.native !== undefined && evidence.status === "matched" && evidence.journalId !== currentJournal(existing.conversationId, existing.providerSession!.epoch).journalId) {
       throw new Error("Native canonical native settlement journal does not match the current journal");

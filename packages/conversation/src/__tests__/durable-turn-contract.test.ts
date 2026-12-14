@@ -29,6 +29,14 @@ describe("P2b private payload/fence/receipt contracts", () => {
     expect(() => serializePendingTurnPayload({ ...payload(), identity: { ...identity, [key]: "fictional" } } as never)).toThrow();
     expect(() => serializePendingTurnPayload({ ...payload(), candidate: { outcome: "completed", text: "Fictional reply.", timestamp: "2026-01-01", error: null, failureKind: null, [key]: "fictional" } } as never)).toThrow();
   });
+  it("carries an optional bounded runtime selection while legacy payloads stay valid", () => {
+    expect(parsePendingTurnPayload(serializePendingTurnPayload(payload())).identity).not.toHaveProperty("runtimeSelection");
+    const selected = createPendingTurnPayload({ ...identity, runtimeSelection: "custom" }, payload().inputs, "admitted");
+    expect(parsePendingTurnPayload(serializePendingTurnPayload(selected)).identity.runtimeSelection).toBe("custom");
+    for (const runtimeSelection of ["", "Custom", "custom provider", "x".repeat(33), "-custom", 1, null]) {
+      expect(() => serializePendingTurnPayload({ ...payload(), identity: { ...identity, runtimeSelection } } as never)).toThrow();
+    }
+  });
   it("bounds ordinary live offers and serialized generations before publication", () => {
     const live = { kind: "live" as const, id: "live", placement: "live" as const, requestDigest: hash, persistText: "x".repeat(8000), receivedAt: "2026-01-01" };
     expect(() => serializePendingTurnPayload({ ...payload(), inputs: [...payload().inputs, live] })).not.toThrow();

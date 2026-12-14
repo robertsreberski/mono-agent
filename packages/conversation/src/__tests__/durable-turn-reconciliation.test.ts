@@ -85,6 +85,28 @@ it("durably admits initial/live identities, keeps load read-only, and commits on
   expect(await readdir(join(f.root, ".pending-turns"))).toEqual([]);
 });
 
+it.each(["execution", "compaction"] as const)("binds one %s runtime selection before dispatch and hands it to recovery inspection", async (purpose) => {
+  const f = await fixture(); const turn = await f.begin(purpose), reconciliation = turn.reconciliation!;
+  await reconciliation.bindRuntimeSelection!("custom"); await reconciliation.bindRuntimeSelection!("custom");
+  await expect(reconciliation.bindRuntimeSelection!("direct")).rejects.toThrow("Conflicting durable runtime selection");
+  await expect(reconciliation.bindRuntimeSelection!("Not valid")).rejects.toThrow();
+  if (purpose === "execution") await reconciliation.admit(createPendingInitialInput({ id: reconciliation.descriptor.reconciliation!.initialInputId!, persistText: "Fictional redacted input.", timestamp }, "Fictional native decoration."));
+  await reconciliation.claim("failed", purpose === "execution" ? { outcome: "failed", text: null, timestamp, error: "Fictional failure.", failureKind: null } : undefined);
+  await expect(reconciliation.bindRuntimeSelection!("custom")).resolves.toBeUndefined();
+  await turn.abort();
+  await expect(reconciliation.bindRuntimeSelection!("custom")).rejects.toThrow("settled provider turn");
+  f.inspect.mockImplementation(async (request) => { expect(request.runtimeSelection).toBe("custom"); return evidence(request); });
+  await expect(f.store.recoverProviderSessionTurn(bucket)).resolves.toMatchObject({ status: "recovered" });
+  expect(f.inspect).toHaveBeenCalledOnce();
+});
+
+it("omits the runtime selection for a pending record that never bound one", async () => {
+  const f = await fixture(); const turn = await f.begin(); await turn.abort();
+  f.inspect.mockImplementation(async (request) => { expect(request).not.toHaveProperty("runtimeSelection"); return evidence(request); });
+  await expect(f.store.recoverProviderSessionTurn(bucket)).resolves.toMatchObject({ status: "recovered", outcome: "completed" });
+  expect(f.inspect).toHaveBeenCalledOnce();
+});
+
 it.each(["absent", "unbound"])("accounts %s native evidence as one interrupted gap and a cold epoch", async (state) => {
   const f = await fixture(); const turn = await f.begin(); await turn.abort();
   f.inspect.mockResolvedValue(state === "absent" ? { status: "absent" } : { status: "mismatch", reason: "unbound_turn" });

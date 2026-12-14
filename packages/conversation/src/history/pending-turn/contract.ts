@@ -24,7 +24,14 @@ export interface PendingTurnIdentity {
   readonly modelKey: string;
   readonly baseRevision: number;
   readonly fenceDigest: string;
+  /**
+   * Host-defined, credential-free route discriminator for `modelKey`, bound
+   * once before dispatch. Absent on records written before it existed.
+   */
+  readonly runtimeSelection?: string;
 }
+/** Bounded lowercase token; its meaning belongs to the configured inspector. */
+export const PENDING_TURN_RUNTIME_SELECTION_PATTERN = /^[a-z][a-z0-9-]{0,31}$/u;
 export type PendingTurnInput =
   | { readonly kind: "initial"; readonly id: string; readonly placement: "initial"; readonly requestDigest: string; readonly persistText: string; readonly timestamp: string; readonly senderLabel?: string }
   | { readonly kind: "live"; readonly id: string; readonly placement: "live"; readonly requestDigest: string; readonly persistText: string; readonly receivedAt: string }
@@ -93,7 +100,9 @@ export function validatePendingTurnPayload(value: unknown): asserts value is Pen
   object(value); keys(value, ["version", "identity", "inputs", "disposition"], ["candidate"]);
   if (value.version !== 1 || !["admitted", "cancelled", "failed", "completed", "detached"].includes(value.disposition as string)) invalid();
   const identity = value.identity; object(identity);
-  keys(identity, ["purpose", "ownerKey", "historyBucket", "turnId", "handleId", "modelKey", "baseRevision", "fenceDigest"]);
+  keys(identity, ["purpose", "ownerKey", "historyBucket", "turnId", "handleId", "modelKey", "baseRevision", "fenceDigest"], ["runtimeSelection"]);
+  if (identity.runtimeSelection !== undefined && (typeof identity.runtimeSelection !== "string"
+    || !PENDING_TURN_RUNTIME_SELECTION_PATTERN.test(identity.runtimeSelection))) invalid();
   if (!["execution", "compaction"].includes(identity.purpose as string)) invalid();
   for (const key of ["ownerKey", "historyBucket", "turnId", "handleId", "modelKey"]) text(identity[key]);
   assertSessionModelKey(identity.modelKey); revision(identity.baseRevision); hash(identity.fenceDigest);
@@ -163,7 +172,8 @@ function createPendingTurnCandidate(source: PendingTurnCandidate): PendingTurnCa
 export function createPendingTurnPayload(identity: PendingTurnIdentity, inputs: readonly PendingTurnInput[],
   disposition: PendingTurnPayload["disposition"], candidate?: PendingTurnCandidate): PendingTurnPayload {
   const result: PendingTurnPayload = { version: 1, identity: { purpose: identity.purpose, ownerKey: identity.ownerKey, historyBucket: identity.historyBucket,
-    turnId: identity.turnId, handleId: identity.handleId, modelKey: identity.modelKey, baseRevision: identity.baseRevision, fenceDigest: identity.fenceDigest },
+    turnId: identity.turnId, handleId: identity.handleId, modelKey: identity.modelKey, baseRevision: identity.baseRevision, fenceDigest: identity.fenceDigest,
+    ...(identity.runtimeSelection === undefined ? {} : { runtimeSelection: identity.runtimeSelection }) },
     inputs: inputs.map(createPendingTurnInput), disposition, ...(candidate === undefined ? {} : { candidate: createPendingTurnCandidate(candidate) }) };
   validatePendingTurnPayload(result); return result;
 }

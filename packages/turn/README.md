@@ -934,6 +934,7 @@ discoverLocalProviders
 monoRuntimeSupportsLiveInput
 monoRuntimeSupportsMcpApps
 monoRuntimeSupportsSessionResume
+nativePiModelIdentity
 observeMonoToolRosterDuring
 prepareContinuityUpkeep
 ```

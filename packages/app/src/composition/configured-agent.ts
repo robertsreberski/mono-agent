@@ -101,6 +101,7 @@ import {
 } from "./configured-runtime-options.js";
 import { configuredMemoryForHarness, createConfiguredMemoryInternal } from "./configured-memory.js";
 import { buildSubagentsOptions, createSubagentsRuntimeExtension, createConfiguredSubagentRegistry, bindConfiguredManagedSubagents } from "./configured-subagents.js";
+import { expectedSessionModel, sessionRuntimeSelection } from "./configured-session-model.js";
 import { createConfiguredAgentRuntimeForApp } from "./configured-runtime.js";
 import { configuredRoutesOnlyPiNative } from "./configured-runtime-routes.js";
 import { harnessWithAgentRootOwnership } from "./runtime-ownership.js";
@@ -414,11 +415,10 @@ async function createConfiguredConversationHarnessInternal(
             reconcileProviderSessionTurn: async (request: ConversationHistoryTurnInspection) => {
               const owner = runtimeForSession(request.modelKey);
               if (owner.sessionTurnReconciliation !== "v1" || owner.reconcileSessionTurn === undefined) throw new Error("Session owner cannot reconcile native turn evidence.");
-              const selected = parseMonoRuntimeModelReference(request.modelKey);
               return await owner.reconcileSessionTurn({ descriptor: request.descriptor, purpose: request.purpose,
                 ...(request.includeContinuity ? { includeContinuity: true } : {}),
                 expectedInputs: request.expectedInputs, sessionsRoot: sessionsRoot,
-                expectedModel: { provider: selected.provider, id: selected.model } });
+                expectedModel: expectedSessionModel(request, config, model, runtimeOptions) });
             },
           }),
           retireProviderSession: async (providerSessionId: string, modelKey?: string): Promise<void> => {
@@ -483,6 +483,7 @@ async function createConfiguredConversationHarnessInternal(
     ...(runtimeOptionsForRequest === undefined
       ? {}
       : { runtimeOptionsForRequest }),
+    runtimeSelectionForTurn: sessionRuntimeSelection(config),
     ...(options.runtimeOptionsForManualCompaction === undefined
       ? {}
       : { runtimeOptionsForManualCompaction: options.runtimeOptionsForManualCompaction }),
