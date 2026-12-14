@@ -7,6 +7,7 @@ import { ThreadPrimitive } from "@assistant-ui/react";
 import { act, cleanup as cleanupDom, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { changeComposer } from "./test/composer-input";
 import {
   api,
   ApiError,
@@ -742,13 +743,13 @@ describe("ConsoleStoreProvider integration", () => {
         }));
         throw error;
       }
-      const input = () => screen.getByRole("combobox", { name: "Message" }) as HTMLTextAreaElement;
-      fireEvent.change(input(), { target: { value: "unfinished thought" } });
+      const input = () => screen.getByRole("combobox", { name: "Message" });
+      changeComposer(input(), "unfinished thought");
       await waitFor(() => expect(readComposerDraft("alpha", first.id)).toBe("unfinished thought"));
 
       fireEvent.click(screen.getByRole("button", { name: "Open Alpha second" }));
       expect(await screen.findByText("Alpha second answer", {}, { timeout: REAL_SHELL_RENDER_TIMEOUT_MS })).toBeInTheDocument();
-      await waitFor(() => expect(input().value).toBe(""));
+      await waitFor(() => expect(input()).toHaveValue(""));
       // The other conversation's composer must not have inherited the text, and
       // the draft must survive being switched away from.
       expect(readComposerDraft("alpha", second.id)).toBe("");
@@ -756,7 +757,7 @@ describe("ConsoleStoreProvider integration", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Open Alpha first" }));
       expect(await screen.findByText("Alpha first answer", {}, { timeout: REAL_SHELL_RENDER_TIMEOUT_MS })).toBeInTheDocument();
-      await waitFor(() => expect(input().value).toBe("unfinished thought"));
+      await waitFor(() => expect(input()).toHaveValue("unfinished thought"));
       expect(readComposerDraft("alpha", first.id)).toBe("unfinished thought");
     } finally {
       cleanupDom();
@@ -6509,9 +6510,7 @@ describe("ConsoleStoreProvider integration", () => {
       expect(screen.queryByRole("button", { name: "Stop response" })).not.toBeInTheDocument();
       expect(screen.getByRole("combobox", { name: "Message" }))
         .toHaveAttribute("placeholder", "Message Alpha…");
-      fireEvent.change(screen.getByRole("combobox", { name: "Message" }), {
-        target: { value: "next turn" },
-      });
+      changeComposer(screen.getByRole("combobox", { name: "Message" }), "next turn");
       expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
       expect(api.bootstrap).toHaveBeenCalledTimes(1);
 

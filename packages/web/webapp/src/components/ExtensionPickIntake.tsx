@@ -1,3 +1,4 @@
+import type { ComposerInputHandle } from "../composer-input";
 import { useAssistantRuntime } from "@assistant-ui/react";
 import { bindPickUpload, PickUploadError } from "../attachment-adapter";
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
@@ -29,7 +30,7 @@ export function ExtensionPickIntake({ canUpload, composerKey, runtimeThreadId, i
   readonly composerKey: PickTargetKey;
   /** The conversation the assistant-ui runtime is on (`remoteId`; null for a new one). */
   readonly runtimeThreadId: string | null;
-  readonly inputRef?: RefObject<HTMLTextAreaElement | null>;
+  readonly inputRef?: RefObject<ComposerInputHandle | null>;
 }) {
   const legacy = useSyncExternalStore(subscribeToPicks, hasLegacyPick, hasLegacyPick);
   const composer = useAssistantRuntime().thread.composer;

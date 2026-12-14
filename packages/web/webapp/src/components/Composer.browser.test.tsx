@@ -1,3 +1,4 @@
+import { composerEditor } from "../test/composer-input";
 import { ConsoleVoiceScope } from "./ConsoleVoiceScope";
 import { render, screen, waitFor } from "@testing-library/react";
 import { page, userEvent } from "@vitest/browser/context";
@@ -5,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { StartTurnInput } from "../types";
 import { installVoiceFixture } from "../test/voice-fixtures";
-import { agent, thread, uploadLimits } from "../test/fixtures";
+import { api, uploadContent } from "../api";
+import { agent, attachment, thread, uploadLimits } from "../test/fixtures";
 import "../styles.css";
 
 const storeMock = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
@@ -312,16 +314,66 @@ describe.each([
       expect(send).not.toHaveBeenCalled();
       expect(input).toHaveValue("first\n");
       await userEvent.keyboard("second");
+      await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+      expect(send).not.toHaveBeenCalled();
+      expect(input).toHaveValue("first\nsecond\n");
+      await userEvent.keyboard("third");
       await userEvent.keyboard(`{${modifier}>}{Enter}{/${modifier}}`);
-      await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: "first\nsecond" }), expect.any(Function)));
+      await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: "first\nsecond\nthird" }), expect.any(Function)));
+      expect(send).toHaveBeenCalledTimes(1);
       send.mockClear();
       await userEvent.fill(input, "steer");
       await userEvent.keyboard(`{${modifier}>}{Shift>}{Enter}{/Shift}{/${modifier}}`);
       await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: "steer" }), expect.any(Function)));
+      expect(send).toHaveBeenCalledTimes(1);
       await userEvent.click(screen.getByRole("button", { name: "Stop response" }));
       expect(storeMock.current.cancelTurn).toHaveBeenCalledWith("user-stop");
     } finally { platformSpy.mockRestore(); }
   });
+});
+
+it("dismisses slash suggestions without stopping the run or removing literal text", async () => {
+  const send = vi.fn<SendSubmission>();
+  storeMock.current = store(send);
+  render(<WebRuntimeProvider><Composer /></WebRuntimeProvider>);
+  const input = screen.getByRole("combobox", { name: "Message" });
+  await userEvent.fill(input, "/stop");
+  expect(await screen.findByRole("option", { name: /Stop response/u })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("listbox", { name: "Commands" })).toBeNull());
+  expect(input).toHaveValue("/stop");
+  expect(storeMock.current.cancelTurn).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each(["text", "file", "mixed"])("handles %s paste without duplicating text or uploads", async (kind) => {
+  const send = vi.fn<SendSubmission>();
+  storeMock.current = store(send);
+  vi.mocked(api.createUpload).mockResolvedValue(attachment("notes", { name: "notes.md", contentType: "text/markdown" }));
+  vi.mocked(uploadContent).mockImplementation(async upload => ({ ...upload, uploaded: true }));
+  vi.mocked(api.deleteUpload).mockResolvedValue(undefined);
+  render(<WebRuntimeProvider><Composer /></WebRuntimeProvider>);
+  const input = screen.getByRole("combobox", { name: "Message" });
+  await userEvent.fill(input, "Keep this");
+  const data = new DataTransfer();
+  if (kind !== "file") data.setData("text/plain", " draft\nintact");
+  if (kind !== "text") data.items.add(new File(["A note"], "notes.md", { type: "text/markdown" }));
+  const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+  input.dispatchEvent(paste);
+  if (kind === "text") {
+    // Synthetic paste has no browser default. Simulate only its native edit.
+    if (!paste.defaultPrevented) document.execCommand("insertText", false, data.getData("text/plain"));
+    expect(input).toHaveValue("Keep this draft\nintact");
+    expect(api.createUpload).not.toHaveBeenCalled();
+  } else {
+    // With uploads enabled, even a mixed paste is files ONLY.
+    expect(paste.defaultPrevented).toBe(true);
+    expect(await screen.findByText("notes.md")).toBeVisible();
+    expect(api.createUpload).toHaveBeenCalledTimes(1);
+    expect(uploadContent).toHaveBeenCalledTimes(1);
+    expect(input).toHaveValue("Keep this");
+  }
+  expect(send).not.toHaveBeenCalled();
 });
 
 describe.each([
@@ -339,10 +391,10 @@ describe.each([
       }], total: 1 },
     };
     render(<WebRuntimeProvider><Composer /></WebRuntimeProvider>);
-    const input = screen.getByRole("combobox", { name: "Message" }) as HTMLTextAreaElement;
+    const input = screen.getByRole("combobox", { name: "Message" });
     const browse = screen.getByRole("button", { name: "Browse skills" });
     await userEvent.fill(input, "Before after");
-    input.setSelectionRange(7, 7);
+    composerEditor(input).setSelection({ start: 7, end: 7 });
     input.dispatchEvent(new Event("select", { bubbles: true }));
     await userEvent.click(browse);
     const dialog = await screen.findByRole("dialog", { name: "Skills" });
@@ -382,8 +434,8 @@ describe.each([
       // back to the trigger even after the controlled textarea's caret update.
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
       expect(document.activeElement).toBe(input);
-      expect(input.selectionStart).toBe("Before $research ".length);
-      expect(input.selectionEnd).toBe(input.selectionStart);
+      const caret = "Before $research ".length;
+      expect(composerEditor(input).getSelection()).toMatchObject({ start: caret, end: caret });
       expect(triggerFocusedAfterSelection).toBe(false);
       expect(send).not.toHaveBeenCalled();
     } finally {

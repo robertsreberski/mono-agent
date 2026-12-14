@@ -1,3 +1,4 @@
+import { findComposerInput } from "../composer-input";
 import { copyTextWithFallback } from "../clipboard";
 import { compactionPayload } from "../compaction-presentation";
 import { ContextCompactionRow } from "./ContextCompactionRow";
@@ -14,7 +15,6 @@ import {
   type EmptyMessagePartProps,
   type ToolCallMessagePartProps,
   useAuiState,
-  useAui,
 } from "@assistant-ui/react";
 import {
   type ReactNode,
@@ -1071,7 +1071,6 @@ function ErrorPart({ data }: DataMessagePartProps) {
 
 function ReplyOptionsPart({ data }: DataMessagePartProps) {
   const payload = asRecord(data);
-  const aui = useAui();
   const messageId = useAuiState((state) => state.message.id);
   const threadId = useAuiState((state) => state.message.metadata.custom?.threadId);
   const { selectedThreadId, selectedThread, selectionLoading, selectionError } = useConsoleStore();
@@ -1089,20 +1088,14 @@ function ReplyOptionsPart({ data }: DataMessagePartProps) {
   return <div className="reply-options" role="group" aria-label="Suggested replies">
     {options.map((label) => <button key={label} type="button" disabled={disabled} onClick={(event) => {
       if (disabled) return;
-      const input = event.currentTarget.closest(".thread-root")?.querySelector<HTMLTextAreaElement>("#composer-input");
-      if (!input || input.disabled || input.readOnly) return;
-      const composer = aui.thread().composer();
-      const current = composer.getState().text.trimEnd();
-      const text = current ? `${current}\n${label}` : label;
-      composer.setText(text);
+      const input = findComposerInput(event.currentTarget.closest(".thread-root"));
+      if (!input?.editable) return;
+      const draft = input.text;
+      const start = draft.trimEnd().length;
+      const text = input.replaceRange({ start, end: draft.length }, start ? `\n${label}` : label);
       // Focus in the click/tap handler so WebKit can open the software keyboard.
       input.focus({ preventScroll: true });
-      // Place the caret after the controlled textarea receives the new text.
-      window.requestAnimationFrame(() => {
-        if (document.activeElement === input && input.value === text) {
-          input.setSelectionRange(text.length, text.length);
-        }
-      });
+      input.restoreSelection({ start: text.length, end: text.length }, { ifFocusedWithText: text });
     }}>{label}</button>)}
   </div>;
 }

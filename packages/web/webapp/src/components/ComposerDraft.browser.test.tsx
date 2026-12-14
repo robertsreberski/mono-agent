@@ -87,8 +87,7 @@ const reopenApp = async () => {
   return { Composer, WebRuntimeProvider };
 };
 
-const composerInput = (): HTMLTextAreaElement =>
-  screen.getByRole("combobox", { name: "Message" }) as HTMLTextAreaElement;
+const composerInput = () => screen.getByRole("combobox", { name: "Message" });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -132,8 +131,8 @@ describe.each([
       </reopened.WebRuntimeProvider>,
     );
 
-    await waitFor(() => expect(composerInput().value)
-      .toBe("Draft I did not send before closing the app"));
+    await waitFor(() => expect(composerInput())
+      .toHaveValue("Draft I did not send before closing the app"));
     await capture(`restored-after-reopen-${label}`);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   });
@@ -159,7 +158,7 @@ describe.each([
         </div>
       </opened.WebRuntimeProvider>,
     );
-    await waitFor(() => expect(composerInput().value).toBe(""));
+    await waitFor(() => expect(composerInput()).toHaveValue(""));
     await userEvent.fill(composerInput(), "Second conversation draft");
 
     storeMock.current = store(first);
@@ -171,7 +170,7 @@ describe.each([
       </opened.WebRuntimeProvider>,
     );
 
-    await waitFor(() => expect(composerInput().value).toBe("First conversation draft"));
+    await waitFor(() => expect(composerInput()).toHaveValue("First conversation draft"));
     await capture(`restored-after-switch-${label}`);
   });
 });

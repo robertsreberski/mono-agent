@@ -1,3 +1,4 @@
+import { composerEditor } from "../test/composer-input";
 import { useState } from "react";
 import { AssistantRuntimeProvider, ThreadPrimitive, useExternalStoreRuntime } from "@assistant-ui/react";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -90,21 +91,20 @@ it(`inserts, combines, and focuses quick replies without sending (${touch ? "mob
   expect(container.scrollWidth).toBeLessThanOrEqual(width);
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
 
-  const input = screen.getByRole<HTMLTextAreaElement>("combobox", { name: "Message" });
+  const input = screen.getByRole("combobox", { name: "Message" });
   const choose = async (label: string, text: string) => {
     if (touch) await commands.tapReplyOption(label);
     else await page.getByRole("button", { name: label }).click();
     await waitFor(() => {
       expect(input).toHaveValue(text);
       expect(input).toHaveFocus();
-      expect(input.selectionStart).toBe(text.length);
-      expect(input.selectionEnd).toBe(text.length);
+      expect(composerEditor(input).getSelection()).toMatchObject({ start: text.length, end: text.length });
     });
     expect(onSend).not.toHaveBeenCalled();
     expect(container.querySelector(".message-user")).toBeNull();
   };
   await choose("Review draft", "Review draft");
-  input.setSelectionRange(0, 0);
+  composerEditor(input).setSelection({ start: 0, end: 0 });
   await choose("Keep going", "Review draft\nKeep going");
 
   const directory = import.meta.env.VITE_QUICK_REPLIES_SHOTS as string | undefined;

@@ -1,3 +1,4 @@
+import { changeComposer, composerEditor } from "./test/composer-input";
 import type { AssistantRuntime } from "@assistant-ui/react";
 import { useAssistantRuntime } from "@assistant-ui/react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -300,7 +301,8 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
       )
       .mockResolvedValueOnce(undefined);
     storeMock.current = createStore(sendTurn);
-    const { runtime } = await renderRuntime();
+    const { runtime } = await renderComposerRuntime();
+    const input = screen.getByRole("combobox", { name: "Message" });
     const composer = runtime.thread.composer;
     const unhandled = vi.fn();
     window.addEventListener("unhandledrejection", unhandled);
@@ -312,7 +314,8 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     });
     await waitFor(() => expect(sendTurn).toHaveBeenCalledTimes(1));
     expect(composer.getState().text).toBe("");
-    act(() => composer.setText("newer work"));
+    expect(input).toHaveValue("");
+    changeComposer(input, "newer work");
 
     await act(async () => {
       rejectTurn(new Error("start failed"));
@@ -322,6 +325,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     await waitFor(() =>
       expect(composer.getState().text).toBe("keep this draft\n\nnewer work"),
     );
+    await waitFor(() => expect(input).toHaveValue("keep this draft\n\nnewer work"));
     expect(composer.getState().quote).toEqual({
       text: "quoted context",
       messageId: "source-message",
@@ -437,7 +441,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     expect(screen.queryByRole("button", { name: "Steer this message" })).not.toBeInTheDocument();
     const send = screen.getByRole("button", { name: "Send message" });
     expect(send).toBeDisabled();
-    fireEvent.change(input, { target: { value: "Treat the browser state as stale" } });
+    changeComposer(input, "Treat the browser state as stale");
     await waitFor(() => expect(send).toBeEnabled());
     fireEvent.click(send);
 
@@ -456,7 +460,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     const { runtime } = await renderComposerRuntime();
     const input = screen.getByRole("combobox", { name: "Message" });
 
-    fireEvent.change(input, { target: { value: "Use the forced shortcut" } });
+    changeComposer(input, "Use the forced shortcut");
     fireEvent.keyDown(input, {
       key: "Enter",
       code: "Enter",
@@ -494,7 +498,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
       await composer.addAttachment(new File(["keep"], "keep.md", { type: "text/markdown" }));
     });
     act(() => composer.setQuote({ text: "quoted context", messageId: "source-message" }));
-    fireEvent.change(input, { target: { value: "Do not drop this" } });
+    changeComposer(input, "Do not drop this");
     expect(screen.queryByRole("button", { name: "Steer this message" })).not.toBeInTheDocument();
 
     fireEvent.keyDown(input, {
@@ -569,7 +573,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     const send = screen.getByRole("button", { name: "Send message" });
 
     expect(send).toBeDisabled();
-    fireEvent.change(input, { target: { value: "Use the actual button" } });
+    changeComposer(input, "Use the actual button");
     await waitFor(() => expect(send).toBeEnabled());
     fireEvent.click(send);
 
@@ -596,7 +600,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     const { runtime } = await renderComposerRuntime();
     const input = screen.getByRole("combobox", { name: "Message" });
 
-    fireEvent.change(input, { target: { value: "Use Enter" } });
+    changeComposer(input, "Use Enter");
     fireEvent.keyDown(input, { key: "Enter", code: "Enter", shiftKey: true });
     expect(sendLiveInput).not.toHaveBeenCalled();
     expect(runtime.thread.composer.getState().text).toBe("Use Enter");
@@ -610,6 +614,22 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     ));
     expect(sendLiveInput).not.toHaveBeenCalled();
     expect(runtime.thread.composer.getState().text).toBe("");
+  });
+
+  it("replaces a backward selection using plain UTF-16 offsets", async () => {
+    const send = vi.fn<SendTurn>();
+    storeMock.current = createStore(send);
+    const { runtime } = await renderComposerRuntime();
+    const input = screen.getByRole("combobox", { name: "Message" });
+    changeComposer(input, "🌱 north bed");
+    const editor = composerEditor(input);
+    expect(editor.editable).toBe(true);
+    editor.setSelection({ start: 3, end: 8, direction: "backward" });
+    expect(editor.getSelection()).toEqual({ start: 3, end: 8, direction: "backward" });
+    act(() => { editor.replaceRange(editor.getSelection(), "south"); });
+    await waitFor(() => expect(input).toHaveValue("🌱 south bed"));
+    expect(runtime.thread.composer.getState().text).toBe("🌱 south bed");
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("inserts a keyboard-selected $ skill without sending and restores the caret", async () => {
@@ -635,10 +655,10 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
       },
     });
     const { runtime } = await renderComposerRuntime();
-    const input = screen.getByRole("combobox", { name: "Message" }) as HTMLTextAreaElement;
+    const input = screen.getByRole("combobox", { name: "Message" });
 
     input.focus();
-    fireEvent.change(input, { target: { value: "Use $re" } });
+    changeComposer(input, "Use $re");
     const firstOption = await screen.findByRole("option", { name: /\$review/u });
     const option = screen.getByRole("option", { name: /\$research/u });
     expect(input).toHaveAttribute("aria-expanded", "true");
@@ -650,7 +670,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
 
     await waitFor(() => expect(runtime.thread.composer.getState().text).toBe("Use $research "));
     expect(sendTurn).not.toHaveBeenCalled();
-    await waitFor(() => expect(input.selectionStart).toBe("Use $research ".length));
+    await waitFor(() => expect(composerEditor(input).getSelection().start).toBe("Use $research ".length));
     await waitFor(() => expect(document.activeElement).toBe(input));
   });
 
@@ -693,7 +713,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
       await flushAnimationFrames();
       expect(animationFrames.size).toBe(0);
 
-      fireEvent.change(input, { target: { value: "$res" } });
+      changeComposer(input, "$res");
       expect(await screen.findByRole("option", { name: /\$research/u })).toBeInTheDocument();
       expect(screen.getByText("1 skill suggestion available.")).toBeInTheDocument();
       expect(fireEvent.keyDown(input, { key: "Escape", code: "Escape" })).toBe(false);
@@ -727,7 +747,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     const { runtime } = await renderComposerRuntime();
     const input = screen.getByRole("combobox", { name: "Message" });
 
-    fireEvent.change(input, { target: { value: "$res" } });
+    changeComposer(input, "$res");
     fireEvent.click(await screen.findByRole("option", { name: /\$research/u }));
 
     await waitFor(() => expect(runtime.thread.composer.getState().text).toBe("$research "));
@@ -749,16 +769,10 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
       },
     });
     const { runtime } = await renderComposerRuntime();
-    const input = screen.getByRole("combobox", { name: "Message" }) as HTMLTextAreaElement;
+    const input = screen.getByRole("combobox", { name: "Message" });
 
     input.focus();
-    fireEvent.change(input, {
-      target: {
-        value: "Use $res later",
-        selectionStart: 8,
-        selectionEnd: 8,
-      },
-    });
+    changeComposer(input, "Use $res later", 8);
 
     const option = await screen.findByRole("option", { name: /\$research/u });
     expect(input).toHaveAttribute("aria-expanded", "true");
@@ -784,7 +798,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     await renderComposerRuntime();
     const input = screen.getByRole("combobox", { name: "Message" });
 
-    fireEvent.change(input, { target: { value: "$20" } });
+    changeComposer(input, "$20");
     expect(screen.queryByRole("listbox", { name: "Skills" })).not.toBeInTheDocument();
     fireEvent.keyDown(input, { key: "Enter", code: "Enter", ctrlKey: true });
 
@@ -817,9 +831,9 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
       },
     });
     const { runtime } = await renderComposerRuntime();
-    const input = screen.getByRole("combobox", { name: "Message" }) as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "Draft" } });
-    input.setSelectionRange(5, 5);
+    const input = screen.getByRole("combobox", { name: "Message" });
+    changeComposer(input, "Draft");
+    composerEditor(input).setSelection({ start: 5, end: 5 });
     fireEvent.select(input);
 
     const browse = screen.getByRole("button", { name: "Browse skills" });
@@ -841,7 +855,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     await waitFor(() => expect(runtime.thread.composer.getState().text).toBe("Draft $research "));
     expect(sendTurn).not.toHaveBeenCalled();
     await waitFor(() => expect(document.activeElement).toBe(input));
-    expect(input.selectionStart).toBe("Draft $research ".length);
+    expect(composerEditor(input).getSelection().start).toBe("Draft $research ".length);
   });
 
   it.each([
@@ -986,14 +1000,14 @@ describe("what the composer is holding, for anything that would destroy it", () 
     const input = screen.getByRole("combobox", { name: "Message" });
 
     expect(hasUnsentComposerDraft()).toBe(false);
-    fireEvent.change(input, { target: { value: "half a thought" } });
+    changeComposer(input, "half a thought");
     await waitFor(() => expect(hasUnsentComposerDraft()).toBe(true));
 
     // Whitespace is not a draft.
-    fireEvent.change(input, { target: { value: "   " } });
+    changeComposer(input, "   ");
     await waitFor(() => expect(hasUnsentComposerDraft()).toBe(false));
 
-    fireEvent.change(input, { target: { value: "half a thought" } });
+    changeComposer(input, "half a thought");
     await waitFor(() => expect(hasUnsentComposerDraft()).toBe(true));
     fireEvent.keyDown(input, { key: "Enter", code: "Enter", ctrlKey: true });
 
@@ -1012,16 +1026,13 @@ describe("what the composer is holding, for anything that would destroy it", () 
 
     const firstInput = screen.getByRole("combobox", { name: "Message" });
     let draftAtSelectionCapture = "not captured";
-    Object.defineProperty(firstInput, "selectionStart", {
-      configurable: true,
-      get: () => {
-        draftAtSelectionCapture = readComposerDraft("agent", "thread");
-        return "draft for A".length;
-      },
+    const editor = composerEditor(firstInput);
+    const getSelection = editor.getSelection;
+    vi.spyOn(editor, "getSelection").mockImplementationOnce(() => {
+      draftAtSelectionCapture = readComposerDraft("agent", "thread");
+      return getSelection();
     });
-    fireEvent.change(firstInput, {
-      target: { value: "draft for A" },
-    });
+    changeComposer(firstInput, "draft for A");
     expect(draftAtSelectionCapture).toBe("draft for A");
 
     storeMock.current = createStore(sendTurn, {
@@ -1032,9 +1043,7 @@ describe("what the composer is holding, for anything that would destroy it", () 
     });
     view.rerender();
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue(""));
-    fireEvent.change(screen.getByRole("combobox", { name: "Message" }), {
-      target: { value: "draft for B" },
-    });
+    changeComposer(screen.getByRole("combobox", { name: "Message" }), "draft for B");
 
     storeMock.current = createStore(sendTurn, {
       threads: [idleThread, otherThread],
@@ -1061,9 +1070,7 @@ describe("what the composer is holding, for anything that would destroy it", () 
       visibleThreads: [idleThread, otherThread],
     });
     const view = await renderComposerRuntime();
-    fireEvent.change(screen.getByRole("combobox", { name: "Message" }), {
-      target: { value: "text survives" },
-    });
+    changeComposer(screen.getByRole("combobox", { name: "Message" }), "text survives");
     await act(async () => {
       await view.runtime.thread.composer.addAttachment(
         new File(["discard"], "discard.md", { type: "text/markdown" }),
@@ -1107,9 +1114,7 @@ describe("what the composer is holding, for anything that would destroy it", () 
     );
     const view = render(tree(true));
     await waitFor(() => expect(runtime).toBeDefined());
-    fireEvent.change(screen.getByRole("combobox", { name: "Message" }), {
-      target: { value: "half a thought" },
-    });
+    changeComposer(screen.getByRole("combobox", { name: "Message" }), "half a thought");
     await waitFor(() => expect(hasUnsentComposerDraft()).toBe(true));
 
     // The operator opens an archived conversation: the composer goes, the text

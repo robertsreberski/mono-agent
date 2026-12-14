@@ -1,3 +1,5 @@
+import { resetComposerDraft } from "./composer-draft";
+import { composerEditor } from "./test/composer-input";
 import { useAuiState } from "@assistant-ui/react";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
@@ -287,9 +289,25 @@ afterEach(async () => {
   window.history.replaceState(null, "", "/");
 });
 
+const referenceShots = import.meta.env.VITE_REFERENCE_SHOTS as string | undefined;
+
+// Capture the real shell (including footer insets, model controls and toolbar)
+// at 1 CSS px per pixel for comparison when the input implementation changes.
+async function captureComposer(root: HTMLElement, state: string) {
+  if (!referenceShots) return;
+  await commands.parkPointer();
+  for (const scheme of ["light", "dark"] as const) {
+    await commands.emulateColorScheme(scheme);
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    await page.elementLocator(root).screenshot({ path: `${referenceShots}/composer-${innerWidth}-${state}-${scheme}.png` });
+  }
+  await commands.emulateColorScheme(null);
+}
+
 it.each([{ width: 1280, height: 800 }, { width: 390, height: 844 }])(
   "keeps conversation references selectable, editable and navigable at $width", async ({ width, height }) => {
-    const shots = import.meta.env.VITE_REFERENCE_SHOTS as string | undefined;
+    resetComposerDraft();
+    const shots = referenceShots;
     if (shots) await commands.prepareCapabilityScreenshots(true);
     await page.viewport(width, height);
     const current = thread("e0991829-d96e-48b0-b252-0496043c9662", "alpha", { title: "Spring planting plan", messageCount: 2 });
@@ -329,28 +347,49 @@ it.each([{ width: 1280, height: 800 }, { width: 390, height: 844 }])(
       expect(selection.toString()).toBe(text);
       selection.removeAllRanges();
 
-      const input = panel.getByRole("combobox", { name: "Message" }) as HTMLTextAreaElement;
+      const input = panel.getByRole("combobox", { name: "Message" });
+      if (shots) await commands.emulateReducedMotion("reduce");
+      input.blur();
+      expect(input).toHaveValue("");
+      await captureComposer(root, "empty");
+      // Outside editable controls, slash is the App shortcut to focus, not text.
+      await userEvent.keyboard("/");
+      expect(input).toHaveFocus();
+      expect(input).toHaveValue("");
+      if (shots) {
+        await captureComposer(root, "focused");
+        await userEvent.fill(input, "Plan the garden.\nCompare the spring beds along the north wall with the sunny border and leave enough space for herbs, flowers and a path to the shed.");
+        await captureComposer(root, "multiline-wrapped");
+        await userEvent.fill(input, Array.from({ length: 18 }, (_, i) => `Notes for bed ${i + 1}`).join("\n"));
+        input.scrollTop = input.scrollHeight;
+        expect(input.scrollTop).toBeGreaterThan(0);
+        await captureComposer(root, "capped-scroll");
+        await userEvent.fill(input, "/");
+        await panel.findByRole("listbox", { name: "Commands" });
+        await captureComposer(root, "popover-open");
+      }
       await userEvent.fill(input, `Use ${ref.slice(0, -1)}`);
       await userEvent.keyboard(ref.slice(-1));
       const composerChip = async () => within(await panel.findByRole("group", { name: "Conversation references" }))
         .getByRole("button", { name: target.title });
       expect(await composerChip()).toBeVisible();
-      expect(input.selectionStart).toBe(input.value.length);
+      expect(composerEditor(input).getSelection().start).toBe(`Use ${ref}`.length);
       expect(input).toHaveFocus();
       await userEvent.keyboard(" for the north bed.");
-      expect(input.value).toBe(`Use ${ref} for the north bed.`);
-      input.setSelectionRange(4, 4);
+      expect(input).toHaveValue(`Use ${ref} for the north bed.`);
+      composerEditor(input).setSelection({ start: 4, end: 4 });
       // Until the space is typed, "onlyweb:" isn't a reference. Observe the
       // removal explicitly instead of retaining a detached button across edits.
       await userEvent.keyboard("only");
       await waitFor(() => expect(panel.queryByRole("group", { name: "Conversation references" })).toBeNull());
       await userEvent.keyboard(" ");
-      expect(input.selectionStart).toBe(9);
-      expect(input.value).toBe(`Use only ${ref} for the north bed.`);
+      expect(composerEditor(input).getSelection().start).toBe(9);
+      expect(input).toHaveValue(`Use only ${ref} for the north bed.`);
       expect(await composerChip()).toBeVisible();
       expect(root.querySelector(".composer-highlights mark")).toHaveTextContent(ref);
       expect(document.documentElement.scrollWidth).toBe(width);
       const button = panel.getByRole("button", { name: "Copy conversation reference" });
+      await captureComposer(root, "with-reference");
       if (shots) await page.elementLocator(root).screenshot({ path: `${shots}/synthetic-${width}.png` });
       button.focus();
       await userEvent.keyboard("{Enter}");
@@ -365,12 +404,21 @@ it.each([{ width: 1280, height: 800 }, { width: 390, height: 844 }])(
       expect(vi.mocked(api.thread).mock.calls.every(([id]) => id === current.id)).toBe(true);
       await userEvent.click(await composerChip());
       await panel.findByText("Catalog opened");
+      if (shots) {
+        await panel.findByRole("button", { name: "Stop response" });
+        await captureComposer(root, "running");
+      }
     } finally {
+      if (shots) {
+        await commands.emulateColorScheme(null);
+        await commands.emulateReducedMotion(null);
+      }
       copy.mockRestore();
       cleanup();
       root.remove();
     }
   },
+  referenceShots ? 30_000 : undefined,
 );
 
 describe("viewport shell", () => {
