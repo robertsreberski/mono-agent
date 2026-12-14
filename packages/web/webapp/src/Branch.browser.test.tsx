@@ -323,3 +323,39 @@ it("keeps an active search hit flat with its parent title", async () => {
   expect(screen.getByText("in Trip planning")).toBeVisible();
   expect(document.querySelector(".branch-disclosure")).toBeNull();
 });
+
+it("places first-turn branches before the timeline and offers Start after a local dispatch failure", async () => {
+  const row = child("early", "Garden tickets", { anchorMessageId: undefined, anchorTurnId: undefined,
+    task: { state: "held", heldReason: "failed_before_dispatch" } }, { runState: { status: "failed" } });
+  mount([row]);
+  await screen.findByText(/Can we fit in a garden walk/);
+  const link = await card(row);
+  expect(link).toHaveAccessibleName(/Needs input · Start/);
+  const group = screen.getByRole("region", { name: "Branches before the first completed turn" });
+  await waitFor(() => expect(group.nextElementSibling).toHaveAttribute("data-fork-message", "question"));
+  await userEvent.click(link);
+  expect(await byName("Start task")).toBeVisible();
+  expect(screen.getByText(/Needs input · the task could not start/)).toBeVisible();
+  expect(screen.queryByText("Jump to fork point")).toBeNull();
+  await userEvent.click(screen.getByRole("link", { name: "Open parent conversation" }));
+  expect(await card(row)).toBeVisible();
+});
+
+it("only requests an empty first-turn branch with explicit confirmation", async () => {
+  const row = child("new", "Branch: Trip planning", { anchorMessageId: undefined, anchorTurnId: undefined, mode: "empty", origin: "user" });
+  mount([], { ...parent, messageCount: 0 }, []);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.mocked(api.branchAction).mockResolvedValue(row);
+  const create = async () => {
+    await userEvent.click(await byName("Conversation actions"));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Branch conversation" }));
+  };
+  await create();
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("empty branch"));
+  expect(api.branchAction).not.toHaveBeenCalled();
+  vi.mocked(api.thread).mockResolvedValue({ thread: row, messages: [origin(row)] });
+  await create();
+  expect(await screen.findByText("Started empty")).toBeVisible();
+  expect(api.branchContext).not.toHaveBeenCalled();
+  expect(api.branchAction).toHaveBeenCalledWith(parent.id, { kind: "create", mode: "empty" }, expect.any(AbortSignal));
+});

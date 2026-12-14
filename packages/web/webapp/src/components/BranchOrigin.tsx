@@ -49,11 +49,11 @@ export function BranchStart({ data }: { data: unknown }) {
   const part = data as Partial<Extract<MessagePart, { type: "branch-start" }>> | undefined;
   if (!part || typeof part.parentThreadId !== "string" || typeof part.message !== "string") return null;
   return <AgentTask parentId={part.parentThreadId} message={part.message}
-    note={part.approved ? "Start approved by you" : "Started by the agent"} />;
+    note={part.approved ? "Start approved by you" : "Requested by the agent"} />;
 }
 
 export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?: string }) {
-  const { selectedThread, resolveThreadReference, branchAction } = useConsoleStore();
+  const { selectedThread, resolveThreadReference, branchAction, selectThread } = useConsoleStore();
   const scope = useBranches();
   const [busy, setBusy] = useState(false);
   if (!selectedThread?.branch || !selectedThread.parentThreadId || !scope) return null;
@@ -63,6 +63,11 @@ export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?:
   const failed = branch.state === "failed" || branch.state === "unknown";
   const task = branch.task.state;
   const held = task === "held" || task === "expired";
+  const taskNote = task === "cancelled" ? "Discarded"
+    : task === "pending" ? "Queued · starts when ready"
+    : task === "expired" ? "Expired · waiting for you"
+    : branch.task.heldReason === "failed_before_dispatch" ? "Needs input · the task could not start."
+    : "On hold · waiting for you";
   const act = (action: Parameters<typeof branchAction>[1]) => {
     if (busy) return;
     setBusy(true);
@@ -77,8 +82,9 @@ export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?:
       <a href={`?thread=${encodeURIComponent(parentThreadId)}`} onClick={event => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
         event.preventDefault();
-        scope.jump(parentThreadId, branch.anchorMessageId);
-      }}>Jump to fork point</a>
+        if (branch.anchorMessageId) scope.jump(parentThreadId, branch.anchorMessageId);
+        else selectThread(parentThreadId);
+      }}>{branch.anchorMessageId ? "Jump to fork point" : "Open parent conversation"}</a>
     </div>
     {branch.state === "ready" ? <CarriedContext key={id} id={id} mode={branch.mode} /> : failed ? <div>
       <strong className="branch-error">Context preparation failed</strong>
@@ -96,7 +102,7 @@ export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?:
     {!origin && (held || task === "pending") && <p>Load earlier messages to review the agent task.</p>}
     {origin?.initialMessage && (held || task === "pending" || task === "cancelled") &&
       <AgentTask parentId={parentThreadId} message={origin.initialMessage}
-        note={task === "cancelled" ? "Discarded" : task === "pending" ? "Queued · starts when ready" : task === "expired" ? "Expired · waiting for you" : "On hold · waiting for you"}>
+        note={taskNote}>
         {!archivedAt && task !== "cancelled" && <div className="branch-actions">
           {held && branch.state === "ready" && <button disabled={busy} onClick={() => act({ kind: "task", action: "start" })}>Start task</button>}
           <button disabled={busy} onClick={() => act({ kind: "task", action: "cancel" })}>Discard</button>

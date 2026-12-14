@@ -1,5 +1,6 @@
 /* One elbow per fork, not one per destination. */
 .fork-branches, .branch-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
+.initial-branches { margin-bottom: 24px; }
 .fork-branches { position: relative; margin: -14px 0 28px 36px; }
 .fork-branches::before {
   content: ""; position: absolute; top: -12px; left: -27px; width: 26px; height: 35px;

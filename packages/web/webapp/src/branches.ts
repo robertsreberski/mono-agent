@@ -3,7 +3,7 @@ import type { ThreadSummary } from "./types";
 
 export type Branch = NonNullable<ThreadSummary["branch"]>;
 export type BranchAction =
-  | { kind: "create"; anchorMessageId?: string }
+  | { kind: "create"; anchorMessageId?: string; mode?: "empty" }
   | { kind: "retry"; mode: Branch["mode"] }
   | { kind: "task"; action: "start" | "cancel" };
 
@@ -21,7 +21,8 @@ export function branchStatus(thread: ThreadSummary) {
   if (thread.runState.status === "running") return { tone: "running", label: "Agent running" };
   switch (branch?.task.state) {
     case "pending": return { tone: "pending", label: "Task queued" };
-    case "held": return { tone: "attention", label: "Task held · Start" };
+    case "held": return { tone: "attention", label: branch.task.heldReason === "failed_before_dispatch"
+      ? "Needs input · Start" : "Task held · Start" };
     case "expired": return { tone: "attention", label: "Task expired · Start" };
     case "uncertain": return { tone: "attention", label: "Start unconfirmed" };
   }

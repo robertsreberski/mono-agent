@@ -93,8 +93,12 @@ export function BranchScope({ children, jump }: { children: ReactNode; jump: Tim
   const [creating, setCreating] = useState(false);
   const create = canBranch(selectedThread) ? (anchorMessageId?: string) => {
     if (creating) return;
+    const noHistory = !anchorMessageId && detail?.thread.id === selectedThread.id && !detail.messagesNextCursor
+      && !detail.messages.some(row => row.role === "assistant" && row.status === "complete");
+    if (noHistory && !window.confirm("No turn has completed yet. Start an empty branch without carrying any context?")) return;
     setCreating(true);
-    void branchAction(selectedThread.id, { kind: "create", anchorMessageId }).catch(() => undefined).finally(() => setCreating(false));
+    void branchAction(selectedThread.id, noHistory ? { kind: "create", mode: "empty" } : { kind: "create", anchorMessageId })
+      .catch(() => undefined).finally(() => setCreating(false));
   } : undefined;
   return <Scope.Provider value={{ threadId: id, branches, disabled, create, creating, jump }}>{children}</Scope.Provider>;
 }
@@ -119,10 +123,21 @@ function Cards({ rows, close }: { rows: readonly ThreadSummary[]; close?: () => 
 export function ForkBranches() {
   const scope = useBranches();
   const id = useAuiState(state => state.message.id);
+  if (!scope?.branches.length) return null;
+  return <BranchGroup rows={scope.branches.filter(thread => thread.branch?.anchorMessageId === id)} />;
+}
+
+export function InitialBranches() {
+  const scope = useBranches();
+  if (!scope?.branches.length) return null;
+  return <BranchGroup initial rows={scope.branches.filter(thread => !thread.branch?.anchorMessageId)} />;
+}
+
+function BranchGroup({ rows, initial }: { rows: readonly ThreadSummary[]; initial?: boolean }) {
   const [expanded, setExpanded] = useState(false);
-  const rows = scope?.branches.filter(thread => thread.branch?.anchorMessageId === id);
-  if (!rows?.length) return null;
-  return <section className="fork-branches" aria-label="Branches from this message">
+  if (!rows.length) return null;
+  return <section className={initial ? "initial-branches branch-list" : "fork-branches"}
+    aria-label={initial ? "Branches before the first completed turn" : "Branches from this message"}>
     <Cards rows={expanded ? rows : rows.slice(0, 3)} />
     {rows.length > 3 && <button className="branch-more" type="button" aria-expanded={expanded}
       onClick={() => setExpanded(!expanded)}>{expanded ? "Show fewer" : `+${rows.length - 3} more`}</button>}

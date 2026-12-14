@@ -1,4 +1,4 @@
-import { BranchList, BranchScope, confirmCascade, useBranches, useForkJump } from "./Branches";
+import { BranchList, BranchScope, InitialBranches, confirmCascade, useBranches, useForkJump } from "./Branches";
 import { BranchOrigin } from "./BranchOrigin";
 import { PdfExportNotice, usePdfExport } from "./PdfExport";
 import { ConsoleVoiceScope } from "./ConsoleVoiceScope";
@@ -496,7 +496,7 @@ function ConversationActions({ reference, openRef }: {
             <Menu.Separator className="tag-menu-separator" />
             {projectActions}
           </Menu.Popup> : <Menu.Popup className="conversation-menu-popup" aria-label="Conversation actions" finalFocus={returnFocusRef}>
-            {scope?.create && <Menu.Item className="conversation-menu-item" disabled={scope.creating || !selectedThread.messageCount}
+            {scope?.create && <Menu.Item className="conversation-menu-item" disabled={scope.creating}
               onClick={() => scope.create?.()}><Icon name="branch" size={16} /><span>Branch conversation</span></Menu.Item>}
             {/* A branch follows its parent’s project, never a separate pick. */}
             {!selectedThread.parentThreadId && <>
@@ -766,6 +766,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
               scrollToBottomOnThreadSwitch={!readingFork}
             >
               <div ref={contentRef} className="message-column">
+                {runtimeThreadId === selectedThreadId && <InitialBranches />}
                 <EmptyConversation />
                 {selectedThread?.branch && detail?.thread.id === selectedThreadId && detail.messagesNextCursor &&
                   !detail.messages.some(row => row.parts.some(part => part.type === "branch-origin")) && <BranchOrigin key={selectedThreadId} />}
