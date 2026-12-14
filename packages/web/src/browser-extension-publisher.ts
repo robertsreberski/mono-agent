@@ -118,9 +118,18 @@ export type PublicationStep =
   | "pointer-written"
   | "pointer-renamed";
 
+/**
+ * A flat build the caller already read and verified, by file name (the
+ * managed console's build, checked against its runtime's closure manifest):
+ * copied on entry and never read again from any path.
+ */
+export interface ExtensionSourceFiles {
+  readonly files: ReadonlyMap<string, Uint8Array>;
+}
+
 export interface PublishStableExtensionOptions {
-  /** The flat build to publish: the running package's own `extension/dist`. */
-  readonly source: string;
+  /** The flat build to publish: its files, or (tests and tools) a directory read once, without following links. */
+  readonly source: string | ExtensionSourceFiles;
   readonly authority: ExtensionPublicationAuthority;
   /** Tests only: throw here to stop the publication as a crash would, or wait to let a test change the files. */
   readonly interrupt?: (step: PublicationStep) => void | Promise<void>;
@@ -372,17 +381,29 @@ const listOf = (files: ReadonlyMap<string, Uint8Array>): FileList =>
   Object.fromEntries([...files].sort(([left], [right]) => (left < right ? -1 : 1)).map(([name, data]) => [name, { size: data.byteLength, sha256: sha256(data) }]));
 const bytesOf = (list: FileList): number => Object.values(list).reduce((total, file) => total + file.size, 0);
 
-async function readSource(directory: string): Promise<Source> {
+async function readSource(input: string | ExtensionSourceFiles): Promise<Source> {
   const files = new Map<string, Buffer>();
   try {
-    const top = await lstatOrUndefined(directory);
-    if (top === undefined || !top.isDirectory() || top.isSymbolicLink()) refuse("invalid_source");
-    let total = 0;
-    for (const name of await listDirectory(directory, MAX_BUILD_FILES, true)) {
-      if (!FILE_NAME.test(name)) refuse("invalid_source");
-      const { data } = await readBounded(join(directory, name), MAX_BUILD_BYTES - total);
-      total += data.byteLength;
-      files.set(name, data);
+    if (typeof input === "string") {
+      const top = await lstatOrUndefined(input);
+      if (top === undefined || !top.isDirectory() || top.isSymbolicLink()) refuse("invalid_source");
+      let total = 0;
+      for (const name of await listDirectory(input, MAX_BUILD_FILES, true)) {
+        if (!FILE_NAME.test(name)) refuse("invalid_source");
+        const { data } = await readBounded(join(input, name), MAX_BUILD_BYTES - total);
+        total += data.byteLength;
+        files.set(name, data);
+      }
+    } else {
+      if (!(input.files instanceof Map) || input.files.size > MAX_BUILD_FILES) refuse("invalid_source");
+      let total = 0;
+      for (const [name, data] of input.files) {
+        if (typeof name !== "string" || !FILE_NAME.test(name) || !(data instanceof Uint8Array)) refuse("invalid_source");
+        total += data.byteLength;
+        if (total > MAX_BUILD_BYTES) refuse("invalid_source");
+        // A copy: later changes to the caller's buffers never reach the folder.
+        files.set(name, Buffer.from(data));
+      }
     }
   } catch (error) {
     if (error instanceof Refused) throw error;

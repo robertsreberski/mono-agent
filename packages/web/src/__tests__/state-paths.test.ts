@@ -81,6 +81,20 @@ describe("web state ownership", () => {
     await expect(resetWebState({ stateDir: paths.root })).resolves.toBeUndefined();
   });
 
+  it("reports whether the lease is still held from the lock itself", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const paths = await prepareWebStatePaths({ stateDir: join(base, "state") });
+    const lease = await acquireWebStateLease(paths);
+    expect(lease.held()).toBe(true);
+    await lease.release();
+    expect(lease.held()).toBe(false);
+    // Another lease is free to take it now, and holds it.
+    const next = await acquireWebStateLease(paths);
+    expect(next.held()).toBe(true);
+    await next.release();
+  });
+
   it("rejects owner-writable-looking marker substitutions", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);

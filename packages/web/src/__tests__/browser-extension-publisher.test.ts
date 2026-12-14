@@ -190,6 +190,39 @@ describe("publishing a build into the stable folder", () => {
   });
 });
 
+describe("a build handed over as verified files", () => {
+  const filesOfDir = async (dir: string): Promise<Map<string, Buffer>> =>
+    new Map(await Promise.all((await readdir(dir)).map(async (name) => [name, await readFile(join(dir, name))] as const)));
+
+  it("publishes exactly what the directory would, from a copy the caller can no longer change", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const files = await filesOfDir(a.dir);
+    const outcome = await publishStableExtension({ source: { files }, authority: f.authority, interrupt: (step) => {
+      // The caller's buffers change mid-publication: never what is written.
+      if (step === "staging-recorded") for (const data of files.values()) data.fill(0x58);
+    } });
+    expect(outcome).toEqual({ status: "published", build: a.build, staged: true });
+    expect(await filesOf(join(f.stable, "b", a.build))).toEqual(await filesOf(a.dir));
+    expect((await readFile(join(f.stable, "manifest.json"))).equals(await pointerFor(a.dir, a.build))).toBe(true);
+  });
+
+  it.each([
+    ["a name that is not a flat file name", async (files: Map<string, Buffer>) => { files.set("../escape.js", Buffer.from("x")); }],
+    ["a build that does not verify", async (files: Map<string, Buffer>) => { files.set("content.js", Buffer.from("// changed\n")); }],
+    ["more files than a build may have", async (files: Map<string, Buffer>) => {
+      for (let index = 0; index < 64; index += 1) files.set(`extra-${String(index)}.js`, Buffer.from("x"));
+    }],
+  ])("refuses %s before writing anything", async (_label, change) => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const files = await filesOfDir(a.dir);
+    await change(files);
+    expect(await publishStableExtension({ source: { files }, authority: f.authority })).toEqual({ status: "refused", reason: "invalid_source" });
+    expect(await readdir(f.home)).toEqual([]);
+  });
+});
+
 describe("the root manifest", () => {
   it("is deterministic and refuses manifest keys it does not know or files the build does not have", async () => {
     const f = await fixture();
