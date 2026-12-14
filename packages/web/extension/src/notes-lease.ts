@@ -2,8 +2,8 @@ import { parsePickDetails, redactText, redactUrl } from "../../src/browser-pick.
 import { captureElement, CaptureRefused } from "./capture.js";
 import { cropRect } from "./pick-dom.js";
 import {
-  NOTES_LIMITS, NOTES_PORT, type NotesCommand, type NotesOperation, type NotesReason, type NotesResult,
-  type PageNoteEvent, type PanelContext, type PanelNotesRequest, type PanelPick, type PickedElement,
+  NOTES_LIMITS, notesPortName, type NotesOperation, type NotesReason, type NotesResult,
+  type PageNoteEvent, type PanelContext, type PanelNotesRequest, type PanelPick, type PickedElement, type WorkerToContent,
 } from "./shared.js";
 
 type Start = Extract<PanelNotesRequest, { op: "start" }>;
@@ -11,6 +11,8 @@ type Request = Exclude<PanelNotesRequest, Start>;
 type Mark = Extract<PageNoteEvent, { op: "mark" }>;
 type Armed = { requestId: string; action: string; screenshot: boolean; admitted: boolean; capturing: boolean; early?: Mark };
 interface Owner {
+  /** The worker's build: the page's channel must name it, and every command carries it. */
+  readonly build: string;
   readonly windowId: number;
   readonly context: () => PanelContext | null;
   readonly activation: () => number;
@@ -93,7 +95,7 @@ export class NotesLease {
       return;
     }
     if (!this.channel) {
-      const challenge: NotesCommand = { type: "worker.notes", op: "open", session: this.session, expiresAt: this.expiresAt };
+      const challenge: WorkerToContent = { type: "worker.notes", op: "open", session: this.session, expiresAt: this.expiresAt, build: this.owner.build };
       const reply = await timeout(() => chrome.tabs.sendMessage(this.tabId, challenge, { frameId: 0 }));
       if (reply !== true || !await timeout(() => this.handshake)) {
         if (revision === this.revision) this.close("unavailable", requestId);
@@ -111,7 +113,7 @@ export class NotesLease {
 
   accept(port: chrome.runtime.Port): boolean {
     const sender = port.sender;
-    if (this.channel || this.phase !== "opening" || port.name !== NOTES_PORT + this.session || !this.current(this.revision)
+    if (this.channel || this.phase !== "opening" || port.name !== notesPortName(this.session, this.owner.build) || !this.current(this.revision)
       || sender?.frameId !== 0 || !sender.documentId || sender.documentLifecycle !== "active"
       || sender.tab?.id !== this.tabId || sender.tab.windowId !== this.owner.windowId) return false;
     this.channel = port;
@@ -156,7 +158,7 @@ export class NotesLease {
   private async command(fields: NotesOperation): Promise<unknown> {
     const documentId = this.channel?.sender?.documentId;
     if (!documentId) return undefined;
-    const message: NotesCommand = { ...fields, type: "worker.notes", session: this.session, sequence: ++this.sequence };
+    const message: WorkerToContent = { ...fields, type: "worker.notes", session: this.session, sequence: ++this.sequence, build: this.owner.build };
     return await timeout(() => chrome.tabs.sendMessage(this.tabId, message, { documentId }));
   }
 

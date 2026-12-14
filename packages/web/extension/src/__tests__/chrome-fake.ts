@@ -22,6 +22,13 @@ interface Tab {
 }
 interface Group { id: number; windowId: number; title: string; color: string; collapsed: boolean }
 
+/** The fictional build of the worker under test (64 hex), compiled in through `HostOptions.build`. */
+export const TEST_BUILD = "fedcba9876543210".repeat(4);
+/** The fake extension's own root (`chrome.runtime.getURL("")`). */
+export const EXTENSION_ROOT = "chrome-extension://fake-extension-id/";
+
+type ContentAnswer = { build?: string; active?: boolean } | null | ((options?: { frameId?: number }) => unknown);
+
 export interface DebuggerCall { readonly tabId: number; readonly sessionId?: string; readonly method: string; readonly params?: Record<string, unknown> }
 
 export function createChromeFake() {
@@ -35,7 +42,36 @@ export function createChromeFake() {
   let nextTab = 1;
   let nextGroup = 100;
   let commandHandler: (call: DebuggerCall) => unknown = () => ({});
+  let nonces = 0;
   const focusedWindow = { id: 0 };
+  /**
+   * The extension's own folder as the worker reads it back (`build.json`),
+   * and the worker's own script URL. Tests change both to play a ↻, a
+   * replaced build or a removed one.
+   */
+  const folder = new Map<string, string>([[`${EXTENSION_ROOT}build.json`, JSON.stringify({ schema: 1, algorithm: "fixture", build: TEST_BUILD, stamps: {} })]]);
+  const worker = {
+    scriptUrl: `${EXTENSION_ROOT}background.js`,
+    /** Undefined: Chrome finds no such file. A function: the read the test wants (a hang, a failure). */
+    read: undefined as ((url: string) => Promise<string | undefined>) | undefined,
+  };
+  const workerOptions = () => ({
+    build: TEST_BUILD,
+    scriptUrl: worker.scriptUrl,
+    // A page whose protection never answers is refused quickly in tests.
+    protectionWaitMs: 200,
+    readOwnFile: async (url: string) => worker.read !== undefined ? await worker.read(url) : folder.get(url),
+  });
+  const executed: Array<{ tabId: number; files: string[] }> = [];
+  /** Every panel port a test opened, so its teardown can close them while this fake is still installed. */
+  const panels: FakePort[] = [];
+  /**
+   * What a tab's content script answers to `worker.ping`. Unset: an http(s)
+   * page answers as a live script of the worker's build, any other page has
+   * none. `null`: no content script answers. A function: the answer the test
+   * wants (late, rejected, another build).
+   */
+  const content = new Map<number, ContentAnswer>();
   const capture: { handler: (windowId: number) => Promise<string> } = { handler: async () => "data:image/png;base64," };
 
   const events = {
@@ -104,7 +140,12 @@ export function createChromeFake() {
     },
     alarms: { create: async () => undefined, onAlarm: events.alarm },
     sidePanel: { setPanelBehavior: async () => undefined },
-    scripting: { executeScript: async () => [] },
+    scripting: {
+      executeScript: async (injection: { target: { tabId: number }; files: string[] }) => {
+        executed.push({ tabId: injection.target.tabId, files: [...injection.files] });
+        return [];
+      },
+    },
     windows: {
       WINDOW_ID_CURRENT: -2,
       getLastFocused: async () => ({ id: 1 }),
@@ -165,6 +206,13 @@ export function createChromeFake() {
       },
       ungroup: async (tabIds: number[]) => { for (const tabId of tabIds) setGroup(tabs.get(tabId)!, -1); },
       sendMessage: async (tabId: number, message: unknown, options?: { documentId?: string; frameId?: number }): Promise<unknown> => {
+        if ((message as { type?: string }).type === "worker.ping") {
+          const set = content.get(tabId);
+          const answer = set !== undefined ? set : /^https?:/u.test(tabs.get(tabId)?.url ?? "") ? { build: TEST_BUILD, active: true } : null;
+          const reply = typeof answer === "function" ? await answer(options) : answer;
+          if (reply === null) throw new Error("Could not establish connection. Receiving end does not exist.");
+          return reply;
+        }
         contentMessages.push({ tabId, message });
         return options?.documentId === `doc-${String(tabId)}` ? "safe" : undefined;
       },
@@ -207,7 +255,7 @@ export function createChromeFake() {
   };
 
   return {
-    chrome, events, tabs, groups, attached, calls, contentMessages, local, session, focusedWindow, capture,
+    chrome, events, tabs, groups, attached, calls, contentMessages, local, session, focusedWindow, capture, folder, worker, workerOptions, executed, panels, content,
     /** The user switches to a tab in its window. */
     activate(tabId: number): void {
       const tab = tabs.get(tabId)!;
@@ -222,10 +270,15 @@ export function createChromeFake() {
       events.tabsUpdated.emit(tabId, { status: "complete" }, copy(tab));
     },
     /** A side panel (or the panel page open as a tab) connects to the worker. */
-    connectPanel(sender: { tab?: { id: number; windowId: number } } = {}): FakePort {
-      const port = new FakePort("sidepanel", { id: "fake-extension-id", url: "chrome-extension://fake-extension-id/sidepanel.html", ...sender });
+    connectPanel(sender: { tab?: { id: number; windowId: number }; url?: string } = {}): FakePort {
+      const port = new FakePort("sidepanel", { id: "fake-extension-id", url: `${EXTENSION_ROOT}sidepanel.html`, ...sender });
+      panels.push(port);
       events.connect.emit(port as never);
       return port;
+    },
+    /** That panel's handshake, as the panel of the worker's own build says it. */
+    hello(port: FakePort, windowId: number, overrides: Record<string, unknown> = {}): void {
+      port.send({ type: "panel.hello", windowId, build: TEST_BUILD, nonce: `nonce-${String(++nonces).padStart(4, "0")}`, ...overrides });
     },
     onCommand(handler: (call: DebuggerCall) => unknown) { commandHandler = handler; },
     /** The user opens a tab (Cmd/Ctrl+T, a bookmark). */

@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createChromeFake, FakeEvent } from "./chrome-fake.js";
-import { DEFAULT_CONSOLE_URL, type WorkerToPanel } from "../shared.js";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createChromeFake, EXTENSION_ROOT, FakeEvent } from "./chrome-fake.js";
+import { DEFAULT_CONSOLE_URL, EXTENSION_BUILD, type WorkerToPanel } from "../shared.js";
 
 const messages = new FakeEvent<(message: WorkerToPanel) => void>();
 const disconnect = new FakeEvent<() => void>();
-const connect = vi.fn(() => ({ onMessage: messages, onDisconnect: disconnect, postMessage: vi.fn() }));
+const connect = vi.fn(() => ({ onMessage: messages, onDisconnect: disconnect, postMessage: vi.fn(), disconnect: vi.fn() }));
 const postMessage = vi.fn();
 const peer = { postMessage } as unknown as Window;
 const status = () => document.querySelector("#status")!.textContent;
@@ -16,6 +16,12 @@ function receive(type: string, extra: Record<string, unknown> = {}) {
   }));
 }
 const ready = (features: string[] = ["pick-target", "pick-ack"]) => receive("ready", { features });
+type Port = { postMessage: ReturnType<typeof vi.fn> };
+const helloOf = (port: Port) => port.postMessage.mock.calls.map((call) => call[0] as Record<string, unknown>).find((item) => item.type === "panel.hello");
+/** The worker's answer to this connection's hello. */
+function welcome(port: Port = connect.mock.results.at(-1)!.value as Port, emitter = messages, overrides: Record<string, unknown> = {}) {
+  emitter.emit({ type: "worker.welcome", nonce: helloOf(port)!.nonce as string, build: EXTENSION_BUILD, ...overrides } as WorkerToPanel);
+}
 const context = (threadId = "one") => receive("context", { sourceId: "example", threadId, title: "Layout" });
 const result = (outcome: string) => receive("pick-result", { id: "sample", outcome });
 function pick(generation = 1, id = "sample") {
@@ -31,13 +37,20 @@ beforeEach(async () => {
   vi.useFakeTimers();
   const fake = createChromeFake();
   vi.stubGlobal("chrome", { ...fake.chrome, runtime: { ...fake.chrome.runtime, connect } });
-  document.body.innerHTML = ["design-notes", "notes-panel", "status", "earlier-picks", "retry-pick", "pick", "connection", "fallback", "tab-row", "tab-text", "tab-swatch", "tab-action", "retry", "open-options", "open-console", "console"]
-    .map((id) => id === "notes-panel" ? `<section id="notes-panel" hidden></section>` : `<button id="${id}"></button>`).join("");
+  document.body.innerHTML = PANEL_IDS
+    .map((id) => id === "notes-panel" || id === "reload" ? `<section id="${id}" hidden></section>` : id === "connection" ? `<span id="connection"><span></span></span>` : `<button id="${id}"></button>`).join("");
   Object.defineProperty(document.querySelector("#console"), "contentWindow", { value: peer });
   vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("location", { href: panelHref });
   await import("../sidepanel.js");
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  if (handshake) welcome();
 });
+const PANEL_IDS = ["design-notes", "notes-panel", "status", "earlier-picks", "retry-pick", "pick", "connection", "fallback", "tab-row", "tab-text", "tab-swatch",
+  "tab-action", "retry", "open-options", "open-console", "console", "reload", "reload-title", "reload-detail", "reload-retry"];
+/** Whether beforeEach completes the worker handshake (the generation tests play it themselves). */
+let handshake = true;
+let panelHref = `${EXTENSION_ROOT}sidepanel.html`;
 afterEach(() => {
   messages.listeners.clear();
   disconnect.listeners.clear();
@@ -131,7 +144,7 @@ describe("replacement is permanent for this document", () => {
     const olderRetry = retry();
     const secondMessages = new FakeEvent<(message: WorkerToPanel) => void>();
     const secondDisconnect = new FakeEvent<() => void>();
-    const winner = { onMessage: secondMessages, onDisconnect: secondDisconnect, postMessage: vi.fn() };
+    const winner = { onMessage: secondMessages, onDisconnect: secondDisconnect, postMessage: vi.fn(), disconnect: vi.fn() };
     connect.mockReturnValueOnce(winner);
     vi.resetModules();
     document.body.innerHTML = document.body.innerHTML;
@@ -139,6 +152,7 @@ describe("replacement is permanent for this document", () => {
     vi.stubGlobal("window", new EventTarget());
     await import("../sidepanel.js");
     await vi.advanceTimersByTimeAsync(0);
+    welcome(winner, secondMessages);
     messages.emit({ type: "worker.superseded" });
     messages.emit({ type: "worker.target", target: { windowId: 1, tab: null, relay: { connected: true, share: true } } });
     expect(olderPick.disabled).toBe(true);
@@ -150,7 +164,8 @@ describe("replacement is permanent for this document", () => {
     for (const event of olderFirst ? [disconnect, secondDisconnect] : [secondDisconnect, disconnect]) event.emit();
     await vi.advanceTimersByTimeAsync(501);
     expect(connect).toHaveBeenCalledTimes(3);
-    expect(replacement.postMessage).toHaveBeenCalledWith({ type: "panel.hello", windowId: 1 });
+    expect(replacement.postMessage).toHaveBeenCalledWith({ type: "panel.hello", windowId: 1, build: EXTENSION_BUILD, nonce: expect.any(String) });
+    expect(helloOf(replacement)!.nonce).not.toBe(helloOf(winner)!.nonce);
     expect(replacement.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "panel.notes" }));
     expect(document.querySelector<HTMLButtonElement>("#pick")!.disabled).toBe(false);
   });
@@ -191,5 +206,223 @@ describe("notes peer negotiation", () => {
     receive("context", data);
     expect(entry.hidden).toBe(true);
     expect(postMessage.mock.calls[1]![0].challenge).not.toBe(challenge);
+  });
+});
+
+
+describe("the worker handshake", () => {
+  beforeAll(() => { handshake = false; });
+  afterAll(() => { handshake = true; });
+  const frameSrc = () => (document.querySelector("#console") as unknown as { src?: string }).src ?? "";
+  const reload = () => document.querySelector<HTMLElement>("#reload")!;
+  const lastPort = () => connect.mock.results.at(-1)!.value as Port & { disconnect: ReturnType<typeof vi.fn> };
+
+  it("frames the console only after a welcome that echoes this connection's nonce and build", async () => {
+    const port = lastPort();
+    expect(helloOf(port)).toEqual({ type: "panel.hello", windowId: 1, build: EXTENSION_BUILD, nonce: expect.stringMatching(/^[0-9a-f-]{36}$/u) });
+    // Nothing else reaches the worker before the welcome.
+    expect(port.postMessage).toHaveBeenCalledTimes(1);
+    expect(frameSrc()).toBe("");
+    messages.emit({ type: "worker.welcome", nonce: "an-older-connection", build: EXTENSION_BUILD });
+    expect(frameSrc()).toBe("");
+    welcome();
+    expect(frameSrc()).toContain("embed=sidepanel");
+    expect(reload().hidden).toBe(true);
+    expect(port.postMessage).toHaveBeenLastCalledWith({ type: "panel.context", context: null });
+  });
+
+  it.each([
+    ["a refusal", () => messages.emit({ type: "worker.refused", nonce: helloOf(lastPort())!.nonce as string, reason: "panel_mismatch", build: null }), "Its files changed"],
+    ["a welcome naming another build", () => welcome(lastPort(), messages, { build: "0123456789abcdef".repeat(4) }), "Its files changed"],
+    ["a worker that talks before the handshake", () => messages.emit({ type: "worker.connection", connection: { consoleUrl: DEFAULT_CONSOLE_URL, status: "connected", detail: null } }), "Its files changed"],
+    ["a refusal of this panel's address", () => messages.emit({ type: "worker.refused", nonce: null, reason: "panel_location", build: null }), "own folder"],
+  ])("shows how to reload after %s, stops talking to the worker and never frames the console", async (_label, answer, detail) => {
+    const port = lastPort();
+    answer();
+    expect(reload().hidden).toBe(false);
+    expect(document.querySelector("#reload-detail")!.textContent).toContain(detail);
+    expect(document.querySelector("#reload-detail")!.textContent).toContain("chrome://extensions");
+    expect(port.disconnect).toHaveBeenCalled();
+    expect(frameSrc()).toBe("");
+    expect(document.querySelector<HTMLButtonElement>("#pick")!.disabled).toBe(true);
+    expect(document.querySelector("#tab-text")!.textContent).toContain("not shared from this panel");
+    // A late welcome on that connection, a console message or a pick changes nothing.
+    welcome(port);
+    ready(); context(); pick();
+    expect(frameSrc()).toBe("");
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(port.postMessage).toHaveBeenCalledTimes(1);
+    // Try again is a new connection with a new nonce, never a reload.
+    document.querySelector<HTMLButtonElement>("#reload-retry")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(helloOf(lastPort())!.nonce).not.toBe(helloOf(port)!.nonce);
+    welcome();
+    expect(reload().hidden).toBe(true);
+    expect(frameSrc()).toContain("embed=sidepanel");
+  });
+
+  it("says what to check when no worker takes the connection, retrying a bounded number of times", async () => {
+    disconnect.emit();
+    expect(reload().hidden).toBe(false);
+    expect(document.querySelector("#reload-title")!.textContent).toBe("mono-agent for Chrome isn't answering");
+    expect(document.querySelector("#reload-detail")!.textContent).toContain("If Chrome restarted after the console updated");
+    for (let attempt = 2; attempt <= 4; attempt += 1) {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(connect).toHaveBeenCalledTimes(attempt);
+      disconnect.emit();
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connect).toHaveBeenCalledTimes(4);
+    expect(frameSrc()).toBe("");
+  });
+
+  it("shows the guidance when the handshake takes too long, and still frames the console on a late welcome", async () => {
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(reload().hidden).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reload().hidden).toBe(false);
+    expect(frameSrc()).toBe("");
+    welcome();
+    expect(reload().hidden).toBe(true);
+    expect(frameSrc()).toContain("embed=sidepanel");
+  });
+
+  it("unloads the console when the worker refuses it later, and hears nothing from it afterwards", async () => {
+    welcome();
+    ready(); context(); pick(); result("attached");
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    messages.emit({ type: "worker.refused", nonce: helloOf(lastPort())!.nonce as string, reason: "worker_stale", build: null });
+    expect(frameSrc()).toBe("about:blank");
+    expect(reload().hidden).toBe(false);
+    ready(); context(); pick();
+    expect(postMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the console through a worker restart and serves again after the new handshake", async () => {
+    welcome();
+    const first = lastPort();
+    disconnect.emit();
+    await vi.advanceTimersByTimeAsync(501);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(reload().hidden).toBe(true);
+    expect(frameSrc()).toContain("embed=sidepanel");
+    // The old connection's welcome is not this one's.
+    welcome(first);
+    expect(lastPort().postMessage).toHaveBeenCalledTimes(1);
+    welcome();
+    expect(lastPort().postMessage).toHaveBeenLastCalledWith({ type: "panel.context", context: null });
+  });
+
+  it("tells the user to reopen the panel after the extension was reloaded under it", async () => {
+    welcome();
+    (chrome.runtime as { id?: string | undefined }).id = undefined;
+    disconnect.emit();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(document.querySelector("#reload-title")!.textContent).toBe("mono-agent for Chrome was reloaded");
+    expect(document.querySelector<HTMLButtonElement>("#reload-retry")!.hidden).toBe(true);
+    expect(frameSrc()).toBe("about:blank");
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a console kept while the worker is only slow", () => {
+  beforeAll(() => { handshake = false; });
+  afterAll(() => { handshake = true; });
+  const console_ = () => document.querySelector("#console")!;
+  const frameSrc = () => (console_() as unknown as { src?: string }).src ?? "";
+  const reload = () => document.querySelector<HTMLElement>("#reload")!;
+  const lastPort = () => connect.mock.results.at(-1)!.value as Port & { disconnect: ReturnType<typeof vi.fn> };
+  const workerMessages = (port: Port) => port.postMessage.mock.calls.map((call) => call[0] as { type: string });
+
+  it("keeps the framed console and its unsent message through a slow recovery, inert, and resumes the same document", async () => {
+    welcome();
+    ready(); context();
+    const framed = frameSrc();
+    expect(framed).toContain("embed=sidepanel");
+    disconnect.emit();
+    // Suspended at once: no clicks, keys or Send reach the console, and the document stays.
+    expect(console_().hasAttribute("inert")).toBe(true);
+    await vi.advanceTimersByTimeAsync(501);
+    const second = lastPort();
+    // The console keeps talking (its own state), but nothing reaches the worker before the welcome.
+    context("two");
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(reload().hidden).toBe(false);
+    expect(document.querySelector("#reload-detail")!.textContent).toContain("Your message stays in the console");
+    expect(frameSrc()).toBe(framed);
+    expect(workerMessages(second).map((message) => message.type)).toEqual(["panel.hello"]);
+    welcome(second);
+    expect(console_().hasAttribute("inert")).toBe(false);
+    expect(reload().hidden).toBe(true);
+    expect(frameSrc()).toBe(framed);
+    expect(second.postMessage).toHaveBeenLastCalledWith({ type: "panel.context", context: expect.objectContaining({ threadId: "two" }) });
+  });
+
+  it("keeps the console when no worker takes the reconnection, retrying a bounded number of times", async () => {
+    welcome();
+    const framed = frameSrc();
+    disconnect.emit();
+    await vi.advanceTimersByTimeAsync(501);
+    disconnect.emit();
+    expect(reload().hidden).toBe(false);
+    expect(document.querySelector("#reload-detail")!.textContent).toContain("Your message stays in the console");
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await vi.advanceTimersByTimeAsync(2_000);
+      disconnect.emit();
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connect).toHaveBeenCalledTimes(5);
+    expect(frameSrc()).toBe(framed);
+    expect(console_().hasAttribute("inert")).toBe(true);
+  });
+
+  it("frames a new console address only after the next welcome", async () => {
+    welcome();
+    const framed = frameSrc();
+    disconnect.emit();
+    await chrome.storage.local.set({ consoleUrl: "http://127.0.0.1:6060" });
+    await vi.advanceTimersByTimeAsync(501);
+    expect(frameSrc()).toBe(framed);
+    expect(console_().hasAttribute("inert")).toBe(true);
+    welcome();
+    expect(frameSrc()).toContain("http://127.0.0.1:6060/");
+    expect(console_().hasAttribute("inert")).toBe(false);
+  });
+
+  it("drops picks waiting for the console when it suspends, and never replays them", async () => {
+    welcome();
+    // The console has not said which conversation it shows yet: the pick waits for it.
+    ready();
+    pick();
+    expect(status()).toBe("Console loading…");
+    disconnect.emit();
+    expect(status()).toBe("Pick discarded");
+    await vi.advanceTimersByTimeAsync(501);
+    welcome();
+    ready(); context();
+    expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "mono-agent/pick" }), expect.anything());
+  });
+
+  it("still unloads the console when the worker turns out to be another build", async () => {
+    welcome();
+    disconnect.emit();
+    await vi.advanceTimersByTimeAsync(501);
+    messages.emit({ type: "worker.refused", nonce: helloOf(lastPort())!.nonce as string, reason: "panel_mismatch", build: null });
+    expect(frameSrc()).toBe("about:blank");
+    expect(reload().hidden).toBe(false);
+    expect(document.querySelector("#reload-detail")!.textContent).not.toContain("Your message stays");
+  });
+});
+
+describe("a panel page outside its own folder", () => {
+  beforeAll(() => { handshake = false; panelHref = `${EXTENSION_ROOT}b/${"0123456789abcdef".repeat(4)}/sidepanel.html`; });
+  afterAll(() => { handshake = true; panelHref = `${EXTENSION_ROOT}sidepanel.html`; });
+
+  it("never connects or frames the console", () => {
+    expect(connect).not.toHaveBeenCalled();
+    expect(document.querySelector<HTMLElement>("#reload")!.hidden).toBe(false);
+    expect(document.querySelector("#reload-detail")!.textContent).toContain("own folder");
+    expect((document.querySelector("#console") as unknown as { src?: string }).src ?? "").toBe("");
   });
 });

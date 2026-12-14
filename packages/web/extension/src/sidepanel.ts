@@ -9,13 +9,25 @@
  * panel delivers each to that conversation only and says what the console
  * confirmed. Consoles without pick targeting must be updated before they
  * can receive picks.
+ *
+ * Nothing happens before the handshake: the panel checks that it was opened
+ * from its own build's exact URL, says hello with its build and a fresh
+ * nonce, and frames the console only after the worker's `worker.welcome`
+ * echoes both. A refusal, a worker that predates the handshake, or a reloaded
+ * extension unloads a framed console and shows how to reload. A worker that
+ * is only slow or gone for now (a restart, no answer in time) suspends it
+ * instead: the console and the message being written stay, but the console is
+ * inert (no clicks, keys or Send), nothing reaches the worker, picks waiting
+ * for it are dropped (never replayed), and a new address waits for the next
+ * handshake. A welcome on a new connection resumes it.
  */
 import { DESIGN_NOTES_FEATURE } from "../../src/browser-design-notes.js";
+import { assetBase } from "./generation.js";
 import { NotesPanel } from "./notes-panel.js";
 import { tabRowView, type TabRowState } from "./panel-model.js";
 import {
-  CONSOLE_READY_TIMEOUT_MS, DEFAULT_CONSOLE_URL, normalizeConsoleUrl, SIDE_PANEL_PORT, STORAGE_CONSOLE_URL,
-  type ConnectionState, type PanelContext, type PanelPick, type PanelTarget, type PanelToWorker, type WorkerToPanel,
+  CONSOLE_READY_TIMEOUT_MS, DEFAULT_CONSOLE_URL, EXTENSION_BUILD, HANDSHAKE_TIMEOUT_MS, normalizeConsoleUrl, SIDE_PANEL_PORT, STORAGE_CONSOLE_URL,
+  type ConnectionState, type PanelContext, type PanelPick, type PanelRefusal, type PanelTarget, type PanelToWorker, type WorkerToPanel,
 } from "./shared.js";
 
 /** The console's limits for a pick (extension-bridge.ts `PICK_LIMITS`). */
@@ -30,6 +42,25 @@ const WAIT_TIMEOUT_MS = 10 * 60_000 + ACK_TIMEOUT_MS;
 /** How long a confirmation stays in the bar; the composer's chips are the lasting confirmation. */
 const PICK_STATUS_MS = 2_000;
 const RESULT_MS = 5_000;
+/** Reconnects after a connection no worker took, before the panel waits for "Try again". */
+const MAX_AUTO_RETRIES = 3;
+const AUTO_RETRY_MS = 2_000;
+
+/** What the panel says instead of the console when it cannot be served. */
+type Guidance = "mismatch" | "location" | "absent" | "orphan";
+const RELOAD_STEPS = "Open chrome://extensions, press ↻ (Reload) on the mono-agent for Chrome card, then open this panel again.";
+const GUIDANCE: Readonly<Record<Guidance, { readonly title: string; readonly detail: string; readonly status: string }>> = {
+  mismatch: { title: "Reload mono-agent for Chrome", detail: `Its files changed since Chrome loaded it. ${RELOAD_STEPS}`, status: "Reload needed" },
+  location: { title: "Reload mono-agent for Chrome", detail: `This panel did not open from the extension's own folder. ${RELOAD_STEPS}`, status: "Reload needed" },
+  absent: {
+    title: "mono-agent for Chrome isn't answering",
+    detail: `If Chrome restarted after the console updated, it needs a reload. ${RELOAD_STEPS}`,
+    status: "Not answering",
+  },
+  orphan: { title: "mono-agent for Chrome was reloaded", detail: "Close this panel and open it again.", status: "Reloaded" },
+};
+/** Added while a suspended console is kept. */
+const KEPT = "Your message stays in the console, which works again once mono-agent for Chrome answers.";
 
 const frame = document.querySelector<HTMLIFrameElement>("#console")!;
 const fallback = document.querySelector<HTMLElement>("#fallback")!;
@@ -41,6 +72,10 @@ const tabRow = document.querySelector<HTMLElement>("#tab-row")!;
 const tabText = document.querySelector<HTMLElement>("#tab-text")!;
 const tabSwatch = document.querySelector<HTMLElement>("#tab-swatch")!;
 const tabAction = document.querySelector<HTMLButtonElement>("#tab-action")!;
+const reloadSection = document.querySelector<HTMLElement>("#reload")!;
+const reloadTitle = document.querySelector<HTMLElement>("#reload-title")!;
+const reloadDetail = document.querySelector<HTMLElement>("#reload-detail")!;
+const reloadRetry = document.querySelector<HTMLButtonElement>("#reload-retry")!;
 
 const notes = new NotesPanel(document.querySelector<HTMLButtonElement>("#design-notes")!, document.querySelector("#notes-panel")!, post, message => {
   if (message.peer !== notesPeer || !ready || !challenge) return;
@@ -56,6 +91,23 @@ let consoleFeatures = new Set<string>();
 let context: PanelContext | null = null;
 let readyTimer: ReturnType<typeof setTimeout> | undefined;
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * The handshake with the worker: `pending` until a `worker.welcome` for this
+ * connection's nonce (`ready`); `refused`, `absent` and `orphan` show
+ * {@link GUIDANCE}. The console is framed only while `loaded`, which only a
+ * `ready` handshake starts.
+ */
+let peer: "pending" | "ready" | "refused" | "absent" | "orphan" = "pending";
+let loaded = false;
+let consoleKnown = false;
+/** The console address changed while the panel could not reframe it: the next welcome frames the new one. */
+let consoleMoved = false;
+let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+let autoRetries = 0;
+const extensionRoot = (() => { try { return chrome.runtime.getURL(""); } catch { return ""; } })();
+/** This page's own generation, from its own URL and compiled build only. */
+const ownBase = assetBase((globalThis as { location?: { href?: string } }).location?.href ?? "", extensionRoot, EXTENSION_BUILD, "sidepanel.html");
 
 const row: { -readonly [K in keyof TabRowState]: TabRowState[K] } = {
   connection: null, consoleReady: false, context: null, target: null, pending: null, result: null, superseded: false,
@@ -131,6 +183,11 @@ function renderRow(): void {
 }
 
 function load(): void {
+  if (peer !== "ready") return;
+  loaded = true;
+  consoleMoved = false;
+  frame.hidden = false;
+  frame.removeAttribute("inert");
   notesPeer = challenge = undefined;
   notes.invalidate();
   ready = false;
@@ -196,6 +253,10 @@ function message(pick: PanelPick): { readonly body: Record<string, unknown>; rea
 }
 
 function deliver(pick: PanelPick): void {
+  if (peer !== "ready") {
+    showStatus("Not added: mono-agent for Chrome isn't answering", "error", "Pick again once it answers.");
+    return;
+  }
   statusPick = pick.id;
   if (!ready || context === null) {
     queued.push({ pick, at: Date.now() });
@@ -336,7 +397,8 @@ frame.addEventListener("load", () => {
 window.addEventListener("pagehide", () => notes.invalidate());
 
 window.addEventListener("message", (event: MessageEvent) => {
-  if (row.superseded || event.source !== frame.contentWindow || event.origin !== consoleOrigin()) return;
+  // Only a console this panel framed after its handshake is heard.
+  if (row.superseded || !loaded || event.source !== frame.contentWindow || event.origin !== consoleOrigin()) return;
   const data = event.data as unknown;
   if (!isRecord(data) || data.version !== 1) return;
   if (data.type === "mono-agent/design-notes-result") return notes.result(data);
@@ -415,7 +477,7 @@ function clearResult(): void {
 let port: chrome.runtime.Port | undefined;
 
 function post(message: PanelToWorker): void {
-  if (row.superseded) return;
+  if (row.superseded || peer !== "ready") return;
   try { port?.postMessage(message); } catch { /* reconnecting */ }
 }
 
@@ -423,13 +485,149 @@ async function windowOfPanel(): Promise<number | undefined> {
   return (await chrome.windows.getCurrent().catch(() => undefined))?.id;
 }
 
+function alive(): boolean {
+  try { return chrome.runtime?.id !== undefined; } catch { return false; }
+}
+
+/** Frame the console once the handshake passed and its address is known. */
+function maybeLoad(): void {
+  if (peer === "ready" && consoleKnown && !loaded) load();
+}
+
+/** Stop framing the console: whatever it holds was trusted under a handshake that no longer stands. */
+function unloadConsole(): void {
+  clearTimeout(readyTimer);
+  if (loaded) frame.src = "about:blank";
+  loaded = false;
+  consoleMoved = false;
+  frame.removeAttribute("inert");
+  ready = false;
+  frame.hidden = true;
+  fallback.hidden = true;
+  notesPeer = challenge = undefined;
+  notes.invalidate();
+  context = null;
+  clearTimeout(queueTimer);
+  queued.length = 0;
+  for (const delivery of inFlight.values()) clearTimeout(delivery.timer);
+  inFlight.clear();
+  clearStatus();
+}
+
+/**
+ * Keep a framed console, and the message the user is writing in it, while the
+ * worker is not answering for now, but let nobody act through it: it is inert
+ * (the iframe has its own Send), nothing reaches the worker, and picks waiting
+ * for it are dropped with a notice, never replayed later.
+ */
+function suspendConsole(): void {
+  if (!loaded) return;
+  frame.setAttribute("inert", "");
+  if (document.activeElement === frame) frame.blur();
+  if (queued.length > 0) {
+    clearTimeout(queueTimer);
+    queued.length = 0;
+    showStatus("Pick discarded", "error", "mono-agent for Chrome stopped answering before the console took it. Pick again once it answers.");
+  }
+}
+
+/**
+ * Show how to recover instead of the console. Never reloads anything itself.
+ * A console is kept (suspended) only while the worker is merely not answering;
+ * anything definite unloads it.
+ */
+function showGuidance(kind: Guidance): void {
+  const text = GUIDANCE[kind];
+  const keep = kind === "absent" && loaded;
+  if (keep) suspendConsole();
+  else unloadConsole();
+  reloadTitle.textContent = text.title;
+  reloadDetail.textContent = keep ? `${text.detail} ${KEPT}` : text.detail;
+  reloadRetry.hidden = kind === "orphan";
+  reloadSection.hidden = false;
+  connectionElement.dataset.status = "disconnected";
+  connectionElement.querySelector("span")!.textContent = text.status;
+  connectionElement.title = text.detail;
+  row.connection = null;
+  row.blocked = text.title;
+  pendingRequest = undefined;
+  row.target = null;
+  pickButton.disabled = true;
+  pickButton.setAttribute("aria-pressed", "false");
+  renderRow();
+}
+
+/** The worker will not (or no longer) serve this panel: stop talking to it. */
+function refuse(kind: Guidance): void {
+  peer = kind === "orphan" ? "orphan" : kind === "absent" ? "absent" : "refused";
+  clearTimeout(handshakeTimer);
+  const old = port;
+  port = undefined;
+  try { old?.disconnect(); } catch { /* already gone */ }
+  showGuidance(kind);
+}
+
+function refusal(reason: PanelRefusal): Guidance {
+  return reason === "panel_location" ? "location" : "mismatch";
+}
+
+function welcomed(): void {
+  peer = "ready";
+  autoRetries = 0;
+  clearTimeout(handshakeTimer);
+  reloadSection.hidden = true;
+  delete row.blocked;
+  if (!row.superseded) pickButton.disabled = false;
+  post({ type: "panel.context", context });
+  if (loaded && consoleMoved) load();
+  else if (loaded) frame.removeAttribute("inert");
+  maybeLoad();
+  if (loaded) frame.hidden = false;
+  renderRow();
+}
+
 function connect(): void {
-  if (row.superseded) return;
-  const next = chrome.runtime.connect({ name: SIDE_PANEL_PORT });
+  if (row.superseded || peer === "orphan") return;
+  if (ownBase === undefined) {
+    refuse("location");
+    return;
+  }
+  let next: chrome.runtime.Port;
+  try {
+    next = chrome.runtime.connect({ name: SIDE_PANEL_PORT });
+  } catch {
+    // The extension was reloaded or removed under this page.
+    refuse("orphan");
+    return;
+  }
   port = next;
+  peer = "pending";
+  const nonce = crypto.randomUUID();
+  clearTimeout(handshakeTimer);
+  // Bounded: say what to do, and keep listening for a late welcome.
+  handshakeTimer = setTimeout(() => { if (port === next && peer === "pending") showGuidance("absent"); }, HANDSHAKE_TIMEOUT_MS);
   next.onMessage.addListener((message: WorkerToPanel) => {
     if (port !== next || row.superseded) return;
+    if (peer !== "ready") {
+      if (message.type === "worker.welcome") {
+        if (message.nonce === nonce && message.build === EXTENSION_BUILD) welcomed();
+        else if (message.nonce === nonce) refuse("mismatch");
+        return;
+      }
+      if (message.type === "worker.refused") {
+        if (message.nonce === nonce || message.nonce === null) refuse(refusal(message.reason));
+        return;
+      }
+      // A worker that talks before the handshake predates it: another build.
+      refuse("mismatch");
+      return;
+    }
     switch (message.type) {
+      case "worker.refused":
+        refuse(refusal(message.reason));
+        return;
+      case "worker.welcome":
+        return;
       case "worker.notes":
         notes.receive(message);
         return;
@@ -498,19 +696,45 @@ function connect(): void {
   next.onDisconnect.addListener(() => {
     if (port !== next || row.superseded) return;
     port = undefined;
+    if (!alive()) {
+      refuse("orphan");
+      return;
+    }
     notes.invalidate();
     pickButton.setAttribute("aria-pressed", "false");
     pendingRequest = undefined;
     row.target = null;
     renderRow();
-    setTimeout(connect, 500);
+    if (peer === "ready") {
+      // The worker restarted: a new handshake; the console stays, suspended, meanwhile.
+      peer = "pending";
+      suspendConsole();
+      setTimeout(connect, 500);
+      return;
+    }
+    // No worker took this connection: none runs, or it stopped during the handshake.
+    peer = "absent";
+    clearTimeout(handshakeTimer);
+    showGuidance("absent");
+    if (autoRetries < MAX_AUTO_RETRIES) {
+      autoRetries += 1;
+      setTimeout(connect, AUTO_RETRY_MS);
+    }
   });
   void windowOfPanel().then((windowId) => {
     if (port !== next || row.superseded || windowId === undefined) return;
-    post({ type: "panel.hello", windowId });
-    post({ type: "panel.context", context });
+    try { next.postMessage({ type: "panel.hello", windowId, build: EXTENSION_BUILD, nonce } satisfies PanelToWorker); } catch { /* reconnecting */ }
   });
 }
+
+reloadRetry.addEventListener("click", () => {
+  if (row.superseded || peer === "orphan" || peer === "ready") return;
+  autoRetries = 0;
+  const old = port;
+  port = undefined;
+  try { old?.disconnect(); } catch { /* already gone */ }
+  connect();
+});
 
 pickButton.addEventListener("click", () => {
   earlier.hidden = true;
@@ -541,7 +765,7 @@ tabAction.addEventListener("click", () => {
 });
 
 document.querySelector("#open-console")!.addEventListener("click", () => void chrome.tabs.create({ url: consoleUrl }));
-document.querySelector("#retry")!.addEventListener("click", load);
+document.querySelector("#retry")!.addEventListener("click", () => { if (peer === "ready") load(); });
 document.querySelector("#open-options")!.addEventListener("click", () => void chrome.runtime.openOptionsPage());
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -556,12 +780,17 @@ chrome.storage.onChanged.addListener((changes, area) => {
     clearStatus();
   }
   consoleUrl = next;
-  load();
+  consoleKnown = true;
+  // Never a new frame before a handshake: a suspended console is replaced after the next welcome.
+  if (peer !== "ready") consoleMoved = loaded;
+  else if (loaded) load();
+  else maybeLoad();
 });
 
 connect();
 renderRow();
 void chrome.storage.local.get(STORAGE_CONSOLE_URL).then((stored) => {
   consoleUrl = normalizeConsoleUrl(stored[STORAGE_CONSOLE_URL]) ?? DEFAULT_CONSOLE_URL;
-  load();
+  consoleKnown = true;
+  maybeLoad();
 });

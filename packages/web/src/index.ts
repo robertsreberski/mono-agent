@@ -8,6 +8,7 @@ export {
   startWebServer,
 } from "./server.js";
 export type { StartWebServerOptions, WebServerHandle } from "./server.js";
+export type { WebStableExtensionConsole, WebStableExtensionHost, WebStableExtensionPreparation } from "./browser-extension-stable-folder.js";
 
 export {
   defaultWebStateDir,
@@ -136,6 +137,9 @@ export type {
   WebBrowserHandoff,
   WebBrowserHandoffResolution,
   WebBrowserExtensionPackage,
+  WebBrowserExtensionLayout,
+  WebBrowserExtensionStableFolder,
+  WebBrowserExtensionStableFolderReason,
   WebBrowserPlatform,
   WebBrowserTab,
   WebBrowserThreadDetail,

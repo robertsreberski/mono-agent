@@ -39,7 +39,7 @@ Extension to relay:
 
 | Frame | Meaning |
 | --- | --- |
-| `{ type: "hello", protocol: 1, extension: { version, platform?, features? } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. `platform` is `chrome.runtime.getPlatformInfo().os` when it is `mac`, `win`, `linux` or `cros` (the console shows "Chrome on Mac"); `features` lists optional abilities (`focus`, `probe`, `share`). Unknown platforms and features are ignored. A hello refused for its protocol is remembered for the status (`refused`) until a compatible extension connects. |
+| `{ type: "hello", protocol: 1, extension: { version, platform?, features?, build?, layout? } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. `platform` is `chrome.runtime.getPlatformInfo().os` when it is `mac`, `win`, `linux` or `cros` (the console shows "Chrome on Mac"); `features` lists optional abilities (`focus`, `probe`, `share`). `build` is the fingerprint compiled into the running worker (64 lowercase hex, see below); it describes the running code, unlike `version`, which Chrome reads from the folder's manifest, and it is metadata, never a grant. `layout` (only beside `build`) says where the worker's own script sits in its folder, from its compiled script URL: `flat` (`background.js` at the top: a build folder or the download) or `versioned` (`b/<build>/`, the stable folder's layout); never a path, and a hint for Settings' advice, not evidence of which folder Chrome loaded. Unknown platforms, features and layouts, a malformed `build`, and a `layout` without one, are ignored. A hello refused for its protocol is remembered for the status (`refused`) until a compatible extension connects. |
 | `{ type: "ping" }` | Keep-alive; answered with `pong`. |
 | `{ type: "session.opened", session }` | Answer to `session.open`: the session accepts CDP. |
 | `{ type: "session.error", session, error: { message } }` | The session cannot be hosted. Waiting agent commands fail with the message. |
@@ -316,6 +316,146 @@ relies on:
 The console serves the build at `GET /api/v1/browser/extension-package`
 (description) and `GET /api/v1/browser/extension-package/download` (zip).
 
+**Stable folder (managed macOS console).** The managed macOS console keeps
+`~/.mono-agent/extensions/chrome/` in step with its build, so the extension is
+loaded from there once and each update takes a ↻ on its card. The app supplies
+a narrow host adapter (`stableExtension` in `startWebServer`'s options); no
+other console has one, and nothing accepts a path or destination. Once per
+start, after the console listens and its ingress is up and outside any
+request, the console asks the adapter for its publication authority and the
+build bytes it verified against the managed runtime, giving it the console's
+own liveness (its state lease held, listening, not stopping) and a signal
+that fires the moment it starts stopping. A console that a lifecycle command
+(install, restart, update) launched is not accepted until that command ends:
+the command may still find it unhealthy and restore the previous console. So
+the managed host first waits while the console's lifecycle lock is held,
+only looking (it never takes, reclaims or writes that lock), for at most five
+minutes and not at all once the console stops; then it proves everything
+afresh (launchd's console is this process, running what the service record
+publishes, from a verified runtime) and hands over only if no lifecycle lock
+was taken or released meanwhile. Each later answer also requires that no
+lifecycle command is in progress. A start outside any command (launchd's own
+respawn) does not wait. The private
+publisher then copies the build into `b/<fingerprint>/` and points the
+folder's `manifest.json` at it, asking that authority, bracketed by the
+console's liveness, before every change, and the console's liveness once more,
+synchronously, right before each change is handed to the system. Startup
+never waits for it. Once stopping begins nothing more is handed over; a change
+already handed over completes (it cannot be called back), and stopping waits
+for that before the lease is released. The description's `stableFolder`
+reports one status for this start, kept apart from `build` (what the console
+offers) and the connected extension's build (the status): `unsupported` (no
+adapter: install from `directory` or the zip, unchanged), `pending`,
+`verified` (read back after the last check, while the console still lived,
+the folder names exactly `build`), `refused` (a fixed `reason`; this start
+did not replace `manifest.json`, though files it staged for a later start may
+remain) or `uncertain` (the rename of `manifest.json` was handed over; the
+next start reads it back). Only `verified` names a build, and only a viewer
+on this computer gets its `path`. Nothing says what Chrome runs. Refusals and
+uncertainty are also logged without paths.
+
+**Build fingerprint.** Each build folder carries `build.json`
+(`{ schema: 1, algorithm, build, stamps }`) and its fingerprint is compiled
+into the worker, the content script, the side panel and the options page. The
+fingerprint is SHA-256 over every file (name, length and SHA-256 of its
+bytes, sorted by name) with the fingerprint replaced by a fixed placeholder at
+exactly the sites `stamps` declares; any other byte change, site or leftover
+placeholder fails verification. Same-version builds with different scripts or
+assets get different fingerprints. The console reports a build it verified
+itself (`build` in the description, `null` otherwise) and the one a worker
+announced (`extension.build` in the status); neither authorizes anything.
+
+**Stale and mixed builds.** Chrome keeps the service worker it registered at
+the last ↻ or install, even across a restart, while it reads pages and
+injected files from the folder as it is now. So the extension never mixes
+builds silently (`extension/src/generation.ts`):
+
+- **Own directory.** The worker takes its directory only from its own script
+  URL and compiled fingerprint: the flat layout (`background.js`) or
+  `b/<fingerprint>/background.js`, nothing else. It injects that directory's
+  `content.js` and binds only that directory's `sidepanel.html`.
+- **Own build still on disk.** The worker re-reads its directory's
+  `build.json` (`no-store`, at most every 5 s, never longer than 2 s). While
+  it is missing, names another build or cannot be read, the worker drives,
+  opens, shares, picks and marks nothing, and tells the agent to have the
+  user press ↻. When it is missing or names another build, the worker also
+  detaches its debuggers and refuses its panels. Restraint still works: the
+  user's input and take-overs, a cancelled pick, ending a mark and dragging a
+  tab out of its group.
+- **Panel handshake.** The side panel checks its own URL, then sends
+  `panel.hello` with its fingerprint and a fresh nonce. It frames the console
+  only after `worker.welcome` echoes both, and the worker sends a panel
+  nothing before its welcome.
+  - **Definite refusal:** `worker.refused`, a worker that speaks first (older
+    than the handshake), or a reloaded extension. The panel shows how to
+    press ↻, stops talking to the worker and unloads a console it framed.
+  - **Not answering for now:** a worker restart, no worker, or no answer
+    within 8 s. The panel keeps a framed console, with the message being
+    written, but makes it inert (no clicks, keys or its own Send), passes
+    nothing on to the worker, drops picks waiting for the console (never
+    replaying them) and frames a new console address only after the next
+    welcome. A welcome on a new connection resumes it. The guidance is
+    conditional here: a ↻ is needed if Chrome restarted after the console
+    updated.
+- **Content scripts.** Every message names its sender's build. A content
+  script stops for good on a worker of another build. It removes its own
+  element and listeners and only answers `worker.ping` as stopped. With a
+  worker older than build reporting, the overlay and input reports stay but
+  picking and notes do not. A content script whose extension was reloaded or
+  removed removes everything of its own at its next event, or within 2 s
+  while its overlay shows. It never removes page nodes it did not create. A
+  page's notes channel must name the worker's build.
+- **Each command is fixed to what it was sent for.** When an agent command
+  for a tab arrives, the worker notes the relay connection it came over, the
+  page the tab shows (its navigation epoch) and the user's latest take-over
+  of the tab. The command runs only while all three still hold. Nothing is
+  carried over to another page, past a take-over or to another connection:
+  the agent sends a new command for what it sees now.
+- **Page protection per command.** Setup and reads need no protection from
+  the page: domain enables, lifecycle and auto-attach, the emulation and
+  network setup agents send to every tab, an empty-source world script, and
+  reads of the frame tree, layout, DOM, accessibility tree and pixels.
+  Everything else does, including input, page script, DOM changes, dialogs and
+  navigating a web page: the worker asks the content script in the tab's
+  current main document (`worker.ping`, frame 0) right before each such
+  command.
+  - It runs only on a live answer from this build, for the page the command
+    was sent for. If the tab loads another page first, the command is
+    refused, even when the new page answers.
+  - Silence is never remembered. The worker retries while that page loads
+    and refuses after 10 s.
+  - A new blank tab (`about:blank`, nothing on the way) may be navigated
+    without protection, but nothing else runs there. Nothing else without an
+    http(s) address is navigated or driven at all (a `data:`, `file:` or
+    error page may hold the user's content), and a navigation is never
+    carried over to a page that replaced the blank one, blank or not.
+  - A dialog blocks its page's script, so the worker never answers a dialog;
+    the user does.
+  - A page of another build is not driven at all, not even setup.
+- **Checked again after every wait.** After every wait, and right before
+  Chrome runs the command:
+  - the tab is still the conversation's, not revoked or granted again;
+  - the relay connection the command came over is still the current one;
+  - for a command that acts on the page, the user has not taken the tab over
+    since it arrived, even if they handed it back since;
+  - the worker's own build is still on disk;
+  - the page is still the one the command was sent for;
+  - for anything but setup and reads, the user is not driving it. Page
+    script counts: it cannot be told apart from an edit, so it waits like
+    input until the user hands the tab back.
+
+  A debugger that attached for a connection that ended meanwhile is detached
+  at once, and nothing is replayed into it. An answer is sent only over the
+  connection that asked for it: a console that reconnects never hears what
+  the earlier connection asked for.
+
+  Agent input reserves the tab against design-note marks from the moment it
+  is accepted, but the window in which the page's trusted input counts as
+  the agent's opens only at dispatch. The user's own input while a command
+  waits is a take-over.
+
+None of this reloads the extension or asks for a permission.
+
 ## The owner's console view of one group
 
 Three routes on the public console port, each a POST with the exact Origin
@@ -354,7 +494,7 @@ existing, unarchived, ordinary web conversation (404 otherwise). Answers carry
 ```json
 {
   "connected": true,
-  "extension": { "version": "0.1.0", "protocol": 1, "connectedAt": "2030-01-02T12:00:00.000Z", "platform": "mac", "features": ["focus", "probe"] },
+  "extension": { "version": "0.1.0", "protocol": 1, "connectedAt": "2030-01-02T12:00:00.000Z", "platform": "mac", "features": ["focus", "probe"], "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "layout": "versioned" },
   "groups": [{ "threadId": "thread-example", "tabCount": 2, "sharedTabCount": 1, "agentConnected": true, "driver": "agent" }],
   "handoffs": [{ "handoffId": "handoff-example", "threadId": "thread-example", "reason": "Sign in to the example site, then press Done.", "expiresAt": "2030-01-02T12:10:00.000Z" }]
 }

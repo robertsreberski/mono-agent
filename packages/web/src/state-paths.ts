@@ -31,6 +31,12 @@ export interface WebStatePaths {
 
 export interface WebStateLease {
   release(): Promise<void>;
+  /**
+   * Whether this process still holds the lease: not released, and its
+   * exclusive transaction is still open on an open connection. A live
+   * reading of the lock itself, never a cached answer.
+   */
+  held(): boolean;
 }
 
 export function defaultWebStateDir(): string {
@@ -107,6 +113,9 @@ export async function acquireWebStateLease(paths: WebStatePaths): Promise<WebSta
       } finally {
         database.close();
       }
+    },
+    held() {
+      return !released && database.isOpen && database.isTransaction;
     },
   };
 }

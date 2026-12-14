@@ -31,51 +31,102 @@ does four things:
 
 ## Install
 
-The console ships the extension that matches its own version, in a folder on
+The console ships the extension that matches its own build, in a folder on
 the console's computer. **Settings → Console → Chrome extension** walks you
 through connecting it; open it in Chrome on that computer. There is nothing to
 download or unzip.
 
+The managed console on a Mac (`mono-agent web start`) keeps a **stable
+folder**, `~/.mono-agent/extensions/chrome`, that holds its current build.
+Load that folder once; after each console update, press ↻ on the extension's
+card. Other consoles (on Linux, `web run`, or from source) offer their own
+build folder instead, as before.
+
 1. **Open Chrome's extensions page.** Copy `chrome://extensions` from Settings
    and paste it into Chrome's address bar (web pages cannot open it for you).
 2. **Turn on Developer mode**, at the top right of that page.
-3. **Load unpacked** and choose the folder Settings shows. Copy its path: in
-   the macOS folder dialog press <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>G</kbd>, paste
-   and press Return; on Windows paste it into the dialog's address bar; on Linux
-   press <kbd>Ctrl</kbd> <kbd>L</kbd> and paste. Then pin **mono-agent for
-   Chrome**; its icon opens the console in the side panel.
+3. **Load unpacked** and choose the folder Settings shows: the stable folder
+   when the console keeps one. Copy its path: in the macOS folder dialog press
+   <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>G</kbd>, paste and press Return; on Windows
+   paste it into the dialog's address bar; on Linux press <kbd>Ctrl</kbd>
+   <kbd>L</kbd> and paste. Then pin **mono-agent for Chrome**; its icon opens
+   the console in the side panel. While the console is still preparing its
+   stable folder (just after it starts or updates), Settings says so and shows
+   it as soon as it is ready.
 4. **The console's address.** The extension looks for the console at
    `http://localhost:5050`. When your console runs on another port, Settings
    shows the exact address to enter in the extension's options (**Details →
    Extension options** on its card, or right-click the icon → **Options**).
 5. **Wait for Chrome.** Settings follows the console's own record of the
    connection and turns to **Connected** with the extension's version, its
-   protocol, Chrome's platform and the time it connected. **Test connection**
-   asks the extension for the permissions Chrome granted it and its site
-   access, and shows how long it took to answer; it opens no tab and drives
-   nothing.
+   protocol, Chrome's platform, the time it connected and the build it runs.
+   **Test connection** asks the extension for the permissions Chrome granted
+   it and its site access, and shows how long it took to answer; it opens no
+   tab and drives nothing.
 
-Settings also says when the connected extension is older than the console's
-copy, or an earlier build of the same version that lacks **Show tab** or the
-connection test (press ↻ on its card; if that does not help, Chrome loads it
-from another folder, so remove it and load the folder Settings shows), when an
-extension of another protocol was refused, and when two Chrome
-profiles (or two copies) keep replacing each other's connection, with what to
-do. **What it can do in Chrome** lists every permission in the extension's
-manifest and what it is used for.
+Settings compares the build Chrome runs with the console's own build by their
+fingerprints, so it can tell builds apart even when their version numbers are
+the same. **Up to date with this console** means Chrome runs exactly the
+console's build. **Connected · reload required** means it runs another build
+(another fingerprint, another version or a missing ability), with what to do
+under **Needs attention**. Settings describes what differs, never which build
+is older: the console may have been rolled back. An extension that doesn't
+report its build is not assumed to be another one: Settings says it can't
+confirm the build and offers the move to the stable folder as an option, after
+which it can. Settings reads the console's build again whenever Chrome
+reconnects and claims nothing until it has; if that read fails, it says so with
+**Try again**. Settings also says when an extension of another protocol was
+refused, and when two Chrome profiles (or two copies) keep replacing each
+other's connection, with what to do. **What it can do in Chrome** lists every
+permission in the extension's manifest and what it is used for.
 
 Opened on a phone, another device, or through an address other than
 `localhost` (such as a Tailscale name), the page shows whether Chrome is
-connected and says to open `http://localhost:5050` (or the console's own port)
-in Chrome on the console's computer for set-up; it never shows a folder there.
+connected, whether it runs the console's build and what to do on the console's
+computer, and says to open `http://localhost:5050` (or the console's own port)
+in Chrome on that computer for set-up; it never shows a folder there.
 A console that listens only on another address cannot be reached by the
 extension; it needs the console listening on `127.0.0.1` on its computer.
 
-To update after the console updates, press ↻ on the extension's card in
-`chrome://extensions`. If Chrome says the folder is missing (an update moved
-it), remove the extension and load the folder Settings shows again. If the side
-panel then says **Open the console in a tab to finish updating**, do that once:
-the console tab picks up the new version, and the side panel works again.
+### Updates
+
+After the console updates (and, on a Mac, has its stable folder ready),
+Settings says **Connected · reload required**.
+First send or copy anything you haven't sent in the side panel (a message, its
+attachments, design notes): reloading the extension closes the panel, and that
+may be lost. Then press ↻ on the extension's card in `chrome://extensions`.
+Settings never reloads the extension for you; once it reconnects, Settings
+confirms it runs the console's build. Don't rely on restarting Chrome instead:
+Chrome may keep running the build it loaded at the last ↻. If the side panel
+then says **Open the console in a tab to finish updating**, do that once: the
+console tab picks up the new version, and the side panel works again.
+
+**Moving to the stable folder, once.** When the extension runs from a folder
+laid out like a build folder or the download (the folder Settings showed
+before the stable folder existed, for example), or doesn't say how its folder
+is laid out, ↻ reloads that folder, which may not hold the console's build.
+Settings then shows the move. Send or copy anything unsent in the side panel,
+then in `chrome://extensions` choose **Load unpacked** and select the stable
+folder. It is the same extension, so its card should then show the stable
+folder; if it still shows the old one, remove it and load the stable folder
+again. If you removed it, enter the console's address in its options again,
+and reload pages it was working in. Settings confirms the build once the
+extension reconnects; from then on, ↻ is enough.
+
+**When Settings can't confirm the stable folder.** While the console is
+preparing the stable folder, or when it couldn't confirm it updated the folder
+(for example because an update or restart was in progress, or the folder
+wasn't as the console left it), the folder may not hold the console's build,
+so ↻ may load another one. Settings says **Connected · another build**, says
+why and does not suggest ↻. If the console is still preparing the folder after
+five minutes, Settings stops checking and offers **Check again**. The console
+tries again the next time it starts (`mono-agent web restart`). It never
+overwrites or deletes anything in the folder that it didn't write. To start
+the folder afresh, rename `~/.mono-agent/extensions` (for example to
+`extensions-old`), run `mono-agent web restart`, then press ↻ when Settings
+asks. Until the folder is ready you can load the console's own build folder,
+which Settings shows instead (send or copy anything unsent in the side panel
+first), and move back once.
 
 ## Check the selected agent
 
@@ -411,13 +462,20 @@ files become eligible for cleanup after 24 hours; this isn't immediate erasure.
 | Symptom | What to do |
 | --- | --- |
 | Settings stays on **Waiting for Chrome…** | Check that Chrome runs on the console's computer, Developer mode is on and the extension is turned on. Its options must name the address Settings shows; press **Reconnect** there. |
-| Settings says an extension of another protocol was refused | Remove that extension and load the folder Settings shows. |
-| Settings says **Connected · update** | Press ↻ on the extension's card. If Chrome says the folder is missing, remove it and load the folder again. |
-| Settings says **Connected · reload needed** | The extension is an earlier build without Show tab or the test. Press ↻ on its card; if Settings still says so, remove it and load the folder Settings shows. |
-| **Test connection** says Chrome couldn't report permissions or site access | Run it again; if it stays, press ↻ on the extension's card. |
+| Settings says an extension of another protocol was refused | Send or copy anything unsent in its side panel, then remove that extension and load the folder Settings shows. |
+| Settings says **Connected · reload required** | Chrome runs another build than the console's, even if the version is the same. Send or copy anything unsent in the side panel, then follow **Needs attention**: press ↻ on the extension's card, or, for a copy not laid out like the stable folder, load the stable folder once. If Settings still shows another build after ↻, load the folder Settings shows. |
+| Settings says **Connected · another build** | Settings can't confirm that the console's stable folder holds its build yet (it is being prepared, or the console couldn't confirm an update), so it doesn't suggest ↻. It says why and shows the console's own build folder to load meanwhile; the console tries again the next time it starts. |
+| Settings can't confirm which build Chrome runs | The extension doesn't report its build. Optionally load the stable folder once, as Settings shows; Settings then confirms the build. |
+| Settings couldn't read the console's extension build | Press **Try again**. Until it reads the build, Settings claims nothing about the build Chrome runs and doesn't show set-up. |
+| Chrome says the folder is missing after an update | Chrome can't find the folder it loaded the extension from. Load unpacked the folder Settings shows (the stable folder, where the console keeps one); after that, ↻ is enough. |
+| **Test connection** says Chrome couldn't report permissions or site access | Run it again; if it stays, reload the extension the way the test says (it first asks you to send or copy anything unsent in the side panel). |
 | **Test connection** warns about site access | On the extension's card choose **Details → Site access → On all sites**. |
-| Settings says connections keep replacing each other | Keep the extension in one Chrome profile and remove the other copy. |
+| Settings says connections keep replacing each other | Keep the extension in one Chrome profile and remove the other copy (send or copy anything unsent in its side panel first). |
 | The side panel stays empty or says **Open the console in a tab** | Open the console once in a normal tab, then reopen the side panel. |
+| The side panel says **Reload mono-agent for Chrome** | Its files changed since Chrome loaded it. Press ↻ on the extension's card in `chrome://extensions`, then reopen the side panel. To stop sharing a tab right away, drag it out of its tab group. |
+| The side panel says **mono-agent for Chrome isn't answering** | If Chrome restarted after the console updated, press ↻ on the extension's card, then reopen the side panel. Otherwise press **Try again**. A message you were writing stays in the console, which works again once the extension answers. |
+| An agent says mono-agent for Chrome must be reloaded, or that a tab runs another build | Press ↻ on the extension's card, then reload the tab the agent names. |
+| An agent says mono-agent for Chrome could not confirm its take-over protection in a tab | Answer any dialog open in the tab, let the page finish loading, or reload the tab. Agents can't click, type, run page script or answer dialogs in a page where the extension can't run: an error page, a page Chrome blocks, or site access limited to other sites. The agent can open the page in a new tab instead. |
 | An agent says shared Chrome is not connected | Open Chrome; the extension reconnects within 30 seconds of Chrome starting. |
 | An agent says the user is driving the tab | Press **Hand back** in that tab, or wait 30 seconds. |
 | The microphone does not work in the side panel | Use the console at `localhost` or HTTPS, and allow the microphone when Chrome asks. |

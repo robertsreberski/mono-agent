@@ -13133,6 +13133,14 @@
       ],
       "additionalProperties": false
     },
+    "WebBrowserExtensionLayout": {
+      "type": "string",
+      "enum": [
+        "flat",
+        "versioned"
+      ],
+      "description": "How the connected worker's folder is laid out (`WebBrowserStatus.extension.layout`)."
+    },
     "WebBrowserExtensionPackage": {
       "type": "object",
       "properties": {
@@ -13206,6 +13214,17 @@
             "type": "string"
           },
           "description": "The optional abilities this console's copy announces when it connects (`focus`, `probe`, `share`; `[]` without a build). A connected extension missing one is an older copy even when its version number matches."
+        },
+        "build": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The verified fingerprint (64 hex) of the build this console offers: every byte of every file, stamp sites checked. `null` when there is no build or it does not verify; absent from older consoles. Metadata only."
+        },
+        "stableFolder": {
+          "$ref": "#/definitions/WebBrowserExtensionStableFolder",
+          "description": "The stable folder the managed console keeps in step with its build, so Chrome's ↻ on the extension's card picks up each update. Separate from `build` (what this console offers) and from the connected extension's build (the browser status). Absent from older consoles."
         }
       },
       "required": [
@@ -13223,6 +13242,89 @@
       ],
       "additionalProperties": false,
       "description": "`GET /api/v1/browser/extension-package`: the unpacked \"mono-agent for Chrome\" build this console serves for installing (Settings → Console → Chrome extension). The download is `GET /api/v1/browser/extension-package/download`."
+    },
+    "WebBrowserExtensionStableFolder": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "unsupported",
+            "pending",
+            "verified",
+            "refused",
+            "uncertain"
+          ],
+          "description": "- `unsupported`: this console does not keep one (only the managed macOS   console does); install from `directory` or the download, as before.\n- `pending`: this console start has not finished with it yet.\n- `verified`: read back after the console's last check, the folder names   exactly this console's build (`build`).\n- `refused`: this console start did not replace the folder's   `manifest.json` (`reason`), so the folder still names what it named   before. Files it staged for a later start may remain beside it.\n- `uncertain`: the folder may have changed (its `manifest.json` rename   was already handed to the system); whether it names this build is   unknown until the next console start reads it back."
+        },
+        "build": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For `verified` only: the build fingerprint (64 hex) the folder names."
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebBrowserExtensionStableFolderReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For `refused` only."
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For `verified` and a viewer on this computer only: the folder for Chrome's \"Load unpacked\". Another device never sees a path."
+        }
+      },
+      "required": [
+        "status",
+        "build",
+        "reason",
+        "path"
+      ],
+      "additionalProperties": false,
+      "description": "The stable folder (`~/.mono-agent/extensions/chrome`) as this console start left it. Only `verified` says which build the folder names; nothing here says what Chrome runs."
+    },
+    "WebBrowserExtensionStableFolderReason": {
+      "type": "string",
+      "enum": [
+        "unsupported_platform",
+        "fixture_scope",
+        "unsafe_home",
+        "lease_not_held",
+        "runtime_unverified",
+        "not_serving_console",
+        "source_unverified",
+        "lifecycle_busy",
+        "lifecycle_unverified",
+        "unsafe_path",
+        "invalid_source",
+        "unsupported_manifest",
+        "authority_lost",
+        "busy",
+        "record_invalid",
+        "record_changed",
+        "foreign_root",
+        "foreign_entry",
+        "foreign_build",
+        "root_missing",
+        "root_replaced",
+        "build_modified",
+        "pointer_missing",
+        "pointer_modified",
+        "staging_mismatch",
+        "retention_full",
+        "io_error",
+        "internal_error"
+      ],
+      "description": "Why this console start did not replace the stable folder's `manifest.json`: a fixed, path-free code. `lifecycle_busy`: a lifecycle command (install, restart, update) still held the console's lifecycle lock when this start stopped waiting for it; `lifecycle_unverified`: that lock's place was not what the lifecycle commands make it."
     },
     "WebBrowserFocusResult": {
       "type": "object",
@@ -13389,6 +13491,14 @@
                     "type": "string"
                   },
                   "description": "Optional abilities the extension announced, such as `focus`."
+                },
+                "build": {
+                  "type": "string",
+                  "description": "The build fingerprint compiled into the connected worker (64 hex), when it reported one. It describes the running code, unlike `version`, which Chrome takes from the folder's manifest. Metadata, never a grant."
+                },
+                "layout": {
+                  "$ref": "#/definitions/WebBrowserExtensionLayout",
+                  "description": "Where the connected worker's own script sits in the folder Chrome loaded, from its compiled script URL (only alongside `build`; absent from builds that predate it): `flat` (`background.js` at the top, as in a build folder or the download) or `versioned` (`b/<build>/`, the stable folder's layout). Never a path; a hint for set-up advice, not evidence of which folder it is."
                 }
               },
               "required": [
@@ -13530,6 +13640,14 @@
               "items": {
                 "type": "string"
               }
+            },
+            "build": {
+              "type": "string",
+              "description": "The fingerprint the answering worker reported, as in `WebBrowserStatus`."
+            },
+            "layout": {
+              "$ref": "#/definitions/WebBrowserExtensionLayout",
+              "description": "Its layout, as in `WebBrowserStatus`."
             }
           },
           "required": [

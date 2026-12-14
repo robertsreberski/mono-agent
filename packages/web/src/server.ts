@@ -9,7 +9,9 @@ import { readVoiceUpload } from "./voice-upload.js";
 import { browserCostWire } from "./cost-wire.js";
 import { type BuildIdentity, parseBuildIdentity, isProviderUsageId, parseProviderUsageHistoryQuery, parseUsageHistoryRange } from "@mono-agent/contracts";
 import { isHostUpdateApplyRequest } from "./host-update-request.js";
-import type { CreateWebTagInput, PatchWebTagInput, WebHostUpdateAdapter, WebHostUpdateCheckResult, WebHostUpdateOperationView, WebHostUpdateView } from "./contracts.js";
+import type {
+  CreateWebTagInput, PatchWebTagInput, WebBrowserExtensionPackage, WebHostUpdateAdapter, WebHostUpdateCheckResult, WebHostUpdateOperationView, WebHostUpdateView,
+} from "./contracts.js";
 import { parseTagColor, parseTagName } from "./tag-color.js";
 import { parseProjectColor } from "./project-color.js";
 import { randomUUID } from "node:crypto";
@@ -86,6 +88,7 @@ import {
 } from "./mcp-app-proxy.js";
 import { browserExtensionOrigins, resolveBrowserExtensionIds } from "./browser-extension.js";
 import { defaultExtensionDir, describeExtensionPackage, extensionPackageForViewer, extensionPackageZip } from "./browser-extension-package.js";
+import { createStableFolderPublication, type WebStableExtensionHost } from "./browser-extension-stable-folder.js";
 import { BrowserRelay } from "./browser-relay/relay.js";
 import { createExtensionUpgradeHandler, isLoopbackRequest } from "./browser-relay/upgrade.js";
 import {
@@ -126,6 +129,12 @@ const MAX_SUBSCRIPTION_LENGTH = 512;
 const MAX_THROTTLED_CONVERSATIONS = 256;
 const MAX_MCP_APP_BRIDGE_REQUEST_BYTES = 64 * 1024;
 /**
+ * How long stopping waits for a running stable-folder publication to end
+ * before releasing the lease. It cannot pass another authority answer once
+ * stopping begins, so only an answer already in flight is waited for.
+ */
+const STABLE_FOLDER_DRAIN_MS = 15_000;
+/**
  * Content-addressed build output and write-once upload bytes never change under
  * their URL, so the browser may hold them for a year and skip the request.
  */
@@ -154,6 +163,13 @@ export interface StartWebServerOptions extends CreateWebServiceOptions {
   readonly staticDir?: string;
   /** The unpacked "mono-agent for Chrome" build to offer; defaults to this package's `extension/dist`. */
   readonly extensionDir?: string;
+  /**
+   * The stable Chrome extension folder's host adapter, supplied only by the
+   * managed macOS console host. The console asks it once, after it listens
+   * and its ingress is up, outside any request; absent, Settings shows the
+   * folder as `unsupported` and offers the build as before.
+   */
+  readonly stableExtension?: WebStableExtensionHost;
   /** Exact additional DNS hostnames accepted at the browser boundary (for example this node's Tailscale DNSName). */
   readonly allowedHosts?: readonly string[];
   /**
@@ -324,6 +340,16 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   const activeOperations = new Set<Promise<unknown>>();
   let notificationIngress: WebNotificationIngressHandle | undefined;
   let stopPromise: Promise<void> | undefined;
+  // The stable Chrome folder: published once, after listen and ingress, never on a request path.
+  // The host's authority is only ever as live as this console: listening, holding its lease, not stopping.
+  let consoleReady = false;
+  let consoleStopping = false;
+  // Aborted the moment this console starts stopping: the host ends any wait at once.
+  const consoleStop = new AbortController();
+  const stableFolder = createStableFolderPublication(options.stableExtension, {
+    held: () => consoleReady && !consoleStopping && server.listening && service.leaseHeld(),
+    signal: consoleStop.signal,
+  }, logger);
 
   app.disable("x-powered-by");
   // Mounted first so every response body, error JSON included, is negotiated.
@@ -476,11 +502,16 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   app.get("/api/v1/browser/extension-package", async (req, res, next) => {
     try {
       const bound = server.address();
-      res.status(200).setHeader("Cache-Control", "no-store").json(extensionPackageForViewer(await describeExtensionPackage(extensionDir), {
-        local: isLoopbackRequest(req),
-        bound: bound === null || typeof bound === "string" ? undefined : { address: bound.address, port: bound.port },
-        platform: process.platform,
-      }));
+      const local = isLoopbackRequest(req);
+      res.status(200).setHeader("Cache-Control", "no-store").json({
+        ...extensionPackageForViewer(await describeExtensionPackage(extensionDir), {
+          local,
+          bound: bound === null || typeof bound === "string" ? undefined : { address: bound.address, port: bound.port },
+          platform: process.platform,
+        }),
+        // Read from memory only: asking never starts, waits for or repeats a publication.
+        stableFolder: stableFolder.view(local),
+      } satisfies WebBrowserExtensionPackage);
     } catch (error) {
       next(error);
     }
@@ -1894,6 +1925,9 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
 
   const stop = (): Promise<void> => {
     stopPromise ??= (async () => {
+      // From here the stable folder's authority answers no more, and its host waits for nothing.
+      consoleStopping = true;
+      consoleStop.abort();
       let ingressFailure: unknown;
       try {
         await notificationIngress?.stop();
@@ -1905,6 +1939,8 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       try {
         await closeServerBounded(server, 500);
         await Promise.allSettled([...activeOperations]);
+        // A running publication ends at its next authority answer; it ends before the lease is released.
+        await stableFolder.drain(STABLE_FOLDER_DRAIN_MS);
       } finally {
         await service.stop();
       }
@@ -1928,6 +1964,9 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     // A competing listener must not consume this one-shot launch request.
     if (JSON.stringify(previous) !== JSON.stringify(stored)) service.store.writeConsoleAppearance(stored);
     notificationIngress = await startWebNotificationIngress(service, logger, options.env ?? process.env, { browserRelay });
+    // Bound and ingress up: publish in the background; startup never waits for it.
+    consoleReady = true;
+    stableFolder.start();
     const url = `http://${hostForUrl(host)}:${address.port}/`;
     return {
       url,
@@ -1939,6 +1978,8 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       close: stop,
     };
   } catch (error) {
+    consoleStopping = true;
+    consoleStop.abort();
     await notificationIngress?.stop().catch(() => undefined);
     stopBrowserRelay();
     if (server.listening) await closeServerBounded(server, 500).catch(() => undefined);

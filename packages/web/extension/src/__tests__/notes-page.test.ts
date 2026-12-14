@@ -5,7 +5,7 @@ import { reviewNotes } from "../notes-images.js";
 import type { PickDetails } from "../../../src/browser-pick.js";
 import { PageNotes } from "../notes-page.js";
 import { cropRefusal, sourceHint } from "../pick-dom.js";
-import { NOTES_LIMITS, NOTES_PORT, type PanelPick } from "../shared.js";
+import { EXTENSION_BUILD, NOTES_LIMITS, notesPortName, type PanelPick } from "../shared.js";
 import { FakePort } from "./chrome-fake.js";
 
 let channel: FakePort;
@@ -33,7 +33,7 @@ beforeEach(async () => {
   button.focus();
   Object.defineProperty(button, "getBoundingClientRect", { value: () => new DOMRect(100, 100, 80, 40) });
   Object.defineProperty(button, "checkVisibility", { value: () => true });
-  channel = new FakePort(NOTES_PORT + base.session, {});
+  channel = new FakePort(notesPortName(base.session, EXTENSION_BUILD), {});
   vi.stubGlobal("chrome", { runtime: { connect: () => channel }, dom: { openOrClosedShadowRoot: () => null } });
   navigation = Object.assign(new EventTarget(), { currentEntry: { id: "entry" } });
   vi.stubGlobal("navigation", navigation);

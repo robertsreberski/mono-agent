@@ -17,6 +17,15 @@ const state = (overrides: Partial<TabRowState> = {}): TabRowState => ({
 });
 
 describe("the panel's tab row", () => {
+  it("offers nothing while the panel shows how to reload the extension", () => {
+    const shared = tab({ group: { kind: "conversation", groupId: 101, thread: "thread-layout", title: "mono · Fix the example…", color: "blue", origin: "user" } });
+    for (const target of [state().target, { windowId: 1, relay: { connected: true, share: true }, tab: shared }]) {
+      expect(tabRowView(state({ target, blocked: "Reload mono-agent for Chrome" }))).toEqual({
+        text: "Reload mono-agent for Chrome: Chrome is not shared from this panel.", tone: "muted", swatch: null, action: null,
+      });
+    }
+  });
+
   it("offers Share naming the conversation, with the full title in the accessible name", () => {
     expect(tabRowView(state())).toEqual({
       text: "shop.example.test", tone: "muted", swatch: null,

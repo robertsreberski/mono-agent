@@ -34,6 +34,7 @@ import {
   decodeLaunchdWebWorker,
 } from "./web-service-definition.js";
 import { createManagedSettingsController } from "../launchd/managed-settings-controller.js";
+import { managedChromeExtensionHost } from "./chrome-extension-authority.js";
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
 import { activeFixtureAccountScope, fixtureManagedChildEnvironment, withoutFixtureTempOverrides } from "../../host/fixture-account-home.js";
 import { acquireFilesystemLifecycleLock } from "../launchd/launchd-lifecycle-lock.js";
@@ -149,7 +150,9 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
         ...(deps.homeDir === undefined ? {} : { home: deps.homeDir }),
         ...(deps.launchctl === undefined ? {} : { runner: deps.launchctl }),
         ...(deps.getuid === undefined ? {} : { uid: deps.getuid() }),
-      }) }),
+      }),
+      // The stable Chrome folder: the host proves its own authority (the managed bit is only a precondition).
+      stableExtension: (deps.createStableExtensionHost ?? managedChromeExtensionHost)() }),
       ...(hostUpdate === undefined ? {} : { hostUpdate }),
       host,
       port,

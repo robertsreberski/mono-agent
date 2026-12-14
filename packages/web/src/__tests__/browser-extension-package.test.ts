@@ -7,6 +7,7 @@ import { inflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { buildExtension, EXTENSION_PERMISSIONS } from "../../extension/build.mjs";
+import * as identity from "../browser-extension-build.js";
 import { CHROME_EXTENSION_ID, CHROME_EXTENSION_MANIFEST_KEY, chromeExtensionIdFromManifestKey } from "../browser-extension.js";
 import { describeExtensionPackage, extensionPackageForViewer, extensionPackageZip, loopbackConsoleUrl, zipArchive } from "../browser-extension-package.js";
 import { startWebServer, type WebServerHandle } from "../server.js";
@@ -22,7 +23,7 @@ afterEach(async () => {
 async function built(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "mono-agent-extension-build-"));
   roots.push(root);
-  await buildExtension({ manifestKey: CHROME_EXTENSION_MANIFEST_KEY, version: "0.30.1", outDir: join(root, "dist") });
+  await buildExtension({ manifestKey: CHROME_EXTENSION_MANIFEST_KEY, version: "0.30.1", outDir: join(root, "dist"), identity });
   return join(root, "dist");
 }
 
@@ -60,7 +61,7 @@ async function rawGet(port: number, path: string, host: string): Promise<string>
 
 describe("set-up for one viewer", () => {
   it("offers the folder and the loopback address only on this computer, and only when the console listens there", () => {
-    const build = { id: CHROME_EXTENSION_ID, available: true, version: "0.30.1", directory: "/opt/example/extension/dist", permissions: ["tabs"], hostPermissions: ["<all_urls>"] };
+    const build = { id: CHROME_EXTENSION_ID, available: true, version: "0.30.1", directory: "/opt/example/extension/dist", permissions: ["tabs"], hostPermissions: ["<all_urls>"], build: "e".repeat(64) };
     expect(extensionPackageForViewer(build, { local: true, bound: { address: "0.0.0.0", port: 5050 }, platform: "darwin" }))
       .toMatchObject({ directory: "/opt/example/extension/dist", consoleUrl: "http://localhost:5050", hostPlatform: "mac", local: true });
     expect(extensionPackageForViewer(build, { local: true, bound: { address: "127.0.0.1", port: 6060 }, platform: "linux" }))
@@ -73,9 +74,9 @@ describe("set-up for one viewer", () => {
       .toMatchObject({ directory: "/opt/example/extension/dist", consoleUrl: null, local: true });
     // Another device: no folder and no OS, but where set-up opens on the console's computer.
     expect(extensionPackageForViewer(build, { local: false, bound: { address: "0.0.0.0", port: 6060 }, platform: "darwin" }))
-      .toMatchObject({ directory: null, consoleUrl: "http://localhost:6060", hostPlatform: null, local: false, version: "0.30.1", permissions: ["tabs"], features: ["focus", "probe", "share"] });
-    expect(extensionPackageForViewer({ ...build, available: false, version: null, directory: null, permissions: [], hostPermissions: [] },
-      { local: true, bound: { address: "0.0.0.0", port: 5050 }, platform: "darwin" })).toMatchObject({ available: false, features: [] });
+      .toMatchObject({ directory: null, consoleUrl: "http://localhost:6060", hostPlatform: null, local: false, version: "0.30.1", permissions: ["tabs"], features: ["focus", "probe", "share"], build: "e".repeat(64) });
+    expect(extensionPackageForViewer({ ...build, available: false, version: null, directory: null, permissions: [], hostPermissions: [], build: null },
+      { local: true, bound: { address: "0.0.0.0", port: 5050 }, platform: "darwin" })).toMatchObject({ available: false, features: [], build: null });
   });
 });
 
@@ -94,7 +95,7 @@ describe("the mono-agent for Chrome build", () => {
       content_scripts: [{ matches: ["http://*/*", "https://*/*"], js: ["content.js"], run_at: "document_idle", all_frames: false }],
     });
     expect(manifest.permissions).toEqual([...EXTENSION_PERMISSIONS]);
-    expect((await readdir(dir)).sort()).toEqual(["background.js", "content.js", "icon-128.png", "icon-16.png", "icon-32.png", "icon-48.png", "manifest.json", "options.html", "options.js", "panel.css", "sidepanel.html", "sidepanel.js"]);
+    expect((await readdir(dir)).sort()).toEqual(["background.js", "build.json", "content.js", "icon-128.png", "icon-16.png", "icon-32.png", "icon-48.png", "manifest.json", "options.html", "options.js", "panel.css", "sidepanel.html", "sidepanel.js"]);
     // The content script is a classic script; the worker and pages are modules.
     expect(await readFile(join(dir, "content.js"), "utf8")).not.toMatch(/^\s*(?:import|export)\s/mu);
     const panel = await readFile(join(dir, "sidepanel.html"), "utf8");
@@ -122,28 +123,77 @@ describe("the mono-agent for Chrome build", () => {
     const second = await built();
     for (const name of await readdir(first)) expect(await readFile(join(second, name)), name).toEqual(await readFile(join(first, name)));
     expect((await extensionPackageZip(first))?.zip).toEqual((await extensionPackageZip(second))?.zip);
+    expect((await describeExtensionPackage(first)).build).toBe((await describeExtensionPackage(second)).build);
+  });
+
+  it("stamps a verified fingerprint into the worker, content script and pages only, and keeps the manifest free of it", async () => {
+    const dir = await built();
+    const record = JSON.parse(await readFile(join(dir, "build.json"), "utf8")) as { build: string; stamps: Record<string, number> };
+    expect(record.build).toMatch(/^[0-9a-f]{64}$/u);
+    expect(record.stamps).toEqual({ "background.js": 1, "build.json": 1, "content.js": 1, "options.js": 1, "sidepanel.js": 1 });
+    for (const name of await readdir(dir)) {
+      const text = (await readFile(join(dir, name))).toString("latin1");
+      expect(text.split(record.build).length - 1, name).toBe(record.stamps[name] ?? 0);
+      expect(text, name).not.toContain(identity.EXTENSION_BUILD_PLACEHOLDER);
+    }
+    // Every context compiles the same fingerprint to compare with its peers'.
+    for (const name of ["background.js", "content.js", "options.js", "sidepanel.js"]) {
+      expect(await readFile(join(dir, name), "utf8"), name).toContain(`EXTENSION_BUILD = "${record.build}";`);
+    }
+    expect((await describeExtensionPackage(dir)).build).toBe(record.build);
+  });
+
+  it("gives a same-version build that differs only in one asset another fingerprint and the same manifest", async () => {
+    const dir = await built();
+    const files = await Promise.all((await readdir(dir)).map(async (name) => ({ name, data: await readFile(join(dir, name)) })));
+    const original = identity.verifyExtensionBuild(files);
+    if (!original.ok) throw new Error(original.reason);
+    const unstamped = files.map(({ name, data }) => ({
+      name, data: Buffer.from(data.toString("latin1").split(original.build).join(identity.EXTENSION_BUILD_PLACEHOLDER), "latin1"),
+    }));
+    const icon = unstamped.find((file) => file.name === "icon-16.png")!;
+    icon.data[icon.data.length - 1] = icon.data[icon.data.length - 1]! ^ 1;
+    const restamped = identity.stampExtensionBuild(unstamped);
+    expect(restamped.build).not.toBe(original.build);
+    expect(restamped.files.find((file) => file.name === "manifest.json")!.data).toEqual(files.find((file) => file.name === "manifest.json")!.data);
+    expect(identity.verifyExtensionBuild(restamped.files)).toEqual({ ok: true, build: restamped.build });
   });
 });
 
 describe("serving the build (D1)", () => {
   it("describes and zips a valid build, and offers nothing for a missing or foreign one", async () => {
     const dir = await built();
+    const { build } = JSON.parse(await readFile(join(dir, "build.json"), "utf8")) as { build: string };
     expect(await describeExtensionPackage(dir)).toEqual({
       id: CHROME_EXTENSION_ID, available: true, version: "0.30.1", directory: dir,
-      permissions: [...EXTENSION_PERMISSIONS], hostPermissions: ["<all_urls>"],
+      permissions: [...EXTENSION_PERMISSIONS], hostPermissions: ["<all_urls>"], build,
     });
     const zip = await extensionPackageZip(dir);
     const files = unzip(zip!.zip);
     expect([...files.keys()].every((name) => name.startsWith("mono-agent-for-chrome/"))).toBe(true);
     expect(files.get("mono-agent-for-chrome/background.js")).toEqual(await readFile(join(dir, "background.js")));
     expect(JSON.parse(files.get("mono-agent-for-chrome/manifest.json")!.toString("utf8")).key).toBe(CHROME_EXTENSION_MANIFEST_KEY);
+    // The ZIP is exactly the flat folder, which now carries its own build.json and nothing else new.
+    expect([...files.keys()].sort()).toEqual((await readdir(dir)).sort().map((name) => `mono-agent-for-chrome/${name}`));
+    expect(identity.verifyExtensionBuild([...files].map(([name, data]) => ({ name: name.replace("mono-agent-for-chrome/", ""), data }))))
+      .toEqual({ ok: true, build });
 
     const missing = join(dir, "..", "nothing-here");
-    expect(await describeExtensionPackage(missing)).toEqual({ id: CHROME_EXTENSION_ID, available: false, version: null, directory: null, permissions: [], hostPermissions: [] });
+    expect(await describeExtensionPackage(missing)).toEqual({ id: CHROME_EXTENSION_ID, available: false, version: null, directory: null, permissions: [], hostPermissions: [], build: null });
     expect(await extensionPackageZip(missing)).toBeUndefined();
     const manifest = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8")) as Record<string, unknown>;
+    // Any changed byte keeps the build offered (as before) but unverified: no fingerprint is claimed for it.
+    await writeFile(join(dir, "panel.css"), `${await readFile(join(dir, "panel.css"), "utf8")}\n`);
+    expect(await describeExtensionPackage(dir)).toMatchObject({ available: true, build: null });
     await writeFile(join(dir, "manifest.json"), JSON.stringify({ ...manifest, key: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAexample" }));
     expect((await describeExtensionPackage(dir)).available).toBe(false);
+  });
+
+  it("offers a build from before fingerprints without claiming one", async () => {
+    const dir = await built();
+    await rm(join(dir, "build.json"));
+    expect(await describeExtensionPackage(dir)).toMatchObject({ available: true, version: "0.30.1", build: null });
+    expect((await extensionPackageZip(dir))?.version).toBe("0.30.1");
   });
 
   it("writes stored and deflated entries a zip reader can read", () => {
@@ -165,6 +215,7 @@ describe("serving the build (D1)", () => {
     });
     servers.push(handle);
     const base = `http://127.0.0.1:${String(handle.port)}`;
+    const { build } = JSON.parse(await readFile(join(dir, "build.json"), "utf8")) as { build: string };
     const info = await fetch(`${base}/api/v1/browser/extension-package`);
     expect(info.status).toBe(200);
     // This computer: the folder, the address Chrome reaches the console at, and the OS for its folder shortcut.
@@ -173,11 +224,13 @@ describe("serving the build (D1)", () => {
       permissions: [...EXTENSION_PERMISSIONS], hostPermissions: ["<all_urls>"],
       local: true, consoleUrl: `http://localhost:${String(handle.port)}`, defaultConsoleUrl: "http://localhost:5050",
       hostPlatform: process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : process.platform === "linux" ? "linux" : null,
-      features: ["focus", "probe", "share"],
+      features: ["focus", "probe", "share"], build,
+      // Not the managed macOS console: no stable folder, the build is offered as before.
+      stableFolder: { status: "unsupported", build: null, reason: null, path: null },
     });
-    // Another device (here: a proxy on this computer serving another host name) never sees a local path.
+    // Another device (here: a proxy on this computer serving another host name) never sees a local path; the fingerprint is not one.
     const remote = JSON.parse(await rawGet(handle.port, "/api/v1/browser/extension-package", "console.example")) as Record<string, unknown>;
-    expect(remote).toMatchObject({ available: true, version: "0.30.1", directory: null, local: false, consoleUrl: `http://localhost:${String(handle.port)}`, hostPlatform: null });
+    expect(remote).toMatchObject({ available: true, version: "0.30.1", directory: null, local: false, consoleUrl: `http://localhost:${String(handle.port)}`, hostPlatform: null, build });
     expect(JSON.stringify(remote)).not.toContain(dir);
     const download = await fetch(`${base}/api/v1/browser/extension-package/download`);
     expect(download.status).toBe(200);

@@ -1612,21 +1612,29 @@ The extension is a sub-app of this package: `extension/` holds its TypeScript
 sources, static pages and `build.mjs`. `pnpm run build` writes the unpacked
 build to `extension/dist` after compiling the package, using the manifest key
 from `dist/browser-extension.js`; the build fails if that key does not yield
-the pinned id. The build is deterministic and ships in the npm package.
+the pinned id. The build is deterministic and ships in the npm package. It
+stamps its fingerprint into the worker and `build.json`
+(`src/browser-extension-build.ts`) and fails unless every stamp site matches.
 
 The console offers it for installing (decision D1, unpacked):
 
 - `GET /api/v1/browser/extension-package` returns
-  `{ id, available, version, directory, permissions, hostPermissions, local, consoleUrl, defaultConsoleUrl, hostPlatform, features }`:
+  `{ id, available, version, directory, permissions, hostPermissions, local, consoleUrl, defaultConsoleUrl, hostPlatform, features, build, stableFolder? }`:
   the pinned id, whether this console has a valid build, its manifest version
   and permissions, the optional abilities the build announces (`features`; a
-  connected copy without one is an older build even at the same version), the
+  connected copy without one is another build even at the same version), the
+  build's verified fingerprint (`build`, `null` when it does not verify; see
+  [BROWSER-RELAY.md](./BROWSER-RELAY.md)), the
   loopback address Chrome on the console's computer reaches it at
   (`http://localhost:<port>`, `null` when the console listens only on another
   interface), and, only for a viewer on this computer (a loopback peer naming
   a loopback Host, the extension's own admission rule), its folder for
   Chrome's "Load unpacked" and the OS for the folder-dialog shortcut. Another
-  device gets `local: false` and no path.
+  device gets `local: false` and no path. `stableFolder` is the managed macOS
+  console's stable folder for this start (`unsupported`, `pending`,
+  `verified` with its `build`, `refused` with a fixed `reason`, or
+  `uncertain`), its path again only for this computer; see
+  [BROWSER-RELAY.md](./BROWSER-RELAY.md).
 - `GET /api/v1/browser/extension-package/download` returns it as
   `mono-agent-for-chrome-<version>.zip` with one `mono-agent-for-chrome/`
   folder, or 404 `browser_extension_unavailable`. Kept for compatibility;
@@ -1641,16 +1649,40 @@ The console offers it for installing (decision D1, unpacked):
   while one runs, 504 without an answer.
 - Settings → Console → Chrome extension (`?settings=chrome-extension`) is
   **Connect Chrome**: copy `chrome://extensions`, turn on Developer mode, Load
-  unpacked the shipped folder (with a copy button and the OS's folder
-  shortcut), set the console address when it is not the default, then a live
+  unpacked the stable folder when it is ready (else the shipped build folder,
+  and while the stable folder is prepared, a wait that reads the package again
+  every 2 s for at most 5 minutes), with a copy button and the OS's folder
+  shortcut, set the console address when it is not the default, then a live
   wait that turns into the relay's own record of the connection (version,
-  protocol, platform, since), its compatibility with this console's copy, the
-  test, what needs attention (older copy, a copy lacking an ability, refused
-  protocol, replacements) and the manifest's permissions in words. Set-up and
+  protocol, platform, since, build). The build Chrome runs is compared by
+  fingerprint (`webapp/src/components/settings/chrome-extension-state.ts`): the same
+  fingerprint, version and abilities are **Up to date**; another fingerprint,
+  another version or a missing ability (even beside the same fingerprint) is
+  **reload required**, even at the same version, described as what differs,
+  never as older. A copy without a well-formed fingerprint at the same version
+  and abilities is unconfirmed, not reload required, with the move to the
+  stable folder as an option that lets Settings confirm it. What needs
+  attention says what to do from the worker's `layout` and the stable
+  folder's state: ↻ for a copy laid out like the stable folder, a one-time
+  move to it for a copy laid out like a build folder (or one that doesn't
+  say), and no ↻ while Settings can't confirm the stable folder holds the
+  console's build (pending, refused, uncertain or naming another build:
+  **Connected · another build**, with the console's own build folder instead),
+  each with the warning to send or copy unsent side-panel content first; the
+  connection test's advice follows the same rule. Nothing reloads the
+  extension. The package is read again whenever the connection changes (the
+  copy the relay reports, every field of it, and the replacements it counted,
+  since `connectedAt` alone need not be unique), decided while rendering so
+  no render pairs a new connection with an earlier answer; nothing is claimed
+  until that answer arrives, and a failed read, first or later, says so with
+  **Try again**. An answer overtaken by a later read, and a test result from
+  an earlier connection or build, are dropped. While the stable folder is
+  prepared, **Check again** stays in reach after the 5 minutes also when the
+  set-up steps are folded away or on another device. Also: the test, refused
+  protocol, replacements and the manifest's permissions in words. Set-up and
   the test appear only once the console said this is its computer and it has
-  a build; a failed read says so with **Try again**. On another device the
-  page is read-only and says to open `http://localhost:<port>` in Chrome on
-  the console's computer.
+  a build. On another device the page is read-only, never shows a path and
+  says to open `http://localhost:<port>` in Chrome on the console's computer.
 
 What the build contains:
 
@@ -1693,7 +1725,17 @@ What the build contains:
   excerpt of at most 2 KB without scripts, styles or handlers, the text (300
   characters) and box, and a PNG cropped from `captureVisibleTab`.
 - **Options page** (`options.html`): the console URL, with a warning for
-  addresses that are not a secure context.
+  addresses that are not a secure context, and a ↻ hint when the worker that
+  answers is another build or its files left the folder.
+- **Generations** (`generation.ts`): the worker takes its build directory
+  only from its own script URL and compiled fingerprint. It serves only
+  panels and pages of its own build and refuses to drive while its own build
+  is gone from the folder. A command that acts on a page runs only after the
+  live content script of the page it was sent for answered for it, and never
+  after a take-over or on another relay connection; setup and reads need no
+  answer. The panel frames the console only after a build-and-nonce handshake
+  and keeps it, inert, while the worker is only slow; see "Stale and mixed
+  builds" in [BROWSER-RELAY.md](./BROWSER-RELAY.md).
 
 The design follows Playwright's extension (Apache-2.0) — group membership as
 ownership, flat sessions, a browser-state refusal list — but the code is this
@@ -2028,6 +2070,9 @@ id discovery no longer reports, are left alone.
 | [`notification-client.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/notification-client.ts) and [`notification-ingress.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/notification-ingress.ts) | Bounded, authenticated cron/webhook delivery and source/thread-bound process-job cards. |
 | [`browser-extension.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension.ts) and [`webapp/src/extension-bridge.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/webapp/src/extension-bridge.ts) | Pinned "mono-agent for Chrome" id and the extension origins allowed to frame the console; the embedded console's validated `postMessage` contract and pick-to-attachment conversion. |
 | [`browser-extension-package.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension-package.ts) | The built extension the console offers: id check, description and a deterministic zip of `extension/dist`. |
+| [`browser-extension-build.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension-build.ts) | The extension build fingerprint: canonical file set, placeholder stamping at declared sites, and verification. |
+| [`browser-extension-publisher.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension-publisher.ts) | Private to this package: publication of the stable Chrome folder (`b/<build>/` copies and one atomic `manifest.json` pointer) under a private ownership record, with crash recovery and a retention bound that stops instead of deleting. It takes the caller's already verified files (or, for tests and tools, reads a directory once), asks the caller's authority before every change, and the caller's synchronous liveness right before each change is handed to the system and before it says the folder is current. |
+| [`browser-extension-stable-folder.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension-stable-folder.ts) | One console start's stable-folder publication: the managed host's narrow adapter (`stableExtension`), run once after listen and ingress outside requests, bracketed by the console's own liveness and given a stop signal that ends any wait of the host's at once, drained on stop, and the `stableFolder` status in the extension-package description. |
 | [`extension/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/extension) | "mono-agent for Chrome": service worker (`host.ts`, `connection.ts`, `takeover.ts`, `listeners.ts`), content script overlay and pick (`content.ts`, `pick-dom.ts`), side panel and options pages, and the deterministic `build.mjs`. |
 | [`browser-relay/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/src/browser-relay) | Shared Chrome relay: the versioned extension protocol (`protocol.ts`), one `Target.*`-adapting session per conversation with the take-over pause and shared-tab rule (`conversation-session.ts`), turn-bound capabilities and status (`relay.ts`), and the admission-checked WebSocket upgrades (`upgrade.ts`). |
 | [`webapp/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/webapp) | Isolated assistant-ui PWA, including the loaded conversation-level process-job stack and live tails, atomic `AskUser` forms, tests, and its own dependency lockfile. |
@@ -2210,7 +2255,10 @@ WebAgentsChangedPayload
 WebAttachment
 WebBootstrap
 WebBootstrapScope
+WebBrowserExtensionLayout
 WebBrowserExtensionPackage
+WebBrowserExtensionStableFolder
+WebBrowserExtensionStableFolderReason
 WebBrowserFocusResult
 WebBrowserGroupStatus
 WebBrowserHandoff
@@ -2297,6 +2345,9 @@ WebSkillAvailability
 WebSkillInfo
 WebSkillRegistry
 WebSkillUnavailableReason
+WebStableExtensionConsole
+WebStableExtensionHost
+WebStableExtensionPreparation
 WebStateFileSizes
 WebStatePathOptions
 WebStatePaths

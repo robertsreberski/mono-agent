@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { crc32, deflateRawSync } from "node:zlib";
 
 import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "./browser-extension.js";
+import { verifyExtensionBuild } from "./browser-extension-build.js";
 import { BROWSER_EXTENSION_DEFAULT_CONSOLE_URL, BROWSER_EXTENSION_FEATURES } from "./browser-relay/protocol.js";
 import type { WebBrowserExtensionPackage } from "./contracts.js";
 
@@ -24,6 +25,8 @@ export function defaultExtensionDir(): string {
 
 interface ExtensionBuild {
   readonly version: string;
+  /** The verified fingerprint of exactly these files, or `null` when they do not verify. */
+  readonly build: string | null;
   readonly permissions: readonly string[];
   readonly hostPermissions: readonly string[];
   readonly files: ReadonlyArray<{ readonly name: string; readonly data: Buffer }>;
@@ -37,6 +40,8 @@ export interface ExtensionPackageBuild {
   readonly directory: string | null;
   readonly permissions: readonly string[];
   readonly hostPermissions: readonly string[];
+  /** The verified build fingerprint; `null` without a build or when it does not verify. */
+  readonly build: string | null;
 }
 
 const stringList = (value: unknown): string[] | undefined =>
@@ -64,15 +69,16 @@ async function readBuild(directory: string): Promise<ExtensionBuild | undefined>
     if (total > MAX_BYTES) return undefined;
     files.push({ name, data });
   }
-  return { version: manifest.version, permissions, hostPermissions, files };
+  const verified = verifyExtensionBuild(files);
+  return { version: manifest.version, build: verified.ok ? verified.build : null, permissions, hostPermissions, files };
 }
 
 /** The build in `directory`: its version and the permissions its manifest asks for. */
 export async function describeExtensionPackage(directory: string): Promise<ExtensionPackageBuild> {
   const build = await readBuild(directory);
   return build === undefined
-    ? { id: CHROME_EXTENSION_ID, available: false, version: null, directory: null, permissions: [], hostPermissions: [] }
-    : { id: CHROME_EXTENSION_ID, available: true, version: build.version, directory, permissions: build.permissions, hostPermissions: build.hostPermissions };
+    ? { id: CHROME_EXTENSION_ID, available: false, version: null, directory: null, permissions: [], hostPermissions: [], build: null }
+    : { id: CHROME_EXTENSION_ID, available: true, version: build.version, directory, permissions: build.permissions, hostPermissions: build.hostPermissions, build: build.build };
 }
 
 /**

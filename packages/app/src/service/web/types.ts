@@ -1,7 +1,9 @@
 import type { PrepareLaunchdLauncher } from "../launchd/launcher-bundle.js";
 import type { ProbeLaunchdLauncher } from "../launchd/launcher-process.js";
 import type { BuildIdentity } from "@mono-agent/contracts";
-import type { WebConsoleAppearance, WebConsoleStartupMode, WebHostUpdateAdapter, WebManagedSettingsController, WebTheme } from "@mono-agent/web";
+import type {
+  WebConsoleAppearance, WebConsoleStartupMode, WebHostUpdateAdapter, WebManagedSettingsController, WebStableExtensionHost, WebTheme,
+} from "@mono-agent/web";
 
 import type { ManagedBackgroundRuntimeInput } from "../managed-runtime/types.js";
 import type { LaunchctlRunner, LaunchdPaths, LaunchdWebMaintenanceInfo } from "../launchd/launchd.js";
@@ -40,6 +42,8 @@ export interface StartWebServerOptions {
   readonly build?: BuildIdentity;
   readonly hostUpdate?: WebHostUpdateAdapter;
   readonly managedSettings?: WebManagedSettingsController;
+  /** The stable Chrome extension folder's host: the managed macOS console only. */
+  readonly stableExtension?: WebStableExtensionHost;
   readonly host?: string;
   readonly port?: number;
   readonly theme?: WebTheme;
@@ -120,6 +124,8 @@ export interface RunWebCommandDeps {
     readonly homeDir?: string | undefined;
     readonly build: BuildIdentity | undefined;
   }) => import("../update/console-adapter.js").ConsoleHostUpdate | undefined;
+  /** Test seam: the stable Chrome extension folder's host for the managed macOS console (default: the verified managed authority). */
+  readonly createStableExtensionHost?: () => WebStableExtensionHost;
   readonly resetState?: (options: ResetWebStateOptions) => Promise<void>;
   readonly compactState?: (options: CompactWebStateOptions) => Promise<CompactWebStateResult>;
   readonly prepareState?: (options: PrepareWebStateOptions) => Promise<void>;

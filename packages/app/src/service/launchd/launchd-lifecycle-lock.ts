@@ -72,6 +72,22 @@ export async function acquireSharedLaunchdLogLock(
   });
 }
 
+/**
+ * Where a target's lifecycle lock lives: the managed root it is kept under,
+ * its owner-private locks directory, and the lock directory itself, present
+ * while the lock is held. Read-only observers use exactly these paths and
+ * never create, take or reclaim anything there.
+ */
+export function filesystemLifecycleLockLocation(target: BackgroundLifecycleTarget): {
+  readonly managedRoot: string;
+  readonly locksDir: string;
+  readonly lockDir: string;
+} {
+  const managedRoot = dirname(target.paths.logDir);
+  const locksDir = resolve(managedRoot, "locks");
+  return { managedRoot, locksDir, lockDir: resolve(locksDir, `${target.label}.lock`) };
+}
+
 /** Canonical owner-private implementation for per-agent and synthetic shared locks. */
 export async function acquireFilesystemLifecycleLock(
   target: BackgroundLifecycleTarget,
@@ -85,11 +101,9 @@ export async function acquireFilesystemLifecycleLock(
   const shared = options.purpose === "shared-launchd-logs";
   const displayName = shared ? "Shared launchd-log mutation lock" : "Lifecycle lock";
   validateOwnerPrivateLockInputs(displayName, pid, ownerlessGraceMs);
-  const managedRoot = dirname(target.paths.logDir);
-  const locksDir = resolve(managedRoot, "locks");
+  const { managedRoot, locksDir, lockDir } = filesystemLifecycleLockLocation(target);
   for (const path of [managedRoot, locksDir]) await ensureOwnerPrivateLaunchdDirectory(path);
 
-  const lockDir = resolve(locksDir, `${target.label}.lock`);
   const held = await acquireOwnerPrivateLock({
     path: lockDir,
     label: displayName,

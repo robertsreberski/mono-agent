@@ -11,17 +11,31 @@
  *   under the pointer; the side panel's Pick button arms a single plain click.
  *   The page never sees those clicks (capture-phase suppression), which also
  *   stops Chrome's Option-click download of a link.
+ * - Generations: every message names this script's build. A worker message
+ *   naming another build stops this script for good (`refused`): it removes
+ *   its own element and listeners and only answers the worker's ping, so that
+ *   worker will not drive this page. A worker too old to name its build gets
+ *   the overlay and input reports but no picking or notes (`compat`). After the
+ *   extension is reloaded or removed (`chrome.runtime.id` gone) the script
+ *   removes everything of its own at its next event (`retired`); it never
+ *   removes page nodes it did not create.
  */
 import { PageNotes } from "./notes-page.js";
 import { cropRect, cropRefusal, pickMetadata, screenshotRefusal } from "./pick-dom.js";
 import {
-  AGENT_ACTIVE_MS, GROUP_CSS_COLORS,
-  type ContentHello, type ContentToWorker, type OverlayState, type PickState, type WorkerToContent,
+  AGENT_ACTIVE_MS, DISARMED, EXTENSION_BUILD, GROUP_CSS_COLORS,
+  type ContentHello, type ContentPing, type ContentToWorker, type OverlayState, type PickState, type WorkerToContent,
 } from "./shared.js";
+
+type ContentMode = "live" | "compat" | "refused" | "retired";
+/** How often a shown overlay checks that its extension is still there. */
+const ORPHAN_CHECK_MS = 2_000;
 
 /** The content script's own state, visible only in its isolated world (diagnostics and the end-to-end test). */
 interface ContentProbe {
-  readonly state: () => { readonly overlay: OverlayState; readonly pick: PickState; readonly shown: readonly string[]; readonly reported: number };
+  readonly state: () => {
+    readonly overlay: OverlayState; readonly pick: PickState; readonly shown: readonly string[]; readonly reported: number; readonly mode: ContentMode;
+  };
 }
 
 declare global {
@@ -86,22 +100,73 @@ function start(): void {
   const pill = $<HTMLElement>(".pill");
 
   let overlay: OverlayState = { owned: false, color: "grey", groupTitle: "", driver: null, cursor: null, handoff: null };
-  let pick: PickState = { armed: false, toggle: false };
+  let pick: PickState = DISARMED;
   let agentTimer: ReturnType<typeof setTimeout> | undefined;
   let lastInputReport = 0;
   let altDown = false;
+  let mode: ContentMode = "live";
+  let watchdog: ReturnType<typeof setInterval> | undefined;
+  /** Everything this script listens to ends with it. */
+  const lifetime = new AbortController();
+  const listen = { signal: lifetime.signal };
 
   let reported = 0;
   window.__monoAgentContent = {
     state: () => ({
-      overlay, pick, reported,
+      overlay, pick, reported, mode,
       shown: [["frame", frame], ["cursor", cursor], ["pill", pill], ["banner", banner], ["hint", hint], ["highlight", highlight]]
         .filter(([, element]) => !(element as HTMLElement).hidden && host.isConnected).map(([name]) => name as string),
     }),
   };
-  const send = (message: ContentToWorker): Promise<unknown> => chrome.runtime.sendMessage(message).catch(() => undefined);
+  const alive = (): boolean => {
+    try { return chrome.runtime?.id !== undefined; } catch { return false; }
+  };
+  /** Stop: remove this script's own element, listeners, timers and notes channel (never anything else in the page). */
+  const stop = (next: "refused" | "retired"): void => {
+    if (mode === "retired" || mode === next) return;
+    const was = mode;
+    mode = next;
+    if (was !== "refused") {
+      lifetime.abort();
+      clearTimeout(agentTimer);
+      clearInterval(watchdog);
+      notes.retire();
+      host.remove();
+      overlay = { ...overlay, owned: false, driver: null, cursor: null, handoff: null };
+      pick = DISARMED;
+    }
+    if (next === "retired") {
+      try { chrome.runtime.onMessage.removeListener(onMessage); } catch { /* the extension is gone */ }
+    }
+  };
+  /** Every handler starts here: a reloaded or removed extension leaves nothing behind that could still act. */
+  const live = (): boolean => {
+    if (mode === "refused" || mode === "retired") return false;
+    if (!alive()) {
+      stop("retired");
+      return false;
+    }
+    return true;
+  };
+  /** What a worker's message says about its build: ours, older than build reporting (compat), or another (stop). */
+  const judge = (build: unknown): boolean => {
+    if (build === EXTENSION_BUILD) return true;
+    if (build === undefined) {
+      if (mode === "live") {
+        mode = "compat";
+        pick = DISARMED;
+      }
+      return true;
+    }
+    stop("refused");
+    return false;
+  };
+  const send = (message: ContentToWorker): Promise<unknown> =>
+    chrome.runtime.sendMessage({ ...message, build: EXTENSION_BUILD } satisfies ContentToWorker).catch(() => undefined);
   const mount = (): void => {
+    if (mode === "refused" || mode === "retired") return;
     if (!host.isConnected) document.documentElement.append(host);
+    watchdog ??= setInterval(() => { if (!alive()) stop("retired"); }, ORPHAN_CHECK_MS);
   };
 
   const notes = new PageNotes(host, shadow, mount, () => { highlight.hidden = true; },
@@ -133,7 +198,8 @@ function start(): void {
 
   const apply = (next: { overlay: OverlayState; pick: PickState }): void => {
     overlay = next.overlay;
-    pick = next.pick;
+    // Picking and notes need a worker of this build.
+    pick = mode === "live" ? next.pick : DISARMED;
     if (agentTimer !== undefined) clearTimeout(agentTimer);
     if (overlay.driver === "agent") {
       // Fade the agent state out on its own when the agent stops acting.
@@ -145,38 +211,54 @@ function start(): void {
     render();
   };
 
-  chrome.runtime.onMessage.addListener((message: WorkerToContent, _sender, respond) => {
+  function onMessage(value: unknown, _sender: chrome.runtime.MessageSender, respond: (response?: unknown) => void): boolean {
+    if (typeof value !== "object" || value === null) return false;
+    const message = value as WorkerToContent;
+    if (message.type === "worker.ping") {
+      if (mode === "retired") return false;
+      if (mode !== "refused" && message.build !== EXTENSION_BUILD && alive()) stop("refused");
+      respond({ build: EXTENSION_BUILD, active: mode === "live" } satisfies ContentPing);
+      return false;
+    }
+    if (!live() || !judge((message as { build?: unknown }).build)) return false;
     if (message.type === "worker.notes") {
+      if (mode !== "live") return false;
       void notes.command(message).then(respond, () => respond(undefined));
       return true;
     }
     if (message.type === "worker.state") apply(message);
-    if (message.type !== "worker.pick-check") return false;
+    if (message.type !== "worker.pick-check" || mode !== "live") return false;
     // Chrome routes this only to the clicked document. Let its highlight
     // leave the screen *after* the worker has frozen the pick destination.
-    const check = () => respond(document.visibilityState === "visible" ? cropRefusal(document, message.crop, host) ?? "safe" : "inactive");
+    const crop = message.crop;
+    const check = () => respond(document.visibilityState === "visible" ? cropRefusal(document, crop, host) ?? "safe" : "inactive");
     if (message.paint) requestAnimationFrame(() => requestAnimationFrame(check));
     else check();
     return true;
-  });
+  }
+  chrome.runtime.onMessage.addListener(onMessage);
   void send({ type: "content.hello" }).then((hello) => {
-    if (hello !== undefined && hello !== null) apply(hello as ContentHello);
+    // No answer is no word about the worker's build: the next message decides.
+    if (hello === undefined || hello === null || typeof hello !== "object" || !live()) return;
+    if (judge((hello as Partial<ContentHello>).build)) apply(hello as ContentHello);
   });
 
-  $(".pill .action").addEventListener("click", () => void send({ type: "content.takeover", active: overlay.driver !== "user" }));
+  $(".pill .action").addEventListener("click", () => {
+    if (live()) void send({ type: "content.takeover", active: overlay.driver !== "user" });
+  }, listen);
   for (const [selector, outcome] of [[".banner .done", "done"], [".banner .cancel", "cancelled"]] as const) {
     $(selector).addEventListener("click", () => {
       const handoff = overlay.handoff;
-      if (handoff === null) return;
+      if (!live() || handoff === null) return;
       overlay = { ...overlay, handoff: null };
       render();
       void send({ type: "content.handoff", handoffId: handoff.handoffId, outcome });
-    });
+    }, listen);
   }
 
   const fromOverlay = (event: Event): boolean => event.composedPath().includes(host);
-  const picking = (event: MouseEvent | PointerEvent): boolean => notes.armed
-    ? event.button === 0 && event.type !== "contextmenu" : pick.armed && (pick.toggle || event.altKey);
+  const picking = (event: MouseEvent | PointerEvent): boolean => mode === "live" && (notes.armed
+    ? event.button === 0 && event.type !== "contextmenu" : pick.armed && (pick.toggle || event.altKey));
   const pickTarget = (event: Event): Element | undefined => {
     const target = event.composedPath().find((node): node is Element => node instanceof Element);
     return target === undefined || target === host ? undefined : target;
@@ -184,15 +266,16 @@ function start(): void {
 
   // Classify consumed gestures before the passive takeover listener.
   window.addEventListener("keydown", (event) => {
+    if (!live()) return;
     if (notes.armed && !fromOverlay(event) && notes.keyboard(event, pickTarget(event))) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
-  }, { capture: true });
+  }, { capture: true, ...listen });
 
   // D4: the user's own input in a tab of a conversation group.
   const reportInput = (event: Event): void => {
-    if (!event.isTrusted || !overlay.owned || fromOverlay(event)) return;
+    if (!live() || !event.isTrusted || !overlay.owned || fromOverlay(event)) return;
     // WheelEvent is also a MouseEvent, but never a consumed click. Wait
     // for a pan rather than claiming takeover on an armed single tap.
     if (event.type === "pointerdown" && event instanceof MouseEvent && picking(event)) return;
@@ -208,7 +291,7 @@ function start(): void {
     void send({ type: "content.user-input", kind: event.type });
   };
   for (const type of ["pointerdown", "keydown", "wheel", "touchstart", "touchmove"]) {
-    window.addEventListener(type, reportInput, { capture: true, passive: true });
+    window.addEventListener(type, reportInput, { capture: true, passive: true, ...listen });
   }
 
   // Pick: highlight under the pointer, then suppress and pick the click.
@@ -219,15 +302,17 @@ function start(): void {
     mount();
   };
   window.addEventListener("mousemove", (event) => {
+    if (!live()) return;
     if (!event.isTrusted || !picking(event) || fromOverlay(event) || notes.capturing) {
       if (!highlight.hidden && !(pick.armed && (pick.toggle || event.altKey))) highlight.hidden = true;
       return;
     }
     const target = pickTarget(event);
     if (target !== undefined) showHighlight(target);
-  }, { capture: true, passive: true });
+  }, { capture: true, passive: true, ...listen });
   const suppress = (event: MouseEvent): void => {
-    if (!event.isTrusted || !picking(event) || fromOverlay(event)) return;
+    // A stopped or orphaned script never swallows the page's clicks.
+    if (!live() || !event.isTrusted || !picking(event) || fromOverlay(event)) return;
     // Keyboard activation (including a modified Enter) is classified by keydown.
     if (notes.armed && event.type === "click" && event.detail === 0) return;
     event.preventDefault();
@@ -254,25 +339,28 @@ function start(): void {
     void send({ type: "content.pick", page: { url: location.href, title: document.title }, element });
   };
   for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "auxclick", "dblclick", "contextmenu"]) {
-    window.addEventListener(type, suppress as EventListener, { capture: true });
+    window.addEventListener(type, suppress as EventListener, { capture: true, ...listen });
   }
   window.addEventListener("keydown", (event) => {
+    if (!live()) return;
     if (event.key === "Alt") altDown = true;
     if (event.key === "Escape" && pick.armed && pick.toggle) {
       event.preventDefault();
       void send({ type: "content.pick-cancel" });
     }
-  }, { capture: true });
+  }, { capture: true, ...listen });
   window.addEventListener("keyup", (event) => {
+    if (!live()) return;
     if (event.key === "Alt") {
       altDown = false;
       render();
     }
-  }, { capture: true });
+  }, { capture: true, ...listen });
   window.addEventListener("blur", () => {
+    if (!live()) return;
     altDown = false;
     render();
-  });
+  }, listen);
 }
 
 start();

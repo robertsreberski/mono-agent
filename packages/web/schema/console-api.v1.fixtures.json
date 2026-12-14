@@ -5360,7 +5360,9 @@
               "focus",
               "probe",
               "share"
-            ]
+            ],
+            "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "layout": "versioned"
           },
           "groups": [
             {
@@ -5381,7 +5383,7 @@
           ]
         }
       },
-      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\",\"platform\":\"mac\",\"features\":[\"focus\",\"probe\",\"share\"]},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
+      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\",\"platform\":\"mac\",\"features\":[\"focus\",\"probe\",\"share\"],\"build\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"layout\":\"versioned\"},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
     },
     {
       "name": "event-agent-pin",
@@ -5457,7 +5459,9 @@
             "focus",
             "probe",
             "share"
-          ]
+          ],
+          "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "layout": "versioned"
         },
         "groups": [
           {
@@ -5534,7 +5538,14 @@
           "focus",
           "probe",
           "share"
-        ]
+        ],
+        "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "stableFolder": {
+          "status": "verified",
+          "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "reason": null,
+          "path": "/Users/example/.mono-agent/extensions/chrome"
+        }
       }
     },
     {
@@ -5565,7 +5576,14 @@
           "focus",
           "probe",
           "share"
-        ]
+        ],
+        "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "stableFolder": {
+          "status": "verified",
+          "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "reason": null,
+          "path": null
+        }
       }
     },
     {
@@ -5582,7 +5600,160 @@
         "consoleUrl": "http://localhost:5050",
         "defaultConsoleUrl": "http://localhost:5050",
         "hostPlatform": "linux",
-        "features": []
+        "features": [],
+        "build": null,
+        "stableFolder": {
+          "status": "unsupported",
+          "build": null,
+          "reason": null,
+          "path": null
+        }
+      }
+    },
+    {
+      "name": "browser-extension-package-older-console",
+      "type": "ApiBrowserExtensionPackage",
+      "value": {
+        "id": "kehghgpcncogfhnhfjcflnclopebgfcj",
+        "available": true,
+        "version": "0.30.1",
+        "directory": "/opt/example/node_modules/@mono-agent/web/extension/dist",
+        "permissions": [
+          "alarms",
+          "debugger",
+          "scripting",
+          "sidePanel",
+          "storage",
+          "tabGroups",
+          "tabs"
+        ],
+        "hostPermissions": [
+          "<all_urls>"
+        ],
+        "local": true,
+        "consoleUrl": "http://localhost:6060",
+        "defaultConsoleUrl": "http://localhost:5050",
+        "hostPlatform": "mac",
+        "features": [
+          "focus",
+          "probe",
+          "share"
+        ],
+        "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "name": "browser-extension-package-stable-pending",
+      "type": "ApiBrowserExtensionPackage",
+      "value": {
+        "id": "kehghgpcncogfhnhfjcflnclopebgfcj",
+        "available": true,
+        "version": "0.30.1",
+        "directory": "/opt/example/node_modules/@mono-agent/web/extension/dist",
+        "permissions": [
+          "alarms",
+          "debugger",
+          "scripting",
+          "sidePanel",
+          "storage",
+          "tabGroups",
+          "tabs"
+        ],
+        "hostPermissions": [
+          "<all_urls>"
+        ],
+        "local": true,
+        "consoleUrl": "http://localhost:6060",
+        "defaultConsoleUrl": "http://localhost:5050",
+        "hostPlatform": "mac",
+        "features": [
+          "focus",
+          "probe",
+          "share"
+        ],
+        "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "stableFolder": {
+          "status": "pending",
+          "build": null,
+          "reason": null,
+          "path": null
+        }
+      }
+    },
+    {
+      "name": "browser-extension-package-stable-uncertain",
+      "type": "ApiBrowserExtensionPackage",
+      "value": {
+        "id": "kehghgpcncogfhnhfjcflnclopebgfcj",
+        "available": true,
+        "version": "0.30.1",
+        "directory": "/opt/example/node_modules/@mono-agent/web/extension/dist",
+        "permissions": [
+          "alarms",
+          "debugger",
+          "scripting",
+          "sidePanel",
+          "storage",
+          "tabGroups",
+          "tabs"
+        ],
+        "hostPermissions": [
+          "<all_urls>"
+        ],
+        "local": true,
+        "consoleUrl": "http://localhost:6060",
+        "defaultConsoleUrl": "http://localhost:5050",
+        "hostPlatform": "mac",
+        "features": [
+          "focus",
+          "probe",
+          "share"
+        ],
+        "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "stableFolder": {
+          "status": "uncertain",
+          "build": null,
+          "reason": null,
+          "path": null
+        }
+      }
+    },
+    {
+      "name": "browser-extension-package-stable-refused",
+      "type": "ApiBrowserExtensionPackage",
+      "value": {
+        "id": "kehghgpcncogfhnhfjcflnclopebgfcj",
+        "available": true,
+        "version": "0.30.1",
+        "directory": "/opt/example/node_modules/@mono-agent/web/extension/dist",
+        "permissions": [
+          "alarms",
+          "debugger",
+          "scripting",
+          "sidePanel",
+          "storage",
+          "tabGroups",
+          "tabs"
+        ],
+        "hostPermissions": [
+          "<all_urls>"
+        ],
+        "local": true,
+        "consoleUrl": "http://localhost:6060",
+        "defaultConsoleUrl": "http://localhost:5050",
+        "hostPlatform": "mac",
+        "features": [
+          "focus",
+          "probe",
+          "share"
+        ],
+        "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "stableFolder": {
+          "status": "refused",
+          "build": null,
+          "reason": "foreign_entry",
+          "path": null
+        }
       }
     },
     {
@@ -5689,7 +5860,9 @@
             "focus",
             "probe",
             "share"
-          ]
+          ],
+          "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "layout": "flat"
         },
         "roundTripMs": 4,
         "permissions": [

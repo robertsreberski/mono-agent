@@ -1,6 +1,6 @@
 import { safeNoteSource } from "../../src/browser-design-notes.js";
 import { cropRect, inNotesEditor, pickMetadata, screenshotRefusal } from "./pick-dom.js";
-import { NOTES_LIMITS, NOTES_PORT, type NotesCommand, type PageNoteEvent, type PickRect } from "./shared.js";
+import { EXTENSION_BUILD, NOTES_LIMITS, notesPortName, type NotesCommand, type PageNoteEvent, type PickRect } from "./shared.js";
 
 type Navigation = EventTarget & { readonly currentEntry?: { readonly id?: string } };
 type Arm = Extract<NotesCommand, { op: "arm" }>;
@@ -48,6 +48,11 @@ export class PageNotes {
     shadow.append(this.layer, this.hint);
   }
 
+  /** The content script stopped (another build, or the extension was reloaded): drop the channel, pins and timers. */
+  retire(): void {
+    try { this.close(); } catch { /* the channel went with the extension */ }
+  }
+
   private close(): void {
     this.lifetime?.abort();
     this.lifetime = undefined;
@@ -89,7 +94,8 @@ export class PageNotes {
     if (!navigation || !entry || document.visibilityState !== "visible" || expiresAt <= Date.now()) return false;
     if (this.live()) return false;
     this.sequence = 0;
-    const channel = chrome.runtime.connect({ name: NOTES_PORT + session });
+    // The name carries this content script's build: the worker accepts only its own.
+    const channel = chrome.runtime.connect({ name: notesPortName(session, EXTENSION_BUILD) });
     this.channel = channel;
     this.paused = false;
     let until = Math.min(expiresAt, Date.now() + NOTES_LIMITS.lease);
@@ -127,7 +133,7 @@ export class PageNotes {
   async command(message: NotesCommand): Promise<unknown> {
     if (message.op === "open") return this.open(message.session, message.expiresAt);
     const channel = this.channel;
-    if (!channel || channel.name !== NOTES_PORT + message.session || !this.live()) return;
+    if (!channel || channel.name !== notesPortName(message.session, EXTENSION_BUILD) || !this.live()) return;
     // A delayed arm or reset must not cross a newer pause/resume fence.
     if (!Number.isSafeInteger(message.sequence) || message.sequence <= this.sequence) return;
     this.sequence = message.sequence;

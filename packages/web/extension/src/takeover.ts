@@ -34,6 +34,9 @@ interface UserDriving {
 export class TakeoverTracker {
   private readonly agentInput = new Map<number, AgentInput>();
   private readonly driving = new Map<number, UserDriving>();
+  /** Each tab's latest take-over, numbered across all tabs (never reused). */
+  private readonly takeovers = new Map<number, number>();
+  private takeoverCount = 0;
 
   constructor(private readonly options: TakeoverOptions) {}
 
@@ -62,6 +65,16 @@ export class TakeoverTracker {
 
   isUserDriving(tabId: number): boolean {
     return this.driving.has(tabId);
+  }
+
+  /**
+   * The tab's latest take-over (0 before any): it changes whenever the user
+   * starts driving the tab or presses "Take over", and never goes back, so an
+   * agent command accepted before it can tell that the user stepped in
+   * meanwhile even after they handed the tab back.
+   */
+  userEpoch(tabId: number): number {
+    return this.takeovers.get(tabId) ?? 0;
   }
 
   /**
@@ -94,6 +107,7 @@ export class TakeoverTracker {
     const now = this.options.now();
     const existing = this.driving.get(tabId);
     const entry = existing ?? { lastInput: now, lastAnnounced: -Infinity, timer: undefined };
+    if (existing === undefined || force) this.takeovers.set(tabId, ++this.takeoverCount);
     entry.lastInput = now;
     if (force || now - entry.lastAnnounced >= TAKEOVER_REPEAT_MS) {
       entry.lastAnnounced = now;

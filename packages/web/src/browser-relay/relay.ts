@@ -4,7 +4,7 @@ import type { WebBrowserStatus, WebBrowserTestResult } from "../contracts.js";
 import { WebConsoleError } from "../errors.js";
 import { ConversationSession, type AgentHandle, type AgentLink, type SharedBrowserTab } from "./conversation-session.js";
 import {
-  BROWSER_RELAY_FEATURES, BROWSER_RELAY_PROTOCOL,
+  BROWSER_RELAY_FEATURES, BROWSER_RELAY_PROTOCOL, extensionBuildFacts,
   type BrowserExtensionInfo, type BrowserGroupColor, type BrowserHandoffOutcome, type ExtensionFrame, type RelayFrame,
 } from "./protocol.js";
 
@@ -177,7 +177,10 @@ export class BrowserRelay {
       return { receive: () => undefined, closed: () => undefined };
     }
     const previous = this.extension;
-    const info = typeof extension === "string" ? { version: extension } : extension;
+    const given = typeof extension === "string" ? { version: extension } : extension;
+    // Only a well-formed fingerprint (and a known layout beside it) is ever reported; metadata, never a grant.
+    const { build, layout, ...rest } = given;
+    const info: BrowserExtensionInfo = { ...rest, ...extensionBuildFacts(build, layout) };
     this.generation += 1;
     this.settleFocusRequests();
     const current = { link, info, connectedAt: new Date(this.options.now?.() ?? Date.now()).toISOString(), generation: this.generation };
@@ -535,6 +538,8 @@ export class BrowserRelay {
         version: extension.info.version, protocol: BROWSER_RELAY_PROTOCOL, connectedAt: extension.connectedAt,
         ...(extension.info.platform === undefined ? {} : { platform: extension.info.platform }),
         features: [...(extension.info.features ?? [])],
+        ...(extension.info.build === undefined ? {} : { build: extension.info.build }),
+        ...(extension.info.layout === undefined ? {} : { layout: extension.info.layout }),
       },
       roundTripMs,
       permissions: answer.permissions === null ? null : [...answer.permissions].sort(),
@@ -550,6 +555,8 @@ export class BrowserRelay {
         version: extension.info.version, protocol: BROWSER_RELAY_PROTOCOL, connectedAt: extension.connectedAt,
         ...(extension.info.platform === undefined ? {} : { platform: extension.info.platform }),
         features: [...(extension.info.features ?? [])],
+        ...(extension.info.build === undefined ? {} : { build: extension.info.build }),
+        ...(extension.info.layout === undefined ? {} : { layout: extension.info.layout }),
       },
       groups: [...this.sessions.values()].map((session) => {
         const status = session.status();

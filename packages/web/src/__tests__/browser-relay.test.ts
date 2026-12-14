@@ -22,7 +22,7 @@ interface Harness {
   clock: number;
   extension?: FakeExtension;
   handle?: ExtensionHandle;
-  connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly ("focus" | "probe" | "share")[] }): FakeExtension;
+  connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly ("focus" | "probe" | "share")[]; readonly build?: string; readonly layout?: "flat" | "versioned" }): FakeExtension;
   disconnectExtension(): void;
   agent(scope: BrowserTurnScope): Promise<CdpClient>;
 }
@@ -47,7 +47,7 @@ function harness(): Harness {
   relays.push(relay);
   const h = Object.assign(state, {
     relay, live, statuses, shareable,
-    connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly ("focus" | "probe" | "share")[] }): FakeExtension {
+    connectExtension(info?: { readonly platform?: "mac"; readonly features?: readonly ("focus" | "probe" | "share")[]; readonly build?: string; readonly layout?: "flat" | "versioned" }): FakeExtension {
       let handle: ExtensionHandle | undefined;
       const extension = new FakeExtension((frame) => queueMicrotask(() => handle?.receive(frame)));
       handle = relay.attachExtension({ send: (frame) => extension.receive(frame), close: () => undefined }, info === undefined ? "0.0.0-test" : { version: "0.0.0-test", ...info });
@@ -704,6 +704,45 @@ describe("browser relay: connection test and set-up status", () => {
     await expect(pending).rejects.toMatchObject({ code: "browser_extension_reconnected", status: 409 });
   });
 
+  it("reports the connected worker's build only when it sent a well-formed one, and never a replaced connection's", async () => {
+    const h = harness();
+    const build = "0123456789abcdef".repeat(4);
+    h.connectExtension({ platform: "mac", features: ["focus", "probe"], build });
+    expect(h.relay.status().extension).toEqual({ version: "0.0.0-test", protocol: 1, connectedAt: new Date(h.clock).toISOString(), platform: "mac", features: ["focus", "probe"], build });
+    await expect(h.relay.probe()).resolves.toMatchObject({ extension: { version: "0.0.0-test", build } });
+    // An older worker replaces it: no fingerprint lingers from the previous connection.
+    h.clock += 1_000;
+    h.connectExtension({ platform: "mac", features: ["focus", "probe"] });
+    expect(h.relay.status().extension).not.toHaveProperty("build");
+    await expect(h.relay.probe()).resolves.toEqual(expect.objectContaining({ extension: expect.not.objectContaining({ build: expect.anything() }) }));
+    // A malformed value handed straight to the relay is dropped, not echoed.
+    h.connectExtension({ platform: "mac", features: ["focus", "probe"], build: "not-a-fingerprint" });
+    expect(h.relay.status().extension).not.toHaveProperty("build");
+    h.disconnectExtension();
+    expect(h.relay.status().extension).toBeNull();
+  });
+
+  it("reports the worker's layout only beside its build, and only a known one", async () => {
+    const h = harness();
+    const build = "0123456789abcdef".repeat(4);
+    h.connectExtension({ platform: "mac", features: ["focus", "probe"], build, layout: "versioned" });
+    expect(h.relay.status().extension).toMatchObject({ build, layout: "versioned" });
+    await expect(h.relay.probe()).resolves.toMatchObject({ extension: { build, layout: "versioned" } });
+    h.clock += 1_000;
+    h.connectExtension({ platform: "mac", features: ["focus", "probe"], build, layout: "flat" });
+    expect(h.relay.status().extension).toMatchObject({ build, layout: "flat" });
+    // An older worker without one: nothing lingers from the connection it replaced.
+    h.clock += 1_000;
+    h.connectExtension({ platform: "mac", features: ["focus", "probe"], build });
+    expect(h.relay.status().extension).not.toHaveProperty("layout");
+    // Never without a well-formed build, and never an unknown value.
+    h.connectExtension({ platform: "mac", features: ["focus", "probe"], build: "not-a-fingerprint", layout: "versioned" });
+    expect(h.relay.status().extension).not.toHaveProperty("layout");
+    h.connectExtension({ platform: "mac", features: ["focus", "probe"], build, layout: "/Users/example/folder" as never });
+    expect(h.relay.status().extension).not.toHaveProperty("layout");
+    expect(JSON.stringify(h.statuses)).not.toContain("/Users/");
+  });
+
   it("remembers an extension refused for its protocol until a compatible one connects, and recent replacements", () => {
     const h = harness();
     h.relay.noteRefusedHello({ version: "0.40.0" }, 2);
@@ -779,6 +818,25 @@ describe("extension frame parsing", () => {
       .toEqual({ type: "hello", protocol: 1, extension: { version: "1.1.0", platform: "mac", features: ["focus"] } });
     expect(parseExtensionFrame(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "1.1.0", platform: "beos" } })))
       .toEqual({ type: "hello", protocol: 1, extension: { version: "1.1.0" } });
+    // A build fingerprint is kept only when it is one; anything else is ignored, never fatal.
+    const build = "0123456789abcdef".repeat(4);
+    expect(parseExtensionFrame(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "1.3.0", features: ["focus"], build } })))
+      .toEqual({ type: "hello", protocol: 1, extension: { version: "1.3.0", features: ["focus"], build } });
+    for (const odd of [build.toUpperCase(), build.slice(1), `${build}0`, 42, null, { build }, ["x"], ""]) {
+      expect(parseExtensionFrame(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "1.3.0", build: odd } })))
+        .toEqual({ type: "hello", protocol: 1, extension: { version: "1.3.0" } });
+    }
+    // A layout is kept only beside a well-formed build, and only a known one.
+    for (const layout of ["flat", "versioned"] as const) {
+      expect(parseExtensionFrame(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "1.4.0", build, layout } })))
+        .toEqual({ type: "hello", protocol: 1, extension: { version: "1.4.0", build, layout } });
+      expect(parseExtensionFrame(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "1.4.0", layout } })))
+        .toEqual({ type: "hello", protocol: 1, extension: { version: "1.4.0" } });
+    }
+    for (const odd of ["Versioned", "b/", "/Users/example/chrome", 1, null, ["flat"], {}]) {
+      expect(parseExtensionFrame(JSON.stringify({ type: "hello", protocol: 1, extension: { version: "1.4.0", build, layout: odd } })))
+        .toEqual({ type: "hello", protocol: 1, extension: { version: "1.4.0", build } });
+    }
     expect(parseExtensionFrame(JSON.stringify({ type: "focus.result", session: "thread-a", requestId: "R", ok: true, active: true, windowFocused: false })))
       .toEqual({ type: "focus.result", session: "thread-a", requestId: "R", ok: true, active: true, windowFocused: false });
     expect(parseExtensionFrame(JSON.stringify({ type: "takeover", session: "thread-a", targetId: "T", active: true })))

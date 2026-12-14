@@ -232,6 +232,26 @@ describe("browser relay over the console's real sockets", () => {
     expect(status).toMatchObject({ connected: false, refused: { version: "0.0.0-test", protocol: 2, at: expect.any(String) } });
   });
 
+  it("reports a worker's build fingerprint from its hello, and admits a malformed one as an older build would be", async () => {
+    const { baseUrl } = await start();
+    const hello = async (extension: Record<string, unknown>): Promise<{ socket: WebSocket; status: WebBrowserStatus }> => {
+      const socket = new WebSocket(`${baseUrl.replace("http", "ws")}/api/v1/browser/extension`, { origin: EXTENSION_ORIGIN });
+      sockets.push(socket);
+      const welcomed = new Promise<RelayFrame>((resolve) => socket.once("message", (data) => resolve(JSON.parse(String(data)) as RelayFrame)));
+      await new Promise<void>((resolve, reject) => { socket.once("open", () => resolve()); socket.once("error", reject); });
+      socket.send(JSON.stringify({ type: "hello", protocol: 1, extension }));
+      expect(await welcomed).toMatchObject({ type: "welcome", protocol: 1 });
+      return { socket, status: await (await fetch(`${baseUrl}/api/v1/browser/status`)).json() as WebBrowserStatus };
+    };
+    const build = "fedcba9876543210".repeat(4);
+    const current = await hello({ version: "0.0.0-test", features: ["focus"], build });
+    expect(current.status.extension).toMatchObject({ version: "0.0.0-test", features: ["focus"], build });
+    const odd = await hello({ version: "0.0.0-test", features: ["focus"], build: build.toUpperCase() });
+    expect(odd.status.extension).toMatchObject({ version: "0.0.0-test" });
+    expect(odd.status.extension).not.toHaveProperty("build");
+    expect(odd.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
   it("tests the connection on the user's request from this exact console origin, and tells an older extension to reload", async () => {
     const { baseUrl } = await start();
     const test = async (headers: Record<string, string>) => await fetch(`${baseUrl}/api/v1/browser/test`, {

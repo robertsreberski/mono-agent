@@ -1,3 +1,4 @@
+import { panelUrlShape } from "./generation.js";
 import type { ExtensionHost } from "./host.js";
 import {
   KEEPALIVE_ALARM, KEEPALIVE_PERIOD_MINUTES, NOTES_PORT, SIDE_PANEL_PORT, STORAGE_CONSOLE_URL,
@@ -14,10 +15,11 @@ export function registerListeners(host: ExtensionHost): void {
 
   chrome.runtime.onInstalled.addListener(() => {
     start();
-    // Tabs that were open before the install have no content script yet.
-    void chrome.tabs.query({ url: ["http://*/*", "https://*/*"] }).then((tabs) => {
-      for (const tab of tabs) {
-        if (tab.id !== undefined) void chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => undefined);
+    // Tabs that were open before the install (or this ↻) have no content script of this build yet.
+    void host.ready.then(() => host.contentScriptFile()).then(async (file) => {
+      if (file === undefined) return;
+      for (const tab of await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] })) {
+        if (tab.id !== undefined) void chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [file] }).catch(() => undefined);
       }
     });
   });
@@ -68,8 +70,10 @@ export function registerListeners(host: ExtensionHost): void {
       host.onNotesConnected(port);
       return;
     }
-    // Only the extension's own side panel page (also when opened as a tab).
-    if (port.name !== SIDE_PANEL_PORT || sender?.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("sidepanel.html")) return;
+    // Only the extension's own side panel pages (also when opened as a tab); the
+    // handshake then binds only this worker's exact one and refuses the others.
+    if (port.name !== SIDE_PANEL_PORT || sender?.id !== chrome.runtime.id || typeof sender.url !== "string"
+      || !panelUrlShape(sender.url, chrome.runtime.getURL(""))) return;
     // Listen at once: the panel says hello right away, and a message without a listener is lost.
     host.onPanelConnected(port);
     void host.ready.then(() => host.connection.ensure());
@@ -78,11 +82,11 @@ export function registerListeners(host: ExtensionHost): void {
   chrome.runtime.onMessage.addListener((message: ContentToWorker | OptionsToWorker, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return false;
     if (message.type === "options.status") {
-      respond(host.connectionState());
-      return false;
+      void host.optionsStatus().then(respond, () => respond(undefined));
+      return true;
     }
     if (message.type === "options.reconnect") {
-      void host.ready.then(() => host.connection.restart()).then(() => respond(host.connectionState()));
+      void host.ready.then(() => host.connection.restart()).then(() => host.optionsStatus()).then(respond, () => respond(undefined));
       return true;
     }
     void host.ready.then(() => host.onContentMessage(message, sender)).then(respond, () => respond(undefined));

@@ -1365,10 +1365,94 @@ export interface WebBrowserExtensionPackage {
    * one is an older copy even when its version number matches.
    */
   readonly features: readonly string[];
+  /**
+   * The verified fingerprint (64 hex) of the build this console offers:
+   * every byte of every file, stamp sites checked. `null` when there is no
+   * build or it does not verify; absent from older consoles. Metadata only.
+   */
+  readonly build?: string | null;
+  /**
+   * The stable folder the managed console keeps in step with its build, so
+   * Chrome's ↻ on the extension's card picks up each update. Separate from
+   * `build` (what this console offers) and from the connected extension's
+   * build (the browser status). Absent from older consoles.
+   */
+  readonly stableFolder?: WebBrowserExtensionStableFolder;
+}
+
+/**
+ * Why this console start did not replace the stable folder's `manifest.json`:
+ * a fixed, path-free code. `lifecycle_busy`: a lifecycle command (install,
+ * restart, update) still held the console's lifecycle lock when this start
+ * stopped waiting for it; `lifecycle_unverified`: that lock's place was not
+ * what the lifecycle commands make it.
+ */
+export type WebBrowserExtensionStableFolderReason =
+  | "unsupported_platform"
+  | "fixture_scope"
+  | "unsafe_home"
+  | "lease_not_held"
+  | "runtime_unverified"
+  | "not_serving_console"
+  | "source_unverified"
+  | "lifecycle_busy"
+  | "lifecycle_unverified"
+  | "unsafe_path"
+  | "invalid_source"
+  | "unsupported_manifest"
+  | "authority_lost"
+  | "busy"
+  | "record_invalid"
+  | "record_changed"
+  | "foreign_root"
+  | "foreign_entry"
+  | "foreign_build"
+  | "root_missing"
+  | "root_replaced"
+  | "build_modified"
+  | "pointer_missing"
+  | "pointer_modified"
+  | "staging_mismatch"
+  | "retention_full"
+  | "io_error"
+  | "internal_error";
+
+/**
+ * The stable folder (`~/.mono-agent/extensions/chrome`) as this console start
+ * left it. Only `verified` says which build the folder names; nothing here
+ * says what Chrome runs.
+ */
+export interface WebBrowserExtensionStableFolder {
+  /**
+   * - `unsupported`: this console does not keep one (only the managed macOS
+   *   console does); install from `directory` or the download, as before.
+   * - `pending`: this console start has not finished with it yet.
+   * - `verified`: read back after the console's last check, the folder names
+   *   exactly this console's build (`build`).
+   * - `refused`: this console start did not replace the folder's
+   *   `manifest.json` (`reason`), so the folder still names what it named
+   *   before. Files it staged for a later start may remain beside it.
+   * - `uncertain`: the folder may have changed (its `manifest.json` rename
+   *   was already handed to the system); whether it names this build is
+   *   unknown until the next console start reads it back.
+   */
+  readonly status: "unsupported" | "pending" | "verified" | "refused" | "uncertain";
+  /** For `verified` only: the build fingerprint (64 hex) the folder names. */
+  readonly build: string | null;
+  /** For `refused` only. */
+  readonly reason: WebBrowserExtensionStableFolderReason | null;
+  /**
+   * For `verified` and a viewer on this computer only: the folder for
+   * Chrome's "Load unpacked". Another device never sees a path.
+   */
+  readonly path: string | null;
 }
 
 /** The operating system the connected Chrome runs on. */
 export type WebBrowserPlatform = "mac" | "win" | "linux" | "cros";
+
+/** How the connected worker's folder is laid out (`WebBrowserStatus.extension.layout`). */
+export type WebBrowserExtensionLayout = "flat" | "versioned";
 
 /** Shared Chrome ("mono-agent for Chrome") as seen by the console's browser relay. */
 export interface WebBrowserStatus {
@@ -1381,6 +1465,21 @@ export interface WebBrowserStatus {
     readonly platform?: WebBrowserPlatform;
     /** Optional abilities the extension announced, such as `focus`. */
     readonly features?: readonly string[];
+    /**
+     * The build fingerprint compiled into the connected worker (64 hex), when
+     * it reported one. It describes the running code, unlike `version`, which
+     * Chrome takes from the folder's manifest. Metadata, never a grant.
+     */
+    readonly build?: string;
+    /**
+     * Where the connected worker's own script sits in the folder Chrome
+     * loaded, from its compiled script URL (only alongside `build`; absent
+     * from builds that predate it): `flat` (`background.js` at the top, as in
+     * a build folder or the download) or `versioned` (`b/<build>/`, the
+     * stable folder's layout). Never a path; a hint for set-up advice, not
+     * evidence of which folder it is.
+     */
+    readonly layout?: WebBrowserExtensionLayout;
   } | null;
   readonly groups: readonly WebBrowserGroupStatus[];
   /** Requests waiting for the user; the console can answer them even while Chrome is away. */
@@ -1410,6 +1509,10 @@ export interface WebBrowserTestResult {
     readonly connectedAt: string;
     readonly platform?: WebBrowserPlatform;
     readonly features: readonly string[];
+    /** The fingerprint the answering worker reported, as in `WebBrowserStatus`. */
+    readonly build?: string;
+    /** Its layout, as in `WebBrowserStatus`. */
+    readonly layout?: WebBrowserExtensionLayout;
   };
   readonly roundTripMs: number;
   /** The API permissions Chrome has granted the extension; `null` when Chrome's permissions API failed to answer. */
