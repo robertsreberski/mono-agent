@@ -77,6 +77,16 @@ export type BrowserShareRefusal = "thread_unavailable" | "open_failed" | "busy";
 /** A build fingerprint: 64 lowercase hex characters (see `browser-extension-build.ts`). */
 export const BROWSER_EXTENSION_BUILD_PATTERN = /^[0-9a-f]{64}$/u;
 
+/**
+ * Where the running worker's own script sits in the folder Chrome loaded:
+ * `flat` (`background.js` at the top: a build folder or the download) or
+ * `versioned` (`b/<build>/background.js`: the stable folder's layout). Taken
+ * from the worker's own compiled script URL, never a path; a hint for set-up
+ * advice, never evidence of which folder it is and never a grant.
+ */
+export type BrowserExtensionLayout = "flat" | "versioned";
+export const BROWSER_EXTENSION_LAYOUTS: readonly BrowserExtensionLayout[] = ["flat", "versioned"];
+
 /** What the extension says about itself in `hello`. */
 export interface BrowserExtensionInfo {
   readonly version: string;
@@ -89,6 +99,19 @@ export interface BrowserExtensionInfo {
    * evidence of the running code (Chrome reports the folder's manifest).
    */
   readonly build?: string;
+  /**
+   * The worker's layout ({@link BrowserExtensionLayout}), only alongside a
+   * well-formed `build`. Absent from builds that predate it; anything else is
+   * ignored like one that is absent.
+   */
+  readonly layout?: BrowserExtensionLayout;
+}
+
+/** The well-formed `build` and `layout` of what an extension said, or neither (a layout never stands without its build). */
+export function extensionBuildFacts(build: unknown, layout: unknown): { readonly build?: string; readonly layout?: BrowserExtensionLayout } {
+  if (typeof build !== "string" || !BROWSER_EXTENSION_BUILD_PATTERN.test(build)) return {};
+  const known = BROWSER_EXTENSION_LAYOUTS.find((item) => item === layout);
+  return known === undefined ? { build } : { build, layout: known };
 }
 
 /** Frames the extension sends. */
@@ -214,12 +237,11 @@ export function parseExtensionFrame(text: string): ExtensionFrame | undefined {
       const features = Array.isArray(extension.features)
         ? BROWSER_EXTENSION_FEATURES.filter((feature) => (extension.features as unknown[]).slice(0, 16).includes(feature))
         : undefined;
-      const build = typeof extension.build === "string" && BROWSER_EXTENSION_BUILD_PATTERN.test(extension.build) ? extension.build : undefined;
       return {
         type: "hello", protocol: frame.protocol as number,
         extension: {
           version: extension.version as string, ...(platform === undefined ? {} : { platform }), ...(features === undefined ? {} : { features }),
-          ...(build === undefined ? {} : { build }),
+          ...extensionBuildFacts(extension.build, extension.layout),
         },
       };
     }

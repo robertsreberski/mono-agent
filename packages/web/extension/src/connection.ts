@@ -1,4 +1,4 @@
-import { BROWSER_EXTENSION_BUILD_PATTERN, type BrowserExtensionFeature } from "../../src/browser-relay/protocol.js";
+import { extensionBuildFacts, type BrowserExtensionFeature, type BrowserExtensionLayout } from "../../src/browser-relay/protocol.js";
 import {
   BROWSER_EXTENSION_FEATURES, extensionSocketUrl, PING_INTERVAL_MS, RELAY_PROTOCOL,
   type ConnectionState, type ExtensionFrame, type RelayFrame,
@@ -15,6 +15,8 @@ export interface RelayConnectionOptions {
   readonly version: string;
   /** This build's compiled fingerprint, reported in `hello` only when it is one (64 hex). */
   readonly build?: string;
+  /** Where this worker's script sits in its folder, from its own URL; reported only beside `build`. */
+  readonly layout?: BrowserExtensionLayout;
   /** The OS Chrome runs on (`chrome.runtime.getPlatformInfo().os`), reported in `hello`. */
   readonly platform?: () => Promise<string | undefined>;
   /** Optional abilities announced in `hello` (protocol 1 stays additive). */
@@ -48,15 +50,14 @@ export class RelayConnection {
   get connected(): boolean { return this.welcomed; }
   get current(): ConnectionState { return this.state; }
 
-  private async helloInfo(): Promise<{ version: string; platform?: "mac" | "win" | "linux" | "cros"; features?: BrowserExtensionFeature[]; build?: string }> {
+  private async helloInfo(): Promise<{ version: string; platform?: "mac" | "win" | "linux" | "cros"; features?: BrowserExtensionFeature[]; build?: string; layout?: BrowserExtensionLayout }> {
     let os: string | undefined;
     try { os = await this.options.platform?.(); } catch { os = undefined; }
     const platform = os === "mac" || os === "win" || os === "linux" || os === "cros" ? os : undefined;
     const features = (this.options.features ?? []).filter((feature): feature is BrowserExtensionFeature => BROWSER_EXTENSION_FEATURES.includes(feature as BrowserExtensionFeature));
-    const build = this.options.build !== undefined && BROWSER_EXTENSION_BUILD_PATTERN.test(this.options.build) ? this.options.build : undefined;
     return {
       version: this.options.version, ...(platform === undefined ? {} : { platform }), ...(this.options.features === undefined ? {} : { features }),
-      ...(build === undefined ? {} : { build }),
+      ...extensionBuildFacts(this.options.build, this.options.layout),
     };
   }
 

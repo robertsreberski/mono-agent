@@ -39,7 +39,7 @@ Extension to relay:
 
 | Frame | Meaning |
 | --- | --- |
-| `{ type: "hello", protocol: 1, extension: { version, platform?, features?, build? } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. `platform` is `chrome.runtime.getPlatformInfo().os` when it is `mac`, `win`, `linux` or `cros` (the console shows "Chrome on Mac"); `features` lists optional abilities (`focus`, `probe`, `share`). `build` is the fingerprint compiled into the running worker (64 lowercase hex, see below); it describes the running code, unlike `version`, which Chrome reads from the folder's manifest, and it is metadata, never a grant. Unknown platforms and features, and a malformed `build`, are ignored. A hello refused for its protocol is remembered for the status (`refused`) until a compatible extension connects. |
+| `{ type: "hello", protocol: 1, extension: { version, platform?, features?, build?, layout? } }` | Must be the first frame, within 10 s. Another protocol gets an `error` frame and close code 4426. `platform` is `chrome.runtime.getPlatformInfo().os` when it is `mac`, `win`, `linux` or `cros` (the console shows "Chrome on Mac"); `features` lists optional abilities (`focus`, `probe`, `share`). `build` is the fingerprint compiled into the running worker (64 lowercase hex, see below); it describes the running code, unlike `version`, which Chrome reads from the folder's manifest, and it is metadata, never a grant. `layout` (only beside `build`) says where the worker's own script sits in its folder, from its compiled script URL: `flat` (`background.js` at the top: a build folder or the download) or `versioned` (`b/<build>/`, the stable folder's layout); never a path, and a hint for Settings' advice, not evidence of which folder Chrome loaded. Unknown platforms, features and layouts, a malformed `build`, and a `layout` without one, are ignored. A hello refused for its protocol is remembered for the status (`refused`) until a compatible extension connects. |
 | `{ type: "ping" }` | Keep-alive; answered with `pong`. |
 | `{ type: "session.opened", session }` | Answer to `session.open`: the session accepts CDP. |
 | `{ type: "session.error", session, error: { message } }` | The session cannot be hosted. Waiting agent commands fail with the message. |
@@ -494,7 +494,7 @@ existing, unarchived, ordinary web conversation (404 otherwise). Answers carry
 ```json
 {
   "connected": true,
-  "extension": { "version": "0.1.0", "protocol": 1, "connectedAt": "2030-01-02T12:00:00.000Z", "platform": "mac", "features": ["focus", "probe"], "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
+  "extension": { "version": "0.1.0", "protocol": 1, "connectedAt": "2030-01-02T12:00:00.000Z", "platform": "mac", "features": ["focus", "probe"], "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "layout": "versioned" },
   "groups": [{ "threadId": "thread-example", "tabCount": 2, "sharedTabCount": 1, "agentConnected": true, "driver": "agent" }],
   "handoffs": [{ "handoffId": "handoff-example", "threadId": "thread-example", "reason": "Sign in to the example site, then press Done.", "expiresAt": "2030-01-02T12:10:00.000Z" }]
 }

@@ -5361,7 +5361,8 @@
               "probe",
               "share"
             ],
-            "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "layout": "versioned"
           },
           "groups": [
             {
@@ -5382,7 +5383,7 @@
           ]
         }
       },
-      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\",\"platform\":\"mac\",\"features\":[\"focus\",\"probe\",\"share\"],\"build\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
+      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\",\"platform\":\"mac\",\"features\":[\"focus\",\"probe\",\"share\"],\"build\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"layout\":\"versioned\"},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
     },
     {
       "name": "event-agent-pin",
@@ -5459,7 +5460,8 @@
             "probe",
             "share"
           ],
-          "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "layout": "versioned"
         },
         "groups": [
           {
@@ -5859,7 +5861,8 @@
             "probe",
             "share"
           ],
-          "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          "build": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "layout": "flat"
         },
         "roundTripMs": 4,
         "permissions": [

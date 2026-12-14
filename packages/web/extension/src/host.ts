@@ -337,6 +337,8 @@ export class ExtensionHost {
       consoleUrl: () => this.consoleUrl(),
       version: options.version,
       build: this.build,
+      // From this worker's own script URL only: flat, b/<build>/, or nothing when that URL is not its own exact one.
+      ...(this.base === undefined ? {} : { layout: this.base === "" ? "flat" as const : "versioned" as const }),
       platform: async () => typeof chrome.runtime.getPlatformInfo === "function" ? (await chrome.runtime.getPlatformInfo()).os : undefined,
       features: [...BROWSER_EXTENSION_FEATURES],
       onFrame: (frame) => {

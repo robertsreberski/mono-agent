@@ -63,7 +63,7 @@ describe("relay connection", () => {
   it("says hello with protocol 1 and the extension version, then answers session.open", async () => {
     await boot();
     expect(socket.url).toBe("ws://localhost:5050/api/v1/browser/extension");
-    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus", "probe", "share"], build: TEST_BUILD } }]);
+    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus", "probe", "share"], build: TEST_BUILD, layout: "flat" } }]);
     socket.receive({ type: "session.open", session: THREAD, group: { title: "mono · Example plans" } });
     await settle();
     expect(socket.frames("session.opened")).toEqual([{ type: "session.opened", session: THREAD }]);
@@ -72,12 +72,26 @@ describe("relay connection", () => {
   it("reports the compiled build fingerprint in hello, and only a well-formed one", async () => {
     const build = "89abcdef01234567".repeat(4);
     await boot({ build });
-    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus", "probe", "share"], build } }]);
+    expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus", "probe", "share"], build, layout: "flat" } }]);
     host.connection.stop();
     vi.unstubAllGlobals();
     vi.resetModules();
+    // Without a fingerprint, no layout either: a layout never stands alone.
     await boot({ build: "unbuilt" });
     expect(socket.frames("hello")).toEqual([{ type: "hello", protocol: 1, extension: { version: "0.0.0-test", platform: "mac", features: ["focus", "probe", "share"] } }]);
+  });
+
+  it.each([
+    ["its build's own directory in a stable folder", `b/${TEST_BUILD}/background.js`, { layout: "versioned" }],
+    ["the top of a build folder", "background.js", { layout: "flat" }],
+    ["another build's directory (its own URL is not its own exact one)", `b/${"0123456789abcdef".repeat(4)}/background.js`, {}],
+    ["a URL with a query", "background.js?x=1", {}],
+  ])("names its layout in hello from its own script URL only: %s", async (_label, script, expected) => {
+    await boot({ prepare: (fake) => { fake.worker.scriptUrl = `chrome-extension://fake-extension-id/${script}`; } });
+    const [hello] = socket.frames("hello") as Array<{ extension: Record<string, unknown> }>;
+    expect(hello!.extension).toEqual({ version: "0.0.0-test", platform: "mac", features: ["focus", "probe", "share"], build: TEST_BUILD, ...expected });
+    // Never a path or a URL.
+    expect(JSON.stringify(hello)).not.toContain("chrome-extension://");
   });
 
   it("answers the console's connection test from chrome.permissions alone, opening no tab and attaching nothing", async () => {

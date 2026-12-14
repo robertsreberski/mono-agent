@@ -88,7 +88,7 @@ const payloads = {
   "message.delta": delta, "turn.changed": { turn: thread.runState }, "attachment.changed": { attachment },
   "push.pending": { eventId: "push-example", threadId: thread.id, ackToken: "fictional-ack-token" },
   "console.appearance.changed": undefined,
-  "browser.changed": { connected: true, extension: { version: "0.1.0", protocol: 1, connectedAt: at, platform: "mac", features: ["focus", "probe", "share"], build: extensionBuild },
+  "browser.changed": { connected: true, extension: { version: "0.1.0", protocol: 1, connectedAt: at, platform: "mac", features: ["focus", "probe", "share"], build: extensionBuild, layout: "versioned" },
     groups: [{ threadId: thread.id, tabCount: 2, sharedTabCount: 1, agentConnected: true, driver: "agent" }],
     handoffs: [{ handoffId: "handoff-example", threadId: thread.id, reason: "Sign in to the example site, then press Done.", expiresAt: at }] },
 } satisfies W.WebEventPayloadMap;
@@ -410,7 +410,7 @@ export const FIXTURES = [
   fixture("browser-denied", "ApiBrowserReadiness", { version: 1, cli: { state: "not_checked" },
     policy: { browser: true, commands: false, status: false, handoff: true }, sandbox: { state: "not_checked", sharedLoopback: true, isolatedNetwork: true } }),
   fixture("browser-test-result", "ApiBrowserTestResult", {
-    extension: { version: "0.30.1", protocol: 1, connectedAt: at, platform: "mac", features: ["focus", "probe", "share"], build: extensionBuild },
+    extension: { version: "0.30.1", protocol: 1, connectedAt: at, platform: "mac", features: ["focus", "probe", "share"], build: extensionBuild, layout: "flat" },
     roundTripMs: 4, permissions: ["alarms", "debugger", "scripting", "sidePanel", "storage", "tabGroups", "tabs"], hostAccess: "all",
   }),
   fixture("browser-test-result-unknown", "ApiBrowserTestResult", {

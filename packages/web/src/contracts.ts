@@ -1451,6 +1451,9 @@ export interface WebBrowserExtensionStableFolder {
 /** The operating system the connected Chrome runs on. */
 export type WebBrowserPlatform = "mac" | "win" | "linux" | "cros";
 
+/** How the connected worker's folder is laid out (`WebBrowserStatus.extension.layout`). */
+export type WebBrowserExtensionLayout = "flat" | "versioned";
+
 /** Shared Chrome ("mono-agent for Chrome") as seen by the console's browser relay. */
 export interface WebBrowserStatus {
   readonly connected: boolean;
@@ -1468,6 +1471,15 @@ export interface WebBrowserStatus {
      * Chrome takes from the folder's manifest. Metadata, never a grant.
      */
     readonly build?: string;
+    /**
+     * Where the connected worker's own script sits in the folder Chrome
+     * loaded, from its compiled script URL (only alongside `build`; absent
+     * from builds that predate it): `flat` (`background.js` at the top, as in
+     * a build folder or the download) or `versioned` (`b/<build>/`, the
+     * stable folder's layout). Never a path; a hint for set-up advice, not
+     * evidence of which folder it is.
+     */
+    readonly layout?: WebBrowserExtensionLayout;
   } | null;
   readonly groups: readonly WebBrowserGroupStatus[];
   /** Requests waiting for the user; the console can answer them even while Chrome is away. */
@@ -1499,6 +1511,8 @@ export interface WebBrowserTestResult {
     readonly features: readonly string[];
     /** The fingerprint the answering worker reported, as in `WebBrowserStatus`. */
     readonly build?: string;
+    /** Its layout, as in `WebBrowserStatus`. */
+    readonly layout?: WebBrowserExtensionLayout;
   };
   readonly roundTripMs: number;
   /** The API permissions Chrome has granted the extension; `null` when Chrome's permissions API failed to answer. */

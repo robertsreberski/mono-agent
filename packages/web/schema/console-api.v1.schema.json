@@ -13133,6 +13133,14 @@
       ],
       "additionalProperties": false
     },
+    "WebBrowserExtensionLayout": {
+      "type": "string",
+      "enum": [
+        "flat",
+        "versioned"
+      ],
+      "description": "How the connected worker's folder is laid out (`WebBrowserStatus.extension.layout`)."
+    },
     "WebBrowserExtensionPackage": {
       "type": "object",
       "properties": {
@@ -13487,6 +13495,10 @@
                 "build": {
                   "type": "string",
                   "description": "The build fingerprint compiled into the connected worker (64 hex), when it reported one. It describes the running code, unlike `version`, which Chrome takes from the folder's manifest. Metadata, never a grant."
+                },
+                "layout": {
+                  "$ref": "#/definitions/WebBrowserExtensionLayout",
+                  "description": "Where the connected worker's own script sits in the folder Chrome loaded, from its compiled script URL (only alongside `build`; absent from builds that predate it): `flat` (`background.js` at the top, as in a build folder or the download) or `versioned` (`b/<build>/`, the stable folder's layout). Never a path; a hint for set-up advice, not evidence of which folder it is."
                 }
               },
               "required": [
@@ -13632,6 +13644,10 @@
             "build": {
               "type": "string",
               "description": "The fingerprint the answering worker reported, as in `WebBrowserStatus`."
+            },
+            "layout": {
+              "$ref": "#/definitions/WebBrowserExtensionLayout",
+              "description": "Its layout, as in `WebBrowserStatus`."
             }
           },
           "required": [

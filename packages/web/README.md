@@ -2227,6 +2227,7 @@ WebAgentsChangedPayload
 WebAttachment
 WebBootstrap
 WebBootstrapScope
+WebBrowserExtensionLayout
 WebBrowserExtensionPackage
 WebBrowserExtensionStableFolder
 WebBrowserExtensionStableFolderReason

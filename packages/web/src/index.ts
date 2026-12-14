@@ -137,6 +137,7 @@ export type {
   WebBrowserHandoff,
   WebBrowserHandoffResolution,
   WebBrowserExtensionPackage,
+  WebBrowserExtensionLayout,
   WebBrowserExtensionStableFolder,
   WebBrowserExtensionStableFolderReason,
   WebBrowserPlatform,
