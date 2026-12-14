@@ -130,7 +130,12 @@ export interface ConversationHistoryContextImport {
   beginExclusiveTurn(conversationId: string, signal?: AbortSignal): Promise<ConversationHistoryExclusiveTurn>;
   /** Strict committed snapshot, never a provider lease or a channel overlay. */
   readonly fork?: {
-    read(conversationId: string): Promise<{ readonly messages: readonly HistoryMessage[]; readonly modelKey?: string }>;
+    /** Signal any lost history between a pinned fork pair and the remaining suffix. */
+    read(conversationId: string): Promise<{
+      readonly messages: readonly HistoryMessage[];
+      readonly modelKey?: string;
+      readonly forkRetentionGap: boolean;
+    }>;
     prepare(parentConversationId: string, childConversationId: string, request: AgentContextImportRequest & { readonly timestamp: string }): Promise<{
       readonly result: AgentContextImportResult;
       readonly duplicateText?: string;

@@ -437,7 +437,10 @@ by the separate host history transaction, not the raw runtime.
 and a selected model. The built-in runtime issues one sessionless, no-tools
 summary request using compaction focus and headroom policy plus fork-specific
 authority limits. No router fallback, automatic retry or transcript mutation
-is allowed. The visible target is 24 KiB; incomplete or oversized output is
+is allowed. A plain `createMonoRuntime` with a fallback chain refuses a
+non-primary selection (including a parent's bound model) as `unsupported`.
+Hosts supporting other models must resolve a runtime with that primary via
+`runtimeForModel`. The visible target is 24 KiB; incomplete or oversized output is
 rejected, not clipped. Only the host can commit an accepted summary.
 
 `produceNativeHandoffSummary` performs exactly one no-tools completion on the

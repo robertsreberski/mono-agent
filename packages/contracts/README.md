@@ -12,7 +12,9 @@ requests; legacy `deliverVerbatim` support never implies this capability.
 
 `AgentResponder.forkContext` is independently optional. An
 `AgentContextForkRequest` selects an empty child, an exclusive UTC cutoff or
-all committed history, and a source-qualified idempotency key. A successful
+all committed history, and a source-qualified idempotency key. Retrying in
+that child with a different logical parent, cutoff or extra text conflicts
+(`conflict_not_empty`), even if the operation key is unchanged. A successful
 `AgentContextForkResult` contains the summary byte count, SHA-256 digest and
 per-invocation accounting, never the source or summary text. Failures carry a
 closed reason. Use `isAgentContextForkRequest` and `isAgentContextForkResult`

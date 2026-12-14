@@ -269,9 +269,12 @@ not advertise the capability.
   (null for a retry without inference). Failures return `status:"failed"`
   with `reason`: `invalid_request` (400), `conflict_not_empty` (409),
   `nothing_to_fork`, `anchor_compacted`, `over_budget` or `cancelled` (422),
-  `summary_failed` or `storage_failed` (500), or `unsupported` (501). No
-  receipt includes the summary. After a lost receipt keep the original child
-  and operation key; do not silently substitute another fork or import.
+  `summary_failed` or `storage_failed` (500), or `unsupported` (501).
+  Cancellation includes pre-admission cancellation. `storage_failed` also
+  covers a refusal to admit a mutation (for example a busy native switch);
+  there is no separate retryable receipt. No receipt includes the summary.
+  After a lost receipt keep the original child, key, parent, boundary and
+  extra text; do not silently substitute another fork or import.
 - `GET {basePath}/v1/provider-auth` plus the paired session create, poll,
   input, and delete routes expose a host-injected `ProviderAuthOperator`.
   `capabilities.providerAuth = { version: 1 }` and every route are available

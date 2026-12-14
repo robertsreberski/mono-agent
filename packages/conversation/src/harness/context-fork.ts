@@ -14,18 +14,40 @@ import type { ConversationHarnessOptions } from "./contracts.js";
 import { eligibleContextImport } from "./context-import.js";
 import { mergeRuntimeOptions } from "./runtime-options.js";
 
-function prefix(messages: readonly HistoryMessage[], boundary: AgentContextForkRequest["boundary"]) {
+// One opaque key for both optimistic reads and the under-claim duplicate check.
+// Provider settings do not change the source identity of a retried operation.
+function forkKey(parent: string, { idempotencyKey, boundary, extra }: AgentContextForkRequest): string {
+  const digest = createHash("sha256").update(JSON.stringify([
+    idempotencyKey, logicalConversationIdForFence(parent), boundary.kind === "before" ? boundary.at : null,
+    extra?.ownerText, extra?.brief,
+  ])).digest("hex");
+  return `fork:v1:${digest}`;
+}
+
+function prefix(messages: readonly HistoryMessage[], boundary: AgentContextForkRequest["boundary"], forkRetentionGap: boolean) {
   if (boundary.kind === "all") return messages;
   const cutoff = Date.parse(boundary.at);
+  const runStart = (index: number) => {
+    const { runId } = messages[index]!;
+    return runId === undefined ? index : messages.findIndex(row => row.runId === runId);
+  };
+  let end = messages.length;
   for (const [index, message] of messages.entries()) {
     const at = Date.parse(message.timestamp ?? "");
     if (!Number.isFinite(at)) return undefined;
     if (at < cutoff) continue;
     // Live inputs and the assistant may have different timestamps. Never split a run.
-    const end = message.runId === undefined ? index : messages.findIndex(row => row.runId === message.runId);
-    return end === 0 ? undefined : messages.slice(0, end);
+    end = runStart(index);
+    break;
   }
-  return messages;
+  // Legacy exchanges lack run ids. Do not retain an unanswered user tail.
+  while (end > 0) {
+    const last = messages[end - 1]!;
+    if (last.role !== "user" && !(last.role === "tool" && last.runId === undefined)) break;
+    end = runStart(end - 1);
+  }
+  if ((end === 0 && messages.length > 0) || (forkRetentionGap && end <= 2)) return undefined;
+  return messages.slice(0, end);
 }
 
 function receipt(status: "committed" | "duplicate", text: string, accounting: AgentContextForkAccounting | null): AgentContextForkResult {
@@ -40,7 +62,8 @@ export async function forkHarnessContext(options: ConversationHarnessOptions, re
     || logicalConversationIdForFence(parent) === logicalConversationIdForFence(request.childConversationId)) {
     return { status: "failed", reason: "invalid_request" };
   }
-  const { childConversationId: child, idempotencyKey, boundary, extra } = request;
+  const { childConversationId: child, boundary, extra } = request;
+  const idempotencyKey = forkKey(parent, request);
   let phase: "summary_failed" | "storage_failed" = "storage_failed";
   let accounting: AgentContextForkAccounting | undefined;
   try {
@@ -54,7 +77,7 @@ export async function forkHarnessContext(options: ConversationHarnessOptions, re
       return { status: "failed", reason: "conflict_not_empty" };
     }
     const source = await support.read(parent);
-    const history = prefix(source.messages, boundary);
+    const history = prefix(source.messages, boundary, source.forkRetentionGap);
     if (!history) return { status: "failed", reason: "anchor_compacted" };
     if (!history.length) return { status: "failed", reason: "nothing_to_fork" };
     phase = "summary_failed";

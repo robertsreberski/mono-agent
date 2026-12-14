@@ -1011,9 +1011,10 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
           : result.reason === "invalid_request" ? 400 : result.reason === "conflict_not_empty" ? 409
           : result.reason === "storage_failed" || result.reason === "summary_failed" ? 500 : 422;
         res.status(status).json(result);
-      } catch {
-        // Never echo provider exceptions, request evidence or malformed receipts.
-        res.status(500).json({ status: "failed", reason: "storage_failed" });
+      } catch (error) {
+        // Admission wrappers may reject before the harness can return a receipt.
+        const cancelled = isAgentResponseCancelledError(error) || controller.signal.aborted;
+        res.status(cancelled ? 422 : 500).json({ status: "failed", reason: cancelled ? "cancelled" : "storage_failed" });
       } finally {
         res.off("close", onClose);
         activeTurns.delete(controller);

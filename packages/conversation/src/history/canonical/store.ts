@@ -285,7 +285,8 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
         ...(maxMessages >= 4 && maxConversations >= 2 ? { fork: {
           read: async (conversationId) => {
             const record = await this.readRecord(normalizeConversationId(conversationId), await this.ensureRoot(), true);
-            return { messages: retainHistoryMessages(record.messages, this.maxMessages), ...modelBinding(record.providerSession?.modelKey) };
+            const messages = retainHistoryMessages(record.messages, this.maxMessages);
+            return { messages, forkRetentionGap: messages[0]?.forkRetentionGap === true, ...modelBinding(record.providerSession?.modelKey) };
           },
           prepare: (parent, child, request) => this.prepareContextImport(child, request, normalizeConversationId(parent)),
         } } : {}),
@@ -3618,7 +3619,11 @@ function retainHistoryMessages(messages: readonly HistoryMessage[], maxMessages:
     remaining -= unit.length;
     if (remaining === 0) break;
   }
-  return [...pinned.map(cloneMessage), ...retained.flat()];
+  const result = [...pinned.map(cloneMessage), ...retained.flat()];
+  // Persist the gap on the pin: after publication a cold reader cannot infer
+  // prior eviction from the length of a possibly full (or resized) window.
+  if (pinned.length && result.length < messages.length) result[0] = { ...result[0]!, forkRetentionGap: true };
+  return result;
 }
 
 function createProviderSessionEpoch(): string {

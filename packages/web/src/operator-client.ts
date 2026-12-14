@@ -939,8 +939,9 @@ export class OperatorClient {
 
   async forkContext(parentConversationId: string, request: AgentContextForkRequest, signal?: AbortSignal): Promise<AgentContextForkResult> {
     const timeout = AbortSignal.timeout(190_000);
+    let response: Response | undefined;
     try {
-      const response = await this.fetchImpl(`${this.baseUrl}/v1/conversations/${encodeURIComponent(parentConversationId)}/context-forks`, {
+      response = await this.fetchImpl(`${this.baseUrl}/v1/conversations/${encodeURIComponent(parentConversationId)}/context-forks`, {
         method: "POST", redirect: "error", headers: this.headers(true), body: JSON.stringify(request),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
@@ -949,6 +950,10 @@ export class OperatorClient {
     } catch (error) {
       if (signal?.aborted) throw error;
       if (timeout.aborted) throw new WebConsoleError("context_fork_outcome_unknown", "Context fork timed out; its outcome is unknown.", 504);
+    }
+    // A gateway or body parser can reject before the fork route emits a receipt.
+    if (response && response.status >= 400 && response.status < 500) {
+      throw new WebConsoleError("context_fork_rejected", "The agent rejected the context fork request.", response.status);
     }
     throw new WebConsoleError("context_fork_outcome_unknown", "No valid context fork receipt; the outcome is unknown.", 502);
   }

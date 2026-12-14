@@ -50,7 +50,7 @@ export function trackResponderActivity(responder: AgentResponder, tracker: Worke
     get(target, property) {
       const value = Reflect.get(target, property, target) as unknown;
       if (typeof value !== "function") return value;
-      if (property === "respond" || property === "compactConversation") {
+      if (property === "respond" || property === "compactConversation" || property === "forkContext") {
         return (...args: unknown[]) => tracker.invocation(() => Reflect.apply(value, target, args));
       }
       return value.bind(target);

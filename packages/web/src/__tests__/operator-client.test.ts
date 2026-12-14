@@ -226,6 +226,36 @@ describe("OperatorClient", () => {
       .resolves.not.toHaveProperty("contextImport");
   });
 
+  it("distinguishes definitive fork rejections from missing receipts and preserves typed failures", async () => {
+    const request = { childConversationId: "web:child", idempotencyKey: "one", boundary: { kind: "all" } } as const;
+    const fork = (response?: Response) => new OperatorClient({ baseUrl: "http://127.0.0.1:1234", fetchImpl: async () => {
+      if (!response) throw new TypeError("network failure");
+      return response;
+    } }).forkContext("web:parent", request);
+    for (const status of [400, 401, 413]) {
+      const response = status === 400 ? Response.json({ error: "invalid JSON" }, { status }) : new Response("Rejected", { status });
+      await expect(fork(response)).rejects.toMatchObject({ code: "context_fork_rejected", status });
+    }
+    for (const response of [undefined, new Response("bad gateway", { status: 502 }), Response.json({})]) {
+      await expect(fork(response)).rejects.toMatchObject({ code: "context_fork_outcome_unknown" });
+    }
+    for (const [status, reason] of [[422, "cancelled"], [500, "summary_failed"]] as const) {
+      const receipt = { status: "failed", reason };
+      await expect(fork(Response.json(receipt, { status }))).resolves.toEqual(receipt);
+    }
+  });
+
+  it("reports an unknown outcome on a fork timeout without retrying", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(AbortSignal.abort());
+    const fetchImpl = vi.fn(async () => { throw new DOMException("timed out", "TimeoutError"); });
+    const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234", fetchImpl });
+    try {
+      await expect(client.forkContext("web:parent", { childConversationId: "web:child", idempotencyKey: "one", boundary: { kind: "all" } }))
+        .rejects.toMatchObject({ code: "context_fork_outcome_unknown", status: 504 });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    } finally { timeout.mockRestore(); }
+  });
+
   it("posts canonical context import and preserves bounded conflict reasons", async () => {
     const requests: Array<{ url: string; body: string }> = [];
     const client = new OperatorClient({

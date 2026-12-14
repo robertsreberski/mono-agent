@@ -563,7 +563,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
   }
 
   async performContextFork(parent: string, request: AgentContextForkRequest, signal?: AbortSignal): Promise<AgentContextForkResult> {
-    this.assertAcceptingRuns();
+    if (this.disposed || signal?.aborted) return { status: "failed", reason: "cancelled" };
     const controller = new AbortController();
     this.summaryControllers.add(controller);
     this.activeRuns += 1;

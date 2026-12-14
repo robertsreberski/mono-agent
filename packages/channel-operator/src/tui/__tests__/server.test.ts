@@ -1290,6 +1290,8 @@ describe("startTuiAdapter", () => {
   it.each([true, false])("advertises only supported forks and returns bounded typed receipts (supported: %s)", async supported => {
     const forkContext = vi.fn<NonNullable<AgentResponder["forkContext"]>>(async (_parent, request) => {
       if (request.idempotencyKey === "conflict") return { status: "failed", reason: "conflict_not_empty" };
+      if (request.idempotencyKey === "cancel") throw new AgentResponseCancelledError("Cancelled before admission");
+      if (request.idempotencyKey === "busy") throw Object.assign(new Error("busy"), { failureKind: "native_switch_busy", details: { retryable: true } });
       if (request.idempotencyKey === "exception") throw new Error("private diagnostics");
       return { status: "duplicate", bytes: 42, sha256: "a".repeat(64), accounting: null };
     });
@@ -1314,6 +1316,12 @@ describe("startTuiAdapter", () => {
     expect((await post({ extra: { ownerText: "é".repeat(2049) } })).status).toBe(400);
     expect(forkContext).toHaveBeenCalledOnce();
     expect((await post({ idempotencyKey: "conflict" })).status).toBe(409);
+    const cancelled = await post({ idempotencyKey: "cancel" });
+    expect(cancelled.status).toBe(422);
+    expect(await cancelled.json()).toEqual({ status: "failed", reason: "cancelled" });
+    const busy = await post({ idempotencyKey: "busy" });
+    expect(busy.status).toBe(500);
+    expect(await busy.json()).toEqual({ status: "failed", reason: "storage_failed" });
     const error = await post({ idempotencyKey: "exception" });
     expect(error.status).toBe(500);
     expect(await error.text()).not.toContain("private diagnostics");

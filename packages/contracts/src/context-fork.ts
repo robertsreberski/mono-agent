@@ -10,6 +10,7 @@ const efforts = ["auto", "none", "minimal", "low", "medium", "high", "xhigh", "u
 
 export interface AgentContextForkRequest {
   readonly childConversationId: string;
+  /** Scoped to the child bucket, logical parent, boundary and exact extra text. */
   readonly idempotencyKey: string;
   /** Exclusive UTC instant. A run straddling this instant is excluded in full. */
   readonly boundary: { readonly kind: "all" } | { readonly kind: "before"; readonly at: string };

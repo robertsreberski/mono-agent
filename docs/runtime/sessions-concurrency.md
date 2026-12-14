@@ -1400,8 +1400,9 @@ before the next Send when a reset/import advanced it.
 
 A separate operator capability, `contextFork` v1, lets a client seed an empty
 child from all retained committed messages or a prefix before a UTC instant.
-It does not wait for, resume or compact the parent. Uncommitted work is not
-part of the snapshot. One tools-disabled model request summarizes the evidence;
+It does not join the parent queue, resume or compact the parent. Uncommitted
+work is not part of the snapshot. Inference shares the harness concurrency
+limit and can wait for an execution slot. One tools-disabled request summarizes the evidence;
 truncated output or a summary larger than 32 KiB fails without a partial seed.
 The child starts a fresh provider epoch. Its pinned provenance and summary
 remain together through message retention, compaction and cold replay until

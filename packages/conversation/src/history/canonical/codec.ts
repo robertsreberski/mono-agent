@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE } from "@mono-agent/contracts";
 import type { HistoryMessage } from "../../context/index.js";
 import type { NativeTurnHistory } from "../model-switch/contract.js";
 import { validateNativeTurnHistory } from "../model-switch/contract.js";
@@ -35,7 +36,7 @@ export function validateAppendMessages(messages: readonly HistoryMessage[]): rea
 
 export function validateAndCloneMessage(value: HistoryMessage): HistoryMessage {
   if (!isRecord(value)) throw new TypeError("Each history message must be an object.");
-  const allowed = new Set(["role", "content", "name", "timestamp", "runId", "idempotencyKey"]);
+  const allowed = new Set(["role", "content", "name", "timestamp", "runId", "idempotencyKey", "forkRetentionGap"]);
   for (const key of Object.keys(value)) {
     if (!allowed.has(key)) throw new TypeError(`History message contains unsupported field ${key}.`);
   }
@@ -53,6 +54,10 @@ export function validateAndCloneMessage(value: HistoryMessage): HistoryMessage {
     if (fieldValue !== undefined && typeof fieldValue !== "string") {
       throw new TypeError(`History message ${field} must be a string when present.`);
     }
+  }
+  if (value.forkRetentionGap !== undefined && (value.forkRetentionGap !== true || value.role !== "system"
+    || value.name !== "context-import-provenance" || value.content !== AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE)) {
+    throw new TypeError("Only fork provenance can carry a retention gap.");
   }
   const clone = cloneMessage(value);
   const envelope = { ...clone, content: "" };
@@ -73,6 +78,7 @@ export function cloneMessage(message: HistoryMessage): HistoryMessage {
     ...(message.timestamp === undefined ? {} : { timestamp: message.timestamp }),
     ...(message.runId === undefined ? {} : { runId: message.runId }),
     ...(message.idempotencyKey === undefined ? {} : { idempotencyKey: message.idempotencyKey }),
+    ...(message.forkRetentionGap === true ? { forkRetentionGap: true } : {}),
   };
 }
 
