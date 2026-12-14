@@ -485,11 +485,16 @@ describe.skipIf(process.platform === "win32")("cancelling the root build", () =>
     const run: BuildCommandRunner = async (argv, options) => {
       if (argv[2] === "install") return { code: 0, stdout: "", stderr: "", timedOut: false, truncated: false };
       // The root build: takes the lock with the script's own code, then works until it is killed.
-      const lockPath = join(f.checkout, ".mono-agent-build.lock");
-      const watcher = setInterval(() => { if (existsSync(lockPath)) { clearInterval(watcher); stop.abort(); } }, 20);
+      // The lock file exists before its owner record is written. Signal only after acquisition returns.
+      const ready = join(f.home, "build-lock-acquired");
+      const watcher = setInterval(() => { if (existsSync(ready)) { clearInterval(watcher); stop.abort(); } }, 20);
       try {
         return await runBoundedProcess(process.execPath, ["--input-type=module", "-e",
-          `const { acquireBuildLock } = await import(${JSON.stringify(moduleUrl)}); acquireBuildLock(${JSON.stringify(f.checkout)}); setInterval(() => {}, 1000);`],
+          `import { writeFileSync } from "node:fs";
+           const { acquireBuildLock } = await import(${JSON.stringify(moduleUrl)});
+           acquireBuildLock(${JSON.stringify(f.checkout)});
+           writeFileSync(${JSON.stringify(ready)}, "");
+           setInterval(() => {}, 1000);`],
         { ...options, env: { PATH: "/usr/bin:/bin" } });
       } finally {
         clearInterval(watcher);
