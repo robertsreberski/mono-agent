@@ -1,12 +1,17 @@
-import { createHash } from "node:crypto";
-import { chmodSync, cpSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, cpSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { RuntimeMarker } from "../provenance/runtime-provenance.js";
 import { buildWebLaunchdProgramArguments, WEB_LAUNCHD_LABEL } from "../service/launchd/launchd.js";
 import { ClosureExtensionError, closureExtensionFiles } from "../service/managed-runtime/closure-extension-files.js";
+import { writeClosureManifest } from "../service/managed-runtime/installed-closure.js";
+import { runtimeLayout, runtimeLayoutForRoot } from "../service/managed-runtime/layout.js";
+import { captureExecutionClosure, materializeExactExecutionClosure } from "../service/managed-runtime/source-closure.js";
 import { accountHomeDirectory } from "../host/account-home.js";
 import { managedChromeExtensionDeps, prepareManagedChromeExtensionPublication, runningWebEntry, type ManagedChromeExtensionDeps } from "../service/web/chrome-extension-authority.js";
 import { servingConsoleMatchesRecord, type WebRecordBinding } from "../service/update/inventory.js";
@@ -14,7 +19,10 @@ import { servingConsoleMatchesRecord, type WebRecordBinding } from "../service/u
 /**
  * The managed console's Chrome-folder publication authority and its verified
  * source, against fictional managed runtimes in private scratch homes: no
- * launchd, no real runtime, no account home.
+ * launchd, no real runtime, no account home. Each runtime is written by the
+ * managed runtime's own materializer and closure-manifest writer from two
+ * minimal fictional packages, and the web entry is Node's own resolution
+ * (`import.meta.resolve`) from the materialized app.
  */
 
 const roots: string[] = [];
@@ -23,27 +31,8 @@ afterEach(() => {
 });
 
 const sha = (data: Buffer | string): string => createHash("sha256").update(data).digest("hex");
-
-/** The closure manifest of a tree, the way the managed runtime records one: real directories, files with their hash, links. */
-function closureManifest(root: string): Buffer {
-  const entries: Array<Record<string, string>> = [];
-  const walk = (directory: string, prefix: string): void => {
-    for (const name of readdirSync(directory).sort()) {
-      if (prefix === "" && (name === ".mono-agent-closure.json" || name === ".mono-agent-runtime.json")) continue;
-      const path = join(directory, name);
-      const logical = prefix === "" ? name : `${prefix}/${name}`;
-      const info = lstatSync(path);
-      if (info.isSymbolicLink()) entries.push({ path: logical, type: "symlink", mode: "0755", target: "elsewhere" });
-      else if (info.isDirectory()) {
-        entries.push({ path: logical, type: "directory", mode: "0700" });
-        walk(path, logical);
-      } else entries.push({ path: logical, type: "file", mode: "0644", sha256: sha(readFileSync(path)) });
-    }
-  };
-  walk(root, "");
-  entries.sort((left, right) => (left.path! < right.path! ? -1 : 1));
-  return Buffer.from(`${JSON.stringify({ schema: "mono-agent.execution-closure.v1", entries }, null, 2)}\n`);
-}
+const VERSION = "1.2.3";
+const STORE_SLOT = join("node_modules", ".mono-agent-store", `0001--mono-agent-web-${VERSION}`, "package");
 
 interface Runtime {
   readonly base: string;
@@ -52,151 +41,280 @@ interface Runtime {
   readonly appRoot: string;
   readonly cli: string;
   readonly node: string;
+  /** The app's own `node_modules/@mono-agent/web` link, as the materializer wrote it. */
+  readonly link: string;
+  /** Node's resolution of `@mono-agent/web` from the materialized app. */
   readonly webEntry: string;
+  readonly webRoot: string;
   readonly extension: string;
   readonly files: ReadonlyMap<string, Buffer>;
-  /** Record the tree in its closure manifest (again) and return the manifest's hash. */
-  seal(): string;
+  /** Record the tree in its closure manifest (again), with the runtime's own writer, and return the manifest's hash. */
+  seal(): Promise<string>;
+  /** Node's resolution of `@mono-agent/web` from the app, now. */
+  resolveWeb(): string;
 }
 
-/** A fictional managed runtime under `<home>/.mono-agent/runtimes/agent-app/…`, with an extension build in its `@mono-agent/web`. */
-function runtime(): Runtime {
+interface RuntimeOptions {
+  /** How the fictional app declares its web dependency (default: a direct, required one). */
+  readonly webDependency?: "dependencies" | "optionalDependencies";
+  /** Where the managed runtime goes: under the account home's managed runtimes (default) or a private place of its own. */
+  readonly managed?: boolean;
+}
+
+/** Two minimal fictional source packages, laid out as a checkout links them, materialized into a managed runtime. */
+async function runtime(options: RuntimeOptions = {}): Promise<Runtime> {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "mono-agent-chrome-authority-")));
   roots.push(base);
-  const home = join(base, "home", "morgan");
-  const installRoot = join(home, ".mono-agent", "runtimes", "agent-app", "1.2.3", "darwin-arm64-abi-137", `${"a".repeat(64)}-${"b".repeat(64)}`);
-  mkdirSync(installRoot, { recursive: true, mode: 0o700 });
-  for (let path = installRoot; path !== base; path = dirname(path)) chmodSync(path, 0o700);
-  const appRoot = join(installRoot, "node_modules", "@mono-agent", "app");
-  const cli = join(appRoot, "dist", "cli.js");
-  const webRoot = join(installRoot, "node_modules", "@mono-agent", "web");
-  const webEntry = join(webRoot, "dist", "index.js");
-  const extension = join(webRoot, "extension", "dist");
-  for (const directory of [dirname(cli), dirname(webEntry), extension]) mkdirSync(directory, { recursive: true, mode: 0o700 });
-  writeFileSync(join(appRoot, "package.json"), JSON.stringify({ name: "@mono-agent/app", version: "1.2.3" }));
-  writeFileSync(cli, "// fictional CLI\n");
-  writeFileSync(join(webRoot, "package.json"), JSON.stringify({ name: "@mono-agent/web", version: "1.2.3" }));
-  writeFileSync(webEntry, "export const example = 1;\n");
+  const source = join(base, "source");
+  const appSource = join(source, "app");
+  const webSource = join(source, "web");
   const files = new Map<string, Buffer>([
     ["manifest.json", Buffer.from("{\"manifest_version\":3,\"name\":\"Example\"}\n")],
     ["background.js", Buffer.from("// fictional worker\n")],
     ["content.js", Buffer.from("// fictional content script\n")],
   ]);
-  for (const [name, data] of files) writeFileSync(join(extension, name), data);
+  for (const directory of [join(appSource, "dist"), join(appSource, "node_modules", "@mono-agent"), join(webSource, "dist"), join(webSource, "extension", "dist")]) {
+    mkdirSync(directory, { recursive: true });
+  }
+  writeFileSync(join(appSource, "package.json"), JSON.stringify({
+    name: "@mono-agent/app", version: VERSION, type: "module", [options.webDependency ?? "dependencies"]: { "@mono-agent/web": VERSION },
+  }));
+  writeFileSync(join(appSource, "dist", "cli.js"), "// fictional CLI\n");
+  writeFileSync(join(webSource, "package.json"), JSON.stringify({
+    name: "@mono-agent/web", version: VERSION, type: "module", exports: { ".": { import: "./dist/index.js" } },
+  }));
+  writeFileSync(join(webSource, "dist", "index.js"), "export const example = 1;\n");
+  for (const [name, data] of files) writeFileSync(join(webSource, "extension", "dist", name), data);
+  symlinkSync(join("..", "..", "..", "web"), join(appSource, "node_modules", "@mono-agent", "web"), "dir");
+
+  const home = join(base, "home", "morgan");
+  const installRoot = options.managed === false
+    ? join(base, "private", "runtime")
+    : join(home, ".mono-agent", "runtimes", "agent-app", VERSION, "darwin-arm64-abi-137", `${"a".repeat(64)}-${"b".repeat(64)}`);
+  mkdirSync(installRoot, { recursive: true, mode: 0o700 });
+  for (let path = installRoot; path !== base; path = dirname(path)) chmodSync(path, 0o700);
+  const captured = await captureExecutionClosure(appSource, []);
+  await materializeExactExecutionClosure({
+    stagingDir: installRoot, packageVersion: VERSION, packageSource: appSource, nodePath: process.execPath,
+    additionalPackages: [], expectedSourceClosureSha256: captured.sourceClosureSha256,
+  });
+  writeFileSync(join(installRoot, ".mono-agent-runtime.json"), "{\"fictional\":\"marker\"}\n", { mode: 0o600 });
+  const layout = runtimeLayoutForRoot(runtimeLayout(home, {
+    packageVersion: VERSION, cliSha256: "a".repeat(64), sourceClosureSha256: "b".repeat(64), nodeAbi: "137", platform: "darwin", arch: "arm64",
+  }, "fixture", 0), installRoot);
+  const appRoot = join(installRoot, "node_modules", "@mono-agent", "app");
+  const resolveWeb = (): string => {
+    const resolved = spawnSync(process.execPath, ["--input-type=module", "-e", "process.stdout.write(import.meta.resolve('@mono-agent/web'))"], {
+      cwd: join(appRoot, "dist"), encoding: "utf8",
+    });
+    if (resolved.status !== 0) throw new Error(`resolution failed: ${resolved.stderr}`);
+    return fileURLToPath(resolved.stdout);
+  };
+  const webEntry = resolveWeb();
+  const webRoot = dirname(dirname(webEntry));
   const node = join(base, "bin", "node");
   mkdirSync(dirname(node), { recursive: true });
   writeFileSync(node, "");
-  writeFileSync(join(installRoot, ".mono-agent-runtime.json"), "{\"fictional\":\"marker\"}\n", { mode: 0o600 });
-  const seal = (): string => {
-    const manifest = closureManifest(installRoot);
-    writeFileSync(join(installRoot, ".mono-agent-closure.json"), manifest, { mode: 0o600 });
-    return sha(manifest);
+  const r: Runtime = {
+    base, home, installRoot, appRoot, cli: join(appRoot, "dist", "cli.js"), node,
+    link: join(appRoot, "node_modules", "@mono-agent", "web"), webEntry, webRoot, extension: join(webRoot, "extension", "dist"), files,
+    seal: async () => await writeClosureManifest(layout),
+    resolveWeb,
   };
-  seal();
-  return { base, home, installRoot, appRoot, cli, node, webEntry, extension, files, seal };
+  await r.seal();
+  return r;
 }
 
-const verify = async (r: Runtime, extra: Partial<{ installRoot: string; closureManifestSha256: string; webEntry: string }> = {}) =>
-  await closureExtensionFiles({ installRoot: r.installRoot, closureManifestSha256: r.seal(), webEntry: r.webEntry, ...extra });
+const manifestPath = (r: Runtime): string => join(r.installRoot, ".mono-agent-closure.json");
+/** Rewrite the recorded closure manifest by hand (as nothing in the runtime ever would) and return the hash to pin. */
+function editManifest(r: Runtime, edit: (entries: Array<Record<string, string>>) => Array<Record<string, string>>): string {
+  const manifest = JSON.parse(readFileSync(manifestPath(r), "utf8")) as { schema: string; entries: Array<Record<string, string>> };
+  const bytes = Buffer.from(`${JSON.stringify({ ...manifest, entries: edit(manifest.entries) }, null, 2)}\n`);
+  writeFileSync(manifestPath(r), bytes, { mode: 0o600 });
+  return sha(bytes);
+}
+/** Rewrite the closure's package-lock.json, then record it again with the runtime's own writer. */
+async function editLock(r: Runtime, edit: (packages: Record<string, Record<string, unknown>>) => void): Promise<string> {
+  const path = join(r.installRoot, "package-lock.json");
+  const lock = JSON.parse(readFileSync(path, "utf8")) as { packages: Record<string, Record<string, unknown>> };
+  edit(lock.packages);
+  writeFileSync(path, `${JSON.stringify(lock, null, 2)}\n`);
+  return await r.seal();
+}
+/** Point the app's own link somewhere else, relatively. */
+function retarget(r: Runtime, to: string): void {
+  unlinkSync(r.link);
+  symlinkSync(relative(dirname(r.link), to), r.link, "dir");
+}
+/** A second store slot with the same name, version and bytes, which the app does not link to. */
+function unrelatedSlot(r: Runtime): string {
+  const slot = join(r.installRoot, "node_modules", ".mono-agent-store", `0002--mono-agent-web-${VERSION}`, "package");
+  cpSync(r.webRoot, slot, { recursive: true, verbatimSymlinks: true });
+  return slot;
+}
+
+const verify = async (r: Runtime, extra: Partial<{ closureManifestSha256: string; webEntry: string }> = {}) =>
+  await closureExtensionFiles({ installRoot: r.installRoot, closureManifestSha256: await r.seal(), webEntry: r.webEntry, ...extra });
 
 const reason = async (promise: Promise<unknown>): Promise<string> =>
   await promise.then(() => "resolved", (error: unknown) => (error instanceof ClosureExtensionError ? error.reason : `other: ${String(error)}`));
 
 describe("the extension build of the running managed runtime", () => {
-  it("is exactly the bytes its pinned closure manifest records for the @mono-agent/web the app resolves", async () => {
-    const r = runtime();
+  it("is exactly the bytes its pinned closure manifest records for the web package the app's own store link gives it", async () => {
+    const r = await runtime({ managed: false });
+    // The real materializer's layout and Node's own resolution: a store slot reached through the app's link.
+    expect(r.webEntry).toBe(join(r.installRoot, STORE_SLOT, "dist", "index.js"));
+    expect(readlinkSync(r.link)).toBe(join("..", "..", "..", "..", ".mono-agent-store", `0001--mono-agent-web-${VERSION}`, "package"));
     const files = await verify(r);
     expect([...files.keys()].sort()).toEqual([...r.files.keys()].sort());
     for (const [name, data] of r.files) expect(files.get(name)?.equals(data)).toBe(true);
   });
 
   it("refuses a closure manifest the marker does not pin", async () => {
-    const r = runtime();
-    r.seal();
+    const r = await runtime({ managed: false });
     expect(await reason(closureExtensionFiles({ installRoot: r.installRoot, closureManifestSha256: "c".repeat(64), webEntry: r.webEntry }))).toBe("manifest_mismatch");
   });
 
   it.each([
-    ["a file changed after the closure was recorded", (r: Runtime, pinned: string) => {
+    ["a file changed after the closure was recorded", async (r: Runtime, pinned: string) => {
       writeFileSync(join(r.extension, "content.js"), "// fictional change\n");
       return pinned;
     }],
-    ["a file the closure does not record", (r: Runtime, pinned: string) => {
+    ["a file the closure does not record", async (r: Runtime, pinned: string) => {
       writeFileSync(join(r.extension, "extra.js"), "// fictional extra\n");
       return pinned;
     }],
-    ["a recorded file that is gone", (r: Runtime, pinned: string) => {
+    ["a recorded file that is gone", async (r: Runtime, pinned: string) => {
       unlinkSync(join(r.extension, "content.js"));
       return pinned;
     }],
-    ["a file replaced by a link to the same bytes, even when recorded so", (r: Runtime) => {
+    ["a file replaced by a link to the same bytes", async (r: Runtime, pinned: string) => {
       const elsewhere = join(r.base, "content.js");
       writeFileSync(elsewhere, readFileSync(join(r.extension, "content.js")));
       unlinkSync(join(r.extension, "content.js"));
       symlinkSync(elsewhere, join(r.extension, "content.js"));
-      return r.seal();
+      return pinned;
     }],
-    ["a file with a second hard link", (r: Runtime) => {
+    ["a file with a second hard link", async (r: Runtime, pinned: string) => {
       linkSync(join(r.extension, "content.js"), join(r.base, "second-link.js"));
-      return r.seal();
+      return pinned;
     }],
-    ["a file name a build may not have", (r: Runtime) => {
+    ["a file name a build may not have", async (r: Runtime) => {
       writeFileSync(join(r.extension, ".hidden.js"), "// fictional\n");
-      return r.seal();
+      return await r.seal();
     }],
-    ["a nested directory in the build", (r: Runtime) => {
+    ["a nested directory in the build", async (r: Runtime) => {
       mkdirSync(join(r.extension, "nested"));
       writeFileSync(join(r.extension, "nested", "file.js"), "// nested\n");
-      return r.seal();
+      return await r.seal();
     }],
   ])("refuses %s", async (_label, change) => {
-    const r = runtime();
-    const pinned = r.seal();
-    const closureManifestSha256 = change(r, pinned);
+    const r = await runtime({ managed: false });
+    const closureManifestSha256 = await change(r, await r.seal());
     expect(await reason(closureExtensionFiles({ installRoot: r.installRoot, closureManifestSha256, webEntry: r.webEntry }))).toBe("extension_mismatch");
   });
 
   it.each([
-    ["an entry module outside the runtime", (r: Runtime) => {
+    ["an entry module outside the runtime", async (r: Runtime) => {
       const outside = join(r.base, "node_modules", "@mono-agent", "web", "dist", "index.js");
       mkdirSync(dirname(outside), { recursive: true });
       writeFileSync(outside, "export const example = 1;\n");
-      return outside;
+      return { webEntry: outside, pinned: await r.seal() };
     }],
-    ["an entry module reached through a link", (r: Runtime) => {
+    ["an entry module reached through a link", async (r: Runtime) => {
       const linked = join(r.installRoot, "node_modules", "@mono-agent", "web-link");
-      symlinkSync(dirname(dirname(r.webEntry)), linked);
-      r.seal();
-      return join(linked, "dist", "index.js");
+      symlinkSync(relative(dirname(linked), r.webRoot), linked, "dir");
+      return { webEntry: join(linked, "dist", "index.js"), pinned: await r.seal() };
     }],
-    ["another package's entry module", (r: Runtime) => join(r.appRoot, "dist", "cli.js")],
-    ["a package that is not @mono-agent/web", (r: Runtime) => {
-      writeFileSync(join(dirname(dirname(r.webEntry)), "package.json"), JSON.stringify({ name: "@example/other" }));
-      return r.webEntry;
+    ["another package's entry module", async (r: Runtime) => ({ webEntry: r.cli, pinned: await r.seal() })],
+    ["a package there that is not @mono-agent/web", async (r: Runtime) => {
+      writeFileSync(join(r.webRoot, "package.json"), JSON.stringify({ name: "@example/other", version: VERSION }));
+      return { webEntry: r.webEntry, pinned: await r.seal() };
     }],
-  ])("refuses %s", async (_label, entryOf) => {
-    const r = runtime();
-    const webEntry = entryOf(r);
-    expect(await reason(closureExtensionFiles({ installRoot: r.installRoot, closureManifestSha256: r.seal(), webEntry }))).toBe("web_package_mismatch");
+    ["a recorded package with the right name in the old adjacent place, which the app does not link to", async (r: Runtime) => {
+      const adjacent = join(r.installRoot, "node_modules", "@mono-agent", "web");
+      cpSync(r.webRoot, adjacent, { recursive: true, verbatimSymlinks: true });
+      return { webEntry: join(adjacent, "dist", "index.js"), pinned: await r.seal() };
+    }],
+    ["a recorded store slot with the same name, version and bytes, which the app does not link to", async (r: Runtime) => {
+      const slot = unrelatedSlot(r);
+      return { webEntry: join(slot, "dist", "index.js"), pinned: await r.seal() };
+    }],
+    ["the app's link retargeted at another slot after the closure was recorded", async (r: Runtime) => {
+      const slot = unrelatedSlot(r);
+      const pinned = await r.seal();
+      retarget(r, slot);
+      // Node now resolves there, and the bytes are identical: still not what the closure records.
+      expect(r.resolveWeb()).toBe(join(slot, "dist", "index.js"));
+      return { webEntry: r.resolveWeb(), pinned };
+    }],
+    ["the app's link retargeted at another slot and recorded so, which the lock does not record", async (r: Runtime) => {
+      const slot = unrelatedSlot(r);
+      retarget(r, slot);
+      return { webEntry: r.resolveWeb(), pinned: await r.seal() };
+    }],
+    ["the app's link retargeted out of the runtime after the closure was recorded", async (r: Runtime) => {
+      const pinned = await r.seal();
+      const outside = join(r.base, "outside", "web");
+      cpSync(r.webRoot, outside, { recursive: true, verbatimSymlinks: true });
+      retarget(r, outside);
+      return { webEntry: r.resolveWeb(), pinned };
+    }],
+    ["a closure that records the app's link escaping the runtime", async (r: Runtime) => {
+      const outside = join(r.base, "outside", "web");
+      cpSync(r.webRoot, outside, { recursive: true, verbatimSymlinks: true });
+      retarget(r, outside);
+      const linkPath = relative(r.installRoot, r.link);
+      // The runtime's writer refuses an escaping link; only a hand-written manifest can record one.
+      await expect(r.seal()).rejects.toThrow();
+      const pinned = editManifest(r, (entries) => entries.map((entry) => (entry.path === linkPath ? { ...entry, target: readlinkSync(r.link) } : entry)));
+      return { webEntry: r.resolveWeb(), pinned };
+    }],
+    ["a closure that does not record the app's link", async (r: Runtime) => {
+      const linkPath = relative(r.installRoot, r.link);
+      await r.seal();
+      return { webEntry: r.webEntry, pinned: editManifest(r, (entries) => entries.filter((entry) => entry.path !== linkPath)) };
+    }],
+    ["a closure that records the app's link directory as a link", async (r: Runtime) => {
+      const scope = relative(r.installRoot, dirname(r.link));
+      await r.seal();
+      return { webEntry: r.webEntry, pinned: editManifest(r, (entries) => entries.map((entry) => (entry.path === scope ? { ...entry, type: "symlink", target: "elsewhere" } : entry))) };
+    }],
+    ["a closure that records the extension directory behind a link", async (r: Runtime) => {
+      const extension = relative(r.installRoot, dirname(r.extension));
+      await r.seal();
+      return { webEntry: r.webEntry, pinned: editManifest(r, (entries) => entries.map((entry) => (entry.path === extension ? { ...entry, type: "symlink", target: "elsewhere" } : entry))) };
+    }],
+    ["a lock in which the app depends on another version (a slot of the wrong version)", async (r: Runtime) => ({
+      webEntry: r.webEntry,
+      pinned: await editLock(r, (packages) => { (packages["node_modules/@mono-agent/app"]!.dependencies as Record<string, string>)["@mono-agent/web"] = "9.9.9"; }),
+    })],
+    ["a slot whose name is not the materializer's for that package and version, even when the lock claims it", async (r: Runtime) => {
+      const slot = join(r.installRoot, "node_modules", ".mono-agent-store", `0002-example-other-${VERSION}`, "package");
+      cpSync(r.webRoot, slot, { recursive: true, verbatimSymlinks: true });
+      retarget(r, slot);
+      const pinned = await editLock(r, (packages) => { packages[relative(r.installRoot, slot)] = { name: "@mono-agent/web", version: VERSION, dependencies: {} }; });
+      return { webEntry: r.resolveWeb(), pinned };
+    }],
+    ["a lock that records the linked slot as another package", async (r: Runtime) => ({
+      webEntry: r.webEntry,
+      pinned: await editLock(r, (packages) => { packages[STORE_SLOT]!.name = "@example/other"; }),
+    })],
+  ])("refuses %s", async (_label, change) => {
+    const r = await runtime({ managed: false });
+    const { webEntry, pinned } = await change(r);
+    expect(await reason(closureExtensionFiles({ installRoot: r.installRoot, closureManifestSha256: pinned, webEntry }))).toBe("web_package_mismatch");
   });
 
-  it("refuses a web package the closure records behind a link, even with the same bytes", async () => {
-    const r = runtime();
-    const pinned = r.seal();
-    // The recorded tree says extension/ is a link: never read through it.
-    const manifest = JSON.parse(readFileSync(join(r.installRoot, ".mono-agent-closure.json"), "utf8")) as { entries: Array<Record<string, string>> };
-    const entry = manifest.entries.find((item) => item.path === "node_modules/@mono-agent/web/extension")!;
-    entry.type = "symlink";
-    entry.target = "elsewhere";
-    const rewritten = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
-    writeFileSync(join(r.installRoot, ".mono-agent-closure.json"), rewritten, { mode: 0o600 });
-    expect(pinned).not.toBe(sha(rewritten));
-    expect(await reason(closureExtensionFiles({ installRoot: r.installRoot, closureManifestSha256: sha(rewritten), webEntry: r.webEntry }))).toBe("web_package_mismatch");
+  it("refuses a web package the app depends on only optionally, though the runtime links it", async () => {
+    const r = await runtime({ managed: false, webDependency: "optionalDependencies" });
+    expect(r.webEntry).toBe(join(r.installRoot, STORE_SLOT, "dist", "index.js"));
+    expect(await reason(verify(r))).toBe("web_package_mismatch");
   });
 
   it("refuses an install root others may read or that is not canonical", async () => {
-    const r = runtime();
-    const pinned = r.seal();
+    const r = await runtime({ managed: false });
+    const pinned = await r.seal();
     expect(await reason(closureExtensionFiles({ installRoot: `${r.installRoot}/.`, closureManifestSha256: pinned, webEntry: r.webEntry }))).toBe("unsafe_root");
     chmodSync(r.installRoot, 0o755);
     expect(await reason(closureExtensionFiles({ installRoot: r.installRoot, closureManifestSha256: pinned, webEntry: r.webEntry }))).toBe("unsafe_root");
@@ -215,9 +333,9 @@ interface Host {
   readonly calls: { records: number; serving: number; provenance: number };
 }
 
-function host(): Host {
-  const r = runtime();
-  const manifestSha = r.seal();
+async function host(): Promise<Host> {
+  const r = await runtime();
+  const manifestSha = await r.seal();
   const marker = { closureManifestSha256: manifestSha } as RuntimeMarker;
   const h: Host = {
     r, marker, lease: true, serving: "match", printed: undefined, calls: { records: 0, serving: 0, provenance: 0 },
@@ -269,7 +387,7 @@ describe("the managed console's Chrome-folder publication authority", () => {
   });
 
   it("pins the verified runtime, hands over its verified build, and answers each confirmation afresh", async () => {
-    const h = host();
+    const h = await host();
     const result = await prepared(h);
     expect(result.authority.home).toBe(h.r.home);
     for (const [name, data] of h.r.files) expect(result.files.get(name)?.equals(data)).toBe(true);
@@ -291,21 +409,21 @@ describe("the managed console's Chrome-folder publication authority", () => {
     ["the record publishes another runtime CLI", (h: Host) => { h.record = { ...h.record!, runtimeCli: join(h.r.base, "other", "cli.js") }; }],
     ["the record has no controller", (h: Host) => { const { controllerCli: _omitted, ...rest } = h.record!; h.record = rest; }],
     ["the runtime's marker changed", (h: Host) => { writeFileSync(join(h.r.installRoot, ".mono-agent-runtime.json"), "{\"fictional\":\"other\"}\n", { mode: 0o600 }); }],
-    ["the runtime's closure manifest was replaced", (h: Host) => { h.r.seal(); }],
+    ["the runtime's closure manifest was rewritten", async (h: Host) => { await h.r.seal(); }],
     ["the runtime root was replaced", (h: Host) => {
       renameSync(h.r.installRoot, `${h.r.installRoot}.moved`);
       mkdirSync(h.r.installRoot, { mode: 0o700 });
     }],
   ])("stops answering once %s", async (_label, change) => {
-    const h = host();
+    const h = await host();
     const { authority } = await prepared(h);
     await expect(authority.confirm()).resolves.toBeUndefined();
-    change(h);
+    await change(h);
     await expect(authority.confirm()).rejects.toThrow("authority is lost");
   });
 
   it("checks the lease again after the slow reads of an answer", async () => {
-    const h = host();
+    const h = await host();
     const { authority } = await prepared(h);
     const serving = h.deps.serving;
     (h.deps as { serving: ManagedChromeExtensionDeps["serving"] }).serving = async (input) => {
@@ -325,12 +443,12 @@ describe("the managed console's Chrome-folder publication authority", () => {
     ["when this process runs another CLI", (h: Host) => ({ ...h.deps, cliPath: join(h.r.base, "checkout", "dist", "cli.js") }), "runtime_unverified"],
     ["for a complete runtime copied outside the managed runtimes, even one that verifies and launchd runs", (h: Host) => {
       const elsewhere = join(h.r.base, "checkout", `${"a".repeat(64)}-${"b".repeat(64)}`);
-      cpSync(h.r.installRoot, elsewhere, { recursive: true });
+      cpSync(h.r.installRoot, elsewhere, { recursive: true, verbatimSymlinks: true });
       const app = join(elsewhere, "node_modules", "@mono-agent", "app");
       h.record = { ...h.record!, runtimeCli: join(app, "dist", "cli.js") };
       return {
         ...h.deps, appPackageRoot: app, cliPath: join(app, "dist", "cli.js"), provenance: async () => h.marker,
-        webEntry: () => join(elsewhere, "node_modules", "@mono-agent", "web", "dist", "index.js"),
+        webEntry: () => join(elsewhere, STORE_SLOT, "dist", "index.js"),
       };
     }, "runtime_unverified"],
     ["when provenance does not verify", (h: Host) => ({ ...h.deps, provenance: async () => undefined }), "runtime_unverified"],
@@ -346,12 +464,12 @@ describe("the managed console's Chrome-folder publication authority", () => {
     ["when the app resolves a web package elsewhere", (h: Host) => ({ ...h.deps, webEntry: () => join(h.r.base, "web", "dist", "index.js") }), "source_unverified"],
     ["when the web package cannot be resolved", (h: Host) => ({ ...h.deps, webEntry: (): string => { throw new Error("not found"); } }), "source_unverified"],
   ] as const)("is refused %s", async (_label, depsOf, expected) => {
-    const h = host();
+    const h = await host();
     expect(await prepareManagedChromeExtensionPublication(depsOf(h))).toEqual({ ok: false, reason: expected });
   });
 
   it("accepts only the exact managed launchd console that is this process", async () => {
-    const h = host();
+    const h = await host();
     h.serving = "real";
     const definition = (cliPath: string) => buildWebLaunchdProgramArguments({
       label: WEB_LAUNCHD_LABEL, nodePath: h.r.node, cliPath, cwd: h.r.home, host: "127.0.0.1", port: 5050,
