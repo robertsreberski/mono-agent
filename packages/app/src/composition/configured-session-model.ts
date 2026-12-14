@@ -1,52 +1,53 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { MonoAgentConfig } from "@mono-agent/config";
-import type { ConversationHarness, ConversationHistoryTurnInspection } from "@mono-agent/conversation";
+import type { ConversationHarnessOptions, ConversationHistoryTurnInspection } from "@mono-agent/conversation";
 import { nativePiModelIdentity } from "@mono-agent/turn/host";
 import { modelReferenceKey, parseMonoRuntimeModelReference, runtimeOptionsForLocalProvider } from "@mono-agent/turn/host/config";
 import type { RuntimeModelReference } from "@mono-agent/turn/host/types";
 import type { StaticRuntimeOptions } from "./configured-agent-options.js";
-import type { RuntimeOptionsExtension } from "./runtime-option-extensions.js";
 import { runtimeUsesFallbackRouter } from "./runtime-routes.js";
 
-// A request extension may pin a Pi model (bypassing custom construction) or
-// explicitly replace/clear an endpoint. Keep only the selection, never keys,
-// through settlement. Extension cleanup itself runs before canonical commit.
-const live = new AsyncLocalStorage<{ selection?: {
-  turnId: string; pinned: boolean; providerId: string | null | undefined;
-} }>();
+/**
+ * Durable route discriminator for a native turn's public model key:
+ * `custom` binds the configured endpoint's native provider, `direct` the
+ * public provider itself (built-in catalog or a pinned model).
+ */
+type SessionRouteSelection = "direct" | "custom";
 
-export function withSessionModelScope(owned: ConversationHarness): ConversationHarness {
-  return { ...owned,
-    run: request => live.run({}, () => owned.run(request)),
-    ...(owned.submit === undefined ? {} : { submit: request => live.run({}, () => owned.submit!(request)) }),
+function localEndpoint(selected: RuntimeModelReference, config: MonoAgentConfig) {
+  // Endpoint identity only: an empty environment never resolves credentials.
+  return runtimeOptionsForLocalProvider(selected, config.providers?.local, {}).customProvider;
+}
+
+function routeSelection(selected: RuntimeModelReference, options: { readonly customProvider?: unknown; readonly piResolvedModel?: unknown }): SessionRouteSelection {
+  return nativePiModelIdentity(selected, options).provider === selected.provider ? "direct" : "custom";
+}
+
+/**
+ * Selection from the effective options just before dispatch. The fallback
+ * router replaces the endpoint block for every attempt from configuration, so
+ * routed turns take it from there; a pinned Pi model is never replaced.
+ */
+export function sessionRuntimeSelection(config: MonoAgentConfig): NonNullable<ConversationHarnessOptions["runtimeSelectionForTurn"]> {
+  const routed = runtimeUsesFallbackRouter(config.runtime);
+  return ({ modelKey, runtimeOptions }) => {
+    const selected = parseMonoRuntimeModelReference(modelKey);
+    return routeSelection(selected, { customProvider: routed ? localEndpoint(selected, config) : runtimeOptions.customProvider,
+      piResolvedModel: runtimeOptions.piResolvedModel });
   };
 }
 
-export function captureSessionModel(next: RuntimeOptionsExtension): RuntimeOptionsExtension {
-  return async input => {
-    const result = await next(input);
-    const scope = live.getStore();
-    if (scope) {
-      const endpoint = result.runtimeOptions?.customProvider;
-      scope.selection = { turnId: input.runId, pinned: Boolean(result.runtimeOptions?.piResolvedModel),
-        providerId: endpoint === undefined ? undefined : endpoint && typeof endpoint === "object" && "id" in endpoint
-          && typeof endpoint.id === "string" ? endpoint.id : null };
-    }
-    return result;
-  };
-}
-
+/**
+ * Exact native identity for a pending turn. A bound selection is projected
+ * from the fence-bound model key; records written before selections existed
+ * use the static configuration that owned them. Unknown values fail closed.
+ */
 export function expectedSessionModel(request: ConversationHistoryTurnInspection, config: MonoAgentConfig,
   primary: RuntimeModelReference, defaults: StaticRuntimeOptions) {
   const selected = parseMonoRuntimeModelReference(request.modelKey);
-  const scope = live.getStore()?.selection;
-  const current = scope?.turnId === request.descriptor.turnId ? scope : undefined;
-  // Only the first primary attempt owns durable state. The router replaces
-  // the endpoint block, and after restart the fence (not today's default)
-  // selects it. Never replay a request extension or resolve credentials.
-  const routed = runtimeUsesFallbackRouter(config.runtime);
-  const customProvider = !routed && current?.providerId !== undefined ? { id: current.providerId }
-    : !routed && request.modelKey === modelReferenceKey(primary) ? defaults.customProvider
-    : runtimeOptionsForLocalProvider(selected, config.providers?.local, {}).customProvider;
-  return nativePiModelIdentity(selected, { customProvider, piResolvedModel: current?.pinned || defaults.piResolvedModel });
+  if (request.runtimeSelection === "custom") return nativePiModelIdentity(selected, { customProvider: { id: selected.provider } });
+  if (request.runtimeSelection === "direct") return nativePiModelIdentity(selected, {});
+  if (request.runtimeSelection !== undefined) throw new Error("Unknown durable runtime selection.");
+  const customProvider = !runtimeUsesFallbackRouter(config.runtime) && request.modelKey === modelReferenceKey(primary)
+    ? defaults.customProvider : localEndpoint(selected, config);
+  return nativePiModelIdentity(selected, { customProvider, piResolvedModel: defaults.piResolvedModel });
 }

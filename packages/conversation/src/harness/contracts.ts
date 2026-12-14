@@ -363,6 +363,17 @@ export interface ConversationHarnessOptions {
   ) => Partial<Pick<NonNullable<ConversationHarnessRuntimeOptionsExtension["runtimeOptions"]>,
     "customProvider" | "customModel" | "modelCapabilities" | "isPrivateProvider" | "context1MModels">> | Promise<Partial<Pick<NonNullable<ConversationHarnessRuntimeOptionsExtension["runtimeOptions"]>,
     "customProvider" | "customModel" | "modelCapabilities" | "isPrivateProvider" | "context1MModels">>>;
+  /**
+   * Host route discriminator for a protected native turn, computed from the
+   * effective runtime options immediately before dispatch and bound durably to
+   * the pending turn. It must be credential-free and match
+   * `/^[a-z][a-z0-9-]{0,31}$/`. `undefined` binds nothing.
+   */
+  readonly runtimeSelectionForTurn?: (input: {
+    readonly purpose: "execution" | "compaction";
+    readonly modelKey: string;
+    readonly runtimeOptions: Readonly<NonNullable<ConversationHarnessOptions["runtimeOptions"]>>;
+  }) => string | undefined;
   readonly mcpRequestContext?: ConversationHarnessMcpRequestContextOptions;
   readonly continuationContext?: ConversationHarnessContinuationContextOptions;
   /**

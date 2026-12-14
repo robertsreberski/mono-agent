@@ -506,6 +506,10 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
       };
       let reconciliation = routing.reconciliation;
       if (!preparation && reconciliation !== undefined && routing.turnRevision !== undefined && durableSessionsRoot !== undefined) {
+        // Bind the effective route before any provider work, so settlement and
+        // restart recovery share one expectation without rerunning extensions.
+        const selection = options.runtimeSelectionForTurn?.({ purpose: "execution", modelKey: effectiveModelKey, runtimeOptions: merged });
+        if (selection !== undefined && reconciliation.bindRuntimeSelection !== undefined) await reconciliation.bindRuntimeSelection(selection);
         // Stage against the final decorated digest, not the provisional payload.
         await admitInitial();
       }

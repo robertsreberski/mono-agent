@@ -101,7 +101,7 @@ import {
 } from "./configured-runtime-options.js";
 import { configuredMemoryForHarness, createConfiguredMemoryInternal } from "./configured-memory.js";
 import { buildSubagentsOptions, createSubagentsRuntimeExtension, createConfiguredSubagentRegistry, bindConfiguredManagedSubagents } from "./configured-subagents.js";
-import { captureSessionModel, expectedSessionModel, withSessionModelScope } from "./configured-session-model.js";
+import { expectedSessionModel, sessionRuntimeSelection } from "./configured-session-model.js";
 import { createConfiguredAgentRuntimeForApp } from "./configured-runtime.js";
 import { configuredRoutesOnlyPiNative } from "./configured-runtime-routes.js";
 import { harnessWithAgentRootOwnership } from "./runtime-ownership.js";
@@ -480,7 +480,10 @@ async function createConfiguredConversationHarnessInternal(
         ageMs: Math.max(0, Date.now() - record.updatedAt),
         route: [record.definition.model?.reference, record.definition.effort].filter(Boolean).join("/"),
       })) }),
-    runtimeOptionsForRequest: captureSessionModel(runtimeOptionsForRequest),
+    ...(runtimeOptionsForRequest === undefined
+      ? {}
+      : { runtimeOptionsForRequest }),
+    runtimeSelectionForTurn: sessionRuntimeSelection(config),
     ...(options.runtimeOptionsForManualCompaction === undefined
       ? {}
       : { runtimeOptionsForManualCompaction: options.runtimeOptionsForManualCompaction }),
@@ -575,7 +578,7 @@ async function createConfiguredConversationHarnessInternal(
       },
     });
     ownershipTransferred = true;
-    const owned = withSessionModelScope(harnessWithAgentRootOwnership(harness, ownership));
+    const owned = harnessWithAgentRootOwnership(harness, ownership);
     return nativeModelSwitch === undefined ? owned : serializeNativeSwitchHarness(owned, ownership.agentRoot, historyStore);
 
   } catch (error) {

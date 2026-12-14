@@ -366,6 +366,9 @@ export class ConversationHarnessImpl implements ConversationHarness {
       delete manualRuntimeOptions.onCompactionPreparing;
       delete manualRuntimeOptions.sessionRecovery;
       const compactionReconciliation = providerTurn.reconciliation;
+      const selection = compactionReconciliation?.bindRuntimeSelection === undefined ? undefined
+        : this.options.runtimeSelectionForTurn?.({ purpose: "compaction", modelKey, runtimeOptions: manualRuntimeOptions });
+      if (selection !== undefined) await compactionReconciliation!.bindRuntimeSelection!(selection);
       const run = runtime.run(MANUAL_COMPACTION_SYSTEM_PROMPT, {
         ...manualRuntimeOptions,
         ...(onProgress === undefined ? {} : { onEvent: (event: RuntimeEventLike) => {

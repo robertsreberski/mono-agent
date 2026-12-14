@@ -23,6 +23,8 @@ export interface ConversationHistoryTurnInspection {
   readonly descriptor: RuntimeSessionTurnDescriptor;
   readonly purpose: "execution" | "compaction";
   readonly modelKey: string;
+  /** Route discriminator bound before dispatch; absent on legacy records. */
+  readonly runtimeSelection?: string;
   readonly includeContinuity?: true;
   readonly expectedInputs: readonly { readonly id: string; readonly requestDigest: string; readonly placement: "initial" | "live" }[];
 }
@@ -45,6 +47,11 @@ export interface ConversationHistoryTurnReconciliation {
   readonly descriptor: RuntimeSessionTurnDescriptor;
   /** Immutable generation durable before dispatch/native live admission. */
   admit(input: PendingTurnInput): Promise<void>;
+  /**
+   * Bind the host's credential-free route discriminator once, before dispatch.
+   * Rebinding the same value is idempotent; a different value is rejected.
+   */
+  bindRuntimeSelection?(selection: string): Promise<void>;
   claim(disposition: PendingTurnPayload["disposition"], candidate?: PendingTurnCandidate): Promise<void>;
 }
 export type ConversationHistoryTurnInspector = (request: ConversationHistoryTurnInspection) => Promise<RuntimeSessionTurnReconciliationResult>;
