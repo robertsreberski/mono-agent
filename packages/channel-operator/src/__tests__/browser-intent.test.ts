@@ -178,6 +178,52 @@ describe("agent-started access on the positive path", () => {
     return { adapter, info, instance, respond, calls, url: `${adapter.baseUrl}/v1/browser/turns`, headers: { "X-Mono-Browser-Instance": instance } };
   }
 
+  it("rejects duplicate and escaped duplicate keys before admitting positive dispatches", async () => {
+    const { adapter, instance, calls, url, headers } = await start({ chromeEntry: { version: 1 } });
+    try {
+      const entry = JSON.stringify({ ...turn, metadata: { web: { ...plainWeb, agentEntry: { schema: 2, browser: "choice" } } },
+        agentEntry: envelope(instance, { version: 2, browser: "choice" }) });
+      const manual = JSON.stringify({ ...turn, browserIntent: intent(instance) });
+      for (const body of [
+        entry.replace('"browser":"choice"', '"browser":"off","browser":"choice"'),
+        entry.replace('"version":2', '"\\u0076ersion":1,"version":2'),
+        entry.replace('{', '{"agentEntry":{},'),
+        manual.replace('"mode":"shared"', '"mode":"isolated","mode":"shared"'),
+      ]) {
+        const result = await fetch(url, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body });
+        expect(result.status).toBe(400);
+        expect(await result.json()).toEqual({ error: "invalid_browser_dispatch" });
+      }
+      expect(calls).toHaveLength(0);
+    } finally { await adapter.stop(); }
+  });
+
+  it("requires independent support and an exact version-two choice hint for lazy Chrome", async () => {
+    for (const offered of [false, true]) {
+      const { adapter, info, instance, calls, url, headers } = await start(offered ? { chromeEntry: { version: 1 } } : {});
+      try {
+        expect(info.capabilities.chromeEntry).toEqual(offered ? { version: 1 } : undefined);
+        const body = { ...turn, metadata: { web: { ...plainWeb, agentEntry: { schema: 2, browser: "choice" } } },
+          agentEntry: envelope(instance, { version: 2, browser: "choice" }) };
+        for (const patch of [
+          { metadata: { web: { ...plainWeb, agentEntry: hint({ browser: "choice" }) } } },
+          { agentEntry: { ...body.agentEntry, browser: "shared" } },
+          { agentEntry: { ...body.agentEntry, version: 1 } },
+          { agentEntry: { ...body.agentEntry, mode: "shared" } },
+          { agentEntry: { ...body.agentEntry, instance: "stale" } },
+          { browserIntent: intent(instance), metadata: { web: { ...web, agentEntry: body.metadata.web.agentEntry } } },
+        ]) expect((await post(url, { ...body, ...patch }, headers)).status).toBe(400);
+        expect(calls).toHaveLength(0);
+        const result = await post(url, body, headers);
+        expect(result.status).toBe(offered ? 200 : 400);
+        if (offered) {
+          expect(await result.text()).toContain('"kind":"finish"');
+          expect(calls[1]).toMatchObject({ kind: "arm", scope: { version: 2, browser: "choice" } });
+        }
+      } finally { await adapter.stop(); }
+    }
+  });
+
   it("is advertised only by operators that arm, and refuses every malformed, tampered or overlapping envelope before dispatch", async () => {
     const without = await start({ agentEntry: undefined } as never);
     try {

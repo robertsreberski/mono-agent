@@ -96,6 +96,7 @@ export function operatorFetch(options: {
   /** Advertise v2 Use Computer dispatch support (with `browserInstance`). */
   readonly computerUse?: { readonly configured: boolean } | (() => { readonly configured: boolean } | undefined);
   /** Advertise agent-started access support (with `browserInstance`). */
+  readonly chromeEntry?: boolean;
   readonly agentEntry?: boolean | (() => boolean);
   /** A promise defers the RESPONSE itself, which is what admission timing turns on. */
   readonly turns?: (body: Record<string, unknown>) =>
@@ -179,7 +180,7 @@ export function operatorFetch(options: {
             return options.browserInstance && computer ? { computerUse: { version: 1, configured: computer.configured } } : {};
           })()),
           ...(options.browserInstance && (typeof options.agentEntry === "function" ? options.agentEntry() : options.agentEntry === true)
-            ? { agentEntry: { version: 1 } } : {}),
+            ? { agentEntry: { version: 1 }, ...(options.chromeEntry ? { chromeEntry: { version: 1 } } : {}) } : {}),
           attachments: options.supportsAttachments ?? true,
           ...(options.supportsHistoryAppend === true ? { historyAppend: true } : {}),
           ...(options.supportsContextImport === true

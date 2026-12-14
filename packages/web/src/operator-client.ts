@@ -190,6 +190,7 @@ export interface OperatorInfo {
   readonly computerUse?: { readonly configured: boolean };
   /** The agent accepts agent-started access (isolated browser, desktop) on positive web dispatches. */
   readonly agentEntry?: { readonly version: 1 };
+  readonly chromeEntry?: { readonly version: 1 };
   readonly browserReadiness?: { readonly instance: string; readonly sourceId: string };
   readonly supportsCapabilitySetup?: true;
   readonly supportsCapabilityActions?: true;
@@ -359,6 +360,7 @@ export class OperatorClient {
     const intent = record(capabilities?.browserIntent);
     const computer = record(capabilities?.computerUse);
     const entry = record(capabilities?.agentEntry);
+    const chrome = record(capabilities?.chromeEntry);
     return {
       schema: body.schema,
       ...(build === undefined ? {} : { build }),
@@ -402,7 +404,10 @@ export class OperatorClient {
         ? { browserIntent: { instance: intent.instance, sourceId: intent.sourceId },
           ...(computer?.version === 1 && Object.keys(computer).length === 2 && typeof computer.configured === "boolean"
             ? { computerUse: { configured: computer.configured } } : {}),
-          ...(entry?.version === 1 && Object.keys(entry).length === 1 ? { agentEntry: { version: 1 as const } } : {}) } : {}),
+          ...(entry?.version === 1 && Object.keys(entry).length === 1 ? {
+            agentEntry: { version: 1 as const },
+            ...(chrome?.version === 1 && Object.keys(chrome).length === 1 ? { chromeEntry: { version: 1 as const } } : {}),
+          } : {}) } : {}),
       ...(browser?.version === 1 && typeof browser.instance === "string"
         && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(browser.instance)
         && typeof browser.sourceId === "string" && browser.sourceId.length > 0 && browser.sourceId.length <= 512

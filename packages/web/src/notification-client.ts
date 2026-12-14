@@ -336,13 +336,13 @@ export async function confirmWebBrowserTurn(scope: BrowserTurnScope, phase: "cla
  * refuses. Old consoles refuse the route. No endpoint, grant or tab is issued.
  */
 export async function confirmWebAgentEntry(scope: AgentEntryScope,
-  step: { readonly phase: "claim" } | { readonly phase: "activate" | "bind" | "use" | "abandon"; readonly capability: "browser" | "computer" },
+  step: { readonly phase: "claim" } | { readonly phase: "activate" | "bind" | "use" | "abandon"; readonly capability: "browser" | "computer"; readonly mode?: "shared" | "isolated" },
   options: DeliverWebNotificationOptions = {}): Promise<void> {
   const reply = await ownerPost("/internal/v2/browser/entry", { ...scope, ...step }, options);
-  const expected: Record<string, unknown> = { version: 1, status: "confirmed", phase: step.phase, entryId: scope.entryId,
+  const expected: Record<string, unknown> = { version: scope.version, status: "confirmed", phase: step.phase, entryId: scope.entryId,
     ...(step.phase === "claim"
       ? { ...(scope.browser ? { browser: scope.browser } : {}), ...(scope.computer ? { computer: scope.computer } : {}) }
-      : { capability: step.capability }) };
+      : { capability: step.capability, ...(step.mode ? { mode: step.mode } : {}) }) };
   if (Object.keys(reply).length !== Object.keys(expected).length || Object.entries(expected).some(([key, value]) => reply[key] !== value)) {
     throw new WebConsoleError("browser_turn_refused", "Agent-started access was not confirmed.", 409);
   }
@@ -382,14 +382,22 @@ export async function createWebSharedBrowserClient(
     /** `tool`: the typed Browser tool's own capability, separate from the turn's commands (`commands`, the default). */
     readonly client?: "commands" | "tool";
     readonly admission?: BrowserTurnScope;
+    /** A negotiated, already activated v2 browser entry. Only the typed tool. */
+    readonly entry?: Extract<AgentEntryScope, { version: 2 }>;
   },
   options: DeliverWebNotificationOptions = {},
 ): Promise<WebSharedBrowserConnection> {
-  const admission = scope.admission;
+  const { admission, entry } = scope;
+  if (entry && (admission || scope.client !== "tool" || entry.version !== 2 || entry.browser !== "choice"
+    || entry.threadId !== scope.threadId || entry.turnId !== scope.turnId || entry.sourceId !== scope.sourceId)) {
+    throw new WebConsoleError("browser_turn_refused", "Browser entry does not match.", 409);
+  }
   if (admission && (admission.mode !== "shared" || admission.threadId !== scope.threadId || admission.turnId !== scope.turnId || admission.sourceId !== scope.sourceId)) {
     throw new WebConsoleError("browser_turn_refused", "Browser dispatch does not match.", 409);
   }
-  const issued = await ownerPost(admission ? "/internal/v2/browser/turns" : "/internal/v1/browser/turns", {
+  const issued = entry ? await ownerPost("/internal/v2/browser/entry/grant", {
+    ...entry, mode: "shared", capability: "browser", client: "tool",
+  }, options) : await ownerPost(admission ? "/internal/v2/browser/turns" : "/internal/v1/browser/turns", {
     ...(admission ?? {}),
     sourceId: scope.sourceId, threadId: scope.threadId, turnId: scope.turnId,
     ...(admission ? { client: scope.client ?? "commands" } : scope.client === "tool" ? { client: "tool" } : {}),
