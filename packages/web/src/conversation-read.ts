@@ -75,7 +75,7 @@ const partObject = "CASE WHEN part.type = 'object' THEN part.value ELSE '{}' END
 const partType = `json_extract(${partObject}, '$.type')`;
 const prosePart = `${partType} = 'text' AND json_type(${partObject}, '$.text') = 'text'
   AND COALESCE(json_extract(${partObject}, '$.interruptedQuestion'), 0) <> 1`;
-const wakePart = `${partType} IN ('process-job-wake', 'scheduled-wake')`;
+const wakePart = `${partType} IN ('process-job-wake', 'scheduled-wake', 'branch-start')`;
 const wakeParts = (parts: string) => `EXISTS (SELECT 1 FROM json_each(${parts}) part WHERE ${wakePart})`;
 // The message row for a steer is marked complete even while its own admission
 // is pending, or after cancellation. Only a consumed steer is conversation prose.

@@ -32,6 +32,9 @@
   Reject truncated summaries and results larger than 32 KiB instead of clipping.
   After retention drops messages following a fork, older builds cannot reopen
   that child on downgrade, but its history stays on disk.
+- Add one-level conversation branches to the web API. Start with a bounded
+  recent transcript or empty history. Branches follow the parent's project
+  and archive lifecycle; deleting a parent also deletes its branches.
 - Copy a `web:<threadId>` reference beside a web conversation’s title or from
   its actions menu. Open conversations the console already knows by their
   title chips in messages and drafts; copying or sending keeps the raw text.

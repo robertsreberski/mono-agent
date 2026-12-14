@@ -494,6 +494,51 @@ limited to 64 KiB and transcripts to 8,000 characters. Responses are `no-store`;
 cancel, disconnect, timeout and shutdown abort provider work and release capacity.
 An absent bootstrap `voice` capability on an older server means unavailable.
 
+### Conversation branches (API)
+
+Create a one-level **Branch** of a non-archived, ordinary web conversation with
+`POST /api/v1/threads/:id/branches {title?, anchorMessageId?, mode?}`. It returns
+`201 {thread}`. A branch needs a completed parent turn. The anchor chooses the
+whole turn containing that message; omitting it chooses the latest completed
+turn. Each parent can have 20 branches, including archived ones. A branch gets
+its own `web:` identity, unread state, run-setting copies and history, but no
+inherited tags, schedules or jobs. The parent controls project membership;
+moves respect each conversation's active-turn boundary. Child activity does not
+bump the parent. A bounded parent identity prefix travels with each child turn.
+
+- `transcript` (default) imports up to 32 KiB through the connected agent's
+  context-import capability. The explicit copy includes a verified retained
+  checkpoint when advertised at the boundary, plus recent completed prose;
+  omissions are marked. The copy is saved with the branch operation, not as
+  searchable web message prose. The parent history is not changed. `empty`
+  deliberately imports nothing. `summary` needs an injected summary strategy;
+  it fails explicitly without one. There is no automatic mode change.
+- While `thread.branch.state` is `pending` or `dispatched`, wait for
+  `thread.changed`. A branch cannot send until `ready`. For `failed`, use
+  `POST /api/v1/threads/:id/branch/retry {mode}` to retry, use the recent
+  transcript, or start empty. An `unknown` result (including restart during
+  dispatch) requires an explicit same-mode retry with the original identity:
+  the import might already have committed.
+- `GET /api/v1/threads/:id/branches` returns `{threads}` including archived
+  children. `GET /api/v1/threads` stays flat by default; `tree=1` selects roots
+  with total, running, awaiting-input and archived counts. Archive a parent to
+  archive its active children; restore it to restore just those children. A
+  child cannot be restored under an archived parent. Permanent deletion of an
+  archived parent removes all its branches and requires every member to be
+  inactive. The `204` response carries `X-Mono-Agent-Deleted-Branches`.
+- The service can also create agent-origin branches (at most three per parent
+  turn, without selecting them). An optional task of up to 4,000 characters
+  starts after preparation on an idle child, at most three at once per agent.
+  A task from a non-owner turn or a failed snapshot stays held, even after a
+  successful retry. Pending work expires after 24 hours. Use
+  `POST /api/v1/threads/:id/branch/task {action: "start" | "cancel"}` to start
+  a held or expired task after preparation, or discard unclaimed work. Archive
+  cancels unclaimed tasks. A claimed task is never replayed after restart.
+  Task turns are assistant-only, with explicit host provenance, no owner
+  credentials or title writes. The next parent turn gets up to five recent
+  task updates, never an automatic wake. The public create route does not
+  accept task text. All three branch POST routes require exact console origin.
+
 ### Scheduled wake-ups
 
 An ordinary existing conversation can have one schedule, configured through
@@ -1875,6 +1920,16 @@ Registry validation runs before bootstrap writes, and schema postconditions run
 before the upgrade commits and on current-version opens. Step failures report
 only the version/name, not stored content. A version stamp is not an execution
 ledger; postconditions check the required effects.
+
+### Conversation branches (schema 50)
+
+`threads` stores the parent, anchor and archive relationship. `branch_operations`
+keeps the immutable boundary, agent evidence, import identity, snapshot and task
+ledger until child deletion. `src/branches.ts` owns transcript bounds, operation
+contracts and batched projections; `src/store.ts` owns transactional claims and
+cascades; `src/service.ts` dispatches on commit, reconnect, timer and settlement.
+Back up stopped console state before upgrading. An older binary cannot open
+schema 50; restore a compatible backup to roll back.
 
 ### Queued browser intent (schema 48)
 

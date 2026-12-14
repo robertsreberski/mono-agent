@@ -55,7 +55,7 @@ describe("compactWebState", () => {
     await writeFile(join(stateDir, `state.sqlite.compact-${randomUUID()}`), "abandoned copy", { mode: 0o600 });
     const before = await snapshot(stateDir);
     const result = await compactWebState({ stateDir, dryRun: true });
-    expect(result).toMatchObject({ dryRun: true, schemaVersion: 49, removedLeftovers: 0 });
+    expect(result).toMatchObject({ dryRun: true, schemaVersion: 50, removedLeftovers: 0 });
     expect(result.requiredFreeBytes).toBeGreaterThan(result.before.stateBytes);
     expect(await snapshot(stateDir)).toEqual(before);
   });
@@ -64,7 +64,7 @@ describe("compactWebState", () => {
     const stateDir = await stoppedState();
     await writeFile(join(stateDir, "state.sqlite-wal"), Buffer.alloc(4_096));
     const result = await compactWebState({ stateDir, dryRun: true });
-    expect(result).toMatchObject({ schemaVersion: 49, uncheckpointedWal: true });
+    expect(result).toMatchObject({ schemaVersion: 50, uncheckpointedWal: true });
     await rm(join(stateDir, "state.sqlite-wal"));
     await rm(join(stateDir, "lease.sqlite"));
     await expect(compactWebState({ stateDir, dryRun: true })).rejects.toMatchObject({

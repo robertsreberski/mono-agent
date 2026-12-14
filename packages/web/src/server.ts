@@ -73,6 +73,7 @@ import {
   createSecretSafeWebLogger,
   redactWebErrorMessage,
 } from "./log-redaction.js";
+import { branchBody, branchMode, parseCreateBranch } from "./branches.js";
 import { parseWakeDefinition } from "./wake-schedule.js";
 import {
   WEB_MESSAGE_PAGE_DEFAULT,
@@ -1252,7 +1253,9 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       const before = optionalQueryString(req.query.before, 4_096);
       const tagId = optionalQueryString(req.query.tagId, 512);
       const projectId = optionalQueryString(req.query.projectId, 512);
+      if (req.query.tree !== undefined && req.query.tree !== "1") throw new WebConsoleError("invalid_page", "tree must be 1.", 400);
       res.status(200).json(service.threadsPage({
+        ...(req.query.tree === "1" ? { tree: true } : {}),
         sourceId,
         archived,
         scope: optionalThreadListScope(req.query.scope),
@@ -1518,6 +1521,32 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       .catch(next);
   });
 
+  app.get("/api/v1/threads/:id/branches", (req, res, next) => {
+    try { res.status(200).json({ threads: service.listBranches(pathParam(req.params.id)) }); }
+    catch (error) { next(error); }
+  });
+  app.post("/api/v1/threads/:id/branches", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      res.status(201).json({ thread: service.createBranch(pathParam(req.params.id), parseCreateBranch(req.body)) });
+    } catch (error) { next(error); }
+  });
+  app.post("/api/v1/threads/:id/branch/retry", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      const { mode } = branchBody(req.body, ["mode"]);
+      res.status(200).json({ thread: service.retryBranch(pathParam(req.params.id), branchMode(mode)) });
+    } catch (error) { next(error); }
+  });
+  app.post("/api/v1/threads/:id/branch/task", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      const { action } = branchBody(req.body, ["action"]);
+      if (action !== "start" && action !== "cancel") throw new WebConsoleError("invalid_branch", "Expected start or cancel.", 400);
+      res.status(200).json({ thread: service.branchTaskAction(pathParam(req.params.id), action) });
+    } catch (error) { next(error); }
+  });
+
   app.get("/api/v1/threads/:id/wake-schedule", (req, res, next) => {
     try { res.status(200).json({ schedule: service.wakeSchedule(pathParam(req.params.id)) }); }
     catch (error) { next(error); }
@@ -1570,7 +1599,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     try {
       const emptyOnly = optionalEmptyOnlyQuery(req.query.emptyOnly);
       void trackOperation(service.deleteThread(pathParam(req.params.id), { emptyOnly }), activeOperations)
-        .then(() => res.status(204).end())
+        .then(count => res.setHeader("X-Mono-Agent-Deleted-Branches", String(count)).status(204).end())
         .catch(next);
     } catch (error) {
       next(error);

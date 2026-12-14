@@ -21,7 +21,7 @@ export interface ProjectContextSource {
   readonly tags?: readonly string[];
 }
 
-const PROJECT_CONTEXT_TAG = /<(\/?(?:project_context|conversation_tags|conversation_markers)\b[^>]*>)/giu;
+const PROJECT_CONTEXT_TAG = /<(\/?(?:project_context|conversation_tags|conversation_markers|conversation_branch|conversation_branch_updates)\b[^>]*>)/giu;
 
 /** Neutralise reserved delimiters in prompt copies, never canonical storage. */
 export function neutraliseProjectContext(value: string): string {
@@ -46,6 +46,7 @@ export function withProjectContext(
   operatorText: string,
   project: ProjectContextSource | undefined,
   markers: readonly WebConversationMarkerPart[] = [],
+  branchHeader?: string,
 ): string {
 
   const prefixes: string[] = [];
@@ -53,6 +54,7 @@ export function withProjectContext(
   if (project !== undefined && project.tags !== undefined && project.tags.length > 0) {
     prefixes.push(`<conversation_tags>${project.tags.map((name) => JSON.stringify(neutraliseProjectContext(name))).join(", ")}</conversation_tags>`);
   }
+  if (branchHeader) prefixes.push(branchHeader);
   if (markers.length > 0) prefixes.push(composeConversationMarkers(markers));
   return prefixes.length === 0 ? operatorText : `${prefixes.join("\n")}\n\n${neutraliseProjectContext(operatorText)}`;
 }
@@ -94,4 +96,24 @@ export function formatQuotedTurn(quote: string, text: string): string {
     .map((line) => `> ${line}`)
     .join("\n");
   return `Quoted context:\n${blockquote}\n\n${text}`;
+}
+
+/** Labels are untrusted; truncate before escaping so entities stay whole. */
+export function branchIdentity(parent: string, title: string, forkedAt: string, origin: string): string {
+  const render = (label: string) => `<conversation_branch parent="web:${escapeProjectAttribute(parent)}" title="${escapeProjectAttribute(label)}" forked_at="${escapeProjectAttribute(forkedAt)}" origin="${escapeProjectAttribute(origin)}"/>`;
+  const characters = Array.from(title);
+  while (characters.length && Buffer.byteLength(render(characters.join(""))) > 512) characters.pop();
+  const header = render(characters.join(""));
+  return Buffer.byteLength(header) <= 512 ? header : "";
+}
+
+export function branchUpdates(updates: readonly { id: string; status: string }[]): string {
+  const render = (lines: string[]) => `<conversation_branch_updates>\n${lines.join("\n")}\n</conversation_branch_updates>`;
+  const lines: string[] = [];
+  for (const update of updates.slice(0, 5)) {
+    const line = `<branch id="web:${escapeProjectAttribute(update.id)}" status="${escapeProjectAttribute(update.status)}"/>`;
+    if (Buffer.byteLength(render([...lines, line])) > 1024) break;
+    lines.push(line);
+  }
+  return lines.length ? render(lines) : "";
 }

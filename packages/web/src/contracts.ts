@@ -456,6 +456,27 @@ export type WebCompactionPreview = import("@mono-agent/contracts").AgentCompacti
 };
 
 export interface WebThread {
+  readonly parentThreadId?: string;
+  readonly branch?: {
+    readonly origin: "user" | "agent";
+    readonly anchorMessageId: string;
+    readonly anchorTurnId: string;
+    readonly forkedAt: string;
+    readonly state: "pending" | "dispatched" | "ready" | "failed" | "unknown";
+    readonly mode: "summary" | "transcript" | "empty";
+    readonly failureReason?: string;
+    readonly snapshotBytes?: number;
+    readonly progress?: import("@mono-agent/contracts").AgentCompactionProgress;
+    readonly task: {
+      readonly state: "none" | "pending" | "claimed" | "admitted" | "held" | "cancelled" | "expired" | "uncertain";
+      readonly heldReason?: string;
+      readonly startedAt?: string;
+      readonly finishedAt?: string;
+      readonly lastOutcome?: WebMessageStatus;
+      readonly deadline?: string;
+    };
+  };
+  readonly branches?: { readonly total: number; readonly running: number; readonly awaitingInput: number; readonly archived: number };
   /** Transient service-owned operation; not part of the stored thread or revision. */
   readonly compaction?: { readonly status: "running"; readonly trigger: "manual"; readonly startedAt: string; readonly progress?: import("@mono-agent/contracts").AgentCompactionProgress };
   /** A verified pending AskUser for the running turn. Live projection only; not stored. */
@@ -734,6 +755,20 @@ export type WebRestartProposalAvailability =
   | "available" | "stale" | "offline" | "unsupported" | "in_progress" | "used";
 
 export type WebMessagePart =
+  | {
+      readonly type: "branch-origin";
+      readonly parentThreadId: string;
+      readonly anchorMessageId: string;
+      readonly origin: "user" | "agent";
+      readonly forkedAt: string;
+      readonly initialMessage?: string;
+    }
+  | {
+      readonly type: "branch-start";
+      readonly parentThreadId: string;
+      readonly message: string;
+      readonly approved: boolean;
+    }
   | { readonly type: "reply_options"; readonly id: string; readonly options: readonly string[] }
   | WebConversationMarkerPart
   | { readonly type: "text"; readonly text: string; readonly interruptedQuestion?: true }

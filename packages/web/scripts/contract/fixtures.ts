@@ -78,6 +78,10 @@ const messages: readonly W.WebMessage[] = [
   { ...message, id: "message-user", role: "user", parts: [{ type: "text", text: "Show an example." }], attachments: [{ ...attachment, status: "committed", uploaded: true }] },
   message,
   { ...message, id: "message-system", role: "system", parts: [{ type: "text", text: "Example notice." }] },
+  { ...message, id: "branch-origin-example", role: "system", parts: [{ type: "branch-origin", parentThreadId: "parent-example",
+    anchorMessageId: "anchor-example", origin: "agent", forkedAt: at, initialMessage: "Check the draft." }] },
+  { ...message, id: "branch-task-example", parts: [{ type: "branch-start", parentThreadId: "parent-example",
+    message: "Check the draft.", approved: false }] },
 ];
 const delta = { messageId: message.id, baseSeq: 1, seq: 2, status: "complete", updatedAt: at,
   ops: [{ op: "append", index: 0, delta: " Welcome." }] } satisfies W.WebMessageDelta;

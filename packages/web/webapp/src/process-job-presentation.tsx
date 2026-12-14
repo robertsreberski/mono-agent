@@ -537,6 +537,9 @@ const partHasTranscriptPresentation = (part: MessagePart): boolean => {
       return part.text.trim().length > 0;
     case "telemetry":
       return part.event === "cron_run" || isContextCompactionPart(part);
+    case "branch-origin":
+    case "branch-start":
+      return false;
     case "process-job":
       return false;
     case "process-job-wake":

@@ -100,7 +100,7 @@ export interface WebApiDtos {
   readonly ApiCreateProject: W.CreateWebProjectInput;
   readonly ApiPatchProject: W.PatchWebProjectInput;
   readonly ApiProject: { readonly project: W.WebProject };
-  readonly ApiThreadsQuery: { readonly sourceId: string; readonly archived: boolean; readonly scope?: W.WebThreadListScope; readonly limit?: number; readonly before?: string; readonly tagId?: string; readonly projectId?: string };
+  readonly ApiThreadsQuery: { readonly tree?: "1"; readonly sourceId: string; readonly archived: boolean; readonly scope?: W.WebThreadListScope; readonly limit?: number; readonly before?: string; readonly tagId?: string; readonly projectId?: string };
   readonly ApiThreadPage: W.WebThreadPage;
   readonly ApiSearchQuery: { readonly sourceId: string; readonly q?: string; readonly limit?: number; readonly scope?: W.WebThreadListScope };
   readonly ApiSearch: W.WebThreadSearchPage;
@@ -119,6 +119,9 @@ export interface WebApiDtos {
   readonly ApiMcpAppRequest: { readonly method: "resources/read" | "tools/call" | "ui/open-link" | "ui/update-model-context"; readonly params?: unknown; readonly confirmed?: boolean };
   readonly ApiMcpAppResult: { readonly result: unknown };
   readonly ApiJob: { readonly job: C.ProcessJobProjection };
+  readonly ApiCreateBranch: { readonly anchorMessageId?: string; readonly title?: string; readonly mode?: "summary" | "transcript" | "empty" };
+  readonly ApiRetryBranch: { readonly mode: "summary" | "transcript" | "empty" };
+  readonly ApiBranchTask: { readonly action: "start" | "cancel" };
   readonly ApiWakeSchedule: { readonly schedule: W.WebWakeSchedule | null };
   readonly ApiCreateWake: W.WebWakeScheduleDefinition;
   readonly ApiPutWake: W.WebWakeScheduleDefinition & { readonly expectedRevision: number };

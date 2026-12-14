@@ -184,6 +184,44 @@ function pushSubscriptionBody(endpoint = "https://push.example.test/send/opaque"
   };
 }
 
+describe("branch HTTP", () => {
+  it("requires exact origin and strict payloads, lists flat/tree and reports cascade count", async () => {
+    const { baseUrl } = await start();
+    const parent = await createThread(baseUrl, "agent-one");
+    const url = `${baseUrl}/api/v1/threads`;
+    const send = (path: string, payload: unknown, origin = baseUrl, method = "POST") => fetch(`${url}/${path}`, {
+      method, headers: { "Content-Type": "application/json", ...(origin ? { Origin: origin } : {}) }, body: JSON.stringify(payload),
+    });
+    for (const path of ["branches", "branch/retry", "branch/task"]) {
+      for (const origin of ["", "http://example.invalid"]) expect((await send(`${parent}/${path}`, {}, origin)).status).toBe(403);
+      expect((await send(`${parent}/${path}`, { extra: true })).status).toBe(400);
+    }
+    for (const invalid of [{ title: " " }, { mode: "copy" }, { title: "a".repeat(81) }, { initialMessage: "reserved" }, { anchorMessageId: 7 }]) {
+      expect((await send(`${parent}/branches`, invalid)).status).toBe(400);
+    }
+    expect((await send(`${parent}/branch/task`, { action: "force" })).status).toBe(400);
+    expect((await send(`${parent}/branch/retry`, {})).status).toBe(400);
+    expect((await send(`${parent}/branches`, {})).status).toBe(409);
+    expect((await send(`${parent}/turns`, { text: "Review" })).status).toBe(202);
+    await waitFor(async () => ((await json(await fetch(`${url}/${parent}`))).thread as { runState: { status: string } }).runState.status === "complete");
+    const response = await send(`${parent}/branches`, { title: "Branch", mode: "summary" });
+    expect(response.status).toBe(201);
+    const child = (await json(response)).thread as { id: string };
+    expect(child).toMatchObject({ parentThreadId: parent, branch: { state: "failed" }, canSend: false });
+    expect((await send(`${child.id}/branch/task`, { action: "cancel" })).status).toBe(409);
+    expect(await json(await send(`${child.id}/branch/retry`, { mode: "empty" }))).toMatchObject({ thread: { branch: { state: "ready" } } });
+    expect(await json(await fetch(`${url}/${parent}/branches`))).toMatchObject({ threads: [{ id: child.id }] });
+    const query = `${url}?sourceId=agent-one&archived=false`;
+    expect((await json(await fetch(query))).threads).toHaveLength(2);
+    expect((await fetch(`${query}&tree=no`)).status).toBe(400);
+    expect(await json(await fetch(`${query}&tree=1`))).toMatchObject({ threads: [{ id: parent, branches: { total: 1 } }] });
+    expect((await send(parent, { archived: true }, baseUrl, "PATCH")).status).toBe(200);
+    const deleted = await fetch(`${url}/${parent}`, { method: "DELETE" });
+    expect(deleted.status).toBe(204);
+    expect(deleted.headers.get("X-Mono-Agent-Deleted-Branches")).toBe("1");
+  });
+});
+
 describe("conversation wake schedule HTTP", () => {
   it("requires exact origin, validates strict fields and revisions, and projects active state", async () => {
     const { baseUrl } = await start();

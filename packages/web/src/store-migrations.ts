@@ -34,6 +34,49 @@ const TOOL_PAYLOAD_BACKFILL_SHAPE = `(
       completed_at TEXT
     )`;
 
+export const BRANCH_THREAD_COLUMNS = {
+  parent_thread_id: "TEXT REFERENCES threads(id) ON DELETE SET NULL",
+  branch_anchor_message_id: "TEXT",
+  branch_anchor_turn_id: "TEXT",
+  branch_origin: "TEXT CHECK (branch_origin IN ('user','agent'))",
+  archived_with_parent: "INTEGER NOT NULL DEFAULT 0 CHECK (archived_with_parent IN (0,1))",
+} as const;
+
+// Also present during legacy bootstrap: pre-v50 recovery can project active turns.
+export const BRANCH_OPERATIONS_DDL = `CREATE TABLE IF NOT EXISTS branch_operations (
+  thread_id TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  source_id TEXT NOT NULL REFERENCES agents(source_id),
+  parent_thread_id TEXT NOT NULL,
+  origin TEXT NOT NULL CHECK (origin IN ('user','agent')),
+  created_by_turn_id TEXT,
+  tool_operation_id TEXT UNIQUE,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  mode TEXT NOT NULL CHECK (mode IN ('summary','transcript','empty')),
+  state TEXT NOT NULL CHECK (state IN ('pending','dispatched','ready','failed','unknown')),
+  failure_reason TEXT,
+  boundary_json TEXT NOT NULL CHECK (json_valid(boundary_json)),
+  evidence_json TEXT NOT NULL CHECK (json_valid(evidence_json)
+    AND coalesce(octet_length(json_extract(evidence_json,'$.ownerText')),0) <= 4096
+    AND coalesce(octet_length(json_extract(evidence_json,'$.brief')),0) <= 4096),
+  snapshot_text TEXT CHECK (octet_length(snapshot_text) <= 32768),
+  snapshot_sha256 TEXT,
+  snapshot_bytes INTEGER CHECK (snapshot_bytes BETWEEN 0 AND 32768),
+  accounting_json TEXT,
+  dispatch_started_at TEXT,
+  completed_at TEXT,
+  initial_message TEXT CHECK (length(initial_message) BETWEEN 1 AND 4000),
+  task_state TEXT NOT NULL CHECK (task_state IN ('none','pending','claimed','admitted','held','cancelled','expired','uncertain')),
+  task_turn_id TEXT REFERENCES turns(id) ON DELETE SET NULL,
+  task_deadline TEXT,
+  task_held_reason TEXT,
+  task_approved_at TEXT,
+  task_started_at TEXT,
+  task_finished_at TEXT,
+  task_last_outcome TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;`;
+
 export interface WebStorageMigration {
   readonly version: number;
   readonly name: string;
@@ -427,6 +470,15 @@ export const WEB_STORAGE_MIGRATIONS: readonly WebStorageMigration[] = Object.fre
   { version: 49, name: "queued-computer-use", up: ({ database }) => {
     addColumn(database, "live_inputs", "computer_use", "INTEGER CHECK (computer_use IN (1))");
   } },
+  { version: 50, name: "conversation-branches", up: ({ database }) => {
+    for (const [name, definition] of Object.entries(BRANCH_THREAD_COLUMNS)) addColumn(database, "threads", name, definition);
+    database.exec(`${BRANCH_OPERATIONS_DDL}
+      CREATE INDEX IF NOT EXISTS threads_by_parent ON threads(parent_thread_id, archived_at, updated_at, id);
+      CREATE INDEX IF NOT EXISTS branch_dispatch ON branch_operations(state, created_at);
+      CREATE INDEX IF NOT EXISTS branch_tasks ON branch_operations(source_id, task_state, created_at);
+      CREATE INDEX IF NOT EXISTS branch_task_turn ON branch_operations(task_turn_id);
+      CREATE INDEX IF NOT EXISTS branch_children ON branch_operations(parent_thread_id, created_by_turn_id);`);
+  } },
 ] satisfies WebStorageMigration[]).map((step) => Object.freeze(step)));
 
 export const WEB_STORAGE_SCHEMA_VERSION = WEB_STORAGE_MIGRATIONS.at(-1)!.version;
@@ -473,7 +525,12 @@ export function validateWebStorageShape(database: DatabaseSync): void {
   try {
     const required: Readonly<Record<string, readonly string[]>> = {
       agents: ["cron_read", "cron_actions", "ask_by_id", "providers_json", "discovered", "supports_provider_auth"],
-      threads: ["trigger_kind", "run_model", "run_effort", "run_context_1m", "project_id", "read_revision"],
+      threads: ["trigger_kind", "run_model", "run_effort", "run_context_1m", "project_id", "read_revision", ...Object.keys(BRANCH_THREAD_COLUMNS)],
+      branch_operations: ["thread_id", "source_id", "parent_thread_id", "origin", "created_by_turn_id", "tool_operation_id",
+        "idempotency_key", "mode", "state", "failure_reason", "boundary_json", "evidence_json", "snapshot_text",
+        "snapshot_sha256", "snapshot_bytes", "accounting_json", "dispatch_started_at", "completed_at", "initial_message",
+        "task_state", "task_turn_id", "task_deadline", "task_held_reason", "task_approved_at", "task_started_at",
+        "task_finished_at", "task_last_outcome", "created_at", "updated_at"],
       console_tool_operations: ["operation_id", "thread_id", "turn_id", "payload_sha256", "result_json"],
       pending_project_memberships: ["thread_id", "project_id", "turn_id"],
       external_conversations: [
@@ -505,6 +562,11 @@ export function validateWebStorageShape(database: DatabaseSync): void {
         "idempotency_key", "state", "snapshot_kind", "snapshot_text", "snapshot_sha256",
       ],
     };
+    assertIndex(database, "threads_by_parent", ["parent_thread_id", "archived_at", "updated_at", "id"]);
+    assertIndex(database, "branch_dispatch", ["state", "created_at"]);
+    assertIndex(database, "branch_tasks", ["source_id", "task_state", "created_at"]);
+    assertIndex(database, "branch_task_turn", ["task_turn_id"]);
+    assertIndex(database, "branch_children", ["parent_thread_id", "created_by_turn_id"]);
     for (const [table, names] of Object.entries(required)) assertColumns(database, table, names);
     for (const [table, column] of [["threads", "run_context_1m"], ["agent_run_overrides", "context_1m"], ["cron_reply_operations", "run_context_1m"], ["turns", "context_1m"], ["live_inputs", "context_1m"]] as const) {
       assertColumns(database, table, [column]);
@@ -542,6 +604,11 @@ export function validateWebStorageShape(database: DatabaseSync): void {
       name: string; type: string; notnull: number; dflt_value: string | null;
     }>).find((column) => column.name === "read_revision");
     const threadDdl = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'threads'").get() as { sql: string };
+    const branchDdl = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'branch_operations' AND type = 'table'").get();
+    if (branchDdl?.sql !== BRANCH_OPERATIONS_DDL.replace(" IF NOT EXISTS", "").slice(0, -1)
+      || Object.entries(BRANCH_THREAD_COLUMNS).some(([column, definition]) => !threadDdl.sql.includes(`${column} ${definition}`))) {
+      throw new Error("Invalid branch storage shape.");
+    }
     if (readRevision?.type !== "INTEGER" || readRevision.notnull !== 1 || readRevision.dflt_value !== "0"
       || !/CHECK\s*\(read_revision\s*>=\s*0\s+AND\s+read_revision\s*<=\s*revision\)/iu.test(threadDdl.sql)
       || database.prepare("SELECT 1 FROM threads WHERE read_revision < 0 OR read_revision > revision LIMIT 1").get() !== undefined) {

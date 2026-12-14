@@ -4167,6 +4167,48 @@
             "finishedAt": "2030-01-02T12:00:00.000Z",
             "status": "complete",
             "seq": 1
+          },
+          {
+            "id": "branch-origin-example",
+            "threadId": "thread-example",
+            "turnId": "turn-example",
+            "role": "system",
+            "parts": [
+              {
+                "type": "branch-origin",
+                "parentThreadId": "parent-example",
+                "anchorMessageId": "anchor-example",
+                "origin": "agent",
+                "forkedAt": "2030-01-02T12:00:00.000Z",
+                "initialMessage": "Check the draft."
+              }
+            ],
+            "attachments": [],
+            "createdAt": "2030-01-02T12:00:00.000Z",
+            "updatedAt": "2030-01-02T12:00:00.000Z",
+            "finishedAt": "2030-01-02T12:00:00.000Z",
+            "status": "complete",
+            "seq": 1
+          },
+          {
+            "id": "branch-task-example",
+            "threadId": "thread-example",
+            "turnId": "turn-example",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "branch-start",
+                "parentThreadId": "parent-example",
+                "message": "Check the draft.",
+                "approved": false
+              }
+            ],
+            "attachments": [],
+            "createdAt": "2030-01-02T12:00:00.000Z",
+            "updatedAt": "2030-01-02T12:00:00.000Z",
+            "finishedAt": "2030-01-02T12:00:00.000Z",
+            "status": "complete",
+            "seq": 1
           }
         ]
       }
@@ -4457,6 +4499,48 @@
               {
                 "type": "text",
                 "text": "Example notice."
+              }
+            ],
+            "attachments": [],
+            "createdAt": "2030-01-02T12:00:00.000Z",
+            "updatedAt": "2030-01-02T12:00:00.000Z",
+            "finishedAt": "2030-01-02T12:00:00.000Z",
+            "status": "complete",
+            "seq": 1
+          },
+          {
+            "id": "branch-origin-example",
+            "threadId": "thread-example",
+            "turnId": "turn-example",
+            "role": "system",
+            "parts": [
+              {
+                "type": "branch-origin",
+                "parentThreadId": "parent-example",
+                "anchorMessageId": "anchor-example",
+                "origin": "agent",
+                "forkedAt": "2030-01-02T12:00:00.000Z",
+                "initialMessage": "Check the draft."
+              }
+            ],
+            "attachments": [],
+            "createdAt": "2030-01-02T12:00:00.000Z",
+            "updatedAt": "2030-01-02T12:00:00.000Z",
+            "finishedAt": "2030-01-02T12:00:00.000Z",
+            "status": "complete",
+            "seq": 1
+          },
+          {
+            "id": "branch-task-example",
+            "threadId": "thread-example",
+            "turnId": "turn-example",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "branch-start",
+                "parentThreadId": "parent-example",
+                "message": "Check the draft.",
+                "approved": false
               }
             ],
             "attachments": [],
