@@ -603,8 +603,10 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     changeComposer(input, "Use Enter");
     fireEvent.keyDown(input, { key: "Enter", code: "Enter", shiftKey: true });
     expect(sendLiveInput).not.toHaveBeenCalled();
-    // jsdom never performs a textarea's default insertion. The rich editor
-    // handles line breaks in transactions, including under jsdom.
+    // jsdom dispatches neither the native insertion nor beforeinput.
+    if (!(input instanceof HTMLTextAreaElement)) fireEvent(input, new InputEvent("beforeinput", {
+      inputType: "insertLineBreak", bubbles: true, cancelable: true,
+    }));
     const newline = import.meta.env.VITE_COMPOSER_INPUT === "textarea" ? "" : "\n";
     expect(runtime.thread.composer.getState().text).toBe(`Use Enter${newline}`);
 
@@ -670,6 +672,9 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     expect(option).toHaveAttribute("aria-selected", "true");
 
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    if (!(input instanceof HTMLTextAreaElement)) fireEvent(input, new InputEvent("beforeinput", {
+      inputType: "insertParagraph", bubbles: true, cancelable: true,
+    }));
 
     await waitFor(() => expect(runtime.thread.composer.getState().text).toBe("Use $research "));
     expect(sendTurn).not.toHaveBeenCalled();

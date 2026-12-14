@@ -45,11 +45,30 @@ describe("plain composer projection", () => {
       expect(state.doc.firstChild!.firstChild!.isText).toBe(true);
       state = state.apply(state.tr.setMeta("projectReferences", true));
     }
-    expect(state.doc.eq(composerDocument(raw))).toBe(true);
+    expect(state.doc.eq(composerDocument(`${raw} `))).toBe(true);
+    expect(rawSelection(state.selection).start).toBe(raw.length + 1);
     expect(undoDepth(state)).toBe(1);
     undo(state, tr => { state = state.apply(tr); });
     expect(state.doc.eq(doc)).toBe(true);
     redo(state, tr => { state = state.apply(tr); });
-    expect(state.doc.eq(composerDocument(raw))).toBe(true);
+    expect(state.doc.eq(composerDocument(`${raw} `))).toBe(true);
+  });
+
+  it.each(["x", "_", "@", "#", "-", "/", "𐐀"])("protects both boundaries when inserting %s", value => {
+    const doc = composerDocument(`${raw} ${mixed}`);
+    let state = EditorState.create({ doc, plugins: [history(), projectReferences(() => false)] });
+    state = state.apply(state.tr.insertText(value, 2, 3));
+    expect(state.doc.eq(composerDocument(`${raw} ${value} ${mixed}`))).toBe(true);
+    undo(state, tr => { state = state.apply(tr); });
+    expect(state.doc.eq(doc)).toBe(true);
+  });
+
+  it("retains an existing atom across Markdown changes and respects explicit deletion", () => {
+    const doc = composerDocument(raw);
+    let state = EditorState.create({ doc, plugins: [history(), projectReferences(() => false)] });
+    state = state.apply(state.tr.insertText("```\n", 1));
+    expect(state.doc.firstChild!.lastChild!.attrs.raw).toBe(raw);
+    state = state.apply(state.tr.delete(5, 6));
+    expect(state.doc.textContent).toBe("```\n");
   });
 });

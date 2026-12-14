@@ -626,7 +626,7 @@ proposals, reply options and reply failures stay visible, and an operator
 message steered into the running wake (pending, applied or uncertain) makes the
 reply visible. Ordinary chat turns are never silenced.
 
-The composer’s keys are fixed on every device: Enter inserts a newline,
+Outside suggestions, Enter inserts a newline on every device,
 Cmd/Ctrl+Enter sends and Cmd/Ctrl+Shift+Enter steers into a running turn. The
 composer shows no keyboard-shortcut hint line. Escape dismisses input
 suggestions without stopping a run; use Stop response (or `/stop`) deliberately.
@@ -638,7 +638,12 @@ The web composer displays `web:<uuid>` references (including an optional
 visit a conversation already known to the console. With the keyboard, extend
 selection across the chip with Shift+Arrow, then Tab to **Open**. Unknown
 references stay selectable but have no action. Copy, cut, saved drafts and
-messages keep the original spelling, not the title. The editor accepts plain
+messages keep the original spelling, not the title. Typing or pasting next to
+an existing chip keeps it intact and adds a separating space when needed.
+A new chip at the end of a draft leaves the caret after a space. Type
+`#YYYY-MM-DD` there or directly beside the chip to extend it: until the date
+is complete, the suffix remains separate text. Backspace, Delete, cut and
+selection replacement still remove a chip explicitly. The editor accepts plain
 text, not HTML formatting. During the editor rollout only, building the webapp
 with `VITE_COMPOSER_INPUT=textarea` selects the previous native input instead;
 there is no runtime switch or draft migration.
@@ -1084,8 +1089,28 @@ gets no synthetic user row, while status, reasoning, tool calls, usage, and the
 final answer use the normal streamed Activity UI. A private SQLite claim makes
 completed replays idempotent across restart and treats an accepted-but-unsettled
 claim as ambiguous instead of risking a duplicate agent turn.
-Typing `/` in an empty composer opens the available command triggers. Typing
-`$` opens deterministic name/description autocomplete for usable skills from
+
+Type `/` at the start of a line or choose **Add files and tools → Commands**.
+Use the arrows to move, Enter or a tap to choose, and Escape to go back or
+close. Tab leaves the picker. A pending slash choice blocks **Send**; dismiss
+it to send a literal command. Confirming a command removes only its query,
+keeps the surrounding draft and never sends it.
+
+- Type `/model son` or `/effort hi` and press Enter or tap a result to change
+  the next turn directly. The choices use the toolbar’s model catalog and
+  supported reasoning levels. A model row warns when switching clears the
+  effort or context window. **Undo** briefly restores the previous overrides.
+  Settings are unavailable during a response.
+- `/context` shows usage and cost. `/window` chooses Standard or 1M on
+  supported models. `/reset` returns to inherited settings. `/compact` uses
+  the context display’s manual compaction action when available.
+- `/stop` stops a running response, not a recording. `/new` starts a clean
+  conversation when idle and there is no staged work to lose.
+- Type `@` after whitespace or at the start of a line (or use `/reference`)
+  to search already loaded conversations by title or ID. Selection inserts a
+  `web:<uuid>` reference without opening the conversation or changing agents.
+
+`/skill` opens **Browse skills**. Typing `$` opens deterministic name/description autocomplete for usable skills from
 the active agent's live registry. The adjacent browse control also shows
 unavailable entries disabled with their status. Keyboard, pointer, and touch
 selection only inserts the canonical `$skill-name` token at the caret; it never

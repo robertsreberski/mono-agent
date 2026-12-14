@@ -2,7 +2,7 @@ import { Fragment, Schema, type Node } from "prosemirror-model";
 import { Plugin, TextSelection, type Selection, type Transaction } from "prosemirror-state";
 import { isHistoryTransaction } from "prosemirror-history";
 import type { ComposerRange } from "./composer-input";
-import { findConversationReferences } from "./conversation-references";
+import { datedReference, findConversationReferences } from "./conversation-references";
 
 // A projection only: neither the document nor a resolved title goes to storage.
 // Allow the rollback build to tree-shake the entire editor dependency graph.
@@ -23,7 +23,7 @@ export const composerSchema = /* @__PURE__ */ new Schema({
   },
 });
 
-export function composerContent(text: string, recognize = true): Fragment {
+export function composerContent(text: string, recognize = true, protectedAtoms?: ReadonlyMap<number, string>): Fragment {
   const nodes: Node[] = [];
   function append(value: string) {
     value.split("\n").forEach((line, index) => {
@@ -33,7 +33,11 @@ export function composerContent(text: string, recognize = true): Fragment {
   }
   let cursor = 0;
   if (recognize) {
-    for (const { start, raw } of findConversationReferences(text)) {
+    const matches = new Map(findConversationReferences(text).map(({ start, raw }) => [start, raw]));
+    // Markdown can stop recognizing a token when a distant delimiter is
+    // edited. An existing atom survives until a transaction removes it.
+    protectedAtoms?.forEach((raw, start) => matches.set(start, raw));
+    for (const [start, raw] of [...matches].sort(([a], [b]) => a - b)) {
       append(text.slice(cursor, start));
       nodes.push(composerSchema.node("conversationReference", { raw }));
       cursor = start + raw.length;
@@ -89,27 +93,79 @@ export function editorSelection(doc: Node, range: ComposerRange) {
 // A boundary edit can invalidate a distant match (e.g. closing a code fence).
 // Compare the entire plain projection, but replace only the changed span and
 // map the selection through raw offsets, not through the new labels.
-function project(tr: Transaction, text: string) {
+function project(tr: Transaction) {
   const before = tr.doc.firstChild!.content;
-  const after = composerContent(text);
+  const protectedAtoms = new Map<number, string>();
+  let offset = 0;
+  before.forEach(node => {
+    if (node.type === composerSchema.nodes.conversationReference) protectedAtoms.set(offset, node.attrs.raw);
+    offset += node.textContent.length;
+  });
+  const after = composerContent(tr.doc.textContent, true, protectedAtoms);
   const start = before.findDiffStart(after);
   if (start === null) return;
   const { a, b } = before.findDiffEnd(after)!;
   const overlap = Math.max(0, start - Math.min(a, b));
   const selection = rawSelection(tr.selection);
   tr.replaceWith(1 + start, 1 + a + overlap, after.cut(start, b + overlap));
-  return tr.setSelection(editorSelection(tr.doc, selection));
+  tr.setSelection(editorSelection(tr.doc, selection));
+}
+
+// Keep existing atoms separate from adjacent words on the wire, not just
+// visually. Use both sides' boundary characters, including non-BMP letters.
+const beforeChip = /[\p{L}\p{N}_/@#-]$/u;
+const afterChip = /^[\p{L}\p{N}_/@#-]/u;
+function protectBoundaries(tr: Transaction) {
+  const line = tr.doc.firstChild!;
+  line.forEach((node, offset, index) => {
+    if (node.type !== composerSchema.nodes.conversationReference) return;
+    const pos = tr.mapping.map(offset + 1);
+    const left = index ? line.child(index - 1) : null;
+    if (left?.isText && beforeChip.test(left.textContent)) {
+      const atCaret = tr.selection.empty && tr.selection.from === pos;
+      tr.insertText(" ", pos);
+      // Further typing belongs to the word, not between its separator and the chip.
+      if (atCaret) tr.setSelection(TextSelection.create(tr.doc, pos));
+    }
+    const end = tr.mapping.map(offset + 2);
+    const right = line.maybeChild(index + 1);
+    if (!right) return;
+    const suffix = right.textContent;
+    const raw: string = node.attrs.raw;
+    const dated = datedReference(raw, suffix);
+    if (dated) {
+      const length = dated.length - raw.length + (suffix.startsWith(" ") ? 1 : 0);
+      if (tr.selection.empty && tr.selection.from === end + length) {
+        tr.replaceWith(end - 1, end + length, composerSchema.node("conversationReference", { raw: dated }));
+        return;
+      }
+    }
+    if (afterChip.test(suffix)) tr.insertText(" ", end);
+  });
 }
 
 // Appended steps share the originating edit's undo unit, including redo. A
 // postponed projection is requested by an empty transaction on that same doc.
-export const projectReferences = (defer: (text: string) => boolean) => new Plugin({
+export const projectReferences = (defer: (text: string) => boolean | "composing") => new Plugin({
   appendTransaction(transactions, _previous, state) {
     const requested = transactions.some(tr => tr.getMeta("projectReferences"));
     if (!requested && !transactions.some(tr => tr.docChanged)) return;
     const text = state.doc.textContent;
     if (!text.includes("web:")) return;
-    if (!requested && !transactions.some(isHistoryTransaction) && defer(text)) return;
-    return project(state.tr, text);
+    const history = transactions.some(isHistoryTransaction);
+    const delay = !requested && !history && defer(text);
+    if (delay === "composing") return;
+    const tr = state.tr;
+    const editing = !history && !transactions.some(step => step.getMeta("addToHistory") === false);
+    if (editing) protectBoundaries(tr);
+    if (!delay) project(tr);
+    // Only a newly completed chip gets a trailing space. Loading a draft,
+    // deleting the space or undoing an edit must preserve the exact text.
+    if (editing && tr.selection.empty && tr.selection.from === tr.doc.content.size - 1
+      && tr.selection.$from.nodeBefore?.type === composerSchema.nodes.conversationReference
+      && state.selection.$from.nodeBefore?.type !== composerSchema.nodes.conversationReference) {
+      tr.insertText(" ");
+    }
+    return tr.docChanged ? tr : undefined;
   },
 });

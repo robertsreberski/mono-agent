@@ -1,6 +1,7 @@
 import { ComposerPrimitive, useAssistantRuntime, useAuiState } from "@assistant-ui/react";
 import { Menu } from "@base-ui/react/menu";
 import { createContext, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { flushSync } from "react-dom";
 import { createAudioLevelStore } from "../audio-level-store";
 import { useConsoleStore } from "../console-store";
 import { useRecordedAudio, type RecordedAudioState } from "../recorded-audio-context";
@@ -146,16 +147,25 @@ export const useVoiceBusy = () => { const phase = useContext(CaptureContext)?.ph
 
 export const useUnattachedRecording = () => Boolean(useContext(CaptureContext)?.retryAttachment);
 
-export function AttachmentMenu({ canUpload, trigger, children }: {
-  canUpload: boolean; trigger: Ref<HTMLButtonElement>; children: ReactNode;
+export function AttachmentMenu({ canUpload, trigger, children, onCommands }: {
+  canUpload: boolean; trigger: Ref<HTMLButtonElement>; children: ReactNode; onCommands?: () => HTMLElement | undefined;
 }) {
   const capture = useContext(CaptureContext);
   const blocked = !canUpload ? "Attachments are unavailable in this conversation." : capture?.blocked;
-  return <Menu.Root><Menu.Trigger ref={trigger} className="icon-button composer-tool" aria-label="Add files and tools" title="Add files and tools"><Icon name="new" size={20} /></Menu.Trigger>
-    <Menu.Portal><Menu.Positioner className="conversation-menu-positioner attachment-menu-positioner" side="top" align="start" sideOffset={8}><Menu.Popup className="menu-popup attachment-menu">
+  const [open, setOpen] = useState(false);
+  const returnTarget = useRef<HTMLElement | undefined>(undefined);
+  return <Menu.Root open={open} onOpenChange={next => { if (next) returnTarget.current = undefined; setOpen(next); }}><Menu.Trigger ref={trigger} className="icon-button composer-tool" aria-label="Add files and tools" title="Add files and tools"><Icon name="new" size={20} /></Menu.Trigger>
+    <Menu.Portal><Menu.Positioner className="conversation-menu-positioner attachment-menu-positioner" side="top" align="start" sideOffset={8}><Menu.Popup className="menu-popup attachment-menu" finalFocus={() => returnTarget.current ?? true}>
       {canUpload && <Menu.Item nativeButton render={<ComposerPrimitive.AddAttachment multiple />} className="menu-item"><Icon name="file" size={16} />Upload files</Menu.Item>}
       {canUpload && <Menu.Item className="menu-item" aria-disabled={Boolean(blocked)} onClick={() => { if (!blocked) capture?.start(); }}><Icon name="mic" size={16} />Record audio</Menu.Item>}
       {blocked && <p className="attachment-menu-reason">{blocked}</p>}
+      {onCommands && <Menu.Item className="menu-item" onClick={() => {
+        // Release the menu’s focus trap before focusing within this gesture.
+        flushSync(() => setOpen(false));
+        returnTarget.current = onCommands();
+      }}>
+        <Icon name="command" size={16} />Commands
+      </Menu.Item>}
       {children && <Menu.Separator className="attachment-menu-divider" />}
       {children}
     </Menu.Popup></Menu.Positioner></Menu.Portal>

@@ -385,17 +385,18 @@ it.each([{ width: 1280, height: 800 }, { width: 390, height: 844 }])(
       const composerChip = async () => rich ? within(input).findByText(target.title) : within(await panel.findByRole("group", { name: "Conversation references" }))
         .getByRole("button", { name: target.title });
       expect(await composerChip()).toBeVisible();
-      expect(composerEditor(input).getSelection().start).toBe(`Use ${ref}`.length);
+      expect(composerEditor(input).getSelection().start).toBe(`Use ${ref}`.length + (rich ? 1 : 0));
       expect(input).toHaveFocus();
-      await userEvent.keyboard(" for the north bed.");
+      await userEvent.keyboard(rich ? "for the north bed." : " for the north bed.");
       expect(composerValue(input)).toBe(`Use ${ref} for the north bed.`);
       composerEditor(input).setSelection({ start: 4, end: 4 });
-      // Until the space is typed, "onlyweb:" isn't a reference. Observe the
-      // removal explicitly instead of retaining a detached button across edits.
       await userEvent.keyboard("only");
-      await waitFor(() => expect(rich ? input.querySelector(".composer-reference") : panel.queryByRole("group", { name: "Conversation references" })).toBeNull());
-      await userEvent.keyboard(" ");
-      expect(composerEditor(input).getSelection().start).toBe(9);
+      if (rich) expect(input.querySelector(".composer-reference")).toHaveTextContent(target.title);
+      else {
+        await waitFor(() => expect(panel.queryByRole("group", { name: "Conversation references" })).toBeNull());
+        await userEvent.keyboard(" ");
+      }
+      expect(composerEditor(input).getSelection().start).toBe(rich ? 8 : 9);
       expect(composerValue(input)).toBe(`Use only ${ref} for the north bed.`);
       expect(await composerChip()).toBeVisible();
       if (rich) expect(root.querySelector(".composer-highlights")).toBeNull();

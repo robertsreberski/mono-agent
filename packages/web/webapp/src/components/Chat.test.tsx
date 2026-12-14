@@ -1063,27 +1063,14 @@ describe("ModelControls", () => {
     expect(within(effortGroup).getByRole("radio", { name: "Off" })).toBeVisible();
   });
 
-  it("opens the same portaled mobile-safe picker from the slash settings action", async () => {
+  it("preloads the provider catalog from the toolbar without a global settings event", async () => {
+    const store = storeMock.current as { ensureProviderCatalog: ReturnType<typeof vi.fn> };
     const { container } = render(<ModelControls />);
-
-    fireEvent(window, new Event("mono-agent:run-settings"));
+    expect(store.ensureProviderCatalog).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
     const dialog = await screen.findByRole("dialog", { name: "Model and reasoning effort" });
     expect(container).not.toContainElement(dialog);
     expect(within(dialog).getByRole("option", { name: /^GPT-5\.5 Codex/u })).toBeVisible();
-    await waitFor(() => expect(dialog).toHaveFocus());
-  });
-
-  it("preloads the provider catalog when the slash action opens the picker", async () => {
-    // Opening by setting state directly bypasses `onOpenChange`, which is
-    // where the header's preload lives. With a single provider the chip row is
-    // hidden too, so nothing else would ever fetch a page and the operator was
-    // stuck on the shortlist until they reopened the picker from the header.
-    const store = storeMock.current as { ensureProviderCatalog: ReturnType<typeof vi.fn> };
-    render(<ModelControls />);
-    expect(store.ensureProviderCatalog).not.toHaveBeenCalled();
-
-    fireEvent(window, new Event("mono-agent:run-settings"));
-    await screen.findByRole("dialog", { name: "Model and reasoning effort" });
     expect(store.ensureProviderCatalog).toHaveBeenCalledWith("pi");
   });
 

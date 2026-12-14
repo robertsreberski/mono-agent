@@ -77,6 +77,11 @@ const composeMessage: BrowserCommand<[text: string, commit: boolean]> = async (c
   } finally { await session.detach(); }
 };
 
+const tapSuggestion: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  await context.iframe.getByRole("option", { selected: true }).tap();
+};
+
 const tapReplyOption: BrowserCommand<[string]> = async (context, label) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
   await context.iframe.getByRole("button", { name: label, exact: true }).tap();
@@ -359,8 +364,8 @@ export default defineConfig({
         ...(process.env.WEBAPP_TEST_WEBKIT === "1" ? [{
           browser: "webkit" as const,
           name: "webkit-chat",
-          include: ["src/components/Composer.browser.test.tsx", "src/components/ComposerDraft.browser.test.tsx", "src/components/ComposerComputer.browser.test.tsx", "src/components/Chat.browser.test.tsx", "src/VoiceConversation.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx"],
-          exclude: ["src/**/!(Composer|ComposerDraft|ComposerComputer|Chat|VoiceConversation|QuickReplies).browser.test.tsx"],
+          include: ["src/components/ComposerCommands.browser.test.tsx", "src/components/Composer.browser.test.tsx", "src/components/ComposerDraft.browser.test.tsx", "src/components/ComposerComputer.browser.test.tsx", "src/components/Chat.browser.test.tsx", "src/VoiceConversation.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx"],
+          exclude: ["src/**/!(ComposerCommands|Composer|ComposerDraft|ComposerComputer|Chat|VoiceConversation|QuickReplies).browser.test.tsx"],
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         }] : []),
         ...(process.env.WEBAPP_AGENT_SETTINGS_TOUCH_CAPTURE === "1" ? [{
@@ -373,13 +378,13 @@ export default defineConfig({
         {
           browser: "chromium",
           name: "chromium-touch",
-          include: ["src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/AgentSettingsGeometry.browser.test.tsx", "src/components/agent-settings/ExpandedSettings.browser.test.tsx", "src/components/Compaction.browser.test.tsx"],
-          exclude: ["src/**/!(ProviderUsage|ProvidersSection|QuickReplies|AgentSettingsGeometry|ExpandedSettings|Compaction).browser.test.tsx"],
+          include: ["src/components/ComposerCommands.browser.test.tsx", "src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/AgentSettingsGeometry.browser.test.tsx", "src/components/agent-settings/ExpandedSettings.browser.test.tsx", "src/components/Compaction.browser.test.tsx"],
+          exclude: ["src/**/!(ComposerCommands|ProviderUsage|ProvidersSection|QuickReplies|AgentSettingsGeometry|ExpandedSettings|Compaction).browser.test.tsx"],
           provide: { providerUsageTouch: true },
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

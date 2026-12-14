@@ -1455,14 +1455,20 @@ html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
 .composer-actions .model-controls { min-width: 0; flex: 1 1 0; gap: 3px; }
 .composer-actions .context-display-trigger { flex: none; }
 .composer-actions .model-selector__trigger { min-width: 0; flex: 1 1 0; height: 32px; padding-inline: 7px 5px; background: transparent; border-color: transparent; }
-.composer-trigger-popover { position: absolute; left: 9px; bottom: calc(100% + 9px); width: min(320px, calc(100vw - 24px)); padding: 5px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow-lg); z-index: 12; }
-.composer-trigger-list { max-height: min(310px, 48dvh); overflow-y: auto; overscroll-behavior: contain; }
+.composer-trigger-popover { position: absolute; left: 9px; bottom: calc(100% + 9px); width: min(390px, calc(100% - 18px)); padding: 5px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow-lg); z-index: 12; }
+.composer-trigger-list { max-height: min(350px, var(--composer-room, 350px), calc(var(--app-viewport-height, 100dvh) * .45)); overflow-y: auto; overscroll-behavior: contain; }
 .composer-trigger-item { width: 100%; min-height: 49px; display: flex; align-items: center; gap: 10px; padding: 6px 8px; color: var(--text-soft); background: transparent; border-radius: 9px; cursor: pointer; outline: 0; text-align: left; }
 .composer-trigger-item[aria-selected="true"], .composer-trigger-item:hover { color: var(--text); background: var(--surface-subtle); }
 .composer-trigger-item-icon { width: 30px; height: 30px; display: grid; place-items: center; flex: none; color: var(--accent); background: var(--accent-soft); border-radius: 8px; }
 .composer-trigger-item-copy { min-width: 0; display: flex; flex: 1; flex-direction: column; gap: 2px; }
 .composer-trigger-item-copy strong { font-size: 11.5px; font-weight: 680; }
 .composer-trigger-item-copy small { overflow: hidden; color: var(--text-muted); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
+.composer-trigger-item[aria-disabled="true"] { color: var(--text-muted); cursor: default; }
+.composer-trigger-item[aria-disabled="true"] .composer-trigger-item-icon { background: var(--surface-subtle); color: var(--text-muted); }
+.composer-trigger-item-copy .composer-reset-note { color: var(--warning); }
+.composer-trigger-item-copy strong { overflow-wrap: anywhere; }
+.composer-route-feedback { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px; font-size: 12px; color: var(--text-soft); overflow-wrap: anywhere; }
+.composer-route-feedback button { color: var(--accent); background: transparent; cursor: pointer; min-height: 44px; font-weight: 650; }
 .composer-trigger-empty { padding: 20px 12px; color: var(--text-muted); text-align: center; font-size: 11px; }
 .skill-result { gap: 8px; }
 .skill-status { flex: none; padding: 3px 6px; color: var(--text-muted); background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 999px; font-size: 8.5px; font-weight: 650; letter-spacing: 0.02em; white-space: nowrap; }

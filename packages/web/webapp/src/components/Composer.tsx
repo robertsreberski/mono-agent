@@ -10,7 +10,7 @@ import {
   useAui,
   useAssistantRuntime,
 } from "@assistant-ui/react";
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { canUploadInConsole } from "../capabilities";
 import {
   composerDraftKey,
@@ -20,78 +20,44 @@ import {
 } from "../composer-draft";
 import { useConsoleStore } from "../console-store";
 import { runningManualCompaction } from "../manual-compaction";
-import {
-  detectSkillQuery,
-  insertSkillReference,
-  isUsableSkill,
-  rankSkills,
-} from "../skill-discovery";
+import { insertSkillReference, isUsableSkill } from "../skill-discovery";
+import { isConversationId } from "../conversation-references";
+import type { CommandContext } from "../composer-commands";
+import { useComposerRoutes } from "./composer-routes";
+import { useComposerSuggestions } from "./use-composer-suggestions";
+import { useRunControls } from "./run-controls";
+import { useContextDisplayController } from "./context-display-controller";
 import { AttachmentErrorListener, ComposerAttachments } from "./Attachments";
 import { bindNotesDraft } from "../design-notes";
 import { isSidePanelEmbed } from "../extension-bridge";
 import { ExtensionPickIntake } from "./ExtensionPickIntake";
-import {
-  ComposerTriggerPopover,
-  type ComposerTriggerCommand,
-} from "./assistant-ui/ComposerTriggerPopover";
 import { AttachmentMenu, RecordingCapture, RecordingDraft, useUnattachedRecording, useVoiceBusy } from "./VoiceComposer";
 import { Icon } from "./Icon";
 import { useRecordedAudio } from "../recorded-audio-context";
 import { ComposerQuotePreview } from "./assistant-ui/Quote";
-import { SkillAutocomplete, SkillBrowser } from "./assistant-ui/SkillPicker";
+import { SkillBrowser } from "./assistant-ui/SkillPicker";
 
-interface BuildComposerCommandsOptions {
-  readonly attachmentCount: number;
-  readonly hasAgent: boolean;
-  readonly hasRunSettings: boolean;
-  readonly isRunning: boolean;
-  readonly createConversation: () => void;
-  readonly openRunSettings: () => void;
-  readonly stopResponse: () => void;
+export interface ComposerRunControls {
+  readonly run: ReturnType<typeof useRunControls>;
+  readonly display?: ReturnType<typeof useContextDisplayController>;
+}
+interface ComposerProps {
+  readonly runSettings?: ComponentType<ComposerRunControls>;
+  readonly notice?: ReactNode;
 }
 
-export const buildComposerCommands = ({
-  attachmentCount,
-  hasAgent,
-  hasRunSettings,
-  isRunning,
-  createConversation,
-  openRunSettings,
-  stopResponse,
-}: BuildComposerCommandsOptions): readonly ComposerTriggerCommand[] => [
-  ...(!isRunning && hasRunSettings
-    ? [{
-        id: "settings",
-        label: "Run settings",
-        description: "Choose the model and reasoning effort",
-        icon: "settings",
-        execute: openRunSettings,
-      }]
-    : []),
-  ...(isRunning
-    ? [{
-        id: "stop",
-        label: "Stop response",
-        description: "Cancel the current agent run",
-        icon: "stop",
-        execute: stopResponse,
-      }]
-    : []),
-  ...(!isRunning && hasAgent && attachmentCount === 0
-    ? [{
-        id: "new",
-        label: "New conversation",
-        description: "Start a clean conversation with this agent",
-        icon: "new",
-        execute: createConversation,
-      }]
-    : []),
-];
+export function Composer(props: ComposerProps = {}) {
+  return props.runSettings ? <ComposerWithControls {...props} /> : <ComposerBody {...props} />;
+}
 
-export function Composer({ runSettings, notice }: {
-  readonly runSettings?: ReactNode;
-  readonly notice?: ReactNode;
-} = {}) {
+// The toolbar and slash commands consume the very same catalog and controller.
+function ComposerWithControls(props: ComposerProps) {
+  const run = useRunControls();
+  const display = useContextDisplayController({ ...run, manualCompacting: run.manualCompacting || run.usage?.context.compaction?.running });
+  return <ComposerBody {...props} run={run} display={display} />;
+}
+
+function ComposerBody({ runSettings: Settings, notice, run, display }: ComposerProps & Partial<ComposerRunControls>) {
   const store = useConsoleStore();
   const {
     connection,
@@ -102,6 +68,7 @@ export function Composer({ runSettings, notice }: {
   } = store;
   const composer = unstable_useComposerInput();
   const trigger = useRef<HTMLButtonElement>(null);
+  const browseRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<ComposerInputHandle>(null);
   const [selection, setSelection] = useState<ComposerRange>({ start: composer.value.length, end: composer.value.length });
   const savedBrowseSelection = useRef(selection);
@@ -129,32 +96,12 @@ export function Composer({ runSettings, notice }: {
     wasVoiceBusy.current = voiceBusy;
   }, [voiceBusy]);
   const attachmentCount = useAuiState((state) => state.composer.attachments.length);
-  const commands = useMemo(() => buildComposerCommands({
-    attachmentCount,
-    hasAgent: selectedAgent !== null && !selectionUnavailable,
-    hasRunSettings: store.modelOptions.length > 0 || store.effortOptions.length > 0,
-    isRunning,
-    createConversation: () => void store.createThread().catch(() => undefined),
-    openRunSettings: () => window.dispatchEvent(new Event("mono-agent:run-settings")),
-    stopResponse: () => void store.cancelTurn().catch(() => undefined),
-  }), [attachmentCount, isRunning, selectedAgent, store]);
   const statusText =
     selectedAgent?.status === "offline"
       ? `${selectedAgent.label} is offline`
       : selectedThread?.archivedAt
         ? "Conversation archived"
         : undefined;
-  const skillQuery = useMemo(
-    () => detectSkillQuery(composer.value, selection.start, selection.end),
-    [composer.value, selection.end, selection.start],
-  );
-  const autocompleteSkills = useMemo(
-    () => store.skillRegistry.status === "ready" && skillQuery !== null
-      ? rankSkills(store.skillRegistry.items, skillQuery.query)
-      : [],
-    [skillQuery, store.skillRegistry],
-  );
-
   const draftContextKey = composerDraftKey(selectedAgentId, selectedThreadId);
   /**
    * Which conversation the assistant-ui runtime itself is on.
@@ -183,7 +130,7 @@ export function Composer({ runSettings, notice }: {
     const last = parked.current;
     if (last.review && last.settled) last.keepDraft?.(last.files, last.quote);
   }, []);
-  const sendable = !review && canSend && !compacting && !voiceBusy && !unattachedRecording && !incompleteRecording && !(isRunning && hasRecordedDraft);
+  const sendable = !review && canSend && !display?.busy && !compacting && !voiceBusy && !unattachedRecording && !incompleteRecording && !(isRunning && hasRecordedDraft);
   const captureSend = useContext(BrowserSendContext);
   const computer = useComposerComputer(settled, trigger);
   const agentEntryMenu = useAgentEntryMenu(settled);
@@ -251,23 +198,14 @@ export function Composer({ runSettings, notice }: {
     savedBrowseSelection.current = next;
   }, []);
 
-  const insertSkill = useCallback((name: string, source: "autocomplete" | "browse") => {
+  const insertSkill = useCallback((name: string) => {
     if (store.skillRegistry.status !== "ready") return;
     const skill = store.skillRegistry.items.find((candidate) => candidate.name === name);
     if (skill === undefined || !isUsableSkill(skill)) return;
     const input = inputRef.current;
     if (!input) return;
     const currentText = input.text;
-    let range = source === "browse" ? savedBrowseSelection.current : input.getSelection();
-    if (source === "autocomplete") {
-      const currentQuery = detectSkillQuery(currentText, range.start, range.end);
-      if (
-        currentQuery === null
-        || !rankSkills(store.skillRegistry.items, currentQuery.query)
-          .some((candidate) => candidate.name === name)
-      ) return;
-      range = { start: currentQuery.offset, end: currentQuery.cursor };
-    }
+    const range = savedBrowseSelection.current;
     const inserted = insertSkillReference(
       currentText,
       range.start,
@@ -276,36 +214,61 @@ export function Composer({ runSettings, notice }: {
     );
     const suffixLength = currentText.length - range.end;
     input.replaceRange(range, inserted.text.slice(range.start, inserted.text.length - suffixLength));
-    if (source === "browse") {
-      // WebKit only raises/retains the software keyboard when focus() runs in
-      // the selection's user-activation handler, not in requestAnimationFrame.
-      input.focus();
-    }
+    // Keep focus in the browser's user-activation gesture on mobile.
+    input.focus();
     input.restoreSelection({ start: inserted.selectionStart, end: inserted.selectionEnd }, {
       onRestore: captureSelection,
     });
   }, [captureSelection, store.skillRegistry]);
 
+  const ready = settled && !selectionUnavailable && !!selectedAgent && selectedAgent.sourceId === selectedAgentId;
+  const context: CommandContext = {
+    scope: JSON.stringify([draftContextKey, store.selectionGeneration, selectedAgent?.generation, selectedThread?.runState.id]),
+    settled: ready,
+    running: isRunning || selectedThread?.runState.status === "running",
+    voiceBusy,
+    canCreate: ready && !store.creatingThread && !voiceBusy && !review && !quote && !attachmentCount
+      && !unattachedRecording && !incompleteRecording && !recorded?.busy && !recorded?.pending && !recorded?.notesBlocked && !adapter?.publishing(),
+    hasContext: !!run?.usage, canCompact: !!run?.compactThreadId, compacting: compacting || !!display?.busy,
+    hasSettings: !!run?.hasSettings, hasOverride: !!run?.hasRunOverride,
+    models: run?.selectorModels ?? [], model: store.model, effort: store.effort, context1M: store.context1M,
+    overriddenEffort: store.runOverride?.effort ?? (selectedThread ? undefined : selectedAgent?.runSettings?.effective.effort),
+    overriddenWindow: store.runOverride?.context1M !== undefined || selectedThread
+      ? store.runOverride?.context1M : selectedAgent?.runSettings?.effective.context1M,
+    catalogStates: Object.values(run?.catalogStatusByProvider ?? {}),
+    skills: store.skillRegistry.status === "ready" ? store.skillRegistry.items : [],
+    get references() {
+      const summaries = store.listThreadReferences?.() ?? store.threads ?? [];
+      return summaries.filter(thread => isConversationId(thread.id)).map(thread => ({
+        id: thread.id, title: thread.title,
+        agent: store.agents.find(agent => agent.sourceId === thread.sourceId)?.label ?? thread.sourceId,
+      }));
+    },
+  };
+  const routes = useComposerRoutes(store, context, run);
+  const suggestions = useComposerSuggestions({
+    inputRef, text: composer.value, selection, context, openCatalog: run?.openCatalog,
+    actions: {
+      route: routes.route,
+      context: () => display?.changeOpen(true),
+      compact: () => { void display?.compact(); },
+      stop: () => { void store.cancelTurn("user-stop").catch(() => undefined); },
+      create: () => { void store.createThread().catch(() => undefined); },
+      browse: () => browseRef.current?.click(),
+    },
+  });
   return (
-    <ComposerPrimitive.Unstable_TriggerPopoverRoot>
       <ComposerPrimitive.Root className="composer-root" onSubmitCapture={(event) => {
         const input = inputRef.current;
-        if (!sendable || adapter?.publishing() || input?.composing || input?.text !== notesComposer.getState().text) event.preventDefault();
+        if (!sendable || suggestions.pending || adapter?.publishing() || input?.composing || input?.text !== notesComposer.getState().text) event.preventDefault();
         else if (computer.allows(event)) {
           adapter?.interruptNotes();
           if (!settled || (captureSend && !captureSend(store, notesComposer.getState()))) event.preventDefault();
-          else input.clearHistory?.();
+          else { routes.clear(); suggestions.dismiss(); input.clearHistory?.(); }
         }
       }}>
-        <ComposerTriggerPopover commands={commands} />
-        {skillQuery !== null && autocompleteSkills.length > 0 && (
-          <SkillAutocomplete
-            skills={store.skillRegistry.items}
-            query={skillQuery.query}
-            cursor={skillQuery.cursor}
-            onSelect={(name) => insertSkill(name, "autocomplete")}
-          />
-        )}
+        {suggestions.popover}
+        {routes.feedback}
         <ComposerQuotePreview />
         {notice}
         {compacting && <p className="composer-compaction-note">Compacting context — you can send when it finishes.</p>}
@@ -331,6 +294,7 @@ export function Composer({ runSettings, notice }: {
               </>}
           </div>}
           <ComposerInput
+            suggestions={suggestions}
             key={draftContextKey}
             resolveThreadReference={store.resolveThreadReference}
             selectThread={store.selectThread}
@@ -341,32 +305,34 @@ export function Composer({ runSettings, notice }: {
               ? `Message ${selectedAgent?.label ?? "the agent"} while it works…`
               : `Message ${selectedAgent?.label ?? "an agent"}…`)}
             canUpload={canUpload}
-            onChange={(text) => {
+            onChange={(text, programmatic) => {
               if (settled) writeComposerDraft(selectedAgentId, selectedThreadId, text);
+              suggestions.localEdit(text, programmatic);
             }}
             onSelectionChange={captureSelection}
           />
           {computer.feedback}
           <div className="composer-toolbar">
             <div className="composer-tools">
-              {(canUpload || computer.menuItem || agentEntryMenu) && <AttachmentMenu trigger={trigger} canUpload={canUpload && !voiceBusy}>
+              {(canUpload || computer.menuItem || agentEntryMenu || ready) && <AttachmentMenu onCommands={ready ? suggestions.openMenu : undefined} trigger={trigger} canUpload={canUpload && !voiceBusy}>
                 {computer.menuItem}
                 {agentEntryMenu}
               </AttachmentMenu>}
               {!voiceBusy && <SkillBrowser
+                triggerRef={browseRef}
                 agentLabel={selectedAgent?.label}
                 registry={store.skillRegistry}
                 onBeforeOpen={captureSelection}
                 composerInputRef={inputRef}
-                onSelect={(name) => insertSkill(name, "browse")}
+                onSelect={insertSkill}
               />}
             </div>
             <div className="composer-actions">
-              {runSettings}
+              {Settings && run && <Settings run={run} display={display} />}
                 <button type="submit"
                   className="composer-send"
                   aria-label="Send message"
-                  disabled={!sendable || computer.blocked}
+                  disabled={!sendable || suggestions.pending || computer.blocked}
                 >
                   <Icon name="send" size={16} />
                 </button>
@@ -389,6 +355,5 @@ export function Composer({ runSettings, notice }: {
           </div>
         </ComposerPrimitive.AttachmentDropzone>
       </ComposerPrimitive.Root>
-    </ComposerPrimitive.Unstable_TriggerPopoverRoot>
   );
 }

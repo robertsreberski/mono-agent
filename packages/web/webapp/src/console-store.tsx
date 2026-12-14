@@ -241,6 +241,9 @@ interface ConsoleStoreValue {
   /** True while this conversation overrides what the agent would start with. */
   readonly hasRunOverride: boolean;
   readonly resetRunOverride: () => void;
+  readonly runOverride: Partial<StoredRunPreference>;
+  readonly runOverrideRevision: number;
+  readonly restoreRunOverride: (previous: Partial<StoredRunPreference>) => void;
   readonly modelOptions: readonly string[];
   readonly effortOptions: readonly string[];
   readonly catalogByProvider: ProviderCatalog;
@@ -360,6 +363,7 @@ interface ConsoleStoreValue {
   readonly updateAgentLogo: (sourceId: string, previousUrl: string | undefined, file: File | null) => Promise<void>;
   readonly setAgentRunDefaults: (sourceId: string, model: string | null, effort: string | null, context1M?: boolean | null) => Promise<void>;
   readonly clearAgentRunDefaults: (sourceId: string) => Promise<void>;
+  readonly listThreadReferences: () => readonly ThreadSummary[];
   readonly resolveThreadReference: (threadId: string) => ThreadSummary | undefined;
   readonly selectThread: (threadId: string) => void;
   readonly selectCronJob: (sourceId: string, jobId: string, threadId: string) => void;
@@ -6012,12 +6016,21 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   // The visible list is only one bucket. References can also point into
   // another agent's loaded page, fleet activity or a previously opened chat.
   // No read is initiated until the operator explicitly selects the chip.
-  const resolveThreadReference = useMemo(() => {
+  const referenceThreads = useMemo(() => {
     const known = new Map<string, ThreadSummary>();
     for (const row of projectMembers) known.set(row.id.toLowerCase(), row);
     for (const row of observedThreads) known.set(row.id.toLowerCase(), row);
-    return (id: string) => known.get(id) ?? threadCacheRef.current.get(id)?.thread;
+    return known;
   }, [observedThreads, projectMembers]);
+  const resolveThreadReference = useCallback((id: string) =>
+    referenceThreads.get(id) ?? threadCacheRef.current.get(id)?.thread, [referenceThreads]);
+  const listThreadReferences = useCallback(() => {
+    const known = new Map(referenceThreads);
+    for (const { thread } of threadCacheRef.current.snapshot()) {
+      if (!known.has(thread.id.toLowerCase())) known.set(thread.id.toLowerCase(), thread);
+    }
+    return [...known.values()];
+  }, [referenceThreads]);
 
   const selectThread = useCallback(
     (threadId: string) => {
@@ -7255,6 +7268,19 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     selectedThreadId,
   ]);
 
+  // Draft absence means inheritance; an authored empty string explicitly
+  // selects the agent default. Capture intent, never the displayed labels.
+  const runOverride = useMemo<Partial<StoredRunPreference>>(() => ({
+    ...(serverOverrideActive ? selectedThread?.runModel != null ? { model: selectedThread.runModel } : {}
+      : localModelPresent ? { model: storedPreference.model } : {}),
+    ...(serverOverrideActive ? selectedThread?.runEffort != null ? { effort: selectedThread.runEffort } : {}
+      : localEffortPresent ? { effort: storedPreference.effort } : {}),
+    ...(storedPreference.context1M === undefined || (serverOverrideActive && storedPreference.context1M === null)
+      ? {} : { context1M: storedPreference.context1M }),
+  }), [serverOverrideActive, selectedThread?.runModel, selectedThread?.runEffort, localModelPresent,
+    localEffortPresent, storedPreference.model, storedPreference.effort, storedPreference.context1M]);
+  const [runOverrideRevision, setRunOverrideRevision] = useState(0);
+
   const patchThreadOverride = useCallback(async (
     patch: { model?: string | null; effort?: string | null; context1M?: boolean | null },
   ) => {
@@ -7280,6 +7306,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     } catch (patchError) {
       // Nothing to roll back: dropping the intent below leaves the server's
       // latest answer, including any earlier write of this queue that landed.
+      setRunOverrideRevision(revision => revision + 1);
       setActionError(errorMessage(patchError));
     } finally {
       setPendingRunOverrides((current) => {
@@ -7295,6 +7322,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   const setModel = useCallback(
     (next: string) => {
       if (!selectedAgentId || !preferenceKey) return;
+      setRunOverrideRevision(revision => revision + 1);
       if (selectedThread) {
         const nextEffectiveModel = selectedAgent
           ? effectiveModelForAgent(selectedAgent, next) ?? ""
@@ -7348,26 +7376,27 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     ],
   );
 
-  const resetRunOverride = useCallback(() => {
+  const restoreRunOverride = useCallback((previous: Partial<StoredRunPreference>) => {
     if (!preferenceKey) return;
-    setModelByContext((current) => {
+    setRunOverrideRevision(revision => revision + 1);
+    const restore = <T,>(value: T | undefined) => (current: Record<string, T>) => {
       const next = { ...current };
-      delete next[preferenceKey];
+      if (value === undefined || selectedThread) delete next[preferenceKey];
+      else next[preferenceKey] = value;
       return next;
-    });
-    setEffortByContext((current) => {
-      const next = { ...current };
-      delete next[preferenceKey];
-      return next;
-    });
-    setContext1MByContext((current) => { const next = { ...current }; delete next[preferenceKey]; return next; });
+    };
+    setModelByContext(restore<string>(previous.model));
+    setEffortByContext(restore<string>(previous.effort));
+    setContext1MByContext(restore<boolean | null>(previous.context1M));
     if (selectedThread) {
-      void patchThreadOverride({ model: null, effort: null, context1M: null });
+      void patchThreadOverride({ model: previous.model || null, effort: previous.effort || null, context1M: previous.context1M ?? null });
     }
   }, [patchThreadOverride, preferenceKey, selectedThread]);
+  const resetRunOverride = useCallback(() => restoreRunOverride({}), [restoreRunOverride]);
 
   const setContext1M = useCallback((enabled: boolean) => {
     if (!preferenceKey || !selectedAgentId || contextAdvertisement?.supportsContext1M !== true) return;
+    setRunOverrideRevision(revision => revision + 1);
     if (selectedThread) { void patchThreadOverride({ context1M: enabled }); return; }
     setContext1MByContext((current) => ({ ...current, [preferenceKey]: enabled }));
   }, [contextAdvertisement, patchThreadOverride, preferenceKey, selectedAgentId, selectedThread]);
@@ -7375,6 +7404,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   const setEffort = useCallback(
     (next: string) => {
       if (!selectedAgentId || !preferenceKey) return;
+      setRunOverrideRevision(revision => revision + 1);
       if (selectedThread) {
         void patchThreadOverride({ effort: next === "" ? null : next });
         return;
@@ -7718,6 +7748,9 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       effectiveEffort,
       hasRunOverride,
       resetRunOverride,
+      runOverride,
+      runOverrideRevision,
+      restoreRunOverride,
       modelOptions,
       effortOptions,
       catalogByProvider,
@@ -7767,6 +7800,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       setAgentRunDefaults,
       clearAgentRunDefaults,
       updateAgentLogo,
+      listThreadReferences,
       resolveThreadReference,
       selectThread,
       selectCronJob,
@@ -7864,6 +7898,9 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       model,
       modelOptions,
       resetRunOverride,
+      runOverride,
+      runOverrideRevision,
+      restoreRunOverride,
       skillRegistry,
       renameThread,
       retrySelection,
@@ -7871,6 +7908,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       refreshCron,
       selectAgent,
       selectCronJob,
+      listThreadReferences,
       resolveThreadReference,
       selectThread,
       selectedAgent,

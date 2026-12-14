@@ -1,23 +1,31 @@
 import { ComposerPrimitive, unstable_useComposerInput } from "@assistant-ui/react";
-import { useRef, type ReactNode } from "react";
+import { useRef, useState } from "react";
 import { ComposerInput } from "../../components/ComposerInput";
-import type { ComposerInputHandle } from "../../composer-input";
+import { useComposerSuggestions } from "../../components/use-composer-suggestions";
+import type { ComposerInputHandle, ComposerRange } from "../../composer-input";
+import type { SkillInfo } from "../../types";
 import { StoryRuntime } from "../runtime";
 
-function Field() {
+function Field({ skills }: { readonly skills: readonly SkillInfo[] }) {
   const { value, setText } = unstable_useComposerInput();
   const inputRef = useRef<ComposerInputHandle>(null);
-  return <ComposerInput inputRef={inputRef} value={value} setText={setText} placeholder="Message"
-    canUpload={false} onChange={() => {}} onSelectionChange={() => {}} />;
+  const [selection, setSelection] = useState<ComposerRange>({ start: 0, end: 0 });
+  const suggestions = useComposerSuggestions({
+    inputRef, text: value, selection,
+    context: {
+      scope: "example", settled: true, running: false, canCreate: true, voiceBusy: false, hasContext: true,
+      canCompact: true, compacting: false, hasSettings: false, hasOverride: false, models: [], model: "",
+      effort: "", catalogStates: [], skills, references: [],
+    },
+    actions: { route() {}, context() {}, compact() {}, stop() {}, create() {}, browse() {} },
+  });
+  return <ComposerPrimitive.Root className="composer-root">
+    {suggestions.popover}
+    <ComposerInput inputRef={inputRef} value={value} setText={setText} placeholder="Message" suggestions={suggestions}
+      canUpload={false} onChange={suggestions.localEdit} onSelectionChange={() => setSelection(inputRef.current!.getSelection())} />
+  </ComposerPrimitive.Root>;
 }
 
-export function ExampleComposer({ children }: { readonly children: ReactNode }) {
-  return <StoryRuntime>
-    <ComposerPrimitive.Unstable_TriggerPopoverRoot>
-      <ComposerPrimitive.Root className="composer-root">
-        <Field />
-        {children}
-      </ComposerPrimitive.Root>
-    </ComposerPrimitive.Unstable_TriggerPopoverRoot>
-  </StoryRuntime>;
+export function ExampleComposer({ skills = [] }: { readonly skills?: readonly SkillInfo[] }) {
+  return <StoryRuntime><Field skills={skills} /></StoryRuntime>;
 }

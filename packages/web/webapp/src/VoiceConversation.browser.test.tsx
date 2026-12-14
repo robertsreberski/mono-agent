@@ -53,12 +53,12 @@ vi.mock("./audio-waveform", async original => {
     loadAudio: (...args: Parameters<typeof loader.loadAudio>) => loader.loadAudio(...args),
   };
 });
-vi.mock("./components/Composer", async original => {
-  const actual = await original<typeof import("./components/Composer")>();
-  return { ...actual, Composer: (props: Parameters<typeof actual.Composer>[0]) => {
-    // Invoke the real function in this fiber so its context subscriptions, not
-    // just renders of a non-subscribing wrapper, increment the counter.
-    visualFixture.composerRenders++; return actual.Composer(props);
+vi.mock("./components/VoiceComposer", async original => {
+  const actual = await original<typeof import("./components/VoiceComposer")>();
+  // Count the composing body's own capture subscription, not its toolbar wrapper.
+  return { ...actual, useVoiceBusy: () => {
+    visualFixture.composerRenders++;
+    return actual.useVoiceBusy();
   } };
 });
 

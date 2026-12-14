@@ -1612,7 +1612,14 @@ describe("ConsoleStoreProvider integration", () => {
     }));
     const store = await renderStore();
 
+    const inherited = store.current.runOverride;
+    expect(inherited).toEqual({});
     act(() => store.current.setModel(""));
+    const explicit = store.current.runOverride;
+    expect(explicit).toEqual({ model: "" });
+    act(() => store.current.restoreRunOverride(inherited));
+    expect(store.current.effectiveModel).toBe("provider/web");
+    act(() => store.current.restoreRunOverride(explicit));
     expect([store.current.effectiveModel, store.current.effectiveEffort])
       .toEqual(["provider/config", "high"]);
     expect(store.current.hasRunOverride).toBe(true);
@@ -2733,6 +2740,72 @@ describe("ConsoleStoreProvider integration", () => {
       expect([first, second]).toEqual(["end:0", "start:1"]);
       expect(store.current.threads.find((item) => item.id === "alpha-thread")?.archivedAt)
         .toBe("2026-08-14T09:00:00.000Z");
+    });
+
+    it("queues an exact route Undo behind the selection and ahead of immediate Send", async () => {
+      seedOneThread();
+      const { order, release } = patchRecorder();
+      vi.mocked(api.startTurn).mockImplementation(async () => {
+        order.push("startTurn");
+        return { thread: alphaThread, turn: { id: "turn-1", status: "running" } };
+      });
+      const store = await renderStore();
+      await waitFor(() => expect(store.current.selectedThreadId).toBe(alphaThread.id));
+      const before = store.current.runOverride;
+      act(() => store.current.setModel("provider/model"));
+      await waitFor(() => expect(order).toEqual(["start:0"]));
+      expect(store.current.runOverride).toEqual({ model: "provider/model" });
+      act(() => store.current.restoreRunOverride(before));
+      const sent = store.current.sendTurn({ text: "go" });
+      expect(api.startTurn).not.toHaveBeenCalled();
+      await act(async () => { release(0); });
+      await waitFor(() => expect(order).toEqual(["start:0", "end:0", "start:1"]));
+      expect(api.patchThread).toHaveBeenLastCalledWith(alphaThread.id, { model: null, effort: null, context1M: null }, expect.any(AbortSignal));
+      await act(async () => { release(1); await sent; });
+      expect(order).toEqual(["start:0", "end:0", "start:1", "end:1", "startTurn"]);
+    });
+
+    it("restores effort and an explicit standard window discarded by a model change", async () => {
+      const previous = { model: "local:one", effort: "high", context1M: false };
+      const owner = agent("alpha", {
+        models: ["local:one", "local:two"], defaultModel: "local:one",
+        modelOptions: {
+          "local:one": { reasoning: true, effortLevels: ["high"], supportsContext1M: true },
+          "local:two": { reasoning: false },
+        },
+      });
+      const selected = { ...alphaThread, runModel: previous.model, runEffort: previous.effort, runContext1M: false };
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([owner], [selected]));
+      vi.mocked(api.threads).mockResolvedValue({ threads: [selected] });
+      vi.mocked(api.thread).mockResolvedValue(detail(selected));
+      const { order, release } = patchRecorder();
+      const store = await renderStore();
+      await waitFor(() => expect(store.current.selectedThreadId).toBe(alphaThread.id));
+      const snapshot = store.current.runOverride;
+      expect(snapshot).toEqual(previous);
+      act(() => store.current.setModel("local:two"));
+      await waitFor(() => expect(order).toEqual(["start:0"]));
+      expect(api.patchThread).toHaveBeenCalledWith(alphaThread.id, { model: "local:two", effort: null, context1M: null }, expect.any(AbortSignal));
+      expect(store.current.runOverride).toEqual({ model: "local:two" });
+      act(() => store.current.restoreRunOverride(snapshot));
+      expect(store.current.runOverride).toEqual(previous);
+      await act(async () => { release(0); });
+      await waitFor(() => expect(order).toEqual(["start:0", "end:0", "start:1"]));
+      expect(api.patchThread).toHaveBeenLastCalledWith(alphaThread.id, previous, expect.any(AbortSignal));
+      await act(async () => { release(1); });
+    });
+
+    it("rolls back a rejected route and invalidates its optimistic Undo", async () => {
+      seedOneThread();
+      vi.mocked(api.patchThread).mockRejectedValue(new Error("Route unavailable"));
+      const store = await renderStore();
+      await waitFor(() => expect(store.current.selectedThreadId).toBe(alphaThread.id));
+      const revision = store.current.runOverrideRevision;
+      act(() => store.current.setModel("provider/model"));
+      expect(store.current.runOverride).toEqual({ model: "provider/model" });
+      await waitFor(() => expect(store.current.actionError).toContain("Route unavailable"));
+      expect(store.current.runOverride).toEqual({});
+      expect(store.current.runOverrideRevision).toBeGreaterThan(revision + 1);
     });
 
     it("does not start a turn until the override writes issued before it have landed", async () => {

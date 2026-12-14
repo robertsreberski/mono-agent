@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Type `/model son` or `/effort hi` in web chat and press Enter or tap a
+  result to change the next turn without opening settings. Undo a recent
+  choice, use `/` for more commands, or type `@` to reference a conversation
+  already loaded in the console. Keep reference chips intact when typing or
+  pasting beside them, and insert just one line break per Enter on phones.
 - Use Pi 1.10.0's native GPT-6.3 Astra on `openai` and `openai-codex` and
   remove the temporary mono-agent backfill. Model refs, effort levels, the
   272K window with `context1M`, and pricing are unchanged; Pi also lists

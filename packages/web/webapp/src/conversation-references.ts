@@ -4,6 +4,16 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 
 const reference = /web:[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}(?:#\d{4}-\d{2}-\d{2})?(?![\p{L}\p{N}_/#-])/gu;
+export function isConversationId(id: string) {
+  const raw = `web:${id}`;
+  return id.length === 36 && raw.matchAll(reference).next().value?.[0] === raw;
+}
+/** A completed suffix can follow a chip directly or its single auto-space. */
+export function datedReference(raw: string, after: string) {
+  if (raw.includes("#") || !/^ ?#/u.test(after)) return;
+  const match = (raw + after.replace(/^ /u, "")).matchAll(reference).next().value;
+  if (match?.index === 0 && match[0].includes("#")) return match[0];
+}
 const markdown = unified().use(remarkParse).use(remarkGfm);
 
 export interface ConversationReference {
@@ -69,4 +79,17 @@ export function remarkConversationReferences() {
       return parts;
     });
   };
+}
+
+/** Suppress composer triggers in links and code, including an unfinished span. */
+export function inMarkdownLiteral(source: string, offset: number): boolean {
+  if (!/[`~[<>]|^ {4}/mu.test(source)) return false;
+  const contains = (nodes: RootContent[]): boolean => nodes.some(node => {
+    if (!node.position || offset < node.position.start.offset! || offset >= node.position.end.offset!) return false;
+    return node.type === "inlineCode" || node.type === "code" || node.type === "link" || node.type === "linkReference"
+      || node.type === "html" || ("children" in node && contains(node.children));
+  });
+  if (contains(markdown.parse(source).children)) return true;
+  const line = source.slice(0, offset).split("\n").at(-1)!;
+  return (line.replace(/\\`/gu, "").match(/`+/gu)?.length ?? 0) % 2 === 1;
 }
