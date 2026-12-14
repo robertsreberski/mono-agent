@@ -4,7 +4,7 @@ import { Chat } from "../../components/Chat";
 import { Dashboard } from "../../components/dashboard/Dashboard";
 import { StoryRuntime, sampleMessages } from "../runtime";
 import type { ThreadMessageLike } from "@assistant-ui/react";
-import { gardenThread, runningThread } from "../fixtures";
+import { gardenThread, referenceMessages, runningThread } from "../fixtures";
 import { storyStore } from "../store";
 import { useEffect } from "react";
 import { RecentFixtures } from "../screen-fixtures";
@@ -20,11 +20,11 @@ const streamingMessages: readonly ThreadMessageLike[] = [sampleMessages[0]!, {
   ],
 }];
 
-function ConsoleShell({ children, phone = false, streaming = false, compacting = false, jobs, parentCalls = [] }: { readonly children: React.ReactNode; readonly phone?: boolean; readonly streaming?: boolean; readonly compacting?: boolean; readonly jobs?: readonly J.Job[]; readonly parentCalls?: readonly ProcessJobParentCall[] }) {
+function ConsoleShell({ children, phone = false, streaming = false, references = false, compacting = false, jobs, parentCalls = [] }: { readonly children: React.ReactNode; readonly phone?: boolean; readonly streaming?: boolean; readonly references?: boolean; readonly compacting?: boolean; readonly jobs?: readonly J.Job[]; readonly parentCalls?: readonly ProcessJobParentCall[] }) {
   if (streaming) Object.assign(storyStore, { selectedThread: { ...runningThread, title: gardenThread.title }, selectedThreadId: runningThread.id });
   if (compacting) Object.assign(storyStore, { selectedThread: { ...gardenThread, compaction: { status: "running", trigger: "manual", startedAt: "2026-09-28T10:00:00Z" } }, selectedThreadId: gardenThread.id });
   useEffect(() => () => { if (streaming || compacting) Object.assign(storyStore, { selectedThread: gardenThread, selectedThreadId: gardenThread.id }); }, [streaming, compacting]);
-  return <StoryRuntime messages={streaming ? streamingMessages : undefined}><div className="app-shell">
+  return <StoryRuntime messages={streaming ? streamingMessages : references ? referenceMessages : undefined}><div className="app-shell">
     <div className="dashboard-panel" role="navigation" aria-label="Dashboard" aria-hidden={phone || undefined}>
       <Dashboard highlightSelected={!phone} /><RecentFixtures />
     </div>
@@ -37,11 +37,12 @@ function ConsoleShell({ children, phone = false, streaming = false, compacting =
 export default {
   title: "Screens/Chat", component: Chat, tags: ["autodocs"],
   parameters: { layout: "fullscreen" },
-  decorators: [(Story, context) => <ConsoleShell phone={context.globals.viewport?.value === "phone"} streaming={context.parameters.streaming === true} compacting={context.parameters.compacting === true} jobs={context.parameters.jobs as readonly J.Job[] | undefined} parentCalls={context.parameters.parentCalls as readonly ProcessJobParentCall[] | undefined}><Story /></ConsoleShell>],
+  decorators: [(Story, context) => <ConsoleShell phone={context.globals.viewport?.value === "phone"} streaming={context.parameters.streaming === true} references={context.parameters.references === true} compacting={context.parameters.compacting === true} jobs={context.parameters.jobs as readonly J.Job[] | undefined} parentCalls={context.parameters.parentCalls as readonly ProcessJobParentCall[] | undefined}><Story /></ConsoleShell>],
 } satisfies Meta<typeof Chat>;
 type Story = StoryObj<typeof Chat>;
 export const Desktop: Story = { args: { onBack: () => {} } };
 export const Phone: Story = { args: { onBack: () => {} }, globals: { viewport: { value: "phone" } } };
+export const ConversationReferences: Story = { args: Desktop.args, parameters: { references: true } };
 export const Streaming: Story = { args: { onBack: () => {} }, parameters: { streaming: true } };
 export const StreamingPhone: Story = { args: { onBack: () => {} }, parameters: { streaming: true }, globals: { viewport: { value: "phone" } } };
 export const ManualCompactingClosed: Story = { args: Desktop.args, parameters: { compacting: true } };

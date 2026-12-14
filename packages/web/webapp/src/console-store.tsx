@@ -360,6 +360,7 @@ interface ConsoleStoreValue {
   readonly updateAgentLogo: (sourceId: string, previousUrl: string | undefined, file: File | null) => Promise<void>;
   readonly setAgentRunDefaults: (sourceId: string, model: string | null, effort: string | null, context1M?: boolean | null) => Promise<void>;
   readonly clearAgentRunDefaults: (sourceId: string) => Promise<void>;
+  readonly resolveThreadReference: (threadId: string) => ThreadSummary | undefined;
   readonly selectThread: (threadId: string) => void;
   readonly selectCronJob: (sourceId: string, jobId: string, threadId: string) => void;
   readonly setNavigationDestination: (destination: ConsoleNavigationDestination) => void;
@@ -5970,6 +5971,16 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     }
   }, []);
 
+  // The visible list is only one bucket. References can also point into
+  // another agent's loaded page, fleet activity or a previously opened chat.
+  // No read is initiated until the operator explicitly selects the chip.
+  const resolveThreadReference = useMemo(() => {
+    const known = new Map<string, ThreadSummary>();
+    for (const row of projectMembers) known.set(row.id.toLowerCase(), row);
+    for (const row of observedThreads) known.set(row.id.toLowerCase(), row);
+    return (id: string) => known.get(id) ?? threadCacheRef.current.get(id)?.thread;
+  }, [observedThreads, projectMembers]);
+
   const selectThread = useCallback(
     (threadId: string) => {
       const generation = beginOperatorSelection();
@@ -7702,6 +7713,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       setAgentRunDefaults,
       clearAgentRunDefaults,
       updateAgentLogo,
+      resolveThreadReference,
       selectThread,
       selectCronJob,
       setNavigationDestination,
@@ -7805,6 +7817,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       refreshCron,
       selectAgent,
       selectCronJob,
+      resolveThreadReference,
       selectThread,
       selectedAgent,
       selectedAgentId,

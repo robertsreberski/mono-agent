@@ -28,6 +28,7 @@ export const storyStore = {
   attachments: [], runSettings: atlas.runSettings,
   cancelTurn: asyncNoop, sendMessage: asyncNoop,
   setModel: noop, setEffort: noop, resetRunOverride: noop,
+  resolveThreadReference: (id: string) => [planning, running].find(thread => thread.id === id),
   selectAgent: noop, selectThread: noop, selectCronJob: noop, setShowOfflineAgents: noop,
   setShowArchived: noop, setNavigationDestination: noop, openProjectById: noop,
   retryThreadList: noop, loadMoreThreads: asyncNoop, refreshCron: asyncNoop,

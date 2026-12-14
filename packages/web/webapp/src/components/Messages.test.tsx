@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  copyableMessageText,
-  copyTextWithFallback,
-} from "./Messages";
+import { copyTextWithFallback } from "../clipboard";
+import { copyableMessageText } from "./Messages";
 
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 const execCommandDescriptor = Object.getOwnPropertyDescriptor(document, "execCommand");

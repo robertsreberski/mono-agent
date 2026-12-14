@@ -4,8 +4,12 @@ export const researchTag: TagSummary = { id: "research", sourceId: "atlas", name
 
 export const atlas = agent("atlas", { label: "Atlas", pinned: true, updatedAt: "2026-01-15T10:00:00Z" });
 export const grove = agent("grove", { label: "Grove", status: "offline", updatedAt: "2026-01-15T10:00:00Z" });
-export const gardenThread = thread("garden-planner", "atlas", { title: "Garden planner", messageCount: 8, projectId: "garden", tagIds: [researchTag.id], createdAt: "2026-01-15T10:00:00Z", updatedAt: "2026-01-15T10:00:00Z" });
-export const runningThread = thread("seed-catalog", "atlas", { title: "Seed catalog", runState: { status: "running" }, messageCount: 3, createdAt: "2026-01-15T10:00:00Z", updatedAt: "2026-01-15T10:00:00Z" });
+export const gardenThread = thread("e0991829-d96e-48b0-b252-0496043c9662", "atlas", { title: "Garden planner", messageCount: 8, projectId: "garden", tagIds: [researchTag.id], createdAt: "2026-01-15T10:00:00Z", updatedAt: "2026-01-15T10:00:00Z" });
+export const runningThread = thread("b767ba48-049c-4107-8a11-22058763d286", "atlas", { title: "Seed catalog", runState: { status: "running" }, messageCount: 3, createdAt: "2026-01-15T10:00:00Z", updatedAt: "2026-01-15T10:00:00Z" });
+export const referenceMessages = [
+  { role: "user", content: `Compare web:${runningThread.id} with web:ce043c84-ba26-42a1-85db-7de46b2e68f4.` },
+  { role: "assistant", content: `The **spring varieties** are listed in \`web:${runningThread.id}#2030-04-15\`.` },
+] as const;
 export const awaitingInputThread = thread("trail-map-review", "atlas", {
   title: "Review the garden trail map", runState: { status: "running" }, awaitingInput: true,
 });

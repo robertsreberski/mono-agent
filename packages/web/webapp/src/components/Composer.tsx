@@ -1,4 +1,5 @@
 import { KeepReviewDraft } from "../browser-choice";
+import { ComposerInput } from "./ComposerInput";
 import { useComposerBrowser } from "./ComposerBrowser";
 import { useComposerComputer } from "./ComposerComputer";
 import { AgentAccessRow, useAgentEntryMenu } from "./AgentAccess";
@@ -343,7 +344,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
                 <button type="button" onClick={review.close}>Close if unsent</button>
               </>}
           </div>}
-          <div className="composer-input-row">
+          <ComposerInput inputRef={inputRef} value={composer.value}>
             <ComposerPrimitive.Input
               ref={inputRef}
               id="composer-input"
@@ -370,7 +371,7 @@ export function Composer({ runSettings, notice, openChromeSettings }: {
               onKeyUp={(event) => captureSelection(event.currentTarget)}
               onClick={(event) => captureSelection(event.currentTarget)}
             />
-          </div>
+          </ComposerInput>
           {browser.feedback}
           {computer.feedback}
           <div className="composer-toolbar">
