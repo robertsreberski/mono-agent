@@ -38,9 +38,9 @@ again at publication. The Console never runs a selected program in Review.
   or restore recomputes that evidence before replacing the config. With no override, the
   desktop driver keeps the ordinary runtime lookup order, including its local
   installation fallbacks. For browser rendering, Review checks the executable
-  when it is changed or newly activated, and never starts the browser. As the
-  browser tools do, a bare browser command selects the first `PATH` entry
-  present for that name; a dangling, non-executable or unsafe entry is refused
+  when it is changed or newly activated, and never starts the browser. For a
+  bare name, Review and `Browser` select the first `PATH` entry with that
+  name; a dangling, non-executable or unsafe entry is refused
   instead of a later one. This one field also accepts the npm global install
   layout described in [Chrome extension](../observability/chrome-extension.md#check-the-selected-agent),
   whose package executable has one proven second hard link. Windows cannot
@@ -50,6 +50,24 @@ again at publication. The Console never runs a selected program in Review.
   flags invalid patterns at the field. Adding an entry to the defaults keeps
   `.env`, `.env.*`, `.git/config` and `.git/hooks/**` unless the owner removes
   them. Removing protections is shown in Review.
+
+### Browser command changes
+
+**Use default** removes a valid `tools.web.fetch.browserCommand` override.
+Typing `agent-browser` explicitly disables the app's own copy. A legacy empty
+or whitespace-only string in `mono-agent.config.json` still means that
+explicit name. Settings treats it as invalid; remove the key in the file to
+restore automatic selection. `mono-agent config` and `mono-agent validate`
+warn about this case.
+
+When automatic rendering is enabled, changing or removing the command,
+including through Undo, requires a fresh check. So does enabling rendering or
+changing the workspace while rendering is active. Only after a complete,
+trusted service `PATH` search finds no entry can the agent verify its own
+copy for an omitted command. A separate console or CLI restore cannot use
+its own installation as evidence for another agent. If the search or the
+copy changes between Review and Save, review again. A changed active browser
+binding requires a separate restart; Review does not launch the CLI.
 
 ## What Review discloses
 

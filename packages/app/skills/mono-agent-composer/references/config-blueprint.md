@@ -164,8 +164,8 @@ effort. `runtime.fallbackModels` and `MONO_AGENT_FALLBACK_MODELS` were retired i
         "ollama": { "baseUrl": "http://127.0.0.1:11434" }   // used only when backend is ollama
       },
       "fetch": {
-        "render": "never",                 // never disables browser capability; auto is static-first; always permits browser-first calls
-        "browserCommand": "agent-browser"  // direct executable name/path
+        // Omit browserCommand for service PATH first, then the app's verified optional CLI.
+        "render": "never"                  // WebFetch rendering off | auto; always is call-only
       }
     }
   },

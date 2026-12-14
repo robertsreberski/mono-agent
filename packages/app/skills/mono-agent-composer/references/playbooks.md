@@ -252,14 +252,15 @@ minutes.
     "allowedTools": ["Read", "Glob", "Grep", "WebSearch", "WebFetch"],
     "web": {
       "search": { "backend": ["parallel", "ollama"], "maxRequestsPerRun": 4, "ollama": { "baseUrl": "http://127.0.0.1:11434" }, "searxng": { "endpoint": "http://127.0.0.1:8088" } },
-      "fetch": { "render": "never", "browserCommand": "agent-browser" }
+      "fetch": { "render": "never" }
     }
   },
   "sandbox": { "mode": "native", "network": { "mode": "all" }, "fallback": "fail-closed" }
 }
 ```
 
-**Steps:** configure explicit local or hosted `ollama`, or provision an operator-owned loopback SearXNG instance with JSON responses enabled → keep a named backend strict or choose an explicit ordered array (default Parallel then local Ollama; keyless is opt-in) → keep the default four-request run budget → keep config render `never`, or install `agent-browser >=0.33.1` and opt into config render `auto` for SPA pages; use per-call `WebFetch` `render: "always"` only when a known page must be browser-first → `validate` → `start`.
+**Steps:** configure explicit local or hosted `ollama`, or provision an operator-owned loopback SearXNG instance with JSON responses enabled → keep a named backend strict or choose an explicit ordered array (default Parallel then local Ollama; keyless is opt-in) → keep the default four-request run budget → keep config render `never`, or verify a local browser and `agent-browser >=0.33.1` and opt into config render `auto` for SPA pages; use per-call `WebFetch` `render: "always"` only when a known page must be browser-first → `validate` → `start`.
+**Browser CLI:** omit `tools.web.fetch.browserCommand` for both `Browser` and WebFetch unless pinning one command. A service `PATH` entry takes precedence. Only a complete miss allows the app's own optional CLI on macOS and glibc Linux (arm64 or x64). This does not install Chrome or add a shell command. `doctor` checks WebFetch, not interactive access.
 **Boundary:** local SearXNG and Ollama search are private infrastructure, not offline indexes; they contact public services and WebFetch contacts result sites. Hosted Ollama credentials are bound to the exact official origin. `localhost` permits a local companion but blocks public fetches. Rendering does not bypass authentication or access challenges.
 **Smoke:** ask for one broad query and one official-page fetch; require canonical ranked URLs, request-budget metadata, untrusted-content boundaries, bounded timing metadata without query/URL leakage, and no duplicate network work for an identical call in the run. The researcher must not sleep or retry after a cooldown.
 

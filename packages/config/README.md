@@ -211,8 +211,7 @@ The resolved `tools.web` block configures the managed Pi `WebSearch` and
         "codex": { "model": "gpt-5.6-luna" }
       },
       "fetch": {
-        "render": "never",
-        "browserCommand": "agent-browser"
+        "render": "never"
       }
     }
   }
@@ -245,11 +244,16 @@ credential variable; omit them for anonymous Parallel access.
 Fetch rendering config is `never` by default (browser capability disabled) or
 `auto` to authorize isolated `agent-browser` use. With config `auto`, an
 individual WebFetch call may use `render: "always"` for a strict browser-first
-request. `fetch.browserCommand` is resolved only when authored: an omitted key
-stays absent (consumers then use `agent-browser` from the service `PATH`),
-while any authored value, including `"agent-browser"` and a blank value read as
-`"agent-browser"`, is an explicit command.
+request. `render` does not enable or disable interactive `Browser` tools.
 
+The resolved `fetch.browserCommand` is optional. Preserve absence when
+forwarding it: the app checks the agent service's `PATH` for `agent-browser`
+first and considers its own verified CLI only if the entire search finds no
+entry. This applies to `Browser` and WebFetch. A configured name or path,
+including `"agent-browser"`, is exclusive. A blank string in the file still
+means the explicit name `agent-browser`; delete the key to restore automatic
+selection. `mono-agent config` can show the same name for the default lookup
+and an explicit name; only the former is marked as a default.
 
 ### Retained conversation evidence
 

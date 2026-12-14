@@ -1505,7 +1505,7 @@ function defaultLabelFor(id: string): string {
   }
   if (id === "runtime.session.root") return ".mono-agent/sessions (continuous)";
   // Deliberately no static default: a materialized value would pin the command.
-  if (id === "tools.web.fetch.browserCommand") return "agent-browser on the service PATH";
+  if (id === "tools.web.fetch.browserCommand") return "service PATH, then verified app copy if available";
   if (id === "slack.stripMentionText") {
     return "preserve";
   }
@@ -1944,7 +1944,7 @@ function descriptionFor(id: string): string {
     return "Browser-render capability for sparse JavaScript pages. never forces every call to static extraction; auto permits an isolated agent-browser session when needed.";
   }
   if (id === "tools.web.fetch.browserCommand") {
-    return "Direct executable name or path for agent-browser, used exclusively when set, including the bare name agent-browser; shell fragments are not evaluated. Omit it to use agent-browser from the agent service PATH. A blank value counts as the explicit name agent-browser.";
+    return "Direct executable name or path for Browser and WebFetch rendering, used exclusively when set, including the bare name agent-browser; no shell parsing. Omit it to check the agent service PATH for agent-browser first. Only a complete search with no entry allows the app's verified optional CLI. A blank value counts as the explicit name agent-browser.";
   }
   if (id === "providers.piNative.transport") {
     return "Preferred Pi provider transport: auto, sse, websocket, or websocket-cached. Providers without multiple transports ignore it.";

@@ -1521,6 +1521,13 @@ deterministically decodes and extracts HTML, JSON, feeds, PDFs, and text locally
 with bounded redirects, bodies, headers, retries, and structured parser
 failures. Config can opt into isolated `agent-browser` rendering for sparse
 client-rendered HTML; an explicit `render: "always"` call is browser-first.
+The turn package does not install a CLI or Chrome. A configured
+`webFetchConfig.browserCommand` bypasses `webBrowserCommandResolver`, even
+when it is `"agent-browser"`. Preserve omission to let the app check the
+service `PATH` and, only after a complete miss, select its verified optional
+CLI. Ordinary names still run by name; the app pins only its own copy and
+rechecks it for each launch. Hosts without a resolver still use
+`agent-browser` by name when the command is omitted.
 One ephemeral controller per run deduplicates identical calls and closes every
 browser namespace at run end. WebFetch `start_line` and `max_lines` reuse a
 bounded run-scoped document cache. Search and fetch use total deadlines of 60

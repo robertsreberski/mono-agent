@@ -463,8 +463,8 @@ export interface MonoAgentConfig {
         readonly render: WebFetchRenderMode;
         /**
          * The authored agent-browser executable (one bare name or path), used
-         * exclusively. Absent when not configured: consumers then select
-         * `agent-browser` from the agent service PATH. An explicit
+         * exclusively. Preserve absence so the app can search the service
+         * PATH first and then consider its verified optional CLI. An explicit
          * `"agent-browser"` is kept and stays distinct from absence.
          */
         readonly browserCommand?: string;

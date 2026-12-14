@@ -2,36 +2,26 @@
 
 ## Unreleased
 
-- Install a pinned `agent-browser` 0.45.0 CLI with `@mono-agent/app` on macOS
-  (arm64, x64) and Linux with glibc (arm64, x64). The app declares the four
-  official platform packages as exact optional dependencies, so npm or pnpm
-  installs only the host's package, with no install script and no `bin`
-  entry. When `tools.web.fetch.browserCommand` is unset and the agent
-  service `PATH` has no `agent-browser`, **Check agent**, the `Browser` tool,
-  Settings review in the agent, WebFetch rendering and `mono-agent doctor`
-  use that copy by absolute path, after verifying its pinned size and
-  SHA-256, that it is a single-link file and that it belongs to this app's
-  own install. A copy in a hard-linked package store, such as pnpm on most
-  Linux file systems, is refused for direct use. A managed runtime can stage
-  its own independent copy from the app's pnpm store, but never adopts an
-  unrelated ancestor or sibling package. The copy is never added to `PATH`,
-  so shell commands still need a global `agent-browser`, and Chrome is not
-  included.
-  A configured command, including `agent-browser`, is still used exclusively,
-  and an `agent-browser` on `PATH` always comes first. Omitted optional
-  dependencies leave no copy; an app manifest that no longer declares the
-  exact pin is refused instead. Third-party notices ship in the package's
-  `THIRD_PARTY_NOTICES.md`.
+- Install a pinned `agent-browser` 0.45.0 CLI as an optional dependency of
+  `@mono-agent/app` on macOS and glibc Linux (arm64 and x64). Leave
+  `tools.web.fetch.browserCommand` out for **Check agent**, `Browser` and
+  WebFetch rendering to use the service `PATH` first. Only a complete search
+  with no entry allows the app's own verified copy. No Chrome, shell command
+  or `PATH` change is included. See `THIRD_PARTY_NOTICES.md` in the package.
+  Omitted optional dependencies and unsupported hosts have no bundled CLI.
+  The app checks install ownership, a single link, size and SHA-256; it
+  refuses a direct hard link, but a managed runtime can stage an independent
+  copy from the app's pnpm store. WebFetch and its `doctor` version probe
+  keep ordinary by-name execution for external names, not `Browser`'s
+  first-entry trust check. A refused bundled copy is never run.
 
-- Keep an omitted `tools.web.fetch.browserCommand` distinct from a
-  configured one, including `"agent-browser"`. The configuration schema no
-  longer declares a default, so editors do not insert one, and
-  `mono-agent config` no longer marks an explicit `"agent-browser"` as the
-  default. Settings review treats adding or removing the command as a
-  browser binding change. Unset still uses `agent-browser` from the service
-  `PATH`, and a blank value still means `agent-browser`; `mono-agent validate`
-  and `mono-agent config` now warn about a blank value and say to remove the
-  key instead.
+- Keep `tools.web.fetch.browserCommand` absent in resolved configuration
+  when omitted. The schema no longer inserts a default. An explicit name
+  or path, including `"agent-browser"`, disables the bundled choice. With
+  rendering active, Settings checks the selection again on removal and
+  restore. Choose **Use default** to remove a valid override. A legacy blank
+  still means the explicit name; `mono-agent validate` and `mono-agent config`
+  warn to remove that key in the file instead.
 
 - Add the `webBrowserCommandResolver` runtime option to `@mono-agent/turn`:
   a host may choose the agent-browser that WebFetch rendering launches when

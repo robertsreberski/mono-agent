@@ -653,9 +653,10 @@ describe("config reference", () => {
 
   it("leaves the browser command without a static default, so editors never pin it implicitly", () => {
     const field = allConfigReferenceFields().find((entry) => entry.jsonPath === "tools.web.fetch.browserCommand");
-    expect(field).toMatchObject({ type: "string", defaultLabel: "agent-browser on the service PATH", example: "/opt/homebrew/bin/agent-browser" });
+    expect(field).toMatchObject({ type: "string", defaultLabel: "service PATH, then verified app copy if available", example: "/opt/homebrew/bin/agent-browser" });
     expect(field).not.toHaveProperty("defaultValue");
     expect(field?.description).toMatch(/used exclusively when set, including the bare name agent-browser/u);
+    expect(field?.description).toContain("Only a complete search with no entry allows the app's verified optional CLI");
     const node = schemaNode(buildMonoAgentConfigSchema() as SchemaNode, "tools", "web", "fetch", "browserCommand");
     // Materializing a schema default would turn an unset command into an explicit one.
     expect(node).not.toHaveProperty("default");

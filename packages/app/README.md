@@ -929,7 +929,9 @@ not an attestation of a separately running daemon.
 Its **Web search & fetch** section reports the resolved search backend and
 static/browser extraction mode. With liveness enabled it performs one bounded
 JSON query against the selected SearXNG or Ollama endpoint and checks that an
-enabled browser renderer reports `agent-browser` 0.33.1 or newer. Hosted Ollama
+enabled WebFetch renderer reports `agent-browser` 0.33.1 or newer (exactly
+0.45.0 for the app's copy). This checks the validator's environment, not the
+running agent's `Browser` policy or Chrome installation. Hosted Ollama
 authentication is sent only to the exact official origin. Start
 preflight (`liveness: false`) skips both probes without changing structural
 validation.
@@ -1359,25 +1361,49 @@ title remains the fallback.
 selected running agent. The TUI responder exposes this diagnostic separately
 from WebFetch liveness. `request-tools/browser-readiness.ts` checks tool policy,
 service executable trust, protected state and loopback network policy. It runs
-only the configured `tools.web.fetch.browserCommand` (default `agent-browser`)
-with `--version`, in the agent workspace with a private empty config, exact
-environment and the agent's sandbox. There is no unsafe host fallback. The
-five-second check admits one probe at a time; the slot stays occupied through
+only the selected `agent-browser` CLI with `--version`, in the agent workspace
+with a private empty config, exact environment and the agent's sandbox. There is
+no unsafe host fallback. The five-second check admits one probe at a time; the slot stays occupied through
 cleanup. It does not install software, grant browser access or launch Chrome.
-`request-tools/browser-command.ts` selects the first service `PATH` entry
-present for a bare name (including a dangling link) or exactly the configured
-path, and never tries another. Settings review of
-`tools.web.fetch.browserCommand` applies the same selection without starting
-it (`settingsPathTrust().firstPresentLinkedExecutable`). Selected executables
-need a single link, except the layout in `setup/browser-executable-layout.ts`:
+
+`tools.web.fetch.browserCommand` selects the CLI for both interactive
+`Browser` and WebFetch, even though WebFetch rendering defaults to `never`.
+A configured name or path is exclusive. Even `"agent-browser"` and legacy
+blank strings disable automatic selection. Remove the key to restore it.
+`request-tools/browser-command.ts` checks the agent service's `PATH` first
+for an omitted command. Only a complete search with no entry permits the
+app's own optional copy. `Browser` and **Check agent** use the first present
+entry for a bare name, including a dangling link; an unsafe or incompatible
+entry fails rather than falling through.
+
+The app declares official `@agent-browser/cli-*` packages at 0.45.0 for
+macOS and glibc Linux (arm64 and x64). They are optional npm dependencies,
+not binaries in the app tarball. See [third-party notices](./THIRD_PARTY_NOTICES.md)
+for the Apache-2.0 CLI and embedded axe-core (MPL-2.0). The app adds nothing
+to `PATH` and supplies neither a shell command nor Chrome. Shared Chrome uses
+the connected browser; isolated sessions need a local browser. Unsupported
+hosts and installs omitting optional dependencies have no included CLI.
+
+`service/managed-runtime/agent-browser-placement.ts` checks app ownership
+before lookup, staging and warm reuse. The request-time locator verifies
+installation evidence, a single link, executable size and SHA-256. A direct
+pnpm hard link fails; staging can make an independent copy from the app's
+pnpm slot. The separate exception for a configured or service `PATH`
+executable is defined in `setup/browser-executable-layout.ts`:
 npm's package executable `agent-browser/bin/agent-browser-<target>` may have
 one second link, `node_modules/@agent-browser/cli-<package>/bin/agent-browser`
 nested in that package for this host. `attestLinkedExecutable` proves both
 names reach the same inode through trusted directories, with no symbolic link
-to the nested copy and exactly two links. Runtime launches re-attest it every
-time. Other Settings file and executable trust still refuses hard links.
-WebFetch rendering and `doctor` run the command by name without this check.
-See [private CLI setup](https://docs.mono-agent.dev/observability/chrome-extension/).
+to the nested copy and exactly two links. `Browser` rechecks it before each
+launch. Other Settings file and executable trust still refuses hard links.
+
+Agent Settings verifies changed commands without execution. With rendering
+active, clearing a command or restoring an omitted one requires a new check;
+a separate console or CLI cannot substitute its own package for the agent's.
+WebFetch and its `doctor` probe keep OS by-name execution for ordinary names,
+including when `PATH` is unset or cannot be searched completely. Only the
+included copy is selected by verified absolute path and rechecked for each
+launch. A refused copy launches nothing. See [CLI setup](https://docs.mono-agent.dev/observability/chrome-extension/).
 
 In web chat choose **+ → Use Chrome**, then ask in ordinary language. The
 verified side panel starts selected. Share an existing tab separately; use

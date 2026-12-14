@@ -211,8 +211,7 @@ tools enabled and add their local-first settings:
         "ollama": { "baseUrl": "http://127.0.0.1:11434" }
       },
       "fetch": {
-        "render": "never",
-        "browserCommand": "agent-browser"
+        "render": "never"
       }
     }
   },
@@ -273,22 +272,26 @@ SearXNG but blocks public page fetches.
 Static Defuddle/Readability/Turndown extraction is the safe default and handles ordinary
 HTML, JSON, feeds, PDFs, and text without a browser.
 
-For client-rendered sites:
+For client-rendered sites, make sure the agent can run a compatible Chrome
+or Chromium locally. The app can supply the `agent-browser` CLI, not the
+browser itself. You don't need to connect your personal Chrome.
 
-```bash
-npm install --global agent-browser@0.33.1
-agent-browser install
-```
+Leave `tools.web.fetch.browserCommand` out. The agent uses `agent-browser`
+from its service `PATH` first. Only a complete search that finds nothing
+allows the app's verified optional CLI on macOS or glibc Linux (arm64 and
+x64). If that package is unavailable, supply a compatible executable on the
+service `PATH` or set the command to its absolute path. Setting even the bare
+name `"agent-browser"` disables the bundled choice for both WebFetch and
+`Browser`. See [how WebFetch chooses the CLI](../tools/web-research.md#browser-rendering).
 
-Then change:
+Enable rendering:
 
 ```json
 {
   "tools": {
     "web": {
       "fetch": {
-        "render": "auto",
-        "browserCommand": "agent-browser"
+        "render": "auto"
       }
     }
   }

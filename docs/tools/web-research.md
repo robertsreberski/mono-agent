@@ -54,8 +54,7 @@ agents running under the same OS user, opt into host coordination:
       },
       "fetch": {
         "provider": "local",
-        "render": "never",
-        "browserCommand": "agent-browser"
+        "render": "never"
       }
     }
   }
@@ -73,8 +72,10 @@ service is deliberately operator-owned—mono-agent probes it but never starts,
 stops, or upgrades it.
 
 Set `tools.web.fetch.render` to `auto` only when this agent regularly needs
-JavaScript-heavy pages and `agent-browser` 0.33.1 or newer is installed. Static
-extraction remains the first choice even in `auto` mode.
+JavaScript-heavy pages. You need a usable `agent-browser` CLI (at least
+0.33.1) and a compatible browser on the agent computer. You don't need a
+global CLI when the app can use its own copy. Static extraction remains the
+default; see [browser rendering](#browser-rendering).
 
 Core web configuration is JSON-only:
 
@@ -93,7 +94,7 @@ Core web configuration is JSON-only:
 | `tools.web.fetch.provider` | — | `local` |
 | `tools.web.fetch.parallel.apiKeyEnv` | — | unset (anonymous) |
 | `tools.web.fetch.render` | — | `never` |
-| `tools.web.fetch.browserCommand` | — | `agent-browser` |
+| `tools.web.fetch.browserCommand` | — | omitted: service `PATH` first, then the app’s verified copy if available |
 
 ## WebSearch
 
@@ -703,6 +704,26 @@ the next selected provider. Decoding, size-limit and non-HTML parser failures
 retain their specific failure codes. JSON,
 PDFs, feeds, plain text, and HTTP errors never launch a browser.
 
+**Choosing the executable.** Leave `tools.web.fetch.browserCommand` out to
+use `agent-browser` on the agent service's `PATH` first. Only a complete
+search finding **no entry** allows Mono Agent to select its own verified
+0.45.0 CLI on macOS or glibc Linux (arm64 and x64). It's an optional package,
+not a Chrome download. See [CLI setup and install limitations](../observability/chrome-extension.md#which-command-does-the-agent-use).
+
+- A configured name or path is exclusive, including `"agent-browser"` and
+  legacy blank strings (read as that name). Remove the key to opt back in.
+  The setting also affects interactive `Browser` tools independently of `render`.
+- Unlike `Browser`, WebFetch launches ordinary names through the operating
+  system. Any entry (even a broken one), an unset `PATH`, or an incomplete
+  search keeps the by-name launch. The OS may skip an unusable entry. This
+  is not the first-entry trust check used by **Check agent**. If the optional
+  package is missing or unsupported, WebFetch also keeps the name, so it
+  normally fails without an external CLI.
+- The bundled copy is selected once per render by absolute path. Mono Agent
+  verifies its installation and pinned bytes and rechecks the selection
+  against each launch's environment, including close. A refused or changed
+  copy stops that launch; no other executable is tried.
+
 Each render uses one 20-second budget, a random `agent-browser` namespace and session, an empty locked
 config file, origin-scoped `--allowed-domains`, untrusted-content boundaries,
 and no profile, restore state, remote CDP attachment, auto-connect, or state autosave. It opens the
@@ -753,9 +774,12 @@ separately controls which network destinations they may contact:
 enabled it sends a bounded JSON query to the selected SearXNG or Ollama endpoint. Strict
 `codex` mode also verifies ChatGPT login, web-search capability, and model
 availability; `auto` checks that fallback lazily only if a search reaches it.
-When rendering is enabled, validation checks that `browserCommand --version`
-reports `agent-browser` 0.33.1 or newer. `liveness: false` skips external probes
-without changing structural validation.
+With rendering and liveness enabled, `validate` (also `doctor`) checks the
+WebFetch command with `--version` in the validator's environment: at least
+0.33.1 for an external CLI, exactly 0.45.0 for the app's copy. It does not
+open Chrome or verify interactive `Browser` access in a running agent. Use
+**Check agent** for that agent's CLI and policy. `liveness: false` skips
+external probes without changing structural validation.
 
 ## Security and observability
 
