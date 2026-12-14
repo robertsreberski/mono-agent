@@ -130,6 +130,20 @@ const record = async (state: string) => JSON.parse(await readFile(join(state, "r
 const mode = async (path: string): Promise<number> => (await lstat(path)).mode & 0o777;
 const exists = async (path: string): Promise<boolean> => await lstat(path).then(() => true, () => false);
 
+// Keep the original allocated outside the managed tree: unlink/create can
+// immediately reuse both an inode and its birth time on Linux.
+async function replace(path: string, f: Fixture, create: (original: string) => Promise<void>): Promise<void> {
+  const original = join(f.base, "original");
+  await rename(path, original);
+  await create(original);
+  const old = await lstat(original, { bigint: true });
+  const replacement = await lstat(path, { bigint: true });
+  expect([replacement.dev, replacement.ino]).not.toEqual([old.dev, old.ino]);
+}
+
+const replaceWithSameBytes = async (path: string, f: Fixture): Promise<void> =>
+  replace(path, f, async original => writeFile(path, await readFile(original), { mode: 0o600, flag: "wx" }));
+
 describe("publishing a build into the stable folder", () => {
   it("copies the build byte for byte into b/<build>/, points manifest.json at it, and changes nothing when it is current", async () => {
     const f = await fixture();
@@ -383,17 +397,13 @@ describe("interrupted publications", () => {
   it.each([
     ["half written (a prefix of its bytes is no proof it is unchanged)", async (path: string) => { await truncate(path, 10); }],
     ["changed", async (path: string) => { await writeFile(path, "// not what was written\n"); }],
-    ["replaced by another file with the same bytes", async (path: string) => {
-      const bytes = await readFile(path);
-      await unlink(path);
-      await writeFile(path, bytes, { mode: 0o600 });
-    }],
+    ["replaced by another file with the same bytes", replaceWithSameBytes],
   ])("leaves an interrupted staging with a file %s where it is, counts it, and publishes anyway", async (_label, change) => {
     const f = await fixture();
     const a = await f.build("a");
     await f.publish(a.dir, { interrupt: (step) => { if (step === "staging-written") throw new Error("stopped"); } });
     const staging = ((await record(f.state)).pending as { staging: string }).staging;
-    await change(join(f.stable, "b", staging, "background.js"));
+    await change(join(f.stable, "b", staging, "background.js"), f);
     const before = await tree(join(f.stable, "b", staging));
     expect(await f.publish(a.dir)).toEqual({ status: "published", build: a.build, staged: true });
     expect(await tree(join(f.stable, "b", staging))).toEqual(before);
@@ -528,8 +538,7 @@ describe("drift", () => {
     const a = await f.build("a");
     const b = await f.build("b");
     await f.publish(a.dir);
-    await rm(f.stable, { recursive: true });
-    await mkdir(f.stable, { mode: 0o700 });
+    await replace(f.stable, f, async () => mkdir(f.stable, { mode: 0o700 }));
     expect(await f.publish(b.dir)).toEqual({ status: "refused", reason: "root_replaced" });
     expect(await readdir(f.stable)).toEqual([]);
   });
@@ -538,10 +547,11 @@ describe("drift", () => {
     const f = await fixture();
     const a = await f.build("a");
     await f.publish(a.dir);
-    await rm(f.stable, { recursive: true });
-    expect(await f.publish(a.dir)).toEqual({ status: "refused", reason: "root_missing" });
-    expect(await exists(f.stable)).toBe(false);
-    await mkdir(join(f.stable, "b"), { recursive: true, mode: 0o700 });
+    await replace(f.stable, f, async () => {
+      expect(await f.publish(a.dir)).toEqual({ status: "refused", reason: "root_missing" });
+      expect(await exists(f.stable)).toBe(false);
+      await mkdir(join(f.stable, "b"), { recursive: true, mode: 0o700 });
+    });
     expect(await f.publish(a.dir)).toEqual({ status: "refused", reason: "root_replaced" });
   });
 
@@ -683,11 +693,7 @@ describe("what it is about to rename", () => {
       await symlink(join(f.base, "elsewhere.json"), path);
     }],
     ["it gained a second link", async (path: string, f: Fixture) => { await link(path, join(f.base, "second-link.json")); }],
-    ["it was replaced by a file with the same bytes", async (path: string) => {
-      const bytes = await readFile(path);
-      await unlink(path);
-      await writeFile(path, bytes, { mode: 0o600 });
-    }],
+    ["it was replaced by a file with the same bytes", replaceWithSameBytes],
   ])("never renames a pointer temp after %s, and the next publication goes on without it", async (_label, change) => {
     const f = await fixture();
     const a = await f.build("a");
@@ -743,6 +749,76 @@ describe("what it is about to rename", () => {
     } });
     expect(outcome).toEqual({ status: "uncertain", build: b.build });
     expect(await f.publish(b.dir)).toEqual({ status: "refused", reason: "pointer_modified" });
+  });
+});
+
+describe("reused inode numbers", () => {
+  // Model an earlier generation in the record rather than depending on a
+  // particular allocator or clock. Only the recorded birth differs by 1 ns.
+  const earlier = async (path: string, recorded: string): Promise<string> => {
+    const { dev, ino, birthtimeNs } = await lstat(path, { bigint: true });
+    expect(recorded).toBe(`${dev}:${ino}:${birthtimeNs}`);
+    return `${dev}:${ino}:${birthtimeNs - 1n}`;
+  };
+
+  it.each([
+    ["folder", "root_replaced"], ["pointer", "pointer_modified"], ["build file", "build_modified"],
+  ] as const)("refuses a %s with the same device and inode but a different birth", async (item, reason) => {
+    const f = await fixture();
+    const a = await f.build("a");
+    await f.publish(a.dir);
+    const saved = await record(f.state);
+    if (item === "folder") saved.tree.root = await earlier(f.stable, saved.tree.root);
+    else if (item === "pointer") saved.pointer.identity = await earlier(join(f.stable, "manifest.json"), saved.pointer.identity);
+    else {
+      const files = saved.builds[a.build].inodes;
+      files["content.js"] = await earlier(join(f.stable, "b", a.build, "content.js"), files["content.js"]);
+    }
+    await writeFile(join(f.state, "record.json"), `${JSON.stringify(saved, null, 2)}\n`);
+    const before = await tree(f.home);
+    expect(await f.publish(a.dir)).toEqual({ status: "refused", reason });
+    expect(await tree(f.home)).toEqual(before);
+  });
+
+  it("refuses incomplete or unbounded identities before recovering anything", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const b = await f.build("b");
+    await f.publish(a.dir);
+    await f.publish(b.dir, { interrupt: step => { if (step === "staging-written") throw new Error("stopped"); } });
+    const saved = await record(f.state);
+    for (const [object, key, invalid] of [
+      [saved.tree, "root", "1:2"],
+      [saved.pointer, "identity", "1:2:0"],
+      [saved.builds[a.build].inodes, "content.js", "2"],
+      [saved.pending.inodes, "content.js", `1:2:${"9".repeat(21)}`],
+    ] as const) {
+      const valid = object[key];
+      object[key] = invalid;
+      await writeFile(join(f.state, "record.json"), `${JSON.stringify(saved, null, 2)}\n`);
+      object[key] = valid;
+      const before = await tree(f.home);
+      expect(await f.publish(b.dir)).toEqual({ status: "refused", reason: "record_invalid" });
+      expect(await tree(f.home)).toEqual(before);
+    }
+  });
+
+  it.each(["staging-written", "pointer-written"] as const)("keeps and counts a different generation during %s recovery", async at => {
+    const f = await fixture();
+    const a = await f.build("a");
+    await f.publish(a.dir, { interrupt: step => { if (step === at) throw new Error("stopped"); } });
+    const saved = await record(f.state);
+    const pending = saved.pending;
+    const stage = at === "staging-written";
+    const name = stage ? pending.staging : pending.temp;
+    const path = stage ? join(f.stable, "b", name, "content.js") : join(f.stable, name);
+    if (stage) pending.inodes["content.js"] = await earlier(path, pending.inodes["content.js"]);
+    else pending.identity = await earlier(path, pending.identity);
+    await writeFile(join(f.state, "record.json"), `${JSON.stringify(saved, null, 2)}\n`);
+    const before = await readFile(path);
+    expect(await f.publish(a.dir)).toEqual({ status: "published", build: a.build, staged: stage });
+    expect(await readFile(path)).toEqual(before);
+    expect((await record(f.state)).leftovers).toEqual([{ name, bytes: expect.any(Number) }]);
   });
 });
 

@@ -20,11 +20,11 @@ import { verifyExtensionBuild, type ExtensionBuildFile } from "./browser-extensi
  *         manifest.json              the only file that changes: one atomic rename per publication
  *         b/<build>/…                immutable, byte-exact copy of one flat build
  *       .chrome-publication/         private (0700) state, outside the folder Chrome loads
- *         record.json                what this publisher wrote: names, sizes, SHA-256, inodes
+ *         record.json                what this publisher wrote: names, sizes, SHA-256, identities
  *         lock.sqlite                empty file, locked exclusively while publishing
  *
  * Ownership is only ever this durable private record of what was written,
- * including the device and inode of every directory and file it created;
+ * including device, inode and birth time of every directory and file;
  * never a name, a mode, a self-hash or files that happen to verify. Before
  * anything is recovered or changed, the whole recorded tree (the folders, the
  * private state, the record itself) must still be the one recorded; a missing
@@ -47,7 +47,7 @@ import { verifyExtensionBuild, type ExtensionBuildFile } from "./browser-extensi
  * Nothing is deleted for age, count or because Chrome is not connected; at
  * the bound (32 builds or 64 MiB) the publisher stops and says so. The only
  * deletions are recovery of this publisher's own interrupted writes, and only
- * complete files whose bytes and inode the record names, verified after the
+ * complete files whose bytes and identity the record names, verified after the
  * authority's answer and unchanged since; anything partial, changed or
  * ambiguous is left in place and counted against the bound.
  *
@@ -59,8 +59,9 @@ import { verifyExtensionBuild, type ExtensionBuildFile } from "./browser-extensi
  * refusal included) is `uncertain` until the next publication reads it back.
  *
  * None of this defends against another process of the same user changing
- * these files on purpose between a check and the next system call: it keeps
- * this publisher from ever destroying or claiming what it did not write.
+ * these files on purpose between a check and the next system call. Nor can
+ * we distinguish a replacement with identical bytes and metadata if the
+ * filesystem reuses even the inode number and its reported birth time.
  */
 
 /** The stable folder under the owner's home. */
@@ -100,8 +101,7 @@ const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const STAGING = /^\.staging-[0-9a-f]{32}$/u;
 const POINTER_TEMP = /^manifest\.json\.tmp-[0-9a-f]{32}$/u;
 const RECORD_TEMP = /^record\.json\.[0-9a-f]{32}\.tmp$/u;
-const IDENTITY = /^[0-9]{1,20}:[0-9]{1,20}$/u;
-const INODE = /^[0-9]{1,20}$/u;
+const IDENTITY = /^(?:[0-9]{1,20}:){2}[1-9][0-9]{0,19}$/u;
 
 /**
  * Who may publish, asked on entry and again before every change. The home is
@@ -206,7 +206,7 @@ interface Pointer {
   readonly build: string;
   readonly sha256: string;
   readonly size: number;
-  /** Device and inode of the `manifest.json` this publisher renamed into place. */
+  /** Identity of the `manifest.json` this publisher renamed into place. */
   readonly identity: string;
 }
 interface BuildEntry {
@@ -230,7 +230,7 @@ type Pending =
   }
   /** `identity`: of the pointer temp once written. */
   | { readonly op: "pointer"; readonly build: string; readonly temp: string; readonly sha256: string; readonly size: number; readonly previous: Pointer | null; readonly identity: string | null };
-/** Device and inode of each directory this publisher created or adopted. */
+/** Identity of each directory this publisher created or adopted. */
 interface Tree {
   readonly extensions: string;
   readonly state: string;
@@ -279,7 +279,16 @@ async function lstatOrUndefined(path: string): Promise<BigIntStats | undefined> 
   }
 }
 
-const identity = (info: BigIntStats): string => `${String(info.dev)}:${String(info.ino)}`;
+/**
+ * Inodes can be reused immediately. Require a positive birth time too; unlike
+ * ctime it survives renaming a file and adding entries to a directory. Never
+ * infer a missing generation from the object now at the recorded path.
+ */
+function identity(info: BigIntStats): string {
+  const value = `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+  if (!IDENTITY.test(value)) refuse("unsupported_platform");
+  return value;
+}
 
 /** The authority's last word, synchronous: anything but `true`, a throw included, stops the publication. */
 function stillLive(authority: ExtensionPublicationAuthority): void {
@@ -334,7 +343,7 @@ async function ensureDirectory(path: string, authority: ExtensionPublicationAuth
  * the file it verified.
  */
 const fingerprint = (info: BigIntStats): string =>
-  [info.dev, info.ino, info.mode, info.uid, info.nlink, info.size, info.mtimeNs, info.ctimeNs].map(String).join(":");
+  [identity(info), info.mode, info.uid, info.nlink, info.size, info.mtimeNs, info.ctimeNs].map(String).join(":");
 
 /**
  * Read a whole regular file without following a link, refusing more than
@@ -534,7 +543,7 @@ export function stableRootManifest(flat: Uint8Array, build: string, names: Reado
 
 const isIdentity = (value: unknown): value is string => typeof value === "string" && IDENTITY.test(value);
 const keysAre = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
-  Object.keys(value).length === keys.length && keys.every((key) => key in value);
+  Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 
 function parseFileList(value: unknown): FileList {
   const items = Object.entries(objectOf(value));
@@ -577,7 +586,7 @@ function parseRecord(data: Buffer): PublicationRecord {
     const files = parseFileList(entry.files);
     const inodes = objectOf(entry.inodes);
     if (!BUILD.test(build) || !keysAre(entry, ["files", "bytes", "identity", "inodes"]) || entry.bytes !== bytesOf(files) || !isIdentity(entry.identity)
-      || !keysAre(inodes, Object.keys(files)) || !Object.values(inodes).every((inode) => typeof inode === "string" && INODE.test(inode))) throw new Error("build");
+      || !keysAre(inodes, Object.keys(files)) || !Object.values(inodes).every(isIdentity)) throw new Error("build");
   }
   if (!Array.isArray(record.leftovers) || record.leftovers.length > STABLE_EXTENSION_MAX_BUILDS) throw new Error("leftovers");
   for (const item of record.leftovers as unknown[]) {
@@ -593,7 +602,7 @@ function parseRecord(data: Buffer): PublicationRecord {
       if (!keysAre(pending, ["op", "build", "staging", "files", "identity", "inodes"]) || typeof pending.staging !== "string" || !STAGING.test(pending.staging)) throw new Error("pending");
       const files = parseFileList(pending.files);
       if (pending.inodes !== null && (pending.identity === null || !keysAre(objectOf(pending.inodes), Object.keys(files))
-        || !Object.values(objectOf(pending.inodes)).every((inode) => typeof inode === "string" && INODE.test(inode)))) throw new Error("pending");
+        || !Object.values(objectOf(pending.inodes)).every(isIdentity))) throw new Error("pending");
     } else if (pending.op === "pointer") {
       if (!keysAre(pending, ["op", "build", "temp", "sha256", "size", "previous", "identity"]) || typeof pending.temp !== "string" || !POINTER_TEMP.test(pending.temp)
         || typeof pending.sha256 !== "string" || !SHA256.test(pending.sha256) || !Number.isSafeInteger(pending.size)) throw new Error("pending");
@@ -696,7 +705,7 @@ async function acquireLock(state: string, authority: ExtensionPublicationAuthori
 // ---- verification against the record ---------------------------------------
 
 /**
- * The inodes of a directory's files when it holds exactly these files, byte
+ * The identities of a directory's files when it holds exactly these files, byte
  * for byte, as files this publisher writes (plus Finder's metadata, if any);
  * `undefined` otherwise. With `expected`, the directory and every file must
  * also be the very ones recorded.
@@ -713,7 +722,7 @@ async function holdsExactly(directory: string, list: FileList, expected?: { read
     for (const name of names) {
       const entry = list[name]!;
       const read = await readBounded(join(directory, name), entry.size);
-      const inode = String(read.info.ino);
+      const inode = identity(read.info);
       if (!isOwnFile(read.info) || read.data.byteLength !== entry.size || sha256(read.data) !== entry.sha256
         || (expected?.inodes !== undefined && expected.inodes[name] !== inode)) return undefined;
       inodes[name] = inode;
@@ -771,6 +780,8 @@ async function save(run: Run, record: PublicationRecord): Promise<void> {
   await recordUnchanged(run);
   const path = join(state, RECORD);
   const data = Buffer.from(`${JSON.stringify(record, null, 2)}\n`, "utf8");
+  // Never replace a readable record with one that exceeds the read bound.
+  if (data.byteLength > MAX_RECORD_BYTES) refuse("retention_full");
   const temp = join(state, `${RECORD}.${token()}.tmp`);
   const written = await writeNew(run.options.authority, temp, data);
   await change(run.options.authority, () => rename(temp, path));
@@ -1010,7 +1021,7 @@ async function stage(run: Run, target: string): Promise<void> {
     // Only ever into the directory it created and recorded.
     const into = await lstatOrUndefined(directory);
     if (!isSafeDirectory(into) || identity(into!) !== staged) refuse("staging_mismatch");
-    written[name] = (await writeNew(options.authority, join(directory, name), data)).split(":")[1]!;
+    written[name] = await writeNew(options.authority, join(directory, name), data);
     await step(run, "staging-file");
   }
   await syncDirectory(directory);
@@ -1094,7 +1105,7 @@ async function ownCompleteFiles(directory: string, recorded: string, inodes: Rea
       const entry = list[name];
       if (entry === undefined) return undefined;
       const read = await readBounded(join(directory, name), entry.size);
-      if (!isOwnFile(read.info) || String(read.info.ino) !== inodes[name] || read.data.byteLength !== entry.size || sha256(read.data) !== entry.sha256) return undefined;
+      if (!isOwnFile(read.info) || identity(read.info) !== inodes[name] || read.data.byteLength !== entry.size || sha256(read.data) !== entry.sha256) return undefined;
       files.push({ name, fingerprint: fingerprint(read.info) });
     }
     return files;
